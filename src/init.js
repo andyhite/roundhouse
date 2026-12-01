@@ -36,7 +36,7 @@ const NEW_BUDGET = { issue: 10, run: 50 };
 export const NAME_TAKEN = "kata already has a project named";
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {} }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote = [];
 	let code = 0;
@@ -58,18 +58,20 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const common = (await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env })).out;
 		if (!isAbsolute(here) || !isAbsolute(common)) fail(`git rev-parse printed no path (${JSON.stringify(here)}, ${JSON.stringify(common)}); run roundhouse init again.`);
 		const main = dirname(common);
-		const done = [], todo = [];
+		// warnings: what's wrong with this machine or repo (each with its fix); next: the steps every setup ends with.
+		// Printed as one numbered "Next:" list; `report` gets them apart, for the Tern block's Set up.
+		const done = [], warnings = [], next = [];
 
 		const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
 		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which);
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
 		if (!lockTool(which, platform)) fail(noLockTool(platform).join(". "));
-		todo.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
+		warnings.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
 		// The loop's trunk is the branch named main; say so now rather than at the first landing.
 		if ((await run(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"], { cwd: here, env })).code) {
 			const branch = (await run(["git", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: here, env })).out || null;
 			const hasCommits = !(await run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], { cwd: here, env })).code;
-			todo.push(noMain(branch, hasCommits).join(" "));
+			warnings.push(noMain(branch, hasCommits).join(" "));
 		}
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
 		const kept = readJson(join(here, CONFIG), null);
@@ -137,7 +139,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		// publish "pr": gh's setup, each problem a step (and the approvals note a line of what's there).
 		if (config.publish === "pr")
 			for (const f of await prFindings({ run, cwd: here, env, which }))
-				if (f.status === "ok") done.push(f.text); else todo.push(f.next ? `${f.text} ${f.next}` : f.text);
+				if (f.status === "ok") done.push(f.text); else warnings.push(f.next ? `${f.text} ${f.next}` : f.text);
 
 		// Board lanes: tern-kata reads project.metadata['tern.lanes'], then the machine lanes.toml table keyed by
 		// the project's uid. Seed the loop's lanes only where neither exists; never touch a table that's there.
@@ -198,7 +200,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		};
 		link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
 		excludeFromGit(common, [KATA_EXT]);
-		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) todo.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
+		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) warnings.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
 		const agentDir = ompAgentDir(env);
 		for (const name of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
 			if (existsSync(join(here, ".omp/commands", name))) done.push(`kept .omp/commands/${name} (this project's own /${name.slice(0, -3)})`);
@@ -206,12 +208,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 
 		const lock = readJson(join(here, CONFIG)).lock;
-		if (lock && !existsSync(resolve(here, lock))) todo.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
-		todo.push("Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.",
+		if (lock && !existsSync(resolve(here, lock))) warnings.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
+		next.push("Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.",
 			"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 			"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",
 			`Start the loop from Tern's Roundhouse block: Add project (${main}), then Start.`);
-		stdout([...done.map((d) => `✓ ${d}`), "", "Next:", ...todo.map((t, i) => `${i + 1}. ${t}`)].join("\n"));
+		report({ warnings, next });
+		stdout([...done.map((d) => `✓ ${d}`), "", "Next:", ...[...warnings, ...next].map((t, i) => `${i + 1}. ${t}`)].join("\n"));
 		return 0;
 	} catch (e) {
 		if (e === FAILED) return code;

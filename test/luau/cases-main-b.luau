@@ -81,6 +81,20 @@ local function nodes(root: any, kind: string): { any }
 	return out
 end
 
+-- The text of every span in `tone` under main, in tree order.
+local function tonedTexts(b: any, tone: string): { string }
+	local out = {}
+	for _, n in nodes(b.view().main, "text") do
+		local spans = n.p.spans
+		for _, s in (if spans.t then { spans } else spans) do
+			if s.s == tone then
+				table.insert(out, s.t)
+			end
+		end
+	end
+	return out
+end
+
 local function main(b: any): string
 	return b.text("main")
 end
@@ -899,7 +913,7 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	end
 	pick(b, "project /r/lambda")
 	b.press("main", "setup")
-	for _, t in { "Set up lambda", "Check command for lambda", "scripts/check", "Cancel", "Set up" } do
+	for _, t in { "Set up lambda", "Check command for lambda", "scripts/check", "Cancel", "Set up", "Also links slash commands into omp's prompts folder, adds the project to kata and adds board lanes. Details: docs/files.md." } do
 		has(overlay(), t, "the check overlay, the suggestion filled in")
 	end
 	-- Esc closes the overlay and runs nothing
@@ -915,11 +929,15 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	eq(runs[1].cwd, PLUGIN, "setup's directory")
 	eq(runs[1].timeout, 90000, "setup's timeout")
 	has(main(b), "Running roundhouse init…", "while it runs")
-	w.reply(runs[1], { status = 0, stdout = '{"wrote":[".roundhouse.json",".kata.toml"],"notes":["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block\'s settings)","push: off (this repo has no remote)"]}' })
+	w.reply(runs[1], { status = 0, stdout = '{"wrote":[".roundhouse.json",".kata.toml"],"notes":["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block\'s settings)","push: off (this repo has no remote)"],"warnings":[],"next":["Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.","Start the loop from Tern\'s Roundhouse block."]}' })
 	w.flush()
-	for _, t in { "roundhouse init wrote:", ".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)", "The block commits nothing.", "budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)" } do
+	for _, t in { "roundhouse init wrote:", ".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)", "The block commits nothing.", "budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)", "Next:", "Start the loop from Tern's Roundhouse block." } do
 		has(main(b), t, "what init wrote and the defaults it chose")
 	end
+	-- a clean Set up: the Next steps follow the files to commit, and no warning area
+	local m = main(b)
+	yes(string.find(m, "roundhouse init wrote:", 1, true) < string.find(m, "Next:", 1, true), "the Next steps come after the files")
+	same(tonedTexts(b, "warning"), {}, "no warning lines")
 	-- the next poll says it's set up: no Set up button, the notes stay until dismissed
 	answer(w, watcher, "mainb-setup-lambda-done")
 	pick(b, "project /r/lambda")
@@ -1022,6 +1040,25 @@ case("main-b: Set up's Project field starts at init's name and goes as --project
 	same(args(runs[3]), { "project", "setup", "/r/xi", "--check", "make check!" }, "no --project for a bound checkout")
 	w.reply(runs[3], { status = 0, stdout = '{"ok":true,"wrote":[".roundhouse.json"],"field":null}' })
 	w.flush()
+end)
+
+case("main-b: Set up shows init's warnings, each one line in the warning tone, then its Next steps in plain lines, until the project is dismissed", function(w)
+	local b = scene(w, { "/r/lambda", "/r/mu" }, "mainb-setup")
+	pick(b, "project /r/lambda")
+	b.press("main", "setup")
+	b.key("enter")
+	local run = w.callsWith("setup")[1]
+	-- what `roundhouse project setup` printed with omp off PATH (test/project.test.js)
+	local omp = "Install omp, or put it on PATH."
+	w.reply(run, { status = 0, stdout = encode({ ok = true, wrote = { ".roundhouse.json" }, warnings = { omp, "bun 1.4.0 at /x is older than 1.4.3." }, next = { "Make sure AGENTS.md says how to build." }, output = "" }) })
+	w.flush()
+	same(tonedTexts(b, "warning"), { omp, "bun 1.4.0 at /x is older than 1.4.3." }, "each warning is a line in the warning tone")
+	has(main(b), "Next:", "the Next heading")
+	has(main(b), "Make sure AGENTS.md says how to build.", "the next step")
+	local m = main(b)
+	yes(string.find(m, "roundhouse init wrote:", 1, true) < string.find(m, omp, 1, true) and string.find(m, omp, 1, true) < string.find(m, "Make sure AGENTS.md", 1, true), "files, then warnings, then Next")
+	b.press("main", "dismiss")
+	lacks(main(b), omp, "dismissed")
 end)
 
 -- ---- A press on an overlay's backdrop does what Esc does there

@@ -11,10 +11,11 @@
 // - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
 //   exit 1 with why not.
 // - setup DIR --check CMD [--project NAME]: runs `roundhouse init --check CMD [--project NAME]` (in-process) in DIR and
-//   prints JSON { ok, wrote, notes, output, error, field }: wrote lists the files init added or changed in the checkout
-//   (git status before and after), notes the defaults init's report says it chose (budget, push), output is init's
-//   report, error its failure (exit 1); field is "project" when init refused the project name (another checkout's kata
-//   project), so the block asks for another, else null.
+//   prints JSON { ok, wrote, notes, warnings, next, output, error, field }: wrote lists the files init added or changed in the
+//   checkout (git status before and after), notes the defaults init's report says it chose (budget, push), warnings and next
+//   are init's problems and its closing steps as two lists of lines (empty when init failed), output is init's report, error
+//   its failure (exit 1); field is "project" when init refused the project name (another checkout's kata project), so the
+//   block asks for another, else null.
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -140,14 +141,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const before = await status();
 		if (!before) return out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 		const so = [], se = [];
-		let code;
-		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t) }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
+		let code, steps = { warnings: [], next: [] };
+		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(e?.message ?? String(e)); }
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();
 		// The defaults init chose for a new .roundhouse.json (its budget, push off), which the block's Set up notes show.
 		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
-		return out({ ok: !code, wrote, notes, output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
+		return out({ ok: !code, wrote, notes, ...(code ? { warnings: [], next: [] } : steps), output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
 	}
 	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command> [--project <name>]");
 	return 2;

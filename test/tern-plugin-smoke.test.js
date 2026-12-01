@@ -5,7 +5,7 @@
 // its right edge, where no click reaches it). What a view shows and what a control runs are the Luau cases'
 // (test/luau/cases-*.luau). Its tests run in order and share one window.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
 
@@ -104,6 +104,7 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
 test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-modal control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
 	const a = await project("alpha"), g = await project("gamma");
+	rmSync(join(g.dir, ".roundhouse.json")); // gamma isn't set up: its card offers Set up
 	owner(a, 2);
 	board(a, {});
 	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });
@@ -241,6 +242,28 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		expect(within(box, "sf-btn-label").map((n) => n.text)).toEqual(["Cancel", "Let them finish", "Stop now"]);
 		ctl("key", "Escape");
 		await until("the modal gone", () => !modal(), 5_000);
+		// Set up's overlay over the block (gamma has no .roundhouse.json, so its card offers Set up): its field, Cancel and
+		// Set up whole inside its card, the line about what Set up writes outside the repo in it; Esc closes it
+		const setupCard = () => within(ctl("tree").tree, "sf-ov-card").find((c) => textOf(c).includes("Check command for gamma")) ?? null;
+		await until(`gamma's Set up overlay at the ${width} width`, () => {
+			if (setupCard()) return true;
+			const hit = within(regions().main, "sf-btn-label").find((n) => n.text === "Set up");
+			if (hit) ctl("click", String(hit.rect[0] + hit.rect[2] / 2), String(hit.rect[1] + hit.rect[3] / 2));
+			ctl("wait", "300");
+			return false;
+		}, 10_000);
+		ctl("wait", "400");
+		shot(`${width}-setup`);
+		const form = setupCard();
+		expect(textOf(form)).toContain("Also links slash commands into omp's prompts folder, adds the project to kata and adds board lanes. Details: docs/files.md.");
+		for (const b of [...within(form, "sf-button"), ...within(form, "sf-input")]) {
+			const label = within(b, "sf-btn-label")[0];
+			if (!inside(b.rect, form.rect)) seen.push(`${width}-setup: ${label?.text ?? "field"} at ${b.rect} outside the overlay ${form.rect}`);
+			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-setup: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
+		}
+		for (const t of within(form, "sf-text")) if (!inside(t.rect, form.rect)) seen.push(`${width}-setup: text ${t.text ?? ""} at ${t.rect} outside the overlay ${form.rect}`);
+		ctl("key", "Escape");
+		await until("Set up's overlay gone", () => !setupCard(), 5_000);
 		// the settings, Tern's modal Settings window over the block (a prefs node in its layer): the rail's Settings
 		// (ordinary), the palette's Roundhouse: Settings (narrow, at 720 px, where the window takes nearly the block's width
 		// and turns its nav into an icon strip). The rail (or the dropdown), the page's head and the bar stay drawn behind

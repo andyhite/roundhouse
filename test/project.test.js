@@ -2,7 +2,7 @@
 // temp HOME and TMPDIR, and the fake kata (fakeKata in test/fake-loop-kata.js), all in-process on test/repo-world.js; only the usage
 // refusals run bin/roundhouse, which they reach before any command.
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, tempFolders } from "../src/project.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
@@ -118,6 +118,9 @@ test("setup: runs roundhouse init with the check in the checkout and lists the f
 	expect(r.json.output).toContain("wrote .roundhouse.json (check: bun test)");
 	expect(r.json.notes).toEqual(["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)"]);
 	expect(r.json.error).toBe(null);
+	expect(r.json.warnings).toEqual([]); // a clean setup: nothing wrong
+	expect(r.json.next).toEqual([expect.stringMatching(/^Commit \.kata\.toml/), expect.stringMatching(/^Make sure AGENTS\.md/), expect.stringMatching(/^File work as kata issues/), expect.stringContaining(`Add project (${eps})`)]);
+	expect(r.json.output).toContain(`4. Start the loop from Tern's Roundhouse block`); // the printed report is the same steps, numbered
 
 	const zeta = repo(join(code, "zeta")).dir;
 	writeFileSync(join(home, "fail-kata-init"), "");
@@ -141,6 +144,22 @@ test("setup: --project names the kata project; init's refusal of a name another 
 	r = await project("setup", api, "--check", "true", "--project", "api-two");
 	expect(r.json).toMatchObject({ ok: true, field: null, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
 	expect(Bun.TOML.parse(readFileSync(join(api, ".kata.toml"), "utf8")).project.name).toBe("api-two");
+});
+
+test("setup: with omp off PATH the answer lists a warning naming omp, apart from the next steps; a failed init lists neither", async () => {
+	const { w, home, code, repo, project } = fixture();
+	rmSync(join(w.bin, "omp"));
+	const mu = repo(join(code, "mu")).dir;
+	let r = await project("setup", mu, "--check", "bun test");
+	expect(r.code).toBe(0);
+	expect(r.json.warnings).toEqual(["Install omp, or put it on PATH."]);
+	expect(r.json.next).toHaveLength(4);
+	expect(r.json.output).toContain("1. Install omp, or put it on PATH.\n2. Commit .kata.toml");
+
+	const nu = repo(join(code, "nu")).dir;
+	writeFileSync(join(home, "fail-kata-init"), "");
+	r = await project("setup", nu, "--check", "bun test");
+	expect([r.json.warnings, r.json.next]).toEqual([[], []]);
 });
 
 test("setup: lists a tracked .gitignore init changes by its exact path, already dirty or not; an untouched dirty file isn't listed", async () => {

@@ -1159,7 +1159,7 @@ local function setup(state: any, cx: BlockCx, d: any)
 			openDialog(state, cx, d, PROJECT_FIELD)
 			return
 		end
-		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, error = err }
+		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, warnings = if data and data.warnings then data.warnings else {}, next = if data and data.next then data.next else {}, error = err }
 		pollNow()
 		if blocks[cx] then
 			cx:render()
@@ -1168,7 +1168,7 @@ local function setup(state: any, cx: BlockCx, d: any)
 end
 
 -- What Set up shows in its section: init running, its error, or the files it wrote, the defaults it chose (project setup's
--- notes: budget, push) and what to do next.
+-- notes: budget, push), its warnings and what to do next.
 local function setupNotes(run: any, dir: string): { any }
 	if run.busy then
 		return { tern.ui.text(tern.ui.span("Running roundhouse init…", "muted")) }
@@ -1192,6 +1192,15 @@ local function setupNotes(run: any, dir: string): { any }
 		end
 		for _, n in run.notes or {} do
 			table.insert(nodes, tern.ui.text(tern.ui.span(n)))
+		end
+		for _, w in run.warnings do
+			table.insert(nodes, tern.ui.text(tern.ui.span(w, "warning")))
+		end
+		if #run.next > 0 then
+			table.insert(nodes, tern.ui.text(tern.ui.span("Next:", "muted")))
+			for _, step in run.next do
+				table.insert(nodes, tern.ui.text(tern.ui.span(step)))
+			end
 		end
 	end
 	table.insert(nodes, tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "setup-done=" .. dir } }))
@@ -1316,6 +1325,7 @@ local function dialogOverlay(d: any): any
 		field("Check command", nil, "field", "text")
 		table.insert(body, keyed(tern.ui.text(tern.ui.span(if d.bound then "Project: the kata project .kata.toml binds." else "Project: the kata project whose issues this loop builds.", "muted")), "project-about"))
 		field("Project", nil, "project", "project", if d.bound then "Bound by .kata.toml" else nil)
+		table.insert(body, keyed(tern.ui.text(tern.ui.span("Also links slash commands into omp's prompts folder, adds the project to kata and adds board lanes. Details: docs/files.md.", "muted")), "outside"))
 		if d.error then
 			table.insert(body, keyed(tern.ui.text(tern.ui.span(d.error, "error")), "error"))
 		end
