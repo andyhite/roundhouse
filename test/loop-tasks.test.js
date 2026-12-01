@@ -4,7 +4,7 @@
 // test/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts): a task's
 // commands (`sh -c <command>`) are answered here through fx.programs.
 import { afterAll, describe, expect } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userConfigFile } from "../src/core.js";
 import { cli, fixture, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
@@ -138,7 +138,7 @@ describe("tasks", () => {
 	}, 60_000);
 
 	const BAD = [
-		["an unknown key", { t: { every: 3600, command: "x", issue: "y" } }, "tasks.t has unknown key issue"],
+		["an unknown key", { t: { every: 3600, command: "x", retries: "y" } }, "tasks.t has unknown key retries"],
 		["both triggers", { t: { every: 3600, at: "03:00", command: "x" } }, "tasks.t needs exactly one trigger, every or at"],
 		["neither trigger", { t: { command: "x" } }, "tasks.t needs exactly one trigger, every or at"],
 		["no action", { t: { every: 3600 } }, "tasks.t needs exactly one action: command"],
@@ -146,6 +146,13 @@ describe("tasks", () => {
 		["a bad name", { Tag_Release: { every: 3600, command: "x" } }, "tasks.Tag_Release: a task's name must be lowercase letters, digits and -"],
 		["a bad at", { t: { at: "25:00", command: "x" } }, 'tasks.t.at "25:00" must be "HH:MM"'],
 		["a short every", { t: { every: 59, command: "x" } }, "tasks.t.every 59 must be a whole number of seconds, 60 or more"],
+		["an issue without a title", { t: { every: 3600, issue: { body: "b" } } }, "tasks.t.issue.title must be the issue's title"],
+		["an issue with an unknown key", { t: { every: 3600, issue: { title: "x", assignee: "me" } } }, "tasks.t.issue has unknown key assignee"],
+		["an issue beside a command", { t: { every: 3600, command: "x", issue: { title: "x" } } }, "tasks.t has both command and issue"],
+		["an issue beside a timeout", { t: { every: 3600, timeout: 60, issue: { title: "x" } } }, "tasks.t.timeout can't be set beside issue"],
+		["an issue beside a worktree", { t: { every: 3600, worktree: true, issue: { title: "x" } } }, "tasks.t.worktree can't be set beside issue"],
+		["an issue with a bad priority", { t: { every: 3600, issue: { title: "x", priority: 5 } } }, "tasks.t.issue.priority 5 must be a whole number from 0 to 4"],
+		["an issue with bad labels", { t: { every: 3600, issue: { title: "x", labels: ["ok", " "] } } }, "tasks.t.issue.labels must be a list of labels"],
 	];
 	test("each invalid shape stops the loop at startup and is refused by roundhouse config set, naming the key and the file", async () => {
 		for (const [what, tasks, said] of BAD) {
@@ -192,5 +199,74 @@ describe("tasks", () => {
 		fx.answers.tag = () => ({ code: 3, out: "", err: "", signal: null, timedOut: false });
 		expect(await cli(fx, ["task", "run", "tag-release", "--force"])).toMatchObject({ code: 1, err: "task tag-release failed: it exited 3\n" });
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8"))).toMatchObject({ ok: false, code: 3 });
+	}, 60_000);
+
+	// A task that files an issue: its issues (task.name meta) and the generator the loop launches on them.
+	const issues = (fx) => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+	const RELEASE = { every: 3600, issue: { title: "Cut a release", body: "Tag main and write the notes.", priority: 1, labels: ["release", "docs"] } };
+	const filed = (fx) => Object.values(issues(fx)).filter((i) => i.metadata?.["task.name"] === "cut-release");
+
+	test("a due issue task files one issue as roundhouse with its title, body, priority and labels, and the loop launches a generator on it", async () => {
+		const fx = await world({ "cut-release": RELEASE });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+		fx.ran("cut-release", fx.clock.now() - 2 * DAY);
+		const loop = startLoop(fx);
+		await waitFor(fx, "its generator", () => existsSync(fx.f("omp-s1.argv")));
+		expect(filed(fx)).toMatchObject([{ short_id: "s1", title: "Cut a release", body: "Tag main and write the notes.", priority: 1, labels: ["release", "docs"], author: "roundhouse", metadata: { "task.name": "cut-release" } }]);
+		expect(loop.out).toContain("✓ task cut-release passed: filed s1");
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: true, skipped: false, issue: "s1" });
+		fx.release("s1");
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("while its issue is open the next occurrence files nothing and the feed names it; once it is closed the next occurrence files a new one", async () => {
+		const fx = await world({ "cut-release": RELEASE });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+		// an earlier occurrence's issue, held so no generator takes it
+		setKata(fx, (s) => { s.issues.t1 = { short_id: "t1", title: "Cut a release", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "task.name": "cut-release", "intake.done": "done", "work.status": "blocked", "work.attention": "needs-human" } }; });
+		fx.ran("cut-release", fx.clock.now() - 2 * DAY);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the skip", () => loop.out.includes("task cut-release: skipped (t1 is still open)"));
+		await waitFor(fx, "the next occurrence, skipped too", () => loop.out.split("is still open").length > 2, 180_000);
+		expect(filed(fx).map((i) => i.short_id)).toEqual(["t1"]);
+		expect(hook(fx)).toEqual([]);
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: true, skipped: true, reason: "t1 is still open" });
+		setKata(fx, (s) => { s.issues.t1.status = "closed"; });
+		await waitFor(fx, "a new issue and its generator", () => existsSync(fx.f("omp-s2.argv")), 180_000);
+		expect(filed(fx).map((i) => i.short_id)).toEqual(["t1", "s2"]);
+		fx.release("s2");
+		await stopped(fx, loop);
+	}, 300_000);
+
+	test("an if exiting 1 files nothing; once it passes, one issue is filed", async () => {
+		const fx = await world({ "cut-release": { ...RELEASE, if: "commits-since-tag" } });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+		fx.answers["commits-since-tag"] = () => ({ code: 1, out: "", err: "", signal: null, timedOut: false });
+		fx.ran("cut-release", fx.clock.now() - 2 * DAY);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the skip", () => loop.out.includes("task cut-release: skipped (its if exited 1)"));
+		expect(filed(fx)).toEqual([]);
+		expect(fx.count("kata.log", /^create\b/)).toBe(0);
+		expect(ran(fx, "commits-since-tag")[0]).toMatchObject({ cwd: fx.wt("cut-release"), task: "cut-release" });
+		fx.answers["commits-since-tag"] = () => ok();
+		await waitFor(fx, "the issue, once the if passes", () => filed(fx).length === 1, 180_000);
+		fx.release("s1");
+		await stopped(fx, loop);
+	}, 300_000);
+
+	test("roundhouse task run files the issue and prints its id; a second run skips naming it; a failed kata create is a failed run", async () => {
+		const fx = await world({ "cut-release": RELEASE });
+		expect(await cli(fx, ["task", "run", "cut-release"])).toMatchObject({ code: 0, out: "filed s1\ntask cut-release passed\n" });
+		expect(filed(fx)).toMatchObject([{ short_id: "s1", author: "roundhouse" }]);
+		expect(await cli(fx, ["task", "run", "cut-release"])).toMatchObject({ code: 0, out: "task cut-release: skipped (s1 is still open)\n" });
+		expect(filed(fx).length).toBe(1);
+		setKata(fx, (s) => { s.issues.s1.status = "closed"; });
+		const real = fx.loopRun;
+		fx.loopRun = (cmd, opts) => (cmd[0].endsWith("kata") && cmd.includes("create") ? Promise.resolve({ code: 1, out: "", err: "kata is down", signal: null, timedOut: false }) : real(cmd, opts));
+		const failed = await cli(fx, ["task", "run", "cut-release"]);
+		expect(failed).toMatchObject({ code: 1 });
+		expect(failed.err).toContain("task cut-release failed:");
+		expect(failed.err).toContain("kata is down");
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false });
 	}, 60_000);
 });

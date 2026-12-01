@@ -713,9 +713,10 @@ export const dur = (ms) => {
 // board: { columns, doneDays } merged over BOARD one level (columns replace as a whole): the Board tab's columns, each
 // { title, statuses } holding the cards of those work.statuses (STATUSES; a status in one column at most, in none: not on
 // the board), and how many days back Done and the Issues tab's closed control reach (0 to 30; 0 removes both).
-// tasks: { <name>: { every | at, command, if?, timeout? } } (name [a-z0-9-]+): what a running loop runs on a schedule,
+// tasks: { <name>: { every | at, command | issue, if?, timeout? } } (name [a-z0-9-]+): what a running loop runs on a schedule,
 // headless at main (src/tasks.js, docs/tasks.md): every N seconds (60 or more) or at "HH:MM" local time once a day, the
-// command with sh -c, skipped when if exits non-zero, timeout seconds (default 600) before TERM then KILL. Project-only.
+// command with sh -c, skipped when if exits non-zero, timeout seconds (default 600) before TERM then KILL; or issue:
+// { title, body?, priority? (0 to 4), labels? }, an issue filed for an agent (no timeout of its own: the default bounds if). Project-only.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "board", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
@@ -893,25 +894,42 @@ function sourceProblem(s) {
 	return null;
 }
 // Why tasks (above) is refused, or null: every problem of every task, each naming its key.
-const TASK_NAME = /^[a-z0-9-]+$/, TASK_KEYS = ["every", "at", "command", "if", "timeout"];
+const TASK_NAME = /^[a-z0-9-]+$/, TASK_KEYS = ["every", "at", "command", "issue", "if", "timeout"], ISSUE_KEYS = ["title", "body", "priority", "labels"];
+function issueProblem(at, v) {
+	if (!isObject(v)) return `${at}.issue must be an object with a title, and optionally body, priority and labels`;
+	const out = [], extra = Object.keys(v).filter((k) => !ISSUE_KEYS.includes(k));
+	if (extra.length) out.push(`${at}.issue has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only title, body, priority and labels`);
+	if (typeof v.title !== "string" || !v.title.trim()) out.push(`${at}.issue.title must be the issue's title (a non-blank string)`);
+	if ("body" in v && typeof v.body !== "string") out.push(`${at}.issue.body must be a string`);
+	if ("priority" in v && !(Number.isInteger(v.priority) && v.priority >= 0 && v.priority <= 4)) out.push(`${at}.issue.priority ${JSON.stringify(v.priority)} must be a whole number from 0 to 4`);
+	if ("labels" in v && !(Array.isArray(v.labels) && v.labels.every((l) => typeof l === "string" && l.trim()))) out.push(`${at}.issue.labels must be a list of labels (non-blank strings)`);
+	return out.join("; ") || null;
+}
 function tasksProblem(t) {
 	if (t == null) return null;
-	if (!isObject(t)) return "tasks must be an object of named tasks, each { every or at, command }";
+	if (!isObject(t)) return "tasks must be an object of named tasks, each { every or at, command or issue }";
 	const out = [];
 	const command = (v) => typeof v === "string" && Boolean(v.trim());
 	for (const [name, x] of Object.entries(t)) {
 		const at = `tasks.${name}`;
 		if (!TASK_NAME.test(name)) { out.push(`${at}: a task's name must be lowercase letters, digits and -`); continue; }
-		if (!isObject(x)) { out.push(`${at} must be an object with every or at, and command`); continue; }
-		const extra = Object.keys(x).filter((k) => !TASK_KEYS.includes(k));
-		if (extra.length) out.push(`${at} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only every, at, command, if and timeout`);
+		if (!isObject(x)) { out.push(`${at} must be an object with every or at, and command or issue`); continue; }
+		// worktree is no key yet (a command that commits needs it), so only beside issue is it named for what it is
+		const extra = Object.keys(x).filter((k) => !TASK_KEYS.includes(k) && !("issue" in x && k === "worktree"));
+		if (extra.length) out.push(`${at} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only every, at, command, issue, if and timeout`);
 		if (("every" in x) === ("at" in x)) out.push(`${at} needs exactly one trigger, every or at`);
 		if ("every" in x && !(Number.isInteger(x.every) && x.every >= 60)) out.push(`${at}.every ${JSON.stringify(x.every)} must be a whole number of seconds, 60 or more`);
 		if ("at" in x && !(typeof x.at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.at))) out.push(`${at}.at ${JSON.stringify(x.at)} must be "HH:MM", 24-hour local time`);
-		if (!("command" in x)) out.push(`${at} needs exactly one action: command`);
-		else if (!command(x.command)) out.push(`${at}.command must be a command (sh -c)`);
+		if ("command" in x && "issue" in x) out.push(`${at} has both command and issue: exactly one action`);
+		else if (!("command" in x) && !("issue" in x)) out.push(`${at} needs exactly one action: command or issue`);
+		if ("command" in x && !command(x.command)) out.push(`${at}.command must be a command (sh -c)`);
+		if ("issue" in x) {
+			const why = issueProblem(at, x.issue);
+			if (why) out.push(why);
+			for (const k of ["timeout", "worktree"]) if (k in x) out.push(`${at}.${k} can't be set beside issue: an issue is filed, nothing runs for it`);
+		}
 		if ("if" in x && !command(x.if)) out.push(`${at}.if must be a command (sh -c)`);
-		if ("timeout" in x && !(Number.isFinite(x.timeout) && x.timeout > 0)) out.push(`${at}.timeout ${JSON.stringify(x.timeout)} must be a positive number of seconds`);
+		if ("timeout" in x && !("issue" in x) && !(Number.isFinite(x.timeout) && x.timeout > 0)) out.push(`${at}.timeout ${JSON.stringify(x.timeout)} must be a positive number of seconds`);
 	}
 	return out.join("; ") || null;
 }

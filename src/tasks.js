@@ -1,5 +1,5 @@
 // A project's tasks (docs/tasks.md): .roundhouse.json's tasks, each a command a running loop runs on a schedule (every N
-// seconds, or at HH:MM local time once a day), beside admission and in no session slot. A run is headless: `if` (when
+// seconds, or at HH:MM local time once a day), beside admission and in no session slot, or an issue it files for an agent.
 // set) and the command run with sh -c in the task's own pristine worktree detached at main's sha (<worktrees>/.task-<name>,
 // made and reset as .main-check is: src/worktrees.js pristine), never the main checkout, with ROUNDHOUSE_TASK and
 // ROUNDHOUSE_MAIN_SHA set. `if` exiting non-zero skips the run (not a failure). The command past its timeout is TERMed,
@@ -9,7 +9,9 @@
 // Each task's record is tasks/<name>.json in .git/roundhouse: { seen (when a loop first saw it), started, ended, ok,
 // skipped, code, reason, tail }. A task is due at the first occurrence after its last run's start that isn't inside that
 // run (an occurrence while it ran is skipped); never run, at the first after `seen`. So a loop started after missed
-// occurrences runs it once, however many it missed.
+// occurrences runs it once, however many it missed. An issue task (action `issue`) files that issue as roundhouse with metadata task.name instead of running
+// a command, after its `if` (when set) passes, and files no other while an open issue with that task.name exists (the
+// occurrence is skipped, naming it): the loop's intake then admits it like any issue. Its record gets the issue's id.
 // makeTasks is the loop's part (src/loop.js); main is `roundhouse task run <name> [--force]`; taskRows is status's.
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -56,14 +58,14 @@ async function changes(wt, sha, run) {
 
 // One run of task name, by the rules above. Returns { outcome: "pass" | "skip" | "fail" | "busy", reason, output, rec }
 // (busy: another run of it holds its lock; nothing ran or was recorded). started() is called once it holds the lock.
-// deps: statusDir, wtDir, env, sh, run, must, pristine (src/worktrees.js), flock, clock { now, setTimeout, clearTimeout },
-// signal (aborts what runs: the loop's detach).
-export async function runTask(name, task, { force = false, statusDir, wtDir, env, sh = "sh", run, must, pristine, flock, clock, signal, started = () => {} }) {
+// deps: statusDir, wtDir, env, sh, run, must, kata(args) (one kata call as roundhouse, its stdout), pristine (src/worktrees.js),
+// flock, clock { now, setTimeout, clearTimeout }, signal (aborts what runs: the loop's detach).
+export async function runTask(name, task, { force = false, statusDir, wtDir, env, sh = "sh", run, must, kata, pristine, flock, clock, signal, started = () => {} }) {
 	mkdirSync(dirOf(statusDir), { recursive: true, mode: 0o700 });
 	const lock = await flock(join(dirOf(statusDir), `${name}.lock`));
 	if (lock.code === 75) return { outcome: "busy" };
 	const start = clock.now(), output = [], seen = taskRecord(statusDir, name)?.seen;
-	let outcome = "fail", reason = null, code = null;
+	let outcome = "fail", reason = null, code = null, issue = null;
 	started();
 	const attempt = async () => {
 		if (lock.code !== 0) throw new Error(`couldn't take its lock: ${lock.error ?? `exit ${lock.code}`}`);
@@ -82,6 +84,11 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 				return { ...r, timedOut };
 			} finally { clock.clearTimeout(timer); signal?.removeEventListener("abort", cut); }
 		};
+		if (task.issue) {
+			const open = JSON.parse(await kata(["list", "--status", "open", "--meta", `task.name=${name}`, "--limit", "0", "--json"]));
+			const held = (open.issues ?? open)[0];
+			if (held) { outcome = "skip"; reason = `${held.short_id} is still open`; return; }
+		}
 		if (task.if && !force) {
 			const r = await exec(task.if);
 			if (r.code || r.timedOut) {
@@ -90,6 +97,18 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 				reason = r.timedOut ? `its if timed out after ${task.timeout} s` : `its if exited ${r.code}`;
 				return;
 			}
+		}
+		if (task.issue) {
+			const i = task.issue;
+			// --force-new: kata refuses a title like a closed earlier issue's, and a recurring task re-files its own; no priority is
+			// "none", which intake sets as it does for any issue
+			const made = JSON.parse(await kata(["create", ...(i.body ? [`--body=${i.body}`] : []), ...(i.labels ?? []).flatMap((l) => ["--label", l]),
+				"--priority", String(i.priority ?? "none"), "--meta", `task.name=${name}`, "--force-new", "--json", "--", i.title]));
+			issue = made.issue.short_id;
+			output.push(`filed ${issue}`);
+			code = 0;
+			outcome = "pass";
+			return;
 		}
 		const r = await exec(task.command);
 		code = r.code;
@@ -107,7 +126,7 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 	};
 	try { await attempt(); } catch (e) { reason = e.message; } finally { lock.release?.(); }
 	const tail = output.join("\n").split("\n").slice(-20).join("\n").slice(-2000);
-	const rec = { ...(seen != null && { seen }), started: start, ended: clock.now(), ok: outcome !== "fail", skipped: outcome === "skip", code, reason, tail };
+	const rec = { ...(seen != null && { seen }), started: start, ended: clock.now(), ok: outcome !== "fail", skipped: outcome === "skip", code, reason, tail, ...(issue && { issue }) };
 	try { save(statusDir, name, rec); } catch (e) { reason = `${reason ? `${reason}; ` : ""}its record couldn't be saved: ${e.message}`; }
 	return { outcome, reason, output: output.join("\n"), rec };
 }
@@ -115,9 +134,9 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 // The loop's part: called once with the tasks configured. pass() starts every task due now and sets a timer for the next
 // due one; it starts none while draining (and sets no timer). running() says whether a run is in flight (a drain waits for
 // it); stop() aborts them (a detach). A task whose lock a hand-run holds is asked again a minute later.
-//   tasks: config.tasks; statusDir, wtDir, env, sh, run, must, pristine, flock: as runTask's; time: the loop's clock;
+//   tasks: config.tasks; statusDir, wtDir, env, sh, run, must, kata, pristine, flock: as runTask's; time: the loop's clock;
 //   cleanups: the loop's exit cleanups; say, alert, clock, dim, green: the feed; draining(), gone(); finishIfDone().
-export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, pristine, flock, time, cleanups, say, alert, clock, dim, green, draining, gone, finishIfDone }) {
+export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, pristine, flock, time, cleanups, say, alert, clock, dim, green, draining, gone, finishIfDone }) {
 	const names = Object.keys(tasks), busy = new Map(), retry = new Map(); // name -> its AbortController; name -> when to ask again
 	for (const n of names) if (!taskRecord(statusDir, n)) save(statusDir, n, { seen: time.now() }); // first due one every (or at) from now
 	let timer = null;
@@ -135,12 +154,12 @@ export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, pristin
 		const stop = new AbortController();
 		busy.set(name, stop);
 		try {
-			const r = await runTask(name, tasks[name], { statusDir, wtDir, env, sh, run, must, pristine, flock, clock: time, signal: stop.signal, started: () => say(dim(`${clock()}  task ${name}: started`)) });
+			const r = await runTask(name, tasks[name], { statusDir, wtDir, env, sh, run, must, kata, pristine, flock, clock: time, signal: stop.signal, started: () => say(dim(`${clock()}  task ${name}: started`)) });
 			if (gone()) return;
 			if (r.outcome === "busy") retry.set(name, time.now() + 60_000);
 			else retry.delete(name);
 			if (r.outcome === "skip") say(`${clock()}  task ${name}: skipped (${r.reason})`);
-			else if (r.outcome === "pass") say(`${clock()}  ${green("✓")} task ${name} passed`);
+			else if (r.outcome === "pass") say(`${clock()}  ${green("✓")} task ${name} passed${r.rec.issue ? `: filed ${r.rec.issue}` : ""}`);
 			else if (r.outcome === "fail") alert(`task ${name} failed: ${r.reason}`);
 		} finally {
 			busy.delete(name);
@@ -181,9 +200,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (!task) { stderr(`roundhouse task: no task ${JSON.stringify(name)} in ${join(root, ".roundhouse.json")}${config.tasks ? `: it has ${Object.keys(config.tasks).join(", ")}` : ""}.`); return 2; }
 	const bound = (cmd, opts = {}) => run(cmd, { cwd: root, env, ...opts });
 	const { must } = commands(bound);
+	const author = { ...env, KATA_AUTHOR: "roundhouse" };
+	delete author.KATA_TEAMMATE;
+	const kata = (a) => must(["kata", ...a], { env: author });
 	const wtDir = resolve(root, config.worktrees);
 	const { pristine } = makeWorktrees({ config, root, common, wtDir, tool: resolve(import.meta.dir, ".."), run: bound, must, syncMain: async () => {}, warn: stderr, env });
-	const r = await runTask(name, task, { force: argv.includes("--force"), statusDir: join(common, "roundhouse"), wtDir, env, run: bound, must, pristine, flock, clock });
+	const r = await runTask(name, task, { force: argv.includes("--force"), statusDir: join(common, "roundhouse"), wtDir, env, run: bound, must, kata, pristine, flock, clock });
 	if (r.outcome === "busy") { stderr(`roundhouse task: ${name} is running now (the loop's run, or another roundhouse task run); nothing ran.`); return 1; }
 	if (r.output) stdout(r.output);
 	if (r.outcome === "fail") { stderr(`task ${name} failed: ${r.reason}`); return 1; }

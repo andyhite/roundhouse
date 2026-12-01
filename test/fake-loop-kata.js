@@ -227,17 +227,17 @@ export async function kataCall(argv, env) {
 			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: opt("-m") ?? opt("--body"), created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 			// create: real kata refuses a title like an existing issue's, closed ones included, unless --force-new; here
 			// "like" is the same words but the last (the repair issues' SHA). A source mirror (--label source, roundhouse
-			// sync's) or a child (--parent, as you plan a mirror) is filed for real, a mirror's idempotency key returning the
-			// issue it filed; any other create only answers fix1.
+			// sync's), a child (--parent, as you plan a mirror) or a task's issue (--meta task.name=…) is filed for real, an
+			// idempotency key returning the issue it filed; any other create only answers fix1.
 			case "create": {
 				const stem = (t) => t.split(" ").slice(0, -1).join(" ");
 				const dup = !("--force-new" in flags) && all.find((x) => stem(x.title) === stem(id));
 				if (dup) return { code: 5, out, err: JSON.stringify({ error: { kind: "conflict", code: "duplicate_candidates", data: { candidates: [{ short_id: dup.short_id, title: dup.title }] } } }) };
 				const labels = (flags["--label"] ?? []).flatMap((v) => v.split(","));
-				if (!labels.includes("source") && !("--parent" in flags)) { print({ issue: { short_id: "fix1" } }); break; }
+				if (!labels.includes("source") && !("--parent" in flags) && !(flags["--meta"] ?? []).some((m) => m.startsWith("task.name="))) { print({ issue: { short_id: "fix1" } }); break; }
 				const key = opt("--idempotency-key"), had = key && all.find((x) => x.idempotency === key);
 				if (had) { print({ issue: had }); break; }
-				const issue = { short_id: `s${all.length + 1}`, title: id, body: opt("--body") ?? "", status: "open", labels, labelBy: Object.fromEntries(labels.map((l) => [l, author])), owner: null,
+				const issue = { short_id: `s${all.length + 1}`, title: id, author, body: opt("--body") ?? "", status: "open", labels, labelBy: Object.fromEntries(labels.map((l) => [l, author])), owner: null,
 					priority: opt("--priority") === "none" ? null : Number(opt("--priority") ?? 2), created_at: "2026-01-03T00:00:00Z", idempotency: key ?? null,
 					metadata: Object.fromEntries((flags["--meta"] ?? []).map((m) => [m.slice(0, m.indexOf("=")), m.slice(m.indexOf("=") + 1)])), ...("--parent" in flags ? { parent: opt("--parent") } : {}) };
 				s.issues[issue.short_id] = issue;

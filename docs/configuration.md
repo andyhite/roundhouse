@@ -142,14 +142,14 @@ A column without a title or with no statuses, an unknown status, a status in two
 An object of named tasks; a name is lowercase letters, digits and `-`. Each has:
 
 - exactly one trigger: `every` (whole seconds, 60 or more) or `at` (`"HH:MM"`, 24-hour local time, once a day);
-- exactly one action: `command` (a non-blank string, run with `sh -c`);
-- optionally `if` (a non-blank command: exit 0 runs this occurrence, any other exit skips it, which is not a failure) and `timeout` (positive seconds, default 600: past it the command gets TERM, then KILL 10 s later, to its process group, as a check does).
+- exactly one action: `command` (a non-blank string, run with `sh -c`) or `issue` (an issue filed for an agent: `{ "title": "<text>", "body": "<text>", "priority": 0-4, "labels": ["<label>", …] }`; `title` is required, `body` defaults to none, `priority` to none, which intake fills as for any issue, and `labels` to none);
+- optionally `if` (a non-blank command: exit 0 runs this occurrence, any other exit skips it, which is not a failure) and `timeout` (positive seconds, default 600: past it the command gets TERM, then KILL 10 s later, to its process group, as a check does). `timeout` and `worktree` are refused beside `issue`; its `if` is bound by the default 600 s.
 
 ```json
 { "tasks": { "nightly-report": { "at": "03:00", "command": "scripts/report", "timeout": 120 } } }
 ```
 
-Any other key, both triggers or neither, a missing or blank `command`, a bad name, a bad `at` or `every`, and `tasks` in the user config stop the loop at startup and are refused by `roundhouse config set`, naming the key and the file. [Tasks](tasks.md) says when each runs, what a headless command may do, and `roundhouse task run`.
+Any other key, both triggers or neither, neither or both of `command` and `issue`, an `issue` without a `title` or with an unknown key or a bad `priority`, `labels` or `body`, `timeout` or `worktree` beside `issue`, a missing or blank `command`, a bad name, a bad `at` or `every`, and `tasks` in the user config stop the loop at startup and are refused by `roundhouse config set`, naming the key and the file. [Tasks](tasks.md) says when each runs, what a headless command may do, what an `issue` task files, and `roundhouse task run`.
 
 ### Notes on `route` and `checks`
 

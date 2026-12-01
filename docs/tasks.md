@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-A task is a command the running loop runs for a project on a schedule: a nightly report, a cleanup, a release tag. You set it in `.roundhouse.json`'s [`tasks`](configuration.md#tasks):
+A task is a command the running loop runs for a project on a schedule, or an issue it files for an agent: a nightly report, a cleanup, a release tag, a release's notes. You set it in `.roundhouse.json`'s [`tasks`](configuration.md#tasks):
 
 ```json
 {
@@ -12,6 +12,32 @@ A task is a command the running loop runs for a project on a schedule: a nightly
   }
 }
 ```
+
+## An issue for an agent
+
+Work that needs judgment each time (release notes, a dependency review) goes to an agent: give the task an `issue` action instead of a `command`:
+
+```json
+{
+  "tasks": {
+    "cut-release": {
+      "at": "09:00",
+      "if": "test \"$(git rev-list --count \"$(git describe --tags --abbrev=0)..HEAD\")\" -gt 0",
+      "issue": {
+        "title": "Cut a release",
+        "body": "Tag main with the next version and write the release notes from the commits since the last tag.",
+        "priority": 2,
+        "labels": ["release"]
+      }
+    }
+  }
+}
+```
+
+- `title` is required; `body`, `priority` (0 to 4) and `labels` are optional. A missing `priority` is set by intake like any issue's. There is no templating: the text is filed as written. `timeout` and `worktree` are refused beside `issue`.
+- When the task is due, and its `if` (when set) exits 0, the loop files the issue as `roundhouse` with the metadata `task.name` set to the task's name. Intake admits it and the loop works it like any other issue, so a generator builds it and an evaluator checks it. The example's `if` passes only when `main` has commits since the last tag.
+- While an issue with that `task.name` is open, the task files no other: the occurrence is skipped, and the feed names the open issue (`task cut-release: skipped (7tr5 is still open)`). Once it is closed, the next occurrence files a new one.
+- The run is recorded as a command's is: it passes when the issue was filed (the record and the feed's `✓ task <name> passed: filed <id>` name it), and a failed `kata create` is a failed run. `if` runs in the task's worktree as a command task's does, bound by the default 600 s.
 
 ## When a task runs
 

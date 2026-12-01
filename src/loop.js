@@ -483,7 +483,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const sourcePass = config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
 		announceMirror, say, clock, yellow, red, draining: isDraining, gone, round }).pass;
 	// With tasks configured: each runs when due, the ones missed while no loop ran once at startup (src/tasks.js).
-	const tasks = config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, pristine, flock, time, cleanups: handle.cleanups,
+	const tasks = config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a) => kataDo(a, "roundhouse"), pristine, flock, time, cleanups: handle.cleanups,
 		say, alert, clock, dim, green, draining: isDraining, gone, finishIfDone }) : null;
 
 	// ── tabs ────────────────────────────────────────────────────────────────────────────────────

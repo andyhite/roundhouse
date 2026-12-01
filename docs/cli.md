@@ -116,7 +116,7 @@ A running loop runs the same reconcile itself, at startup and every `source.ever
 
 ### `roundhouse task`
 
-`roundhouse task run <name>` runs one task now, from the main checkout's `.roundhouse.json`, whether or not a loop runs, by the same rules as a scheduled run ([Tasks](tasks.md)): its `if` first (`--force` skips it), then its command, headless in the task's own worktree at `main`'s sha. It prints the output, then `task <name> passed` or `task <name>: skipped (<why>)` and exits 0, or `task <name> failed: <reason>` on stderr and exits 1. A name the config doesn't have, or bad arguments, exit 2. While another run of the task holds its lock (the loop's, or another `roundhouse task run`), it runs nothing and exits 1. The run is recorded as a scheduled one is, so the task is next due counting from it.
+`roundhouse task run <name>` runs one task now, from the main checkout's `.roundhouse.json`, whether or not a loop runs, by the same rules as a scheduled run ([Tasks](tasks.md)): its `if` first (`--force` skips it), then its command, headless in the task's own worktree at `main`'s sha. It prints the output, then `task <name> passed` or `task <name>: skipped (<why>)` and exits 0, or `task <name> failed: <reason>` on stderr and exits 1. For an `issue` task it files the issue as `roundhouse` and prints `filed <id>`, or skips naming the open issue that task already filed. A name the config doesn't have, or bad arguments, exit 2. While another run of the task holds its lock (the loop's, or another `roundhouse task run`), it runs nothing and exits 1. The run is recorded as a scheduled one is, so the task is next due counting from it.
 
 ### `roundhouse approve`
 
