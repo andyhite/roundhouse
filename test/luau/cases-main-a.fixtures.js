@@ -37,7 +37,7 @@ function overview(o = {}) {
 		times: { full: { last20: { runs: 20, median: 360_000, wait: 45_000 }, before20: { runs: 20, median: 240_000, wait: 45_000 }, slower: true } },
 		budget: { run: { spentText: noBudget, limit: null, state: "no limit" }, issues: { a3: { spentText: noBudget, limit: null, state: "no limit" } } },
 	});
-	const betaStatus = good({ slots: 2, running: !o.betaStopped, idle: { slots: 2, reason: "nothing is ready" }, times: { full: { last20: { runs: 10, median: 120_000, wait: 45_000 }, slower: false } },
+	const betaStatus = good({ slots: 2, running: !o.betaStopped, idle: { slots: o.beta ? 1 : 2, reason: "nothing is ready" }, times: { full: { last20: { runs: 10, median: 120_000, wait: 45_000 }, slower: false } },
 		active: o.beta ? [{ runId: "b1", id: "b1", role: "generator", title: "Fresh session", state: "running", start: NOW }] : [] });
 	const gammaStatus = good({ running: false, slots: null, main: {}, unreadable: ["/r/gamma/.git/roundhouse/runs/torn.json"] });
 	const alpha = repo("alpha", alphaStatus, { feed: o.feed ? [feedEntry(3, "ok", "a0 reached main"), feedEntry(4, "info", "14:06  a1: handoff written", "a1")] : [] });

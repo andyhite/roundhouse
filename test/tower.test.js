@@ -87,7 +87,8 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(texts(alpha)).toEqual([
 		"looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"running generator a1 First no recorded activity 5m $1.50",
-		"2 idle held back: Fourth waits for First (same files)", // two free slots, one row; the held issue has none
+		"idle held back: Fourth waits for First (same files)", // two free slots, a row each; the held issue has none, the hold shows on the first
+		"idle free",
 		"recovery generator a3 tab vanished 0m",
 	]);
 	// looks stuck is a failure (error), not a wait for you; the idle row is disabled with its reason,
@@ -96,10 +97,11 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(alpha.rows[0].cells[0]).toEqual({ dot: "error", text: "looks stuck" });
 	expect(rowOf("run r1").cells[4]).toEqual({ text: "First", title: "First" });
 	const held = "held back: Fourth waits for First (same files)";
-	expect(rowOf(`idle ${a.dir}`)).toMatchObject({ disabled: `2 free slots: ${held}`, cells: [{ dot: "muted", text: "2 idle" }, "", "", "", { text: held, title: held }, "", "", ""] });
+	expect(rowOf(`idle ${a.dir} 1`)).toMatchObject({ disabled: `A free slot: ${held}`, cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: held, title: held }, "", "", ""] });
+	expect(rowOf(`idle ${a.dir} 2`)).toMatchObject({ disabled: "A free slot", cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: "free" }, "", "", ""] });
 	expect(alpha.rows.some((x) => x.id.startsWith("wait "))).toBe(false); // no row for the held issue
 	expect(rowOf("run r3").cells[4]).toEqual({ text: "tab vanished", title: "tab vanished" });
-	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir}`]);
+	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir} 1`, `idle ${a.dir} 2`]);
 	const projects = [`project ${a.dir}`, `project ${b.dir}`];
 	expect(Object.keys(v.ids).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
 	expect(Object.keys(v.keys.rows).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
@@ -113,7 +115,8 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(grouped(v, v.rows)).toEqual([
 		"alpha: looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"alpha: running generator a1 First no recorded activity 5m $1.50",
-		"alpha: 2 idle held back: Fourth waits for First (same files)",
+		"alpha: idle held back: Fourth waits for First (same files)",
+		"alpha: idle free",
 		"alpha: recovery generator a3 tab vanished 0m",
 		"beta: running generator b1 Left over no recorded activity 0m ?",
 	]);
@@ -248,10 +251,10 @@ test("held-back issues have no rows: free slots they leave empty say so in the i
 		return section.rows.find((r) => r.id.startsWith("idle ")) ?? null;
 	};
 	// one hold: named whole; several: counted, the tooltip lists each
-	expect(idleOf({ slots: 1, reason: null }, [wait("a2", "Second")])).toMatchObject({ disabled: "A free slot: held back: Second waits for First (same files)", cells: [{ text: "1 idle" }, "", "", "", { text: "held back: Second waits for First (same files)" }, "", "", ""] });
+	expect(idleOf({ slots: 1, reason: null }, [wait("a2", "Second")])).toMatchObject({ disabled: "A free slot: held back: Second waits for First (same files)", cells: [{ text: "idle" }, "", "", "", { text: "held back: Second waits for First (same files)" }, "", "", ""] });
 	const many = idleOf({ slots: 2, reason: null }, [wait("a2", "Second"), wait("a3", "Third", { why: "linked in kata" }), wait("a4", "Fourth")]);
 	expect(many.cells[4].text).toBe("3 held back");
-	expect(many.disabled).toBe("2 free slots, held back:\nSecond waits for First (same files)\nThird waits for First (linked in kata)\nFourth waits for First (same files)");
+	expect(many.disabled).toBe("A free slot, held back:\nSecond waits for First (same files)\nThird waits for First (linked in kata)\nFourth waits for First (same files)");
 	// a loop that predates titles names the ids
 	expect(idleOf({ slots: 1, reason: null }, [{ id: "a2", with: "a1", why: "same files" }]).cells[4].text).toBe("held back: a2 waits for a1 (same files)");
 	// another reason keeps its own words; no hold and nothing ready is the loop's "nothing is ready"; neither says "held back"
@@ -259,6 +262,22 @@ test("held-back issues have no rows: free slots they leave empty say so in the i
 	expect(idleOf({ slots: 1, reason: "nothing is ready" }, []).cells[4].text).toBe("nothing is ready");
 	// every slot busy: the loop reports no idle slots, and the held issue appears in no row
 	expect(idleOf(null, [wait("a2", "Second")])).toBeNull();
+});
+
+test("each free slot is its own muted placeholder after the busy ones, on the project's card too; a loop with none free has none", () => {
+	const status = (busy) => ({ running: true, slots: 4, main: { status: "ok" }, pending: [], verify: { concurrent: 1, holders: [], waiting: [] },
+		active: Array.from({ length: busy }, (_, i) => ({ runId: `r${i}`, id: `a${i}`, title: `Issue ${i}`, start: 0 })), idle: busy < 4 ? { slots: 4 - busy, reason: "nothing is ready" } : null });
+	const section = (busy) => towerView([{ dir: "/alpha", name: "alpha", status: status(busy) }], 1_000).sections[0];
+	const one = section(1);
+	expect(one.rows.map((r) => r.id)).toEqual(["run r0", "idle /alpha 1", "idle /alpha 2", "idle /alpha 3"]);
+	expect(one.card.sessions).toEqual(["run r0", "idle /alpha 1", "idle /alpha 2", "idle /alpha 3"]);
+	for (const r of one.rows.slice(1)) {
+		// a placeholder: muted, no issue, cost or age, nothing selects it
+		expect(r).toMatchObject({ disabled: expect.any(String), cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: "nothing is ready" }, "", "", ""], agent: { name: "idle", status: "idle" } });
+		expect(r.agent.stats).toBeUndefined();
+	}
+	expect(section(4).rows.map((r) => r.id)).toEqual(["run r0", "run r1", "run r2", "run r3"]);
+	expect(section(4).card.sessions).toEqual(["run r0", "run r1", "run r2", "run r3"]);
 });
 
 test("a repo whose state can't be read names the file or the error; the others still show", async () => {
@@ -1240,7 +1259,7 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
 	expect(keys(v.keys.rows["run r3"])).toEqual([...acts, ...loop, tab]); // blocked: no tab
 	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, tab]); // beta's finished session: beta has no loop, alpha's isn't its own
-	expect(texts(v.sections[0]).find((t) => t.startsWith("1 idle"))).toBe("1 idle free"); // one free slot, no reason given
+	expect(texts(v.sections[0]).find((t) => t.startsWith("idle"))).toBe("idle free"); // one free slot, no reason given
 	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ reply", "Esc closes"]);
 
@@ -1305,7 +1324,7 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	// disabled rows (an idle slot) have no menu
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	board(a, { idle: { slots: 1, reason: null } });
-	expect((await tower(a.dir)).rows.find((x) => x.id === `idle ${a.dir}`).menu).toBeUndefined();
+	expect((await tower(a.dir)).rows.find((x) => x.id === `idle ${a.dir} 1`).menu).toBeUndefined();
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without

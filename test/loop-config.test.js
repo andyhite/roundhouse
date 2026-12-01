@@ -740,10 +740,12 @@ describe("status --json", () => {
 			queue: { ready: [{ role: "generator", id: "g2", title: "Issue two", held: { with: "g1", why: "no changed files to compare and the model didn't answer" } }], notReady: [] },
 			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
 		});
-		// what the block draws from it: the hold has no row, the free slots' idle row names it
+		// what the block draws from it: the hold has no row, the first of the free slots' idle rows names it
 		const [section] = towerView([{ dir: fx.repo, name: "fx", status: s }], Date.now()).sections;
 		expect(section.rows.filter((r) => r.id.startsWith("wait ") || r.cells[0].text === "waiting")).toEqual([]);
-		expect(section.rows.find((r) => r.id.startsWith("idle "))).toMatchObject({ cells: [{ text: "2 idle" }, "", "", "", { text: "held back: Issue two waits for Issue one (no changed files to compare and the model didn't answer)" }, "", "", ""] });
+		const idleRows = section.rows.filter((r) => r.id.startsWith("idle "));
+		expect(idleRows.map((r) => r.cells[0].text)).toEqual(["idle", "idle"]);
+		expect(idleRows[0]).toMatchObject({ cells: [{ text: "idle" }, "", "", "", { text: "held back: Issue two waits for Issue one (no changed files to compare and the model didn't answer)" }, "", "", ""] });
 		expect(s.active.find((a) => a.id === "g1")).toMatchObject({ alert: null }); // g2's record may still be on disk while its claim is given back
 
 		loop.stop();

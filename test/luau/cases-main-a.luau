@@ -146,7 +146,14 @@ local function cardFacts(b: any, name: string): any
 			state = bd.node.p.text
 		end
 	end
-	local out = { state = state, sessions = #fake.allWithIds(card, "x", "agent", {}) }
+	local out = { state = state, sessions = 0, idle = 0 }
+	for _, a in fake.allWithIds(card, "x", "agent", {}) do
+		if string.sub(a.node.p.key, 1, 5) == "idle " then
+			out.idle += 1
+		else
+			out.sessions += 1
+		end
+	end
 	local summary = fake.find(card, "row", "summary")
 	for _, t in (if summary then summary.c else {}) do
 		if t.k == "text" then
@@ -483,7 +490,7 @@ end)
 
 -- ---- alpha's Project mode: Sessions
 
-case("alpha's Project mode lists its sessions as agent rows, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are one row", function(w)
+case("alpha's Project mode lists its sessions as agent rows, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are two rows", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	openProject(b, "/r/alpha")
 	eq(b.state.scope, "/r/alpha", "the mode")
@@ -515,7 +522,7 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	same(seen, {
 		{ "a2", "Check the parser", "pending", "evaluator/wants approval" },
 		{ "a1", "Parse the config", "running", "generator" }, -- plain running: the glyph says it, no badge
-		{ "1 idle", held, "idle", "" },
+		{ "idle", held, "idle", "" },
 		{ "a3", "Old claim · claim intent left by a crashed loop", "failed", "generator/blocked" },
 	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run")
 	same({ rows[1].id, rows[2].id, rows[4].id }, { "run r2", "run r1", "run r3" }, "a row's key is its id")
@@ -537,8 +544,9 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	-- beta's: its two free slots, one row saying why; none of alpha's rows
 	openProject(b, "/r/beta") -- Project mode of another project, from this one
 	rows = agentsOf(b)
-	eq(#rows, 1, "beta's rows")
-	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title }, { "2 idle", "nothing is ready", "2 free slots: nothing is ready" }, "beta's idle row")
+	eq(#rows, 2, "beta's rows: one per free slot")
+	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title, rows[1].p.actions }, { "idle", "nothing is ready", "A free slot: nothing is ready", nil }, "beta's first idle row")
+	same({ rows[2].p.name, rows[2].p.task, rows[2].p.title, rows[2].p.actions, rows[2].id }, { "idle", "nothing is ready", "A free slot: nothing is ready", nil, "idle /r/beta 2" }, "beta's second idle row")
 	lacks(b.text("main"), "Parse the config", "none of alpha's rows")
 	same(tabs(b), { "Sessions 0", "Needs you 0", "Issues 0", "Board 0", "Feed 0" }, "beta's tabs")
 end)
@@ -613,11 +621,11 @@ case("the open block follows each answer at once: a session starting and ending,
 		w.say(watcher, fx(fixture))
 		yes(b.renders > before, "the answer redraws the block")
 	end
-	eq(row("beta").sessions, 0, "beta's sessions")
+	same({ row("beta").sessions, row("beta").idle }, { 0, 2 }, "beta's sessions and idle slots")
 	draws("overview beta session")
-	eq(row("beta").sessions, 1, "beta's new session")
+	same({ row("beta").sessions, row("beta").idle }, { 1, 1 }, "beta's new session takes one of its two slots")
 	draws("overview")
-	eq(row("beta").sessions, 0, "beta's session gone")
+	same({ row("beta").sessions, row("beta").idle }, { 0, 2 }, "beta's session gone, its slot free again")
 	local flat = function(): string
 		return string.gsub(b.text("main"), "%s+", " ")
 	end
@@ -1172,7 +1180,7 @@ case("with no finished session Recent says so under its head, and the running pa
 	eq(keyed(b, "pager", "pager"), nil, "no pager for no rows")
 	same(#recentOf(b), 0, "no rows")
 	local idle = agentsOf(b)
-	eq(#idle, 1, "beta's idle row is still the running part's")
+	eq(#idle, 2, "beta's two free slots are two rows")
 end)
 
 -- ---- toasts: each notice once, with the project, the issue's title and why

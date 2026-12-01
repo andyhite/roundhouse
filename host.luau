@@ -3383,7 +3383,7 @@ local function emptyLine(state: any, id: string): string?
 end
 
 -- A project's Sessions: each of its rows as an `agent` row (towerView's row agent: issue id, role badge, title, model,
--- cost, age and state), its free slots one idle row; under them a Recent head with its count and the page shown of the
+-- cost, age and state), each free slot an idle row (a placeholder); under them a Recent head with its count and the page shown of the
 -- project's latest finished sessions (towerView's recent), each an agent row of the same look with its outcome, run
 -- time and end as badges and timer, then the range pager. Agent rows aren't a table's: a click on one selects it (`row`), a
 -- double-click shows its tab (`open-row`), a right-click offers towerView's menu for it (`rowmenu`, as a table row's), and

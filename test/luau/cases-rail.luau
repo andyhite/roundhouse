@@ -182,7 +182,7 @@ case("rail: a project's Sessions are agent rows (issue id, role and state badges
 		eq(a.k, "agent", "every row is an agent node")
 		byName[a.p.name] = a
 	end
-	local a1, a2, idle = byName.a1, byName.a2, byName["1 idle"]
+	local a1, a2, idle = byName.a1, byName.a2, byName.idle
 	same({ a1.p.task, a1.p.model, a1.p.stats.cost, a1.p.stats.age }, { "Parse the config", "claude-sonnet-5-5:low", 1.5, 720000 }, "a1")
 	same(badgeTexts(a1), { "generator", "needs you" }, "a1 waits on you: a state badge")
 	same(badgeTexts(a2), { "evaluator" }, "a2 works: its role alone")

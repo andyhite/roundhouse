@@ -2759,9 +2759,9 @@ export function issueView(dir, issues, error, evidence = () => null) {
 //   need you (an alert from the loop's watch, or an agent waiting for input) lead, then the other sessions,
 //   idle slots, external checks holding or waiting for a verification slot (status `verify`, another repo's too in machine scope) and blocked runs.
 //   A session's check shows on its row and the loop's main check on main, with hold/wait durations; holds or waits
-//   over CHECK_WARNING use warning tones. The idle row is a placeholder: `disabled` (its reason, the row's tooltip),
-//   so nothing selects it. Issues the loop holds back (status `waits`) have no rows of their own: free slots they leave
-//   empty say so in the idle row's reason. Title and reason cells carry their whole text as `title` (hover
+//   over CHECK_WARNING use warning tones. An idle row (one per free slot, `idle <dir> <n>`) is a placeholder: `disabled` (its
+//   reason, the row's tooltip), so nothing selects it. Issues the loop holds back (status `waits`) have no rows of their own: free slots
+//   they leave empty say so in the first idle row's reason. Title and reason cells carry their whole text as `title` (hover
 //   shows it). `listed` and `setup` (the check to suggest, "" for none, and the kata project: .kata.toml's, bound, or
 //   the name roundhouse init would give it, while it has no .roundhouse.json) come through; a listed project's card offers Remove. `buttons` are its card head's
 //   ({act, label, variant, control?}): Start (primary) for a listed, set-up project whose loop is stopped and not
@@ -2777,10 +2777,10 @@ export function issueView(dir, issues, error, evidence = () => null) {
 //   [{act, label, args, what: what the choice does to the running sessions, danger?}]}): Stop now (act stop-now, the
 //   default) and Let them finish (act stop); while it drains, only Stop, offering only Stop now. `live`, for a running loop that isn't draining: { slots, paused,
 //   key }: its card's Slots stepper (roundhouse --slots N) and preview (roundhouse --dry-run --json, rerun by the host
-//   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. Idle rows show only a
-//   positive count. An unknown cost cell reads "?". Each row also carries `agent`: the props of the `agent` node a
+//   whenever key changes: the slot count, Pause or Resume, its sessions); null otherwise. A loop with no free slots has no idle
+//   rows. An unknown cost cell reads "?". Each row also carries `agent`: the props of the `agent` node a
 //   project's Sessions draws it as (name its issue id, task its title, status from its state's dot, badges its role and,
-//   unless plain working or running, its state, model, the tool it runs now, stats cost and age; an idle row "N idle", idle).
+//   unless plain working or running, its state, model, the tool it runs now, stats cost and age; an idle row "idle", idle).
 //   `page`: its Project page's head badge ({text, tone}: the State it shows) and stats strip ([{label, value, sub?,
 //   tone?}]: Slots busy/slots with the roles busy, Main, Check (the full check's median of its last runs and its wait),
 //   and Run budget only with a run limit configured; with no read, Slots "?" and Main unknown). `rail`: its rail
@@ -3294,7 +3294,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const holds = (s.waits ?? []).map((w) => `${w.title ?? w.id} waits for ${w.withTitle ?? w.with} (${w.why})`);
 		const heldBack = !s.idle?.reason && holds.length;
 		const idleReason = s.idle?.reason ?? (holds.length === 1 ? `held back: ${holds[0]}` : holds.length ? `${holds.length} held back` : null);
-		const idleTip = `${s.idle?.slots === 1 ? "A free slot" : `${s.idle?.slots} free slots`}${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
+		const idleTip = `A free slot${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
+		// one placeholder per free slot, after the busy ones, so a loop's size and fullness read at a glance; the holds' line
+		// is on the first, the other free slots say only their own reason
+		const idleRows = Array.from({ length: s.idle?.slots > 0 ? s.idle.slots : 0 }, (_, i) => {
+			const reason = i === 0 ? idleReason : s.idle.reason ?? null;
+			return { id: `idle ${dir} ${i + 1}`, disabled: i === 0 ? idleTip : `A free slot${reason ? `: ${reason}` : ""}`, cells: [{ dot: "muted", text: "idle" }, "", "", "", full(reason ?? "free"), "", "", ""],
+				agent: { name: "idle", task: reason ?? "Waiting for a ready issue", status: "idle" } };
+		});
 		// Each row also as an `agent` node's props, which a project's Sessions draws (host.luau): its issue id, its role
 		// and, unless it is plain working, its state as badges, its title as the task, model, tool count, cost and age (the
 		// age counting on while it runs), and the tool it runs now as the second line; its state's dot gives the glyph
@@ -3316,9 +3323,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			...active.map((r) => ({ id: `run ${r.runId}`, ...(toolsOf(r, now)?.current && { tool: toolsOf(r, now).current }), cells: [
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: sessionTask(r), s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			], agent: agentRow(state(r), { name: r.id, task: sessionTask(r), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r), tools: toolsOf(r, now)?.count }) })),
-			// a loop's free slots fold into one row, so ↑/↓ steps over them once
-			...(s.idle?.slots > 0 ? [{ id: `idle ${dir}`, disabled: idleTip, cells: [{ dot: "muted", text: `${s.idle.slots} idle` }, "", "", "", full(idleReason ?? "free"), "", "", ""],
-				agent: { name: `${s.idle.slots} idle`, task: idleReason ?? "Waiting for a ready issue", status: "idle" } }] : []),
+			...idleRows,
 			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""],
 				agent: agentRow({ dot: tone(h), text: "checking" }, { name: short(h), task: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}` }) })),
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""],
@@ -3365,7 +3370,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 				meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null,
 				main: { text: mainWord, tone: mainTone }, queue: s.running ? queued : null,
 				check: recent?.runs ? { text: dur(recent.median), tone: fullTimes.slower ? "warning" : "success", series: Array.isArray(fullTimes.series) ? fullTimes.series : [] } : null,
-				sessions: active.map((r) => `run ${r.runId}`), live: Boolean(live) }),
+				sessions: [...active.map((r) => `run ${r.runId}`), ...idleRows.map((r) => r.id)], live: Boolean(live) }),
 			page: { badge: { text: stateShown.text, tone: stateShown.dot }, stats }, rail: { detail: `${active.length}/${s.slots ?? "?"} · ${stateShown.text}`, tone: railTone } };
 	});
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last

@@ -179,10 +179,11 @@ case("overview: a running project's card has its status chip, slot meter, main, 
 	same(values, { 100000, 120000, 140000, 120000 }, "the series")
 end)
 
-case("overview: a running project's card lists its running sessions as the agent rows its Sessions page has", function(w)
+case("overview: a running project's card lists its running sessions as the agent rows its Sessions page has, then a placeholder for each free slot", function(w)
 	local b = scene(w)
 	local agents = find(card(b, ALPHA), "col", "agents")
-	eq(#agents.c, 2, "the two running sessions")
+	eq(#agents.c, 3, "the two running sessions and alpha's one free slot")
+	same({ agents.c[3].p.key, agents.c[3].p.name, agents.c[3].p.status, agents.c[3].p.actions }, { "idle /r/oalpha 1", "idle", "idle", nil }, "the free slot is a placeholder with no click")
 	local a1, a2 = agents.c[1], agents.c[2]
 	same({ a1.k, a1.p.key, a1.p.name, a1.p.task, a1.p.model, a1.p.stats.cost, a1.p.stats.age, a1.p.status }, { "agent", "run r1", "a1", "Parse the config", "claude-sonnet-5-5:low", 1.5, 720000, "pending" }, "a1")
 	same(badgeTexts(a1), { "generator", "needs you" }, "a1 waits on you")
@@ -194,7 +195,7 @@ case("overview: a running project's card lists its running sessions as the agent
 	same({ own.p.name, own.p.task, own.p.model, own.p.stats, own.p.status, badgeTexts(own) }, { a1.p.name, a1.p.task, a1.p.model, a1.p.stats, a1.p.status, badgeTexts(a1) }, "a1 on its page")
 end)
 
-case("overview: a project with nothing running is drawn with its main, queue and check but no agent rows; a paused one says paused and an idle one needs-you count", function(w)
+case("overview: a project with nothing running is drawn with its main, queue and check and a placeholder per free slot; a paused one says paused and an idle one needs-you count", function(w)
 	local b = scene(w)
 	local g = card(b, GAMMA)
 	eq(g.p.status, nil, "paused: no chip")
@@ -202,7 +203,8 @@ case("overview: a project with nothing running is drawn with its main, queue and
 	eq(g.p.collapsed, false, "a paused loop's card is open")
 	local gs = find(g, "row", "summary")
 	same({ line(gs.c[2]), line(gs.c[3]), line(gs.c[4]) }, { "main ok", "queue 0", "check 2m00s" }, "ogamma's summary")
-	eq(find(g, "col", "agents"), nil, "no sessions")
+	local free = find(g, "col", "agents")
+	same({ #free.c, free.c[1].p.key, free.c[2].p.key, free.c[1].p.task, free.c[2].p.task }, { 2, "idle /r/ogamma 1", "idle /r/ogamma 2", "paused", "paused" }, "ogamma's two free slots, both paused")
 	local d = card(b, DELTA)
 	same({ d.p.status, d.p.tone }, { "running", nil }, "odelta")
 	same({ find(d, "badge", "needs").p.text, find(d, "badge", "needs").p.tone }, { "1 needs you", "warning" }, "a question waits: the needs badge")
