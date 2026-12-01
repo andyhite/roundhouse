@@ -271,6 +271,86 @@ describe("tasks", () => {
 		expect(failed.err).toContain("kata is down");
 		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false });
 	}, 60_000);
+
+	// A failed command run's issue (task.failure meta): filed once, commented on while open, a new one once it is closed.
+	const failures = (fx) => Object.values(issues(fx)).filter((i) => i.metadata?.["task.failure"] === "broken");
+	const comments = (fx, id) => (issues(fx)[id].comments ?? []).map((c) => c.body);
+	const exitThree = (fx, err = "it broke") => { fx.answers["exit-three"] = () => ({ code: 3, out: "", err, signal: null, timedOut: false }); };
+	const FAILING = { broken: { every: 3600, command: "exit-three" } };
+
+	test("a command exiting 3 files one issue for an agent to find the cause, and the loop launches a generator on it", async () => {
+		const fx = await world(FAILING);
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+		exitThree(fx, Array.from({ length: 150 }, (_, n) => `line ${n + 1}`).join("\n"));
+		fx.ran("broken", fx.clock.now() - 2 * DAY);
+		const sha = fx.main();
+		const loop = startLoop(fx);
+		await waitFor(fx, "its generator", () => existsSync(fx.f("omp-s1.argv")));
+		expect(failures(fx)).toMatchObject([{ short_id: "s1", title: "Task broken failed: it exited 3", labels: ["bug"], author: "roundhouse", metadata: { "task.failure": "broken" } }]);
+		const body = failures(fx)[0].body;
+		expect(body).toContain("Find the cause");
+		expect(body).toContain("hand this issue to a person");
+		expect(body).toContain('"command": "exit-three"'); // the task's config
+		expect(body).toContain('"every": 3600');
+		expect(body).toMatch(/Ran headless, in `[^`]*\.task-broken`/);
+		expect(body).toContain(`main: \`${sha}\``);
+		expect(body).toMatch(/Started: \d{4}-\d\d-\d\dT[\d:.]+Z, took \d+ s/);
+		expect(body).toContain("Exit code: 3");
+		expect(body).toContain("Reason: it exited 3");
+		expect(body).toContain("line 150");
+		expect(body).toContain("line 51");
+		expect(body).not.toContain("line 50\n");
+		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false, failing: true });
+		fx.release("s1");
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("a further failure while it is open comments with that run's exit and output and files nothing; a pass after that comments once that it passed again", async () => {
+		const fx = await world(FAILING);
+		exitThree(fx, "first");
+		expect(await cli(fx, ["task", "run", "broken"])).toMatchObject({ code: 1 });
+		expect(failures(fx).map((i) => i.short_id)).toEqual(["s1"]);
+		expect(comments(fx, "s1")).toEqual([]);
+		exitThree(fx, "second");
+		expect(await cli(fx, ["task", "run", "broken"])).toMatchObject({ code: 1 });
+		expect(failures(fx).map((i) => i.short_id)).toEqual(["s1"]);
+		expect(comments(fx, "s1")).toHaveLength(1);
+		expect(comments(fx, "s1")[0]).toMatch(/exit 3/);
+		expect(comments(fx, "s1")[0]).toContain("second");
+		fx.answers["exit-three"] = () => ok("fine");
+		expect(await cli(fx, ["task", "run", "broken"])).toMatchObject({ code: 0 });
+		expect(comments(fx, "s1")).toHaveLength(2);
+		expect(comments(fx, "s1")[1]).toMatch(/^Task broken passed again at \d{4}-\d\d-\d\dT/);
+		expect(await cli(fx, ["task", "run", "broken"])).toMatchObject({ code: 0 });
+		expect(comments(fx, "s1")).toHaveLength(2); // once
+		expect(issues(fx).s1.status).toBe("open"); // the loop never closes it
+	}, 60_000);
+
+	test("after its issue is closed, the next failure files a new one and a pass comments on no closed one", async () => {
+		const fx = await world(FAILING);
+		exitThree(fx);
+		await cli(fx, ["task", "run", "broken"]);
+		setKata(fx, (s) => { s.issues.s1.status = "closed"; });
+		await cli(fx, ["task", "run", "broken"]);
+		expect(failures(fx).map((i) => [i.short_id, i.status])).toEqual([["s1", "closed"], ["s2", "open"]]);
+		expect(comments(fx, "s1")).toEqual([]);
+		setKata(fx, (s) => { s.issues.s2.status = "closed"; });
+		fx.answers["exit-three"] = () => ok();
+		await cli(fx, ["task", "run", "broken"]);
+		expect(comments(fx, "s2")).toEqual([]);
+	}, 60_000);
+
+	test("a skipped run and a failed issue task file no failure issue", async () => {
+		const fx = await world({ broken: { every: 3600, if: "gate", command: "exit-three" }, "cut-release": RELEASE });
+		fx.answers.gate = () => ({ code: 1, out: "", err: "", signal: null, timedOut: false });
+		expect(await cli(fx, ["task", "run", "broken"])).toMatchObject({ code: 0 });
+		const real = fx.loopRun;
+		fx.loopRun = (cmd, opts) => (cmd[0].endsWith("kata") && cmd.includes("create") ? Promise.resolve({ code: 1, out: "", err: "kata is down", signal: null, timedOut: false }) : real(cmd, opts));
+		expect(await cli(fx, ["task", "run", "cut-release"])).toMatchObject({ code: 1 });
+		fx.loopRun = real;
+		expect(Object.keys(issues(fx))).toEqual([]);
+		expect(fx.count("kata.log", /^create\b/)).toBe(0); // the failed issue task's own create never got through, and no failure issue was tried
+	}, 60_000);
 });
 
 describe("worktree tasks", () => {

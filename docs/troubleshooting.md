@@ -38,6 +38,8 @@ The block shows the error. The usual ones:
 
 **`main`'s check fails.** The loop files a repair issue and holds other work until `main` passes. `roundhouse status` shows main's check; the full output is in `.git/roundhouse/main-fail-<sha>.log` (the issue holds only its path and last 20 lines). Fix `main` through the repair issue, or close the issue once it passes: the loop reruns the check and releases the queue.
 
+**A task failed.** The loop files an issue for it, `Task <name> failed: <reason>`, labelled `bug` with the metadata `task.failure` set to the task's name, and works it like any other: a session reads the run in the issue's body, finds the cause and fixes it when it is in the repo. A cause outside the repo (a credential, a remote, the task's own `command` in the guarded `.roundhouse.json`) comes back as an issue handed to you with the change or action proposed (`roundhouse waiting`). While it is open, each further failure comments on it with that run's exit and output instead of filing another. Details: [Tasks](tasks.md#when-a-task-fails).
+
 **The block shows an Update notice.** The loop is running older code than the installed plugin. Press **Restart** on the notice (or Stop the loop, then Start it again); running sessions keep going across it. What a running loop picks up without a restart: [Updates](loop.md#updates).
 
 **No Tern window.** The loop launches nothing while no Tern window is open (its slots read `waiting for a Tern window`). Open a Tern window; launches resume by themselves.

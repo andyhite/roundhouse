@@ -20,6 +20,11 @@
 // occurrences runs it once, however many it missed. An issue task (action `issue`) files that issue as roundhouse with metadata task.name instead of running
 // a command, after its `if` (when set) passes, and files no other while an open issue with that task.name exists (the
 // occurrence is skipped, naming it): the loop's intake then admits it like any issue. Its record gets the issue's id.
+// A failed command run (not a skip, not an issue task's, not one the loop's detach cut off) files one issue as roundhouse
+// (title "Task <name> failed: <reason>", label bug, metadata task.failure <name>; its body is what a session needs to find
+// the cause), loop or `roundhouse task run` alike; while an open issue with that task.failure exists a further failure
+// comments on it instead, and the next pass comments once that it passed again (the record's `failing` says one is owed).
+// The loop never closes it. A closed one is gone: the next failure files a new one.
 // makeTasks is the loop's part (src/loop.js); main is `roundhouse task run <name> [--force]`; taskRows is status's.
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -82,12 +87,12 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 	mkdirSync(dirOf(statusDir), { recursive: true, mode: 0o700 });
 	const lock = await flock(join(dirOf(statusDir), `${name}.lock`));
 	if (lock.code === 75) return { outcome: "busy" };
-	const start = clock.now(), output = [], seen = taskRecord(statusDir, name)?.seen;
-	let outcome = "fail", reason = null, code = null, issue = null, landed = null, submitted = null;
+	const start = clock.now(), output = [], prior = taskRecord(statusDir, name), seen = prior?.seen;
+	let outcome = "fail", reason = null, brief = null, code = null, issue = null, landed = null, submitted = null, mainSha = null;
 	started();
 	const attempt = async () => {
 		if (lock.code !== 0) throw new Error(`couldn't take its lock: ${lock.error ?? `exit ${lock.code}`}`);
-		const sha = await must(["git", "rev-parse", "main"]);
+		const sha = mainSha = await must(["git", "rev-parse", "main"]);
 		const wt = join(wtDir, `.task-${name}`), branch = taskBranch(name);
 		if (task.worktree) {
 			await clear(wt, branch, run, must); // the last run's, kept if it failed
@@ -135,15 +140,16 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 		}
 		const r = await exec(task.command);
 		code = r.code;
-		if (r.timedOut) reason = `it outlived its timeout (${task.timeout} s) and was terminated`;
+		if (r.timedOut) { reason = `it outlived its timeout (${task.timeout} s) and was terminated`; brief = "it timed out"; }
 		else if (signal?.aborted) reason = "the loop stopped it";
-		else if (r.code) reason = `it exited ${r.code}`;
+		else if (r.code) { reason = `it exited ${r.code}`; brief = `it exited ${r.code}`; }
 		else if (task.worktree) await publish(wt, sha, branch);
 		else {
 			const what = await changes(wt, sha, run);
 			if (!what) outcome = "pass";
 			else {
 				reason = `a headless task may not change its worktree, but it changed ${what}; it was put back and nothing reached main. A task that commits needs "worktree": true`;
+				brief = "it changed its worktree";
 				await pristine(wt, sha);
 			}
 		}
@@ -152,11 +158,11 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 	const publish = async (wt, sha, branch) => {
 		const kept = `Nothing was published; ${branch} and its worktree ${wt} are kept until the task's next run`;
 		const files = await filesOf(wt, run);
-		if (files.length) return void (reason = `task ${name} left ${files.join(", ")} uncommitted: a task must commit what it means to keep. ${kept}`);
+		if (files.length) { brief = "it left uncommitted changes"; return void (reason = `task ${name} left ${files.join(", ")} uncommitted: a task must commit what it means to keep. ${kept}`); }
 		const head = await must(["git", "rev-parse", "HEAD"], { cwd: wt });
 		if (head === sha) { await clear(wt, branch, run, must); return void (outcome = "pass"); }
 		const guarded = (await must(["git", "diff", "--name-only", `${sha}...${head}`, "--", ...GUARDED], { cwd: wt })).split("\n").filter(Boolean);
-		if (guarded.length) return void (reason = `its commits change ${guarded.join(", ")}, which a task's branch may not, as a session's may not: a human changes those on main. ${kept}`);
+		if (guarded.length) { brief = "its commits change guarded files"; return void (reason = `its commits change ${guarded.join(", ")}, which a task's branch may not, as a session's may not: a human changes those on main. ${kept}`); }
 		// The real command, as an evaluator's: its check, lock, train and push are merge's own. No session runs it.
 		const { ROUNDHOUSE_SESSION: _, BUN_FEATURE_FLAG_NO_ORPHANS: __, ...menv } = env;
 		const m = await run([process.execPath, join(tool, "bin/roundhouse"), "merge", branch, "--verified", head], { cwd: wt, env: { ...menv, ROUNDHOUSE_TASK: name }, timeout: 0, signal });
@@ -166,6 +172,7 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 			const said = `${m.out}\n${m.err}`.split("\n").filter((l) => l.startsWith("Stopping: ")).map((l) => l.slice(10)).join(" ") || `roundhouse merge exited ${m.code}.`;
 			let check = null;
 			if (/the check failed/.test(said)) try { check = JSON.parse((await run(["git", "show", `main:${CONFIG}`])).out).check; } catch {}
+			brief = check ? "its check failed" : "its branch wasn't published";
 			return void (reason = `${check ? `the check (${check}) failed on ${head.slice(0, 8)}` : `roundhouse merge didn't publish ${branch}`}: ${said} ${kept}`);
 		}
 		landed = /^Published \S+ at ([0-9a-f]+) to main/m.exec(m.out)?.[1] ?? null;
@@ -173,9 +180,39 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 		await clear(wt, branch, run, must);
 		outcome = "pass";
 	};
-	try { await attempt(); } catch (e) { outcome = "fail"; reason = e.message; } finally { lock.release?.(); }
+	try { await attempt(); } catch (e) { outcome = "fail"; reason = e.message; brief = e.message.split("\n")[0].slice(0, 60); }
+	const end = clock.now();
+	let failing = prior?.failing; // owed a "passed again" comment: kept through a skip, and where the issue couldn't be reached
+	// The failure issue (see the header), made inside the lock so a loop's run and a hand run never both file one.
+	const open = async () => {
+		const l = JSON.parse(await kata(["list", "--status", "open", "--meta", `task.failure=${name}`, "--limit", "0", "--json"]));
+		return (l.issues ?? l)[0]?.short_id;
+	};
+	const fenced = (text) => { const f = "`".repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((s) => s.length + 1))); return `${f}\n${text}\n${f}`; };
+	const reportFailure = async () => {
+		const lines = output.join("\n").split("\n").slice(-100).join("\n").slice(-20_000);
+		const took = `${Math.round((end - start) / 1000)} s`, when = new Date(start).toISOString();
+		const held = await open();
+		if (held) await kata(["comment", held, "-m", `Failed again: ${reason}\n\nStarted ${when}, took ${took}; exit ${code ?? "none"}.\n\nOutput, last 100 lines:\n\n${fenced(lines)}`]);
+		else {
+			const wt = join(wtDir, `.task-${name}`);
+			const where = task.worktree ? `in a worktree on branch \`${taskBranch(name)}\`, kept at \`${wt}\` until the task's next run` : `headless, in \`${wt}\`, a checkout of main (nothing it changes is kept)`;
+			await kata(["create", `--body=Task \`${name}\` failed: ${reason}\n\nFind the cause. When it is in the repo (a script that broke, a check the task's commit fails), fix it. When it isn't (a credential, a remote, the task's own \`command\`, which lives in the guarded \`.roundhouse.json\`), hand this issue to a person with what you found and the exact change or action you propose.\n\n## The run\n\n- Task config (\`.roundhouse.json\`, a missing timeout filled in with its default):\n\n${fenced(JSON.stringify({ [name]: task }, null, 2))}\n\n- Ran ${where}.\n- main: \`${mainSha ?? "unknown"}\`\n- Started: ${when}, took ${took}.\n- ${code == null ? "Exit: none (it never ran to an exit)" : `Exit code: ${code}`}\n- Reason: ${reason}\n\n## Output, last 100 lines\n\n${fenced(lines || "(none)")}`,
+				"--label", "bug", "--priority", "none", "--meta", `task.failure=${name}`, "--force-new", "--json", "--", `Task ${name} failed: ${brief ?? reason.split("\n")[0].slice(0, 60)}`]);
+		}
+		return true;
+	};
+	const reportPass = async () => {
+		const held = await open();
+		if (held) await kata(["comment", held, "-m", `Task ${name} passed again at ${new Date(end).toISOString()}.`]);
+		return false;
+	};
+	try {
+		if (!task.issue && outcome === "fail" && !signal?.aborted) failing = await reportFailure();
+		else if (!task.issue && outcome === "pass" && failing) failing = await reportPass();
+	} catch (e) { output.push(`couldn't file or update the task's failure issue: ${e.message}`); } finally { lock.release?.(); }
 	const tail = output.join("\n").split("\n").slice(-20).join("\n").slice(-2000);
-	const rec = { ...(seen != null && { seen }), started: start, ended: clock.now(), ok: outcome !== "fail", skipped: outcome === "skip", code, reason, tail, ...(issue && { issue }) };
+	const rec = { ...(seen != null && { seen }), started: start, ended: end, ok: outcome !== "fail", skipped: outcome === "skip", code, reason, tail, ...(issue && { issue }), ...(failing && { failing: true }) };
 	try { save(statusDir, name, rec); } catch (e) { reason = `${reason ? `${reason}; ` : ""}its record couldn't be saved: ${e.message}`; }
 	if (landed) try {
 		appendOnce(join(statusDir, "log.jsonl"), { runId: `task-${name}-${start}`, start: new Date(start).toISOString(), end: new Date(rec.ended).toISOString(), role: "task", id: `task:${name}`,

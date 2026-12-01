@@ -117,9 +117,18 @@ git tag -a "$v" -m "$v" && git push origin "$v"
 
 The tag is a second task because the bump isn't on `main` until its check passes: `bump-version` ends with its commit checked and landed, or failed and kept off `main` (with `"pr"`, still waiting on its pull request). Tagging inside it would tag a commit that may never reach `main`. `tag-release` reads `main` itself, so it tags only a version that landed.
 
+## When a task fails
+
+A failed run of a command task files an issue for an agent to find the cause: a non-zero exit, a timeout, a headless command that changed its tree, a `worktree` task that left uncommitted changes, committed a guarded file, failed its check or couldn't be fast-forwarded onto `main`. It is filed as `roundhouse`, titled `Task <name> failed: <reason in a few words>`, labelled `bug`, with the metadata `task.failure` set to the task's name, whether the loop or `roundhouse task run` ran it.
+
+- **The body** holds what a session needs without the loop's state: the task's config as written (a missing `timeout` shown at its default), where it ran (headless, or on its branch and worktree, kept until the task's next run), `main`'s sha, when it started and how long it took, the exit code or reason, and the output's last 100 lines. It asks for the cause to be found and, when it is in the repo, fixed; when it isn't (a credential, a remote, the task's own `command`, which lives in the guarded `.roundhouse.json`), for the issue to be handed to a person with what was found and the exact change or action proposed.
+- **While it is open**, a further failure of the task comments on it with that run's reason, exit and output tail instead of filing another, and the next run that passes comments once that the task passed again, with when. The loop doesn't close it: that is for the session or you. Once it is closed, the next failure files a new one.
+- **Nothing is filed** for a skipped run (`if` exiting non-zero), for a failed `issue` task (its failed `kata create` is the failed run), or for a run the loop's own stop cut off.
+- Where kata can't be reached the run is still recorded as failed and says so in its output; the next failure tries again.
+
 ## What you see
 
-- The feed: `task <name>: started`, then `✓ task <name> passed`, `task <name>: skipped (its if exited 1)`, or `task <name> failed: <reason>`. A failure is also an alert and goes to [`notify`](configuration.md#roundhousejson).
+- The feed: `task <name>: started`, then `✓ task <name> passed`, `task <name>: skipped (its if exited 1)`, or `task <name> failed: <reason>`. A failure is also an alert and goes to [`notify`](configuration.md#roundhousejson), and files or comments on its [issue](#when-a-task-fails).
 - `roundhouse status`: one `Tasks:` line per task, with its last run and when it's next due. `--json` has them as `tasks` ([CLI](cli.md#roundhouse-status)).
 - Each task's last run is kept in `.git/roundhouse/tasks/<name>.json`: when it started and ended, `ok`, the exit code or reason, and the output's last lines ([Files](files.md)).
 
