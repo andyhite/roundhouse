@@ -9,8 +9,8 @@
 //   the pinned SDK snapshot (test/luau/tern-0.9.33.d.luau, written by `tern plugin types` of Tern 0.9.33): a renamed
 //   SDK call fails here, named, not only in a real Tern.
 // - The tower answers the cases draw are real towerView output (src/core.js), computed here and handed in as FIXTURES:
-//   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()`, if it has
-//   one; a fixture name two of them define fails the run.
+//   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()` (sync or
+//   async), if it has one; a fixture name two of them define fails the run.
 // - The cases are every test/luau/cases*.luau, in name order, each given (fake, FIXTURES).
 // - luau runs with PATH holding only its own folder, which must have no `tern`; cases move only the fake's clock.
 // Its lines are bun test's ((pass) / error: … / (fail) <name>), so check.js reports a failure by name.
@@ -179,7 +179,7 @@ async function allFixtures() {
 	for (const f of caseFiles()) {
 		const mod = f.path.replace(/\.luau$/, ".fixtures.js");
 		if (!existsSync(mod)) continue;
-		for (const [k, v] of Object.entries((await import(mod)).fixtures())) {
+		for (const [k, v] of Object.entries(await (await import(mod)).fixtures())) {
 			if (k in all) throw new Error(`fixture ${k} is defined twice (again in ${mod})`);
 			all[k] = v;
 		}

@@ -163,7 +163,8 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source"] },
 		// the Issues tab: a parent, its child and grandchild, nested
 		par: { short_id: "par", title: "Rework the parser and every caller of it across the tool", status: "open", labels: [], priority: 1, created_at: at, updated_at: at, metadata: { "work.status": "triage" }, child_counts: { open: 1, total: 1 } },
-		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" } },
+		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: ["enhancement"], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" },
+			body: "Move the lexer into **its own module**, with its tests.\n\n```sh\nbun test test/lexer.test.js\n```", comments: [{ author: "generator", body: "Plan: move `lex()` and its helpers, then the callers.", created_at: at }] },
 		gk: { short_id: "gk", title: "Name the token kinds", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 0, total: 0 }, parent: { short_id: "kid", status: "open" } },
 	} }));
 	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\n", branch: "roundhouse/p1", by: "generator", at });
@@ -273,6 +274,33 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		expect(within(card, "sf-btn-label").map((n) => n.text)).toEqual(["Evidence", "Stop session", "Open tab"]);
 		ctl("key", "Escape");
 		await until("the sheet closed", () => !sheet(), 5_000);
+		// the issue sheet: a click on alpha's Split the lexer out row opens its detail (roundhouse issue, on the fake kata),
+		// docked at the right in an ordinary block, in the page's place under Back in a narrow one; every button and the
+		// relations' rows whole inside it, its body and comment drawn; Esc closes it
+		await showView("Issues", "alpha");
+		const issueBox = () => (width === "ordinary" ? within(ctl("tree").tree, "sf-ov-card")[0] : regions().main) ?? null;
+		await until(`the issue sheet at the ${width} width`, () => {
+			const box = issueBox(), text = box ? textOf(box) : "";
+			if (text.includes("Plan: move") && text.includes("Open issue")) return true;
+			if (!within(box, "sf-btn-label").some((n) => n.text === "Open issue")) {
+				const row = within(regions().main, "sf-tbl-row").find((r) => textOf(r).includes("Split the lexer out"));
+				if (row) ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
+			}
+			ctl("wait", "300");
+			return false;
+		}, 10_000);
+		ctl("wait", "500"); // the sheet slides in
+		shot(`${width}-issue-sheet`);
+		const issueCard = issueBox(), issueText = textOf(issueCard);
+		for (const t of ["Split the lexer out", "Relations", "Rework the parser", "Name the token kinds", "its own module", "Comments"]) expect(issueText).toContain(t);
+		for (const n of [...within(issueCard, "sf-button"), ...within(issueCard, "sf-tbl-row")]) {
+			const label = within(n, "sf-btn-label")[0];
+			if (!inside(n.rect, issueCard.rect)) seen.push(`${width}-issue-sheet: ${label?.text ?? textOf(n) ?? n.title ?? "?"} at ${n.rect} outside the sheet ${issueCard.rect}`);
+			else if (label && !inside(label.rect, n.rect)) seen.push(`${width}-issue-sheet: ${label.text}'s label at ${label.rect} outside its button at ${n.rect}`);
+		}
+		expect(within(issueCard, "sf-btn-label").map((n) => n.text).filter((t) => t === "Open issue" || t === "Back")).toEqual(width === "ordinary" ? ["Open issue"] : ["Back", "Open issue"]);
+		ctl("key", "Escape");
+		await until("the issue sheet closed", () => !textOf(issueBox() ?? {}).includes("Plan: move"), 5_000);
 		// Stop's confirm modal over the block, from the Overview (`s` on its one running loop): every button whole inside
 		// its card, Stop now its one primary; Esc closes it
 		await showView("Projects");

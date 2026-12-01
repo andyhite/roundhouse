@@ -403,6 +403,7 @@ const LESS_OFTEN = helpGroup("Less often:", [
 const INTERNAL = helpGroup("Used by the plugin and sessions:", [
 	["run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
 	["tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...", "read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --forget drops a removed project's saved snapshot; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends"],
+	["issue <id> --json", "read-only: one issue of this repo's kata project as the block's issue sheet draws it (JSON): its facts, parent, children, blockers, body and comments oldest first"],
 	["project candidates|resolve|setup", "the block's Add project picker, typed paths and Set up (JSON)"],
 	["supervise --projects JSON", "what the Tern plugin does about each project it keeps running (JSON)"],
 	["verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]", "run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out"],
@@ -2655,7 +2656,8 @@ export function issueTree(open, closed, queue, now) {
 // n (its place in the loop's picks), why (an open issue the loop wouldn't pick: why), title, waits (true while it
 // waits on a person), note (a closed one's `closed: <reason>`), badge (the status cell: `blocked by <ids>` in error
 // while an open issue blocks it, its work.status as the tooltip; closed muted; else its status), owner, priority
-// (P0-P4), children (closed/total on a parent), evidence, menu (its right-click actions) }; absent fields are
+// (P0-P4), children (closed/total on a parent), evidence, updated (updated_at: the issue sheet reads it again when it
+// changes), menu (its right-click actions) }; absent fields are
 // empty. orders: { queue, priority, updated, created: every row's place, each child under its parent, siblings open
 // first, then by: queue the best pick in their subtree (none last), priority (none last), updated and created newest
 // first; ties keep issueTree's order }.
@@ -2673,7 +2675,7 @@ export function issueView(dir, issues, error, evidence = () => null) {
 			...(i.status ? { status: i.status } : {}), ...(i.queue != null ? { n: i.queue } : {}), ...(i.why ? { why: i.why } : {}), title: i.title ?? i.id,
 			...(i.attention?.state === "needs-human" ? { waits: true } : {}), ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
-			...(ev ? { evidence: ev } : {}), menu: [...(ev ? ["open-evidence"] : []), "open-issue"] };
+			...(ev ? { evidence: ev } : {}), ...(i.updated ? { updated: i.updated } : {}), menu: [...(ev ? ["open-evidence"] : []), "open-issue"] };
 	});
 	const byParent = Map.groupBy(rows.map((r, n) => ({ r, at: n + 1, i: list[n] })), (x) => x.r.up ?? 0);
 	for (const [up, kids] of byParent) if (up) rows[up - 1].kids = kids.length;

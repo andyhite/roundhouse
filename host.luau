@@ -28,7 +28,8 @@
 --   parent, as a double-click toggles it, and the parents closed, the sort, the controls and the selection outlive a poll;
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
 --   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
---   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet); another selected
+--   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet), a
+--   selected issue (Issues) its own (Issues.sheet; in a narrow block in the page's place); another selected
 --   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
 --   Tab/⇧Tab, [ and ] or
 --   a click switch tabs; ↑/↓ step through both Sessions sections as one list, ←/→ page Recent while a row in it is selected (dropping a selected row the new page doesn't show), and show more or fewer of
@@ -2118,6 +2119,84 @@ function Issues.fold(state: any, open: boolean?): boolean
 	return true
 end
 
+-- The selected Issues row whose sheet shows (Issues.sheet), nil outside the Issues view.
+function Issues.picked(state: any): any
+	return state.view == "issues" and Issues.row(state, state.sel) or nil
+end
+
+-- The target of the session running on issue in the scope's project (one of its Sessions rows with a tab), else nil.
+function Issues.session(state: any, issue: string): any
+	local s = state.data and state.data.scoped[state.scope]
+	for _, r in (if s then s.rows else {}) do
+		local t = state.data.targets[r.id]
+		if t and t.id == issue and t.pane then
+			return t
+		end
+	end
+	return nil
+end
+
+-- Reads row r's detail (`roundhouse issue <id> --json` in the scope's project) into state.issueDetail[r.id]: { updated
+-- (r.updated when asked), busy, data (the answer), error (why it failed) }. A detail already shown stays while it is
+-- read again; a failure replaces it with the reason.
+function Issues.read(state: any, cx: BlockCx, r: any)
+	local d = state.issueDetail[r.id] or {}
+	state.issueDetail[r.id] = d
+	d.busy, d.updated, d.error = true, r.updated, nil
+	local ok, err = pcall(roundhouse, { "issue", r.issue, "--json" }, state.scope, 30000, function(res: any)
+		d.busy = false
+		local okJson, v = pcall(tern.json.decode, res.stdout or "")
+		if res.status == 0 and okJson and type(v) == "table" then
+			d.data = v
+		else
+			d.data, d.error = nil, failureText(res, "roundhouse issue", 30000)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+	if not ok then
+		d.busy, d.data, d.error = false, nil, errorLine(err)
+	end
+end
+
+-- The selected issue's detail, read when it isn't yet (or a failed read was retried: issue-retry) and again when the
+-- tower answer shows the issue updated since (its row's updated); the view runs it on every draw.
+function Issues.load(state: any, cx: BlockCx)
+	local r = Issues.picked(state)
+	local d = r and state.issueDetail[r.id]
+	if r and not (d and (d.busy or (d.updated == r.updated and (d.data or d.error)))) then
+		Issues.read(state, cx, r)
+	end
+end
+
+-- A relation row's click in the sheet: that issue selected in the list, its ancestors opened; when the controls or
+-- the filter would hide it, they go back to showing everything (closed ones too, for a closed one).
+function Issues.go(state: any, id: string)
+	local r = Issues.row(state, id)
+	local v = Issues.of(state)
+	if not (r and v) then
+		return
+	end
+	local u = Issues.ui(state)
+	local up = r.up
+	while up do
+		u.shut[v.rows[up].id] = nil
+		up = v.rows[up].up
+	end
+	local shown = false
+	for _, x in Issues.rows(state) do
+		shown = shown or x.row.id == id
+	end
+	if not shown then
+		u.status, state.filter = "all", nil
+		if r.closed then
+			u.closed = "recent"
+		end
+	end
+	state.sel = id
+end
+
 -- The row ids ↑/↓ step through on the page shown; in Needs you the inbox's rows (inboxRows: filtered, less the ones a
 -- sent reply or answer hides) that aren't disabled.
 local function order(state: any): { string }
@@ -2318,14 +2397,15 @@ function openProject(state: any, cx: BlockCx, path: string)
 end
 
 -- What the row actions (↵, e, i and the right-click menu's) act on: towerView's target for the selection, or for an
--- Issues row its issue in the scope's project (its evidence folder, when it has one).
+-- Issues row its issue in the scope's project (its evidence folder, when it has one; the tab of a session running on it).
 local function target(state: any): any
 	local t = state.sel and state.data and state.data.targets[state.sel]
 	if t then
 		return t
 	end
 	local r = Issues.row(state, state.sel)
-	return r and { dir = state.scope, id = r.issue, hasEvidence = r.evidence ~= nil, evidence = r.evidence and r.evidence.path, evidenceShown = r.evidence and r.evidence.shown }
+	local s = r and Issues.session(state, r.issue)
+	return r and { dir = state.scope, id = r.issue, pane = s and s.pane, hasEvidence = r.evidence ~= nil, evidence = r.evidence and r.evidence.path, evidenceShown = r.evidence and r.evidence.shown }
 end
 
 local function reveal(state: any, cx: BlockCx): boolean
@@ -2697,6 +2777,110 @@ local function sessionSheet(state: any, asking: any): any
 			disabled = if live then nil else "Its tab isn't open", actions = { click = "reveal" } }),
 	}))
 	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", head = { tern.ui.span("Session  ", "muted"), tern.ui.span(t.id, "code") }, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
+end
+
+-- The selected issue's sheet (Issues.picked: an Issues row; its detail Issues.load reads, `roundhouse issue --json`):
+-- its head (the title, under it its id and status), then, once read, its facts (status, attention, owner, priority,
+-- labels; closed and why), its parent, children and blockers as rows of a table (a click selects that issue: Issues.go),
+-- its body and then its comments, oldest first, as Markdown whose shell code blocks offer no Run (issue text is
+-- untrusted). While the first read runs a skeleton stands under the head; a failed read shows its reason and Retry.
+-- Returns its body's nodes and its footer row (Show tab while a session runs on it, Evidence when it has a folder, Open
+-- issue), or nil with no issue picked. A wide block docks them in the layer's sheet; a narrow one shows them in the
+-- page's place (the block's view).
+Issues.REL = {
+	{ id = "rel", head = "", priority = 3 },
+	{ id = "title", head = "Issue", grow = 1, priority = 5 },
+	{ id = "id", head = "Id", mono = true, priority = 4 },
+	{ id = "status", head = "Status", priority = 2 },
+}
+function Issues.sheet(state: any): ({ any }?, any)
+	local r = Issues.picked(state)
+	if not r then
+		return nil, nil
+	end
+	local d = state.issueDetail[r.id] or {}
+	local v = d.data
+	local badge = r.badge or { text = "no status", tone = "muted" }
+	local body = { pageHead("head", "list-checks", badge.tone, if v and type(v.title) == "string" then v.title else r.title, nil,
+		{ tern.ui.span(r.issue, "code"), tern.ui.span(" · ", "muted"), tern.ui.span(badge.text, badge.tone) }, {}) }
+	if d.error then
+		table.insert(body, tern.ui.node("row", { key = "error", gap = "sm", align = "center" }, {
+			tern.ui.node("text", { key = "why", spans = { tern.ui.span(d.error, "error") }, grow = 1, shrink = 1 }),
+			tern.ui.button("Retry", { key = "retry", size = "sm", actions = { click = "issue-retry" } }),
+		}))
+	elseif not v then
+		table.insert(body, tern.ui.node("skeleton", { key = "loading", shape = "rows", rows = 6 }))
+	else
+		local function text(s: any): string
+			return if type(s) == "string" or type(s) == "number" then tostring(s) else ""
+		end
+		local function fact(label: string, value: string, tone: string?): any
+			return { label, { tern.ui.span(if value == "" then "—" else value, if value == "" then "muted" else tone) } }
+		end
+		local facts = { fact("Status", text(v.status), badge.tone) }
+		if type(v.attention) == "table" then
+			table.insert(facts, fact("Attention", text(v.attention.state) .. (if text(v.attention.message) ~= "" then " · " .. text(v.attention.message) else ""), "warning"))
+		end
+		table.insert(facts, fact("Owner", text(v.owner)))
+		table.insert(facts, fact("Priority", if type(v.priority) == "number" then `P{v.priority}` else ""))
+		table.insert(facts, fact("Labels", if type(v.labels) == "table" then table.concat(v.labels, ", ") else ""))
+		if type(v.closed) == "table" then
+			table.insert(facts, fact("Closed", string.sub(text(v.closed.at), 1, 10) .. (if text(v.closed.reason) ~= "" then " · " .. text(v.closed.reason) else ""), "muted"))
+		end
+		table.insert(body, keyed(tern.ui.kv(facts), "facts"))
+		-- the relations: a row each, its id the Issues row's when the list has that issue (else a click does nothing)
+		local rels = {}
+		local function rel(kind: string, x: any, status: string)
+			if type(x) ~= "table" or type(x.id) ~= "string" then
+				return
+			end
+			local id = `issue {state.scope} {x.id}`
+			table.insert(rels, { id = if Issues.row(state, id) then id else "missing " .. x.id, cells = {
+				tern.ui.span(kind, "muted"),
+				{ text = { tern.ui.span(if type(x.title) == "string" then x.title else x.id) }, title = text(x.title) },
+				tern.ui.span(x.id, "mono"),
+				tern.ui.span(status, if status == "closed" or status == "" then "muted" else nil),
+			} })
+		end
+		rel("Parent", v.parent, "")
+		for _, c in (if type(v.children) == "table" then v.children else {}) do
+			rel("Child", c, text(c.status))
+		end
+		for _, b in (if type(v.blockedBy) == "table" then v.blockedBy else {}) do
+			rel("Blocked by", b, if b.open then "open" else "closed")
+		end
+		for _, b in (if type(v.blocks) == "table" then v.blocks else {}) do
+			rel("Blocks", b, if b.open then "open" else "closed")
+		end
+		if #rels > 0 then
+			table.insert(body, keyed(tern.ui.rule("Relations"), "rule-rel"))
+			table.insert(body, keyed(tern.ui.table(Issues.REL, rels, { selectable = true }), "rel"))
+		end
+		table.insert(body, keyed(tern.ui.rule("Description"), "rule-body"))
+		if text(v.body) ~= "" then
+			table.insert(body, tern.ui.node("md", { key = "body", text = v.body, run = false }))
+		else
+			table.insert(body, keyed(tern.ui.text(tern.ui.span("No description", "muted")), "body"))
+		end
+		local comments = if type(v.comments) == "table" then v.comments else {}
+		table.insert(body, keyed(tern.ui.rule({ tern.ui.span("Comments "), tern.ui.span(tostring(#comments), "muted") }), "rule-comments"))
+		for i, c in comments do
+			local at = text(c.at)
+			table.insert(body, tern.ui.node("col", { key = `comment {i}`, gap = "xs" }, {
+				keyed(tern.ui.text({ tern.ui.span(text(c.author), "strong"), tern.ui.span(`  {string.sub(at, 1, 10)} {string.sub(at, 12, 16)}`, "muted") }), "by"),
+				tern.ui.node("md", { key = "text", text = text(c.body), run = false }),
+			}))
+		end
+	end
+	local buttons = {}
+	if Issues.session(state, r.issue) then
+		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", keys = { "enter" }, actions = { click = "reveal" } }))
+	end
+	if r.evidence then
+		table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", variant = "quiet", keys = { "e" }, actions = { click = "evidence" } }))
+	end
+	table.insert(buttons, tern.ui.button("Open issue", { key = "issue", keys = { "i" }, actions = { click = "issue" } }))
+	return body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, buttons)
 end
 
 -- A range pager under a paged table: page of total items, size a page.
@@ -3521,7 +3705,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, adding = false, data = latest.data, error = latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, issueDetail = {}, adding = false, data = latest.data, error = latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -3723,10 +3907,25 @@ tern.block.define("loops", {
 				tern.ui.button("Add project", { key = "add", variant = "primary", icon = "plus", busy = state.adding, actions = { click = "add-project" } }),
 			}))
 		end
+		-- the selected issue's sheet (Issues.sheet; its detail read first, Issues.load): docked at the right in the layer,
+		-- or in a block too narrow for list and sheet side by side, in the page's place under a Back control (Esc too)
+		Issues.load(state, cx)
+		local issueBody, issueFoot = Issues.sheet(state)
+		local wide = (state.cols or RAIL_COLS) >= RAIL_COLS
+		if issueBody and not wide then
+			local picked = Issues.picked(state)
+			nodes = { tern.ui.node("col", { key = "issue", gap = "sm" }, {
+				tern.ui.node("row", { key = "back", gap = "sm", align = "center" }, {
+					tern.ui.button("Back", { key = "back", variant = "quiet", keys = { "esc" }, actions = { click = "sheet-close" } }),
+					tern.ui.text({ tern.ui.span("Issue  ", "muted"), tern.ui.span(picked.issue, "code") }),
+				}),
+				tern.ui.node("col", { key = "pane" }, { tern.ui.node("scroll", { key = "list" }, issueBody) }),
+				issueFoot,
+			}) }
+		end
 		-- the frame: the rail beside the page, resizable; a block too narrow for both shows the page alone (a split of one
 		-- pane, so the page's ids stay the same) under the dropdown
 		local page = tern.ui.node("col", { key = "page", grow = 1, gap = "md" }, nodes)
-		local wide = (state.cols or RAIL_COLS) >= RAIL_COLS
 		local frame = if wide
 			then tern.ui.node("split", { key = "frame", grow = 1, sizes = { 0.2, 0.8 }, min = { "22ch", "60ch" } }, { railNode(state), page })
 			else tern.ui.node("split", { key = "frame", grow = 1 }, { page })
@@ -3746,6 +3945,11 @@ tern.block.define("loops", {
 			local sheet = sessionSheet(state, answering(state))
 			if sheet then
 				table.insert(overlays, sheet)
+			elseif issueBody and wide then
+				local picked = Issues.picked(state)
+				table.insert(issueBody, 1, tern.ui.button("", { key = "close", icon = "x", size = "sm", variant = "quiet", title = "Close", keys = { "esc" }, actions = { click = "sheet-close" } }))
+				table.insert(issueBody, issueFoot)
+				table.insert(overlays, tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", head = { tern.ui.span("Issue  ", "muted"), tern.ui.span(picked.issue, "code") }, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, issueBody))
 			end
 			if state.dialog then
 				table.insert(overlays, dialogOverlay(state.dialog))
@@ -3871,6 +4075,18 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "issues-retry" then
 			pollNow() -- a failed issue read: the watcher reads them again
+		elseif ev.ev == "action" and ev.act == "issue-retry" then
+			-- the issue sheet's Retry: its detail read again
+			local r = Issues.picked(state)
+			if r then
+				Issues.read(state, cx, r)
+			end
+			cx:render()
+		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.id) == "string" and string.match(ev.id, "%.rel$") and type(ev.item) == "string" and state.view == "issues" then
+			-- a parent, child or blocker row in the issue sheet: that issue selected in the list, its detail shown
+			Issues.go(state, ev.item)
+			state.railFocus = false
+			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and (ev.id == PLACES or ev.id == PROJECT_LIST) and type(ev.item) == "string" then
 			-- a rail entry: its page, and the rail takes the keys (↑↓ walk it)
 			go(state, string.sub(ev.item, #ev.id + 2))
@@ -4236,10 +4452,10 @@ tern.block.define("loops", {
 				return false
 			end
 		end
-		-- Esc closes the session sheet (the selection goes); where nothing above took it, it gives the rail the keys (it
+		-- Esc closes the session or issue sheet (the selection goes); where nothing above took it, it gives the rail the keys (it
 		-- no longer goes back: the rail is the way to any page)
 		if key.name == "escape" then
-			if sheetTarget(state) then
+			if sheetTarget(state) or Issues.picked(state) then
 				state.sel = nil
 			else
 				state.railFocus = true

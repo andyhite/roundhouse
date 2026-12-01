@@ -21,11 +21,15 @@ local function answer(w: any, watcher: any, fixture: string)
 	w.flush()
 end
 
--- The host half with alpha listed, a block open on alpha's Issues tab and `fixture` answered: (block, watcher).
-local function scene(w: any, fixture: string): (any, any)
+-- The host half with alpha listed, a block open on alpha's Issues tab and `fixture` answered: (block, watcher). A
+-- selected issue's `roundhouse issue <id> --json` is answered with its fixture (issue-<id>, else a bare one), unless
+-- `manual`: then the case answers it.
+local function scene(w: any, fixture: string, manual: boolean?): (any, any)
 	w.respond(function(call)
 		if table.find(call.argv, "--dry-run") then
 			return { status = 1, stdout = '{"error":"no preview here"}' }
+		elseif call.argv[3] == "issue" then
+			return if manual then nil else { status = 0, stdout = FIXTURES["issue-" .. call.argv[4]] or `\{"id":"{call.argv[4]}"}` }
 		end
 		return if call.argv[1] == "kata" and call.argv[2] == "ui" then { status = 0 } else nil
 	end)
@@ -244,4 +248,140 @@ case("issues: a failed read shows its error with Retry, which asks the watcher a
 	b.event({ ev = "action", act = "issues-retry" })
 	w.flush()
 	eq(#watcher.writes, before + 1, "Retry asks the watcher again")
+end)
+
+-- The `roundhouse issue` reads run so far, in order.
+local function reads(w: any): { any }
+	local out = {}
+	for _, c in w.calls do
+		if c.argv[3] == "issue" then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
+-- The issue sheet's relations table rows as drawn: "<kind> <title> <id> <status>" each.
+local function relations(b: any): { string }
+	local t = find(b.view().layer, "table", "rel")
+	local out = {}
+	for _, r in (if t then t.p.rows else {}) do
+		table.insert(out, `{spans(r.cells[1])} {spans(r.cells[2])} {spans(r.cells[3])} {spans(r.cells[4])}`)
+	end
+	return out
+end
+
+case("issue sheet: selecting an issue runs roundhouse issue <id> --json in its project and draws its title, facts, relations, body and comments", function(w)
+	local b = scene(w, "issues-tree", true)
+	select(b, "kid1")
+	local layer = b.view().layer
+	local runs = reads(w)
+	same({ #runs, runs[1].argv[3], runs[1].argv[4], runs[1].argv[5], runs[1].cwd }, { 1, "issue", "kid1", "--json", DIR }, "one read, in alpha")
+	yes(find(layer, "overlay", "sheet"), "the sheet docked in the layer")
+	yes(find(layer, "skeleton", "loading"), "a skeleton while it loads")
+	has(fake.text(layer), "Child one", "the title already, from the list")
+	w.reply(runs[1], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+	layer = b.view().layer
+	eq(find(layer, "skeleton", "loading"), nil, "no skeleton once read")
+	local facts = fake.text(find(layer, "kv", "facts"))
+	for _, t in { "Status", "ready", "Attention", "needs-human · which lexer?", "Owner", "generator", "Priority", "P1", "Labels", "enhancement" } do
+		has(facts, t, "the facts")
+	end
+	same(relations(b), { "Parent Parent work par ", "Child Grandchild gk blocked", "Blocked by Top task top open" }, "parent, child and blocker as rows")
+	has(find(layer, "md", "body").p.text, "Split it.", "the body as markdown")
+	local text = fake.text(layer)
+	local first, second = string.find(text, "Plan: split the lexer.", 1, true), string.find(text, "Sent back: **tests** missing.", 1, true)
+	yes(first and second and first < second, "the comments, oldest first")
+	has(text, "generator", "a comment's author")
+	local foot = {}
+	for _, n in find(layer, "row", "foot").c do
+		table.insert(foot, n.p.text)
+	end
+	same(foot, { "Open issue" }, "the footer: no session, no evidence")
+	b.key("escape")
+	eq(b.state.sel, nil, "Esc closes it")
+	eq(b.view().layer, nil, "no sheet")
+end)
+
+case("issue sheet: a body holding a shell code block is drawn with no Run control, its comments too", function(w)
+	local b = scene(w, "issues-tree")
+	select(b, "kid1")
+	b.view()
+	w.flush()
+	local layer = b.view().layer
+	local body = find(layer, "md", "body")
+	has(body.p.text, "```sh\nrm -rf build\n```", "the shell code block")
+	eq(body.p.run, false, "its Run turned off")
+	for _, c in fake.allWithIds(layer, "layer", "md", {}) do
+		eq(c.node.p.run, false, `{c.id}: no Run`)
+	end
+end)
+
+case("issue sheet: clicking a child row selects that child in the list, opening its closed ancestor, and reads its detail", function(w)
+	local b = scene(w, "issues-tree")
+	select(b, "par")
+	b.key("left") -- par closed: kid1 and gk hidden
+	select(b, "kid1")
+	b.view()
+	w.flush()
+	b.event({ ev = "select", id = "layer.sheet.rel", item = `issue {DIR} gk` })
+	eq(b.state.sel, `issue {DIR} gk`, "gk selected")
+	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "par opened again: gk in the list")
+	b.view()
+	local runs = reads(w)
+	same({ #runs, runs[2].argv[4] }, { 2, "gk" }, "gk's detail read")
+	w.flush()
+	has(fake.text(b.view().layer), "Name them.", "gk's detail drawn")
+end)
+
+case("issue sheet: a failed read shows its message and Retry, which runs the read again", function(w)
+	local b = scene(w, "issues-tree", true)
+	select(b, "kid1")
+	b.view()
+	w.reply(reads(w)[1], { status = 1, stderr = "roundhouse issue: kata show kid1: kata: can't reach the kata daemon\n" })
+	w.flush()
+	local layer = b.view().layer
+	has(fake.text(find(layer, "row", "error")), "can't reach the kata daemon", "the reason")
+	eq(find(layer, "skeleton", "loading"), nil, "no skeleton")
+	b.press("layer", "retry")
+	same({ #reads(w), reads(w)[2].argv[4] }, { 2, "kid1" }, "Retry reads it again")
+	w.reply(reads(w)[2], { status = 0, stdout = FIXTURES["issue-kid1"] })
+	w.flush()
+	eq(find(b.view().layer, "row", "error"), nil, "the detail in its place")
+end)
+
+case("issue sheet: an answer where the selected issue's updated time changed reads it again; one where it didn't does not", function(w)
+	local b, watcher = scene(w, "issues-tree")
+	select(b, "kid1")
+	b.view()
+	w.flush()
+	eq(#reads(w), 1, "read once")
+	w.advance(10000)
+	answer(w, watcher, "issues-tree")
+	b.view()
+	eq(#reads(w), 1, "the same updated time: not read again")
+	w.advance(10000)
+	answer(w, watcher, "issues-tree-touched")
+	b.view()
+	same({ #reads(w), reads(w)[2].argv[4] }, { 2, "kid1" }, "updated since: read again")
+	w.flush()
+	b.view()
+	eq(#reads(w), 2, "once")
+end)
+
+case("issue sheet: in a block too narrow for list and sheet, it takes the page's place with Back", function(w)
+	local b = scene(w, "issues-tree")
+	b.cx.cols = 100
+	select(b, "kid1")
+	b.view()
+	w.flush()
+	local v = b.view()
+	eq(v.layer, nil, "no docked sheet")
+	yes(find(v.main, "col", "issue"), "the sheet in the page")
+	eq(find(v.main, "scroll", "list") and find(v.main, "table", "rel") ~= nil, true, "its relations there")
+	has(fake.text(v.main), "Split it.", "its body")
+	b.press("main", "back")
+	eq(b.state.sel, nil, "Back closes it")
+	yes(find(b.view().main, "scroll", "list"), "the list again")
 end)

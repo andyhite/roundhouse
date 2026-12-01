@@ -1,5 +1,6 @@
 // The tower answers test/luau/cases-issues.luau draws: real towerView output (src/core.js) for alpha's issues, read as
 // roundhouse tower reads them (issueTree over kata's open and closed lists and next --queue's answer, src/next.js queue).
+import { main as issueMain } from "../../src/issue.js";
 import { issueTree, towerView } from "../../src/core.js";
 import { queue } from "../../src/next.js";
 
@@ -39,7 +40,23 @@ const read = (open) => {
 const alpha = (over) => ({ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], status, ...over });
 const view = (repo) => JSON.stringify(towerView([repo], NOW));
 
-export function fixtures() {
+// `roundhouse issue <id> --json`'s answer (src/issue.js, run in-process on kata show answers as kata gives them):
+// Child one with its parent, its child, a blocker, a body holding a shell code block and two comments.
+async function detail(id) {
+	const ref = (x) => ({ short_id: x, status: "open" });
+	const shown = {
+		kid1: { issue: { ...kid1, body: "Split it.\n\n```sh\nrm -rf build\n```", owner: "generator", metadata: { ...kid1.metadata, "work.attention": "needs-human", "work.attention_msg": "which lexer?" } },
+			labels: [{ label: "enhancement" }], children: [gk], links: [{ type: "blocks", from: ref("top"), to: ref("kid1") }],
+			comments: [{ author: "evaluator", created_at: "2026-01-02T10:00:00Z", body: "Sent back: **tests** missing." }, { author: "generator", created_at: "2026-01-01T09:30:00Z", body: "Plan: split the lexer." }] },
+		gk: { issue: { ...gk, body: "Name them." }, children: [], links: [], comments: [] },
+		par: { issue: par }, top: { issue: top },
+	};
+	const out = [];
+	await issueMain({ argv: ["issue", id, "--json"], run: async (cmd) => ({ code: 0, out: JSON.stringify(shown[cmd[2]]), err: "" }), stdout: (s) => out.push(s), stderr: () => {} });
+	return out.join("");
+}
+
+export async function fixtures() {
 	const all = [par, kid1, gk, top, blk, epic, rev, low], first = read(all);
 	return {
 		"issues-tree": view(alpha({ issues: first.issues, issuesError: null })),
@@ -47,7 +64,11 @@ export function fixtures() {
 		"issues-picks": JSON.stringify(first.q.ready.map((p) => p.id)),
 		// the next answer, Low task gone (closed long ago, out of the list)
 		"issues-tree-nolow": view(alpha({ issues: read(all.filter((i) => i !== low)).issues, issuesError: null })),
+		// the next answer, Child one updated since (a comment on it), nothing else changed
+		"issues-tree-touched": view(alpha({ issues: read(all.map((i) => (i === kid1 ? { ...kid1, updated_at: iso(-HOUR) } : i))).issues, issuesError: null })),
 		"issues-empty": view(alpha({ issues: [], issuesError: null })),
 		"issues-error": view(alpha({ issues: null, issuesError: "kata: can't reach the kata daemon" })),
+		"issue-kid1": await detail("kid1"),
+		"issue-gk": await detail("gk"),
 	};
 }
