@@ -4,9 +4,10 @@
 // others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
 import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { findShell, signalLoop } from "../src/core.js";
 import { withKata } from "./fake-loop-kata.js";
 import { backstop, patient, slack } from "./patience.js";
 export { backstop, patient, slack };
@@ -14,18 +15,44 @@ import { gitIn, noFsmonitor } from "./git.js";
 import { runCommand } from "../src/command.js";
 
 const bun = process.execPath;
+const windows = process.platform === "win32";
 const fixtures = [];
+// Fixtures live under /tmp, not tmpdir(): bun lists every folder above its script and its working directory as it
+// starts, and macOS's per-user tmpdir() gathers other tools' leftovers (190,000 entries here, roundhouse#jsrc). Each
+// fake kata, loop and cli call in a fixture there took 0.1 s to start alone and 2 s under this file's load. Windows has
+// no /tmp and no uid: there it is tmpdir(), the volume the fakes' hard links (fakeExe) need to share.
+const base = windows ? join(tmpdir(), "roundhouse-cli") : `/tmp/roundhouse-cli-${process.getuid()}`;
+mkdirSync(base, { recursive: true });
+// Windows runs a command found on PATH only as an .exe, and a #! line not at all: there each fake is test/fake-exe.js,
+// compiled once per source and bun version (atomically: other test processes may be compiling it too), hard-linked as
+// <bin>/<name>.exe, and runs <bin>/fakes/<name> with the interpreter that script's #! line names.
+const fakeExe = windows ? compileFakeExe() : null;
+function compileFakeExe() {
+	const src = join(import.meta.dir, "fake-exe.js");
+	const out = join(base, `fake-${Bun.hash(readFileSync(src, "utf8") + Bun.version).toString(36)}.exe`);
+	if (existsSync(out)) return out;
+	const tmp = join(base, `fake-${process.pid}.tmp.exe`);
+	const r = Bun.spawnSync([bun, "build", "--compile", src, "--outfile", tmp], { stdout: "pipe", stderr: "pipe" });
+	if (r.exitCode !== 0) throw new Error(`fixture: bun build --compile ${src} exited ${r.exitCode}: ${r.stderr}`);
+	try { renameSync(tmp, out); } catch (e) { rmSync(tmp, { force: true }); if (!existsSync(out)) throw e; } // another process's copy, in use
+	return out;
+}
+const linkExe = (path) => { try { linkSync(fakeExe, path); } catch (e) { if (e.code !== "EEXIST") copyFileSync(fakeExe, path); } };
 // The fakes' names, failing, behind each fixture's bin on PATH: a process that outlives cleanup() (which
 // removes that bin) must not fall through to the real kata, which starts a daemon in the dead fixture's
 // repo (roundhouse#z9x8), or the real tern or omp. Shared and never removed, so no orphan outlives it.
+// On Windows each is fakeExe with no script beside it, which fails the same way.
 const guard = join(tmpdir(), "roundhouse-test-guard");
 mkdirSync(guard, { recursive: true });
 for (const name of ["kata", "tern", "omp", "caffeinate", "ioreg"]) {
+	if (windows) { linkExe(join(guard, `${name}.exe`)); continue; }
 	const tmp = join(guard, `${name}.${process.pid}`); // atomic: other test processes may be running it
 	writeFileSync(tmp, `#!/bin/sh\necho "$0: this test fixture's fake ${name} is gone" >&2\nexit 127\n`);
 	chmodSync(tmp, 0o755);
 	renameSync(tmp, join(guard, name));
 }
+// The sh the fakes' #!/bin/sh names: on Windows Git for Windows' (findShell), by its path.
+const sh = windows ? findShell("win32").path : "/bin/sh";
 const mine = new AsyncLocalStorage(); // the fixtures the running concurrent test made
 export const concurrent = (name, fn, timeout = 30_000) =>
 	test.concurrent(name, () => mine.run([], async () => {
@@ -225,12 +252,7 @@ kata label add "$id" needs-review >/dev/null
 exit 0
 `;
 
-// Fixtures live under /tmp, not tmpdir(): bun lists every folder above its script and its working directory as it
-// starts, and macOS's per-user tmpdir() gathers other tools' leftovers (190,000 entries here, roundhouse#jsrc). Each
-// fake kata, loop and cli call in a fixture there took 0.1 s to start alone and 2 s under this file's load.
-const base = `/tmp/roundhouse-cli-${process.getuid()}`;
-mkdirSync(base, { recursive: true });
-// A test's scratch directory, under base for the same reason: the concurrent test running when it is made removes
+// A test's scratch directory, under base for the reason at the top of this file: the concurrent test running when it is made removes
 // it as it finishes; one made outside a test (a file's shared fake bin) goes when the process exits. root: only for
 // what must not be under /tmp (test/project.test.js: `project candidates` hides /tmp checkouts as temp folders).
 export function scratchDir(prefix, root = base) {
@@ -278,7 +300,12 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	const dir = realpathSync(mkdtempSync(join(base, "fx-")));
 	const repo = join(dir, name), bin = join(dir, "bin"), fake = join(dir, "fake");
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
-	const put = (path, text) => { writeFileSync(path, text); chmodSync(path, 0o755); };
+	if (windows) mkdirSync(join(bin, "fakes"));
+	const put = (path, text) => {
+		if (!windows) { writeFileSync(path, text); chmodSync(path, 0o755); return; }
+		writeFileSync(join(bin, "fakes", path.slice(bin.length + 1)), text.replace(/^#!\/bin\/sh\n/, `#!${sh}\n`));
+		linkExe(`${path}.exe`);
+	};
 	const tool = ownTool ? join(dir, "tool") : join(import.meta.dir, "..");
 	if (ownTool) for (const d of ["bin", "src", "omp", "prompts"]) cpSync(join(import.meta.dir, "..", d), join(tool, d), { recursive: true });
 	put(join(bin, "kata"), fakeKata);
@@ -290,8 +317,14 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" } };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
+	// Windows: the variables Windows programs (bun, git, powershell) can't start without, and its user folders in the
+	// fixture's home, so roundhouse's %APPDATA% and %LOCALAPPDATA% defaults (src/core.js) are the fixture's.
+	const winEnv = windows ? {
+		...Object.fromEntries(["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP"].map((k) => [k, process.env[k]]).filter(([, v]) => v)),
+		USERPROFILE: join(dir, "home"), APPDATA: join(dir, "home", "AppData", "Roaming"), LOCALAPPDATA: join(dir, "home", "AppData", "Local"),
+	} : {};
 	const env = noFsmonitor({
-		PATH: `${bin}:${guard}:${process.env.PATH}`, HOME: join(dir, "home"), FAKE_DIR: fake,
+		...winEnv, PATH: [bin, guard, process.env.PATH].join(delimiter), HOME: join(dir, "home"), FAKE_DIR: fake,
 		PI_CODING_AGENT_SESSION_DIR: fake, // omp's session directory: the fake omp writes its transcripts there, the only place ompUsage reads
 		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		ROUNDHOUSE_ROUNDS: join(fake, "rounds.log"), // fx.rounds() waits on these
@@ -337,7 +370,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		spawn(args, stdin = "ignore", extraEnv = {}, cwd = repo) {
 			// --no-orphans: a loop whose test run was killed exits (and kills its children) rather than run on, and
 			// once its fixture is removed find the real kata, tern and omp on PATH
-			const p = Bun.spawn([bun, "--no-orphans", join(tool, "bin/roundhouse"), ...args], { cwd, env: { ...env, ...extraEnv }, stdin, stdout: "pipe", stderr: "pipe", detached: true });
+			const p = Bun.spawn([bun, "--no-orphans", join(tool, "bin/roundhouse"), ...args], { cwd, env: { ...env, ...extraEnv }, stdin, stdout: "pipe", stderr: "pipe", detached: !windows });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
@@ -352,7 +385,10 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 			let printed = run.out;
 			const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
 			Object.defineProperty(run, "out", { get: () => printed + fed(), set: (v) => { printed = v; } });
-			run.stop = () => run.p.kill("SIGTERM");
+			// Windows' SIGTERM ends a process without its handlers: there a drain is the file --stop leaves (signalLoop).
+			run.stop = () => (windows
+				? signalLoop(join(repo, ".git/roundhouse"), JSON.parse(readFileSync(join(fx.lockDir, "owner.json"), "utf8")), "SIGTERM")
+				: run.p.kill("SIGTERM"));
 			return run;
 		},
 		dump: () => `\n--- loop stdout/stderr ---\n${fx.loops.map((l) => `${l.out}${l.err}`).join("\n=====\n")}\n--- kata.log ---\n${fx.lines("kata.log").join("\n")}\n--- tern.log ---\n${fx.lines("tern.log").join("\n")}`,
@@ -439,7 +475,9 @@ export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue
 // fixture is removed find the real kata, tern and omp on PATH. Roots are only this fixture's live spawns, never a
 // pid read from a file, which may since belong to another test's process. runCommand, not Bun.spawnSync, which
 // misbehaves under load (roundhouse#3rn5); its deadline keeps a stuck ps from holding up the run.
+// On Windows, taskkill /T /F on each root, which walks the same parent links.
 async function killTrees(roots) {
+	if (windows) { await Promise.all(roots.map((pid) => runCommand(["taskkill", "/pid", String(pid), "/T", "/F"], { timeout: 10_000 }))); return; }
 	const kids = new Map();
 	for (const line of (await runCommand(["/bin/ps", "-axo", "pid=,ppid="], { timeout: 10_000 })).out.split("\n")) {
 		const [pid, ppid] = line.trim().split(/\s+/).map(Number);
@@ -452,7 +490,15 @@ async function killTrees(roots) {
 // and the processes whose argv names the fixture. Each is only a candidate, SIGKILLed while its working directory is
 // inside the fixture, as the kernel reports it (/proc/<pid>/cwd on Linux, lsof on macOS): a recorded pid may since
 // belong to another process, and an argv can name the fixture's path without the process being the fixture's.
+// On Windows a pid the fakes' sh records is that sh's own, not Windows', and no process's working directory can be read:
+// there the candidates are the processes whose command line names the fixture, each ended with its tree.
 async function killLeft(fx) {
+	if (windows) {
+		const ps = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${fx.dir.replaceAll("'", "''")}') -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { $_.ProcessId }`;
+		const pids = (await runCommand(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], { timeout: 30_000 })).out.split(/\s+/).filter((p) => /^\d+$/.test(p));
+		await killTrees(pids.map(Number));
+		return;
+	}
 	const recorded = existsSync(fx.f(".")) ? readdirSync(fx.f(".")).filter((n) => /^(omp-.*\.started|check\.pid)$/.test(n)).map((n) => { try { return readFileSync(fx.f(n), "utf8").split(" ")[0]; } catch { return ""; } }) : [];
 	const named = (await runCommand(["/bin/ps", "-axo", "pid=,command="], { timeout: 10_000 })).out.split("\n").filter((l) => l.includes(`${fx.dir}/`)).map((l) => l.trim().split(/\s+/)[0]);
 	const pids = [...new Set([...recorded, String(fx.loopPid()), ...named].map((p) => p.trim()))].filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid).map(Number);

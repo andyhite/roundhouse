@@ -1,5 +1,5 @@
 // The CI workflow (.github/workflows/test.yml) is what the issue's acceptance says it is: three OS jobs, three triggers,
-// read-only permissions, no secrets, only Windows allowed to fail, and the precheck's own command.
+// read-only permissions, no secrets, no job allowed to fail, and the precheck's own command.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,8 +21,8 @@ test("the workflow runs on push, pull requests and manual dispatch, one job per 
 	expect(raw).not.toMatch(/secrets/i);
 });
 
-test("only the Windows job may fail", () => {
-	expect(Object.keys(wf.jobs).filter((j) => wf.jobs[j]["continue-on-error"])).toEqual(["windows"]);
+test("no job may fail, Windows' included", () => {
+	expect(Object.keys(wf.jobs).filter((j) => "continue-on-error" in wf.jobs[j])).toEqual([]);
 });
 
 test("every job runs a Bun at or above the minimum and the precheck's command; macOS and Linux add the Luau cases", () => {

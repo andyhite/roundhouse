@@ -36,11 +36,9 @@ jobs:
       - run: bun test/luau/run.js --install
       - run: bun test/luau/run.js
 
-  # Allowed to fail, with its result still shown, until the Windows milestone.
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
-    continue-on-error: true
     defaults:
       run:
         shell: bash

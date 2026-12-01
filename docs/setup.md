@@ -14,15 +14,16 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
 
 ## Requirements
 
-- macOS or Linux. The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)). The loop also uses, per OS (`roundhouse doctor`'s `platform` area says which it found):
+- macOS, Linux or Windows. The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)). The loop also uses, per OS (`roundhouse doctor`'s `platform` area says which it found):
 
-  | | macOS | Linux |
-  |---|---|---|
-  | Locks (required) | `lockf`, which macOS ships | util-linux's `flock` (or `lockf` where it's on PATH) |
-  | Keep-awake (optional, [`keepAwake`](configuration.md#keepawake)) | `caffeinate`, which macOS ships | `systemd-inhibit` |
-  | Screen-lock detection (optional, [`holdWhenLocked`](configuration.md#holdwhenlocked)) | `ioreg`, which macOS ships | `loginctl`, in a login session |
+  | | macOS | Linux | Windows |
+  |---|---|---|---|
+  | Locks (required) | `lockf`, which macOS ships | util-linux's `flock` (or `lockf` where it's on PATH) | `powershell`, which Windows ships |
+  | `sh` for `check`, `precheck` and `notify` (required) | ships with macOS | ships with Linux | [Git for Windows](https://gitforwindows.org), which ships `sh` (or any `sh` on PATH) |
+  | Keep-awake (optional, [`keepAwake`](configuration.md#keepawake)) | `caffeinate`, which macOS ships | `systemd-inhibit` | unavailable |
+  | Screen-lock detection (optional, [`holdWhenLocked`](configuration.md#holdwhenlocked)) | `ioreg`, which macOS ships | `loginctl`, in a login session | unavailable |
 
-  Without an optional tool the loop runs and that feature is off; what stays unavailable on Linux: [cross-platform.md](cross-platform.md#unavailable-on-linux).
+  Without an optional tool the loop runs and that feature is off; what stays unavailable on each OS: [cross-platform.md](cross-platform.md#unavailable-on-linux).
 - [Tern](https://docs.stencil.so/tern/) 0.9.40 or newer
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
 - [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), and git

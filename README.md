@@ -8,7 +8,7 @@
 <p align="center">
   <img alt="Tern 0.9.40 or newer" src="https://img.shields.io/badge/Tern-%E2%89%A5%200.9.40-2f6f62">
   <img alt="Bun 1.4.3 or newer" src="https://img.shields.io/badge/Bun-%E2%89%A5%201.4.3-f472b6">
-  <img alt="macOS or Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey">
+  <img alt="macOS, Linux or Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey">
   <a href="https://github.com/andyhite/roundhouse/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/andyhite/roundhouse/actions/workflows/test.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
@@ -29,7 +29,7 @@ Roundhouse works through a project's [kata](https://katatracker.com) issues unat
 
 ## Install
 
-Needs macOS or Linux, [Tern](https://docs.stencil.so/tern/) 0.9.40+, [Bun](https://bun.sh) 1.4.3+, [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add`, and git. What each OS needs besides: [docs/setup.md](docs/setup.md#requirements).
+Needs macOS, Linux or Windows, [Tern](https://docs.stencil.so/tern/) 0.9.40+, [Bun](https://bun.sh) 1.4.3+, [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add`, and git (on Windows, Git for Windows, for `sh`). What each OS needs besides: [docs/setup.md](docs/setup.md#requirements).
 
 ```sh
 tern plugin install github.com/andyhite/roundhouse
