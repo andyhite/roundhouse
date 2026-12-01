@@ -33,9 +33,11 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		const sub = submittedWork(statusDir, branch);
 		return sub && (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha ? sub : null;
 	}
+	// labels: what the issue shows (kata list's strings or show's objects); returns the labels it shows after the move
 	async function adoptMerging(id, labels, pub) {
 		await moveStatus(kataDo, id, { labels }, ["review", "rejected"], "approved", { as: "roundhouse" });
 		say(`${clock()}  ${blue("⇡")} ${bold(id)}  ${pub.branch} submitted as ${prWords(pub)}: merging, in no slot, until it merges`);
+		return [...labels.map(labelOf).filter((l) => l !== "needs-review" && l !== "needs-work" && l !== "merging"), "merging"];
 	}
 	async function followPulls() {
 		if (followingPulls || draining() || gone()) return;
@@ -45,14 +47,14 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			const open = await kata("list", "--status", "open", "--limit", "0");
 			prWarned.delete("");
 			const seen = new Set();
-			for (const i of open.issues ?? open) {
+			for (let i of open.issues ?? open) {
 				const id = i.short_id, labels = i.labels ?? [], branch = i.metadata?.["work.branch"];
 				const tracked = statusUnderHold(i) === "approved";
 				if (!tracked && !(issueStatus(i) === "review" && !i.owner)) continue;
 				let pub = null;
 				try {
 					if (tracked) pub = submittedWork(statusDir, branch);
-					else if ((pub = await submittedHead(branch))) await adoptMerging(id, labels, pub);
+					else if ((pub = await submittedHead(branch))) i = { ...i, labels: await adoptMerging(id, labels, pub) }; // followed as it now is
 					else continue;
 					seen.add(id);
 					if (!pub) throw new Error(`no submitted pull request is recorded for ${branch ?? "its work.branch"} (${join(statusDir, "published")})`);

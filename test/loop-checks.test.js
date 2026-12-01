@@ -821,6 +821,31 @@ describe("pull requests", () => {
 		const again = JSON.parse((await cli(fx, ["--dry-run", "--json"], 30_000)).out);
 		expect(again.skipped).toEqual([{ id: "g1", title: "Issue one", why: `merging: pull request #7 (${URL}), submitted 2026-01-02T00:00:00Z; the loop follows it each round, in no slot` }]);
 	}, 60_000);
+
+	// adopted and followed in one round: the follow reads the issue as the adoption left it (merging), so it goes back
+	// in that round, with the writes the loop makes for an issue it found merging
+	test("an adopted pull request that conflicts goes back for work in the same round", async () => {
+		const fx = await fixture();
+		await submitted(fx, ["needs-review"], { view: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 back for work", () => fx.issue().labels.join() === "needs-work");
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(writes(fx).filter((l) => l.startsWith("label ")).map((l) => l.replace(/ --comment .*/s, " --comment …"))).toEqual(["label add g1 merging", "label rm g1 needs-review", "label add g1 needs-work --comment …", "label rm g1 merging"]);
+		expect(loop.out).not.toContain("tried again next round");
+	}, 60_000);
+
+	test("an adopted pull request closed unmerged asks you in the same round", async () => {
+		const fx = await fixture();
+		await submitted(fx, ["needs-review"], { view: open({ state: "CLOSED" }) });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the question, merging off", () => fx.issue().labels.join() === "needs-human");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(writes(fx).filter((l) => l.startsWith("label ")).map((l) => l.replace(/ --comment .*/s, " --comment …"))).toEqual(["label add g1 merging", "label rm g1 needs-review", "label add g1 needs-human --comment …", "label rm g1 merging"]);
+		expect(loop.out).not.toContain("tried again next round");
+	}, 60_000);
 });
 
 
