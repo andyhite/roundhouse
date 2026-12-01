@@ -67,6 +67,8 @@ How `roundhouse merge` publishes. `"local"`: it runs the full check under the pu
 
 `"pr"`: it pushes the branch, opens a pull request into `main` (or reuses the branch's open one), titled and described from the kata issue whose `work.branch` it is, and turns on auto-merge with a merge commit pinned to the verified sha; CI is the check, so it takes no publish lock and runs no local check, and local `main` is untouched.
 
+When the issue is a child of a [`source` mirror](sources.md), the new pull request is titled `<source.key>: <issue title>` and its description ends with `Source: <source.url>` (the key alone when the url is empty). The key in the title is how the tracker sees the work: it needs the tracker's own GitHub integration, since Roundhouse posts, transitions and comments nothing in the tracker. A reused pull request keeps its title, and a failed read of the mirror leaves the key out (the merge says so) without failing the publish.
+
 The issue then waits labelled `merging`, in no slot, while the loop follows the pull request to merged, failed, conflicted or waiting for approval (Pull requests in [docs/loop.md](loop.md)).
 
 With `"pr"` the loop also keeps local `main` fast-forwarded to the remote's `main` each round and before it makes a worktree, and its main check reads the CI status of the remote `main` head with `gh` instead of running the check (Main follows the remote in [docs/loop.md](loop.md)).

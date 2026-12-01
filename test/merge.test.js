@@ -750,14 +750,84 @@ decision("a later successful push resolves the earlier failures it carries, and 
 const prWorld = (config = {}, github = {}) => {
 	const w = mergeWorld({ config: { check: "scripts/check", publish: "pr", ...config } });
 	w.addRemote("origin");
-	const g = w.github(github), kata = { comments: [] };
+	const g = w.github(github), kata = { comments: [], parent: null, showFails: false };
+	// kata.parent: the issue's parent as `kata show --json` answers for it ({ labels, metadata }), or null for none.
 	w.kata = (args) => {
 		if (args.join(" ") === "list --limit 0 --json") return answer(0, JSON.stringify([{ short_id: "ab12", title: "Ship it", body: "## Problem\nIt isn't shipped.", labels: ["evaluating"], metadata: { "work.branch": "feat" } }]));
 		if (args[0] === "comment") { kata.comments.push(args.slice(1)); return answer(0); }
+		if (args[0] === "show" && args[2] === "--json") {
+			if (kata.showFails) return answer(1, "", "kata: no daemon");
+			if (args[1] === "ab12") return answer(0, JSON.stringify({ links: kata.parent ? [{ type: "parent", from: { short_id: "ab12" }, to: { short_id: "mir1" } }] : [] }));
+			if (args[1] === "mir1" && kata.parent) return answer(0, JSON.stringify({ issue: { short_id: "mir1", ...kata.parent } }));
+		}
 		return answer(2, "", "unexpected");
 	};
 	return { w, g, kata };
 };
+
+const mirror = { labels: ["source"], metadata: { "source.key": "PROJ-12", "source.url": "https://x/PROJ-12" } };
+const plainBody = (sha) => `## Problem\nIt isn't shipped.\n\n---\nkata issue ab12, verified at ${sha}; opened by roundhouse merge.`;
+
+decision('publish "pr": an issue planned under a source mirror gets the ticket key in its pull request title and a Source line, and nothing else changes', async () => {
+	const { w, g, kata } = prWorld();
+	kata.parent = mirror;
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(g.prs.map((p) => [p.title, p.body])).toEqual([["PROJ-12: Ship it", `${plainBody(w.sha)}\nSource: https://x/PROJ-12`]]);
+	expect(m.stdout).toStartWith("Opened pull request #100 for feat:");
+
+	// no url: the key alone
+	const { w: n, g: gn, kata: kn } = prWorld();
+	kn.parent = { ...mirror, metadata: { "source.key": "PROJ-12", "source.url": "" } };
+	await n.publish(mergeOf(n));
+	expect(gn.prs[0].body).toEndWith("\nSource: PROJ-12");
+});
+
+decision('publish "pr": no parent, or a parent without the source label, gives the title and body it always did', async () => {
+	const { w, g } = prWorld();
+	const none = await w.publish(mergeOf(w));
+	const { w: p, g: gp, kata } = prWorld();
+	kata.parent = { labels: ["acceptance"], metadata: { "source.key": "PROJ-12", "source.url": "https://x/PROJ-12" } };
+	const plain = await p.publish(mergeOf(p));
+	expect([g.prs[0].title, g.prs[0].body]).toEqual(["ab12: Ship it", plainBody(w.sha)]);
+	expect([gp.prs[0].title, gp.prs[0].body]).toEqual(["ab12: Ship it", plainBody(p.sha)]);
+	expect([none.stdout, plain.stdout].every((o) => !o.includes("Warning"))).toBe(true);
+});
+
+decision("publish \"pr\": a title that already starts with the key isn't given it twice", async () => {
+	for (const [title, want] of [["PROJ-12: fix it", "PROJ-12: fix it"], ["PROJ-123: other", "PROJ-12: PROJ-123: other"]]) {
+		const { w, g, kata } = prWorld();
+		kata.parent = mirror;
+		const list = w.kata;
+		w.kata = (args) => (args.join(" ") === "list --limit 0 --json" ? answer(0, JSON.stringify([{ short_id: "ab12", title, body: "", labels: ["evaluating"], metadata: { "work.branch": "feat" } }])) : list(args));
+		expect((await w.publish(mergeOf(w))).code).toBe(0);
+		expect(g.prs[0].title).toBe(want);
+	}
+});
+
+decision('publish "pr": a failed read of the parent opens the pull request with the plain title, exits as a normal publish, and says the key was left out', async () => {
+	const { w, g, kata } = prWorld();
+	kata.parent = mirror;
+	kata.showFails = true;
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect([g.prs[0].title, g.prs[0].body]).toEqual(["ab12: Ship it", plainBody(w.sha)]);
+	expect(m.stdout).toStartWith("Warning: couldn't read the source of kata issue ab12 (kata: no daemon), so its source key is left out of the pull request's title.\nOpened pull request #100");
+	expect(m.stdout).toContain("SUBMITTED:");
+});
+
+decision("publish \"pr\": a pull request already open for the branch is reused with its title unchanged, and its source isn't read", async () => {
+	const { w, g, kata } = prWorld();
+	g.prs.push({ number: 7, url: "https://github.com/o/r/pull/7", head: "feat", base: "main", title: "old title", body: "old", state: "OPEN", auto: null });
+	kata.parent = mirror;
+	kata.showFails = true; // would warn if it were read
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(m.stdout).toStartWith("Reusing pull request #7 for feat:");
+	expect(m.stdout).not.toContain("Warning");
+	expect(g.prs.map((p) => [p.title, p.body])).toEqual([["old title", "old"]]);
+	expect(g.calls.some((a) => a[1] === "create" || a[1] === "edit")).toBe(false);
+});
 
 decision('publish "pr": the branch is pushed and a pull request from the kata issue gets auto-merge with a merge commit on the verified sha; no lock, no check, main untouched; a second run for the branch reuses it', async () => {
 	const { w, g, kata } = prWorld(), main = w.refs.get("main"), origin = w.remotes.get("origin");

@@ -178,6 +178,29 @@ const issueOf = (text, branch) => {
 	} catch { return null; }
 };
 
+// The source mirror a kata issue is planned under, as { key, url }, or null when its parent isn't a source (or it has
+// none): two `kata show --json` reads, the issue's parent link then the parent. Throws when a read fails.
+const sourceOf = async (read, id) => {
+	const showOf = async (ref) => {
+		const r = await read(["kata", "show", ref, "--json"]);
+		if (r.code) throw new Error(r.err || r.out || `exit ${r.code}`);
+		return JSON.parse(r.out);
+	};
+	const parent = (await showOf(id)).links?.find((l) => l.type === "parent" && l.from?.short_id === id)?.to?.short_id;
+	if (!parent) return null;
+	const { issue } = await showOf(parent);
+	if (!(issue?.labels ?? []).includes("source")) return null;
+	const { "source.key": key, "source.url": url } = issue.metadata ?? {};
+	if (typeof key !== "string" || !key.trim()) throw new Error(`${parent} has no source.key`);
+	return { key, url: typeof url === "string" ? url : "" };
+};
+// The pull request's title for issue: its source's key in front (once), else its id.
+const prTitle = (issue, source) => {
+	if (!source) return `${issue.short_id}: ${issue.title}`;
+	const t = String(issue.title ?? "");
+	return t.startsWith(source.key) && !/[\w-]/.test(t[source.key.length] ?? "") ? t : `${source.key}: ${t}`;
+};
+
 async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform }, handle) {
 	// Once it has ended nothing more happens, as with a process that's gone: what a command in flight brings back is dropped.
 	const gone = () => handle.code !== undefined;
@@ -367,8 +390,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const issue = up(found).code ? null : issueOf(found.out, branch);
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
 		else {
-			const title = issue ? `${issue.short_id}: ${issue.title}` : branch;
-			const body = `${issue?.body ? `${issue.body}\n\n---\n` : ""}${issue ? `kata issue ${issue.short_id}, ` : ""}verified at ${sha}; opened by roundhouse merge.`;
+			let source = null;
+			if (issue) {
+				try { source = await sourceOf(async (cmd) => up(await run(cmd, { cwd: start, env })), issue.short_id); } catch (e) { if (e === STOPPED) throw e; stdout(`Warning: couldn't read the source of kata issue ${issue.short_id} (${e.message}), so its source key is left out of the pull request's title.`); }
+			}
+			const title = issue ? prTitle(issue, source) : branch;
+			const body = `${issue?.body ? `${issue.body}\n\n---\n` : ""}${issue ? `kata issue ${issue.short_id}, ` : ""}verified at ${sha}; opened by roundhouse merge.${source ? `\nSource: ${source.url || source.key}` : ""}`;
 			const made = await gh("pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body);
 			const num = /\/pull\/(\d+)\s*$/.exec(made.out);
 			if (made.code || !num) fail(`gh pr create failed: ${said(made)}; main untouched.`);
