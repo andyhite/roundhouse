@@ -1,0 +1,52 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each job runs what .roundhouse.json's precheck runs: every test file except the Tern smoke test (test/workflow.test.js
+# keeps the two in step). The Luau cases need the pinned luau, which has macOS and Linux builds only
+# (test/luau/run.js), so the Windows job leaves them out until it has one.
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'
+      - run: bun test/luau/run.js --install
+      - run: bun test/luau/run.js
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'
+      - run: bun test/luau/run.js --install
+      - run: bun test/luau/run.js
+
+  # Allowed to fail, with its result still shown, until the Windows milestone.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'
