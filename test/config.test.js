@@ -3,9 +3,9 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main as configMain, fromText, leaf, SCHEMA } from "../src/config.js";
+import { edited, main as configMain, fromText, leaf, SCHEMA } from "../src/config.js";
 import { settingsView } from "../src/settings.js";
-import { bashRefusal } from "../src/core.js";
+import { bashRefusal, mergeConfig } from "../src/core.js";
 import { cli, fixture, gitIn as fakeGit, status } from "./loop-harness.js";
 import { cleanup, concurrent as test } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
@@ -57,6 +57,21 @@ describe("roundhouse config", () => {
 		expect(user["limits.rounds"]).toMatchObject({ value: 4, source: "user" });
 	});
 
+	test("each published range is exactly what the loop accepts: a bound inside it passes, the value just past it is refused", () => {
+		// source.every is only read beside a source.command
+		const base = { check: "x", source: { command: "true" } };
+		const loads = (key, v) => { try { mergeConfig(edited(base, key.split("."), v), {}, { projectFile: "p", userFile: "u" }); return true; } catch { return false; } };
+		const bounded = SCHEMA.filter((s) => "min" in s || "max" in s || "exclusiveMin" in s);
+		expect(bounded.map((s) => s.key)).toContain("budget.issue");
+		for (const s of bounded) {
+			const step = s.type === "integer" ? 1 : 0.5, cases = [];
+			if ("min" in s) cases.push([s.min, true], [s.min - step, false]);
+			if ("max" in s) cases.push([s.max, true], [s.max + step, false]);
+			if ("exclusiveMin" in s) cases.push([s.exclusiveMin, false], [s.exclusiveMin + step, true]);
+			for (const [v, ok] of cases) expect([s.key, v, loads(s.key, v)]).toEqual([s.key, v, ok]);
+		}
+	});
+
 	test("set --user writes the user file (folder made, key order kept, 2-space JSON) and it becomes effective with source user", async () => {
 		const fx = await fixture();
 		let r = await cli(fx, ["config", "set", "--user", "limits.rounds", "5"]);
@@ -77,9 +92,10 @@ describe("roundhouse config", () => {
 		putUser(fx, { notify: "echo" });
 		const before = { user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse.json")), main: await fakeGit(fx, "rev-parse", "main") };
 		const cases = [
-			[["--project", "limits.rounds", "-1"], "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
-			[["--user", "limits.rounds", "-1"], `${userFile(fx)}: limits must be an object with only noProgress, rounds and infra, each a positive integer`],
+			[["--project", "limits.rounds", "-1"], "limits.rounds -1 must be a positive integer"],
+			[["--user", "limits.rounds", "-1"], `${userFile(fx)}: limits.rounds -1 must be a positive integer`],
 			[["--project", "budjet", "{\"issue\": 5}"], "budjet is not a setting"],
+			[["--project", "budget.issue", "0"], "budget.issue 0 must be a positive number of USD or null"],
 			...["check", "precheck", "shared", "lock", "publish", "publishMethod"].map((k) => [["--user", k, k === "shared" ? "[]" : "\"x\""], `${userFile(fx)}: ${k} is project-only`]),
 			[["--project", "publishMethod", "\"squash\""], 'publishMethod must be "merge", got "squash"'],
 		];

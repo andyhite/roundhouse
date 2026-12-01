@@ -1108,7 +1108,8 @@ describe("loadConfig", () => {
 	test("precheck is optional; a blank or non-string one is refused, naming the key; it is project-only", () => {
 		expect(loadConfig(at({ check: "x", precheck: "bun test fast" })).precheck).toBe("bun test fast");
 		expect(loadConfig(at({ check: "x" })).precheck).toBeUndefined();
-		for (const precheck of ["", "  ", 3, null, ["a"]]) expect(() => loadConfig(at({ check: "x", precheck }))).toThrow(/precheck must be a command/);
+		for (const precheck of ["", "  ", 3, ["a"]]) expect(() => loadConfig(at({ check: "x", precheck }))).toThrow(/precheck must be a command/);
+		expect(loadConfig(at({ check: "x", precheck: null })).precheck).toBeUndefined(); // null is the default: left out
 		expect(() => loadConfig(at({ check: "x" }), withUser({ precheck: "y" }))).toThrow(/precheck is project-only/);
 	});
 	test('publish is "local" or "pr" and publishMethod only "merge": rebase, squash and unknown values are refused when read; both are project-only', () => {
@@ -1116,7 +1117,8 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", publish: "local" })).publish).toBe("local");
 		for (const m of ["rebase", "squash"]) expect(() => loadConfig(at({ check: "x", publish: "pr", publishMethod: m }))).toThrow(`publishMethod must be "merge", got "${m}": "${m}" gives main new commit SHAs, so main would never contain the verified sha`);
 		expect(() => loadConfig(at({ check: "x", publishMethod: "fast" }))).toThrow('publishMethod must be "merge", got "fast": it is the only method');
-		for (const publish of ["github", null, true]) expect(() => loadConfig(at({ check: "x", publish }))).toThrow(`publish must be "local" or "pr", got ${JSON.stringify(publish)}`);
+		for (const publish of ["github", true]) expect(() => loadConfig(at({ check: "x", publish }))).toThrow(`publish must be "local" or "pr", got ${JSON.stringify(publish)}`);
+		expect(loadConfig(at({ check: "x", publish: null })).publish).toBe("local");
 		expect(() => loadConfig(at({ check: "x", publish: "pr", push: false }))).toThrow('publish "pr" pushes the branch: it needs push true');
 		expect(() => loadConfig(at({ check: "x" }), withUser({ publish: "pr" }))).toThrow(/publish is project-only/);
 	});
@@ -1134,37 +1136,42 @@ describe("loadConfig", () => {
 		const model = { default: "a/d", generator: "a/g", evaluator: null, judge: "a/j" };
 		expect(loadConfig(at({ check: "x", model })).model).toEqual(model);
 		expect(loadConfig(at({ check: "x", model: {} })).model).toEqual({});
-		for (const bad of [{ planner: "a/b" }, { generator: "" }, { judge: " " }, { evaluator: 3 }, { default: ["a"] }, { generator: { x: 1 } }])
-			expect(() => loadConfig(at({ check: "x", model: bad }))).toThrow(/model must be/);
+		for (const [bad, why] of [[{ planner: "a/b" }, "model has unknown key planner: only default, generator, evaluator, judge and judgeType"], [{ generator: "" }, 'model.generator "" must be'], [{ judge: " " }, 'model.judge " " must be'],
+			[{ evaluator: 3 }, "model.evaluator 3 must be"], [{ default: ["a"] }, 'model.default ["a"] must be'], [{ generator: { x: 1 } }, 'model.generator {"x":1} must be']])
+			expect(() => loadConfig(at({ check: "x", model: bad }))).toThrow(why);
 	});
 	test("budget takes optional positive issue and run amounts; other shapes are refused", () => {
 		expect(loadConfig(at({ check: "x", budget: { issue: 2.5, run: null } })).budget).toEqual({ issue: 2.5, run: null });
 		expect(loadConfig(at({ check: "x", budget: {} })).budget).toEqual({});
-		for (const bad of [5, [], { issue: 0 }, { run: -1 }, { issue: "5" }, { total: 5 }, { run: { usd: 1 } }])
-			expect(() => loadConfig(at({ check: "x", budget: bad }))).toThrow(/budget must be/);
+		for (const bad of [5, []]) expect(() => loadConfig(at({ check: "x", budget: bad }))).toThrow(/budget must be/);
+		for (const [bad, why] of [[{ issue: 0 }, "budget.issue 0 must be a positive number of USD or null"], [{ run: -1 }, "budget.run -1 must be"], [{ issue: "5" }, 'budget.issue "5" must be'],
+			[{ run: { usd: 1 } }, 'budget.run {"usd":1} must be'], [{ isue: 5 }, "budget has unknown key isue: only issue and run"]])
+			expect(() => loadConfig(at({ check: "x", budget: bad }))).toThrow(why);
 	});
 	test("limits merge positive integers over the defaults; other shapes are refused", () => {
 		expect(loadConfig(at({ check: "x", limits: { rounds: 5 } })).limits).toEqual({ noProgress: 3, rounds: 5, infra: 3 });
-		for (const bad of [null, 3, [], { rounds: 0 }, { infra: -1 }, { noProgress: 1.5 }, { rounds: "5" }, { retries: 2 }])
-			expect(() => loadConfig(at({ check: "x", limits: bad }))).toThrow(/limits must be/);
+		for (const bad of [3, []]) expect(() => loadConfig(at({ check: "x", limits: bad }))).toThrow(/limits must be/);
+		for (const [bad, why] of [[{ rounds: 0 }, "limits.rounds 0 must be a positive integer"], [{ infra: -1 }, "limits.infra -1 must be"], [{ noProgress: 1.5 }, "limits.noProgress 1.5 must be"],
+			[{ rounds: "5" }, 'limits.rounds "5" must be'], [{ retries: 2 }, "limits has unknown key retries: only noProgress, rounds and infra"]])
+			expect(() => loadConfig(at({ check: "x", limits: bad }))).toThrow(why);
 	});
 	test("intake.defaultPriority takes 0 to 4 over the default 2; other values and keys are refused, named", () => {
 		expect(loadConfig(at({ check: "x", intake: { defaultPriority: 0 } })).intake).toEqual({ defaultPriority: 0 });
 		expect(loadConfig(at({ check: "x", intake: {} })).intake).toEqual({ defaultPriority: 2 });
 		for (const bad of [5, -1, 1.5, "2", null]) expect(() => loadConfig(at({ check: "x", intake: { defaultPriority: bad } }))).toThrow(`intake.defaultPriority ${JSON.stringify(bad)} must be an integer from 0 to 4`);
 		expect(() => loadConfig(at({ check: "x", intake: { defaultPriority: 1, judge: "a", size: 3 } }))).toThrow("intake has unknown keys judge, size: only defaultPriority");
-		for (const bad of [null, 3, []]) expect(() => loadConfig(at({ check: "x", intake: bad }))).toThrow("intake must be an object with only defaultPriority");
+		for (const bad of [3, []]) expect(() => loadConfig(at({ check: "x", intake: bad }))).toThrow("intake must be an object with only defaultPriority");
 	});
 	test("ask.timeoutSeconds takes 0 or more whole seconds over the default 600; other values and keys are refused, named", () => {
 		expect(loadConfig(at({ check: "x", ask: { timeoutSeconds: 0 } })).ask).toEqual({ timeoutSeconds: 0 });
 		expect(loadConfig(at({ check: "x", ask: {} })).ask).toEqual({ timeoutSeconds: 600 });
 		for (const bad of [-1, 1.5, "60", null]) expect(() => loadConfig(at({ check: "x", ask: { timeoutSeconds: bad } }))).toThrow(`ask.timeoutSeconds ${JSON.stringify(bad)} must be a whole number of seconds, 0 or more`);
-		for (const bad of [null, 3, [], { timeout: 60 }]) expect(() => loadConfig(at({ check: "x", ask: bad }))).toThrow("ask must be an object with only timeoutSeconds");
+		for (const bad of [3, [], { timeout: 60 }]) expect(() => loadConfig(at({ check: "x", ask: bad }))).toThrow("ask must be an object with only timeoutSeconds");
 	});
 	test("authors is a list of kata actors, from the project or the user config; other shapes are refused", () => {
 		expect(loadConfig(at({ check: "x", authors: ["review-loop"] })).authors).toEqual(["review-loop"]);
 		expect(loadConfig(at({ check: "x" }), withUser({ authors: ["bot"] })).authors).toEqual(["bot"]);
-		for (const bad of [null, "bot", [""], [" "], [3]]) expect(() => loadConfig(at({ check: "x", authors: bad }))).toThrow("authors must be a list of kata actors");
+		for (const bad of ["bot", [""], [" "], [3]]) expect(() => loadConfig(at({ check: "x", authors: bad }))).toThrow("authors must be a list of kata actors");
 	});
 	test("notify is a command or null", () => {
 		expect(loadConfig(at({ check: "x", notify: null })).notify).toBeNull();
@@ -1179,7 +1186,7 @@ describe("loadConfig", () => {
 			[{ concurrent: "2" }, 'checks.concurrent "2" must be a positive integer'], [{ scope: "host" }, 'checks.scope "host" must be repo or machine'],
 			[{ timeout: 0 }, "checks.timeout 0 must be a positive number of seconds"], [{ timeout: -5 }, "checks.timeout -5 must be a positive number of seconds"],
 			[{ timeout: "60" }, 'checks.timeout "60" must be a positive number of seconds'], [{ timeout: null }, "checks.timeout null must be a positive number of seconds"],
-			[{ slots: 2, max: 1 }, "checks has unknown keys slots, max: only concurrent, scope and timeout"], [null, "checks must be an object"], [[2], "checks must be an object"]])
+			[{ slots: 2, max: 1 }, "checks has unknown keys slots, max: only concurrent, scope and timeout"], [[2], "checks must be an object"]])
 			expect(() => loadConfig(at({ check: "x", checks: bad }))).toThrow(why);
 		expect(() => loadConfig(at({ check: "x", checks: { concurrent: -1, scope: "all", x: 1 } }))).toThrow("checks has unknown key x: only concurrent, scope and timeout; checks.concurrent -1 must be a positive integer; checks.scope \"all\" must be repo or machine");
 		for (const timeout of [90, 5000]) expect(loadConfig(at({ check: "x", checks: { timeout } })).checks).toEqual({ concurrent: 1, scope: "repo", timeout });
@@ -1242,7 +1249,7 @@ describe("loadConfig", () => {
 			expect(loadConfig(at({ check: "x" }), { ...env, XDG_CONFIG_HOME: xdg }).model).toBe("xdg/m");
 			expect(loadConfig(at({ check: "x" }), { HOME: tmp() })).toEqual(loadConfig(at({ check: "x" }))); // no file: as before
 		});
-		test("limits, budget and model merge one level, route merges tiers and roles, and a project null turns a user setting off", () => {
+		test("limits, budget and model merge one level, route merges tiers and roles, and a project null is the built-in default", () => {
 			const env = withUser({ limits: { rounds: 5 }, budget: { run: 9 }, model: { default: "u/d", judge: "u/j", judgeType: "systemone" }, route: { tiers, roles: { evaluator: "heavy" } }, notify: "say hi", push: false });
 			const c = loadConfig(at({ check: "x", limits: { infra: 2 }, budget: { issue: 1 }, model: { generator: "p/g" }, route: { tiers: { light: "p/l" }, roles: { generator: "light" } } }), env);
 			expect(c.limits).toEqual({ noProgress: 3, rounds: 5, infra: 2 });
@@ -1251,6 +1258,12 @@ describe("loadConfig", () => {
 			expect(c.route).toEqual({ tiers: { ...tiers, light: "p/l" }, roles: { evaluator: "heavy", generator: "light" } });
 			const off = loadConfig(at({ check: "x", route: null, limits: null, budget: null, model: null, notify: null, push: null }), env);
 			expect(off).toMatchObject({ route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: null, model: null, notify: null, push: true });
+		});
+		test("a project null is the built-in default whether or not the user config sets the key", () => {
+			const keys = { limits: null, intake: null, ask: null, checks: null, keepAwake: null, worktrees: null, clone: null, push: null, authors: null, holdWhenLocked: null, budget: null, route: null, notify: null, model: null, shared: null, lock: null, publish: null, publishMethod: null, source: null };
+			const builtIn = { limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, keepAwake: "idle", worktrees: ".worktrees", clone: true, push: true, authors: [], holdWhenLocked: false, budget: null, route: null, notify: null, model: null, shared: [], lock: null, publish: "local", publishMethod: "merge", source: null };
+			const user = withUser({ limits: { rounds: 5 }, intake: { defaultPriority: 4 }, ask: { timeoutSeconds: 60 }, checks: { concurrent: 3 }, keepAwake: "system", worktrees: "../wt", clone: false, push: false, authors: ["bot"], holdWhenLocked: true, budget: { run: 9 }, notify: "say", model: "u/m" });
+			for (const env of [{ HOME: tmp() }, user]) expect(loadConfig(at({ check: "x", precheck: null, ...keys }), env)).toMatchObject(builtIn);
 		});
 		test("ask, intake, checks, holdWhenLocked, worktrees and clone: a user value applies, a project value wins, a project null is the built-in default, and a project leaf keeps the user's other leaves", () => {
 			const user = { ask: { timeoutSeconds: 60 }, intake: { defaultPriority: 4 }, checks: { concurrent: 3, timeout: 90 }, holdWhenLocked: true, worktrees: "../wt", clone: false };
@@ -1284,7 +1297,8 @@ describe("loadConfig", () => {
 		test("a bad merged value names the file it came from", () => {
 			const env = withUser({ notify: " ", limits: { rounds: 0 } }), user = join(env.HOME, ".config/roundhouse/config.json");
 			const root = at({ check: "x", push: "yes", limits: { infra: 2 } });
-			expect(() => loadConfig(root, env)).toThrow(`${join(root, ".roundhouse.json")}: push must be true or false; ${join(root, ".roundhouse.json")} merged over ${user}: limits must be an object with only noProgress, rounds and infra, each a positive integer; ${user}: notify must be a command or null`);
+			expect(() => loadConfig(root, env)).toThrow(`${join(root, ".roundhouse.json")}: push must be true or false; ${join(root, ".roundhouse.json")} merged over ${user}: limits.rounds 0 must be a positive integer; ${user}: notify must be a command or null`);
+			try { loadConfig(root, env); } catch (e) { expect(e.files).toEqual([join(root, ".roundhouse.json"), user]); }
 		});
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });

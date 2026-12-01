@@ -11,7 +11,8 @@
 // readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
-// cwd with env through run, HOME and PATH are env's and platform is the OS (process.platform's names), so tests run it in-process.
+// cwd with env through run, HOME and PATH are env's, platform is the OS (process.platform's names) and tool the
+// roundhouse folder it reports (this checkout's by default), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
@@ -24,13 +25,12 @@ const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
   publish remote, loop and run records. Exits 1 when a finding needs fixing. Changes nothing.`;
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, alive = pidAlive, platform = process.platform }) {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, alive = pidAlive, platform = process.platform, tool = resolve(import.meta.dir, "..") }) {
 	const args = argv.slice(1);
 	if (args.includes("--help") || args.includes("-h")) { stdout(usage); return 0; }
 	if (args.some((a) => a !== "--json")) { stderr(usage); return 2; }
 	const json = args.includes("--json");
 	const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
-	const tool = resolve(import.meta.dir, "..");
 	const genv = { ...env, GIT_OPTIONAL_LOCKS: "0" };
 	const git = (cwd, ...a) => run(["git", ...a], { cwd, env: genv, timeout: 10_000 });
 	const findings = [];
@@ -69,8 +69,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (root) {
 		await check("config", async () => {
 			// The loop reads the main checkout's working copy; it judges main by the check committed on main.
-			try { config = loadConfig(root, env); } catch (e) { // the loop's own startup message, naming the file once
-				add("config", "fail", e.message.startsWith(join(root, CONFIG)) ? e.message : `${join(root, CONFIG)}: ${e.message}`, existsSync(join(root, CONFIG)) ? `Fix ${join(root, CONFIG)} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : `Run roundhouse init --check '<command>' in ${root}.`);
+			try { config = loadConfig(root, env); } catch (e) { // the loop's own startup message, naming its file(s) once
+				add("config", "fail", e.message, e.files?.length ? `Fix ${e.files.join(" and ")} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : "Run roundhouse init --check '<command>' there.");
 			}
 			if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
 			if (!hasMain) return; // the repo finding already says so; a second fail would double-report one cause
@@ -300,7 +300,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 	await check("tool", async () => {
 		const version = toolVersion(tool);
-		const sha = (await git(tool, "rev-parse", "--verify", "--quiet", "HEAD")).out || null;
+		// Only the tool's own checkout: in a copy with no .git, git would walk up to whatever repo holds the folder.
+		const sha = existsSync(join(tool, ".git")) ? (await git(tool, "rev-parse", "--verify", "--quiet", "HEAD")).out || null : null;
 		add("tool", "ok", `roundhouse ${version ?? "version unknown"} at ${tool}${sha ? ` (git ${sha.slice(0, 12)})` : ""}`, null, { path: tool, version, sha });
 		const onPath = which("roundhouse");
 		let real = null;

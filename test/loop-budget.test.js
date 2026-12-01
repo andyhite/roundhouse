@@ -216,11 +216,11 @@ describe("limits", () => {
 		const fx = await fixture({ limits: { rounds: 0 } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-		expect(loop.out + loop.err).toContain("limits must be an object with only noProgress, rounds and infra, each a positive integer");
+		expect(loop.out + loop.err).toContain("limits.rounds 0 must be a positive integer");
 		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
 		const { code, out, err } = await cli(fx, ["--dry-run"], 30_000);
 		expect(code).not.toBe(0);
-		expect(out + err).toContain("limits must be");
+		expect(out + err).toContain("limits.rounds 0 must be");
 	}, 60_000);
 
 	test("an invalid checks value stops the loop at startup, naming each bad part", async () => {

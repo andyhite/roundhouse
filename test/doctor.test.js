@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings } from "../src/core.js";
+import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings, userConfigFile } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
@@ -627,6 +627,38 @@ concurrent("doctor fails a config that still has caches or busy with the loop's 
 		expect(code).toBe(1);
 		expect(find("config", /./).filter((f) => f.status === "fail")).toEqual([expect.objectContaining({ text: said })]);
 	}
+});
+
+concurrent("doctor names the file the loop's config message names, once, and its next step names that file", async () => {
+	const { w, r } = healthy();
+	const user = userConfigFile(w.env), project = join(r.dir, ".roundhouse.json");
+	mkdirSync(dirname(user), { recursive: true });
+	writeFileSync(user, JSON.stringify({ budjet: {} }));
+	const count = (s, x) => s.split(x).length - 1;
+	let { code, human, find } = await doctor(w);
+	expect(code).toBe(1);
+	let [fail] = find("config", /./).filter((f) => f.status === "fail");
+	expect(fail.text).toStartWith(`${user}: budjet is not a setting`);
+	expect(fail.text).not.toContain(project);
+	expect(count(fail.text, user)).toBe(1);
+	expect(fail.next).toStartWith(`Fix ${user} (`);
+	expect(count(human, project)).toBe(0); // the config finding's only file is the user's
+	rmSync(user);
+	rmSync(project); // no project file: the loop's message, once, and init as the step
+	({ code, find } = await doctor(w));
+	expect(code).toBe(1);
+	[fail] = find("config", /./).filter((f) => f.status === "fail");
+	expect(fail).toMatchObject({ text: `.roundhouse.json is missing in ${r.dir}: run roundhouse init`, next: "Run roundhouse init --check '<command>' there." });
+});
+
+concurrent("doctor reports the tool's commit only for its own checkout, never that of a repo its folder sits in", async () => {
+	const { w } = healthy();
+	const dots = w.repo(join(w.base, "dotfiles"));
+	const copy = join(dots.dir, "plugins/roundhouse");
+	mkdirSync(copy, { recursive: true });
+	writeFileSync(join(copy, "plugin.toml"), `version = "9.9.9"\n`);
+	const { report } = await doctor(w, undefined, { tool: copy });
+	expect(report.findings.find((f) => f.area === "tool" && f.data?.path === copy)).toMatchObject({ text: `roundhouse 9.9.9 at ${copy}`, data: { version: "9.9.9", sha: null } });
 });
 
 concurrent("doctor fails when the installed omp has no worktree add, naming it; clone false doesn't need it", async () => {

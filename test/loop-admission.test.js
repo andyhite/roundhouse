@@ -361,7 +361,7 @@ describe("worker model", () => {
 		const fx = await fixture({ model: { generator: "a/b", planner: "c/d" } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-		expect(loop.err + loop.out).toContain("model must be");
+		expect(loop.err + loop.out).toContain("model has unknown key planner: only default, generator, evaluator, judge and judgeType");
 		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
 	}, 30_000);
 });

@@ -583,8 +583,9 @@ export const dur = (ms) => {
 // issues intake admits; anyone else's is held with needs-human, since an issue's text becomes an unattended session's task.
 // The user config (userConfigFile) holds the person's settings, USER_KEYS only, for every project; the project file
 // wins per top-level key, except limits, budget, model, intake, ask and checks (all objects) merge one level and route
-// merges tiers and roles key by key. A project null switches a user setting back to the built-in default. Validation
-// runs on the merged result, each message naming the file(s) its key came from. The rest (PROJECT_KEYS not in
+// merges tiers and roles key by key. A project null is the key's built-in default, whether or not the user config sets
+// it (precheck: left out). Validation runs on the merged result, each message naming the file(s) its key came from (the
+// error's files, which doctor's next step names). The rest (PROJECT_KEYS not in
 // USER_KEYS: check, precheck, shared, lock, publish, publishMethod, source) describe one repo and are refused in the user config.
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify
 // reads main's committed copy, overlaid on the user config's (committedChecks).
@@ -615,14 +616,16 @@ function overlay(key, u, p) {
 	return ["limits", "budget", "model", "intake", "ask", "checks"].includes(key) ? { ...u, ...p } : p;
 }
 export const loadConfig = (root, env) => readConfig(root, env).config;
+// A config error naming the files to fix (none: there is no project file to fix).
+const configError = (message, ...files) => Object.assign(new Error(message), { files });
 // The effective config and where each top-level key came from: user, project or default (a key both files set is project).
 export function readConfig(root, env = process.env) {
 	const projectFile = join(root, CONFIG), userFile = userConfigFile(env);
 	let raw;
-	try { raw = readJson(projectFile, null); } catch (e) { throw new Error(`${projectFile} isn't valid JSON: ${e.message}`); }
-	if (raw === null) throw new Error(`${CONFIG} is missing in ${root}: run roundhouse init`);
+	try { raw = readJson(projectFile, null); } catch (e) { throw configError(`${projectFile} isn't valid JSON: ${e.message}`, projectFile); }
+	if (raw === null) throw configError(`${CONFIG} is missing in ${root}: run roundhouse init`);
 	let user;
-	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
+	try { user = readJson(userFile, {}); } catch (e) { throw configError(`${userFile} isn't valid JSON: ${e.message}`, userFile); }
 	return mergeConfig(raw, user, { projectFile, userFile });
 }
 // Why the loop can't start from this repo, or null: it builds from main and lands on it, and roundhouse verify and merge read the
@@ -651,20 +654,21 @@ export function committedChecks(projectChecks, env = process.env, file = CONFIG)
 export function mergeConfig(raw, user, { projectFile, userFile }) {
 	const userOnly = raw === null;
 	if (userOnly) raw = {};
-	if (!isObject(raw)) throw new Error(`${projectFile} must be a JSON object`);
+	if (!isObject(raw)) throw configError(`${projectFile} must be a JSON object`, projectFile);
 	const removed = Object.keys(raw).filter((k) => k in REMOVED);
-	if (removed.length) { const it = removed.length > 1 ? "them" : "it"; throw new Error(`${projectFile}: ${removed.map((k) => `${k} is no longer a setting (${REMOVED[k]})`).join("; ")}: remove ${it}; "clone" replaces ${it} (true by default; false makes plain checkouts that carry no ignored files)`); }
+	if (removed.length) { const it = removed.length > 1 ? "them" : "it"; throw configError(`${projectFile}: ${removed.map((k) => `${k} is no longer a setting (${REMOVED[k]})`).join("; ")}: remove ${it}; "clone" replaces ${it} (true by default; false makes plain checkouts that carry no ignored files)`, projectFile); }
 	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
-	if (unknown.length) throw new Error(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`);
-	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
-	for (const [doc, file] of [[raw, projectFile], [user, userFile]]) if (isObject(doc?.route) && "judge" in doc.route) throw new Error(`${file}: route.judge moved to model.judge with model.judgeType "systemone"`);
+	if (unknown.length) throw configError(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`, projectFile);
+	if (!isObject(user)) throw configError(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`, userFile);
+	for (const [doc, file] of [[raw, projectFile], [user, userFile]]) if (isObject(doc?.route) && "judge" in doc.route) throw configError(`${file}: route.judge moved to model.judge with model.judgeType "systemone"`, file);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
-	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => PROJECT_KEYS.includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
+	if (refused.length) throw configError(`${userFile}: ${refused.map((k) => PROJECT_KEYS.includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`, userFile);
 	const c = { ...DEFAULTS, ...user }, from = {};
 	for (const k of PROJECT_KEYS) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
 	for (const [k, v] of Object.entries(raw)) {
-		c[k] = k in user ? (v === null ? DEFAULTS[k] ?? (OBJECT_KEYS.includes(k) ? {} : null) : overlay(k, user[k], v)) : v;
+		if (v === null) { if (k in DEFAULTS) c[k] = DEFAULTS[k]; else if (OBJECT_KEYS.includes(k)) c[k] = {}; else if (k !== "precheck") c[k] = null; }
+		else c[k] = k in user ? overlay(k, user[k], v) : v;
 		from[k] = k in user && v !== null && isObject(user[k]) && isObject(v) && c[k] !== v ? "both" : "project";
 	}
 	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
@@ -677,13 +681,13 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared")],
 		["clone", typeof c.clone !== "boolean" && "clone must be true or false"],
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
-		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors and a judgeType of omp or systemone"],
+		["model", modelProblem(c.model)],
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
 		["publish", typeof c.push === "boolean" && publishProblem(c)],
 		["holdWhenLocked", typeof c.holdWhenLocked !== "boolean" && "holdWhenLocked must be true or false"],
 		["keepAwake", !(typeof c.keepAwake === "boolean" || KEEP_AWAKE.includes(c.keepAwake)) && `keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got ${JSON.stringify(c.keepAwake)}`],
-		["budget", !validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD"],
-		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
+		["budget", budgetProblem(c.budget)],
+		["limits", limitsProblem(c.limits)],
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
 		["route", routeProblem(c.route, judgeTypeOf(c.model))],
 		["authors", !(Array.isArray(c.authors) && c.authors.every((a) => typeof a === "string" && a.trim())) && "authors must be a list of kata actors"],
@@ -693,9 +697,13 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["source", sourceProblem(c.source)],
 	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
 	if (bad.length) {
-		const files = { user: userFile, both: `${projectFile} merged over ${userFile}` }, byFile = new Map();
-		for (const [k, why] of bad) { const f = files[from[k]] ?? projectFile; byFile.set(f, [...(byFile.get(f) ?? []), why]); }
-		throw new Error([...byFile].map(([f, whys]) => `${f}: ${whys.join("; ")}`).join("; "));
+		const files = { user: [userFile], both: [projectFile, userFile] }, byFile = new Map(), named = new Set();
+		for (const [k, why] of bad) {
+			const fs = files[from[k]] ?? [projectFile], f = fs.join(" merged over ");
+			for (const x of fs) named.add(x);
+			byFile.set(f, [...(byFile.get(f) ?? []), why]);
+		}
+		throw configError([...byFile].map(([f, whys]) => `${f}: ${whys.join("; ")}`).join("; "), ...named);
 	}
 	if (typeof c.keepAwake === "boolean") c.keepAwake = c.keepAwake ? "system" : "off";
 	c.limits = { ...LIMITS, ...c.limits };
@@ -711,9 +719,25 @@ const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
 export const JUDGE_TYPES = ["omp", "systemone"];
 // How the judge is asked: "omp" (omp -p, any model) unless model.judgeType says "systemone" (omp's auth gateway).
 export const judgeTypeOf = (model) => (model && typeof model === "object" && model.judgeType) || "omp";
-const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => k === "judgeType" ? v == null || JUDGE_TYPES.includes(v) : ROLE_KEYS.includes(k) && selector(v)));
-const validBudget = (b) => b === null || (typeof b === "object" && !Array.isArray(b) && Object.entries(b).every(([k, v]) => ["issue", "run"].includes(k) && (v === null || (Number.isFinite(v) && v > 0))));
-const validLimits = (l) => l === undefined || (l !== null && typeof l === "object" && !Array.isArray(l) && Object.entries(l).every(([k, v]) => k in LIMITS && Number.isInteger(v) && v > 0));
+const unknownKeys = (name, v, keys) => {
+	const extra = Object.keys(v).filter((k) => !keys.includes(k));
+	return extra.length ? `${name} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only ${keys.slice(0, -1).join(", ")} and ${keys.at(-1)}` : null;
+};
+function modelProblem(m) {
+	if (selector(m)) return null;
+	if (!isObject(m)) return "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors and a judgeType of omp or systemone";
+	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType"]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || JUDGE_TYPES.includes(v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of omp or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp model selector or null`).join("; ") || null;
+}
+function budgetProblem(b) {
+	if (b === null) return null;
+	if (!isObject(b)) return "budget must be null or an object with only issue and run, each a positive number of USD";
+	return unknownKeys("budget", b, ["issue", "run"]) || Object.entries(b).filter(([, v]) => !(v === null || (Number.isFinite(v) && v > 0))).map(([k, v]) => `budget.${k} ${JSON.stringify(v)} must be a positive number of USD or null`).join("; ") || null;
+}
+function limitsProblem(l) {
+	if (l === undefined) return null;
+	if (!isObject(l)) return "limits must be an object with only noProgress, rounds and infra, each a positive integer";
+	return unknownKeys("limits", l, Object.keys(LIMITS)) || Object.entries(l).filter(([, v]) => !(Number.isInteger(v) && v > 0)).map(([k, v]) => `limits.${k} ${JSON.stringify(v)} must be a positive integer`).join("; ") || null;
+}
 function intakeProblem(i) {
 	if (i === undefined) return null;
 	if (!i || typeof i !== "object" || Array.isArray(i)) return "intake must be an object with only defaultPriority";

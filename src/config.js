@@ -11,7 +11,7 @@
 //   built on main's tree (approve.js commitToMain), main fast-forwarded where it is checked out or the ref moved by
 //   compare-and-swap; a main checkout with local changes to .roundhouse.json is refused. Not pushed: the next
 //   roundhouse merge pushes main. Unset of a project key falls back to the user value or the default; a project null
-//   turns a user setting off.
+//   is the built-in default, whatever the user config sets.
 //   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (core bashRefusal refuses
 //   them typed). Changes apply at the next loop start.
 // roundhouse config view [--json] [<dir>...]: the block's settings page (settingsView, src/settings.js) for the user
@@ -40,7 +40,8 @@ const TIER_NAMES = Object.fromEntries(TIERS.map((t) => [t, cap(t)]));
 const TIER_LABELS = { auto: "Auto (the judge picks)", ...TIER_NAMES };
 
 // Every leaf: key, type, default, label (the settings row's name: sentence case, a few words), doc, and enum or min/max
-// where the value is bounded. An enum's optionLabels name the values that aren't readable as they are; the value written
+// (inclusive) or exclusiveMin (the value must be above it), as the loop's validation accepts, where the value is bounded.
+// An enum's optionLabels name the values that aren't readable as they are; the value written
 // stays the raw one.
 export const SCHEMA = [
 	{ key: "check", label: "Check command", type: "string", default: null, doc: "Command (sh -c) that passes with exit 0; required." },
@@ -56,8 +57,8 @@ export const SCHEMA = [
 	{ key: "keepAwake", label: "Keep awake", type: "enum", enum: ["off", "idle", "display", "system"], optionLabels: { off: "Off", idle: "No idle sleep", display: "Display on too", system: "No sleep at all" }, default: DEFAULTS.keepAwake, doc: "What a running loop and its sessions keep awake: off, idle, display or system." },
 	...["default", "generator", "evaluator", "judge"].map((r) => ({ key: `model.${r}`, label: `${cap(r)} model`, type: "string|null", default: r === "judge" ? "@smol" : null, doc: `omp model selector for ${r === "default" ? "generator and evaluator sessions" : r === "judge" ? "the judge's yes/no checks, and the routing tiers and intake with the systemone type" : `${r} sessions`}.` })),
 	{ key: "model.judgeType", label: "Judge type", type: "enum", enum: ["omp", "systemone"], optionLabels: { omp: "omp -p (any model)", systemone: "SystemOne (gateway)" }, default: "omp", doc: "How the judge is asked: omp asks the model through omp -p; systemone sends SystemOne requests through omp's auth gateway (a SystemOne judge model such as typesafe/jev-latest), which also picks routing tiers and judges intake." },
-	{ key: "budget.issue", label: "Budget per issue", type: "number|null", min: 0, default: null, doc: "USD an issue's sessions may spend before it stops being launched." },
-	{ key: "budget.run", label: "Budget per run", type: "number|null", min: 0, default: null, doc: "USD a run may spend before the loop drains." },
+	{ key: "budget.issue", label: "Budget per issue", type: "number|null", exclusiveMin: 0, default: null, doc: "USD an issue's sessions may spend before it stops being launched." },
+	{ key: "budget.run", label: "Budget per run", type: "number|null", exclusiveMin: 0, default: null, doc: "USD a run may spend before the loop drains." },
 	{ key: "limits.noProgress", label: "No-progress sessions", type: "integer", min: 1, default: LIMITS.noProgress, doc: "Sessions in a row that may leave an issue unchanged." },
 	{ key: "limits.rounds", label: "Review rounds", type: "integer", min: 1, default: LIMITS.rounds, doc: "Evaluations in a row that may send an issue back." },
 	{ key: "limits.infra", label: "Infrastructure failures", type: "integer", min: 1, default: LIMITS.infra, doc: "Crashed sessions or Tern failures in a row that drain the loop." },
@@ -70,14 +71,14 @@ export const SCHEMA = [
 	{ key: "ask.timeoutSeconds", label: "Question timeout", type: "integer", min: 0, default: 600, doc: "Seconds a session's question waits for you before needs-human; 0 skips the ask." },
 	{ key: "checks.concurrent", label: "Concurrent checks", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
 	{ key: "checks.scope", label: "Check slot scope", type: "enum", enum: ["repo", "machine"], optionLabels: { repo: "This repo", machine: "This machine" }, default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
-	{ key: "checks.timeout", label: "Check timeout", type: "number", min: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
+	{ key: "checks.timeout", label: "Check timeout", type: "number", exclusiveMin: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
 	{ key: "source.command", label: "Tracker command", type: "string", default: null, doc: "Command (sh -c) printing the outside tracker's tickets as JSON, which roundhouse sync mirrors into kata." },
 	{ key: "source.every", label: "Sync interval", type: "integer", min: 60, default: 300, doc: "Seconds between a running loop's syncs of the tracker, 60 or more." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
 // A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.
 const expand = (prefix, v) => typeof v !== "string" ? v : prefix === "model" ? { default: v } : prefix === "route.roles" ? { generator: v, evaluator: v } : v;
-// The value at path, undefined when unset; null when an ancestor is null (a project null turns the setting off).
+// The value at path, undefined when unset; null when an ancestor is null (a project null is the built-in default).
 export function leaf(obj, path) {
 	let v = obj;
 	for (const [i, k] of path.entries()) {
