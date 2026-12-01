@@ -132,12 +132,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 					const routing = routeRoles(config.route)[role], tier = routing === "auto" ? null : routing;
 					const p = typeof config.route.roles === "string" ? ["route", "roles"] : ["route", "roles", role];
 					const file = fileOf(...p); // null: left out, so "auto"
-					const fallbackText = `${shown}${path ? ` (${named(path)})` : ""}`;
 					const setting = file ? `${p.join(".")} in ${file}` : "route.roles default";
 					add("models", "ok", tier
-						? `${role}: pinned to the ${tier} tier, ${config.route.tiers[tier]} (${setting}); falls back to ${fallbackText} if routing fails`
-						: `${role}: auto, the judge picks a tier (${setting}); falls back to ${fallbackText} if the judgment fails`,
-						null, { role, routing, selector: tier ? config.route.tiers[tier] : null, fallback: selector, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
+						? `${role}: pinned to the ${tier} tier, ${config.route.tiers[tier]} (${setting})`
+						: `${role}: auto, the judge picks a tier (${setting}); the standard tier if the judgment fails`,
+						null, { role, routing, selector: tier ? config.route.tiers[tier] : null, fallback: tier ? null : config.route.tiers.standard, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
 					continue;
 				}
 				add("models", "ok", `${role}: ${shown}${path ? ` (${named(path)})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, modelRole, resolved, source: path ? sourced(path) : fallback });

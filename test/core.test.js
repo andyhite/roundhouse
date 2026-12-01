@@ -221,7 +221,8 @@ describe("routing", () => {
 		} finally { s.stop(); }
 	});
 
-	test("the router maps the raised tier to its selector, and on errors, timeouts, out-of-shape answers or a dead gateway returns null, warning once per run of failures", async () => {
+	test("the router maps the raised tier to its selector, and on errors, timeouts, out-of-shape answers or a dead gateway runs the standard tier, warning once per run of failures", async () => {
+		const failed = { tier: "standard", tierP: null, model: "p/std" };
 		let next = () => tier("light", 1);
 		const s = await serve(() => next());
 		const warned = [];
@@ -233,16 +234,17 @@ describe("routing", () => {
 			expect(await route({}, 0)).toEqual({ tier: "light", tierP: 1, model: "p/light" });
 			expect(await route({}, 1)).toEqual({ tier: "standard", tierP: 1, model: "p/std" });
 			next = () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 });
-			expect(await route({}, 0)).toBeNull();
+			expect(await route({}, 0)).toEqual(failed);
+			expect(await route({}, 1)).toEqual({ tier: "heavy", tierP: null, model: "p/heavy" }); // raised as a judged tier is
 			next = () => Bun.sleep(timeoutMs * 4).then(() => tier("light"));
-			expect(await route({}, 0)).toBeNull();
+			expect(await route({}, 0)).toEqual(failed);
 			next = () => tier("enormous");
-			expect(await route({}, 0)).toBeNull();
+			expect(await route({}, 0)).toEqual(failed);
 			expect(warned).toEqual([expect.stringContaining("The routing judge typesafe/j failed (HTTP 401: bad key)")]);
 			next = () => tier("heavy", 0.97);
 			expect(await route({}, 0)).toEqual({ tier: "heavy", tierP: 0.97, model: "p/heavy" });
 			next = () => Response.json({ answers: {} });
-			expect(await route({}, 0)).toBeNull();
+			expect(await route({}, 0)).toEqual(failed);
 			expect(warned).toHaveLength(2);
 			expect(warned[1]).toContain("answered out of shape");
 			// The child dies: judgments fail at once until it is started again, then go through the new one.
@@ -253,10 +255,10 @@ describe("routing", () => {
 			process.kill(pid, "SIGKILL");
 			// The router has seen it exit once the gateway starts again (the fake is down, so that start fails at once).
 			await until("the gateway restarted after its kill", () => starts() > before);
-			expect(await route({}, 0)).toBeNull();
+			expect(await route({}, 0)).toEqual(failed);
 			expect(warned[2]).toContain("The routing judge typesafe/j failed (omp auth-gateway exited");
 			rmSync(join(s.dir, "gateway-down"));
-			await until("the new gateway answering", async () => !!(await route({}, 0)), 10_000);
+			await until("the new gateway answering", async () => (await route({}, 0)).tierP !== null, 10_000);
 			expect(await route({}, 0)).toMatchObject({ tier: "light" });
 			expect(s.spawned.length).toBeGreaterThanOrEqual(3);
 		} finally { s.stop(); }

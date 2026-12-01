@@ -211,12 +211,15 @@ describe("roundhouse config", () => {
 			if (s.optionLabels) expect(Object.keys(s.optionLabels).every((v) => s.enum.includes(v))).toBe(true);
 		}
 		expect(new Set(SCHEMA.map((s) => s.label)).size).toBe(SCHEMA.length);
-		// a page with a route: every key its own row, beside Turn off routing
+		// a page with a route: every key its own row but the role models (a route launches on its tiers), beside Turn off routing
 		const keys = SCHEMA.map((s) => ({ ...s, value: s.key === "route.tiers.light" ? "l" : s.default }));
 		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys } }]);
 		for (const s of v.sections) for (const row of s.rows) expect({ id: row.id, label: row.label }).not.toEqual({ id: row.id, label: row.id.split("@")[0] });
 		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action");
-		expect(rows.map((r) => r.label).sort()).toEqual(SCHEMA.map((s) => s.label).sort());
+		expect(rows.map((r) => r.label).sort()).toEqual(SCHEMA.filter((s) => !/^model\.(default|generator|evaluator)$/.test(s.key)).map((s) => s.label).sort());
+		// unrouted, the role models are back
+		const plain = settingsView({ keys: [] }, [{ dir: "/r/a", name: "a", report: { running: false, keys: SCHEMA.map((s) => ({ ...s, value: s.default })) } }]).sections.flatMap((s) => s.rows);
+		expect(["default", "generator", "evaluator"].every((r) => plain.some((x) => x.id === `model.${r}@/r/a`))).toBe(true);
 		expect(rows.find((r) => r.id === "route.roles.generator@/r/a").control.options.map((o) => [o.value, o.label])).toEqual([["auto", "Auto (the judge picks)"], ["light", "Light"], ["standard", "Standard"], ["heavy", "Heavy"]]);
 		expect(rows.find((r) => r.id === "route.subagents@/r/a").control.options[0]).toEqual({ value: "", label: "Not set" });
 		// unset anywhere, route.roles.* merge to null: the row shows the default the loop reads, auto

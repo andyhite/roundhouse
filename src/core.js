@@ -853,8 +853,8 @@ function budgetLimit(kind, s, isOwn) {
 // The model each role runs with: role flag > --model > pinned tier (route.roles) > routed tier (makeRouter) >
 // config role key > config default/string > omp's own default (null). --model and the config default/string
 // cover generator and evaluator only; the judge (askModel's small calls, or the SystemOne judge's when model.judgeType
-// is systemone) is model.judge, @smol unless --judge-model or config judge names one. generator and evaluator are what a role launches on unrouted,
-// or when its judgment fails.
+// is systemone) is model.judge, @smol unless --judge-model or config judge names one. generator and evaluator are what a role launches on unrouted:
+// with a route a failed judgment runs the standard tier (makeRouter).
 export function resolveModels(args, configModel) {
 	const c = typeof configModel === "string" ? { default: configModel } : configModel ?? {};
 	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
@@ -1126,9 +1126,9 @@ export async function judgeTier(gateway, judge, state, opts) {
 	const p = a.probabilities?.[a.choice];
 	return { tier: a.choice, p: typeof p === "number" ? p : null };
 }
-// The loop's router: (state, rounds) → { tier, tierP, model } for a launch, or null when the judgment
-// failed and the role's fallback model runs it. Warns once when judgments start failing and again only
-// after one has succeeded in between, as makeJudge does.
+// The loop's router: (state, rounds) → { tier, tierP, model } for a launch. A failed judgment launches on the standard
+// tier (raised as a judged one would be, tierP null), so with a route the role models never run. Warns once when
+// judgments start failing and again only after one has succeeded in between, as makeJudge does.
 export function makeRouter(route, judge, gateway, warn, opts) {
 	let failing = false;
 	return async (state, rounds) => {
@@ -1138,9 +1138,10 @@ export function makeRouter(route, judge, gateway, warn, opts) {
 			const raised = raiseTier(tier, rounds);
 			return { tier: raised, tierP: p, model: route.tiers[raised] };
 		} catch (e) {
-			if (!failing) warn(`The routing judge ${judge} failed (${e.message}); sessions launch on their fallback model until it answers.`);
+			if (!failing) warn(`The routing judge ${judge} failed (${e.message}); sessions launch on the standard tier until it answers.`);
 			failing = true;
-			return null;
+			const raised = raiseTier("standard", rounds);
+			return { tier: raised, tierP: null, model: route.tiers[raised] };
 		}
 	};
 }

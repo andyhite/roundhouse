@@ -221,7 +221,7 @@ concurrent("doctor lists a route's judge, tiers and roles, each sourced to the f
 	const { human, report } = await doctor(w);
 	const data = report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data);
 	expect(data).toEqual([
-		{ role: "generator", routing: "auto", selector: null, fallback: "g/model", source: "default", routed: true },
+		{ role: "generator", routing: "auto", selector: null, fallback: "t/s", source: "default", routed: true },
 		{ role: "evaluator", routing: "heavy", selector: "t/h", fallback: null, source: ".roundhouse.json route.roles.evaluator", routed: true },
 		{ role: "judge", selector: "typesafe/jev", modelRole: null, resolved: "typesafe/jev", judgeType: "systemone", source: `${userFile} model.judge`, typeSource: `${userFile} model.judgeType` },
 		{ tier: "light", selector: "t/l", source: `${userFile} route.tiers.light`, routed: true },

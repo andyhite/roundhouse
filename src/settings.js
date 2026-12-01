@@ -61,11 +61,14 @@ export function control(k, set, inherited) {
 	return { k: "text", value: text(set), mono: true, placeholder: text(inherited) || (k.type === "string[]" ? "None (comma-separated)" : "Not set") };
 }
 
-// A page's sections. off: how its Turn off routing removes the route (see the header).
+// The models a route replaces: with one, every role launches on a tier (a failed judgment on the standard one).
+const ROLE_MODELS = /^model\.(default|generator|evaluator)$/;
+// A page's sections. off: how its Turn off routing removes the route (see the header). A routed page leaves out the
+// role models, which nothing it launches runs.
 function rows(page, keys, row, off) {
 	const routed = keys.find((k) => k.key === "route.tiers.light")?.value != null;
 	return SECTIONS.map(([id, title, has]) => {
-		let list = keys.filter((k) => has(k.key)).map(row);
+		let list = keys.filter((k) => has(k.key) && !(routed && ROLE_MODELS.test(k.key))).map(row);
 		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", off, control: { k: "action", act: "route-off", label: "Turn off" } });
 		else if (id === "routing") {
 			list = keys.filter((k) => ROUTE_NEEDS.test(k.key)).map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));

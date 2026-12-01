@@ -242,10 +242,11 @@ describe("routing", () => {
 			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p" && c[1] !== "worktree")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
-			probedOnce(fx, ["cfg/fallback", "p/heavy", "p/light", "p/std"]);
+			probedOnce(fx, ["p/heavy", "p/light", "p/std"]);
+			expect(fx.lines("probe.log")).not.toContain("cfg/fallback"); // both roles routed: their own model never runs
 			expect(fx.lines("probe.log")).not.toContain(JUDGE); // the SystemOne judge answers the judge's questions
 			// each selector probed through the gateway, a line each: no `omp -p` started for one
-			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model).sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]);
+			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model).sort()).toEqual(["p/heavy", "p/light", "p/std"]);
 			expect(ran.filter((c) => c[0] === "omp" && c.at(-1) === "Reply with OK.")).toEqual([]);
 			const st = (await cli(fx, ["status"])).out;
 			expect(st).toMatch(/generator g1 .*model p\/light(?!  tier)/);
@@ -344,7 +345,7 @@ describe("routing", () => {
 			await waitFor(fx, "a failed restart", () => gatewayLog(fx).filter((l) => l.startsWith("start ")).length >= 2);
 			add("g2", "Issue two", "2026-01-02T00:00:00Z");
 			await waitFor(fx, "g2", () => existsSync(fx.f("omp-g2.argv")));
-			expect(modelOf(fx, "g2")).toBe("cfg/gen");
+			expect(modelOf(fx, "g2")).toBe("p/std");
 			fx.release("g2");
 			await waitFor(fx, "the warning", () => loop.out.includes("The routing judge typesafe/j failed (omp auth-gateway exited"));
 			rmSync(fx.f("gateway-down"));
@@ -478,20 +479,20 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("judgments failing mid-run launch on the fallback model and warn once", async () => {
+	test("judgments failing mid-run launch on the standard tier and warn once", async () => {
 		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval", judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		twoIssues(fx);
 		judgeServer(fx, (s) => (s.title === "Rename a variable" ? { choice: "light", p: 1 } : new Response("{}", { status: 503 })));
 		try {
 			const loop = startLoop(fx, ["--slots", "2"]);
 			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
-			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["cfg/gen", "cfg/eval"]);
+			expect([modelOf(fx, "g1"), modelOf(fx, "g2")]).toEqual(["p/std", "p/std"]);
 			await waitFor(fx, "the warning", () => loop.out.includes("The routing judge typesafe/j failed (HTTP 503)"));
 			loop.stop();
 			fx.release("g1"); fx.release("g2");
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 			expect(loop.out.split("The routing judge typesafe/j failed").length - 1).toBe(1);
-			expect(fx.jsonl().map((r) => r.tier)).toEqual([undefined, undefined]);
+			expect(fx.jsonl().map((r) => r.tier)).toEqual(["standard", "standard"]);
 		} finally { fx.stopServer(); }
 	}, 60_000);
 

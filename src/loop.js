@@ -34,7 +34,7 @@
 // Each start first refuses a repo whose main branch is missing or holds no .roundhouse.json (start-error.json, no retry), then probes every distinct omp model selector it will use (with a route, every tier's
 // too) and, with model.judgeType systemone, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
-// issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
+// issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the standard tier. A role route.roles pins
 // to a tier runs that tier's selector with no judgment. Before each admission pass, intake marks every new open issue
 // (intake.done) once, giving it a priority if it has none and, with judgeType systemone, checking that it is buildable, not
 // oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below). With source
@@ -370,7 +370,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			if (l.m && selectorListed(l.m, model) === false) throw Object.assign(new Error("is not in the gateway's model list: check its spelling (omp models find <pattern> lists what omp serves)"), { notListed: true });
 			await gatewayProbe(s1.gateway, model, { timeoutMs: 60_000 });
 		} : (model) => ompProbe(model, 60_000, run);
-		const [failed, judgeWhy] = await Promise.all([probeModels({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }, { exec: probe }), judged]);
+		// A role the route launches (judged or pinned) never runs its own model: only the others are probed.
+		const toProbe = Object.fromEntries([...["generator", "evaluator"].map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : models[role]]), ["judge", s1 ? null : models.judge], ...Object.entries(tiers)]);
+		const [failed, judgeWhy] = await Promise.all([probeModels(toProbe, { exec: probe }), judged]);
 		// The file a role's selector came from, for the line that refuses it.
 		const fileOf = (source) => source === "user" ? userConfigFile(env) : source === "project" ? join(root, CONFIG) : "the defaults";
 		const from = (role) => role.startsWith("tier ") ? fileOf(sources.route) : args[`${role}Model`] ?? args.model ? "the command line" : fileOf(sources.model);
@@ -378,7 +380,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// there are no credentials, points at omp login.
 		const whys = [...failed.map((f) => f.why), judgeWhy];
 		if (whys.some(ompMissing)) fail(`${OMP_MISSING} Nothing was claimed.`);
-		const probed = new Set(Object.values({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }).filter(Boolean));
+		const probed = new Set(Object.values(toProbe).filter(Boolean));
 		const signedOut = (failed.length && failed.length === probed.size) || whys.some(ompSignedOut);
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`SystemOne judge ${models.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => f.notListed ? `Model ${f.selector} (${f.roles.map((r) => `${r}, from ${from(r)}`).join("; ")}) ${f.why}`
@@ -988,7 +990,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// The model a launch runs, known before the claim, so a launch onto a failing provider waits unclaimed (hold) and
 	// opens nothing. Returns the record's starting fields ({ model, tier, tierP }), or false while it's held.
 	async function plan(role, id) {
-		let p = { model: models[role] }; // unrouted or the judgment failed; null: omp's own default
+		let p = { model: models[role] }; // unrouted; null: omp's own default
 		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no raise
 		else if (router && routed.includes(role)) {
 			const shown = await showIssue(id);
