@@ -963,51 +963,52 @@ test("a finished row's outcome badge: handed off and landed read success even th
 	expect(agent("f2").stats).toEqual({});
 });
 
-// local noon of the day n days before today (the clock's), as a publish record's timestamp
-const daysAgo = (n) => { const t = new Date(NOW); return new Date(t.getFullYear(), t.getMonth(), t.getDate() - n, 12).toISOString(); };
+// local time h:00 (plus m minutes) of the day n days before today (the clock's), as a publish record's timestamp
+const daysAgo = (n, h = 12, m = 0) => { const t = new Date(NOW); return new Date(t.getFullYear(), t.getMonth(), t.getDate() - n, h, m).toISOString(); };
 const localDay = (n) => { const t = new Date(NOW), d = new Date(t.getFullYear(), t.getMonth(), t.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const published = (x, n, push, at, over = {}) => { const sha = String(n).padStart(40, "0"); x.put(`published/${sha}.json`, { sha, branch: `roundhouse/i${n}`, at, remote: "origin", push, ...over }); };
 
-test("a project's landed counts every one of the last 112 days (zeros kept, ending today) from the publish records that reached main, and the total", async () => {
+test("a project's landed counts every hour of the last 7 days (zeros kept, ending today) from the publish records that reached main, and the totals", async () => {
 	const r = root(), a = await repo(r, "alpha"), b = await repo(r, "beta");
-	published(a, 1, "pushed", daysAgo(0));
-	published(a, 2, "pushed", daysAgo(0));
-	published(a, 3, "failed", daysAgo(10), { error: "denied" }); // on main whatever its push did
-	published(a, 4, "merged", daysAgo(111)); // the oldest day of the window
-	published(a, 5, "pushed", daysAgo(112)); // one day too old
+	published(a, 1, "pushed", daysAgo(0, 9, 5));
+	published(a, 2, "pushed", daysAgo(0, 9, 50)); // the same hour
+	published(a, 3, "failed", daysAgo(3, 23, 59), { error: "denied" }); // on main whatever its push did
+	published(a, 4, "merged", daysAgo(6, 0, 0)); // the first hour of the oldest day
+	published(a, 5, "pushed", daysAgo(7, 12)); // one day too old
 	published(a, 6, "submitted", daysAgo(3), { pr: { number: 7, url: "u", head: "x" } }); // a pull request still open: not on main
 	published(a, 7, "already", daysAgo(4)); // no landing of its own
 	published(a, 8, "pushed", new Date(NOW + 3 * 86_400_000).toISOString()); // future: outside the window
+	published(a, 9, "pushed", daysAgo(8, 12)); // 8 days back
 	const v = await tower(a.dir, b.dir), [alpha] = v.sections;
 	expect(alpha.errors).toEqual([]);
-	expect(alpha.landed.days).toHaveLength(112);
-	expect(alpha.landed.days[111]).toEqual({ date: localDay(0), count: 2 });
-	expect(alpha.landed.days[0]).toEqual({ date: localDay(111), count: 1 });
-	expect(alpha.landed.days.map((d) => d.date)).toEqual(Array.from({ length: 112 }, (_, i) => localDay(111 - i)));
-	expect(alpha.landed.days.filter((d) => d.count).map((d) => [d.date, d.count])).toEqual([[localDay(111), 1], [localDay(10), 1], [localDay(0), 2]]);
+	expect(alpha.landed.days.map((d) => d.date)).toEqual(Array.from({ length: 7 }, (_, i) => localDay(6 - i)));
+	expect(alpha.landed.days.every((d) => d.hours.length === 24)).toBe(true);
+	const hit = alpha.landed.days.flatMap((d) => d.hours.map((n, h) => [d.date, h, n])).filter(([, , n]) => n);
+	expect(hit).toEqual([[localDay(6), 0, 1], [localDay(3), 23, 1], [localDay(0), 9, 2]]);
 	expect(alpha.landed.total).toBe(4);
-	// the Feed's charts show those counts: a heatmap cell per day in Monday-first week columns (a share of the busiest
-	// day's count, a tip naming it), the total under it; this week's bars, Monday to Sunday, and how many landed in it
-	const { heat, week } = v.feed.charts[a.dir];
-	const dow = (n) => (new Date(daysAgo(n)).getDay() + 6) % 7, at = (n) => dow(111) + 111 - n;
-	const cellOf = (n) => heat.cells[at(n) % 7][Math.floor(at(n) / 7)], tipOf = (n) => heat.tips[at(n) % 7][Math.floor(at(n) / 7)];
-	expect([cellOf(0), cellOf(10), cellOf(111), cellOf(5)]).toEqual([1, 0.5, 0.5, 0]);
-	const numbers = heat.cells.flat().filter((c) => typeof c === "number");
-	expect(numbers).toHaveLength(112);
-	expect(numbers.reduce((s, c) => s + c * 2, 0)).toBe(alpha.landed.total); // max 2: each cell's count back
-	expect(heat.cells.flat().filter((c) => c === "")).toHaveLength(heat.cells.length * heat.cells[0].length - 112); // days outside the window: no cell
-	expect(tipOf(0)).toBe(`${new Date(daysAgo(0)).toLocaleDateString("en-US", { month: "short" })} ${new Date(daysAgo(0)).getDate()}: 2 landed`);
-	expect(heat.rows).toEqual(["Mon", "", "Wed", "", "Fri", "", ""]);
-	expect(heat.summary).toBe("4 issues landed in 16 weeks");
-	expect(week.series.map((b) => b.label)).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
-	expect(week.series[dow(0)].value).toBe(2);
-	expect(week.series.reduce((s, b) => s + b.value, 0)).toBe(2); // daysAgo(10) is in an earlier week
-	expect(week.summary).toBe("2 landed this week");
-	// a project with state but no publish records: the grid is still 112 zeros
+	expect(alpha.landed.today).toBe(2);
+	// the Feed's charts show those counts: a row per day (today last), a cell per hour (a share of the busiest hour's
+	// count, a tip naming day, hour and count), the totals; today's bars, one per hour, match the today row
+	const { heat, today } = v.feed.charts[a.dir];
+	const share = (day) => heat.cells[6 - day];
+	expect([share(0)[9], share(3)[23], share(6)[0], share(0)[10], share(1)[9]]).toEqual([1, 0.5, 0.5, 0, 0]);
+	expect(heat.cells.every((row) => row.length === 24)).toBe(true);
+	const label = (n) => new Date(daysAgo(n)).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+	expect(heat.tips[6][9]).toBe(`${label(0)} (today), 09:00: 2 landed`);
+	expect(heat.tips[3][23]).toBe(`${label(3)}, 23:00: 1 landed`);
+	expect(heat.rows).toHaveLength(7);
+	expect(heat.rows[6]).toBe("Today");
+	expect(heat.cols).toEqual([{ at: 0, label: "00" }, { at: 6, label: "06" }, { at: 12, label: "12" }, { at: 18, label: "18" }]);
+	expect(heat.summary).toBe("4 issues landed in the last 7 days");
+	expect(today.series).toHaveLength(24);
+	expect(today.series.map((s) => s.value)).toEqual(heat.cells[6].map((c) => c * 2)); // max 2: each cell's count back
+	expect(today.series[9]).toEqual({ label: "09", value: 2, title: "09:00: 2 landed" });
+	expect(today.summary).toBe("2 issues landed today");
+	// a project with state but no publish records: the grid is 7 × 24 zeros
 	b.put("checks.json", {});
 	const empty = (await tower(a.dir, b.dir)).sections[1];
-	expect(empty.landed.days).toHaveLength(112);
-	expect(empty.landed.days.every((d) => d.count === 0)).toBe(true);
+	expect(empty.landed.days).toHaveLength(7);
+	expect(empty.landed.days.every((d) => d.hours.every((n) => n === 0))).toBe(true);
 	expect(empty.landed.total).toBe(0);
 });
 
@@ -1021,7 +1022,7 @@ test("a corrupt publish record shows as the project's unreadable-state error and
 	expect(err(alpha)).toContain(`${"c".repeat(40)}.json`);
 	expect(err(alpha)).toContain(`${"3".padStart(40, "0")}.json`);
 	expect(alpha.errors).toHaveLength(2);
-	expect(alpha.landed.days.find((d) => d.date === localDay(2)).count).toBe(2);
+	expect(alpha.landed.days.find((d) => d.date === localDay(2)).hours[12]).toBe(2);
 	expect(alpha.landed.total).toBe(2);
 });
 

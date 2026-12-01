@@ -137,7 +137,7 @@ function timeline() {
 		e(72 * 60, "info", "10:00  t3 landed at 5c72edc3: checked none (no open issue is tied to it) · updated none", "t3"),
 		...Array.from({ length: 60 }, (_, i) => e(72 * 60 + 1 + i, "info", `tick ${i + 1}`)),
 	];
-	return json(towerView([repo("tl", good({ landings: [iso(5), iso(72 * 60), iso(10 * 24 * 60)] }), { feed })], NOW));
+	return json(towerView([repo("tl", good({ landings: [iso(5), iso(72 * 60), iso(8 * 24 * 60)] }), { feed })], NOW)); // the last is 8 days back: outside the heatmap's 7 days
 }
 
 function phi(o) {

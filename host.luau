@@ -29,8 +29,8 @@
 --   Board, a column per status with its count (towerView's scoped issues' board: Triage … Blocked, then Done), each open
 --   issue's card in its status's column, scrolling sideways when they don't fit (Issues.boardView); ↑/↓ move within a
 --   column, ←/→ to the next column with a card, and the selected card's column is kept in view, a poll moving it too;
---   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
---   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
+--   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of the last 7 days
+--   by hour and today's bars by hour, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
 --   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet), a
 --   selected issue (Issues, or a Board card) its own (Issues.sheet; in a narrow block in the page's place); another selected
 --   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
@@ -3523,7 +3523,7 @@ local function feedView(state: any): any
 	if c then
 		table.insert(list, tern.ui.node("row", { key = "charts", gap = "lg" }, {
 			tern.ui.node("chart", { key = "heat", kind = "heatmap", token = "success", rows = c.heat.rows, cols = c.heat.cols, cells = c.heat.cells, tips = c.heat.tips, summary = c.heat.summary }),
-			tern.ui.node("chart", { key = "week", kind = "bars", size = "sm", series = c.week.series, summary = c.week.summary }),
+			tern.ui.node("chart", { key = "today", kind = "bars", size = "sm", series = c.today.series, summary = c.today.summary }),
 		}))
 	end
 	local days = {}

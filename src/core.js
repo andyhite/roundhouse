@@ -2901,21 +2901,21 @@ export const statusShapeError = (s) => {
 	if (!s?.main || typeof s.main !== "object") bad.push("main");
 	return bad.length ? `roundhouse status --json has no usable ${bad.join(", ")}` : null;
 };
-// Issues that reached main per local day, over the LANDED_DAYS days ending with now's: { days: [{ date: "YYYY-MM-DD", count }]
-// oldest first, every day there, 0 when nothing landed; total }. landings are timestamps (status --json's landings); one
-// that isn't a parseable string, or is outside the window, counts nowhere.
-const LANDED_DAYS = 112;
+// Issues that reached main per local hour over the LANDED_DAYS days ending with now's: { days: [{ date: "YYYY-MM-DD", hours:
+// [24 counts] }] oldest first, every day and hour there, 0 when nothing landed; total (the window's), today (now's day) }.
+// landings are timestamps (status --json's landings); one that isn't a parseable string, or is outside the window, counts nowhere.
+const LANDED_DAYS = 7;
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-export function landedByDay(landings, now) {
+export function landedByHour(landings, now) {
 	const t = new Date(now);
-	const days = Array.from({ length: LANDED_DAYS }, (_, i) => ({ date: dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - (LANDED_DAYS - 1 - i))), count: 0 }));
+	const days = Array.from({ length: LANDED_DAYS }, (_, i) => ({ date: dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - (LANDED_DAYS - 1 - i))), hours: Array(24).fill(0) }));
 	const byDate = new Map(days.map((d) => [d.date, d]));
 	let total = 0;
 	for (const at of landings) {
-		const day = typeof at === "string" && Number.isFinite(Date.parse(at)) ? byDate.get(dayKey(new Date(at))) : null;
-		if (day) { day.count++; total++; }
+		const d = typeof at === "string" && Number.isFinite(Date.parse(at)) ? new Date(at) : null, day = d && byDate.get(dayKey(d));
+		if (day) { day.hours[d.getHours()]++; total++; }
 	}
-	return { days, total };
+	return { days, total, today: days[LANDED_DAYS - 1].hours.reduce((s, n) => s + n, 0) };
 }
 // A list of run records or issues as towerView draws them: what isn't a list is none, and an element that isn't an object with
 // an id is dropped, so one bad row costs only itself.
@@ -3359,8 +3359,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
 		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync, issues, issuesError,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
-			// landed: issues that reached main per day (landedByDay); null when no read says (a status from before landings)
-			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByDay(s.landings, now) : null,
+			// landed: issues that reached main per local day and hour (landedByHour); null when no read says (a status from before landings)
+			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByHour(s.landings, now) : null,
 			card: cardOf(stateShown, ctl, {
 				meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null,
 				main: { text: mainWord, tone: mainTone }, queue: s.running ? queued : null,
@@ -3728,31 +3728,23 @@ function feedRow(e, id, dir, title, now) {
 		id, icon: k.icon, title: parts.map(([s, tone], i) => ({ t: i ? `  ${s}` : s, s: tone })), target: first.replace(/^[▶✓✗⏸→↺↻⚑]\s*/u, "").replace(/\s+/g, " "),
 		...(lines.length > 1 ? { detail: lines.slice(1).map((l) => l.replace(/^·\s*/, "")).join(" · ") } : {}), status: k.status ?? "done" } };
 }
-// The Feed's charts from a section's landed (landedByDay; null with none): heat, a `chart` heatmap of its days in week
-// columns (Monday first; a day outside them "", drawn as no cell), each a share of the busiest day's count, a tip per
-// day, the months over the column holding their first day (and the first column's), and its total; week, `chart` bars
-// of this week, Monday to Sunday (days still to come 0), and how many landed in it.
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+// The Feed's charts from a section's landed (landedByHour; null with none): heat, a `chart` heatmap with a row per day
+// (oldest first, the last "Today") and a cell per hour, each a share of the busiest hour's count, a tip per cell naming its
+// day, hour and count, the hours 0, 6, 12 and 18 over their columns, and the week's total; today, `chart` bars of today,
+// one per hour, and how many landed today.
 export function landedCharts(landed) {
 	if (!landed?.days?.length) return null;
-	const { days, total } = landed;
+	const { days, total, today } = landed;
 	const dateOf = (s) => new Date(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)));
-	const month = (d) => d.toLocaleDateString("en-US", { month: "short" });
-	const lead = (dateOf(days[0].date).getDay() + 6) % 7, weeks = Math.ceil((lead + days.length) / 7);
-	const max = Math.max(...days.map((d) => d.count));
-	const cells = WEEKDAYS.map(() => Array(weeks).fill("")), tips = WEEKDAYS.map(() => Array(weeks).fill("")), cols = [];
-	days.forEach((day, i) => {
-		const at = lead + i, col = Math.floor(at / 7), row = at % 7, d = dateOf(day.date);
-		cells[row][col] = max ? day.count / max : 0;
-		tips[row][col] = `${month(d)} ${d.getDate()}: ${day.count} landed`;
-		if (d.getDate() === 1) cols.push({ at: col, label: month(d) });
-	});
-	if (!(cols[0]?.at < 3)) cols.unshift({ at: 0, label: month(dateOf(days[0].date)) }); // the first column's month, when the next is far enough off
-	const today = (lead + days.length - 1) % 7, week = days.slice(days.length - 1 - today);
-	const shown = WEEKDAYS.map((label, i) => ({ label, value: week[i]?.count ?? 0, title: `${label}: ${week[i] ? `${week[i].count} landed` : "to come"}` }));
-	const n = week.reduce((s, d) => s + d.count, 0);
-	return { heat: { rows: ["Mon", "", "Wed", "", "Fri", "", ""], cols, cells, tips, summary: `${total} issue${total === 1 ? "" : "s"} landed in ${Math.round(days.length / 7)} weeks` },
-		week: { series: shown, summary: `${n} landed this week` } };
+	const named = days.map((day, i) => dateOf(day.date).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (i === days.length - 1 ? " (today)" : ""));
+	const max = Math.max(...days.flatMap((d) => d.hours));
+	const cells = days.map((d) => d.hours.map((n) => (max ? n / max : 0)));
+	const tips = days.map((d, i) => d.hours.map((n, h) => `${named[i]}, ${pad2(h)}:00: ${n} landed`));
+	const rows = days.map((d, i) => (i === days.length - 1 ? "Today" : dateOf(d.date).toLocaleDateString("en-US", { weekday: "short" })));
+	const noun = (n) => `${n} issue${n === 1 ? "" : "s"}`;
+	const bars = days[days.length - 1].hours.map((n, h) => ({ label: pad2(h), value: n, title: `${pad2(h)}:00: ${n} landed` }));
+	return { heat: { rows, cols: [0, 6, 12, 18].map((h) => ({ at: h, label: pad2(h) })), cells, tips, summary: `${noun(total)} landed in the last ${days.length} days` },
+		today: { series: bars, summary: `${noun(today)} landed today` } };
 }
 // The Needs you view's kinds: each one's cell (kind text, dot tone), its inbox entry's icon and tone, and the inbox
 // filter that shows it; and what a session's alert (the loop's watch, board alerts) says.

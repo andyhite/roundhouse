@@ -1462,11 +1462,15 @@ case("the Feed's level filter keeps All, Warn+ (warn, error, alert) or Landed en
 	eq(#days, 3, "three days of entries")
 	same(rules, days, "a rule per day, in order")
 	eq(#nodesOf(b, "trace"), 3, "a timeline per day")
-	-- the charts: towerView's own
+	-- the charts: towerView's own, the heatmap a row per day of the last 7 and a cell per hour, today's bars one per hour
 	local c = b.state.data.feed.charts["/r/tl"]
-	local heat, week = keyed(b, "chart", "heat").p, keyed(b, "chart", "week").p
-	same({ heat.kind, heat.token, heat.summary, week.kind, week.size, week.summary }, { "heatmap", "success", "3 issues landed in 16 weeks", "bars", "sm", c.week.summary }, "a heatmap and this week's bars")
-	same({ heat.cells, heat.tips, heat.rows, heat.cols, week.series }, { c.heat.cells, c.heat.tips, c.heat.rows, c.heat.cols, c.week.series }, "their data is towerView's")
+	local heat, today = keyed(b, "chart", "heat").p, keyed(b, "chart", "today").p
+	same({ heat.kind, heat.token, heat.summary, today.kind, today.size, today.summary }, { "heatmap", "success", "2 issues landed in the last 7 days", "bars", "sm", c.today.summary }, "a heatmap and today's bars")
+	same({ heat.cells, heat.tips, heat.rows, heat.cols, today.series }, { c.heat.cells, c.heat.tips, c.heat.rows, c.heat.cols, c.today.series }, "their data is towerView's")
+	eq(#heat.rows, 7, "a row per day")
+	eq(#heat.cells, 7, "a cell row per day")
+	eq(#heat.cells[7], 24, "a cell per hour")
+	eq(#today.series, 24, "a bar per hour")
 end)
 
 case("a project's Feed starts on All and its first page when it's opened again", function(w)
