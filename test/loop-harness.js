@@ -510,7 +510,8 @@ export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform =
 // script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
 // merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
 // would reach this process (the lock names it): the loop tests drain their loops with loop.stop(). platform: the OS a main
-// is told it runs on (unblock's tab program), this one's when unset.
+// is told it runs on (unblock's tab program), else fx.platform, else this one's. fx.kill, when a test sets it, is the
+// kill(pid, signal) reply and the loop's controls get (by default process.kill).
 const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain, config: configMain };
 export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	if (args[0] === "verify") {
@@ -523,7 +524,7 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	const dryRun = args.includes("--dry-run");
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
 	const out = [], err = [];
-	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`), ...(platform ? { platform } : {}) };
+	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, platform: platform ?? fx.platform, kill: fx.kill, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {

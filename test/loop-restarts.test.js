@@ -223,6 +223,64 @@ describe("drain and detach", () => {
 		expect(fx.issue()).toMatchObject({ owner: "generator" });
 		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
 	}, 60_000);
+
+	// Windows (the platform the loop and its controls are told): no SIGUSR1, SIGUSR2 or catchable SIGTERM, so the controls
+	// reach the loop as a file it reads each second (core signalLoop); fx.kill records any signal they send.
+	const windows = async () => {
+		const fx = await fixture();
+		const kills = [];
+		Object.assign(fx, { platform: "win32", kills, kill: (pid, signal) => { kills.push(signal); } });
+		return [fx, startLoop(fx, undefined, { platform: "win32" })];
+	};
+	test("on Windows --stop --now detaches within 2 s with no signal sent: the session's tab stays open and stopped.json says detached", async () => {
+		const [fx, loop] = await windows();
+		await started(fx);
+		const r = await cli(fx, ["--stop", "--now"]);
+		expect([r.code, r.err]).toEqual([0, ""]);
+		const from = fx.clock.now();
+		expect(await exited(fx, loop, "the loop to detach")).toBe(0);
+		expect(fx.clock.now() - from).toBeLessThanOrEqual(2000);
+		expect(loop.out).toContain("Detaching: 1 session left running");
+		tabGoesOn(fx);
+		expect(fx.count("tern.log", /^tern close /)).toBe(0);
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
+		expect(fx.kills).toEqual([]);
+	}, 60_000);
+	test("on Windows --slots N, --pause, --resume and --stop reach the loop with no signal sent; --stop drains", async () => {
+		const [fx, loop] = await windows();
+		await started(fx);
+		expect((await cli(fx, ["--slots", "3"])).code).toBe(0);
+		await waitFor(fx, "3 slots", async () => (await status(fx)).slots === 3);
+		expect((await cli(fx, ["--pause"])).code).toBe(0);
+		await waitFor(fx, "paused", async () => (await status(fx)).paused === true);
+		expect((await cli(fx, ["--resume"])).code).toBe(0);
+		await waitFor(fx, "resumed", async () => (await status(fx)).paused === false);
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
+		await draining(fx, loop);
+		tabGoesOn(fx);
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit after the session ended")).toBe(0);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "drained" });
+		expect(fx.kills).toEqual([]);
+	}, 60_000);
+
+	// a --stop --now left for a loop that exited before reading it names that loop's run: the next loop drops it
+	test("on Windows a signal file naming another run is dropped, not acted on", async () => {
+		const fx = await fixture();
+		const dir = join(fx.repo, ".git/roundhouse/signals");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "SIGUSR1"), JSON.stringify({ run: 1 }));
+		const loop = startLoop(fx, undefined, { platform: "win32" });
+		await started(fx);
+		await fx.rounds("pause", 2);
+		expect(existsSync(join(dir, "SIGUSR1"))).toBe(false);
+		expect(loop.handle.code).toBeUndefined();
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 });
 
 

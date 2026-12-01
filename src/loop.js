@@ -22,7 +22,9 @@
 // on you (reply wakes this loop with SIGUSR2); SIGTERM, SIGHUP, Ctrl-C (SIGINT) or `roundhouse --stop`
 // drain: no new sessions or hand-offs, a running main check is stopped (it runs again next loop), running
 // sessions finish and are finalized, then it exits. `--stop --now` (SIGUSR1), or a second Ctrl-C, detaches:
-// it exits now and leaves the sessions running for the next loop. `--pause` stops admission (no sessions,
+// it exits now and leaves the sessions running for the next loop. (On Windows, which has no SIGUSR1 or SIGUSR2, --stop,
+// --stop --now and reply leave a file the loop reads each second instead: signalLoop in src/core.js. Closing the console
+// arrives as SIGHUP.) `--pause` stops admission (no sessions,
 // hand-offs or repair launch; running ones finish and are finalized) until `--resume`. `--slots N` changes the
 // slot count of the running loop: more slots admit work at once; fewer stop or detach nothing, running sessions
 // finish and nothing new starts (hand-offs included) until it is under N. It runs the code it started with
@@ -57,7 +59,7 @@ import { randomUUID } from "node:crypto";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -82,12 +84,14 @@ import { makeWorktrees } from "./worktrees.js";
 //     holds it), for the machine's startup lock;
 //   exit(code): called once when it ends, after its cleanup (the script's process exits with that code);
 //   stdout(text), stderr(text): what it prints, only at startup (the rest goes to the feed); console's by default;
-//   platform: the OS (process.platform's names), which picks the OS-dependent features (platformFeatures in src/core.js).
+//   platform: the OS (process.platform's names), which picks the OS-dependent features (platformFeatures in src/core.js)
+//     and how --stop reaches a running loop and this loop hears it (signalLoop, takeSignals in src/core.js);
+//   kill(pid, signal): how --stop signals the running loop off Windows; process.kill by default.
 // The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
 export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform }) {
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal) }) {
 	let resolveExit;
 	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -100,7 +104,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr, platform }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr, platform, kill }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
 		stderr(e);
@@ -110,7 +114,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 }
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform }, handle) {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill }, handle) {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
 	const exit = (code) => handle.end(code);
@@ -235,7 +239,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
 		if (args.stop) {
 			// It can exit between pidAlive and the signal: say so, not a stack.
-			try { process.kill(owner.pid, args.now ? "SIGUSR1" : "SIGTERM"); } catch (e) { fail(e.code === "ESRCH" ? "The loop exited meanwhile." : `Couldn't signal loop ${owner.pid}: ${e.message}`); }
+			try { signalLoop(statusDir, owner, args.now ? "SIGUSR1" : "SIGTERM", { platform, kill }); } catch (e) { fail(e.code === "ESRCH" ? "The loop exited meanwhile." : `Couldn't signal loop ${owner.pid}: ${e.message}`); }
 			stdout(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 		} else if (args.resume) {
 			rmSync(pauseFile, { force: true });
@@ -303,6 +307,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
 	// (nothing is claimed), so it is a clean exit a supervisor reads as asked-for, not a crash. Replaced below once startup's awaits are done.
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) handle.handlers[signal] = () => { stopped("drained"); exit(0); };
+	// On Windows --stop, --stop --now and reply leave their signal as a file (signalLoop): read each second from here on, each
+	// handled as the signal would be.
+	if (platform === "win32") repeat(() => { for (const signal of takeSignals(statusDir, runStart)) handle.signal(signal); }, ms(1000));
 	// Worktrees are made by omp worktree add (src/worktrees.js): an omp without it makes none, so nothing is claimed.
 	if (config.clone) { const why = await ompWorktreeProblem(run); if (why) fail(`${why} Nothing was claimed.`); }
 	// The startup check below starts omps (the judge's gateway, or without it a probe per model), each a few seconds of CPU alone. Loops
@@ -1303,7 +1310,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 // ── the script: bin/roundhouse runs this file as its child, with real effects and the process's signals ──
 if (import.meta.main) {
 	const loop = startLoop({ argv: process.argv.slice(2) });
-	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGUSR1", "SIGUSR2"]) process.on(signal, () => loop.signal(signal));
+	// Windows delivers Ctrl-C (SIGINT) and closing the console (SIGHUP), and no SIGUSR1 or SIGUSR2 (they come as files there).
+	for (const signal of process.platform === "win32" ? ["SIGHUP", "SIGINT"] : ["SIGTERM", "SIGHUP", "SIGINT", "SIGUSR1", "SIGUSR2"]) process.on(signal, () => loop.signal(signal));
 	process.on("unhandledRejection", (e) => (loop.unhandled ? loop.unhandled(e) : (console.error(e), loop.end(1))));
 	process.on("exit", loop.cleanup); // however the process ends, the lock goes with it
 }

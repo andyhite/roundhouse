@@ -252,6 +252,19 @@ describe("--stop, --pause, --resume and --slots", () => {
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
 		expect(runs(fx)).toHaveLength(1);
 	}, 60_000);
+
+	// process: on Windows `roundhouse --stop --now` leaves its signal as a file (core signalLoop) and a real headless loop
+	// under the real bin/roundhouse reads it and exits
+	test.skipIf(process.platform !== "win32")("--stop --now makes a real headless loop exit within 5 s (Windows only, skipped elsewhere: there --stop --now is a file the loop reads, not SIGUSR1)", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx);
+		await fx.rounds("pause", 1); // past startup: its once-a-second rounds have begun
+		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
+		const from = Date.now();
+		expect(await exited(fx, loop, "the loop to exit now", 5_000)).toBe(0);
+		expect(Date.now() - from).toBeLessThan(5_000);
+		expect(existsSync(fx.lockDir)).toBe(false);
+	}, 60_000);
 });
 
 // ── supervise: what the Tern plugin does about a project it keeps running ───────────────────

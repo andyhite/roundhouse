@@ -31,8 +31,11 @@ else if (cmd === "verify" || cmd === "merge") {
 	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop.js's to print
 	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { console.error(paneless); process.exit(2); }
 	const child = Bun.spawn([process.execPath, join(tool, "src/loop.js"), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] });
-	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group).
-	for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => child.kill(s));
+	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group). On Windows nothing is
+	// passed on: child.kill there ends the loop without its cleanup, and Ctrl-C and closing the console (SIGINT, SIGHUP)
+	// reach every process of the console, the loop too.
+	if (process.platform !== "win32") for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => child.kill(s));
+	else process.on("SIGHUP", () => {});
 	process.on("SIGINT", () => {});
 	process.exit((await child.exited) ?? 1);
 }

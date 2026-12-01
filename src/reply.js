@@ -10,18 +10,19 @@
 //   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
 //   stayed) it posts nothing and only takes the label off; its output says which. Before the label
 //   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
-//   running loop (SIGUSR2), which launches the issue again; with no loop running, the next one applies it. Outside the
+//   running loop (SIGUSR2; on Windows a file it reads, core signalLoop), which launches the issue again; with no loop running, the next one applies it. Outside the
 //   project's repo it posts nothing; a failure after posting says the reply was posted.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { bounded, commands, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, storedQuestion } from "./core.js";
+import { bounded, commands, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, storedQuestion } from "./core.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
 // argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [-m <text>]); returns the exit code. Commands run in cwd through
-// run, so tests run it in-process (test/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's.
-export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error }) {
+// run, so tests run it in-process (test/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's;
+// platform and kill are how it wakes the running loop (core signalLoop).
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) }) {
 	const [command, ...rest] = argv;
 	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
@@ -109,7 +110,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			}
 			const owner = lockOwner(join(dir, "loop.lock"));
 			let woke = false;
-			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { process.kill(owner.pid, "SIGUSR2"); woke = true; } catch {} // gone since: the next loop applies it
+			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it
 			stdout(`${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human.${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
 		}
 		return 0;

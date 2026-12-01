@@ -291,6 +291,29 @@ describe("waiting and reply from another terminal", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	// Windows has no SIGUSR2: reply leaves the wake as a file the loop reads each second (core signalLoop). The fake kill
+	// records any signal sent; the 60 s tick would also launch it, so a launch within 2 s of fake time is the wake's.
+	test("on Windows a reply wakes the running loop within 2 s with no signal sent, and it launches the issue again", async () => {
+		const fx = await fixture({ limits: { noProgress: 1 } });
+		const kills = [];
+		Object.assign(fx, { platform: "win32", kill: (pid, signal) => { kills.push(signal); } });
+		writeFileSync(fx.f("exit-g1"), "0");
+		const loop = startLoop(fx, undefined, { platform: "win32" });
+		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		rmSync(fx.f("exit-g1")); // the next session waits for release
+		await fx.rounds("admit", 1, fx.mark()); // the escalation's own admission pass is over
+		const r = await cli(fx, ["reply", "g1", "-m", "carry on"]);
+		expect(r.out).toContain("It's back in the queue: the running loop picks it up now.");
+		const from = fx.clock.now();
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2);
+		expect(fx.clock.now() - from).toBeLessThanOrEqual(2000);
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")).noProgress).toEqual({});
+		expect(kills).toEqual([]);
+		fx.release();
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	// reply's own decisions are test/reply.test.js's; what the next loop does with its request to clear the counters is here
 	test("a reply made while no loop runs: the next loop clears the issue's counters before admitting it", async () => {
 		const fx = await fixture();

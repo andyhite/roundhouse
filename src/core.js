@@ -299,6 +299,30 @@ export function pidAlive(pid) {
 	if (!Number.isSafeInteger(pid) || pid <= 0) return false; // kill(0) signals our own group, kill(-n) another's: both "succeed"
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
 }
+// A signal for the loop holding loop.lock (statusDir: .git/roundhouse; owner: the lock's owner.json): SIGTERM drains, SIGUSR1
+// detaches (--stop --now), SIGUSR2 wakes it for a reply. Windows has no SIGUSR1 or SIGUSR2 and its SIGTERM ends a process
+// without running its handlers, so there the signal is a file, statusDir/signals/<name>, naming the owner's run, which that
+// loop reads every second (takeSignals) and nothing is sent; elsewhere it is kill(owner.pid, name), which throws as kill does.
+export const LOOP_SIGNALS = ["SIGTERM", "SIGUSR1", "SIGUSR2"];
+export function signalLoop(statusDir, owner, name, { platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) } = {}) {
+	if (platform !== "win32") return void kill(owner.pid, name);
+	const dir = join(statusDir, "signals");
+	mkdirSync(dir, { recursive: true });
+	atomicWrite(join(dir, name), JSON.stringify({ run: owner.run ?? null }));
+}
+// The loop's side on Windows: the signals waiting for run, each file removed as it is read. One naming another run (sent to
+// a loop that exited before reading it) is dropped.
+export function takeSignals(statusDir, run) {
+	const dir = join(statusDir, "signals"), out = [];
+	let names;
+	try { names = readdirSync(dir); } catch { return out; }
+	for (const name of names.filter((n) => LOOP_SIGNALS.includes(n))) {
+		const file = join(dir, name), v = readJsonSafe(file, null);
+		rmSync(file, { force: true });
+		if (v?.run === run) out.push(name);
+	}
+	return out;
+}
 // .roundhouse.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
 // the slots among this repo's checks; "machine" among every repo on this machine whose checks say machine.
 // timeout (seconds, default 1200) ends a check that runs longer: verify TERMs then KILLs its process group. A project with a
