@@ -119,12 +119,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			for (const [role, selector] of Object.entries(models)) {
 				const path = modelPath(role);
 				const { modelRole, resolved } = resolveModel(selector, roles);
-				const fallback = role === "judge" ? "roundhouse's default" : "omp's default role";
+				const fallback = "omp's default role";
 				// no selector: omp runs its default role; a role selector (pi/smol) names that role; either way the model is what omp maps it to
 				const shown = modelRole === null ? selector : resolved ? `${selector ?? `@${modelRole}`} → ${resolved}` : `@${modelRole}${selector ? ` (${selector})` : ""}, which model that is can't be read from omp's modelRoles`;
-				if (routed && role === "judge" && config.route.judge) {
-					const p = ["route", "judge"];
-					add("models", "ok", `judge: ${config.route.judge} (${named(p)}); it answers the tier, clash, question and intake checks, in place of pi/smol`, null, { role, selector: config.route.judge, source: sourced(p), routed: true });
+				if (role === "judge") {
+					const type = judgeTypeOf(config.model), tp = ["model", "judgeType"];
+					add("models", "ok", `judge: ${shown}, ${type === "systemone" ? "SystemOne through omp's gateway; it answers the tier, clash, question and intake checks" : "asked through omp -p"} (${path ? named(path) : "roundhouse's default"}; judge type ${type}, ${fileOf(...tp) ? named(tp) : "default"})`, null,
+						{ role, selector, modelRole, resolved, judgeType: type, source: path ? sourced(path) : "roundhouse's default", typeSource: fileOf(...tp) ? sourced(tp) : "default" });
 					continue;
 				}
 				if (routed && role !== "judge") {

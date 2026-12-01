@@ -32,11 +32,11 @@
 // tells an installed update from it (a restart runs it: the block's Restart, or Stop then Start). The lock is its own only while owner.json carries its
 // token: removed by hand or taken over by another loop, it drains with an alert and writes nothing more into loop.lock.
 // Each start first refuses a repo whose main branch is missing or holds no .roundhouse.json (start-error.json, no retry), then probes every distinct omp model selector it will use (with a route, every tier's
-// too) and, with route.judge set, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
+// too) and, with model.judgeType systemone, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the role's own model. A role route.roles pins
 // to a tier runs that tier's selector with no judgment. Before each admission pass, intake marks every new open issue
-// (intake.done) once, giving it a priority if it has none and, with route.judge, checking that it is buildable, not
+// (intake.done) once, giving it a priority if it has none and, with judgeType systemone, checking that it is buildable, not
 // oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below). With source
 // configured, a reconcile of its tickets runs at startup and every source.every seconds beside admission (makeSourcePass
 // in src/sources.js), never two at once, never beside a hand-run roundhouse sync, and not while draining.
@@ -275,14 +275,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const sh = features.shell ? features.shell.path : "sh";
 	if (!sh) fail(`${featureLine(features.shell)} ${features.shell.next} Then start again. Nothing was claimed.`);
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
-	// Without route.judge, the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
+	// With judgeType omp (the default), the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/one-shot.js)
 	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
 	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
 	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
-	let judge = null; // askModel's calls (clashes, agents' questions): route.judge through the gateway if it is set, else omp -p
-	let gateway = null; // route.judge's `omp auth-gateway stdio` child: routing's judgments and intake's
+	let judge = null; // askModel's calls (clashes, agents' questions): model.judge through the gateway with judgeType systemone, else omp -p
+	let gateway = null; // judgeType systemone's `omp auth-gateway stdio` child: routing's judgments and intake's
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = time.now();
 	// The count `roundhouse --slots N` asked this run for, else null.
@@ -346,11 +346,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
 			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
 		const warn = (line) => say(yellow(line));
-		// With route.judge set, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's),
+		// With model.judgeType systemone, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's),
 		// askModel's questions and the startup probes for the loop's life (it ends with the loop). Before anything is
-		// claimed, its omp has to serve judge models and the judge has to answer one tiny judgment. Without it each probe
-		// is an omp -p and the judge model (pi/smol) answers askModel through omp -p.
-		const s1 = config.route?.judge ? { judge: config.route.judge, gateway: makeGateway({ spawn, env, cwd: tmpdir(), after }) } : null;
+		// claimed, its omp has to serve judge models and the judge has to answer one tiny judgment. With omp each probe
+		// is an omp -p and the judge model (model.judge, @smol by default) answers askModel through omp -p.
+		const s1 = judgeTypeOf(config.model) === "systemone" ? { judge: models.judge, gateway: makeGateway({ spawn, env, cwd: tmpdir(), after }) } : null;
 		if (s1) handle.cleanups.push(() => s1.gateway.close());
 		gateway = s1?.gateway ?? null;
 		// Reading the gateway's model list (no model call) comes first: a selector it doesn't list is refused before any chat probe is sent for it.
@@ -361,7 +361,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				if (l.e) throw l.e;
 				await checkJudges(s1.gateway, undefined, l.m);
 				await judgeTier(s1.gateway, s1.judge, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." });
-				if (routed.length) router = makeRouter(config.route, s1.gateway, warn);
+				if (routed.length) router = makeRouter(config.route, s1.judge, s1.gateway, warn);
 				return null;
 			} catch (e) { return e.message; }
 		})();
@@ -380,7 +380,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (whys.some(ompMissing)) fail(`${OMP_MISSING} Nothing was claimed.`);
 		const probed = new Set(Object.values({ generator: models.generator, evaluator: models.evaluator, judge: s1 ? null : models.judge, ...tiers }).filter(Boolean));
 		const signedOut = (failed.length && failed.length === probed.size) || whys.some(ompSignedOut);
-		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`Routing judge ${config.route.judge} failed its startup judgment: ${judgeWhy}`] : []),
+		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`SystemOne judge ${models.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => f.notListed ? `Model ${f.selector} (${f.roles.map((r) => `${r}, from ${from(r)}`).join("; ")}) ${f.why}`
 				: `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
 			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`);
@@ -448,7 +448,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, escalate, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
 	});
-	const { intake } = makeIntake({ config, human, gateway, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
+	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
 	// A new source mirror (a tracker ticket now yours) is announced once, by whichever sees it first: the loop's own sync
 	// pass that made it, or waiting on you finding one a hand-run roundhouse sync made.
 	const mirrorsAnnounced = new Set();

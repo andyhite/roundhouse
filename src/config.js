@@ -17,7 +17,7 @@
 // roundhouse config view [--json] [<dir>...]: the block's settings page (settingsView, src/settings.js) for the user
 //   config and each dir's project, as JSON (--json changes nothing); a dir whose config can't be read is a disabled page
 //   saying why. With no dir, cwd's project when cwd is in one that is set up.
-// A route.* leaf write that leaves the route incomplete (core routeProblem: judge and every tier) is refused with the
+// A route.* leaf write that leaves the route incomplete (core routeProblem: every tier) is refused with the
 //   one-step write's shape, since no leaf can be first.
 // set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
 // main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
@@ -54,14 +54,14 @@ export const SCHEMA = [
 	{ key: "publishMethod", label: "Pull request merge method", type: "enum", enum: ["merge"], optionLabels: { merge: "Merge commit" }, default: DEFAULTS.publishMethod, doc: "How a pr pull request merges; only merge keeps the verified sha." },
 	{ key: "holdWhenLocked", label: "Hold while screen is locked", type: "boolean", default: DEFAULTS.holdWhenLocked, doc: "Hold new sessions while the screen is locked (macOS and Linux)." },
 	{ key: "keepAwake", label: "Keep awake", type: "enum", enum: ["off", "idle", "display", "system"], optionLabels: { off: "Off", idle: "No idle sleep", display: "Display on too", system: "No sleep at all" }, default: DEFAULTS.keepAwake, doc: "What a running loop and its sessions keep awake: off, idle, display or system." },
-	...["default", "generator", "evaluator", "judge"].map((r) => ({ key: `model.${r}`, label: `${cap(r)} model`, type: "string|null", default: r === "judge" ? "pi/smol" : null, doc: `omp model selector for ${r === "default" ? "generator and evaluator sessions" : r === "judge" ? "the judge's yes/no checks" : `${r} sessions`}.` })),
+	...["default", "generator", "evaluator", "judge"].map((r) => ({ key: `model.${r}`, label: `${cap(r)} model`, type: "string|null", default: r === "judge" ? "@smol" : null, doc: `omp model selector for ${r === "default" ? "generator and evaluator sessions" : r === "judge" ? "the judge's yes/no checks, and the routing tiers and intake with the systemone type" : `${r} sessions`}.` })),
+	{ key: "model.judgeType", label: "Judge type", type: "enum", enum: ["omp", "systemone"], optionLabels: { omp: "omp -p (any model)", systemone: "SystemOne (gateway)" }, default: "omp", doc: "How the judge is asked: omp asks the model through omp -p; systemone sends SystemOne requests through omp's auth gateway (a SystemOne judge model such as typesafe/jev-latest), which also picks routing tiers and judges intake." },
 	{ key: "budget.issue", label: "Budget per issue", type: "number|null", min: 0, default: null, doc: "USD an issue's sessions may spend before it stops being launched." },
 	{ key: "budget.run", label: "Budget per run", type: "number|null", min: 0, default: null, doc: "USD a run may spend before the loop drains." },
 	{ key: "limits.noProgress", label: "No-progress sessions", type: "integer", min: 1, default: LIMITS.noProgress, doc: "Sessions in a row that may leave an issue unchanged." },
 	{ key: "limits.rounds", label: "Review rounds", type: "integer", min: 1, default: LIMITS.rounds, doc: "Evaluations in a row that may send an issue back." },
 	{ key: "limits.infra", label: "Infrastructure failures", type: "integer", min: 1, default: LIMITS.infra, doc: "Crashed sessions or Tern failures in a row that drain the loop." },
 	{ key: "notify", label: "Notification command", type: "string|null", default: null, doc: "Command (sh -c) run for every loop notification, the message as $1." },
-	{ key: "route.judge", label: "Routing judge", type: "string", default: null, doc: "omp selector of the SystemOne judge that picks each session's tier." },
 	...TIERS.map((t) => ({ key: `route.tiers.${t}`, label: `${cap(t)} tier model`, type: "string", default: null, doc: `omp selector for ${t} issues.` })),
 	...["generator", "evaluator"].map((r) => ({ key: `route.roles.${r}`, label: `${cap(r)} tier`, type: "enum", enum: ROUTE_TIERS, optionLabels: TIER_LABELS, default: "auto", doc: `The ${r}'s tier: auto (the judge picks) or one pinned.` })),
 	{ key: "route.subagents", label: "Subagent tier", type: "enum", enum: TIERS, optionLabels: TIER_NAMES, default: null, doc: "The tier every subagent of a routed session runs on." },
@@ -203,14 +203,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const [scope, key, raw] = rest, path = key.split(".");
 		const merge = (p, u) => {
 			try { return validate(p, u); } catch (e) {
-				if (path[0] !== "route" || path.length < 2 || !/route\.(judge|tiers)/.test(e.message)) throw e;
-				fail(`${e.message.replace(/\. Nothing changed\.$/, "")}: set route in one step: roundhouse config set ${scope} route '{"judge":"<selector>","tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
+				if (path[0] !== "route" || path.length < 2 || !/route\.tiers/.test(e.message)) throw e;
+				fail(`${e.message.replace(/\. Nothing changed\.$/, "")}: set route in one step: roundhouse config set ${scope} route '{"tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
 			}
 		};
 		let value;
 		if (verb === "set" && text) value = fromText(key, raw);
 		else if (verb === "set") try { value = JSON.parse(raw); } catch {
-			// A bare word for a text or choice key is that text (route.judge x); anything else must be JSON.
+			// A bare word for a text or choice key is that text (model.judge x); anything else must be JSON.
 			if (/^(string|enum)(\|null)?$/.test(SCHEMA.find((s) => s.key === key)?.type)) value = raw;
 			else fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2);
 		}

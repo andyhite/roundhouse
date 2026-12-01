@@ -12,10 +12,10 @@
 //   shows the effective value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to
 //   and where from. A page
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
-// Routing: a route needs its judge and all three tiers at once, so a page with no route (none applies there) can't
-// write its leaves one at a time. Its Routing section then holds only those four, as rows marked `draft` whose text the
+// Routing: a route needs all three tiers at once, so a page with no route (none applies there) can't
+// write its leaves one at a time. Its Routing section then holds only those three, as rows marked `draft` whose text the
 // block keeps, and a Turn on routing row (act route-on) whose `needs` are their row ids: the block writes them as one
-// `route` once all four hold something. A page with a route edits each leaf, and its Turn off routing row (act
+// `route` once all three hold something. A page with a route edits each leaf, and its Turn off routing row (act
 // route-off) says how in `off`: "unset" removes the file's route, "null" sets it null where a user route would apply.
 // host.luau sends a row's change as `roundhouse config set --<scope> --text <key> <text>` (fromText reads it), Reset
 // and a choice's Not set as unset. A row is named by its schema label; its hint is the doc line with the keypath after
@@ -34,7 +34,7 @@ const SECTIONS = [
 	["notifications", "Notifications", (k) => k === "notify"],
 ];
 // The leaves a route can't be without (core routeProblem), written together by Turn on routing.
-const ROUTE_NEEDS = /^route\.(judge|tiers\.)/;
+const ROUTE_NEEDS = /^route\.tiers\./;
 const RESTART = "Running loops read settings when they start";
 // Steppers whose unit is too small to step by one.
 const STEPS = { "ask.timeoutSeconds": 60 };
@@ -69,7 +69,7 @@ function rows(page, keys, row, off) {
 		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", off, control: { k: "action", act: "route-off", label: "Turn off" } });
 		else if (id === "routing") {
 			list = keys.filter((k) => ROUTE_NEEDS.test(k.key)).map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));
-			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the judge and the three tier models together, as one route.", needs: list.map((r) => r.id), control: { k: "action", act: "route-on", label: "Turn on" } });
+			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the three tier models together, as one route.", needs: list.map((r) => r.id), control: { k: "action", act: "route-on", label: "Turn on" } });
 		}
 		return { id: `${id}@${page}`, title, page, rows: list };
 	}).filter((s) => s.rows.length);

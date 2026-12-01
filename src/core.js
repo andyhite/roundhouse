@@ -657,6 +657,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
 	if (unknown.length) throw new Error(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`);
 	if (!isObject(user)) throw new Error(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`);
+	for (const [doc, file] of [[raw, projectFile], [user, userFile]]) if (isObject(doc?.route) && "judge" in doc.route) throw new Error(`${file}: route.judge moved to model.judge with model.judgeType "systemone"`);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
 	if (refused.length) throw new Error(`${userFile}: ${refused.map((k) => PROJECT_KEYS.includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`);
 	const c = { ...DEFAULTS, ...user }, from = {};
@@ -676,7 +677,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared")],
 		["clone", typeof c.clone !== "boolean" && "clone must be true or false"],
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
-		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors"],
+		["model", !validModel(c.model) && "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors and a judgeType of omp or systemone"],
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
 		["publish", typeof c.push === "boolean" && publishProblem(c)],
 		["holdWhenLocked", typeof c.holdWhenLocked !== "boolean" && "holdWhenLocked must be true or false"],
@@ -684,7 +685,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["budget", !validBudget(c.budget) && "budget must be null or an object with only issue and run, each a positive number of USD"],
 		["limits", !validLimits(c.limits) && "limits must be an object with only noProgress, rounds and infra, each a positive integer"],
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
-		["route", routeProblem(c.route)],
+		["route", routeProblem(c.route, judgeTypeOf(c.model))],
 		["authors", !(Array.isArray(c.authors) && c.authors.every((a) => typeof a === "string" && a.trim())) && "authors must be a list of kata actors"],
 		["intake", intakeProblem(c.intake)],
 		["ask", askProblem(c.ask)],
@@ -707,7 +708,10 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 
 const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));
 const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
-const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => ROLE_KEYS.includes(k) && selector(v)));
+export const JUDGE_TYPES = ["omp", "systemone"];
+// How the judge is asked: "omp" (omp -p, any model) unless model.judgeType says "systemone" (omp's auth gateway).
+export const judgeTypeOf = (model) => (model && typeof model === "object" && model.judgeType) || "omp";
+const validModel = (m) => selector(m) || (typeof m === "object" && !Array.isArray(m) && Object.entries(m).every(([k, v]) => k === "judgeType" ? v == null || JUDGE_TYPES.includes(v) : ROLE_KEYS.includes(k) && selector(v)));
 const validBudget = (b) => b === null || (typeof b === "object" && !Array.isArray(b) && Object.entries(b).every(([k, v]) => ["issue", "run"].includes(k) && (v === null || (Number.isFinite(v) && v > 0))));
 const validLimits = (l) => l === undefined || (l !== null && typeof l === "object" && !Array.isArray(l) && Object.entries(l).every(([k, v]) => k in LIMITS && Number.isInteger(v) && v > 0));
 function intakeProblem(i) {
@@ -824,13 +828,13 @@ function budgetLimit(kind, s, isOwn) {
 
 // The model each role runs with: role flag > --model > pinned tier (route.roles) > routed tier (makeRouter) >
 // config role key > config default/string > omp's own default (null). --model and the config default/string
-// cover generator and evaluator only; the judge (askModel's small calls, when no route.judge answers them) stays
-// pi/smol unless --judge-model or config judge names one. generator and evaluator are what a role launches on unrouted,
+// cover generator and evaluator only; the judge (askModel's small calls, or the SystemOne judge's when model.judgeType
+// is systemone) is model.judge, @smol unless --judge-model or config judge names one. generator and evaluator are what a role launches on unrouted,
 // or when its judgment fails.
 export function resolveModels(args, configModel) {
 	const c = typeof configModel === "string" ? { default: configModel } : configModel ?? {};
 	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
-	return { generator: worker("generator"), evaluator: worker("evaluator"), judge: args.judgeModel ?? c.judge ?? "pi/smol" };
+	return { generator: worker("generator"), evaluator: worker("evaluator"), judge: args.judgeModel ?? c.judge ?? "@smol" };
 }
 // omp's own model roles for a directory (a project .omp layer counts): { default: "provider/model:effort", smol: ... },
 // or null when omp can't say (not installed, older, unreadable). exec is a runCommand-shaped function.
@@ -872,14 +876,14 @@ export const routableRoles = (args) => ["generator", "evaluator"].filter((role) 
 export const routeRoles = (r) => { const v = r?.roles ?? "auto"; return typeof v === "string" ? { generator: v, evaluator: v } : { generator: "auto", evaluator: "auto", ...v }; };
 
 // ── routing ─────────────────────────────────────────────────────────────────────────────────
-// route.judge is any omp selector for a SystemOne judge model (typesafe/jev-1.14.0, openrouter/typesafe/jev-1.14,
+// model.judge with model.judgeType "systemone" is any omp selector for a SystemOne judge model (typesafe/jev-1.14.0, openrouter/typesafe/jev-1.14,
 // @judge, a comma list): it goes to omp's gateway as the request's model, and omp resolves it (makeGateway).
 export const TIERS = ["light", "standard", "heavy"];
-function routeProblem(r) {
+function routeProblem(r, judgeType) {
 	if (r === null) return null;
-	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with judge, tiers, roles and subagents";
-	const extra = Object.keys(r).filter((k) => !["judge", "tiers", "roles", "subagents"].includes(k));
-	if (extra.length) return `route has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only judge, tiers, roles and subagents`;
+	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with tiers, roles and subagents";
+	const extra = Object.keys(r).filter((k) => !["tiers", "roles", "subagents"].includes(k));
+	if (extra.length) return `route has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only tiers, roles and subagents`;
 	if (r.subagents !== undefined && !TIERS.includes(r.subagents)) return `route.subagents ${JSON.stringify(r.subagents)} must be ${TIERS.join(", ")}`;
 	const choices = ["auto", ...TIERS];
 	const v = r.roles;
@@ -894,12 +898,11 @@ function routeProblem(r) {
 			if (bad) return `route.roles.${bad[0]} ${JSON.stringify(bad[1])} ${why}`;
 		}
 	}
-	const pinned = Object.values(routeRoles(r)).every((t) => t !== "auto");
-	if (!(pinned && r.judge === undefined) && (typeof r.judge !== "string" || !r.judge.trim()))
-		return "route.judge must be a non-blank omp selector for a judge model" + (pinned ? " or left out" : "");
 	const t = r.tiers;
 	if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).length !== TIERS.length || !TIERS.every((k) => typeof t[k] === "string" && t[k].trim()))
 		return "route.tiers must have exactly light, standard and heavy, each a non-blank omp model selector";
+	if (judgeType !== "systemone" && !Object.values(routeRoles(r)).every((t) => t !== "auto"))
+		return 'route.roles with a role on "auto" needs a SystemOne judge: set model.judgeType to "systemone" (and model.judge), or pin both roles to a tier';
 	return null;
 }
 // Each evaluation that sent the issue back raises the judge's tier one step, up to heavy.
@@ -1102,16 +1105,16 @@ export async function judgeTier(gateway, judge, state, opts) {
 // The loop's router: (state, rounds) → { tier, tierP, model } for a launch, or null when the judgment
 // failed and the role's fallback model runs it. Warns once when judgments start failing and again only
 // after one has succeeded in between, as makeJudge does.
-export function makeRouter(route, gateway, warn, opts) {
+export function makeRouter(route, judge, gateway, warn, opts) {
 	let failing = false;
 	return async (state, rounds) => {
 		try {
-			const { tier, p } = await judgeTier(gateway, route.judge, state, opts);
+			const { tier, p } = await judgeTier(gateway, judge, state, opts);
 			failing = false;
 			const raised = raiseTier(tier, rounds);
 			return { tier: raised, tierP: p, model: route.tiers[raised] };
 		} catch (e) {
-			if (!failing) warn(`The routing judge ${route.judge} failed (${e.message}); sessions launch on their fallback model until it answers.`);
+			if (!failing) warn(`The routing judge ${judge} failed (${e.message}); sessions launch on their fallback model until it answers.`);
 			failing = true;
 			return null;
 		}
@@ -3621,13 +3624,13 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 
 // ── small model ─────────────────────────────────────────────────────────────────────────────
 // Yes/no questions about some text, as a probability each: { id: question } → { id: p }, or null when it
-// fails or answers out of shape. With systemOne ({ gateway, judge }: route.judge through makeGateway) they go as one
+// fails or answers out of shape. With systemOne ({ gateway, judge }: model.judge with judgeType systemone, through makeGateway) they go as one
 // SystemOne request of noul questions, which answer the probability natively; otherwise the judge model
-// (pi/smol unless configured) is asked through omp -p for a JSON object of them.
+// (@smol unless configured) is asked through omp -p for a JSON object of them.
 // onExec(error | null) hears whether the call itself failed, so a broken judge isn't silent; a request over maxRequest
 // is such a failure (it is never sent), and for SystemOne an answer missing a question or out of 0..1 is too, since its shape is fixed.
 const tooLarge = (size, max) => new Error(`request too large (${size} > ${max})`);
-export async function askModel(state, questions, { model = "pi/smol", exec = ompPrint, systemOne: s1, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
+export async function askModel(state, questions, { model = "@smol", exec = ompPrint, systemOne: s1, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
 	const inRange = (answers) => Object.keys(questions).every((k) => typeof answers?.[k] === "number" && answers[k] >= 0 && answers[k] <= 1);
 	if (s1) {
 		const body = { state, questions: Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, { type: "noul", instructions: q }])) };
@@ -3663,7 +3666,7 @@ export async function askModel(state, questions, { model = "pi/smol", exec = omp
 		return null;
 	}
 }
-// The loop's judge: askModel with the model (or route.judge, through systemOne) fixed, warning once when
+// The loop's judge: askModel with the model (or the SystemOne judge, through systemOne) fixed, warning once when
 // it starts failing and again only after a call has succeeded in between, not on every call of an outage.
 export function makeJudge(model, warn, exec, systemOne) {
 	let failing = false;

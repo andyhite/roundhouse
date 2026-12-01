@@ -22,7 +22,7 @@ import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "./sources.js";
 
-// With route.judge, each tier's selector against the model list of the route's omp gateway (GET /v1/models, no model
+// With model.judgeType systemone, each tier's selector against the model list of the route's omp gateway (GET /v1/models, no model
 // call): "found", "not found", or "not checked" (the list can't decide it, or the gateway couldn't start or answer).
 async function tierLookup(route, { spawn, env }) {
 	let models = null;
@@ -127,8 +127,8 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	const picked = new Set(launches.map((l) => l.id));
 	const skipped = open.filter((i) => !picked.has(i.short_id)).map((i) => ({ id: i.short_id, title: i.title ?? "", why: skipReason(i, ctx) }));
 	const notChecked = "whether a generator would wait for a running one (clash detection needs the judge model)"
-		+ (config.route ? "; each launch's model tier (routing asks the route's judge at launch)" : "");
-	const tiers = config.route?.judge ? await tierLookup(config.route, { spawn, env }) : null;
+		+ (config.route ? "; each launch's model tier (routing asks the SystemOne judge at launch)" : "");
+	const tiers = config.route && judgeTypeOf(config.model) === "systemone" ? await tierLookup(config.route, { spawn, env }) : null;
 	const source = config.source ? sourceState(dir) : null; // read only: the dry run never runs the source command
 	if (args.json) {
 		stdout(JSON.stringify({

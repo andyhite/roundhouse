@@ -3182,9 +3182,9 @@ end
 -- (src/settings.js), from `roundhouse config view <dirs>`, read again after every write. A row's id is
 -- `<key>@<page>` (a page is "global" or a project's dir). A change runs `roundhouse config set --<scope> --text <key>
 -- <value>`, Reset and a choice's Not set `unset`, in that project's repo (Global's in HOME); a refusal shows as the row's
--- warning and the row keeps the file's value. A page with no route shows the route's four leaves as `draft` rows,
+-- warning and the row keeps the file's value. A page with no route shows the route's three leaves as `draft` rows,
 -- whose text stays in st.drafts until Turn on routing writes them as one `route` (disabled, naming what's empty, until
--- all four hold something); Turn off routing unsets the route, or sets it null where the row's `off` says so.
+-- all three hold something); Turn off routing unsets the route, or sets it null where the row's `off` says so.
 -- A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
 -- cancels); with no row editing, typing goes to the search, which keeps the rows whose label or hint holds it, across
 -- pages. Close and a press on the backdrop (both its plain `close`; an edit or open menu closes first) and Esc with no
@@ -3326,7 +3326,7 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 			settingsSet(state, cx, ev.value, nil, if r.off == "null" then { "config", "set", "route", "null" } else { "config", "unset", "route" })
 		elseif r and r.needs then
 			-- Turn on routing, once every draft it needs holds something (Tern sends nothing for it while disabled):
-			-- the page's four drafts as one route, in the order a person reads it
+			-- the page's three drafts as one route, in the order a person reads it
 			for _, need in r.needs do
 				if not st.drafts[need] then
 					return
@@ -3335,7 +3335,7 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 			local function at(key: string): string
 				return tern.json.encode(trim(st.drafts[`{key}@{page}`]))
 			end
-			local json = `\{"judge":{at("route.judge")},"tiers":\{"light":{at("route.tiers.light")},"standard":{at("route.tiers.standard")},"heavy":{at("route.tiers.heavy")}}}`
+			local json = `\{"tiers":\{"light":{at("route.tiers.light")},"standard":{at("route.tiers.standard")},"heavy":{at("route.tiers.heavy")}}}`
 			settingsSet(state, cx, ev.value, nil, { "config", "set", "route", json }, function()
 				for _, need in r.needs do
 					st.drafts[need] = nil

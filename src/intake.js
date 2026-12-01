@@ -1,14 +1,14 @@
 // Intake (src/loop.js): before each admission pass, every new open issue is marked intake.done once. makeIntake(deps) is
 // called once by the loop, which passes the state and effects it uses: config, human (whose kata actor the user is),
-// gateway (route.judge's, or null), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
+// gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
 import { intakeKind, intakeOutcome, intakeQuestions, judgeIntake, pruneBudgets } from "./core.js";
 
-export function makeIntake({ config, human, gateway, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }) {
+export function makeIntake({ config, human, gateway, judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }) {
 	// ── intake ──────────────────────────────────────────────────────────────────────────────────
 	// Before each admission pass, every open issue without intake.done goes through intake once (roundhouse next skips it
-	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with route.judge, one SystemOne request
+	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with judgeType systemone, one SystemOne request
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
 	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held with needs-human, unjudged.
@@ -43,7 +43,7 @@ export function makeIntake({ config, human, gateway, statusDir, checks, time, ka
 							judged = await judgeIssue(i);
 							intakeFailing = false;
 						} catch (e) {
-							if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${config.route.judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
+							if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
 							intakeFailing = judgeDown = true;
 							continue;
 						}
@@ -79,7 +79,7 @@ export function makeIntake({ config, human, gateway, statusDir, checks, time, ka
 			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
 			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
 		};
-		return judgeIntake(gateway, config.route.judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
+		return judgeIntake(gateway, judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
 	}
 	return { intake };
 }
