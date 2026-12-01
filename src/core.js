@@ -236,6 +236,7 @@ export const usage = `usage: roundhouse run --session <name> [--slots N] [--mode
        roundhouse waiting       JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff
        roundhouse reply <id> [--budget <usd>] [-m <text>]   post your reply (from stdin without -m) and take needs-human off
        roundhouse unblock <id>… | --all   open an omp tab (in the Tern session shown) whose agent walks you through those issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply
+       roundhouse sync [--json]   mirror the tickets .roundhouse.json's source command lists into kata (label source), and withdraw the ones that left (--json: { created, updated, closed, reopened, held, unchanged })
        roundhouse approve <id> [--now] | <id> --reject -m <why>   apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why
        roundhouse config [--user] [--json]   every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)
        roundhouse config set|unset (--user | --project) <key> [<json-value>]   change the user config, or main's committed .roundhouse.json as one commit; validated as the loop validates them first
@@ -531,15 +532,17 @@ export const dur = (ms) => {
 // wins per top-level key, except limits, budget, model, intake, ask and checks (all objects) merge one level and route
 // merges tiers and roles key by key. A project null switches a user setting back to the built-in default. Validation
 // runs on the merged result, each message naming the file(s) its key came from. The rest (PROJECT_KEYS not in
-// USER_KEYS: check, precheck, shared, lock, publish, publishMethod) describe one repo and are refused in the user config.
+// USER_KEYS: check, precheck, shared, lock, publish, publishMethod, source) describe one repo and are refused in the user config.
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify
 // reads main's committed copy, overlaid on the user config's (committedChecks).
+// source: null (off), or { command, every }: the command roundhouse sync (src/sources.js) runs to list the outside
+// tracker's tickets, every (seconds, at least 60, default 300) how often a loop would. Project-only.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks"];
 export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "system", budget: null, notify: null, route: null, authors: Object.freeze([]) });
-export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks"];
+export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "source"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 // Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
@@ -625,6 +628,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["intake", intakeProblem(c.intake)],
 		["ask", askProblem(c.ask)],
 		["checks", checksProblem(c.checks)],
+		["source", sourceProblem(c.source)],
 	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
 	if (bad.length) {
 		const files = { user: userFile, both: `${projectFile} merged over ${userFile}` }, byFile = new Map();
@@ -636,6 +640,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	c.intake = { defaultPriority: 2, ...c.intake };
 	c.ask = { timeoutSeconds: 600, ...c.ask };
 	c.checks = { ...CHECKS, ...c.checks };
+	if (c.source) c.source = { every: 300, ...c.source };
 	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
 }
 
@@ -658,6 +663,15 @@ function askProblem(a) {
 	if (!isObject(a) || Object.keys(a).some((k) => k !== "timeoutSeconds")) return "ask must be an object with only timeoutSeconds";
 	if (a.timeoutSeconds !== undefined && !(Number.isInteger(a.timeoutSeconds) && a.timeoutSeconds >= 0))
 		return `ask.timeoutSeconds ${JSON.stringify(a.timeoutSeconds)} must be a whole number of seconds, 0 or more`;
+	return null;
+}
+function sourceProblem(s) {
+	if (s == null) return null;
+	if (!isObject(s)) return "source must be null or an object with command and every";
+	const extra = Object.keys(s).filter((k) => k !== "command" && k !== "every");
+	if (extra.length) return `source has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only command and every`;
+	if (typeof s.command !== "string" || !s.command.trim()) return "source.command must be a command (sh -c)";
+	if (s.every !== undefined && !(Number.isInteger(s.every) && s.every >= 60)) return `source.every ${JSON.stringify(s.every)} must be a whole number of seconds, 60 or more`;
 	return null;
 }
 
@@ -1390,7 +1404,8 @@ export function questionText(q) {
 export function storedQuestion(issue, asked) {
 	let q = issue?.metadata?.["work.question"];
 	if (typeof q === "string") try { q = JSON.parse(q); } catch { return null; }
-	if (questionProblems(q).length || !asked || asked.author === "roundhouse" || (q.by && asked.author !== q.by)) return null;
+	if (q?.by === "roundhouse" && asked?.author !== "roundhouse" && asked?.reason?.author === "roundhouse") asked = asked.reason; // roundhouse sync's question: questionOf gives it as the reason beside an older session comment
+	if (questionProblems(q).length || !asked || (asked.author === "roundhouse" && q.by !== "roundhouse") || (q.by && asked.author !== q.by)) return null;
 	if (q.at && !(Date.parse(asked.created_at) >= Date.parse(q.at) - 1000)) return null;
 	return { decision: q.decision, options: q.options.map(({ answer, consequence }) => ({ answer, consequence })), recommended: q.recommended, why: q.why, context: q.context ?? null };
 }

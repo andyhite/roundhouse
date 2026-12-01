@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`route` and `checks`](#notes-on-route-and-checks)
+- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`source`](#source), [`route` and `checks`](#notes-on-route-and-checks)
 - [User config](#user-config): settings every project inherits
 - [Models](#models): which model each role runs on, and routing by issue
 - [Budget](#budget): cost limits per issue and per run
@@ -33,6 +33,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `ask` | ✓ | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue with `needs-human` and finishes. [Details](#ask). |
 | `authors` | ✓ | `[]` | Kata actors, besides you (`kata whoami`) and roundhouse's own `generator`, `evaluator` and `roundhouse`, whose new issues intake admits: `["review-loop"]`. Anyone else's issue is held with `needs-human` at intake and never claimed. Anything but a list of non-blank strings stops the loop at startup. See [Trust](trust.md). |
 | `checks` | ✓ | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. See [Notes on `route` and `checks`](#notes-on-route-and-checks). |
+| `source` | no | `null` | The outside tracker whose tickets [`roundhouse sync`](cli.md#roundhouse-sync) mirrors into kata: `{ "command": "<sh>", "every": 300 }`. `null` turns it off. [Details](#source). |
 
 ### `precheck`
 
@@ -105,6 +106,10 @@ Either way the question has one shape (the decision, 2 to 4 options with their c
 The loop passes it to each session's omp as `ask.timeout` (the run's `--config` overlay, `.git/roundhouse/runs/<run>.config.yml`) and as `ROUNDHOUSE_ASK_TIMEOUT`.
 
 Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](loop.md).
+
+### `source`
+
+`command` (a non-blank string) runs with `sh -c` at the main checkout root and prints the tickets that are yours as one JSON array of `{ "key", "url", "title", "body" }`; its own CLI holds any tracker credential, roundhouse reads none. `every` is how often, in whole seconds (60 or more, default 300), a loop would run it; nothing runs it on a schedule yet. Any other key under `source`, a blank `command` or a bad `every` stops the loop at startup and is refused by `roundhouse config set`, naming the key and the file; `source` in the user config is refused as project-only. [Tracker sources](sources.md) gives the output contract and what a sync does.
 
 ### Notes on `route` and `checks`
 

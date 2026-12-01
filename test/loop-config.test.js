@@ -1131,6 +1131,31 @@ describe("config", () => {
 		}, 30_000);
 	}
 
+	// source (roundhouse sync's tracker command) is project-only and checked at startup like every other key.
+	for (const [name, source, why] of [
+		["every: 30", { command: "list-tickets", every: 30 }, "source.every 30 must be a whole number of seconds, 60 or more"],
+		["a blank command", { command: " " }, "source.command must be a command (sh -c)"],
+		["an unknown key under source", { command: "list-tickets", filter: "mine" }, "source has unknown key filter: only command and every"],
+	]) {
+		test(`source with ${name} stops the loop at startup, naming the key and the file; nothing is claimed`, async () => {
+			const fx = await fixture({ source });
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: ${why}`);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		}, 30_000);
+	}
+	test("source in the user config stops the loop at startup, naming the key and the file; nothing is claimed", async () => {
+		const fx = await fixture();
+		const file = join(fx.env.HOME, ".config/roundhouse/config.json");
+		mkdirSync(join(fx.env.HOME, ".config/roundhouse"), { recursive: true });
+		writeFileSync(file, JSON.stringify({ source: { command: "list-tickets" } }));
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`${file}: source is project-only`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
 	test("a missing config refuses to start and points at init", async () => {
 		const fx = await fixture();
 		rmSync(join(fx.repo, ".roundhouse.json"));

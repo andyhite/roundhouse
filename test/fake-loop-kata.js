@@ -39,13 +39,14 @@ const FLAGS = {
 	"label add": { "--comment": true },
 	"label rm": { "--comment": true },
 	"meta set": { "--if-absent": false, "--if-match": true, "--if-value": true, "--json-value": false },
+	"meta unset": { "--if-match": true, "--if-value": true, "--json-value": false },
 	"projects list": {},
 	"projects show": {},
 	init: { "--agent-hooks": true, "--contract-only": false, "--reassign": false, "--replace": false, "--with-agent-hooks": true, "--with-agents": false, "--with-codex-hooks": false, "--with-hooks": false },
 	ui: {},
 };
 // The subcommands that act on an issue (their first argument): an unknown one is kata's not_found, exit 4.
-export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set"]);
+export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set", "meta unset"]);
 
 // argv → { cmd ("label add" for a two-word one), pos (its arguments), flags ({ flag: [values] }, a switch's value
 // true), json, role (--as) } or, for what the real kata refuses, { code: 2, err }. Flags go anywhere, --flag=value
@@ -214,15 +215,26 @@ export async function kataCall(argv, env) {
 			}
 			case "comment": i.comments = [...(i.comments ?? []), { author: env.KATA_AUTHOR ?? "human", body: opt("-m") ?? opt("--body"), created_at: "2026-01-03T00:00:00Z" }]; save(s); break;
 			// create: real kata refuses a title like an existing issue's, closed ones included, unless --force-new; here
-			// "like" is the same words but the last (the repair issues' SHA)
+			// "like" is the same words but the last (the repair issues' SHA). A source mirror (--label source, roundhouse
+			// sync's) is filed for real, its idempotency key returning the issue it filed; any other create only answers fix1.
 			case "create": {
 				const stem = (t) => t.split(" ").slice(0, -1).join(" ");
 				const dup = !("--force-new" in flags) && all.find((x) => stem(x.title) === stem(id));
 				if (dup) return { code: 5, out, err: JSON.stringify({ error: { kind: "conflict", code: "duplicate_candidates", data: { candidates: [{ short_id: dup.short_id, title: dup.title }] } } }) };
-				print({ issue: { short_id: "fix1" } }); break;
+				const labels = (flags["--label"] ?? []).flatMap((v) => v.split(","));
+				if (!labels.includes("source")) { print({ issue: { short_id: "fix1" } }); break; }
+				const key = opt("--idempotency-key"), had = key && all.find((x) => x.idempotency === key);
+				if (had) { print({ issue: had }); break; }
+				const issue = { short_id: `s${all.length + 1}`, title: id, body: opt("--body") ?? "", status: "open", labels, labelBy: Object.fromEntries(labels.map((l) => [l, author])), owner: null,
+					priority: opt("--priority") === "none" ? null : Number(opt("--priority") ?? 2), created_at: "2026-01-03T00:00:00Z", idempotency: key ?? null,
+					metadata: Object.fromEntries((flags["--meta"] ?? []).map((m) => [m.slice(0, m.indexOf("=")), m.slice(m.indexOf("=") + 1)])) };
+				s.issues[issue.short_id] = issue;
+				save(s);
+				print({ issue });
+				break;
 			}
 			case "reopen": i.status = "open"; save(s); break;
-			case "close": i.status = "closed"; save(s); break;
+			case "close": i.status = "closed"; i.closed_reason = "--wontfix" in flags ? "wontfix" : "--done" in flags ? "done" : null; save(s); break;
 			case "claim": // another's claim always refuses; --if-unowned refuses one's own too
 				if (i.owner && ("--if-unowned" in flags || i.owner !== role)) return { code: 5, out, err: "already owned\n" };
 				i.owner = role; save(s);
@@ -239,6 +251,7 @@ export async function kataCall(argv, env) {
 				save(s);
 				break;
 			case "meta set": i.metadata[pos[1]] = pos[2]; save(s); break;
+			case "meta unset": delete i.metadata[pos[1]]; save(s); break;
 			case "projects show":
 				if (existsSync(`${dir}/fail-projects`)) return { code: 1, out, err: "projects show failed\n" };
 				print({ project: { name: id, uid: `uid-${id}`, metadata: {} } }); break;

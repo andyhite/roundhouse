@@ -22,6 +22,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question, and of the issues with a proposed change to approve. [Details](#roundhouse-waiting). |
 | `roundhouse reply <id> [--budget <usd>] [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`; on a terminal, without `-m` it prints its usage) and put it back in the queue. `--budget <usd>` also sets that issue's own cost limit (see [Budget](configuration.md#budget)) and needs no `-m`. Run it inside the project's repo: outside it, nothing is posted. |
 | `roundhouse unblock <id>… \| --all` | Open an omp tab running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first); its agent walks you through them and posts your answers. [Details](#roundhouse-unblock). |
+| `roundhouse sync [--json]` | Mirror the tickets `.roundhouse.json`'s [`source`](configuration.md#source) command lists into kata, one read-only issue labelled `source` per ticket, and withdraw the mirrors whose ticket left. Exit 0 on success, 1 on a failed pass, 2 with no `source` configured. [Details](#roundhouse-sync). |
 | `roundhouse approve <id> [--now]` | Apply the change a session proposed to `AGENTS.md`, `.roundhouse.json` or `.omp` (its handoff's `proposal`, kept in `.git/roundhouse/proposals/`) to main as one commit naming the issue, once the issue's branch is in main (or, the branch deleted, the issue is closed); `--now` applies it before. [Details](#roundhouse-approve). |
 | `roundhouse approve <id> --reject -m <why>` | Drop the proposal and comment the reason on the issue. |
 | `roundhouse config [--user] [--json]` | Every setting, one row per leaf (`limits.rounds`, `route.tiers.light`): with `--json`, its schema (type, enum or range, default, a label, a doc line, whether the user config takes it; an enum's `optionLabels` name its values), the user value, the project value, the effective value and its source (`user`, `project` or `default`). In a repo it reads the main checkout's `.roundhouse.json` over the user config, as `status --json` does; `--user` reads the user config alone, anywhere. [Details](#roundhouse-config). |
@@ -88,6 +89,14 @@ JSON list of the issues waiting on you, each with its latest question (`question
 ### `roundhouse unblock`
 
 Open an interactive omp tab, in the Tern session shown and the project's checkout, running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first): its agent walks you through them one at a time, explains what's blocked, the options and what each costs, answers your questions, and once you decide posts your answer with `roundhouse reply`. The tab's agent has only read tools; the tab is not a loop session (no claim, no slot). Prints `{"block","issues"}`. The block's Unblock with agent runs it.
+
+### `roundhouse sync`
+
+One reconcile of kata's mirrors with the tickets the [`source`](configuration.md#source) command prints, as [Tracker sources](sources.md) describes: it creates a mirror (`needs-human`, a comment to plan it) for each new ticket, rewrites a changed one, reopens one whose ticket is back, and closes or holds one whose ticket left. A second pass over the same list writes nothing to kata.
+
+The command runs first, with `sh -c` at the main checkout root and a 60 s deadline. A failure of it (a non-zero exit, the deadline, output that isn't one JSON array of tickets, a repeated key) prints why and exits 1 with nothing in kata changed; it is never read as an empty list. A kata failure later stops the pass, exit 1; the writes before it stand and the next pass carries on from them.
+
+It prints one line per change and a closing count; `--json` prints `{ created, updated, closed, reopened, held, unchanged }`, each a list of issue ids. Without `source` it says so and exits 2. It writes to kata as actor `roundhouse` and never to the tracker.
 
 ### `roundhouse approve`
 
