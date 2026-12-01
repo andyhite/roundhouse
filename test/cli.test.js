@@ -28,6 +28,24 @@ const until = async (fx, what, pred) => {
 	return s;
 };
 
+// ── the whole way: generator, evaluator, merged on main ─────────────────────────────────────
+// process: a real loop launches both sessions as tab programs, the evaluator's real `roundhouse merge` runs main's check
+// through roundhouse verify under the real lock tool and fast-forwards main, and --stop drains the loop it all ran under
+test("an issue goes from generator to evaluator to merged on main, and --stop drains the loop", async () => {
+	const fx = await fixture();
+	writeFileSync(fx.f("land-g1"), "");
+	fx.release();
+	const loop = startLoop(fx);
+	await waitFor(fx, "g1 closed by its evaluator", () => fx.issue().status === "closed");
+	await waitFor(fx, "the evaluator's run finalized", () => fx.jsonl().some((r) => r.role === "evaluator"));
+	expect(fx.jsonl().map((r) => [r.id, r.role, r.exit])).toEqual([["g1", "generator", 0], ["g1", "evaluator", 0]]);
+	expect(await gitIn(fx, "show", "main:landed-g1.txt")).toBe("g1");
+	expect(await gitIn(fx, "log", "-1", "--format=%s", "main")).toBe("roundhouse#g1: land it");
+	expect((await cli(fx, ["--stop"])).code).toBe(0);
+	expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+	expect(existsSync(fx.lockDir)).toBe(false);
+}, 60_000);
+
 // ── drain: the loop outlives the running agent, then finalizes it and exits ─────────────────
 describe("graceful shutdown", () => {
 	// process: `roundhouse --stop` SIGTERMs the loop under the bin/roundhouse wrapper through the lock's pid, and the loop (a real process) drains
@@ -60,22 +78,22 @@ describe("graceful shutdown", () => {
 		expect(existsSync(fx.lockDir)).toBe(false);
 	}, 60_000);
 
-	// process: the real caffeinate a real loop starts, waiting on that loop's pid in the kernel's process table, gone once --stop drains the loop
-	if (process.platform === "darwin" && existsSync("/usr/bin/caffeinate"))
-		test('keepAwake "idle": a real caffeinate -i -w <the loop\'s pid> runs while the loop does and is gone after --stop', async () => {
-			const fx = await fixture({ keepAwake: "idle" });
-			rmSync(join(fx.dir, "bin/caffeinate"));
-			symlinkSync("/usr/bin/caffeinate", join(fx.dir, "bin/caffeinate")); // ahead of the guard's failing fake
-			const loop = startLoop(fx);
-			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-			const pid = fx.loopPid(), pattern = `^caffeinate -i -w ${pid}$`;
-			const running = async () => (await runCommand(["pgrep", "-f", pattern])).out.trim();
-			await poll("caffeinate waiting on the loop", async () => (await running()) !== "", 10_000, { every: 100 });
-			expect((await cli(fx, ["--stop"])).code).toBe(0);
-			fx.release();
-			expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
-			await poll("caffeinate to be gone", async () => (await running()) === "", 10_000, { every: 100 });
-		}, 60_000);
+	// process: the real caffeinate a real loop starts, waiting on that loop's pid in the kernel's process table, gone once --stop drains the loop.
+	// Skipped where there is no /usr/bin/caffeinate: Linux's systemd-inhibit is covered by loop-config.test.js and core.test.js.
+	test.skipIf(process.platform !== "darwin" || !existsSync("/usr/bin/caffeinate"))('keepAwake "idle" (macOS only, skipped elsewhere: needs the real /usr/bin/caffeinate): a real caffeinate -i -w <the loop\'s pid> runs while the loop does and is gone after --stop', async () => {
+		const fx = await fixture({ keepAwake: "idle" });
+		rmSync(join(fx.dir, "bin/caffeinate"));
+		symlinkSync("/usr/bin/caffeinate", join(fx.dir, "bin/caffeinate")); // ahead of the guard's failing fake
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		const pid = fx.loopPid(), pattern = `^caffeinate -i -w ${pid}$`;
+		const running = async () => (await runCommand(["pgrep", "-f", pattern])).out.trim();
+		await poll("caffeinate waiting on the loop", async () => (await running()) !== "", 10_000, { every: 100 });
+		expect((await cli(fx, ["--stop"])).code).toBe(0);
+		fx.release();
+		expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+		await poll("caffeinate to be gone", async () => (await running()) === "", 10_000, { every: 100 });
+	}, 60_000);
 
 	// process: a lock whose owner.json names a really dead pid is taken over by a real loop, one naming a really live pid is refused
 	test("a loop takes over a lock whose owner pid is dead, and refuses one whose owner is alive", async () => {
@@ -145,7 +163,7 @@ describe("graceful shutdown", () => {
 });
 
 // ── cleanup(): what it kills ─────────────────────────────────────────────────────────────────
-// process: real processes and the kernel's view of their working directories (lsof), which a recycled pid can't fake
+// process: real processes and the kernel's view of their working directories (lsof, /proc on Linux), which a recycled pid can't fake
 test("cleanup kills the fixture's own leftover, not a process that got a recorded pid or names the fixture in its argv", async () => {
 	const fx = await fixture();
 	const sh = (cwd, ...args) => Bun.spawn(["/bin/sh", "-c", "sleep 60; :", ...args], { cwd, stdin: "ignore", stdout: "ignore", stderr: "ignore" }); // `; :`: sh stays, its argv with it

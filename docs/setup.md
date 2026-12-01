@@ -14,7 +14,15 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
 
 ## Requirements
 
-- macOS. The loop also uses `lockf` (or util-linux's `flock` where `lockf` isn't on PATH), `uuidgen` and `caffeinate`; macOS ships them. The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)).
+- macOS or Linux. The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)). The loop also uses, per OS (`roundhouse doctor`'s `platform` area says which it found):
+
+  | | macOS | Linux |
+  |---|---|---|
+  | Locks (required) | `lockf`, which macOS ships | util-linux's `flock` (or `lockf` where it's on PATH) |
+  | Keep-awake (optional, [`keepAwake`](configuration.md#keepawake)) | `caffeinate`, which macOS ships | `systemd-inhibit` |
+  | Screen-lock detection (optional, [`holdWhenLocked`](configuration.md#holdwhenlocked)) | `ioreg`, which macOS ships | `loginctl`, in a login session |
+
+  Without an optional tool the loop runs and that feature is off; what stays unavailable on Linux: [cross-platform.md](cross-platform.md#unavailable-on-linux).
 - [Tern](https://docs.stencil.so/tern/) 0.9.40 or newer
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
 - [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), and git

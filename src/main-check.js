@@ -185,8 +185,11 @@ export function makeMainCheck({ config, env, root, common, tool, statusDir, main
 				await refreshMainCheck(sha);
 				checkingSha = sha;
 				say(dim(`${clock()}  checking main at ${sha.slice(0, 8)}…`));
-				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too)
-				const { ROUNDHOUSE_SESSION: _, ...verifyEnv } = env;
+				// through roundhouse verify: it waits its turn behind sessions' and merges' checks (bounded; a drain's abort kills the wait too).
+				// Without BUN_FEATURE_FLAG_NO_ORPHANS (a loop run under `bun --no-orphans` has it): on Linux it gives verify's
+				// children PR_SET_PDEATHSIG, so the abort's SIGKILL would kill its guard and the check's shell outright and leave
+				// the check's own children running, where the guard TERMs the check's whole process group.
+				const { ROUNDHOUSE_SESSION: _, BUN_FEATURE_FLAG_NO_ORPHANS: __, ...verifyEnv } = env;
 				const r = await run([process.execPath, join(tool, "bin/roundhouse"), "verify", "--fresh", "--for", MAIN_CHECK], { cwd: mainCheck, env: verifyEnv, timeout: 0, signal: stopCheck.signal }); // a project build has no short deadline; mainCheck is at sha, so HEAD's check is this one
 				// A drain stopped it: record nothing, so the next loop runs it again at this SHA at once.
 				if (stopCheck.signal.aborted && (draining() || !movedTo)) return say(yellow(`${clock()}  checking main at ${sha.slice(0, 8)} stopped by the drain; the next loop runs it again`));

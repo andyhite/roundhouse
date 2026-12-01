@@ -55,6 +55,15 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `mode & 0o111` | `src/doctor.js:207` | Doctor's "lock isn't executable" |
 | XDG folders as the only defaults | `src/core.js:221`, `:376`, `src/loop.js:307` | User config, machine-scope state |
 
+## Unavailable on Linux
+
+What Linux doesn't get, now that the Linux milestone has landed (`bun test/linux.js` runs the precheck there and passes):
+
+- **Keeping the display on.** `systemd-inhibit` can't, so `keepAwake` `display` and `system` both inhibit idle and sleep; `idle` inhibits idle alone.
+- **Keep-awake without systemd.** With no `systemd-inhibit` on PATH (a container, a non-systemd distribution) keep-awake is off; sessions still keep their own `power.sleepPrevention`.
+- **Screen-lock detection outside a local login session.** It reads systemd-logind's `LockedHint` for the loop's session. A loop with no login session (a headless machine, a service) has none, so `holdWhenLocked: true` refuses to start there; in a remote one (ssh) the hint never changes, so the state is unknown: no alert, and launches go on.
+- **The real-`caffeinate` test.** `test/cli.test.js`'s test of a real `caffeinate` held by a real loop is macOS-only and says so in its name; `systemd-inhibit`'s command and the loop's handling of it are covered with fakes on every OS.
+
 ## Issues, in order
 
 1. The precheck runs on Linux in a container with one command.
