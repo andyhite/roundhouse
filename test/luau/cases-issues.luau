@@ -107,7 +107,7 @@ case("issues: the tab replaces Queue, counts the open issues and nests children 
 	for _, it in find(b.view().main, "tabs", "nav").p.items do
 		table.insert(tabs, spans(it.label))
 	end
-	same(tabs, { "Sessions 0", "Needs you 0", "Issues 8", "Feed 0" }, "the project's tabs: Issues, no Queue")
+	same(tabs, { "Sessions 0", "Needs you 0", "Issues 8", "Board 8", "Feed 0" }, "the project's tabs: Issues, no Queue")
 	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "the Queue sort: the closed child hidden")
 	local par, kid1, gk = row(b, "par"), row(b, "kid1"), row(b, "gk")
 	same({ par.title, kid1.title, gk.title }, {

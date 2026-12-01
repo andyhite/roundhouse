@@ -447,10 +447,10 @@ case("rail: Tab moves between a project's tabs while the rail holds the keys", f
 	local b = scene(w)
 	railPick(b, ALPHA)
 	local seen = {}
-	for i = 1, 4 do
+	for i = 1, 5 do
 		table.insert(seen, b.state.view)
 		b.key("tab")
 	end
-	same(seen, { "sessions", "needs", "issues", "feed" }, "the tabs in order")
+	same(seen, { "sessions", "needs", "issues", "board", "feed" }, "the tabs in order")
 	eq(shown(b), ALPHA, "the rail stays on the project")
 end)

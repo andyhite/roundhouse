@@ -44,7 +44,7 @@ const regions = () => {
 		return hit ? all.find((n) => n.class === hit.class && String(n.rect) === String(hit.rect)) ?? null : null;
 	};
 	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), answer: byId("main.frame.page.needs.split.answer"), dock,
-		issuesHead: byId("main.frame.page.issues.head"), issuesList: byId("main.frame.page.issues.list") };
+		issuesHead: byId("main.frame.page.issues.head"), issuesList: byId("main.frame.page.issues.list"), boardCols: byId("main.frame.page.board.cols") };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
 // The Sessions page's agent rows (the running and the finished): each wholly inside the main region, and what it carries
@@ -66,6 +66,26 @@ const issueFaults = () => {
 	const rows = within(issuesList, "sf-tbl-row");
 	if (rows.length < 5) out.push(`${rows.length} Issues rows drawn`);
 	for (const r of rows) if (!inside(r.rect, main.rect)) out.push(`Issues row ${textOf(r)} at ${r.rect} outside ${main.rect}`);
+	return out;
+};
+// The Board tab: nine columns, each column's head and each card's text and badges whole inside it (a column never
+// narrower than they need, so nothing is cut mid-text), each card as wide as its column; scrolls: the columns run past
+// the board's box, which scrolls sideways.
+const boardFaults = (scrolls) => {
+	const { boardCols } = regions(), out = [];
+	if (!boardCols) return ["no Board columns"];
+	const cols = boardCols.children ?? [];
+	if (cols.length !== 9) out.push(`${cols.length} Board columns`);
+	const across = (r, box) => r[0] >= box[0] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5;
+	for (const c of cols) {
+		for (const t of within(c, "sf-text").filter((t) => !within(c, "sf-card").some((k) => inside(t.rect, k.rect)))) if (!inside(t.rect, c.rect)) out.push(`column head ${textOf(t)} at ${t.rect} outside its column ${c.rect}`);
+		for (const k of within(c, "sf-card")) {
+			if (!across(k.rect, c.rect)) out.push(`card ${textOf(k)} at ${k.rect} outside its column ${c.rect}`);
+			for (const t of [...within(k, "sf-text"), ...within(k, "sf-badge")]) if (!inside(t.rect, k.rect)) out.push(`${textOf(t)} at ${t.rect} outside its card ${k.rect}`);
+		}
+	}
+	const right = Math.max(...cols.map((c) => c.rect[0] + c.rect[2]));
+	if (scrolls && right <= boardCols.rect[0] + boardCols.rect[2] + 0.5) out.push(`the columns (to ${right}) fit the board ${boardCols.rect}: nothing to scroll sideways`);
 	return out;
 };
 // The head-row, rail, inbox item and dock controls clipped: each button (and the head's filter segments) not wholly
@@ -184,7 +204,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		ctl("resize", ...size);
 		// the block draws again at the new size (cx.cols): the rail at the ordinary width, the dropdown at the narrow one
 		await until(`the ${width} layout`, () => (railItems().length > 0) === (width === "ordinary") && (jump() !== null) === (width === "narrow"), 10_000);
-		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Issues", "alpha"], ["Feed", "alpha"]]) {
+		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Issues", "alpha"], ["Board", "alpha"], ["Feed", "alpha"]]) {
 			await showView(view, project);
 			if (project) expect([place(), activeView()]).toEqual([project, view]);
 			else expect([place(), activeView()]).toEqual([view === "Projects" ? "Overview" : view, null]); // the Overview's pages have no tabs
@@ -215,6 +235,34 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				const text = textOf(regions().main);
 				for (const t of ["Rework the parser", "Split the lexer out", "Name the token kinds", "Queue", "Last 3 days"]) expect(text).toContain(t);
 				seen.push(...issueFaults().map((c) => `${name}: ${c}`));
+			}
+			// alpha's Board: a column per status, its cards whole in them; at the narrow width the columns run past the block
+			// and scroll sideways. At the ordinary width a card clicked opens the issue sheet, and → to the Blocked column
+			// (past the block's right edge) scrolls the board to it
+			if (view === "Board") {
+				const text = textOf(regions().main);
+				for (const t of ["Triage", "Ready", "Building", "Reviewing", "Rejected", "Approved", "Blocked", "Done", "Rework the parser", "Split the lexer out", "Name the command"]) expect(text).toContain(t);
+				seen.push(...boardFaults(width === "narrow").map((c) => `${name}: ${c}`));
+				if (width === "ordinary") {
+					const selected = () => within(regions().boardCols, "sf-card").find((k) => classed(k, "selected")) ?? null;
+					await until("a Board card selected", () => {
+						if (textOf(selected() ?? {}).includes("Rework the parser")) return true;
+						const card = within(regions().boardCols, "sf-card").find((k) => textOf(k).includes("Rework the parser"));
+						if (card) ctl("click", String(card.rect[0] + card.rect[2] / 2), String(card.rect[1] + card.rect[3] / 2));
+						ctl("wait", "300");
+						return false;
+					}, 10_000);
+					ctl("key", "ArrowRight"); // Ready
+					ctl("key", "ArrowRight"); // Blocked, past Building … Approved
+					await until("the Blocked card selected and scrolled into view, clear of the sheet", () => {
+						const k = selected(), box = regions().boardCols.rect, sheet = within(ctl("tree").tree, "sf-ov-card")[0];
+						ctl("wait", "200");
+						return k && sheet && ["Name the command", "Fix the check wording", "PROJ-1"].some((t) => textOf(k).includes(t)) && k.rect[0] >= box[0] - 0.5 && k.rect[0] + k.rect[2] <= sheet.rect[0] + 0.5;
+					}, 10_000);
+					shot(`${name}-scrolled`);
+					ctl("key", "Escape");
+					await until("the Board's sheet closed", () => !selected(), 5_000);
+				}
 			}
 			if (view === "Sessions" && project) {
 				const text = textOf(regions().main);

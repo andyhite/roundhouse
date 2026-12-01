@@ -7,7 +7,7 @@
 	height: 100%;
 	min-height: 0;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.issue'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.feed']) {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page'] > :is([data-id='main.frame.page.sessions'], [data-id='main.frame.page.needs'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.board'], [data-id='main.frame.page.issue'], [data-id='main.frame.page.projects'], [data-id='main.frame.page.feed']) {
 	flex: 1 1 0px;
 	min-height: 0;
 	overflow: hidden;
@@ -65,6 +65,31 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.projects']) > .sf-scroll {
 	flex: 1 1 0px;
 	overflow: hidden;
+}
+/* the Board (host.luau's Issues.boardView): its columns side by side, as tall as the view, the row of them scrolling
+   sideways when they don't fit (each keeps its min width, so none shrinks past readable), each column's cards
+   scrolling down on their own */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.board.cols'] {
+	min-height: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+/* while the issue sheet (480 px, its `md`) docks over the board's right side: room past the last column, and a reveal
+   keeps the selected card's column left of the sheet */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.board.cols'][data-role='roundhouse.sheeted'] {
+	padding-right: 480px;
+	scroll-padding-right: 480px;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.board.cols'] > .sf-col {
+	min-height: 0;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.board.cols'] > .sf-col > .sf-scroll {
+	flex: 1 1 0px;
+	min-height: 0;
+	overflow: hidden;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.board.cols'] > .sf-col > .sf-scroll > .sf-scroll-view {
+	height: 100%;
 }
 /* a list view's column: its list scrolling in it; alone in the view, or the first pane of its split with the
    selected row's card (as tall as the pane, so the pane itself doesn't scroll) */

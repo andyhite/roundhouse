@@ -2648,9 +2648,9 @@ export function issueTree(open, closed, queue, now) {
 	return rows;
 }
 
-// A project's Issues tab (towerView's scoped issues), from issueTree's rows (null: none read), the read's error and
+// A project's Issues and Board tabs (towerView's scoped issues), from issueTree's rows (null: none read), the read's error and
 // evidence(id) ({ path, shown } of the issue's evidence folder, null without one): { error, statuses (the status
-// control's choices past All), rows, orders }, kept small: an answer carries every project's. rows, in issueTree's
+// control's choices past All), rows, orders, board }, kept small: an answer carries every project's. rows, in issueTree's
 // order: { id ("issue <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent
 // at the top), depth, kids (how many rows are its children), closed (true for a closed one), status (work.status),
 // n (its place in the loop's picks), why (an open issue the loop wouldn't pick: why), title, waits (true while it
@@ -2660,8 +2660,13 @@ export function issueTree(open, closed, queue, now) {
 // changes), menu (its right-click actions) }; absent fields are
 // empty. orders: { queue, priority, updated, created: every row's place, each child under its parent, siblings open
 // first, then by: queue the best pick in their subtree (none last), priority (none last), updated and created newest
-// first; ties keep issueTree's order }.
+// first; ties keep issueTree's order }. board: the Board tab's columns in BOARD_COLS order, each { id, label, cards }:
+// every open issue with a work.status a card in its status's column, ordered by its place in the loop's picks (none
+// last), then priority (none last), then oldest first; Done the closed ones, newest closed first. A card: { at (its
+// row's place in rows), warn (attention's message, else its state, while it is needs-human or stuck), blocked
+// (`blocked by <ids>` while an open issue blocks it) }. An issue labelled acceptance is no card.
 const STATUS_TONE = { triage: "muted", ready: "info", building: "accent", review: "info", reviewing: "accent", rejected: "warning", approved: "success", blocked: "warning" };
+const BOARD_COLS = [...STATUSES, "done"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
 export function issueView(dir, issues, error, evidence = () => null) {
 	const list = issues ?? [], stack = [];
 	const rows = list.map((i, n) => {
@@ -2694,7 +2699,13 @@ export function issueView(dir, issues, error, evidence = () => null) {
 		walk(0);
 		return [k, out];
 	}));
-	return { ...(error ? { error } : {}), statuses: STATUSES, rows, orders };
+	const cards = Map.groupBy(list.map((i, n) => ({ i, at: n + 1 })).filter(({ i }) => !i.labels.includes("acceptance") && (i.state === "closed" || i.status)),
+		({ i }) => (i.state === "closed" ? "done" : i.status));
+	const pick = (a, b) => (a.i.queue ?? 1e9) - (b.i.queue ?? 1e9) || (a.i.priority ?? 1e9) - (b.i.priority ?? 1e9) || (a.i.created ?? "").localeCompare(b.i.created ?? "");
+	const board = BOARD_COLS.map(({ id, label }) => ({ id, label, cards: (cards.get(id) ?? []).toSorted(id === "done" ? (a, b) => (b.i.closed?.at ?? "").localeCompare(a.i.closed?.at ?? "") : pick)
+		.map(({ i, at }) => ({ at, ...(["needs-human", "stuck"].includes(i.attention?.state) ? { warn: i.attention.message || i.attention.state } : {}),
+			...(i.blockedBy.length && i.state !== "closed" ? { blocked: `blocked by ${i.blockedBy.join(", ")}` } : {}) })) }));
+	return { ...(error ? { error } : {}), statuses: STATUSES, rows, orders, board };
 }
 
 // What the Tern block roundhouse.loops shows, from each repo's `status --json` and `waiting` (src/tower.js):
@@ -2782,7 +2793,8 @@ export function issueView(dir, issues, error, evidence = () => null) {
 //   is shared; the label heads its group in the Overview's Needs you too). Every row in the lists carries `dir`, its project's.
 // - views: each scope's tabs, { [scope]: [{id, label, count, empty?}] }: the Overview's Projects (sections) and Needs you
 //   (needs rows but the disabled unknown ones); a project's Sessions (its session rows), Needs you, Issues (its open
-//   issues; empty `No open issues`) and Feed (its feed entries). empty: the line the view's table shows with no rows.
+//   issues; empty `No open issues`), Board (its open cards, issueView's board) and Feed (its feed entries). empty: the
+//   line the view's table shows with no rows.
 // - scoped: { [dir]: { rows, needs, issues } }: what a project's Project mode draws, its own rows of rows and needs, and
 //   its section's issueView, and nothing of another project's.
 // - needs come grouped by project, in section order, each project's rows in their own order: the Overview's inbox lists
@@ -2853,7 +2865,8 @@ export function issueView(dir, issues, error, evidence = () => null) {
 //   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (its modal, Stop now on ↵), as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
 //   issues: { [dir]: an Issues row's in that project: ↑↓, / filter, e, i, its loop's keys, ⇥ views }; fold: the ←→
-//   hint the block puts after ↑↓ on a parent row.
+//   hint the block puts after ↑↓ on a parent row. board: { [dir]: a Board card's: ↑↓ within its column, ←→ the next
+//   column's, e, i, its loop's keys, ⇥ views }.
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; more: the Feed's
 //   (←→ fewer or more), while it has more entries than a page; back: Esc's
 //   on the page, to the rail; rail: { all | [dir]: the keys while the rail holds them: ↑↓ move, ↵ page, then the loop keys of
@@ -2926,10 +2939,10 @@ export function toastOf(notices, sections, seen) {
 //   project's (a session's, a Needs you, Recent or Issues row's, a project's row), none while that project's loop isn't running.
 //   only: the loop they act on with nothing selected (or a row no list shows): the one running loop, else null.
 // - pages: { [scope]: { [view]: [[row id]] } }: each scope's views' pages (the Overview's, "all": Projects and Needs you;
-//   a project's: Sessions, Needs you, Issues and Feed), each page the row ids ↑/↓ step through, in the order
+//   a project's: Sessions, Needs you, Issues, Board and Feed), each page the row ids ↑/↓ step through, in the order
 //   they're drawn and without disabled rows: Projects and Needs you one page; Sessions one page per page of its Recent
-//   section, each the running rows then that page's recent rows; Feed one, with nothing to select; Issues one, empty:
-//   the block orders the rows it shows itself.
+//   section, each the running rows then that page's recent rows; Feed one, with nothing to select; Issues and Board
+//   one, empty: the block orders the rows (cards) it shows itself.
 // - primary: { [row id]: "send" | "start" | "retry-start" | "setup" }: the one primary button while that row is selected and no overlay,
 //   confirm strip or Start panel takes it: Send for an issue waiting on you and a session whose agent waits for input
 //   (their fields), else a project's card's primary (Start, Retry or Set up).
@@ -2942,6 +2955,7 @@ export function selection({ sections, rows, needs, dock, scoped, recent, targets
 		sessions: [ids(scoped[s.dir].rows)],
 		needs: [ids(scoped[s.dir].needs)],
 		issues: [[]], // the block steps through the Issues rows it shows (its sort, filters and closed parents)
+		board: [[]], // and through the Board's cards, column by column
 		sessions: recent.pages[s.dir].map((pg) => [...ids(scoped[s.dir].rows), ...ids(pg)]),
 		feed: [[]],
 	}])) };
@@ -3462,7 +3476,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	fed.sort((a, b) => (b.at || 0) - (a.at || 0));
 	const feedRows = fed.map((f) => f.row);
 	// The block's two modes: the Overview (scope "all": every project's row and one Needs you across them) and Project mode
-	// (scope a project's dir: Sessions, Needs you, Issues and Feed, only that project's rows). A scope's label (also
+	// (scope a project's dir: Sessions, Needs you, Issues, Board and Feed, only that project's rows). A scope's label (also
 	// a Needs you group's heading) is the project's name, with its parent folder when another project has the same name,
 	// and its whole path (~ for HOME) when even that is shared.
 	const tally = (key) => sections.reduce((m, s) => m.set(key(s), (m.get(key(s)) ?? 0) + 1), new Map());
@@ -3491,6 +3505,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const views = { all: [{ id: "projects", label: "Projects", count: sections.length }, needsView(neededRows)], ...byDir((s) => [
 		{ id: "sessions", label: "Sessions", count: own(selectable, s.dir).length, empty: "Nothing is running" }, needsView(own(neededRows, s.dir)),
 		{ id: "issues", label: "Issues", count: issueViews[s.dir].rows.filter((r) => !r.closed).length, empty: "No open issues" },
+		{ id: "board", label: "Board", count: issueViews[s.dir].board.reduce((n, c) => n + (c.id === "done" ? 0 : c.cards.length), 0), empty: "No open issues" },
 		{ id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
 	// The block's rail (its dropdown in a narrow block): Overview, Needs you with the count its page shows, then each
 	// section by its scope label, its busy/slots · state, the needs-you count of its own page and its tone (main failing:
@@ -3552,6 +3567,8 @@ function hintKeys(sections, dock, targets, tabs) {
 	for (const r of dock) rows[r.id] = rowKeys(r.id, loopKeys(sections.find((s) => s.dir === r.dir)));
 	// an Issues row (the block adds ←→ on a parent): its project's, with its loop's keys
 	const issues = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, { key: "/", what: "filter" }, { key: "e", what: "evidence" }, { key: "i", what: "open issue" }, ...loopKeys(s), ...views]]));
+	// a Board card: ↑↓ within its column, ←→ to the next column with a card
+	const board = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, { key: "←→", what: "column" }, { key: "e", what: "evidence" }, { key: "i", what: "open issue" }, ...loopKeys(s), ...views]]));
 	const any = Object.keys(targets).length > 0 || sections.length > 0;
 	// nothing selected in a project's Project mode: its own loop's keys, not the only running loop's
 	const scoped = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, ...loopKeys(s), ...views]]));
@@ -3559,7 +3576,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	// page), ↵ back to the page, then the keys of the loop its entry's page acts on: a project's own, the Overview's only one
 	const railLead = [{ key: "↑↓", what: "move" }, { key: "↵", what: "page" }];
 	const rail = { all: [...railLead, ...only], ...Object.fromEntries(sections.map((s) => [s.dir, [...railLead, ...loopKeys(s), ...views]])) };
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "reply" }, { key: "Esc", what: "closes" }], proposal: [{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }], rows, issues, fold: { key: "←→", what: "close / open" }, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "reply" }, { key: "Esc", what: "closes" }], proposal: [{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }], rows, issues, board, fold: { key: "←→", what: "close / open" }, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
 }
 
 // A running loop's buttons. Stop asks first, in a modal: how many sessions run (lead), then its choices, Stop now first

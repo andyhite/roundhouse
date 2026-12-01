@@ -117,7 +117,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 		"alpha: recovery generator a3 tab vanished 0m",
 		"beta: running generator b1 Left over no recorded activity 0m ?",
 	]);
-	const none = () => [{ id: "sessions", label: "Sessions", count: 0, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 0, empty: "Nothing needs you" }, { id: "issues", label: "Issues", count: 0, empty: "No open issues" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }];
+	const none = () => [{ id: "sessions", label: "Sessions", count: 0, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 0, empty: "Nothing needs you" }, { id: "issues", label: "Issues", count: 0, empty: "No open issues" }, { id: "board", label: "Board", count: 0, empty: "No open issues" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }];
 	expect(v.views).toEqual({
 		all: [{ id: "projects", label: "Projects", count: 2 }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }],
 		[a.dir]: [{ ...none()[0], count: 3 }, { ...none()[1], count: 2 }, ...none().slice(2)],
@@ -1608,20 +1608,20 @@ test("each project's Project mode lists only its own rows, its tab counts are it
 	expect(v.needs.map((row) => row.id)).toEqual(["run r1", "run r2"]);
 	expect(v.dock.length).toBe(3);
 	expect(v.feed.rows[a.dir].length + v.feed.rows[b.dir].length).toBe(4);
-	const want = { [a.dir]: { sessions: 1, needs: 1, issues: 0, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, issues: 0, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, issues: 0, feed: 0 } };
+	const want = { [a.dir]: { sessions: 1, needs: 1, issues: 0, board: 0, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, issues: 0, board: 0, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, issues: 0, board: 0, feed: 0 } };
 	for (const s of v.sections) {
 		const dir = s.dir, own = v.scoped[dir], tabs = Object.fromEntries(v.views[dir].map((x) => [x.id, x.count]));
-		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "issues", "feed"]);
+		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "issues", "board", "feed"]);
 		// every list says whose it is, and its tab counts what it draws
 		const recent = v.recent.pages[dir].flat(), feed = v.feed.rows[dir];
 		for (const [name, rows] of [["rows", own.rows], ["needs", own.needs], ["recent", recent], ["feed", feed]]) expect(rows.every((row) => row.dir === dir), `${s.name} ${name}`).toBe(true);
-		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, issues: own.issues.rows.filter((row) => !row.closed).length, feed: feed.length });
+		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, issues: own.issues.rows.filter((row) => !row.closed).length, board: own.issues.board.filter((c) => c.id !== "done").flatMap((c) => c.cards).length, feed: feed.length });
 		expect(tabs, s.name).toEqual(want[dir]);
 		// the Overview row says the same: Sessions, Needs you
 		const [sessions, needs] = [2, 5].map((i) => cell(s.row.cells[i]));
 		expect([Number(sessions || 0), Number(needs)], s.name).toEqual([tabs.sessions, tabs.needs]);
 	}
-	expect(v.views[b.dir][3]).toMatchObject({ count: 2, empty: "No loop events yet" });
+	expect(v.views[b.dir][4]).toMatchObject({ count: 2, empty: "No loop events yet" });
 	expect([a.dir, b.dir, c.dir].map((dir) => v.recent.pages[dir].flat().length)).toEqual([1, 2, 0]); // the Recent section under Sessions, not a tab
 	expect(v.recent.empty).toBe("No finished sessions yet");
 	// the Sessions and Needs you rows of each project
@@ -1644,8 +1644,8 @@ test("each project's Project mode lists only its own rows, its tab counts are it
 	// 120 of alpha's entries: all of them under alpha (the block shows them 50 more at a time), beta's unchanged
 	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
 	const w = await tower(a.dir, b.dir, c.dir);
-	expect(w.views[a.dir][3].count).toBe(120);
-	expect(w.views[b.dir][3].count).toBe(2);
+	expect(w.views[a.dir][4].count).toBe(120);
+	expect(w.views[b.dir][4].count).toBe(2);
 	expect(w.feed.rows[a.dir]).toHaveLength(120);
 	expect(w.feed.rows[b.dir]).toHaveLength(2);
 });

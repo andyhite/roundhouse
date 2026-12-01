@@ -26,10 +26,13 @@
 --   project's issues as a table, each child under its parent indented by its depth (towerView's scoped issues: Queue
 --   numbers the loop's picks in its order and mutes the rest, why after their title); ←/→ close and open the selected
 --   parent, as a double-click toggles it, and the parents closed, the sort, the controls and the selection outlive a poll;
+--   Board, a column per status with its count (towerView's scoped issues' board: Triage … Blocked, then Done), each open
+--   issue's card in its status's column, scrolling sideways when they don't fit (Issues.boardView); ↑/↓ move within a
+--   column, ←/→ to the next column with a card, and the selected card's column is kept in view, a poll moving it too;
 --   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of 16 weeks and
 --   this week's bars, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
 --   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet), a
---   selected issue (Issues) its own (Issues.sheet; in a narrow block in the page's place); another selected
+--   selected issue (Issues, or a Board card) its own (Issues.sheet; in a narrow block in the page's place); another selected
 --   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
 --   Tab/⇧Tab, [ and ] or
 --   a click switch tabs; ↑/↓ step through both Sessions sections as one list, ←/→ page Recent while a row in it is selected (dropping a selected row the new page doesn't show), and show more or fewer of
@@ -2133,9 +2136,9 @@ function Issues.fold(state: any, open: boolean?): boolean
 	return true
 end
 
--- The selected Issues row whose sheet shows (Issues.sheet), nil outside the Issues view.
+-- The selected Issues row (or Board card) whose sheet shows (Issues.sheet), nil outside the Issues and Board views.
 function Issues.picked(state: any): any
-	return state.view == "issues" and Issues.row(state, state.sel) or nil
+	return (state.view == "issues" or state.view == "board") and Issues.row(state, state.sel) or nil
 end
 
 -- The target of the session running on issue in the scope's project (one of its Sessions rows with a tab), else nil.
@@ -2463,6 +2466,62 @@ function Issues.edit(state: any, ev: UiEvent)
 	end
 end
 
+-- The Board's columns (towerView's scoped issues' board), each { id, label, cards = { { row, card } } } in its order.
+function Issues.columns(state: any): { any }
+	local v, out = Issues.of(state), {}
+	for _, c in (if v and v.board then v.board else {}) do
+		local cards = {}
+		for _, k in c.cards do
+			table.insert(cards, { row = v.rows[k.at], card = k })
+		end
+		table.insert(out, { id = c.id, label = c.label, cards = cards })
+	end
+	return out
+end
+
+-- Where the selected card is on the Board: its column's place and its own in it, nil when nothing on it is selected.
+function Issues.at(state: any, cols: { any }): (number?, number?)
+	for i, c in cols do
+		for j, x in c.cards do
+			if x.row.id == state.sel then
+				return i, j
+			end
+		end
+	end
+	return nil, nil
+end
+
+-- An arrow on the Board: ↑/↓ the card above or below in its column, ←/→ the nearest card (the same place, else its
+-- last) in the next column that has one that way. With nothing selected, the first card of the first column with one.
+function Issues.step(state: any, name: string): boolean
+	local cols = Issues.columns(state)
+	local ci, ri = Issues.at(state, cols)
+	if not (ci and ri) then
+		for _, c in cols do
+			if #c.cards > 0 then
+				state.sel = c.cards[1].row.id
+				return true
+			end
+		end
+		return false
+	end
+	if name == "up" or name == "down" then
+		local cards = cols[ci].cards
+		state.sel = cards[math.clamp(ri + (if name == "down" then 1 else -1), 1, #cards)].row.id
+		return true
+	end
+	local by = if name == "right" then 1 else -1
+	local i = ci + by
+	while cols[i] and #cols[i].cards == 0 do
+		i += by
+	end
+	if cols[i] then
+		local cards = cols[i].cards
+		state.sel = cards[math.min(ri, #cards)].row.id
+	end
+	return true
+end
+
 -- The row ids ↑/↓ step through on the page shown; in Needs you the inbox's rows (inboxRows: filtered, less the ones a
 -- sent reply or answer hides) that aren't disabled.
 local function order(state: any): { string }
@@ -2470,7 +2529,14 @@ local function order(state: any): { string }
 	if not state.data then
 		return ids
 	end
-	if state.view == "issues" then
+	if state.view == "board" then
+		for _, c in Issues.columns(state) do
+			for _, x in c.cards do
+				table.insert(ids, x.row.id)
+			end
+		end
+		return ids
+	elseif state.view == "issues" then
 		for _, x in Issues.rows(state) do
 			table.insert(ids, x.row.id)
 		end
@@ -2837,10 +2903,10 @@ local function hint(state: any): any
 	local picked = sel and state.data.targets[sel]
 	local field = sel and (isQuestion(sel) or answering(state))
 	local row = not field and Issues.row(state, sel)
-	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) elseif row and keys.issues then keys.issues[state.scope] else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
+	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) elseif row and state.view == "board" and keys.board then keys.board[state.scope] elseif row and keys.issues then keys.issues[state.scope] else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
 	for i, k in list do
 		add(k)
-		if i == 1 and row and row.kids > 0 then
+		if i == 1 and row and row.kids > 0 and state.view == "issues" then
 			add(keys.fold) -- a parent's ←→ after ↑↓
 		end
 	end
@@ -3546,6 +3612,69 @@ local function issuesView(state: any): any
 	})
 end
 
+-- The Board view: one column per status (towerView's board: Triage … Blocked, then Done), side by side in a row that
+-- scrolls sideways when they don't fit (styles.css; a column never narrower than Issues.BOARD_MIN), each its name and
+-- count over its cards, which scroll down on their own. A card (an `issue <dir> <id>` row, the selection Issues and its
+-- sheet share): its title, then its id, priority, owner and children closed/total; a warning marker while it waits on a
+-- person, a blocked badge naming its open blockers; a Done card its close reason. A click selects it (`row`), a
+-- double-click shows a session's tab (`open-row`), a right-click offers its row's menu (`rowmenu`). A failed issue
+-- read is an error card with Retry in the columns' place.
+Issues.BOARD_MIN = "28ch"
+function Issues.boardView(state: any): any
+	local v = Issues.of(state)
+	if v.error then
+		return tern.ui.node("col", { key = "board", gap = "sm" }, { tern.ui.card({ tern.ui.span("Can't read the issues") }, {
+			tern.ui.button("Retry", { key = "end", actions = { click = "issues-retry" } }),
+			tern.ui.code(v.error),
+		}, { key = "error", tone = "error", ["end"] = PAGE .. ".board.error.end" }) })
+	end
+	local cols = {}
+	for _, c in Issues.columns(state) do
+		local cards = {}
+		for _, x in c.cards do
+			local r, k = x.row, x.card
+			local meta = { tern.ui.span(r.issue, "mono muted") }
+			for _, s in { r.priority or "", r.owner or "", if r.children then r.children .. " children" else "" } do
+				if s ~= "" then
+					table.insert(meta, tern.ui.span(" · " .. s, "muted"))
+				end
+			end
+			local body = {
+				tern.ui.node("text", { key = "title", spans = { tern.ui.span(r.title, if r.closed then "muted" else "strong") } }),
+				tern.ui.node("text", { key = "meta", spans = meta }),
+			}
+			local marks = {}
+			if k.warn then
+				table.insert(marks, tern.ui.node("text", { key = "warn", spans = { tern.ui.span("● " .. k.warn, "warning") } }))
+			end
+			if k.blocked then
+				table.insert(marks, tern.ui.node("badge", { key = "blocked", text = k.blocked, tone = "error" }))
+			end
+			if r.closed then
+				table.insert(marks, tern.ui.node("text", { key = "note", spans = { tern.ui.span(r.note, "muted") } }))
+			end
+			if #marks > 0 then
+				table.insert(body, tern.ui.node("row", { key = "marks", gap = "sm", wrap = true }, marks))
+			end
+			local menu = {}
+			for _, name in r.menu or {} do
+				table.insert(menu, { id = `rowmenu={name} {r.id}`, label = menuLabel(name) })
+			end
+			table.insert(cards, tern.ui.node("card", { key = r.id, selected = r.id == state.sel, title = r.title,
+				actions = { click = "row=" .. r.id, dblclick = "open-row=" .. r.id, menu = menu } }, body))
+		end
+		local n = #c.cards
+		table.insert(cols, tern.ui.node("col", { key = c.id, gap = "sm", grow = 1, basis = 0, min = { w = Issues.BOARD_MIN } }, {
+			tern.ui.node("text", { key = "head", spans = { tern.ui.span(c.label .. "  ", "strong"), tern.ui.span(tostring(n), if n == 0 then "muted" else "mono") } }),
+			tern.ui.node("scroll", { key = "list", gap = "sm", grow = 1, basis = 0 }, cards),
+		}))
+	end
+	-- while the issue sheet docks over its right side, the columns get room past their end (styles.css), so the selected
+	-- card's column, Done's too, can scroll clear of it
+	local sheeted = Issues.picked(state) ~= nil and (state.cols or RAIL_COLS) >= RAIL_COLS
+	return tern.ui.node("col", { key = "board" }, { tern.ui.node("row", { key = "cols", gap = "md", align = "stretch", grow = 1, basis = 0, role = if sheeted then "roundhouse.sheeted" else nil }, cols) })
+end
+
 -- A project's action buttons (towerView's buttons: the one primary, its loop controls, Add or Cancel start, Stop last),
 -- in its Project mode's head and, its loop controls left to its menu (noControls), in its Overview card's. The primary
 -- stays the screen's only one: it yields to an open confirm modal or Start panel (other, primary's).
@@ -4223,6 +4352,7 @@ tern.block.define("loops", {
 				elseif state.view == "needs" then inboxView(state)
 				elseif state.view == "feed" then feedView(state)
 				elseif state.view == "issues" then issuesView(state)
+				elseif state.view == "board" then Issues.boardView(state)
 				else sessionsView(state, asking))
 		elseif not data and not state.error then
 			table.insert(nodes, tern.ui.node("skeleton", { key = state.view, shape = "rows", rows = 6 }))
@@ -4292,6 +4422,15 @@ tern.block.define("loops", {
 		-- the issue sheet's comment and Add label fields (it holds one at most), whose ids the events name
 		state.cfield = keyedId(main, "main", "issue-comment") or (layer and keyedId(layer, "layer", "issue-comment"))
 		state.lfield = keyedId(main, "main", "issue-label") or (layer and keyedId(layer, "layer", "issue-label"))
+		-- the Board keeps the selected card's column in view (it scrolls sideways): revealed once per card and column, so
+		-- a card a poll moves to another column is brought into view there too
+		local cols = if state.view == "board" and any and (wide or not issueBody) then Issues.columns(state) else {}
+		local ci = Issues.at(state, cols)
+		local shown = ci and `{state.sel} {cols[ci].id}`
+		if shown and shown ~= state.revealed then
+			cx:frame({ { "reveal", `{PAGE}.board.cols.{cols[ci].id}.list.{state.sel}`, "nearest" } })
+		end
+		state.revealed = shown
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live (a session's
 		-- answer field is in its sheet, in the layer).
 		-- Ops queued here apply after this view's frame, which adds the field.
@@ -4452,9 +4591,15 @@ tern.block.define("loops", {
 				Issues.commit(state, cx, r)
 			end
 			cx:render()
-		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.id) == "string" and string.match(ev.id, "%.rel$") and type(ev.item) == "string" and state.view == "issues" then
-			-- a parent, child or blocker row in the issue sheet: that issue selected in the list, its detail shown
-			Issues.go(state, ev.item)
+		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.id) == "string" and string.match(ev.id, "%.rel$") and type(ev.item) == "string" and (state.view == "issues" or state.view == "board") then
+			-- a parent, child or blocker row in the issue sheet: that issue selected in the list, its detail shown; on the
+			-- Board, its card, or in Issues when it has none
+			if state.view == "board" and table.find(order(state), ev.item) then
+				state.sel = ev.item
+			else
+				switch(state, "issues")
+				Issues.go(state, ev.item)
+			end
 			state.railFocus = false
 			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and (ev.id == PLACES or ev.id == PROJECT_LIST) and type(ev.item) == "string" then
@@ -4849,6 +4994,8 @@ tern.block.define("loops", {
 				return true
 			elseif state.view == "issues" then
 				return Issues.fold(state, key.name == "right")
+			elseif state.view == "board" then
+				return Issues.step(state, key.name)
 			elseif not inRecent(state, state.sel) then
 				return false
 			end
@@ -4856,6 +5003,9 @@ tern.block.define("loops", {
 			state.pages.sessions = math.clamp(p + (if key.name == "right" then 1 else -1), 1, #pages)
 			dropHidden(state)
 			return true
+		end
+		if (key.name == "up" or key.name == "down") and state.view == "board" and state.data then
+			return Issues.step(state, key.name)
 		end
 		if key.name == "up" or key.name == "down" then
 			local ids = order(state)
