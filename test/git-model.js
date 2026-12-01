@@ -177,6 +177,7 @@ export function gitModel() {
 			break;
 		}
 		case "remote":
+			if (a.length === 0) return answer(0, [...r.config.keys()].map((k) => /^remote\.(.+)\.url$/.exec(k)?.[1]).filter(Boolean).join("\n")); // the remotes' names, one a line
 			if (sub === "get-url" && a[1] === "--push" && a.length === 3) {
 				const url = r.config.get(`remote.${a[2]}.pushurl`) ?? r.config.get(`remote.${a[2]}.url`);
 				return url ? answer(0, url) : answer(2, "", `error: No such remote '${a[2]}'`);

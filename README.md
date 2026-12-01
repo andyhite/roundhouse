@@ -20,7 +20,7 @@
 Roundhouse works through a project's issues unattended. The issues live in [kata](https://katatracker.com), a local issue tracker. For each one, an [omp](https://github.com/can1357/oh-my-pi) coding-agent session (the generator) builds it and a second one (the evaluator) checks it against the issue's acceptance criteria, each in its own git worktree and Tern tab.
 
 - **`main` stays green.** A commit lands only after your check passes on it, and only by fast-forward. `main` is then pushed to its remote (`"push": false` keeps it local).
-- **Runs in parallel.** Up to 8 sessions at once by default; issues that would collide are held back.
+- **Runs in parallel.** Up to 2 sessions at once by default (more with the Start panel's slot count); issues that would collide are held back.
 - **One inbox.** Agents' questions and proposed changes from every project wait in **Needs you**.
 - **Your tracker decides.** Tickets assigned to you in GitHub Issues, Jira or Linear come in as kata issues for you to plan: [Tracker sources](docs/sources.md).
 - **Limits you set.** Cost limits per issue and per run. Anything stuck or over a limit waits for you.
@@ -60,7 +60,7 @@ The project's trunk must be a branch named `main`, and a loop works on a whole r
 5. Pick the number of sessions, then **Start loop**.
 
 > [!IMPORTANT]
-> Until you change them, a loop has **no spend limit**, runs up to **8 sessions** at once and **pushes** every landing to `main`'s remote. Before your first Start, set a [`budget`](docs/configuration.md#budget), pick 1 or 2 sessions, and set `"push": false` if `main` shouldn't be pushed. While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes, or verified work can't land.
+> Set up starts a project with a spend limit (`"budget": { "issue": 10, "run": 50 }`, in USD) and, in a repo with no git remote, `"push": false`; with a remote, every landing is pushed to `main`'s remote. A loop runs 2 sessions at once unless you pick more, and keeps the machine from idle sleep only (`keepAwake: "idle"`). Change any of them in `.roundhouse.json` or the block's settings. While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes, or verified work can't land.
 
 Each step in full: [docs/setup.md](docs/setup.md). Stuck? Run `roundhouse doctor` in the checkout, or see [docs/troubleshooting.md](docs/troubleshooting.md).
 
@@ -103,12 +103,12 @@ The full picture, including what leaves your machine: [docs/trust.md](docs/trust
 
 ## Configuration
 
-A project's settings live in `.roundhouse.json` at its root. Only `check` is required:
+A project's settings live in `.roundhouse.json` at its root. Only `check` is required; Set up also writes a starting budget:
 
 ```json
 {
   "check": "scripts/check",
-  "budget": { "issue": 20, "run": 100 },
+  "budget": { "issue": 10, "run": 50 },
   "notify": "curl -d \"$1\" ntfy.sh/<your-secret-topic>"
 }
 ```

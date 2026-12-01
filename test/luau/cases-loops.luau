@@ -383,7 +383,7 @@ local function xiPlans(S: any)
 	S.plans[1] = plan(1, { launch = { x1 }, skipped = { full(1), x4, x5 } })
 end
 
-case("Start's panel runs the dry run at the project's last slots (8 by default) and shows what it would launch and why the rest is skipped; Start loop is then the primary button", function(w)
+case("Start's panel runs the dry run at the project's last slots (2 by default) and shows what it would launch and why the rest is skipped; Start loop is then the primary button", function(w)
 	local S = scene(w, "loops-stopped")
 	local b = S.b
 	xiPlans(S)
@@ -392,20 +392,20 @@ case("Start's panel runs the dry run at the project's last slots (8 by default) 
 	has(b.text("main"), "stopped", "the stopped project's row")
 	eq(button(b, "main", "start").p.variant, "primary", "Start before its panel opens")
 	b.press("main", "start")
-	eq(count(b, "slots " .. DIR), 8, "the panel's slots")
+	eq(count(b, "slots " .. DIR), 2, "the panel's slots")
 	local calls = dryRuns(w)
 	eq(#calls, 1, "dry runs when the panel opens")
 	eq(calls[1].argv[2], BIN, "the dry run's program")
-	same({ table.unpack(calls[1].argv, 3) }, { "--dry-run", "--json", "--slots", "8" }, "the dry run's arguments")
+	same({ table.unpack(calls[1].argv, 3) }, { "--dry-run", "--json", "--slots", "2" }, "the dry run's arguments")
 	eq(calls[1].cwd, DIR, "the dry run's directory")
 	eq(calls[1].env.PATH, PATH, "the dry run's PATH")
 	eq(calls[1].timeout, 30000, "the dry run's timeout")
 	has(b.text("main"), "Working out what it would launch…", "the panel before the answer")
-	w.reply(calls[1], { stdout = encode(S.plans[8]) })
+	w.reply(calls[1], { stdout = encode(S.plans[2]) })
 	w.flush()
 	local t = b.text("main")
-	for _, s in { "With 8 slots it would launch now:", "x1", "Xi x1", "x2", "x3", "Skipped:", "x4", "needs-human: waiting on you", "x5" } do
-		has(t, s, "the preview at 8 slots")
+	for _, s in { "With 2 slots it would launch now:", "x1", "Xi x1", "x2", "Skipped:", "x3", "no free slot (2 slots, 0 in use)", "x4", "needs-human: waiting on you", "x5" } do
+		has(t, s, "the preview at 2 slots")
 	end
 	lacks(t, "Working out", "the preview once answered")
 	lacks(t, "Not checked", "the preview: the CLI's notChecked is not shown")
@@ -414,7 +414,7 @@ case("Start's panel runs the dry run at the project's last slots (8 by default) 
 	eq(button(b, "main", "start").p.variant, "default", "Start while its panel is open")
 	eq(#w.children, 1, "processes: a preview starts only a dry run, no loop")
 	b.press("main", "start-cancel")
-	lacks(b.text("main"), "With 8 slots", "the card after Cancel")
+	lacks(b.text("main"), "With 2 slots", "the card after Cancel")
 	eq(button(b, "main", "start").p.variant, "primary", "Start after Cancel")
 end)
 
@@ -427,36 +427,35 @@ case("Start's panel follows the slot count: a click shows its count at once with
 	w.flush()
 	eq(#dryRuns(w), 1, "dry runs when the panel opens")
 	local key = "slots " .. DIR
-	for _ = 1, 6 do
-		step(b, "dec", key)
+	has(b.text("main"), "With 2 slots it would launch now:", "the first preview")
+	has(b.text("main"), "no free slot (2 slots, 0 in use)", "x3's reason")
+	yes(string.find(b.text("main"), "x3", 1, true) :: number > string.find(b.text("main"), "Skipped:", 1, true) :: number, "x3 is skipped")
+	for _ = 1, 4 do
+		step(b, "inc", key)
 	end
-	eq(count(b, key), 2, "the field after six clicks")
+	eq(count(b, key), 6, "the field after four clicks")
 	has(b.text("main"), "Updating…", "the card while the dry run waits")
-	has(b.text("main"), "With 8 slots it would launch now:", "the old preview while it waits")
+	has(b.text("main"), "With 2 slots it would launch now:", "the old preview while it waits")
 	eq(button(b, "main", "start-loop").p.variant, "primary", "Start loop")
 	w.advance(149)
 	eq(#dryRuns(w), 1, "dry runs before 150 ms")
 	w.advance(1)
 	local calls = dryRuns(w)
 	eq(#calls, 2, "dry runs after 150 ms")
-	same({ table.unpack(calls[2].argv, 3) }, { "--dry-run", "--json", "--slots", "2" }, "the dry run's arguments")
+	same({ table.unpack(calls[2].argv, 3) }, { "--dry-run", "--json", "--slots", "6" }, "the dry run's arguments")
 	local t = b.text("main")
-	has(t, "With 2 slots it would launch now:", "the preview at 2 slots")
+	has(t, "With 6 slots it would launch now:", "the preview at 6 slots")
 	lacks(t, "Updating…", "the preview once answered")
-	has(t, "no free slot (2 slots, 0 in use)", "x3's reason")
-	yes(string.find(t, "x3", 1, true) :: number > string.find(t, "Skipped:", 1, true) :: number, "x3 is skipped")
-	step(b, "inc", key)
-	w.advance(150)
-	lacks(b.text("main"), "no free slot", "the preview at 3 slots")
+	lacks(t, "no free slot", "the preview at 6 slots")
 	for _ = 1, 3 do
-		step(b, "inc", key)
+		step(b, "dec", key)
 	end
 	w.advance(1000)
-	eq(#dryRuns(w), 4, "dry runs for the three quick clicks beside the earlier ones")
-	same({ table.unpack(dryRuns(w)[4].argv, 3) }, { "--dry-run", "--json", "--slots", "6" }, "the last click's dry run")
-	has(b.text("main"), "With 6 slots it would launch now:", "the preview at 6 slots")
+	eq(#dryRuns(w), 3, "dry runs for the three quick clicks beside the earlier ones")
+	same({ table.unpack(dryRuns(w)[3].argv, 3) }, { "--dry-run", "--json", "--slots", "3" }, "the last click's dry run")
+	has(b.text("main"), "With 3 slots it would launch now:", "the preview at 3 slots")
 	-- down to 1 and no lower
-	for _ = 1, 5 do
+	for _ = 1, 2 do
 		step(b, "dec", key)
 	end
 	w.advance(150)
@@ -465,7 +464,7 @@ case("Start's panel follows the slot count: a click shows its count at once with
 	step(b, "dec", key)
 	w.advance(1000)
 	eq(count(b, key), 1, "the field below 1")
-	eq(#dryRuns(w), 5, "dry runs for a click below 1")
+	eq(#dryRuns(w), 4, "dry runs for a click below 1")
 	eq(#w.children, 1, "processes: no loop started by a preview")
 end)
 
@@ -480,15 +479,15 @@ case("an answer to an earlier slot count's dry run is dropped once a later click
 	step(b, "inc", key)
 	w.advance(150)
 	local late = dryRuns(w)[2]
-	same({ table.unpack(late.argv, 3) }, { "--dry-run", "--json", "--slots", "9" }, "the first dry run")
-	step(b, "inc", key) -- 10, while 9's runs
-	w.reply(late, { stdout = encode(plan(9)) })
+	same({ table.unpack(late.argv, 3) }, { "--dry-run", "--json", "--slots", "3" }, "the first dry run")
+	step(b, "inc", key) -- 4, while 3's runs
+	w.reply(late, { stdout = encode(plan(3)) })
 	w.flush()
-	lacks(b.text("main"), "With 9 slots", "the card after 9's late answer")
+	lacks(b.text("main"), "With 3 slots", "the card after 3's late answer")
 	w.advance(150)
-	w.reply(dryRuns(w)[3], { stdout = encode(plan(10)) })
+	w.reply(dryRuns(w)[3], { stdout = encode(plan(4)) })
 	w.flush()
-	has(b.text("main"), "With 10 slots it would launch nothing now.", "the card after 10's answer")
+	has(b.text("main"), "With 4 slots it would launch nothing now.", "the card after 4's answer")
 end)
 
 case("Start's panel says why it can't tell what the loop would launch: dry-run's error, a failure with no JSON, its time limit; the next dry run replaces it and Start loop stays", function(w)
@@ -498,7 +497,7 @@ case("Start's panel says why it can't tell what the loop would launch: dry-run's
 	S.select()
 	b.press("main", "start")
 	w.flush()
-	has(b.text("main"), "With 8 slots it would launch nothing now.", "the first preview")
+	has(b.text("main"), "With 2 slots it would launch nothing now.", "the first preview")
 	local function cant(why: string)
 		local t = b.text("main")
 		has(t, "Can't tell what it would launch:", "the panel")
@@ -534,7 +533,7 @@ case("Start's panel says why it can't tell what the loop would launch: dry-run's
 	step(b, "dec", key)
 	w.advance(150)
 	lacks(b.text("main"), "Can't tell", "the panel after a working dry run")
-	has(b.text("main"), "With 9 slots it would launch nothing now.", "the panel after a working dry run")
+	has(b.text("main"), "With 3 slots it would launch nothing now.", "the panel after a working dry run")
 end)
 
 -- ---- Start loop: what the host runs, and what it does about the loop's exits
@@ -553,8 +552,9 @@ local function started(w: any, fixture: string?, opts: any?, slots: number?): (a
 	S.sup = sup
 	S.select()
 	S.b.press("main", "start")
-	for _ = 1, 8 - (slots or 8) do
-		step(S.b, "dec", "slots " .. DIR)
+	local want = slots or 2
+	for _ = 1, math.abs(want - 2) do
+		step(S.b, if want > 2 then "inc" else "dec", "slots " .. DIR)
 	end
 	w.advance(150)
 	S.b.press("main", "start-loop")
@@ -740,14 +740,14 @@ case("a loop killed under the plugin is started again after the delay supervise 
 end)
 
 case("Stop now stops a project for good: it isn't started again and no round asks about it; Start then offers the slots it last started with", function(w)
-	local S, loop = started(w, nil, nil, 2)
-	S.answer("loops-running")
+	local S, loop = started(w, nil, nil, 3)
+	S.answer("loops-slots-3")
 	S.select()
 	S.b.choose("main", "stop")
 	S.b.press("layer", "stop-now")
 	S.finish(S.ran("--stop", { "--stop", "--now" }), { status = 0 })
 	eq(S.entry(DIR).run, nil, "kept running after Stop now")
-	eq(S.entry(DIR).slots, 2, "the kept slots")
+	eq(S.entry(DIR).slots, 3, "the kept slots")
 	local asks = #S.asks
 	w.exit(loop, 0, "")
 	w.advance(60000)
@@ -756,9 +756,9 @@ case("Stop now stops a project for good: it isn't started again and no round ask
 	S.answer("loops-stopped")
 	S.b.press("main", "start")
 	w.flush()
-	eq(count(S.b, "slots " .. DIR), 2, "Start's slots")
-	has(S.b.text("main"), "With 2 slots it would launch nothing now.", "Start's preview")
-	same({ table.unpack(dryRuns(w)[#dryRuns(w)].argv, 3) }, { "--dry-run", "--json", "--slots", "2" }, "Start's dry run")
+	eq(count(S.b, "slots " .. DIR), 3, "Start's slots")
+	has(S.b.text("main"), "With 3 slots it would launch nothing now.", "Start's preview")
+	same({ table.unpack(dryRuns(w)[#dryRuns(w)].argv, 3) }, { "--dry-run", "--json", "--slots", "3" }, "Start's dry run")
 end)
 
 case("Remove drops the project: its kv entry, the card, and what the watcher is told; its loop, killed later, isn't started again", function(w)
@@ -796,7 +796,7 @@ case("Remove with a project's Start panel open drops the panel: listed again, it
 	S.select()
 	b.press("main", "start")
 	w.flush()
-	has(b.text("main"), "With 8 slots", "the panel")
+	has(b.text("main"), "With 2 slots", "the panel")
 	b.choose("main", "remove")
 	w.flush()
 	S.answer("loops-empty")
@@ -805,7 +805,7 @@ case("Remove with a project's Start panel open drops the panel: listed again, it
 	S.answer("loops-stopped")
 	S.select()
 	eq(button(b, "main", "start-loop"), nil, "Start loop")
-	lacks(b.text("main"), "With 8 slots", "the card")
+	lacks(b.text("main"), "With 2 slots", "the card")
 	eq(button(b, "main", "start").p.variant, "primary", "Start is the primary button again")
 end)
 
@@ -1184,7 +1184,7 @@ end)
 -- ---- Restart, and the head's Start all, Stop all and Restart all (and the palette commands that run them)
 
 local RHO, SIGMA, TAU, PHI = "/r/rho", "/r/sigma", "/r/tau", "/r/phi"
--- each project's kept slot count, which Start all starts it with (phi has none: 8)
+-- each project's kept slot count, which Start all starts it with (phi has none: 2)
 local LISTED = { { path = RHO, slots = 2 }, { path = SIGMA, slots = 3 }, { path = TAU, slots = 1 }, { path = PHI } }
 -- the same, kept running since the epoch
 local function running(...: string): { any }
@@ -1252,7 +1252,7 @@ local function lastAsk(S: any, dir: string): any
 	return nil
 end
 
-case("Start all keeps every stopped project running at its kept slots (8 for one with none), one supervise round starting each loop in a session named after it", function(w)
+case("Start all keeps every stopped project running at its kept slots (2 for one with none), one supervise round starting each loop in a session named after it", function(w)
 	local S = fleetScene(w, "loops-fleet-stopped")
 	local b = S.b
 	eq(menuItem(b, "more", "start").disabled, nil, "Start all with four stopped projects")
@@ -1266,10 +1266,10 @@ case("Start all keeps every stopped project running at its kept slots (8 for one
 		table.insert(argvs, table.concat({ table.unpack(w.children[i].argv, 3) }, " "))
 		eq(w.children[i].cwd, ({ RHO, SIGMA, TAU, PHI })[i - 1], `loop {i - 1}'s directory`)
 	end
-	same(argvs, { "run --session rho --slots 2", "run --session sigma --slots 3", "run --session tau --slots 1", "run --session phi --slots 8" }, "the loops' commands")
+	same(argvs, { "run --session rho --slots 2", "run --session sigma --slots 3", "run --session tau --slots 1", "run --session phi --slots 2" }, "the loops' commands")
 	for i, p in { RHO, SIGMA, TAU, PHI } do
 		local entry = S.entry(p)
-		same({ entry.run, entry.slots, entry.pid }, { true, ({ 2, 3, 1, 8 })[i], w.children[i + 1].pid }, `{p}'s entry`)
+		same({ entry.run, entry.slots, entry.pid }, { true, ({ 2, 3, 1, 2 })[i], w.children[i + 1].pid }, `{p}'s entry`)
 	end
 	same({ lastAsk(S, TAU).slots, lastAsk(S, TAU).session, lastAsk(S, TAU).restart }, { 1, nil, nil }, "what supervise is asked about tau")
 	-- it keeps running those: Start all is disabled once every project runs
@@ -1523,17 +1523,17 @@ case("a press outside Start's panel closes it as Cancel does and runs nothing; a
 	S.select()
 	b.press("main", "start")
 	w.flush()
-	has(b.text("main"), "With 8 slots", "the open panel")
+	has(b.text("main"), "With 2 slots", "the open panel")
 	local before = #w.calls
 	b.outside()
-	lacks(b.text("main"), "With 8 slots", "the card after a press outside")
+	lacks(b.text("main"), "With 2 slots", "the card after a press outside")
 	eq(#w.calls, before, "commands run by a press outside")
 	eq(#w.children, 1, "processes: no loop starts")
 
 	b.press("main", "start")
 	w.flush()
 	b.outside("main", "start-loop")
-	has(b.text("main"), "With 8 slots", "the panel after a press on Start loop")
+	has(b.text("main"), "With 2 slots", "the panel after a press on Start loop")
 end)
 
 case("Stop all names a project whose stop failed and stops the others", function(w)
@@ -1560,7 +1560,7 @@ case("the palette's Start all, Restart all and Stop all run the head's action in
 	S.answer("loops-fleet-two")
 	eq(#w.children, 3, "processes once the answer is in: tau and phi start")
 	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "tau", "--slots", "1" }, "tau's loop")
-	same({ table.unpack(w.children[3].argv, 3) }, { "run", "--session", "phi", "--slots", "8" }, "phi's loop")
+	same({ table.unpack(w.children[3].argv, 3) }, { "run", "--session", "phi", "--slots", "2" }, "phi's loop")
 	eq(#ranIn(w, RHO, "--stop") + #ranIn(w, SIGMA, "--stop"), 0, "rho and sigma are left alone")
 	yes(opened, "the block")
 	-- Restart all, a block open: its pane gets the event and the focus; every running loop restarts

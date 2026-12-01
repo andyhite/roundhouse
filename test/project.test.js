@@ -116,6 +116,7 @@ test("setup: runs roundhouse init with the check in the checkout and lists the f
 	expect(r.json.ok).toBe(true);
 	expect(r.json.wrote).toEqual([".kata.toml", ".roundhouse.json"]);
 	expect(r.json.output).toContain("wrote .roundhouse.json (check: bun test)");
+	expect(r.json.notes).toEqual(["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)"]);
 	expect(r.json.error).toBe(null);
 
 	const zeta = repo(join(code, "zeta")).dir;

@@ -231,13 +231,13 @@ end)
 
 -- ---- Start all and Stop all in the split's menu
 
-case("overview: Start all in the split's menu starts each stopped project (obeta, with 8 slots) and then stays disabled", function(w)
+case("overview: Start all in the split's menu starts each stopped project (obeta, with 2 slots) and then stays disabled", function(w)
 	local b = scene(w)
 	b.choose("main", "start")
 	w.flush()
 	eq(#w.children, 2, "processes: the watcher and one loop")
 	eq(w.children[2].cwd, BETA, "the loop's directory")
-	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "obeta", "--slots", "8" }, "its command")
+	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "obeta", "--slots", "2" }, "its command")
 end)
 
 case("overview: Stop all in the split's menu opens Stop all's modal in the layer; Cancel runs nothing and Let them finish runs --stop in every running loop", function(w)

@@ -92,9 +92,9 @@ test("a start runs in the entry's session; else in the Tern session holding a pa
 	const entry = (dir, p = {}) => ({ dir, own: false, since: null, ...p });
 	const out = await answers(w, [entry(a), entry(b), entry(c), entry(d, { session: "kept", slots: 3 })]);
 	expect(out.projects.map((p) => p.args)).toEqual([
-		["run", "--session", "S1", "--slots", "8"], // a pane under it (a sibling folder that shares its name's start doesn't count)
-		["run", "--session", "S2", "--slots", "8"], // as macOS's /private path
-		["run", "--session", "gamma", "--slots", "8"], // no pane: named after it
+		["run", "--session", "S1", "--slots", "2"], // a pane under it (a sibling folder that shares its name's start doesn't count)
+		["run", "--session", "S2", "--slots", "2"], // as macOS's /private path
+		["run", "--session", "gamma", "--slots", "2"], // no pane: named after it
 		["run", "--session", "kept", "--slots", "3"],
 	]);
 	expect(ternCalls(w)).toBe(1);
@@ -110,9 +110,9 @@ test("on Windows a pane is in the repo whichever separator and drive-letter case
 	w.override((cmd, opts) => (cmd[0] === "git" && opts.cwd === dir ? answer(0, common) : undefined));
 	const block = (cwd) => ({ tabs: [{ blocks: [{ cwd }] }] });
 	const ask = async (sessions) => { w.tern = { sessions }; return (await answers(w, [{ dir, own: false, since: null }], { platform: "win32" })).projects[0].args; };
-	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }, { name: "S1", ...block("c:/Users/me/Code/x/sub") }])).toEqual(["run", "--session", "S1", "--slots", "8"]);
-	expect(await ask([{ name: "S2", ...block("c:\\users\\me\\code\\X") }])).toEqual(["run", "--session", "S2", "--slots", "8"]);
-	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }])).toEqual(["run", "--session", "x", "--slots", "8"]);
+	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }, { name: "S1", ...block("c:/Users/me/Code/x/sub") }])).toEqual(["run", "--session", "S1", "--slots", "2"]);
+	expect(await ask([{ name: "S2", ...block("c:\\users\\me\\code\\X") }])).toEqual(["run", "--session", "S2", "--slots", "2"]);
+	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }])).toEqual(["run", "--session", "x", "--slots", "2"]);
 });
 
 test("a start with Tern's sessions unreadable is a retry, not a start in the wrong session; one with a session named needs no Tern", async () => {
@@ -122,7 +122,7 @@ test("a start with Tern's sessions unreadable is a retry, not a start in the wro
 	const unreadable = { act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
 	w.tern = null; // tern inspect fails
 	expect((await answers(w, [entry(a), entry(b, { session: "kept" })])).projects).toEqual([
-		{ dir: a, ...unreadable }, { dir: b, act: "start", delay: 0, args: ["run", "--session", "kept", "--slots", "8"] },
+		{ dir: a, ...unreadable }, { dir: b, act: "start", delay: 0, args: ["run", "--session", "kept", "--slots", "2"] },
 	]);
 	w.tern = { sessions: "none" }; // an answer out of shape
 	expect((await answers(w, [entry(a)])).projects).toEqual([{ dir: a, ...unreadable }]);

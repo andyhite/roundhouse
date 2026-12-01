@@ -1,5 +1,5 @@
 // roundhouse --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
-// is skipped, with N slots (default: the running loop's own count, from its lock's owner.json; with no loop, 8). It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
+// is skipped, with N slots (default: the running loop's own count, from its lock's owner.json; with no loop, 2). It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
 // changed in .git/roundhouse, no lock, no model calls (with route.judge it starts the route's omp gateway to read its model list, never a chat call), no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused

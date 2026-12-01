@@ -57,7 +57,7 @@ describe("signals and controls", () => {
 		await waitFor(fx, "the session to start", () => existsSync(fx.f("omp-g1.overlay")));
 		expect(loop.out.split("keep-awake off: systemd-inhibit isn't on PATH; the machine may sleep while sessions run.").length - 1).toBe(1);
 		expect(spawned.filter((c) => c === "caffeinate" || c === "systemd-inhibit")).toEqual([]);
-		expect(JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8")).power).toEqual({ sleepPrevention: "system" });
+		expect(JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8")).power).toEqual({ sleepPrevention: "idle" });
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -290,11 +290,11 @@ describe("roundhouse run (no terminal)", () => {
 	const headless = (fx, args = []) => startLoop(fx, ["--session", "T", ...args]);
 	const sessionOf = (fx) => (existsSync(fx.f("where")) ? readdirSync(fx.f("where")).map((b) => readFileSync(fx.f(`where/${b}`), "utf8")) : []);
 
-	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) and feeds feed.jsonl, never stdout", async () => {
+	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) at 2 slots with no --slots, and feeds feed.jsonl, never stdout", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("no-window"), ""); // no Tern window: tern still opens tabs, so it launches as usual
 		setKata(fx, (s) => { s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Issue e", labels: ["needs-review"] }; });
-		const loop = headless(fx, ["--slots", "2"]);
+		const loop = headless(fx); // no --slots: the default 2
 		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-e1.started")));
 		expect(await status(fx)).toMatchObject({ running: true, slots: 2, session: "T", waitingForWindow: false });
 		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --keep-open --json -- env .* \/roundhouse-next evaluator e1$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --keep-open --json -- env .* \/roundhouse-next generator g1$/)]);
@@ -341,7 +341,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect(row(v)[0]).toBe("running");
 		expect(row(v)[5]).toMatch(/^\d+s ago · ▶ generator g1 Issue one$/);
 		expect([v.head.updated, v.head.stale, v.sections[0].errors]).toEqual(["updated just now", false, []]);
-		expect(v.status[0].segments[0].text).toBe("alpha 1/8 busy"); // headless: 8 slots
+		expect(v.status[0].segments[0].text).toBe("alpha 1/2 busy"); // headless: 2 slots
 		expect(v.status[0].dirs).toContain(worktree);
 
 		v = await tower(true);
@@ -381,7 +381,7 @@ describe("roundhouse run (no terminal)", () => {
 		v = await tower(false);
 		expect(row(v)[0]).toBe("running");
 		const spans = (c) => [c].flat().map((s) => s.t ?? s).join("").trim();
-		expect([v.head.updated, v.head.stale, v.sections[0].errors, spans(v.sections[0].row.cells[2]), spans(v.sections[0].facts.find(([k]) => k === "Slots")[1])]).toEqual(["updated just now", false, [], "1", "1/8 busy"]);
+		expect([v.head.updated, v.head.stale, v.sections[0].errors, spans(v.sections[0].row.cells[2]), spans(v.sections[0].facts.find(([k]) => k === "Slots")[1])]).toEqual(["updated just now", false, [], "1", "1/2 busy"]);
 		expect(v.status[0].segments[1].tone).not.toBe("warning");
 		fx.release("g1");
 		loop.stop();

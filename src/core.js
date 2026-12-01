@@ -238,7 +238,7 @@ const helpGroup = (title, entries) => `${title}\n${entries.map(([form, what]) =>
 const EVERYDAY = helpGroup("Everyday:", [
 	["doctor [--json]", "read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)"],
 	["status [--json | --watch [--interval SECONDS]]", "read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)"],
-	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 8; --json: as one object)"],
+	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object)"],
 	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
 	["reply <id> [--budget <usd>] [-m <text>]", "post your reply (from stdin without -m) and take needs-human off"],
 	["history [--sent-back] [--limit N] [--json]", "read-only: finished sessions from the log (--sent-back: only the evaluations sent back, with the rate)"],
@@ -278,7 +278,7 @@ export const helpText = (version) => (version ? `${usage}\nroundhouse ${version}
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
 export function parseArgs(argv) {
-	const out = { slots: 8, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
+	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why) => ({ error: `${why}\n${usage}` });
 	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -574,7 +574,7 @@ export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks"];
-export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "system", budget: null, notify: null, route: null, authors: Object.freeze([]) });
+export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
 export const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "source"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };

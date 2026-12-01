@@ -122,7 +122,7 @@ describe("keepAwake", () => {
 	};
 	const pid = String(process.pid); // the in-process loop's
 
-	for (const [set, level, flag] of [[{}, "system", "-dims"], [{ keepAwake: "idle" }, "idle", "-i"], [{ keepAwake: "display" }, "display", "-di"], [{ keepAwake: "system" }, "system", "-dims"], [{ keepAwake: true }, "system", "-dims"]])
+	for (const [set, level, flag] of [[{}, "idle", "-i"], [{ keepAwake: "idle" }, "idle", "-i"], [{ keepAwake: "display" }, "display", "-di"], [{ keepAwake: "system" }, "system", "-dims"], [{ keepAwake: true }, "system", "-dims"]])
 		test(`${JSON.stringify(set)} on macOS: caffeinate ${flag} -w <the loop's pid>, ended with the loop; sessions get ${level}`, async () => {
 			const { inhibitors, live, overlay, config } = await run(await fixture(set));
 			expect(inhibitors.map((i) => i.cmd)).toEqual([["caffeinate", flag, "-w", pid]]);
@@ -143,7 +143,7 @@ describe("keepAwake", () => {
 		}, 60_000);
 
 	test("Linux with systemd-inhibit on PATH: it holds idle and sleep while a shell waits on the loop's pid, and ends with the loop; idle holds idle alone", async () => {
-		const fx = await fixture();
+		const fx = await fixture({ keepAwake: "system" });
 		writeFileSync(join(fx.dir, "bin/systemd-inhibit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 		const { loop, inhibitors, live, overlay } = await run(fx, "linux");
 		expect(inhibitors.map((i) => i.cmd)).toEqual([["systemd-inhibit", "--what=idle:sleep", "--who=roundhouse", "--why=a roundhouse loop is running", "--mode=block", "sh", "-c", `while kill -0 ${pid} 2>/dev/null; do sleep 1; done`]]);

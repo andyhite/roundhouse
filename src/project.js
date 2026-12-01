@@ -10,9 +10,9 @@
 //   or any one project's `show`, couldn't be read (the rest are still offered).
 // - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
 //   exit 1 with why not.
-// - setup DIR --check CMD: runs `roundhouse init --check CMD` (in-process) in DIR and prints JSON { ok, wrote, output,
-//   error }: wrote lists the files init added or changed in the checkout (git status before and after),
-//   output is init's report, error its failure (exit 1).
+// - setup DIR --check CMD: runs `roundhouse init --check CMD` (in-process) in DIR and prints JSON { ok, wrote, notes, output,
+//   error }: wrote lists the files init added or changed in the checkout (git status before and after), notes the
+//   defaults init's report says it chose (budget, push), output is init's report, error its failure (exit 1).
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -144,7 +144,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();
-		return out({ ok: !code, wrote, output: o, error: code ? er || o || `roundhouse init exited ${code}` : null }, code ? 1 : 0);
+		// The defaults init chose for a new .roundhouse.json (its budget, push off), which the block's Set up notes show.
+		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
+		return out({ ok: !code, wrote, notes, output: o, error: code ? er || o || `roundhouse init exited ${code}` : null }, code ? 1 : 0);
 	}
 	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command>");
 	return 2;

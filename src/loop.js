@@ -1,4 +1,4 @@
-// Works through kata unattended, up to --slots N issues at once (default 8). Each session gets a
+// Works through kata unattended, up to --slots N issues at once (default 2). Each session gets a
 // git worktree (<worktrees>/<id>, see .roundhouse.json) and a Tern tab named "<title> · <role>" whose program
 // is omp running `/roundhouse-next <role> <id>`; `tern wait` reports its exit status. Every start goes through
 // one admission (fill): roundhouse next picks (read-only); the loop checks it won't collide with work in flight, is

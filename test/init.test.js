@@ -152,7 +152,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	const f = (await fixture({ commit: true }));
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop" });
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", budget: { issue: 10, run: 50 }, push: false });
 	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header
@@ -167,12 +167,37 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.omp/extensions/kata.js")).toHaveLength(1);
 });
 
+test("a new .roundhouse.json starts with a $10/$50 budget, and push off only in a repo with no remote, each said; a kept one is left byte for byte", async () => {
+	const budget = "✓ budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)\n", push = "✓ push: off (this repo has no remote)\n";
+	const bare = await fixture({ commit: true });
+	const r = await bare.init("--check", "true");
+	expect(r.code).toBe(0);
+	expect(JSON.parse(readFileSync(join(bare.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "true", budget: { issue: 10, run: 50 }, push: false });
+	expect(r.out).toContain(budget);
+	expect(r.out).toContain(push);
+
+	const origin = await fixture({ commit: true });
+	origin.r.config.set("remote.origin.url", "git@github.com:o/r.git");
+	const o = await origin.init("--check", "true");
+	expect(JSON.parse(readFileSync(join(origin.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "true", budget: { issue: 10, run: 50 } });
+	expect(o.out).toContain(budget);
+	expect(o.out).not.toContain("push:");
+
+	const kept = await fixture({ commit: true });
+	const mine = '{ "check": "true",\n  "push": true }';
+	writeFileSync(join(kept.repo, ".roundhouse.json"), mine);
+	const k = await kept.init();
+	expect(k.code).toBe(0);
+	expect(readFileSync(join(kept.repo, ".roundhouse.json"), "utf8")).toBe(mine);
+	expect(k.out).not.toContain("budget:");
+});
+
 test("a --worktrees that only repeats the user config's worktrees isn't written, and a rerun with it is no conflict", async () => {
 	const f = (await fixture({ commit: true }));
 	mkdirSync(join(f.w.home, ".config/roundhouse"), { recursive: true });
 	writeFileSync(join(f.w.home, ".config/roundhouse/config.json"), JSON.stringify({ worktrees: "../all-loops", clone: false, checks: { concurrent: 2 } }));
 	expect((await f.init("--check", "make test", "--worktrees", "../all-loops")).code).toBe(0);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test" });
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", budget: { issue: 10, run: 50 }, push: false });
 	expect((await f.init("--worktrees", "../all-loops")).code).toBe(0);
 	const other = (await f.init("--worktrees", "../mine"));
 	expect(other.code).toBe(1);

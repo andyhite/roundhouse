@@ -579,19 +579,19 @@ case("views: a feed alert toasts and the loop's slots land in kv past project en
 	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = ALARM, slots = 1 }, { path = KVS, slots = "x" } }, "the kv entries")
 end)
 
-case("views: Start's panel opens at the default 8 slots when the entry's slots isn't a number", function(w)
+case("views: Start's panel opens at the default 2 slots when the entry's slots isn't a number", function(w)
 	local b = malformed(w, "views_alarm_quiet", function(call)
-		return if call.cwd == KVS then { status = 0, stdout = '{"slots":8,"launch":[],"skipped":[],"inUse":[],"paused":false}' } else nil
+		return if call.cwd == KVS then { status = 0, stdout = '{"slots":2,"launch":[],"skipped":[],"inUse":[],"paused":false}' } else nil
 	end)
 	pick(b, "project " .. KVS)
 	b.press("main", "start")
 	w.flush()
 	local run = w.callsWith("--slots")[1]
-	ran(run, { "--dry-run", "--json", "--slots", "8" }, KVS, "Start's preview", 30000)
-	eq(find(b.view().main, "input", "slots " .. KVS).p.text, "8", "the slot count")
-	has(b.text("main"), "With 8 slots it would launch nothing now.", "the panel's preview")
+	ran(run, { "--dry-run", "--json", "--slots", "2" }, KVS, "Start's preview", 30000)
+	eq(find(b.view().main, "input", "slots " .. KVS).p.text, "2", "the slot count")
+	has(b.text("main"), "With 2 slots it would launch nothing now.", "the panel's preview")
 	b.press("main", "start-cancel")
-	lacks(b.text("main"), "With 8 slots", "the panel once cancelled")
+	lacks(b.text("main"), "With 2 slots", "the panel once cancelled")
 end)
 
 case("views: Add and Remove leave entries that aren't maps as they were", function(w)
@@ -631,7 +631,7 @@ local function tear(w: any): ({ string }, () -> ())
 	end
 end
 
-case("views: a torn kv.json draws the last answer stale, refuses Add and Remove writing nothing, opens Start at 8 slots, and is whole again with the next alert toasted", function(w)
+case("views: a torn kv.json draws the last answer stale, refuses Add and Remove writing nothing, opens Start at 2 slots, and is whole again with the next alert toasted", function(w)
 	local b, watcher = scene(w, { { path = ALARM }, { path = KVS } }, "views_alarm_a1")
 	w.respond(function(call)
 		return if table.find(call.argv, "--outage") then { status = 1, stderr = "no snapshot kept" } else nil
@@ -641,8 +641,8 @@ case("views: a torn kv.json draws the last answer stale, refuses Add and Remove 
 	pick(b, "project " .. KVS)
 	b.press("main", "start")
 	w.flush()
-	eq(find(b.view().main, "input", "slots " .. KVS).p.text, "8", "Start's slot count")
-	ran(w.callsWith("--slots")[1], { "--dry-run", "--json", "--slots", "8" }, KVS, "Start's preview")
+	eq(find(b.view().main, "input", "slots " .. KVS).p.text, "2", "Start's slot count")
+	ran(w.callsWith("--slots")[1], { "--dry-run", "--json", "--slots", "2" }, KVS, "Start's preview")
 	-- the next answer can't be kept: the block keeps what it drew, with the error
 	w.say(watcher, FIXTURES.views_alarm_again)
 	local outage = w.callsWith("--outage")[1]

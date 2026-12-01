@@ -915,10 +915,10 @@ case("main-b: Set up asks for the check, runs roundhouse init with it, lists wha
 	eq(runs[1].cwd, PLUGIN, "setup's directory")
 	eq(runs[1].timeout, 90000, "setup's timeout")
 	has(main(b), "Running roundhouse init…", "while it runs")
-	w.reply(runs[1], { status = 0, stdout = '{"wrote":[".roundhouse.json",".kata.toml"]}' })
+	w.reply(runs[1], { status = 0, stdout = '{"wrote":[".roundhouse.json",".kata.toml"],"notes":["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block\'s settings)","push: off (this repo has no remote)"]}' })
 	w.flush()
-	for _, t in { "roundhouse init wrote:", ".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)", "The block commits nothing." } do
-		has(main(b), t, "what init wrote")
+	for _, t in { "roundhouse init wrote:", ".roundhouse.json", ".kata.toml", "Commit them on a branch and merge it to main ", "(README › Set up a project)", "The block commits nothing.", "budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)" } do
+		has(main(b), t, "what init wrote and the defaults it chose")
 	end
 	-- the next poll says it's set up: no Set up button, the notes stay until dismissed
 	answer(w, watcher, "mainb-setup-lambda-done")

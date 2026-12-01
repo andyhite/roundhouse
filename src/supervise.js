@@ -55,11 +55,11 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 		if (d.save) { mkdirSync(state, { recursive: true, mode: 0o700 }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
 		const { save, ...answer } = d;
 		if (d.act !== "start") return { dir: p.dir, ...answer };
-		if (typeof p.session === "string" && p.session) return { dir: p.dir, ...answer, args: ["run", "--session", p.session, "--slots", String(p.slots ?? 8)] };
+		if (typeof p.session === "string" && p.session) return { dir: p.dir, ...answer, args: ["run", "--session", p.session, "--slots", String(p.slots ?? 2)] };
 		const list = await sessions();
 		if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
 		const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir, platform))));
-		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? (platform === "win32" ? win32 : posix).basename(p.dir), "--slots", String(p.slots ?? 8)] };
+		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? (platform === "win32" ? win32 : posix).basename(p.dir), "--slots", String(p.slots ?? 2)] };
 	};
 	const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message }))));
 	stdout(JSON.stringify({ now, projects: out }));

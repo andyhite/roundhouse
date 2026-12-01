@@ -20,7 +20,7 @@ describe("args", () => {
 	// Each refusal is its own: a row refused for the wrong reason (say "unknown option" for a valid flag) fails.
 	const refused = (rows) => { for (const [bad, why] of rows) expect([bad, parseArgs(bad).error]).toEqual([bad, expect.stringContaining(why)]); };
 	test("slots, stop, help; junk is refused", () => {
-		expect(parseArgs([])).toMatchObject({ slots: 8, stop: false, help: false });
+		expect(parseArgs([])).toMatchObject({ slots: 2, stop: false, help: false });
 		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
 		expect(parseArgs(["--stop"]).stop).toBe(true);
 		expect(parseArgs(["--stop", "--now"])).toMatchObject({ stop: true, now: true });
@@ -1060,7 +1060,7 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "system", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);

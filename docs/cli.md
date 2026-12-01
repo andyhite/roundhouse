@@ -34,9 +34,9 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
 | `roundhouse --version` | Print this copy's version (`plugin.toml`'s, as `doctor` reports it). An unknown command is named on stderr with the usage, exit 2. |
 | `roundhouse help` / `--help` / `-h` | Print the commands in three groups (everyday, less often, used by the plugin and sessions), each with its flags, and this copy's version. Exit 0. Bare `roundhouse` starts nothing: it points at the Roundhouse block in Tern and lists the everyday group, exit 2. |
-| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now with N slots (default: the running loop's own count, else 8), and why each other open issue is skipped. [Details](#roundhouse---dry-run). |
+| `roundhouse --dry-run [--slots N] [--json]` | What the loop would launch now with N slots (default: the running loop's own count, else 2), and why each other open issue is skipped. [Details](#roundhouse---dry-run). |
 | `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>]` | Set up the current repo (what the block's Set up runs). [Details](#roundhouse-init). |
-| `roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]` | Run a loop headless, for CI or another supervisor. Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. The model flags beat `.roundhouse.json`'s `model` (see [Models](configuration.md#models)): `--model` sets both roles, `--generator-model` and `--evaluator-model` one each, `--judge-model` the judge. The command-line parser accepts them with any other form too, where they do nothing: only `run` uses them. |
+| `roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]` | Run a loop headless, for CI or another supervisor, with N slots (2 without `--slots`). Sessions open in Tern session `<name>`; events go to `.git/roundhouse/feed.jsonl`. The model flags beat `.roundhouse.json`'s `model` (see [Models](configuration.md#models)): `--model` sets both roles, `--generator-model` and `--evaluator-model` one each, `--judge-model` the judge. The command-line parser accepts them with any other form too, where they do nothing: only `run` uses them. |
 | `roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] \| --queue]` | The role and issue the next session would take, optionally claiming it. [Details](#roundhouse-next). |
 | `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. Prints `PUSHED: <sha>`, `UNPUSHED: <sha>` with the error and the retry (`roundhouse push`), or that `push` is `false`. [Details](#roundhouse-merge). |
 | `roundhouse push` | Pushes `main` again when `roundhouse merge`'s push failed or never finished: it looks for publication records (`published/<sha>.json`) whose push is `failed` or `pending` (never `submitted`), and with none prints `Nothing to push` and exits 0. [Details](#roundhouse-push). |
@@ -149,6 +149,8 @@ With `route.judge` set it also starts the route's omp gateway to read its model 
 Changes nothing.
 
 ### `roundhouse init`
+
+A `.roundhouse.json` it creates holds the check, `"budget": { "issue": 10, "run": 50 }` and, in a repo with no git remote, `"push": false`; its report says each (`budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)`, `push: off (this repo has no remote)`), and the block's Set up notes show those lines. An existing `.roundhouse.json` is never changed.
 
 A refusal (not a git repo, kata not on PATH, an unreadable `.kata.toml`, a blank or invalid check) exits 1 and ends with what this run left on disk: `Nothing changed.` or `Left on disk: …`.
 

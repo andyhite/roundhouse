@@ -1,5 +1,6 @@
 // roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init, which writes .kata.toml and
-// .gitignore; init itself writes neither) and writes .roundhouse.json where missing. Links
+// .gitignore; init itself writes neither) and writes .roundhouse.json where missing (its check, a $10 per issue and $50 per
+// run budget, and push false in a repo with no remote; each said in its report, which src/project.js picks for the block). Links
 // .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
 // links it into each worktree) and, user-level, every prompt in prompts/: /roundhouse-next, which every session starts
 // with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
@@ -27,6 +28,8 @@ import { ownCopy, place, refreshCopy } from "./links.js";
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
 const FAILED = Symbol("failed");
+// The budget a .roundhouse.json init creates starts with (the built-in default stays no limit).
+const NEW_BUDGET = { issue: 10, run: 50 };
 
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock = fileLock, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync }) {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
@@ -93,9 +96,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		if (hasConfig) done.push(`kept ${CONFIG}`);
 		else {
-			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && opts.worktrees !== globalWorktrees && { worktrees: opts.worktrees }) }, null, "\t") + "\n");
+			// A new project starts with a spend limit, and with no push where there's nowhere to push (every landing would record a failed one).
+			const noRemote = !(await run(["git", "remote"], { cwd: here, env })).out.trim();
+			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && opts.worktrees !== globalWorktrees && { worktrees: opts.worktrees }), budget: NEW_BUDGET, ...(noRemote && { push: false }) }, null, "\t") + "\n");
 			wrote.push(CONFIG);
-			done.push(`wrote ${CONFIG} (check: ${check})`);
+			done.push(`wrote ${CONFIG} (check: ${check})`, `budget: $${NEW_BUDGET.issue} per issue, $${NEW_BUDGET.run} per run (change it in ${CONFIG} or the block's settings)`);
+			if (noRemote) done.push("push: off (this repo has no remote)");
 		}
 		let config;
 		try { config = loadConfig(here, env); } catch (e) { fail(e.message); }

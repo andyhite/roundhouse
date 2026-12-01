@@ -57,7 +57,7 @@
 -- a caret that ←/→, Home, End and a click move.
 --
 -- Start (a listed, set-up, stopped project) opens a panel in its card: the slot count (the project's
--- kv entry keeps the last one used; else 8) in a stepper field, and `roundhouse --dry-run --json` for that
+-- kv entry keeps the last one used; else 2) in a stepper field, and `roundhouse --dry-run --json` for that
 -- count, rerun on each change. Start loop keeps the count and marks the project to keep running: the host half runs its
 -- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
 -- Its row and card show it starting (Cancel start drops the mark until the loop's process is launched; from then on
@@ -1130,7 +1130,7 @@ local function setup(state: any, cx: BlockCx, dir: string, check: string)
 	state.setups[dir] = { busy = true }
 	cx:render()
 	project({ "setup", dir, "--check", trim(check) }, 90000, function(data, err)
-		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, error = err }
+		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, error = err }
 		pollNow()
 		if blocks[cx] then
 			cx:render()
@@ -1138,7 +1138,8 @@ local function setup(state: any, cx: BlockCx, dir: string, check: string)
 	end)
 end
 
--- What Set up shows in its section: init running, its error, or the files it wrote and what to do next.
+-- What Set up shows in its section: init running, its error, or the files it wrote, the defaults it chose (project setup's
+-- notes: budget, push) and what to do next.
 local function setupNotes(run: any, dir: string): { any }
 	if run.busy then
 		return { tern.ui.text(tern.ui.span("Running roundhouse init…", "muted")) }
@@ -1159,6 +1160,9 @@ local function setupNotes(run: any, dir: string): { any }
 				tern.ui.span("(README › Set up a project)", "muted"),
 				tern.ui.span(". The block commits nothing."),
 			}))
+		end
+		for _, n in run.notes or {} do
+			table.insert(nodes, tern.ui.text(tern.ui.span(n)))
 		end
 	end
 	table.insert(nodes, tern.ui.button("Dismiss", { key = "dismiss", size = "sm", variant = "quiet", actions = { click = "setup-done=" .. dir } }))
@@ -1294,14 +1298,14 @@ local function dialogOverlay(d: any): any
 	return tern.ui.node("overlay", { key = "ask", head = head, icon = icon, anchor = "top", size = "md", modal = true, foot = "layer.ask.foot", actions = { outside = "ask-cancel" } }, body)
 end
 
--- The project's last slot count (Start's, or the one its running loop ran last: see poll), else 8.
+-- The project's last slot count (Start's, or the one its running loop ran last: see poll), else 2.
 local function slotsOf(dir: string): number
 	for _, p in entries() do
 		if type(p) == "table" and p.path == dir and type(p.slots) == "number" then
 			return p.slots
 		end
 	end
-	return 8
+	return 2
 end
 
 -- Runs `roundhouse --dry-run --json` (then args) in dir for st, a Start panel's or a running loop's preview
