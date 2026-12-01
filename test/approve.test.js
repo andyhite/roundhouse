@@ -18,7 +18,8 @@ async function proposed() {
 	const fx = await fixture({}, { realGit: true });
 	const git = (...a) => gitIn(fx, ...a);
 	writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS);
-	await git("add", "AGENTS.md");
+	writeFileSync(join(fx.repo, ".kata.toml"), 'version = 1\n\n[project]\nname = "alpha"\n');
+	await git("add", "AGENTS.md", ".kata.toml");
 	await git("commit", "-q", "-m", "agents");
 	await git("branch", "g1-work");
 	await git("worktree", "add", "-q", join(fx.dir, "wt"), "g1-work");
@@ -74,7 +75,8 @@ describe("roundhouse approve", () => {
 		expect(r.out).toContain(`Applied g1's proposal to main as ${after.slice(0, 12)} (AGENTS.md)`);
 		expect(await git("rev-parse", `${after}^`)).toBe(before);
 		expect(await git("diff", "--name-only", before, after)).toBe("AGENTS.md");
-		expect(await git("log", "-1", "--format=%B", after)).toBe(`g1: apply the approved proposal to AGENTS.md\n\nProposed in g1's handoff on g1-work (${tip}); approved by human before the branch was in main (--now).`);
+		expect(await git("log", "-1", "--format=%B", after)).toBe(`chore: apply the approved change to AGENTS.md\n\nProposed in g1's handoff on g1-work (${tip}); approved by human before the branch was in main (--now).\n\nRefs: alpha#g1`);
+		expect(await git("log", "-1", "--format=%(trailers:key=Refs)", after)).toBe("Refs: alpha#g1");
 		expect(readFileSync(join(fx.repo, "AGENTS.md"), "utf8")).toContain("- roundhouse approve <id>"); // main's checkout moved with it
 		expect(await git("status", "--porcelain")).toBe("");
 		expect(records()).toMatchObject([{ id: "g1", decision: "approved", by: "human", commit: after, files: ["AGENTS.md"], branch: "g1-work", now: true }]);
@@ -192,7 +194,7 @@ describe("roundhouse approve", () => {
 		expect(r.code).toBe(0);
 		const after = await p.main();
 		expect(r.out).toContain("(.omp/x.md, .roundhouse.json, AGENTS.md)");
-		expect(await p.git("log", "-1", "--format=%s", after)).toBe("g1: apply the approved proposal to .omp/x.md, .roundhouse.json, AGENTS.md");
+		expect(await p.git("log", "-1", "--format=%s", after)).toBe("chore: apply the approved change to .omp/x.md, .roundhouse.json, AGENTS.md");
 		expect(p.records()).toMatchObject([{ decision: "approved", files: [".omp/x.md", ".roundhouse.json", "AGENTS.md"] }]);
 	});
 

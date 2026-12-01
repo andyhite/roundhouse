@@ -34,7 +34,7 @@
 // Tern restart) delivers only what came after; finalize removes it with the inbox.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
+import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, kataProject, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
 
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
 // arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
@@ -81,7 +81,7 @@ function guard(pi) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Handoff",
-		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse); with a question, also work.question, the question as a comment and needs-human. Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes AGENTS.md, .roundhouse.json or anything under .omp, the proposal is not a patch to those files alone that applies to this branch's copies, attention is needs-human without a question, or the question does not fit its shape.`,
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the label flip for your role (generator: needs-review on, needs-work off; evaluator verdict fail: the reverse); with a question, also work.question, the question as a comment and needs-human. Call it once, after committing. Refused, with nothing written, if the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes AGENTS.md, .roundhouse.json or anything under .omp, the proposal is not a patch to those files alone that applies to this branch's copies, (generator) a commit on the branch that main lacks is outside the commit shape (a Conventional Commits subject, the trailer Refs: <project>#${id}), attention is needs-human without a question, or the question does not fit its shape.`,
 		parameters: z.object({
 			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
 			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
@@ -115,6 +115,14 @@ function guard(pi) {
 			const guarded = role === "generator" && head
 				? guardedFiles(await git("diff", "--name-only", `main...${branch}`, "--", ...GUARDED) ?? "", await git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED) ?? "")
 				: [];
+			// A generator's commits main lacks, each message held to the commit shape (core commitProblems): subject,
+			// whole message, and the Refs trailers as git itself parses them (the last paragraph only).
+			const log = role === "generator" && head ? await git("log", "--format=%h%x1d%s%x1d%B%x1d%(trailers:key=Refs,valueonly,separator=%x1f)%x1e", `main..${head}`) : null;
+			const commits = (log ?? "").split("\x1e").map((r) => r.replace(/^\n/, "")).filter(Boolean).map((r) => {
+				const [sha, subject, body, refs] = r.split("\x1d");
+				return { sha, subject, body, refs: refs ? refs.split("\x1f") : [] };
+			});
+			const top = await git("rev-parse", "--show-toplevel");
 			// The proposal must parse, apply to this branch's copies (main's, as the guard keeps them) and touch only guarded files.
 			let patch = null, proposal = null;
 			if (input.proposal) {
@@ -133,6 +141,8 @@ function guard(pi) {
 				head,
 				exists: (p) => existsSync(join(ctx.cwd, p)),
 				guarded,
+				commits,
+				project: top ? kataProject(top) : null,
 				proposal,
 			});
 			if (plan.error) throw new Error(plan.error);

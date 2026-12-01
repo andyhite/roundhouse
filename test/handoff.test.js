@@ -13,13 +13,14 @@ const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 
 // change: files committed on the branch after main's tip; loose: untracked files; ignored: files git ignores (info/exclude).
-// handoff: the work.handoff kata shows (store replaces it, resetting the labels).
-async function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n" }) {
+// handoff: the work.handoff kata shows (store replaces it, resetting the labels). id: the session's issue; message: the
+// branch commit's message (main binds kata project alpha in .kata.toml).
+async function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n", id = "h1", message = `feat: two\n\nRefs: alpha#${id}` }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
-	mkdirSync(join(repo, ".evidence/h1"), { recursive: true });
-	writeFileSync(join(repo, ".evidence/h1/run.txt"), "ok");
+	mkdirSync(join(repo, `.evidence/${id}`), { recursive: true });
+	writeFileSync(join(repo, `.evidence/${id}/run.txt`), "ok");
 	mkdirSync(join(dir, "bin"));
 	const store = (h) => writeFileSync(join(dir, "show.json"), JSON.stringify({
 		issue: { status: "open", metadata: { ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
@@ -50,14 +51,15 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f,
 	await git(repo, "init", "-q", "-b", "feat");
 	writeFileSync(join(repo, "AGENTS.md"), "main\n");
 	writeFileSync(join(repo, ".roundhouse.json"), config);
-	await git(repo, "add", "AGENTS.md", ".roundhouse.json");
+	writeFileSync(join(repo, ".kata.toml"), 'version = 1\n\n[project]\nname = "alpha"\n');
+	await git(repo, "add", "AGENTS.md", ".roundhouse.json", ".kata.toml");
 	await git(repo, "commit", "-q", "-m", "one");
 	const head = await git(repo, "rev-parse", "HEAD");
 	await git(repo, "branch", "main", head);
 	const put = (files) => { for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, f)), { recursive: true }); writeFileSync(join(repo, f), text); } };
 	put(change);
 	if (Object.keys(change).length) await git(repo, "add", "--", ...Object.keys(change));
-	await git(repo, "commit", "-q", "--allow-empty", "-m", "two");
+	await git(repo, "commit", "-q", "--allow-empty", "-m", message);
 	// the kata link the loop makes under .omp is always there, excluded from git
 	appendFileSync(join(repo, ".git/info/exclude"), [".evidence", "/.omp/extensions/kata.js", ...Object.keys(ignored)].map((p) => `${p}\n`).join(""));
 	put({ ".omp/extensions/kata.js": "link", ...loose, ...ignored });
@@ -66,7 +68,7 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f,
 	// the extension reads its role and issue when it loads; none of a real session's files (ROUNDHOUSE_STATE, _INBOX, …)
 	const saved = { ...process.env };
 	for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k];
-	Object.assign(process.env, { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: role, ROUNDHOUSE_SESSION: "h1-8a1f2c3d-0000-4000-8000-000000000000" });
+	Object.assign(process.env, { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: role, ROUNDHOUSE_SESSION: `${id}-8a1f2c3d-0000-4000-8000-000000000000` });
 	const tools = [];
 	const chain = new Proxy(() => chain, { get: (_t, k) => (k === "then" ? undefined : chain) }); // a schema builder: any chain
 	const exec = async (cmd, args, { cwd }) => {
@@ -245,6 +247,52 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 		expect(saved(fx)).toBeNull();
 		expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+	});
+
+	// fqzn: every commit a generator hands off is a Conventional Commit with its issue in a Refs trailer
+	const age = "feat(block): show the queue's age";
+	test("a generator's branch whose commit is a conventional subject with the Refs trailer for its issue is accepted", async () => {
+		const fx = await fixture({ role: "generator", id: "ab12", children: [], message: `${age}\n\nRefs: alpha#ab12` });
+		await fx.run({ commit: fx.tip, acceptance: [] });
+		expect(fx.calls()[0]).toContain("meta set ab12 work.handoff");
+	});
+
+	test("a commit outside the shape is refused, naming it with the shape and how to reword it; reworded, the same handoff is accepted", async () => {
+		const cases = [
+			["alpha#ab12: show the queue's age\n\nRefs: alpha#ab12", /the subject isn't `<type>\[\(<scope>\)\]\[!\]: <description>`.*; the subject names the issue \(ab12\)/],
+			["feat: Show the queue's age.\n\nRefs: alpha#ab12", /the description starts with a capital or a space; the description ends with a period/],
+			[age, /no `Refs: alpha#ab12` trailer$/m],
+			[`${age}\n\nRefs: alpha#zz99`, /no `Refs: alpha#ab12` trailer \(it has Refs: alpha#zz99\)/],
+			[`feat(block): ${"x".repeat(80 - "feat(block): ".length)}\n\nRefs: alpha#ab12`, /the subject is 80 characters, over 72/],
+		];
+		for (const [message, why] of cases) {
+			const fx = await fixture({ role: "generator", id: "ab12", children: [], labels: ["needs-work"], message });
+			const subject = message.split("\n")[0], sha = fx.tip.slice(0, 7);
+			const err = await fx.run({ commit: fx.tip, acceptance: [] }).then(() => null, (e) => e.message);
+			expect(err).toContain(`${sha} ${subject}: `);
+			expect(err).toMatch(why);
+			expect(err).toContain("Every commit message is `<type>[(<scope>)][!]: <description>`");
+			expect(err).toContain("`git rebase -i main`, or `git commit --amend`");
+			expect(fx.calls()).toEqual([]);
+			expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+			await fx.git("commit", "-q", "--amend", "--allow-empty", "-m", `${age}\n\nRefs: alpha#ab12`);
+			await fx.run({ commit: await fx.git("rev-parse", "HEAD"), acceptance: [] });
+			expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
+		}
+	});
+
+	test("a breaking change needs its BREAKING CHANGE paragraph; a commit serving several issues may name each", async () => {
+		const fx = await fixture({ role: "generator", id: "ab12", children: [], message: `feat(merge)!: drop --force\n\nRefs: alpha#ab12` });
+		await expect(fx.run({ commit: fx.tip, acceptance: [] })).rejects.toThrow(/`!` needs a `BREAKING CHANGE: <what breaks>` paragraph/);
+		await fx.git("commit", "-q", "--amend", "--allow-empty", "-m", "feat(merge)!: drop --force\n\nBREAKING CHANGE: merge no longer takes --force.\n\nRefs: alpha#cd34\nRefs: alpha#ab12");
+		await fx.run({ commit: await fx.git("rev-parse", "HEAD"), acceptance: [] });
+		expect(fx.calls()[0]).toContain("work.handoff");
+	});
+
+	test("an evaluator's handoff doesn't check the commits: it publishes what the generator handed off", async () => {
+		const fx = await fixture({ role: "evaluator", labels: ["needs-review"], message: "WIP." });
+		await fx.run({ commit: fx.tip, verdict: "fail" });
+		expect(fx.calls()[0]).toContain("work.handoff");
 	});
 });
 

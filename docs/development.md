@@ -8,6 +8,18 @@ roundhouse verify
 bun test/check.js test/tern-plugin-smoke.test.js   # the one real-Tern test: after a styles.css, plugin.toml or view-layout change
 ```
 
+Commits on `main` are Conventional Commits with the kata issue in a trailer, the shape every loop session writes (the session prompt's first rule) and `roundhouse approve` uses:
+
+```
+<type>[(<scope>)][!]: <description>
+
+[body]
+
+Refs: <kata project>#<issue id>
+```
+
+`type` is one of `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`; `scope` is optional, one lowercase word for the area (`block`, `merge`, `doctor`). The description says what is true after the commit, starts lowercase, has no trailing period, and the whole subject is at most 72 characters with no issue id in it. `Refs:` is a git trailer in the last paragraph, with the real kata project name (`Refs: roundhouse#3cd4`), one line per issue the commit serves. `!` after the type or scope marks a change that breaks a documented command, config key or file format, and the body then has a `BREAKING CHANGE: <what breaks>` paragraph. A managed generator's handoff is refused while its branch has a commit `main` lacks outside this shape ([The handoff tool](loop.md#the-handoff-tool)).
+
 A full check runs the Tern smoke test (`test/tern-plugin-smoke.test.js`, the check's one real Tern: one `tern daemon` and one `tern serve`, through `test/tern-harness.js`) in a `bun test` process of its own and the Luau plugin cases (`test/luau/run.js`, no Tern) as a group of their own, both beside one `bun test --parallel=N` of every other file: N workers, half the cores up to 4, each file in one. Any of them failing fails the check; its closing `check:` lines give each group's own run time (a failed group's with its failing tests and their errors), then the total. `ROUNDHOUSE_TEST_PARALLEL=N` sets N; `ROUNDHOUSE_TEST_PARALLEL=1 bun test/check.js` runs every `bun test` file serially in one `bun test`, as before, beside the Luau cases. Arguments pass through to a single `bun test --no-orphans --timeout 60000`, so `bun test/check.js test/cli.test.js` checks one file under the same guard.
 
 The smoke test keeps only what the fake SDK can't show: `tern plugin install` of a copy of the package loads it ready with its block and its tool, and the block draws each view (the Overview's Projects, with a second, stopped project and alpha's main failing, and Needs you, a project's Sessions, Needs you, Queue, Recent and Feed, each Needs you with a question and then a proposal selected beside its list, and Stop's confirm modal) at an ordinary and a narrow width, a shot of each (`TERN_SHOTS=<dir>` keeps them), with no head-row (filter segments too), inbox-item or confirm-modal button outside its region or its label outside the button. The precheck starts no Tern (it leaves out `test/tern-plugin*.test.js`), so a change to `styles.css`, `plugin.toml` or the layout of the view tree (`host.luau`'s `view`: rows, buttons, what the head row and the strips hold) must run `bun test/check.js test/tern-plugin-smoke.test.js` before handoff; it takes about 20 s.

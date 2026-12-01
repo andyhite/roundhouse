@@ -110,7 +110,7 @@ A running loop runs the same reconcile itself, at startup and every `source.ever
 
 ### `roundhouse approve`
 
-It first reads the paths the patch itself touches (both sides of a rename) and refuses (exit 1, `--now` too) naming any outside `AGENTS.md`, `.roundhouse.json` and `.omp`, changing nothing and keeping the proposal; the commit message and summary list those paths.
+It first reads the paths the patch itself touches (both sides of a rename) and refuses (exit 1, `--now` too) naming any outside `AGENTS.md`, `.roundhouse.json` and `.omp`, changing nothing and keeping the proposal; the commit message (`chore: apply the approved change to <paths>`, with the trailer `Refs: <project>#<id>` for the proposal's issue, the project being `.kata.toml`'s) and summary list those paths.
 
 A patch that no longer applies changes nothing and names the file and hunk.
 

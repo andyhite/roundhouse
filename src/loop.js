@@ -62,7 +62,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, WORKING, localTime, usageLimitOf } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -736,8 +736,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		};
 		const envFile = runEnvFile(rec.configFile);
 		atomicWrite(envFile, JSON.stringify(vars));
+		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>.
+		const project = kataProject(root);
 		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}`], tool);
+			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}${project ? ` ${project}` : ""}`], tool);
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;

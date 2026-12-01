@@ -27,6 +27,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		const repo = join(dir, "repo"), common = join(repo, ".git"), fake = join(dir, "fake");
 		for (const d of [common, fake, join(fake, "tabs")]) mkdirSync(d, { recursive: true });
 		writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		writeFileSync(join(repo, ".kata.toml"), 'version = 1\n\n[project]\nname = "alpha"\n');
 		writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} } } }));
 		const env = { FAKE_DIR: fake, PATH: "/nonexistent", HOME: dir }; // HOME: the person's user config must not route this loop
 		const sha = "a".repeat(40), calls = [], unknown = [];
@@ -99,7 +100,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 
 		await advance("g1's launch", () => command !== null && finish !== null);
 		expect(issue()).toMatchObject({ owner: "generator", labels: ["generating"] });
-		expect(command.at(-1)).toBe("/roundhouse-next generator g1"); // omp's last argument, as the tab's program
+		expect(command.at(-1)).toBe("/roundhouse-next generator g1 alpha"); // omp's last argument, as the tab's program; alpha: .kata.toml's project
 		expect(command[0]).toBe("env");
 		expect(handle.state().running).toMatchObject([{ id: "g1", role: "generator", state: "running", tab: "101" }]);
 		expect(statSync(join(common, "roundhouse")).mode & 0o777).toBe(0o700); // a fresh start: its state is this user's alone

@@ -1,12 +1,12 @@
 ---
 description: Start a build session; picks the role and the issue from kata
-argument-hint: "[role issue]"
+argument-hint: "[role issue [project]]"
 ---
 {% if args[0] %}
 {% if args[1] %}
 You are the **$1** for kata issue `$2`, in a session roundhouse started and will finalize. Below, `<id>` means `$2`.
 {% else %}
-Usage: `/roundhouse-next` alone starts a manual session; `/roundhouse-next <generator|evaluator> <issue-id>` is for sessions roundhouse launches. This one has a role (`$1`) and no issue id. Tell the human that usage and stop: claim nothing, run no other command, read nothing else.
+Usage: `/roundhouse-next` alone starts a manual session; `/roundhouse-next <generator|evaluator> <issue-id> [<kata project>]` is for sessions roundhouse launches. This one has a role (`$1`) and no issue id. Tell the human that usage and stop: claim nothing, run no other command, read nothing else.
 {% endif %}
 {% else %}
 You are starting a manual build session: one issue, in one role (generator or evaluator) that `roundhouse next --claim` picks.
@@ -64,7 +64,31 @@ NEVER change `AGENTS.md`, `.roundhouse.json` or anything under `.omp` (committed
 
 ## Rules
 
-1. Commit messages name the kata issue, for example `project#abc4`.
+1. Every commit message has one shape, Conventional Commits with the issue in a trailer:
+
+   ```
+   <type>[(<scope>)][!]: <description>
+
+   [body]
+
+   Refs: <kata project>#<issue id>
+   ```
+
+   - `type` is one of `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`. `scope` is optional: one lowercase word for the area (`block`, `merge`, `doctor`).
+   - `description` says what is true after the commit, starts lowercase and has no trailing period. The whole subject is at most 72 characters and holds no issue id.
+   - `Refs:` is a git trailer in the last paragraph naming the issue with the kata project's real name{% if args[2] %} (`$3`){% else %} (`[project] name` in `.kata.toml`){% endif %}. A commit that serves several issues has one `Refs:` line each.
+   - `!` after the type or scope marks a change that breaks a documented command, config key or file format; the body then has a `BREAKING CHANGE: <what breaks>` paragraph.
+{% if args[2] %}
+   This session's commits end with `Refs: $3#$2`, for example:
+
+   ```
+   fix(merge): refuse a branch whose check changed
+
+   Refs: $3#$2
+   ```
+{% endif %}{% if args[0] == "generator" %}
+   The `handoff` tool refuses a branch with a commit `main` lacks outside this shape: reword it (`git rebase -i main`, or `git commit --amend` for the last one).
+{% endif %}
 2. The decision rule: make technical decisions yourself, and comment what you decided and why. Technical decisions include:
    - code structure, libraries and APIs, and how to test
    - reorganizing work in kata: `kata edit <id> --parent <ref>`, `--blocks`, or a new issue for groundwork several issues need, as a blocker (`--blocks`)

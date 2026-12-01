@@ -19,9 +19,9 @@
 // names: on Windows a patch's path may use either separator), returns the exit code (0 done, 1 refused or failed, 2 usage).
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runCommand } from "./command.js";
-import { GUARDED, guardedPath, normalizeShow, proposalsDir, readJson } from "./core.js";
+import { GUARDED, guardedPath, kataProject, normalizeShow, proposalsDir, readJson } from "./core.js";
 
 const usage = "usage: roundhouse approve <id> [--now] | roundhouse approve <id> --reject -m <why>";
 const FAILED = Symbol("failed");
@@ -131,7 +131,10 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (!landed) fail(`${id}'s branch ${branch ?? "(none recorded)"} isn't in main yet, so its proposal (${files.join(", ")}) waits: approve it once the branch has landed, or now with --now. Nothing changed.`);
 		}
 
-		const message = `${id}: apply the approved proposal to ${files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${rest[0] === "--now" ? " before the branch was in main (--now)" : ""}.`;
+		// The commit shape a session's commits have (prompts/roundhouse-next.md): Conventional Commits, the issue in the
+		// Refs trailer, named with the kata project the main checkout is bound to.
+		const project = kataProject(dirname(common));
+		const message = `chore: apply the approved change to ${files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${rest[0] === "--now" ? " before the branch was in main (--now)" : ""}.\n\nRefs: ${project ? `${project}#` : ""}${id}`;
 		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: `roundhouse approve ${id}`, stage: async (index, base) => {
 			const applied = await run(["git", "apply", "--cached", patchFile], index);
 			if (applied.code) {

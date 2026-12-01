@@ -113,7 +113,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		return tied;
 	}
 	// The model's answer for a landing (its text, for readLanding): the landed issue with its handoff, its evaluator's
-	// last comments and its commits (those whose message names it, as the session prompt asks), and the tied issues.
+	// last comments and its commits (those whose message names it, the Refs: trailer a session writes included), and the tied issues.
 	async function askLanding(shown, sha, dependents) {
 		const i = shown.issue, id = i.short_id, handoff = i.metadata?.["work.handoff"] ?? null;
 		const log = await run(["git", "log", "-n", "20", "--stat=120", "--format=%h %s%n%b", "-E", `--grep=(^|[^[:alnum:]])${id}($|[^[:alnum:]])`, sha]);

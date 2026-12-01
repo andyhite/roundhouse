@@ -1638,16 +1638,48 @@ export function handoffRefusal(id, start, shown) {
 		: "still has the work.handoff an earlier session wrote";
 	return `roundhouse: ${id} ${why}. Before ending, call the handoff tool: it records work.handoff, work.attention and the labels in one checked call.`;
 }
+// The kata project a checkout is bound to: .kata.toml's [project] name in dir (kata finds its project from there), or null.
+export function kataProject(dir) {
+	try { return Bun.TOML.parse(readFileSync(join(dir, ".kata.toml"), "utf8")).project?.name || null; } catch { return null; }
+}
+// The one shape of a loop session's commit message (prompts/roundhouse-next.md, Rules), as the handoff tool names it.
+export const COMMIT_TYPES = ["feat", "fix", "docs", "test", "refactor", "perf", "ci", "chore"];
+export const commitShape = (ref) => `\`<type>[(<scope>)][!]: <description>\`, a blank line, an optional body, then the trailer \`Refs: ${ref}\` in the last paragraph. type is one of ${COMMIT_TYPES.join(", ")}; scope is one lowercase word; description starts lowercase, has no trailing period and no issue id, and the whole subject is at most 72 characters; \`!\` marks a breaking change and needs a \`BREAKING CHANGE: <what breaks>\` paragraph in the body`;
+// Why each commit in commits is outside that shape for issue id of kata project (null: unknown, then any project's
+// <name>#<id> but the placeholder `project` counts), one "<sha> <subject>: <reasons>" line each; [] when all are in it.
+// commits: [{ sha (short), subject, body (the whole message), refs (its Refs trailers' values, as git parses them) }].
+export function commitProblems(commits, project, id) {
+	const head = new RegExp(`^(?:${COMMIT_TYPES.join("|")})(?:\\([a-z][a-z0-9-]*\\))?(!?): (.*)$`);
+	const named = new RegExp(`(^|[^A-Za-z0-9])${id}($|[^A-Za-z0-9])`);
+	const ours = (r) => (project ? r === `${project}#${id}` : r.endsWith(`#${id}`) && !r.startsWith("project#"));
+	const out = [];
+	for (const { sha, subject, body, refs } of commits) {
+		const why = [], m = head.exec(subject);
+		if (!m) why.push(`the subject isn't \`<type>[(<scope>)][!]: <description>\` with a type of ${COMMIT_TYPES.join(", ")}`);
+		else {
+			if (!/^[^A-Z\s]/.test(m[2])) why.push("the description starts with a capital or a space");
+			if (/\.$/.test(m[2])) why.push("the description ends with a period");
+			if (m[1] && !/^BREAKING CHANGE: \S/m.test(body)) why.push("`!` needs a `BREAKING CHANGE: <what breaks>` paragraph in the body");
+		}
+		if (subject.length > 72) why.push(`the subject is ${subject.length} characters, over 72`);
+		if (named.test(subject)) why.push(`the subject names the issue (${id}); it goes in the Refs: trailer`);
+		if (!refs.some((r) => ours(r.trim()))) why.push(`no \`Refs: ${project ?? "<project>"}#${id}\` trailer${refs.length ? ` (it has ${refs.map((r) => `Refs: ${r.trim()}`).join(", ")})` : ""}`);
+		if (why.length) out.push(`${sha} ${subject}: ${why.join("; ")}`);
+	}
+	return out;
+}
 // The handoff tool (omp/one-shot.js): what to write for a session's outcome, or the reasons it can't be written yet.
 // input is the tool's parameters; commit is input.commit resolved to a full sha (null: no such commit) and head is the
 // tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
 // unless every check passes. guarded: the guarded files the branch changes (guardedFiles); a generator's handoff with any
-// is refused. proposal (input.proposal given): { files: what the patch changes, error: why git can't read or apply it,
+// is refused. commits (generator): the branch's commits main lacks, as commitProblems takes them, with project the kata
+// project's name; a generator's handoff with one outside the commit shape is refused, naming each. proposal
+// (input.proposal given): { files: what the patch changes, error: why git can't read or apply it,
 // or null }; a patch that changes anything but guarded files is refused. question (input.question): what the session
 // leaves for a person (questionProblems' shape), and the one way attention becomes needs-human: it's stored as
 // work.question with by and at (now, an ISO time), posted as questionText and labelled needs-human. writes are `kata`
 // argument lists, run in order: the handoff first, the label flip last.
-export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], proposal = null, now = new Date().toISOString() }) {
+export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], commits = [], project = null, proposal = null, now = new Date().toISOString() }) {
 	const snap = snapshot(shown), bad = [];
 	const { acceptance, evidence, blocker = null, message, verdict, question = null } = input;
 	const attention = input.attention ?? (question ? "needs-human" : blocker ? "stuck" : "ok");
@@ -1664,6 +1696,8 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
 	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
 	if (role === "generator" && guarded.length) bad.push(`work.branch ${snap.branch} changes ${guarded.join(", ")}: what the evaluator loads or trusts is not the generator's to write, so no evaluator would be launched. Restore ${guarded.length === 1 ? "it" : "them"} to main's (\`git checkout main -- <path>\`, or delete a file main lacks), commit, and propose the change instead: a patch (\`git diff\` output) passed as this tool's \`proposal\`, which the human approves onto main`);
+	const reword = role === "generator" ? commitProblems(commits, project, id) : [];
+	if (reword.length) bad.push(`work.branch ${snap.branch} has ${reword.length === 1 ? "a commit" : "commits"} main lacks outside the commit shape:\n  ${reword.join("\n  ")}\n  Every commit message is ${commitShape(`${project ?? "<project>"}#${id}`)}. Reword ${reword.length === 1 ? "it" : "them"} (\`git rebase -i main\`, or \`git commit --amend\` for the last one), then call handoff again with the new head`);
 	if (proposal?.error) bad.push(`proposal ${input.proposal}: ${proposal.error}`);
 	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);

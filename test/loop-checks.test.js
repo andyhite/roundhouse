@@ -895,6 +895,24 @@ describe("after a landing", () => {
 		expect(Object.values(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/landings.json"), "utf8")).landings)).toEqual([expect.objectContaining({ id: "g1", sha, state: "checked", tied })]);
 	}, 60_000);
 
+	test("an issue its commit names only in the Refs trailer, not the subject, has that commit given to the model", async () => {
+		const fx = await fixture();
+		writeFileSync(join(fx.repo, "check.txt"), "bun test/check.js\n");
+		await gitIn(fx, "add", "-A");
+		await gitIn(fx, "commit", "-q", "-m", "feat(check): rename the check", "-m", "Refs: roundhouse#g1");
+		writeFileSync(join(fx.repo, "other.txt"), "g12\n");
+		await gitIn(fx, "add", "-A");
+		await gitIn(fx, "commit", "-q", "-m", "fix: something else", "-m", "Refs: roundhouse#g12");
+		const sha = await landing(fx, [dep("b1", { owner: "human" })], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "b1" }] }));
+		answer(fx, [{ id: "b1", verdict: "holds" }]);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(asked(fx)[0].landed.commits).toMatch(/^[0-9a-f]{7} feat\(check\): rename the check\nRefs: roundhouse#g1\n\n\n check\.txt \| 1 \+\n 1 file changed, 1 insertion\(\+\)$/);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a tied issue whose plan changed has its body and acceptance entries edited and one comment saying what and why; one whose plan holds is left alone", async () => {
 		const fx = await fixture();
 		const sha = await landing(fx, [

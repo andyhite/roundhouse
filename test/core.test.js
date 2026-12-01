@@ -2121,6 +2121,39 @@ describe("session prompt", () => {
 		expect(rule).toContain("pass that file as the `handoff` tool's `proposal`");
 		expect(prompt.slice(prompt.indexOf("## Evaluator"))).not.toContain("NEVER change `AGENTS.md`");
 	});
+	// fqzn: omp's rendering of `/roundhouse-next generator ab12 alpha` (positional $N, then {% if %} on args), enough of
+	// its template language for this prompt: the commit rule's example is the session's own Refs line, never a placeholder.
+	const render = (args) => {
+		const text = prompt.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/\$(\d)/g, (_, n) => args[n - 1] ?? "");
+		const holds = (c) => {
+			const m = /^(not )?args\[(\d)\](?: (==|!=) "(\w+)")?$/.exec(c.trim());
+			if (!m) throw new Error(`unknown condition ${c}`);
+			const v = args[Number(m[2])];
+			const r = m[3] === "==" ? v === m[4] : m[3] === "!=" ? v !== m[4] : Boolean(v);
+			return m[1] ? !r : r;
+		};
+		const out = [], stack = [];
+		for (const part of text.split(/(\{% (?:if [^%]+|else|endif) %\})/)) {
+			const tag = /^\{% (if ([^%]+)|else|endif) %\}$/.exec(part);
+			const on = stack.every((s) => s.on);
+			if (!tag) { if (on) out.push(part); continue; }
+			if (tag[2]) stack.push({ on: holds(tag[2]) });
+			else if (tag[1] === "else") stack.at(-1).on = !stack.at(-1).on;
+			else stack.pop();
+		}
+		expect(stack).toEqual([]);
+		return out.join("");
+	};
+	test("the generator prompt for issue ab12 of project alpha states the commit shape with its own Refs: alpha#ab12, and no project#", () => {
+		const rendered = render(["generator", "ab12", "alpha"]);
+		expect(rendered).toContain("Refs: alpha#ab12");
+		expect(rendered).toContain("<type>[(<scope>)][!]: <description>");
+		expect(rendered).toContain("The `handoff` tool refuses a branch with a commit `main` lacks outside this shape");
+		expect(rendered).not.toContain("project#");
+		expect(rendered).not.toMatch(/\{%|\$\d/);
+		for (const r of [render(["evaluator", "ab12", "alpha"]), render([])]) expect(r).not.toContain("project#");
+		expect(render([])).not.toContain("The `handoff` tool refuses a branch");
+	});
 });
 
 // Direct tests of the core functions the loop's decisions rest on, each against its header's documented cases.
