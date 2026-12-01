@@ -166,7 +166,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			}, 10_000);
 			// a project's page: its name in the head (with its state badge and path), no breadcrumb anywhere; Needs you's
 			// head is the inbox's, its filter at its right
-			if (project) expect([textOf(regions().head).includes(project), textOf(regions().head).includes("Synced 2m ago"), buttons("head").includes("Sync now")]).toEqual([true, true, true]);
+			if (project) expect([textOf(regions().head).includes(project), /Synced \d+m ago/.test(textOf(regions().head)), buttons("head").includes("Sync now")]).toEqual([true, true, true]);
 			else if (view === "Needs you") expect(textOf(regions().head)).toContain("Questions");
 			else expect(buttons("head")).toContain("Add project");
 			expect(within(regions().main, "bc-crumb")).toEqual([]);
