@@ -204,6 +204,22 @@ decision("a wait is bounded: giving up runs nothing, exits 75 naming the live ho
 	expect(r.order).toEqual(bothWays(["a", "d"]));
 });
 
+// The holder is in another repo of the machine-scope line, with a long checks.timeout, so its own timeout never frees the slot first.
+decision("a wait's default bound follows checks.timeout: max(1800 s, 1.5 × it); the env var and --timeout still win", async () => {
+	const w = verifyWorld(), line = { scope: "machine", concurrent: 1 };
+	const holder = w.repo({ check: "the check", checks: { ...line, timeout: 100_000 } }), h = await holding(w, holder, "h");
+	for (const [timeout, wait, extra] of [[2400, 3600, {}], [1200, 1800, {}], [2400, 60, { env: { ROUNDHOUSE_VERIFY_TIMEOUT: "60" } }], [2400, 7, { args: ["--for", "t", "--timeout", "7"] }]]) {
+		const r = w.repo({ check: "the check", checks: { ...line, timeout } }), asked = w.clock.now();
+		const b = w.verify(r, "b", extra);
+		await w.pass(wait * 1000 - 1000);
+		expect(b.code).toBeUndefined(); // still waiting a second before its bound
+		expect(await w.ended(b)).toBe(75);
+		expect(w.clock.now() - asked).toBe(wait * 1000);
+		expect(b.err).toContain(`gave up after ${wait}s waiting for verification`);
+	}
+	await drain(w, holder, [h]);
+});
+
 decision("cancelling a wait ends it at once and clears it; cancelling the holder signals its command, which keeps the lock until it exits", async () => {
 	const w = verifyWorld(), r = w.repo(), a = await holding(w, r, "a", { stubborn: true }); // a's command traps TERM and cleans up first
 	const b = w.verify(r, "b");

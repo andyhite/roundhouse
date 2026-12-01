@@ -384,6 +384,10 @@ export function takeSignals(statusDir, run) {
 // timeout (seconds, default 1200) ends a check that runs longer: verify TERMs then KILLs its process group. A project with a
 // longer check raises it (the longest full check recorded here ran 676 s). There is no way to switch it off.
 export const CHECKS = { concurrent: 1, scope: "repo", timeout: 1200 };
+// How long a waiter waits when no env var or --timeout says: a verify for a check slot gives up after 1.5 check timeouts
+// (never under 1800 s), a merge for the publish lock after that plus one more check timeout, the holder's whole check.
+export const verifyWait = (checks) => Math.max(1800, Math.ceil(1.5 * checks.timeout));
+export const mergeWait = (checks) => verifyWait(checks) + checks.timeout;
 export function checksProblem(v) {
 	if (v === undefined) return null;
 	if (!v || typeof v !== "object" || Array.isArray(v)) return "checks must be an object with concurrent, scope and timeout";
@@ -406,7 +410,7 @@ export const repoName = (common) => basename(dirname(common));
 // The queue's ranks, lowest first: a merge's check (landing is what finishes work) and a main check while main is
 // recorded failing (the ticket says so: repair; admission is narrowed to the repair issue until it passes, so every
 // minute it waits is idle slots); then session checks, with a main check that has waited MAIN_CHECK_PATIENCE, which takes
-// its arrival place among them (bounded under verify's own 1800 s wait, after which the loop would start a new wait);
+// its arrival place among them (bounded under verify's own wait, 1800 s at least, after which the loop would start a new wait);
 // last, a main check that hasn't, since it only confirms what already landed and only the newest tip matters.
 // A rank-1 waiter that MERGE_BUMPS merges have started ahead of since it asked (its ticket's bumped, which its verify
 // counts) takes its arrival place among the merges, so back-to-back merges can't starve it.

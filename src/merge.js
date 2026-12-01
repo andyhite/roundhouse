@@ -55,8 +55,8 @@
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the evaluating issue `kata list` shows
 // with work.branch <branch>; a human's run has none of these checks.
-// Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default 3600: the holder's whole check,
-// including its own wait for the verification lock). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
+// Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
+// checks.timeout, 3000 with the default 1200: the holder's whole check, including its own wait for the verification slot). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
 // 120): then its process group is stopped and the push recorded failed.
 // Output: usage and the managed-session refusals on stderr; every other line on stdout. Exit: 0 published (pushed
 // or not), submitted or already published, 1 refused or failed, 2 usage, 130 a signal.
@@ -80,7 +80,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { lockTool, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
+import { CHECKS, committedChecks, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
 import { fileLock, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -330,8 +330,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (!stale && (await git(root, "diff", "--quiet", base, sha, "--", ".roundhouse.json")).code) fail(`${branch} changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.`);
 	};
 
-	const timeout = env.ROUNDHOUSE_MERGE_LOCK_TIMEOUT || "3600";
-	if (!/^\d+$/.test(timeout)) fail(`ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got '${timeout}'.`);
+	const lockTimeout = env.ROUNDHOUSE_MERGE_LOCK_TIMEOUT || null;
+	if (lockTimeout !== null && !/^\d+$/.test(lockTimeout)) fail(`ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got '${lockTimeout}'.`);
 	const pushTo = env.ROUNDHOUSE_PUSH_TIMEOUT || "120";
 	if (!/^\d+$/.test(pushTo) || pushTo === "0") fail(`ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '${pushTo}'.`);
 
@@ -368,8 +368,11 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		return r;
 	};
 
+	const first = await policyAt(base);
+	// No env var: the lock wait follows checks.timeout, as verify's does (a problem in checks is verify's to report).
+	const timeout = lockTimeout ?? String(mergeWait(committedChecks(first.checks, env).checks ?? CHECKS));
 	// publish "pr": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
-	if ((await policyAt(base)).publish === "pr") {
+	if (first.publish === "pr") {
 		// Never discard what someone else pushed to the branch: read its remote head first. A head this repository lacks
 		// is theirs (an earlier version of this work, from before a rebase, is always here): refuse. Otherwise the push
 		// holds a lease on exactly that head (empty: the branch must not exist yet), so a push in between fails it.

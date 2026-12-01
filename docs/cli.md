@@ -233,8 +233,8 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 | `ROUNDHOUSE_INBOX` | the loop: `.git/roundhouse/runs/<run>.inbox.jsonl` | written by the loop, read by `omp/one-shot.js` | Lines the loop tells the session (for instance to stop and hand off), delivered once each. |
 | `ROUNDHOUSE_ASK_TIMEOUT` | the loop, from `ask.timeoutSeconds` | the session prompt | Seconds the session's `ask` waits for you; `0` skips the ask. |
 | `ROUNDHOUSE_SUBAGENT_MODEL` | the loop, when `route.subagents` is set | `omp/one-shot.js` | The selector every subagent of the session runs on. |
-| `ROUNDHOUSE_VERIFY_TIMEOUT` | you | `roundhouse verify`, `roundhouse merge` | Seconds to wait for a verification slot (1800 by default); `verify --timeout` overrides it. |
-| `ROUNDHOUSE_MERGE_LOCK_TIMEOUT`, `ROUNDHOUSE_PUSH_TIMEOUT` | you | `roundhouse merge`, `roundhouse push` | Seconds to wait for the publish lock (3600, merge only) and to let the push run (120). |
+| `ROUNDHOUSE_VERIFY_TIMEOUT` | you | `roundhouse verify`, `roundhouse merge` | Seconds to wait for a verification slot (default `max(1800, 1.5 × checks.timeout)`: 1800 with the default `checks.timeout`); `verify --timeout` overrides it. |
+| `ROUNDHOUSE_MERGE_LOCK_TIMEOUT`, `ROUNDHOUSE_PUSH_TIMEOUT` | you | `roundhouse merge`, `roundhouse push` | Seconds to wait for the publish lock (default that verification wait plus `checks.timeout`: 3000 with the default `checks.timeout`; merge only) and to let the push run (120). |
 | `ROUNDHOUSE_NOW` | tests | `roundhouse tower` | A fixed clock in epoch milliseconds that the block's ages are drawn against. |
 | `TERN_PLUGIN_DATA` | Tern: the plugin's data directory | `roundhouse tower` | Where the tower keeps each repo's last clean status read (`tower.json`). Without it nothing is kept between refreshes. |
 | `ROUNDHOUSE_TIME_SCALE`, `ROUNDHOUSE_DEADLINE_SCALE`, `ROUNDHOUSE_ROUNDS`, `ROUNDHOUSE_TEST_PARALLEL` | tests | the loop, the plugin, `roundhouse tower`, `test/check.js` | Test harness knobs: see [Development](development.md). |

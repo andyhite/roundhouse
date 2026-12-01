@@ -348,7 +348,7 @@ decision("a merge based on main, started while another checks, waits for the loc
 	const since = stamp(w);
 	const b = w.merge(mergeOf(w, sha2, "feat2"));
 	await waiting(w, b);
-	expect(b.stdout).toBe(`Waiting up to 3600s for the publish lock, held by merge feat at ${w.sha} (pid ${a.pid}, since ${since}).\n`);
+	expect(b.stdout).toBe(`Waiting up to 3000s for the publish lock, held by merge feat at ${w.sha} (pid ${a.pid}, since ${since}).\n`);
 	for (let i = 0; i < 25; i++) w.clock.next(); // 5 s of asking again
 	await w.until("a moment", () => true);
 	expect([b.code, b.checks.length]).toEqual([undefined, 0]); // b's check hasn't started beside a's
@@ -532,6 +532,28 @@ decision("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE
 	const b = await w.publish(mergeOf(w, sha2, "feat2"), { env: { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "1" } });
 	expect(w.clock.now() - t0).toBe(1000);
 	expect([b.code, b.stdout]).toEqual([1, `Waiting up to 1s for the publish lock, held by ${holder}.\nStopping: timed out after 1s waiting for the publish lock, held by ${holder}; main untouched. Retry once it has landed or given up.\n`]);
+	expect(b.checks).toEqual([]);
+	expect(w.refs.get("main")).toBe(before);
+	check.exit(0);
+	expect((await w.ended(a)).code).toBe(0);
+});
+
+decision("without ROUNDHOUSE_MERGE_LOCK_TIMEOUT the publish-lock wait is max(1800, 1.5 × checks.timeout) + checks.timeout: 6000 s at 2400, not 3600", async () => {
+	const w = mergeWorld({ config: { check: "scripts/check", push: false, checks: { timeout: 2400 } } });
+	holding(w);
+	const sha2 = second(w, w.sha), before = w.refs.get("main");
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const t0 = w.clock.now(), b = w.merge(mergeOf(w, sha2, "feat2"));
+	await waiting(w, b);
+	expect(b.stdout).toStartWith("Waiting up to 6000s for the publish lock");
+	let over = false;
+	w.clock.setTimeout(() => { over = true; }, 3_601_000); // past the old 3600 s bound
+	await w.until("3601 s to pass", () => over);
+	expect(b.code).toBeUndefined();
+	await w.ended(b);
+	expect([w.clock.now() - t0, b.code]).toEqual([6_000_000, 1]);
+	expect(b.stdout).toContain("timed out after 6000s waiting for the publish lock");
 	expect(b.checks).toEqual([]);
 	expect(w.refs.get("main")).toBe(before);
 	check.exit(0);

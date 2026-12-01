@@ -42,7 +42,7 @@
 // status --json reports the live ones, the waits in line order with their positions, through verifyState in
 // src/core.js, and the Roundhouse block shows them. The hold ends as the check exits: the holder file goes and the
 // slot is released before the result is recorded. --for names it (default: the issue of $ROUNDHOUSE_SESSION,
-// else the checkout's folder). The wait is bounded: --timeout, else $ROUNDHOUSE_VERIFY_TIMEOUT, else 1800 s; giving
+// else the checkout's folder). The wait is bounded: --timeout, else $ROUNDHOUSE_VERIFY_TIMEOUT, else max(1800, 1.5 × checks.timeout) s; giving
 // up runs nothing and exits 75 naming the holders. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a
 // running command is sent the signal and the slot is kept until it exits. Every exit removes this process's own
 // ticket and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
@@ -86,7 +86,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { appendFeed, atomicWrite, committedChecks, findShell, inLine, lockTool, MAIN_CHECK, NO_SHELL, noLockTool, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, SHELL_NEXT, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "./core.js";
+import { appendFeed, atomicWrite, committedChecks, findShell, inLine, lockTool, MAIN_CHECK, NO_SHELL, noLockTool, pidAlive, precheckDir, readJson, readJsonSafe, repoName, sessionIssue, SHELL_NEXT, staleTicket, TICKET_BEAT, TIMES_CAP, timesFile, verifyDir, verifyHeld, verifyHolder, verifyState, verifyWait } from "./core.js";
 
 const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]";
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -231,7 +231,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	handle.cleanups.push(() => { for (const t of timers) clock.clearTimeout(t); });
 	const after = (fn, n) => { const t = clock.setTimeout(() => { timers.delete(t); if (!gone()) fn(); }, n); timers.add(t); };
 
-	let label = null, timeout = env.ROUNDHOUSE_VERIFY_TIMEOUT || "1800", fresh = false, fromMain = false, wantPre = false, command = false;
+	let label = null, timeout = env.ROUNDHOUSE_VERIFY_TIMEOUT || null, fresh = false, fromMain = false, wantPre = false, command = false;
 	for (let a = argv.slice(1), i = 0; i < a.length; i++) {
 		if (a[i] === "--for" && i + 1 < a.length) label = a[++i];
 		else if (a[i] === "--timeout" && i + 1 < a.length) timeout = a[++i];
@@ -243,7 +243,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		else die(`roundhouse verify: unknown argument '${a[i]}'; ${usage}; nothing ran.`, 2);
 	}
 	if (fromMain && wantPre) die(`roundhouse verify: --pre runs HEAD's precheck, --main main's check: not both. ${usage}; nothing ran.`, 2);
-	if (!/^\d+$/.test(timeout)) die(`roundhouse verify: the timeout must be whole seconds, got '${timeout}'; nothing ran.`, 2);
+	if (timeout !== null && !/^\d+$/.test(timeout)) die(`roundhouse verify: the timeout must be whole seconds, got '${timeout}'; nothing ran.`, 2);
 
 	const here = { cwd: start, env };
 	const git = async (...a) => {
@@ -329,6 +329,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	// A precheck's line is the repo's own, one at a time: it never waits behind a full check.
 	const checks = { ...merged.checks, ...(pre && { concurrent: 1, scope: "repo" }) }, repo = repoName(common);
 	const slotDir = pre ? precheckDir(common) : verifyDir(common, checks, env), what = pre ? "the precheck" : "verification";
+	timeout ??= String(verifyWait(checks)); // no --timeout or env var: it follows checks.timeout
 	mkdirSync(dir, { recursive: true, mode: 0o700 }); // 0700: its key, holders and tickets are this user's alone
 	mkdirSync(slotDir, { recursive: true, mode: 0o700 });
 	// A waiter killed outright leaves its ticket; readers already skip it, this keeps the folder small. A ticket's name

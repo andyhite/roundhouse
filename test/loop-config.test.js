@@ -1052,6 +1052,36 @@ describe("config", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test('"clone": false: a git worktree add that takes 120 s still makes the worktree and launches the session, for a session and for the main check', async () => {
+		const fx = await fixture({ clone: false });
+		const sha = await gitIn(fx, "rev-parse", "main");
+		const adds = [], inner = fx.loopRun;
+		// git worktree add outside the loop's in-flight tracking, as a long command: the clock may move under it (as under verify).
+		// It takes 120 s of fake time and is killed at its deadline, as runCommand's (60 s unless timeout: 0) would.
+		fx.loopRun = (cmd, opts = {}) => {
+			if (cmd[0] !== "git" || cmd[1] !== "worktree" || cmd[2] !== "add") return inner(cmd, opts);
+			const limit = opts.timeout === 0 ? Infinity : opts.timeout ?? 60_000;
+			adds.push(limit);
+			fx.activity++;
+			return new Promise((resolve) => fx.clock.setTimeout(async () => {
+				fx.activity++;
+				resolve(limit < 120_000
+					? { code: null, out: "", err: `git worktree add timed out after ${limit}ms; its outcome may be unknown.`, signal: "SIGTERM", timedOut: true }
+					: await inner(cmd, opts));
+			}, Math.min(limit, 120_000)));
+		};
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+		await waitFor(fx, "the main verdict", () => checksFile(fx)?.results?.[sha]);
+		expect(adds.length).toBeGreaterThanOrEqual(2); // the session's worktree and .main-check
+		expect(adds.every((limit) => limit === Infinity)).toBe(true);
+		expect(existsSync(join(fx.repo, ".worktrees/g1"))).toBe(true);
+		expect(existsSync(join(fx.repo, ".worktrees/.main-check"))).toBe(true);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a shared path the clone carried as a regular file or folder is a link to the main checkout's once the session launches", async () => {
 		const fx = await fixture({ shared: ["models/weights.bin", "fixtures"] });
 		ignored(fx, { "models/weights.bin": "w", "fixtures/a.json": "{}" });

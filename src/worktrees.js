@@ -32,7 +32,7 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 	// -f (git): a folder deleted while still registered makes a plain add refuse ("missing but already registered");
 	// it overrides only that for this path. omp's add takes that case itself.
 	async function add(wt, commit) {
-		if (!config.clone) return void (await must(["git", "worktree", "add", "-f", "--detach", wt, commit]));
+		if (!config.clone) return void (await must(["git", "worktree", "add", "-f", "--detach", wt, commit], { timeout: 0 })); // a big checkout has no short deadline either
 		const cmd = ["omp", "worktree", "add", "-q", "--detach", "-C", root, wt, commit];
 		const r = await run(cmd, { timeout: 0 }); // a copy where the disk can't clone has no short deadline
 		commandOut(cmd, r);
