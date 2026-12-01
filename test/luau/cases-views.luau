@@ -810,7 +810,7 @@ case("views: choosing an option and pressing Reply sends its answer through roun
 	eq(#w.callsWith("reply"), 0, "replies before Reply")
 	b.event({ ev = "action", id = "main.frame.page.needs.split.answer.detail.ask", act = "submit", value = { ask = "2" } })
 	ran(lastCall(w), { "reply", "q1", "-m", "pull" }, KAPPA, "the reply", 30000)
-	answer(w, lastCall(w), 0, "Posted your reply on q1; removed needs-human.\n")
+	answer(w, lastCall(w), 0, "Posted your reply on q1; back to ready.\n")
 	same(needIds(b, KAPPA), { ask(KAPPA, "p1") }, "the items once q1 is answered")
 	eq(selectedItem(b), ask(KAPPA, "p1"), "the next item, selected")
 	has(b.text("main"), "Keep the old flag?", "the next item's detail")
@@ -1085,7 +1085,7 @@ case("views: replying to a mirror sends it through roundhouse reply and dismisse
 	typeText(b, "Not mine")
 	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
 	ran(lastCall(w), { "reply", "m1", "-m", "Not mine" }, SIGMA, "the reply", 30000)
-	answer(w, lastCall(w), 0, "Posted your reply on m1; removed needs-human.\n")
+	answer(w, lastCall(w), 0, "Posted your reply on m1; back to ready.\n")
 	same(needIds(b, SIGMA), { ask(SIGMA, "h1"), ask(SIGMA, "h2") }, "the items once m1 is answered")
 end)
 

@@ -12,7 +12,7 @@ const view = (repos, seen = null, agents = {}, asked = {}) => towerView(repos, N
 const json = (v) => JSON.stringify(v);
 
 // ── Modes: three listed projects, two running one session each (an alert, a blocked run, a queue, a finished one, a feed entry)
-const done = (id) => ({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: NOW - 40 * MIN, end: iso(30 * MIN), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null });
+const done = (id) => ({ runId: `${id}d`, id, title: `${id} finished`, role: "generator", start: NOW - 40 * MIN, end: iso(30 * MIN), exit: 0, status: "open", work: "review", landed: false, notes: [], omp: null });
 const queued = (id) => ({ ready: [{ role: "generator", id: `${id}3`, title: `${id} queued work`, priority: 2, held: null }], notReady: [{ id: `${id}4`, title: `${id} later work`, priority: 3, why: "waits for intake" }] });
 const modeRepo = (name, id, alert, extra = {}) => ({
 	dir: `/r/${name}`, name, listed: true, last: null, error: null, waiting: [],

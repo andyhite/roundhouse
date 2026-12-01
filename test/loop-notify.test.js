@@ -15,7 +15,7 @@ describe("notify hook", () => {
 	const title = `say "hi" $(touch "$FAKE_DIR/pwned") \`touch "$FAKE_DIR/pwned2"\`; touch "$FAKE_DIR/pwned3" 'x'`;
 	// g1 gone: nothing to launch, so the loop says nothing is ready; then h1 comes to wait on you.
 	const nothing = (fx) => setKata(fx, (s) => { delete s.issues.g1; });
-	const waitingOnYou = (fx) => arrives(fx, (s) => { s.issues.h1 = { short_id: "h1", title, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
+	const waitingOnYou = (fx) => arrives(fx, (s) => { s.issues.h1 = { short_id: "h1", title, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" } }; });
 
 	test("runs for every notification with the message as one argument, never as shell text", async () => {
 		const fx = await fixture({ notify: NOTIFY_LOG });
@@ -73,7 +73,7 @@ describe("dry run", () => {
 	};
 	const dryRun = (fx, args) => cli(fx, ["--dry-run", ...args], 30_000);
 
-	test("a failing kata call reads the same in roundhouse waiting, --dry-run and the loop", async () => {
+	test("a failing kata call reads the same in roundhouse waiting and --dry-run; the loop says it at startup, claiming nothing", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("fail-list"), "");
 		const said = "kata list: list failed";
@@ -82,17 +82,16 @@ describe("dry run", () => {
 		const dry = await dryRun(fx, []);
 		expect([dry.code, dry.err.trim()]).toEqual([1, said]);
 		const loop = startLoop(fx);
-		await waitFor(fx, "the loop's waiting check", () => loop.out.includes(`waiting list: ${said}\n`));
-		loop.stop();
-		fx.release();
-		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain(`Couldn't give the open issues their work.status: ${said}. Nothing was claimed.`);
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 60_000);
 
 	test("a reply made while no loop runs counts as cleared, in memory only", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect((await cli(fx, ["reply", "g1", "-m", "ok"])).code).toBe(0);

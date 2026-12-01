@@ -224,7 +224,9 @@ fi
 # As Tern restarted it (--restore, no env): the env omp/one-shot.js reads back as it loads (restoredEnv), here through
 # test/fake-omp-env.js, since this omp loads no extension; its issue is then the env's, the last argument being its session.
 case " $* " in *" --restore "*) eval "$(${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-omp-env.js"))} "$@")"; last=$ROUNDHOUSE_ISSUE ;; *) for a; do last=$a; done ;; esac
-id=\${last##* }
+# /roundhouse-next <role> <id> [project [rejected]]; restored, last is the issue itself
+id=$(printf '%s\\n' "$last" | awk '{ print (NF > 1 ? $3 : $1) }')
+role=$KATA_AUTHOR
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
 echo "$(pwd) $ROUNDHOUSE_MANAGED $ROUNDHOUSE_SESSION $(command -v roundhouse)" > "$FAKE_DIR/omp-$id.env"
 printf '%s' "$PATH" > "$FAKE_DIR/omp-$id.path"
@@ -241,14 +243,15 @@ i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ -d "$FAKE_DIR" ] && [ $i -lt 600 ]; do [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"; sleep 0.1; i=$((i + 1)); done
 [ -e "$FAKE_DIR/release-$id" ] || exit 99
 if [ -e "$FAKE_DIR/land-$id" ]; then
-	case $last in
-	*" generator $id") git switch -q -c "roundhouse/$id" && echo "$id" > "landed-$id.txt" && git add "landed-$id.txt" && git commit -q -m "roundhouse#$id: land it" \\
-		&& kata meta set "$id" work.branch "roundhouse/$id" >/dev/null && kata label add "$id" needs-review >/dev/null || exit 1 ;;
-	*" evaluator $id") roundhouse merge "roundhouse/$id" --verified "$(git rev-parse HEAD)" > "$FAKE_DIR/merge-$id.log" 2>&1 && kata close "$id" --done >/dev/null || exit 1 ;;
+	case $role in
+	generator) git switch -q -c "roundhouse/$id" && echo "$id" > "landed-$id.txt" && git add "landed-$id.txt" && git commit -q -m "roundhouse#$id: land it" \\
+		&& kata meta set "$id" work.branch "roundhouse/$id" >/dev/null && kata meta set "$id" work.status review --if-value building >/dev/null || exit 1 ;;
+	evaluator) kata meta set "$id" work.status approved --if-value reviewing >/dev/null \\
+		&& roundhouse merge "roundhouse/$id" --verified "$(git rev-parse HEAD)" > "$FAKE_DIR/merge-$id.log" 2>&1 && kata close "$id" --done >/dev/null || exit 1 ;;
 	esac
 	exit 0
 fi
-kata label add "$id" needs-review >/dev/null
+[ "$role" = generator ] && kata meta set "$id" work.status review --if-value building >/dev/null
 exit 0
 `;
 
@@ -313,8 +316,8 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["caffeinate", "ioreg", "loginctl"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
 	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
-	// g1 has passed intake (intake.done): the tests that predate intake admit it at once, as before; intake's own tests clear it.
-	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" } };
+	// g1 has passed intake (intake.done, work.status ready): the tests that predate intake admit it at once, as before; intake's own tests clear it.
+	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" } };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	// Windows: the variables Windows programs (bun, git, powershell) can't start without, and its user folders in the
@@ -467,7 +470,8 @@ export const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
 export const setKata = (fx, change) => withKata(fx.f(""), change);
 export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
 export const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/checks.json"), "utf8")); } catch { return null; } };
-export const owned = (token, labels = ["generating"]) => ({ owner: "generator", labels, metadata: { "work.run": token } });
+// a generator's claim held under token, the issue in status (building; null: none, as read before a claim's status moved)
+export const owned = (token, status = "building") => ({ owner: "generator", labels: [], metadata: { "work.run": token, ...(status ? { "work.status": status } : {}) } });
 export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, done: {}, notes: [], launch: {}, ...over });
 
 // SIGKILLs roots and everything under them, from one ps snapshot taken before any dies (an orphan is reparented

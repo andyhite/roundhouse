@@ -40,7 +40,7 @@ export function history(dir, count, ids = null) {
 		try { r = JSON.parse(line); } catch { continue; }
 		if (!want.has(r?.id)) continue;
 		const h = r.handoff;
-		(issues[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, omp: r.omp ? { cost: r.omp.cost } : null,
+		(issues[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, work: r.work ?? null, labels: r.labels, omp: r.omp ? { cost: r.omp.cost } : null,
 			handoff: h ? { reported: h.reported ?? null, acceptance: h.acceptance ?? null } : null });
 	}
 	return { records, unreadable, issues };

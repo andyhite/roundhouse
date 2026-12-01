@@ -9,7 +9,8 @@ import { main } from "../src/unblock.js";
 import { concurrent as test } from "./loop-fixture.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
 
-const asked = (id, body, at) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: `2026-01-0${at}T00:00:00Z`, metadata: {}, comments: [{ author: "generator", body, created_at: `2026-01-0${at}T00:00:00Z` }] });
+const asked = (id, body, at) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${at}T00:00:00Z`, metadata: { "work.attention": "needs-human" }, comments: [{ author: "generator", body, created_at: `2026-01-0${at}T00:00:00Z` }] });
+const fine = (id, at) => ({ ...asked(id, "", at), metadata: { "work.attention": "ok" } }); // not waiting on anyone
 const USAGE = "usage: roundhouse unblock <id>… | --all";
 
 function fixture(...issues) {
@@ -60,8 +61,8 @@ test("the tab is opened in the repository's top folder even from a folder inside
 });
 
 test("--all takes every issue waiting on your reply, oldest first, in one tab; one waiting only on its proposal and a tracker ticket's mirror are left out", async () => {
-	const mirror = { ...asked("m1", "PROJ-1 was assigned to you: plan it.", 1), labels: ["needs-human", "source"], metadata: { "source.key": "PROJ-1" } };
-	const f = fixture(asked("h2", "red or blue?\nBlue costs a day.", 3), asked("h1", "which one?", 2), { ...asked("g1", "", 4), labels: [] }, mirror);
+	const mirror = { ...asked("m1", "PROJ-1 was assigned to you: plan it.", 1), labels: ["source"], metadata: { "work.attention": "needs-human", "source.key": "PROJ-1" } };
+	const f = fixture(asked("h2", "red or blue?\nBlue costs a day.", 3), asked("h1", "which one?", 2), fine("g1", 4), mirror);
 	// p1 waits only on its proposal to AGENTS.md: it is approved, not replied to
 	const proposals = join(f.r.common, "roundhouse/proposals");
 	mkdirSync(proposals, { recursive: true });
@@ -79,13 +80,13 @@ test("--all takes every issue waiting on your reply, oldest first, in one tab; o
 });
 
 test("an issue that isn't waiting on your reply, or nothing waiting at all, exits 1 naming it and opens no tab", async () => {
-	const f = fixture(asked("h1", "which one?", 2), { ...asked("g1", "", 3), labels: [] });
+	const f = fixture(asked("h1", "which one?", 2), fine("g1", 3));
 	let r = await f.cli("g1");
 	expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on your reply: no tab opened."]);
 	r = await f.cli("h1", "g1", "x9");
 	expect([r.code, r.err.trim()]).toEqual([1, "g1, x9 aren't waiting on your reply: no tab opened."]);
 
-	const none = fixture({ ...asked("g1", "", 3), labels: [] });
+	const none = fixture(fine("g1", 3));
 	r = await none.cli("--all");
 	expect([r.code, r.err.trim()]).toEqual([1, "Nothing is waiting on your reply: no tab opened."]);
 	for (const x of [f, none]) {

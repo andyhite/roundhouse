@@ -35,14 +35,16 @@
 // too) and, with model.judgeType systemone, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
 // issue is and runs that tier's selector (makeRouter in core.js); a failed judgment launches on the standard tier. A role route.roles pins
-// to a tier runs that tier's selector with no judgment. Before each admission pass, intake marks every new open issue
-// (intake.done) once, giving it a priority if it has none and, with judgeType systemone, checking that it is buildable, not
-// oversized and not a duplicate; roundhouse next skips an issue until intake has marked it (see intake below). With source
+// to a tier runs that tier's selector with no judgment. Before each admission pass, intake gives every open issue
+// with no work.status triage, and marks every new one (intake.done) once, giving it a priority if it has none and, with
+// judgeType systemone, checking that it is buildable, not oversized and not a duplicate, then moves it to ready (or
+// holds it: blocked); roundhouse next skips a triage issue (see intake below). At startup, open issues from before
+// work.status get theirs from their lane labels, which come off (core statusMigration). With source
 // configured, a reconcile of its tickets runs at startup and every source.every seconds beside admission (makeSourcePass
 // in src/sources.js), never two at once, never beside a hand-run roundhouse sync, and not while draining.
 //
 // Merges aren't the loop's job: the evaluator merges with roundhouse merge. With publish "pr" that merge only submits a
-// pull request; the issue waits in merging (no slot) while the loop follows it with gh each round (followPulls). A closed issue whose
+// pull request; the issue waits approved (no slot) while the loop follows it with gh each round (followPulls). A closed issue whose
 // branch isn't in main is reopened for the evaluator. A closed issue whose branch is (a landing) has the open issues
 // tied to it checked once against what it delivered, beside admission (checkLandings). After main changes, the loop runs the check at
 // that SHA in its pristine .main-check, through roundhouse verify --fresh (src/verify.js), so it takes its
@@ -63,6 +65,7 @@ import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
+import { holdReason, issueStatus, migrateStatuses, releasedStatus } from "./core.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -227,7 +230,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		return { env: e };
 	};
 	const kataDo = (args, who) => must(["kata", ...args], as(who));
-	const escalate = (id, message) => moveStatus(kataDo, id, null, undefined, "blocked", { comment: message, as: "roundhouse" });
+	// A hold the loop puts on an issue (a budget or a limit reached, a run it can't finish cleanly, a branch no evaluator may
+	// see): blocked, work.attention needs-human with the reason, message as a comment; back to before when it's answered
+	// (else where it is, its claim released). Read first, so the move is conditional on the status it holds; one lost race is read again.
+	const escalate = async (id, message, { before = null } = {}) => {
+		for (let tries = 0; ; tries++) {
+			try { return await moveStatus(kataDo, id, await showIssue(id), undefined, "blocked", { comment: message, as: "roundhouse", attention: "needs-human", reason: holdReason(message), before }); } catch (e) { if (!e.lost || tries) throw e; }
+		}
+	};
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
@@ -288,7 +298,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// The count `roundhouse --slots N` asked this run for, else null.
 	const slotsAsked = () => { try { const v = readJson(slotsFile, null); return v?.run === runStart && Number.isSafeInteger(v.slots) && v.slots >= 1 ? v.slots : null; } catch { return null; } };
 	const usd = (n) => `$${n.toFixed(2)}`;
-	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took needs-human off:
+	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took the hold off:
 	// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
 	// A clear that can't be applied (an unreadable replied folder, a full disk writing counters.json) is said, not
 	// thrown: a throw here would be uncaught and end the loop. The next admission applies it again.
@@ -399,6 +409,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const landings = strict(join(statusDir, "landings.json"), (f) => makeLandings(f, time.now)); // checkLandings
 	const logFile = join(statusDir, "log.jsonl");
 	applyClears(statusDir, counters); // replies made while no loop ran
+	// Issues from before work.status: each open one with none gets the status its lane labels map to, and the labels come
+	// off (core statusMigration), before recovery releases claims by status. A second start finds nothing to write.
+	try { const open = await kata("list", "--status", "open", "--limit", "0"); await migrateStatuses(kataDo, open.issues ?? open); }
+	catch (e) { fail(`Couldn't give the open issues their work.status: ${e.message}. Nothing was claimed.`); }
 	if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
 
 	const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
@@ -559,18 +573,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const ctx = {
 		run, must, kataDo, escalate, records, counters, logFile, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, sessions: ompSessionsDir(env),
 		show: showIssue,
-		// Lane labels and the claim are touched only while work.run still matches this record's token
+		// A claim's status and the claim are touched only while work.run still matches this record's token
 		// (claimState): a newer worker, even the same actor, is never disturbed. A failed write is
-		// forgiven only if a fresh read shows the issue is no longer ours to change.
+		// forgiven only if a fresh read shows the issue is no longer ours to change. The session's status goes back to
+		// where the claim took it from (core releasedStatus); an evaluator's approved issue with no pull request at its
+		// branch's head (its merge didn't publish, or it published and the issue was left open) back to review; a hold
+		// put over the claim returns to that released status instead of the claim.
 		clearWorking: async (id, role, token) => {
 			const s = await showIssue(id);
 			if (claimState(s, role, token) !== "ours") return;
-			for (const [label, status] of [["generating", "building"], ["evaluating", "reviewing"]]) {
-				if (!s.labels.some((l) => l.label === label)) continue;
-				try { await moveStatus((a) => must(["kata", ...a], as("roundhouse")), id, s, status); } catch (e) {
-					const again = await showIssue(id);
-					if (claimState(again, role, token) === "ours" && again.labels.some((l) => l.label === label)) throw e;
-				}
+			const held = role === "evaluator" ? "reviewing" : "building", st = issueStatus(s), before = s.issue.metadata?.["work.status_before"];
+			let move = null;
+			if (st === held) move = () => moveStatus(kataDo, id, s, held, releasedStatus(s), { as: "roundhouse" });
+			else if (st === "approved" && role === "evaluator" && !(await submittedHead(s.issue.metadata?.["work.branch"]))) move = () => moveStatus(kataDo, id, s, "approved", "review", { as: "roundhouse" });
+			else if (st === "blocked" && (before === "building" || before === "reviewing")) move = () => kataDo(["meta", "set", id, "work.status_before", before === "reviewing" ? "review" : "ready"], "roundhouse");
+			if (!move) return;
+			try { await move(); } catch (e) {
+				const again = await showIssue(id);
+				if (claimState(again, role, token) === "ours" && issueStatus(again) === st) throw e;
 			}
 		},
 		release: async (id, role, token) => {
@@ -738,10 +758,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		};
 		const envFile = runEnvFile(rec.configFile);
 		atomicWrite(envFile, JSON.stringify(vars));
-		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>.
-		const project = kataProject(root);
+		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
+		// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
+		const project = kataProject(root), sentBack = role === "generator" && shown.issue.metadata?.["work.status_before"] === "rejected";
 		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}${project ? ` ${project}` : ""}`], tool);
+			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;
@@ -783,7 +804,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	async function routeState(role, shown, branch) {
 		const i = shown.issue;
 		const diff = role === "evaluator" && branch ? (await run(["git", "diff", "--stat", `main...${branch}`])).out.slice(0, 4000) : undefined;
-		return { role, title: i.title, body: String(i.body ?? "").slice(0, 8000), labels: shown.labels.map((l) => l.label ?? l), priority: i.priority ?? null, rounds: counters.state.rounds[i.short_id] ?? 0, ...(diff !== undefined ? { diff } : {}) };
+		return { role, title: i.title, body: String(i.body ?? "").slice(0, 8000), status: issueStatus(shown), labels: shown.labels.map((l) => l.label ?? l), priority: i.priority ?? null, rounds: counters.state.rounds[i.short_id] ?? 0, ...(diff !== undefined ? { diff } : {}) };
 	}
 	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay. A record that can't be saved
 	// is still blocked here (and said so): throwing would let a caller release what it blocks.
@@ -856,11 +877,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const outcome = r.exit === -1 ? yellow("■ tab closed")
 			: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
 			: r.status === "closed" ? green("✓ closed")
-			: r.labels.includes("needs-human") ? yellow("⚑ needs you") // the labels the session left, as outcomeOf reads them
-			: r.labels.includes("needs-work") ? magenta("↺ needs work")
-			: r.labels.includes("needs-review") ? blue("→ review")
+			: r.work === "blocked" ? yellow("⚑ needs you") // the status the session left, as outcomeOf reads it
+			: r.work === "rejected" ? magenta("↺ needs work")
+			: r.work === "review" ? blue("→ review")
+			: r.work === "approved" ? green("✓ approved")
 			: dim("… unfinished");
-		return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim(r.labels.join(", "))}`,
+		return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim([r.work, ...r.labels].filter(Boolean).join(", "))}`,
 			...r.notes.map((n) => `       ${dim("·")} ${n}`)];
 	}
 
@@ -917,7 +939,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
 	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
-	// code on main. It's finalized here instead: closed when every acceptance entry is, else needs-human naming
+	// code on main. It's finalized here instead: closed when every acceptance entry is, else held (blocked) naming
 	// the open ones. One whose branch head roundhouse merge submitted as a pull request goes to merging instead
 	// (followPulls). Returns whether it was settled (the claim then goes back through unreserve).
 	async function settlePublished(id) {
@@ -927,7 +949,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (!pub) {
 			const sub = await submittedHead(branch);
 			if (!sub) return false;
-			await adoptMerging(id, shown.labels.map((l) => l.label), sub);
+			await adoptMerging(id, shown, sub);
 			void followPulls();
 			return true;
 		}
@@ -935,12 +957,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const { was } = pub;
 		if (open.length) {
 			const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
-			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or label it needs-work with what is missing, then reply.`);
+			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or reply with what is missing: it goes back to the generator.`, { before: "rejected" });
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		} else {
 			await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
 			if (landings.add(id, pub.sha)) void checkLandings();
-			if (shown.labels.some((l) => l.label === "needs-review" || l.label === "needs-work")) await moveStatus(kataDo, id, shown, ["review", "rejected"], null, { as: "roundhouse" }); // a closed issue is in no lane
 			say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
 		}
 		return true;
@@ -960,7 +981,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED], { cwd: wt }));
 		if (!files.length) return true;
 		const list = files.join(", ");
-		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand or remove them and label ${id} needs-review again, then reply.`);
+		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand, or remove them from the branch; then reply and it goes back for review.`);
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
 		return false;
 	}
@@ -981,9 +1002,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 			return false;
 		}
-		if (why) { // needs-human came off some other way (the kata board, kata label rm): that's the answer
+		if (why) { // the hold came off some other way (kata itself, by hand): that's the answer
 			counters.clearIssue(id);
-			say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("needs-human was taken off: its retry counters start again")}`);
+			say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("its hold came off: its retry counters start again")}`);
 		}
 		return plan(role, id);
 	}
@@ -1109,7 +1130,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const counts = {};
 		for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
 		say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
-			...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, ...r.labels].join(", "))}`));
+			...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, r.work, ...r.labels].filter(Boolean).join(", "))}`));
 		listWaiting();
 		for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
 		notify("The loop stopped.");

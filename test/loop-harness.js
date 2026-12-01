@@ -19,7 +19,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSyn
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "../src/command.js";
-import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites } from "../src/core.js";
+import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites, statusWrites } from "../src/core.js";
 import { main as dryMain } from "../src/dry-run.js";
 import { startLoop as start } from "../src/loop.js";
 import { main as nextMain } from "../src/next.js";
@@ -134,17 +134,17 @@ function tabEnv(command) {
 	return { vars, argv: command.slice(i + 1) };
 }
 // The agent a tab's command starts (env PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>', in cwd), as the
-// fixture's fake omp: records itself, waits (at most 60 s of the clock) for release-<id>, hands the issue to review and
-// exits 0 (evaluate-<id> sends it down the send-back path instead: see below). linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
+// fixture's fake omp: records itself, waits (at most 60 s of the clock) for release-<id>, hands the issue to review
+// (a generator: work.status review) and exits 0 (evaluate-<id> sends it down the send-back path instead: see below). linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
 // transcript costs that many USD. exit-<id>: it exits with that file's code at once, leaving the issue.
 // ask-<id>: first it asks you that file's text, as prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
 // above 0 it reports waiting_input (omp/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
 // ask.timeout seconds of the clock for answer-<id>. Answered, it saves the answer in omp-<id>.answer and goes on as above;
-// unanswered, or at 0, it comments the question, adds needs-human and exits 0.
+// unanswered, or at 0, it comments the question, blocks the issue (work.attention needs-human) and exits 0.
 // Its exit is the tab's: exited-<block> holds the status, and tern events says pane_exited.
 async function agent(fx, block, cwd, command) {
 	const dir = fx.f("."), { vars, argv } = tabEnv(command), env = { ...fx.env, ...vars };
-	const last = argv.at(-1), id = last.split(" ").at(-1);
+	const last = argv.at(-1), [, prompted, id] = last.split(" "); // /roundhouse-next <role> <id> [project [rejected]]
 	writeFileSync(join(dir, `omp-${id}.started`), `in-process ${last}\n`); // no pid: nothing for cleanup() to kill
 	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(/[:;]/)[0], "roundhouse")}\n`);
 	writeFileSync(join(dir, `omp-${id}.argv`), argv.map((a) => `${a}\n`).join(""));
@@ -156,7 +156,7 @@ async function agent(fx, block, cwd, command) {
 	}
 	writeFileSync(env.ROUNDHOUSE_OMP, JSON.stringify({ id: `s-${id}`, file: t }));
 	// A closed tab ends its program (as tern's close does): once closed-<block> exists, or the fixture is gone, the agent
-	// does nothing more, so it never labels the issue, writes exited-<block> or sends pane_exited for a tab nobody has.
+	// does nothing more, so it never moves the issue, writes exited-<block> or sends pane_exited for a tab nobody has.
 	const open = () => existsSync(dir) && !existsSync(join(dir, `closed-${block}`));
 	const exit = (code) => {
 		if (!open()) return;
@@ -181,11 +181,14 @@ async function agent(fx, block, cwd, command) {
 		if (answered) writeFileSync(join(dir, `omp-${id}.answer`), readFileSync(answer));
 		else {
 			// an ask-<id> holding a question's JSON (core questionProblems' shape) is left as the handoff tool leaves it,
-			// stamped when the fake kata stamps every comment; any other text is a free-prose comment, as before
+			// stamped when the fake kata stamps every comment; any other text is a free-prose comment, as before. Either
+			// blocks the issue as this role, returning where its claim would release it.
 			const text = readFileSync(join(dir, `ask-${id}`), "utf8");
 			let q = null;
 			try { q = JSON.parse(text); } catch {}
-			const writes = q?.decision ? questionWrites(env.KATA_AUTHOR, id, q, [], "2026-01-03T00:00:00Z") : [["comment", id, "-m", text], ["label", "add", id, "needs-human"]];
+			const shown = JSON.parse((await kataCall(["show", id, "--json"], env)).out);
+			const writes = q?.decision ? questionWrites(env.KATA_AUTHOR, id, q, shown, "2026-01-03T00:00:00Z", { attention: "needs-human" })
+				: [["comment", id, "-m", text], ...statusWrites(id, shown, undefined, "blocked", { by: env.KATA_AUTHOR, attention: "needs-human" })];
 			for (const w of writes) await kataCall(w, env);
 			return exit(0);
 		}
@@ -196,23 +199,19 @@ async function agent(fx, block, cwd, command) {
 	if (!existsSync(join(dir, `release-${id}`))) return exit(99);
 	// evaluate-<id> (back or close): the send-back path. Its sessions consume release-<id> (one release lets one
 	// session through), so a test steps the issue through generator, evaluator, generator… as the real handoff tool
-	// labels them: an evaluator told back adds needs-work and takes needs-review off, one told close closes the
-	// issue, and a generator takes needs-work off as it hands the issue to review.
-	const verdictFile = join(dir, `evaluate-${id}`), role = last.split(" ").at(-2);
+	// moves them: an evaluator told back moves it to rejected, one told close closes the issue, and a generator moves it
+	// to review. Without it a generator moves it to review and an evaluator leaves it (released back to review).
+	const verdictFile = join(dir, `evaluate-${id}`), role = prompted;
+	const move = (to, from) => kataCall(["meta", "set", id, "work.status", to, "--if-value", from], env);
 	if (existsSync(verdictFile)) {
 		rmSync(join(dir, `release-${id}`), { force: true });
 		const verdict = readFileSync(verdictFile, "utf8").trim();
 		if (role === "evaluator" && verdict === "close") await kataCall(["close", id, "--done"], env);
-		else if (role === "evaluator") {
-			await kataCall(["label", "add", id, "needs-work"], env);
-			await kataCall(["label", "rm", id, "needs-review"], env);
-		} else {
-			await kataCall(["label", "rm", id, "needs-work"], env);
-			await kataCall(["label", "add", id, "needs-review"], env);
-		}
+		else if (role === "evaluator") await move("rejected", "reviewing");
+		else await move("review", "building");
 		return exit(0);
 	}
-	await kataCall(["label", "add", id, "needs-review"], env);
+	if (role === "generator") await move("review", "building");
 	exit(0);
 }
 

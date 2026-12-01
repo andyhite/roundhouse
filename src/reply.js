@@ -1,25 +1,25 @@
 // What's waiting on you, and replying, from any terminal (the Roundhouse block calls them).
-// roundhouse waiting: open needs-human issues, and issues with a proposed change to approve (core proposalsDir), oldest
-//   first, as JSON: [{ id, title, why, question: { author, at, body } | null, reason: { at, body } | null, ask, proposal? }],
-//   why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
+// roundhouse waiting: the open issues waiting on you (work.attention needs-human or stuck, core waitsOnYou), and issues
+//   with a proposed change to approve (core proposalsDir), oldest first, as JSON: [{ id, title, why, question: { author,
+//   at, body } | null, reason: { at, body } | null, ask, proposal? }], why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
 //   and reason roundhouse's newer comment beside it, a loop escalation's (core questionOf); ask, the question's structured
 //   form when it has one (work.question, core storedQuestion): { decision, options: [{ answer, consequence }],
 //   recommended, why, context }, else null; proposal, only when one is pending: { files, diff, branch, by, at }; source,
 //   only on a tracker ticket's mirror (labels source, src/sources.js): its source.key.
 // roundhouse reply <id> [--budget <usd>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
-//   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then takes
-//   needs-human off. When your comment with this same text is already the newest (an earlier reply went out but the label
-//   stayed) it posts nothing and only takes the label off; its output says which. Before the label
-//   comes off it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
+//   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then answers it (core answerWrites):
+//   a blocked issue goes back to work.status_before, and work.attention becomes ok. When your comment with this same text is
+//   already the newest (an earlier reply went out but the answer didn't) it posts nothing and only answers; its output says which. Before it
+//   answers it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
 //   running loop (SIGUSR2; on Windows a file it reads, core signalLoop), which launches the issue again; with no loop running, the next one applies it. Outside the
 //   project's repo it posts nothing; a failure after posting says the reply was posted. On a tracker ticket's mirror (label
-//   source, never built) it only posts and takes needs-human off: no counters, no wake, no --budget (exit 2). On a child
+//   source, never built) it only posts and answers: no counters, no wake, no --budget (exit 2). On a child
 //   holding roundhouse sync's "left your tracker filter" question (src/sources.js dropsChild), the reply "Drop it" closes it
 //   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { bounded, commands, loggedSpend, lockOwner, moveStatus, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, storedQuestion } from "./core.js";
+import { answerWrites, bounded, commands, issueStatus, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, statusUnderHold, storedQuestion, waitsOnYou } from "./core.js";
 import { dropsChild } from "./sources.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
@@ -58,11 +58,11 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
 		const [{ actor: human }, list, common] = await Promise.all([
 			kata("whoami"),
-			command === "waiting" ? kata("list", "--label", "needs-human", "--status", "open") : null,
+			command === "waiting" ? kata("list", "--status", "open", "--limit", "0") : null,
 			command === "waiting" ? run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env }).then((r) => (r.code ? null : r.out)) : null,
 		]);
 		if (command === "waiting") {
-			const issues = list.issues ?? list;
+			const issues = (list.issues ?? list).filter(waitsOnYou);
 			const proposals = new Map();
 			let names = [];
 			try { names = common ? readdirSync(proposalsDir(common)) : []; } catch {} // none proposed yet
@@ -89,8 +89,9 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		} else {
 			const shown = normalizeShow(await kata("show", id));
 			const short = shown.issue.short_id ?? id;
-			if (!shown.labels.some((l) => l.label === "needs-human")) fail(`${short} isn't waiting on you (no needs-human label): nothing posted.`);
-			// a tracker ticket's mirror (src/sources.js) is never built: a reply to it posts and takes needs-human off, nothing else
+			// waiting on you, or held some other way (blocked whatever its work.attention says): a reply is what takes a hold off
+			if (!waitsOnYou(shown.issue) && issueStatus(shown) !== "blocked") fail(`${short} isn't waiting on you (its work.attention is ${shown.issue.metadata?.["work.attention"] ?? "unset"}): nothing posted.`);
+			// a tracker ticket's mirror (src/sources.js) is never built: a reply to it posts and answers, nothing else
 			const source = shown.labels.some((l) => l.label === "source");
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
 			const text = (message ?? (budget === null ? await stdin.text() : `Budget for this issue raised to $${budget}.`)).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
@@ -102,9 +103,9 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (budget !== null) {
 				const spent = loggedSpend(join(dir, "log.jsonl"), { id: short });
 				if (!(Number(budget) > spent)) fail(`--budget $${budget} is not more than the $${spent.toFixed(2)} ${short}'s finished sessions already cost: nothing posted.`, 2);
-				setBudget(dir, short, Number(budget)); // before the label comes off, so the loop never sees the issue ready under the old limit
+				setBudget(dir, short, Number(budget)); // before the answer, so the loop never sees the issue ready under the old limit
 			}
-			// the retry case (reply went out, label removal failed): same author and same text. Author alone isn't
+			// the retry case (reply went out, the answer failed): same author and same text. Author alone isn't
 			// enough: a question filed by the same actor must not swallow the answer.
 			const last = shown.comments.at(-1);
 			const posted = !(last?.author === human && last.body.trimEnd() === text);
@@ -115,12 +116,13 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (drop) await must(["kata", "close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter."])
 				.catch((e) => fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
 			try {
-				if (!source && !drop) requestClear(dir, short); // before the label comes off, so the loop never re-checks the old counters
-				await moveStatus((a) => must(["kata", ...a]), short, shown, "blocked");
+				if (!source && !drop) requestClear(dir, short); // before the answer, so the loop never re-checks the old counters
+				// a dropped child closed above keeps the status it closed with: only answered
+				for (const w of answerWrites(short, drop ? { ...shown, issue: { ...shown.issue, status: "closed" } } : shown, human)) await must(["kata", ...w]);
 			} catch (e) {
-				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but removing needs-human failed: ${e.message}\nRun the same command again to retry the removal; the reply isn't posted twice.`);
+				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but answering it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`);
 			}
-			const done = `${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; removed needs-human.`;
+			const done = `${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; ${issueStatus(shown) === "blocked" ? `back to ${statusUnderHold(shown)}` : "answered"}.`;
 			if (source) { stdout(`${done} It's a tracker ticket's mirror, which is never built: it stays open${shown.children.length ? "" : `; plan it with roundhouse plan ${short}`}.`); return 0; }
 			if (drop) { stdout(`${done} Closed ${short} as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.`); return 0; }
 			const owner = lockOwner(join(dir, "loop.lock"));

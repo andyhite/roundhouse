@@ -3,7 +3,7 @@
 // (landings.json), running (its run records' map), models, time, the commands (run, kata, kataDo, escalate,
 // showIssue), the feed (say, clock, clip, red), round, finishIfDone, and initializing(), draining() and gone() as
 // getters. It returns checkLandings and landing() (a pass in flight, which the drain waits for).
-import { guardedNamed, landingPrompt, ompPrint, readLanding, statusUnderHold, tell } from "./core.js";
+import { guardedNamed, issueStatus, landingPrompt, ompPrint, readLanding, tell } from "./core.js";
 
 export function makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing, draining, gone }) {
 	// ── after a landing ─────────────────────────────────────────────────────────────────────────
@@ -12,7 +12,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 	// none is set) answers, per tied issue, holds, update (its new body or acceptance entries) or done (landingPrompt and
 	// readLanding in core.js). An update is applied with kata edit and explained in one comment; holds changes nothing.
 	// An issue a session is generating or evaluating now isn't edited under it: the note goes to that session's inbox
-	// (tell) and onto the issue as a comment. A done issue is never closed: it asks you (needs-human). An answer that
+	// (tell) and onto the issue as a comment. A done issue is never closed: it asks you (blocked). An answer that
 	// names a guarded path its issue's text didn't (guardedNamed) is neither applied nor passed on. It runs beside
 	// admission, never in front of it, one landing at a time, and starts none while draining (a pending one waits for the
 	// next loop); only the tied issues themselves aren't admitted while their landing is pending (fill's busy). The feed
@@ -57,7 +57,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 			const change = p.verdict === "done" ? `it looks to have delivered this issue's work already: ${p.why}` : `what it delivered changes this issue's plan: ${p.why}`;
 			const session = [...running.values()].find((r) => r.id === id && r.state === "running");
 			if (named.length) l.done[id] = `refused (names ${named.join(", ")})`;
-			else if (session || ["building", "reviewing"].includes(statusUnderHold(s))) {
+			else if (session || ["building", "reviewing"].includes(issueStatus(s))) {
 				const note = `roundhouse: ${what}, and ${change}${proposed ? `\n\n${proposed}` : ""}`;
 				const sent = session ? tell(session.inboxFile, note, time.now()) : false;
 				await kataDo(["comment", id, "-m", `${note}\n\nA session is working on this issue now, so its text isn't edited under it: ${sent ? "this note went to that session's inbox" : "that session has no inbox this loop can reach, so read this before its handoff"}.`], "roundhouse");

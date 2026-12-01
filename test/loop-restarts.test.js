@@ -74,7 +74,7 @@ describe("signals and controls", () => {
 
 	test("a reply's clear that can't be applied is reported and the loop keeps running", async () => {
 		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
+		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing to launch
 		const loop = startLoop(fx);
 		await waitFor(fx, "startup to finish", () => loop.handle.state); // a SIGUSR2 before it is left to startup's own applyClears
 		const replied = join(fx.repo, ".git/roundhouse/replied");
@@ -135,15 +135,15 @@ describe("drain and detach", () => {
 		expect(existsSync(fx.lockDir)).toBe(true);
 		expect(fx.jsonl()).toHaveLength(0);
 
-		fx.release(); // the agent ends: it marks g1 needs-review, which an undrained loop would hand to an evaluator
+		fx.release(); // the agent ends: it moves g1 to review, which an undrained loop would hand to an evaluator
 		expect(await exited(fx, loop, "the loop to exit after the agent ended")).toBe(0);
 
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: 0, labels: ["needs-review"] }]);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: 0, work: "review" }]);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(existsSync(fx.f("omp-g1.started")) && !readdirSync(fx.f(".")).some((n) => /^omp-.*\.started$/.test(n) && n !== "omp-g1.started")).toBe(true);
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "review" } });
 		expect(fx.records()).toEqual([]);
 		expect(existsSync(fx.lockDir)).toBe(false);
 	}, 60_000);
@@ -161,7 +161,7 @@ describe("drain and detach", () => {
 		rmSync(fx.f("hold-claim")); // the claim lands
 		expect(await exited(fx, loop, "the loop to exit after releasing the claim")).toBe(0);
 
-		expect(fx.issue()).toMatchObject({ owner: null, labels: [] }); // no owner, no generating lane
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "ready" } }); // no owner, released back to ready
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.count("tern.log", /^tern (new|run) /)).toBe(0);
 		expect(fx.records()).toEqual([]);
@@ -302,7 +302,7 @@ describe("roundhouse run (no terminal)", () => {
 	test("takes the lock, launches the ready issues in Tern session T (made by the first launch) at 2 slots with no --slots, and feeds feed.jsonl, never stdout", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("no-window"), ""); // no Tern window: tern still opens tabs, so it launches as usual
-		setKata(fx, (s) => { s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Issue e", labels: ["needs-review"] }; });
+		setKata(fx, (s) => { s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Issue e", metadata: { "intake.done": "done", "work.status": "review" } }; });
 		const loop = headless(fx); // no --slots: the default 2
 		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-e1.started")));
 		expect(await status(fx)).toMatchObject({ running: true, slots: 2, session: "T", waitingForWindow: false });
@@ -311,7 +311,7 @@ describe("roundhouse run (no terminal)", () => {
 		await waitFor(fx, "both launches in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("▶"))));
 		fx.release("g1");
 		fx.release("e1");
-		await waitFor(fx, "both outcomes in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("→ review"))));
+		await waitFor(fx, "both outcomes in the feed", () => feed(fx).some((e) => e.issue === "g1" && e.text.includes("→ review")) && feed(fx).some((e) => e.issue === "e1" && e.text.includes("unfinished"))); // the fake evaluator leaves e1 in review
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		const entries = feed(fx);
@@ -479,7 +479,7 @@ describe("roundhouse run (no terminal)", () => {
 		const loop = headless(fx, ["--slots", "1"]);
 		const s = await until(fx, "waiting for a window", (s) => s.waitingForWindow && s.idle?.slots === 1); // once the claim is given back
 		expect(s).toMatchObject({ running: true, draining: false, idle: { slots: 1, reason: "waiting for a Tern window" } });
-		await waitFor(fx, "the claim given back", () => fx.issue().owner === null && !fx.issue().labels.includes("generating"));
+		await waitFor(fx, "the claim given back", () => fx.issue().owner === null && fx.issue().metadata["work.status"] === "ready");
 		expect(feed(fx).some((e) => e.text.includes("Waiting for a Tern window"))).toBe(true);
 		await fx.rounds("window", 3); // a few window checks: still nothing launched or claimed again
 		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
@@ -552,13 +552,13 @@ describe("controls of a running loop", () => {
 		expect(r.code).toBe(0);
 		expect(r.out).toContain(`Paused loop ${pid}`);
 		await waitFor(fx, "the pause notice", () => loop.out.includes("⏸ Paused"));
-		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; }); // ready, with a slot free
+		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" } }; }); // ready, with a slot free
 		const m = fx.mark();
-		fx.release(); // g1 ends: it marks itself needs-review, which an unpaused loop hands to an evaluator
+		fx.release(); // g1 ends: it moves itself to review, which an unpaused loop hands to an evaluator
 		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
 		await fx.rounds("admit", 1, m); // the admission its end runs, paused
 		expect(runs(fx)).toHaveLength(1);
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "review" } });
 		expect(await status(fx)).toMatchObject({ running: true, paused: true, idle: { slots: 2, reason: "paused" } });
 
 		const resumed = await cli(fx, ["--resume"]);
@@ -575,12 +575,12 @@ describe("controls of a running loop", () => {
 
 	test("a loop started after the paused one stops starts unpaused", async () => {
 		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing ready yet
+		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing ready yet
 		const loop = startLoop(fx);
 		await until(fx, "the loop to run", (s) => s.running && s.paused === false);
 		expect((await cli(fx, ["--pause"])).code).toBe(0);
 		await until(fx, "paused", (s) => s.paused);
-		setKata(fx, (s) => { s.issues.g1.labels = []; }); // ready: a loop that isn't paused launches it
+		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "ready", "work.attention": "ok" }; }); // ready: a loop that isn't paused launches it
 		loop.stop();
 		expect(await exited(fx, loop, "the paused loop to exit")).toBe(0);
 		expect(existsSync(pauseFile(fx))).toBe(true); // what a later loop must not obey
@@ -597,7 +597,7 @@ describe("controls of a running loop", () => {
 
 	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
 		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch
+		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing to launch
 		const slotsFile = join(fx.repo, ".git/roundhouse/slots");
 		const loop = startLoop(fx, ["--slots", "1"]);
 		await until(fx, "the loop at 1 slot", (s) => s.running && s.slots === 1);
@@ -649,7 +649,7 @@ describe("restart", () => {
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "review" } });
 		expect(fx.records()).toEqual([]);
 	}, 90_000);
 });
@@ -702,7 +702,7 @@ describe("claiming", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
 		expect(fx.records()).toHaveLength(1);
-		setKata(fx, (s) => Object.assign(s.issues.g1, owned("theirs", [])));
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("theirs")));
 		rmSync(fx.f("hold-claim"));
 		await waitFor(fx, "the record to be dropped", () => fx.records().length === 0);
 		const m = fx.mark();
@@ -715,7 +715,7 @@ describe("claiming", () => {
 	}, 60_000);
 
 	test("a restart blocks an unfinished claiming intent whatever the issue says", async () => {
-		for (const state of [{ owner: null, labels: [], metadata: {} }, { owner: "generator", labels: [], metadata: {} }, owned("newer", [])]) {
+		for (const state of [{ owner: null, labels: [], metadata: { "intake.done": "done", "work.status": "ready" } }, { owner: "generator", labels: [], metadata: { "intake.done": "done", "work.status": "ready" } }, owned("newer")]) {
 			const fx = await fixture();
 			setKata(fx, (s) => Object.assign(s.issues.g1, state));
 			mkdirSync(runsDir(fx), { recursive: true });
@@ -737,8 +737,8 @@ describe("claiming", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the block alert", () => loop.out.includes("is blocked"));
 		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
-		expect(fx.issue()).toMatchObject({ owner: "generator", labels: ["generating"], metadata: { "work.run": "t1" } });
-		expect(fx.count("kata.log", /\b(unassign|label rm)\b/)).toBe(0);
+		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.status": "building", "work.run": "t1" } });
+		expect(fx.count("kata.log", /\bunassign\b|\bmeta set g1 work\.status\b/)).toBe(0);
 	}, 30_000);
 });
 
@@ -841,7 +841,7 @@ describe("a session across restarts", () => {
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.records()).toEqual([]);
 		expect(fx.count("tern.log", /^tern close 101$/)).toBe(1); // exit 0 closes its tab
-		expect(fx.jsonl()[0].labels).toEqual(["needs-review"]);
+		expect(fx.jsonl()[0].work).toBe("review");
 		expect(fx.count("tern.log", /^tern wait 101 --until exit --json$/)).toBe(2); // one per loop
 	}, 60_000);
 

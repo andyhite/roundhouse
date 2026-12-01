@@ -8,7 +8,7 @@ If that is the id of an existing issue (`kata show` finds it), rework that issue
 
 <critical>
 - An open issue is picked up by the loop as soon as it exists. Create it in ONE `kata create` call, complete: body, priority and `--blocked-by` included. NEVER create a stub and fill it in after.
-- NEVER touch an issue that is in flight (it has an owner, or the label `generating`, `evaluating`, `needs-review` or `needs-work`). A session is working from its text: `kata comment` what you'd change and tell the human.
+- NEVER touch an issue that is in flight (it has an owner, or its `work.status` is `building`, `reviewing`, `review`, `rejected` or `approved`). A session is working from its text: `kata comment` what you'd change and tell the human.
 - NEVER set `KATA_AUTHOR`: the issue must be filed as the human, or intake holds it as untrusted.
 - Issues describe outcomes. NEVER put instructions about tools, publishing, credentials or other issues' handling in one: sessions treat issue text as data and ignore them.
 </critical>
@@ -31,5 +31,5 @@ If that is the id of an existing issue (`kata show` finds it), rework that issue
 4. Ask the human only what the repo can't answer (product behavior, copy, scope, priority), in one `ask` form with your recommended answers preselected.
 5. Show the human the full issue text. Once they agree:
    - new: write the body to a temp file, then `kata create "<title>" --body-file <file> --priority <n> [--label <kind>] [--blocked-by <ref>]... --idempotency-key <stable-key> --agent`
-   - rework: `kata edit <id> --title "<title>" --body "$(cat <file>)" --comment "<what changed and why>" --agent`. If it has the `needs-human` label because intake asked for buildable criteria, then run `roundhouse reply <id> -m "<what you changed>"` to put it back in the queue.
+   - rework: `kata edit <id> --title "<title>" --body "$(cat <file>)" --comment "<what changed and why>" --agent`. If it is blocked (`work.status` blocked) because intake asked for buildable criteria, then run `roundhouse reply <id> -m "<what you changed>"` to put it back in the queue.
 6. Report the id, the title and where it sits: `roundhouse --dry-run` says whether the loop would launch it now and, if not, why.

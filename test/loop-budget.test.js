@@ -23,32 +23,32 @@ describe("budget", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.started"))); // $0.75 of $2: it runs
 		fx.release(); // $2.25 logged, and g1 goes to review
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
-		expect(fx.lines("kata.log").find((l) => /^label add g1 needs-human/.test(l))).toContain("g1's sessions spent $2.25 of its $2.00 budget (budget.issue), so it isn't launched again");
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
+		expect(fx.lines("kata.log").find((l) => /^meta set g1 work.attention_msg/.test(l))).toContain("g1's sessions spent $2.25 of its $2.00 budget (budget.issue), so it isn't launched again");
 		await waitFor(fx, "the spend in the loop's output", () => loop.out.includes("g1's sessions spent $2.25 of its $2.00 budget")); // printed after the label lands
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1); // no evaluator
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review", "needs-human"] });
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "blocked", "work.status_before": "review", "work.attention": "needs-human", "work.attention_msg": expect.stringContaining("$2.25 of its $2.00 budget (budget.issue)") } });
 	}, 60_000);
 
 	test("reply --budget raises one issue's limit under a running loop with no restart; it is held again at the new limit, a refused amount posts nothing, and another issue stays held at budget.issue", async () => {
 		const fx = await fixture({ budget: { issue: 5 } });
 		setKata(fx, (s) => {
 			delete s.issues.g1;
-			for (const [id, at] of [["g2", "2026-01-02"], ["g3", "2026-01-03"]]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: `${at}T00:00:00Z`, metadata: {}, comments: [] };
+			for (const [id, at] of [["g2", "2026-01-02"], ["g3", "2026-01-03"]]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `${at}T00:00:00Z`, metadata: { "intake.done": "done", "work.status": "review" }, comments: [] };
 		});
 		logged(fx, ["g2", "g3"].map((id) => ({ runId: `old-${id}`, id, role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: `s-${id}`, cost: 6 } })));
 		writeFileSync(fx.f("cost-g2"), "6");
 		const loop = startLoop(fx, ["--slots", "2"]);
 		const issues = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
-		await waitFor(fx, "both held", () => ["g2", "g3"].every((id) => issues()[id].labels.includes("needs-human")));
+		await waitFor(fx, "both held", () => ["g2", "g3"].every((id) => issues()[id].metadata["work.status"] === "blocked"));
 		const budgets = join(fx.repo, ".git/roundhouse/budgets.json");
 
 		const refused = await cli(fx, ["reply", "g2", "--budget", "4"]);
 		expect([refused.code, refused.err]).toEqual([2, expect.stringContaining("$6.00")]);
 		expect(issues().g2.comments.filter((c) => c.author === "human")).toEqual([]);
-		expect(issues().g2.labels).toContain("needs-human");
+		expect(issues().g2.metadata["work.status"]).toBe("blocked");
 		expect(existsSync(budgets)).toBe(false);
 
 		const r = await cli(fx, ["reply", "g2", "--budget", "12"]);
@@ -60,11 +60,11 @@ describe("budget", () => {
 		expect([s.budget.issues.g2.limit, s.budget.issues.g3.limit]).toEqual([12, 5]);
 		expect(s.budget.issues.g2.limitText).toContain("$12.00 issue limit");
 		fx.release("g2"); // its evaluator costs $6 more: $12 of $12
-		await waitFor(fx, "g2 held again", () => issues().g2.labels.includes("needs-human"), 20_000);
+		await waitFor(fx, "g2 held again", () => issues().g2.metadata["work.status"] === "blocked", 20_000);
 		expect(issues().g2.comments.at(-1).body).toContain("roundhouse reply g2 --budget <usd>");
 		expect(issues().g2.comments.at(-1).body).toContain("g2's sessions spent $12.00 of its $12.00 budget");
 		expect(existsSync(fx.f("omp-g3.started"))).toBe(false);
-		expect(issues().g3.labels).toContain("needs-human");
+		expect(issues().g3.metadata["work.status"]).toBe("blocked");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 90_000);
@@ -73,7 +73,7 @@ describe("budget", () => {
 		const fx = await fixture({ budget: { issue: 5 } });
 		setKata(fx, (s) => {
 			delete s.issues.g1;
-			for (const id of ["g2", "g3"]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done" }, comments: [] };
+			for (const id of ["g2", "g3"]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done", "work.status": "review" }, comments: [] };
 		});
 		logged(fx, ["g2", "g3"].map((id) => ({ runId: `old-${id}`, id, role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: `s-${id}`, cost: 6 } })));
 		writeFileSync(join(fx.repo, ".git/roundhouse/budgets.json"), JSON.stringify({ g2: 6 }));
@@ -107,7 +107,7 @@ describe("budget", () => {
 		expect(await toasts(fx)).toEqual([`error ${basename(fx.repo)}: The loop is draining: this run spent $1.25 of its $1.00 budget.`]);
 		await waitFor(fx, "the hook", () => fx.lines("hook.log").includes("The loop is draining: this run spent $1.25 of its $1.00 budget."));
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "review" } });
 	}, 60_000);
 
 	test("without budget, logged costs change nothing: the evaluator follows", async () => {
@@ -120,7 +120,7 @@ describe("budget", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.jsonl().slice(1, 3)).toMatchObject([{ role: "generator", omp: { cost: 100 } }, { role: "evaluator", omp: { cost: 100 } }]);
-		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(0);
+		expect(fx.count("kata.log", /^meta set g1 work.status blocked/)).toBe(0);
 	}, 60_000);
 
 	test("a running session whose transcript cost crosses budget.issue is told once, in its inbox and the feed, and runs on; once it ends, a message to it is dropped and leaves no file", async () => {
@@ -162,41 +162,41 @@ describe("limits", () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
-		expect(fx.lines("kata.log").find((l) => /^label add g1 needs-human/.test(l))).toContain("1 generator sessions in a row left g1 where it was");
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
+		expect(fx.lines("kata.log").find((l) => /^meta set g1 work.attention_msg/.test(l))).toContain("1 generator sessions in a row left g1 where it was");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 
-	test("needs-human taken off with kata label rm, not roundhouse reply, relaunches the issue in a running loop", async () => {
+	test("work.status put back with kata meta set, not roundhouse reply, relaunches the issue in a running loop", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		rmSync(fx.f("exit-g1")); // the next session waits for release
-		expect((await kataCall(["label", "rm", "g1", "needs-human"], fx.env)).code).toBe(0);
+		expect((await kataCall(["meta", "set", "g1", "work.status", "ready"], fx.env)).code).toBe(0);
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
-		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
+		expect(fx.count("kata.log", /^meta set g1 work.status blocked/)).toBe(1);
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8"))).toMatchObject({ noProgress: {}, escalated: {} });
 		fx.release();
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("needs-human taken off with kata label rm while no loop runs: the next loop launches the issue", async () => {
+	test("work.status put back with kata meta set while no loop runs: the next loop launches the issue", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		let loop = startLoop(fx);
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		rmSync(fx.f("exit-g1"));
-		expect((await kataCall(["label", "rm", "g1", "needs-human"], fx.env)).code).toBe(0);
+		expect((await kataCall(["meta", "set", "g1", "work.status", "ready"], fx.env)).code).toBe(0);
 		loop = startLoop(fx);
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
-		expect(fx.count("kata.log", /^label add g1 needs-human/)).toBe(1);
+		expect(fx.count("kata.log", /^meta set g1 work.status blocked/)).toBe(1);
 		fx.release();
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -233,26 +233,25 @@ describe("limits", () => {
 });
 
 
-// ── the send-back path: evaluator needs-work, round counting and the rounds limit ───────────
-// evaluate-g1 (see agent() in test/loop-harness.js) makes g1's evaluators label it needs-work (back) or close it;
+// ── the send-back path: evaluator rejected, round counting and the rounds limit ─────────────
+// evaluate-g1 (see agent() in test/loop-harness.js) makes g1's evaluators reject it (back) or close it;
 // each fx.release lets one session through, so a test steps g1 through its sessions in turn.
 describe("the send-back path", () => {
 	const turn = async (fx, role) => {
-		await waitFor(fx, `a ${role} on g1`, () => fx.lines("omp-g1.argv").at(-1)?.endsWith(`/roundhouse-next ${role} g1`));
+		await waitFor(fx, `a ${role} on g1`, () => new RegExp(`/roundhouse-next ${role} g1( |$)`).test(fx.lines("omp-g1.argv").at(-1) ?? ""));
 		fx.release("g1");
 	};
 	const counters = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { rounds: {} }; };
 	const launches = (fx) => fx.jsonl().map((r) => r.role);
 
-	test("an evaluator that sends the issue back makes the loop count one round and leaves needs-work on it", async () => {
+	test("an evaluator that sends the issue back makes the loop count one round and leaves it rejected", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const loop = startLoop(fx);
 		await turn(fx, "generator");
 		await turn(fx, "evaluator");
 		await waitFor(fx, "the round to be counted", () => counters(fx).rounds.g1 === 1);
-		expect(fx.issue().labels).toContain("needs-work");
-		expect(fx.issue().labels).not.toContain("needs-review");
+		expect(fx.count("kata.log", /meta set g1 work.status rejected --if-value reviewing/)).toBe(1); // the relaunched generator may already have claimed it
 		expect(launches(fx)).toEqual(["generator", "evaluator"]);
 		loop.stop();
 		fx.release("g1"); // the relaunched generator
@@ -264,7 +263,8 @@ describe("the send-back path", () => {
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const loop = startLoop(fx);
 		for (const role of ["generator", "evaluator", "generator", "evaluator"]) await turn(fx, role);
-		await waitFor(fx, "needs-human", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "blocked", () => fx.issue().metadata["work.status"] === "blocked");
+		expect(fx.issue().metadata).toMatchObject({ "work.attention": "needs-human", "work.attention_msg": expect.stringContaining("2 evaluation rounds sent g1 back for work") });
 		expect(counters(fx).rounds.g1).toBe(2);
 		expect(fx.issue().comments.at(-1).body).toContain("2 evaluation rounds sent g1 back for work");
 		expect(loop.out).toContain("2 evaluation rounds sent g1 back for work");
@@ -275,20 +275,20 @@ describe("the send-back path", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("after a send-back the issue is relaunched as a generator, with needs-work still on it", async () => {
+	test("after a send-back the issue is relaunched as a generator, told it was rejected", async () => {
 		const fx = await fixture();
+		writeFileSync(join(fx.repo, ".kata.toml"), '[project]\nname = "p"\n');
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const loop = startLoop(fx);
 		await turn(fx, "generator");
 		await turn(fx, "evaluator");
-		await waitFor(fx, "the second generator", () => fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next generator g1") && launches(fx).length === 2);
-		expect(fx.issue()).toMatchObject({ owner: "generator", labels: expect.arrayContaining(["needs-work", "generating"]) });
+		await waitFor(fx, "the second generator", () => fx.lines("omp-g1.argv").at(-1)?.endsWith("/roundhouse-next generator g1 p rejected") && launches(fx).length === 2);
+		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected" } });
 		loop.stop();
 		fx.release("g1");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(launches(fx)).toEqual(["generator", "evaluator", "generator"]);
-		expect(fx.issue().labels).toContain("needs-review"); // it went on to another review
-		expect(fx.issue().labels).not.toContain("needs-work");
+		expect(fx.issue().metadata["work.status"]).toBe("review"); // it went on to another review
 	}, 60_000);
 
 	test("an evaluator that closes the issue is not relaunched, and its round count is gone", async () => {
@@ -305,17 +305,16 @@ describe("the send-back path", () => {
 		expect(counters(fx).rounds.g1).toBeUndefined();
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.issue().labels).not.toContain("needs-review"); // closed: in no lane
-		expect(fx.issue().labels).not.toContain("needs-work");
+		expect(fx.issue().metadata["work.status"]).not.toBe("review"); // closed: no status
 	}, 60_000);
 
-	test("an evaluator session that leaves the issue open leaves its lane label", async () => {
+	test("an evaluator session that leaves the issue open leaves it in review", async () => {
 		const fx = await fixture();
 		const loop = startLoop(fx);
 		await turn(fx, "generator");
 		await turn(fx, "evaluator");
 		await waitFor(fx, "the evaluator to be finalized", () => launches(fx).length === 2);
-		expect(fx.issue()).toMatchObject({ status: "open", labels: expect.arrayContaining(["needs-review"]) });
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "review" } });
 		loop.stop();
 		fx.release("g1");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);

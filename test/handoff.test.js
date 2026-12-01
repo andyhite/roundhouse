@@ -7,15 +7,15 @@ import { git } from "./git.js";
 import { isolatedEnv } from "./loop-fixture.js";
 
 // The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
-// serves `show` from show.json, records every other call, and applies label changes to show.json as kata would.
+// serves `show` from show.json, records every other call, and applies work.status writes to show.json as kata would.
 // With failAt n, the nth write fails once (unrecorded), as a kata that went away mid-handoff.
 const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 
 // change: files committed on the branch after main's tip; loose: untracked files; ignored: files git ignores (info/exclude).
-// handoff: the work.handoff kata shows (store replaces it, resetting the labels). id: the session's issue; message: the
+// handoff: the work.handoff kata shows (store replaces it). id: the session's issue; message: the
 // branch commit's message (main binds kata project alpha in .kata.toml).
-async function fixture({ role, labels = [], children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n", id = "h1", message = `feat: two\n\nRefs: alpha#${id}` }) {
+async function fixture({ role, status = role === "generator" ? "building" : "reviewing", closed = false, children = ["c1"], branch = "feat", failAt = 0, change = {}, loose = {}, ignored = {}, handoff, config = "main\n", id = "h1", message = `feat: two\n\nRefs: alpha#${id}` }) {
 	const dir = mkdtempSync("/tmp/roundhouse-handoff-");
 	scratch.push(dir);
 	const repo = join(dir, "repo");
@@ -23,8 +23,8 @@ async function fixture({ role, labels = [], children = ["c1"], branch = "feat", 
 	writeFileSync(join(repo, `.evidence/${id}/run.txt`), "ok");
 	mkdirSync(join(dir, "bin"));
 	const store = (h) => writeFileSync(join(dir, "show.json"), JSON.stringify({
-		issue: { status: "open", metadata: { ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
-		labels: ["generating", ...labels].map((label) => ({ label })),
+		issue: { status: closed ? "closed" : "open", labels: [], metadata: { "intake.done": "done", ...(status && { "work.status": status }), ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
+		labels: [],
 		children: children.map((short_id) => ({ short_id, status: "open" })),
 		comments: [],
 	}));
@@ -40,12 +40,9 @@ fi
 n=$(($(cat "$d/kata.log" 2>/dev/null | wc -l) + 1))
 if [ -e "$d/fail-at" ] && [ "$n" = "$(cat "$d/fail-at")" ]; then rm "$d/fail-at"; echo "kata: daemon unavailable" >&2; exit 1; fi
 printf '%s\\n' "$*" >> "$d/kata.log"
-case "$1 $2" in
-"label add"|"label rm") ;;
-*) exit 0 ;;
-esac
-# the label change as kata applies it, made by the bun running this test: nothing on the host's PATH (no jq)
-exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f, op, l] = process.argv.slice(-3); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.labels = op === "add" ? [...s.labels, { label: l }] : s.labels.filter((x) => x.label !== l); fs.writeFileSync(f, JSON.stringify(s));' "$d/show.json" "$2" "$4"
+if [ "$1 $2" != "meta set" ]; then exit 0; fi
+# a meta set as kata applies it, made by the bun running this test: nothing on the host's PATH (no jq)
+exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a = process.argv, k = a.findIndex((x) => x.endsWith("/show.json")); const [f, , , , key, ...rest] = a.slice(k); const s = JSON.parse(fs.readFileSync(f, "utf8")); const m = s.issue.metadata; const i = rest.indexOf("--if-value"); if (i >= 0 && m[key] !== rest[i + 1]) { console.error("conflict"); process.exit(5); } if (key === "work.status" || key === "work.status_before") m[key] = rest.filter((x) => x !== "--")[0]; fs.writeFileSync(f, JSON.stringify(s));' "$d/show.json" "$@"
 `);
 	chmodSync(join(dir, "bin/kata"), 0o755);
 	await git(repo, "init", "-q", "-b", "feat");
@@ -82,22 +79,23 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const [f,
 	Object.assign(process.env, saved);
 
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
-	const labelsNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).labels.map((l) => l.label);
+	const statusNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).issue.metadata["work.status"];
 	const run = (input, ctx = {}) => tools[0].execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
 	// the guard's own handler: it registers first (ROUNDHOUSE_OMP's session_start writer reads the env when it fires)
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
 	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });
-	return { run, calls, labelsNow, head, tip, repo, fire, failShow, store, bash, git: (...args) => git(repo, ...args) };
+	return { run, calls, statusNow, head, tip, repo, fire, failShow, store, bash, git: (...args) => git(repo, ...args) };
 }
 
 describe("the handoff tool", () => {
-	test("a generator's valid call writes the handoff, attention and the label flip, in that order", async () => {
-		const fx = await fixture({ role: "generator", labels: ["needs-work"] });
+	test("a generator's valid call writes the handoff, attention and the status move, in that order", async () => {
+		const fx = await fixture({ role: "generator" });
 		await fx.run({ commit: fx.tip, evidence: ["bun test", ".evidence/h1/run.txt"] });
 		const [handoff, ...rest] = fx.calls();
 		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test", ".evidence/h1/run.txt"], blocker: null });
-		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg -- done", "label rm h1 needs-work", "label add h1 needs-review"]);
+		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg -- done", "meta set h1 work.status review --if-value building", "meta set h1 work.status_by -- generator"]);
+		expect(fx.statusNow()).toBe("review");
 	});
 
 	test("it refuses a commit that isn't the branch head, a missing evidence path or a foreign acceptance id, and writes nothing", async () => {
@@ -116,12 +114,13 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 	});
 
-	test("a failing evaluator flips the labels back; a blocker marks the issue stuck", async () => {
-		const fx = await fixture({ role: "evaluator", labels: ["needs-review"] });
+	test("a failing evaluator sends the issue back to rejected; a blocker marks it stuck", async () => {
+		const fx = await fixture({ role: "evaluator" });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/verdict must be pass or fail/);
 		expect(fx.calls()).toEqual([]);
 		await fx.run({ commit: fx.tip, verdict: "fail", blocker: "criterion c1 fails" });
-		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "label rm h1 needs-review", "label add h1 needs-work"]);
+		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "meta set h1 work.status rejected --if-value reviewing", "meta set h1 work.status_by -- evaluator"]);
+		expect(fx.statusNow()).toBe("rejected");
 	});
 
 	// r83s: sessions pass the word for "no blocker"; it must not make finished work stuck
@@ -150,7 +149,7 @@ describe("the handoff tool", () => {
 
 	// wqh7: the one shape of a question left for a person
 	const question = { decision: "Call the command sync or pull?", options: [{ answer: "sync", consequence: "matches the docs" }, { answer: "pull", consequence: "matches git" }], recommended: "sync", why: "the README says sync" };
-	test("a question is stored as work.question, posted as a comment and labelled needs-human, attention needs-human", async () => {
+	test("a question is stored as work.question, posted as a comment and blocks the issue, returning to review; attention needs-human", async () => {
 		const fx = await fixture({ role: "generator" });
 		await fx.run({ commit: fx.tip, question });
 		const log = fx.calls().join("\n");
@@ -159,11 +158,28 @@ describe("the handoff tool", () => {
 		expect(stored).toMatchObject({ ...question, context: null, by: "generator" });
 		expect(Date.parse(stored.at)).toBeGreaterThan(0);
 		expect(log).toContain("comment h1 -m Decision: Call the command sync or pull?\n\n1. sync: matches the docs\n2. pull: matches git\n\nRecommended: sync. the README says sync");
-		expect(fx.labelsNow()).toEqual(["generating", "needs-human", "needs-review"]);
+		expect(log.split("\n").slice(-3)).toEqual(["meta set h1 work.status blocked --if-value building", "meta set h1 work.status_by -- generator", "meta set h1 work.status_before -- review"]);
+		expect(fx.statusNow()).toBe("blocked");
+	});
+
+	test("an evaluator's question blocks the issue, returning to where its verdict sends it", async () => {
+		const fx = await fixture({ role: "evaluator" });
+		await fx.run({ commit: fx.tip, verdict: "pass", question });
+		expect(fx.calls().slice(-3)).toEqual(["meta set h1 work.status blocked --if-value reviewing", "meta set h1 work.status_by -- evaluator", "meta set h1 work.status_before -- approved"]);
+		const fail = await fixture({ role: "evaluator" });
+		await fail.run({ commit: fail.tip, verdict: "fail", question });
+		expect(fail.calls().at(-1)).toBe("meta set h1 work.status_before -- rejected");
+	});
+
+	test("an issue already blocked while the session ran: only where it returns to changes, no move", async () => {
+		const fx = await fixture({ role: "generator", status: "blocked" });
+		await fx.run({ commit: fx.tip });
+		expect(fx.calls().slice(3)).toEqual(["meta set h1 work.status_before -- review"]);
+		expect(fx.statusNow()).toBe("blocked");
 	});
 
 	test("needs-human without a question, a question out of shape, or a question with another attention is refused, and nothing is written", async () => {
-		const fx = await fixture({ role: "evaluator", labels: ["needs-review"] });
+		const fx = await fixture({ role: "evaluator" });
 		await expect(fx.run({ commit: fx.tip, verdict: "fail", attention: "needs-human" })).rejects.toThrow(/needs-human needs a `question`/);
 		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, options: question.options.slice(0, 1) } })).rejects.toThrow(/2 to 4 options/);
 		await expect(fx.run({ commit: fx.tip, verdict: "fail", question: { ...question, recommended: "fetch" } })).rejects.toThrow(/recommended must be one option's answer/);
@@ -172,13 +188,24 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 	});
 
-	test("a passing evaluator writes the handoff and attention and leaves the labels alone", async () => {
-		const fx = await fixture({ role: "evaluator", labels: ["needs-review"] });
+	test("a passing evaluator writes the handoff, attention and the move to approved", async () => {
+		const fx = await fixture({ role: "evaluator" });
 		await fx.run({ commit: fx.tip, verdict: "pass" });
 		const [handoff, ...rest] = fx.calls();
 		expect(parseHandoff(JSON.parse(handoff.match(/work\.handoff (.*) --json-value$/)[1]))).toEqual({ commit: fx.tip, acceptance: ["c1"], evidence: ["bun test"], blocker: null });
-		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg -- done"]);
-		expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
+		expect(rest).toEqual(["meta set h1 work.attention ok", "meta set h1 work.attention_msg -- done", "meta set h1 work.status approved --if-value reviewing", "meta set h1 work.status_by -- evaluator"]);
+		expect(fx.statusNow()).toBe("approved");
+	});
+
+	test("an issue the session doesn't hold is refused, and nothing is written; a closed one gets no status writes", async () => {
+		const fx = await fixture({ role: "generator", status: "ready" });
+		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/work\.status is ready, not building/);
+		const ev = await fixture({ role: "evaluator", status: "building" });
+		await expect(ev.run({ commit: ev.tip, verdict: "pass" })).rejects.toThrow(/work\.status is building, not reviewing/);
+		expect([fx.calls(), ev.calls()]).toEqual([[], []]);
+		const closed = await fixture({ role: "evaluator", closed: true });
+		await closed.run({ commit: closed.tip, verdict: "pass" });
+		expect(closed.calls().map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention", "meta set h1 work.attention_msg"]);
 	});
 
 	test("a subagent is refused, and nothing is written", async () => {
@@ -193,13 +220,13 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 	});
 
-	test("kata failing partway through the writes says how far it got; the retry finishes with no duplicate labels", async () => {
-		const fx = await fixture({ role: "generator", labels: ["needs-work"], failAt: 3 });
+	test("kata failing partway through the writes says how far it got; the retry finishes the move", async () => {
+		const fx = await fixture({ role: "generator", failAt: 3 });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/kata meta set failed after 2 of 5 writes: kata: daemon unavailable\. Fix that and call handoff again\./);
 		expect(fx.calls().map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention"]);
 		await fx.run({ commit: fx.tip });
-		expect(fx.calls().slice(2).map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention", "meta set h1 work.attention_msg", "label rm h1 needs-work", "label add h1 needs-review"]);
-		expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
+		expect(fx.calls().slice(2).map((c) => c.split(" ").slice(0, 4).join(" "))).toEqual(["meta set h1 work.handoff", "meta set h1 work.attention", "meta set h1 work.attention_msg", "meta set h1 work.status", "meta set h1 work.status_by"]);
+		expect(fx.statusNow()).toBe("review");
 	});
 
 	test("a generator whose branch changes a file the evaluator loads or trusts is refused, naming it; the issue is left as it was", async () => {
@@ -211,11 +238,11 @@ describe("the handoff tool", () => {
 			{ ignored: { ".omp/extensions/z.js": "z" } },
 		];
 		for (const opts of cases) {
-			const fx = await fixture({ role: "generator", labels: ["needs-work"], ...opts });
+			const fx = await fixture({ role: "generator", ...opts });
 			const file = Object.keys({ ...opts.change, ...opts.loose, ...opts.ignored })[0];
 			await expect(fx.run({ commit: fx.tip })).rejects.toThrow(new RegExp(`changes ${file.replace(/\./g, "\\.")}: .*git checkout main.*propose the change instead: .*\`proposal\``));
 			expect(fx.calls()).toEqual([]);
-			expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+			expect(fx.statusNow()).toBe("building");
 		}
 	});
 
@@ -228,7 +255,7 @@ describe("the handoff tool", () => {
 	});
 
 	test("an evaluator's handoff is not checked for those files (every fixture also holds the kata link, which a generator may leave)", async () => {
-		const ev = await fixture({ role: "evaluator", labels: ["needs-review"], change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
+		const ev = await fixture({ role: "evaluator", change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
 		await ev.run({ commit: ev.tip, verdict: "pass" });
 		expect(ev.calls()[0]).toContain("work.handoff");
 	});
@@ -248,7 +275,7 @@ describe("the handoff tool", () => {
 	const saved = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/proposals/h1.json"), "utf8")); } catch { return null; } };
 
 	test("a generator's handoff carries a proposed change to the guarded files, saved under .git/roundhouse for the issue; the branch changes none of them", async () => {
-		const fx = await fixture({ role: "generator", labels: ["needs-work"], change: { "src/a.js": "a\n" } });
+		const fx = await fixture({ role: "generator", change: { "src/a.js": "a\n" } });
 		const path = await propose(fx, { "AGENTS.md": "main\nnew line\n", ".omp/commands/c.md": "c\n" });
 		const r = await fx.run({ commit: fx.tip, proposal: path });
 		expect(r.content[0].text).toContain("Saved the proposal (.omp/commands/c.md, AGENTS.md) for the human: roundhouse approve h1.");
@@ -260,7 +287,7 @@ describe("the handoff tool", () => {
 	});
 
 	test("a proposal touching any other path, one git can't read or one that doesn't apply is refused; nothing is written or saved", async () => {
-		const fx = await fixture({ role: "generator", labels: ["needs-work"] });
+		const fx = await fixture({ role: "generator" });
 		const other = await propose(fx, { "AGENTS.md": "main\nmore\n", "src/b.js": "b\n" }, "other.patch");
 		await expect(fx.run({ commit: fx.tip, proposal: other })).rejects.toThrow(/proposal .*other\.patch changes src\/b\.js: a proposal may change only the guarded files/);
 		writeFileSync(join(fx.repo, ".evidence/h1/junk.patch"), "not a patch\n");
@@ -270,7 +297,7 @@ describe("the handoff tool", () => {
 		await expect(fx.run({ commit: fx.tip, proposal: ".evidence/h1/none.patch" })).rejects.toThrow(/none\.patch: can't read it \(ENOENT\)/);
 		expect(fx.calls()).toEqual([]);
 		expect(saved(fx)).toBeNull();
-		expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+		expect(fx.statusNow()).toBe("building");
 	});
 
 	// fqzn: every commit a generator hands off is a Conventional Commit with its issue in a Refs trailer
@@ -290,7 +317,7 @@ describe("the handoff tool", () => {
 			[`feat(block): ${"x".repeat(80 - "feat(block): ".length)}\n\nRefs: alpha#ab12`, /the subject is 80 characters, over 72/],
 		];
 		for (const [message, why] of cases) {
-			const fx = await fixture({ role: "generator", id: "ab12", children: [], labels: ["needs-work"], message });
+			const fx = await fixture({ role: "generator", id: "ab12", children: [], message });
 			const subject = message.split("\n")[0], sha = fx.tip.slice(0, 7);
 			const err = await fx.run({ commit: fx.tip, acceptance: [] }).then(() => null, (e) => e.message);
 			expect(err).toContain(`${sha} ${subject}: `);
@@ -298,10 +325,10 @@ describe("the handoff tool", () => {
 			expect(err).toContain("Every commit message is `<type>[(<scope>)][!]: <description>`");
 			expect(err).toContain("`git rebase -i main`, or `git commit --amend`");
 			expect(fx.calls()).toEqual([]);
-			expect(fx.labelsNow()).toEqual(["generating", "needs-work"]);
+			expect(fx.statusNow()).toBe("building");
 			await fx.git("commit", "-q", "--amend", "--allow-empty", "-m", `${age}\n\nRefs: alpha#ab12`);
 			await fx.run({ commit: await fx.git("rev-parse", "HEAD"), acceptance: [] });
-			expect(fx.labelsNow()).toEqual(["generating", "needs-review"]);
+			expect(fx.statusNow()).toBe("review");
 		}
 	});
 
@@ -314,7 +341,7 @@ describe("the handoff tool", () => {
 	});
 
 	test("an evaluator's handoff doesn't check the commits: it publishes what the generator handed off", async () => {
-		const fx = await fixture({ role: "evaluator", labels: ["needs-review"], message: "WIP." });
+		const fx = await fixture({ role: "evaluator", message: "WIP." });
 		await fx.run({ commit: fx.tip, verdict: "fail" });
 		expect(fx.calls()[0]).toContain("work.handoff");
 	});

@@ -88,14 +88,25 @@ export function kataOut(v, json) {
 	return rows.map((x) => `○ ${[x.short_id ?? x.name ?? `actor=${x.actor}`, x.title].filter(Boolean).join("  ")}\n`).join("");
 }
 // list/ready/search's filters: --label (repeatable or comma-separated, all of them), --no-label (none of them),
-// --owner, --unowned, --status (open|closed|all; `status` when not given) and --limit (0: no limit; `limit` when not given).
+// --meta (key or key=value, all of them), --owner, --unowned, --status (open|closed|all; `status` when not given) and
+// --limit (0: no limit; `limit` when not given).
 export function kataFilter(issues, flags, { status = "open", limit = 0 } = {}) {
 	const words = (f) => (flags[f] ?? []).flatMap((v) => v.split(","));
 	const want = words("--label"), not = words("--no-label"), owner = flags["--owner"]?.at(-1), st = flags["--status"]?.at(-1) ?? status;
+	const metas = (flags["--meta"] ?? []).map((m) => (m.includes("=") ? [m.slice(0, m.indexOf("=")), m.slice(m.indexOf("=") + 1)] : [m, null]));
 	const n = Number(flags["--limit"]?.at(-1) ?? limit);
 	const kept = issues.filter((x) => (st === "all" || x.status === st) && want.every((l) => x.labels.includes(l)) && !not.some((l) => x.labels.includes(l))
+		&& metas.every(([k, v]) => x.metadata?.[k] !== undefined && (v === null || String(x.metadata[k]) === v))
 		&& (owner === undefined || x.owner === owner) && (!("--unowned" in flags) || !x.owner));
 	return n > 0 ? kept.slice(0, n) : kept;
+}
+// kata meta set's conditions (--if-absent: the key has no value; --if-value v: it has v), on metadata: the conflict
+// kata answers when one fails (exit 5, metadata_guard_failed), else null.
+export function metaGuard(metadata, key, flags) {
+	const cur = metadata?.[key], v = flags["--if-value"]?.at(-1);
+	if (("--if-absent" in flags && cur !== undefined) || (v !== undefined && (cur === undefined || String(cur) !== v)))
+		return { code: 5, out: "", err: `${JSON.stringify({ error: { kind: "conflict", code: "metadata_guard_failed", message: `metadata_guard_failed: metadata guard failed for key "${key}"`, exit_code: 5 } })}\n` };
+	return null;
 }
 // Through a temp file and a rename, so a reader never sees a truncated kata.json.
 const kataSave = (file, s) => {
@@ -251,7 +262,7 @@ export async function kataCall(argv, env) {
 				if ("--comment" in flags) i.comments = [...(i.comments ?? []), { author, body: opt("--comment"), created_at: "2026-01-03T00:00:00Z" }];
 				save(s);
 				break;
-			case "meta set": i.metadata[pos[1]] = pos[2]; save(s); break;
+			case "meta set": { const g = metaGuard(i.metadata, pos[1], flags); if (g) return g; i.metadata[pos[1]] = pos[2]; save(s); break; }
 			case "meta unset": delete i.metadata[pos[1]]; save(s); break;
 			case "projects show":
 				if (existsSync(`${dir}/fail-projects`)) return { code: 1, out, err: "projects show failed\n" };
@@ -298,6 +309,8 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 		case "ready": out({ issues: kataFilter(all.filter((i) => !i.blocked), flags) }); break;
 		case "show": out({ issue, labels: issue.labels.map((label) => ({ label })), comments: issue.comments }); break;
 		case "comment": issue.comments.push({ author: "human", body: opt("-m") ?? opt("--body"), created_at: new Date().toISOString() }); save(); break;
+		case "meta set": { const g = metaGuard(issue.metadata, pos[1], flags); if (g) return done(g.code, g.err); issue.metadata = { ...issue.metadata, [pos[1]]: pos[2] }; save(); break; }
+		case "meta unset": if (issue.metadata) delete issue.metadata[pos[1]]; save(); break;
 		case "label rm":
 			if (existsSync(join(dir, "fail-label-rm"))) return done(1, "kata: label rm failed");
 			issue.labels = issue.labels.filter((l) => l !== pos[1]); save(); break;

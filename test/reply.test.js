@@ -9,7 +9,8 @@ import { main } from "../src/reply.js";
 import { concurrent as test } from "./loop-fixture.js";
 import { answer, repoWorld } from "./repo-world.js";
 
-const asked = (id, comments, more = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {}, comments, ...more });
+// An issue waiting on you: its work.attention is needs-human (what holds nothing back by itself); metadata merges over that.
+const asked = (id, comments, { metadata, ...more } = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "work.attention": "needs-human", ...metadata }, comments, ...more });
 const c = (author, body, at) => ({ author, body, created_at: `2026-01-0${at}T00:00:00Z` });
 
 function fixture(...issues) {
@@ -28,19 +29,19 @@ function fixture(...issues) {
 }
 
 test("on a source mirror, --budget is refused with exit 2 and nothing posted: a mirror is never built", async () => {
-	const f = fixture(asked("m1", [], { labels: ["source", "needs-human"] }));
+	const f = fixture(asked("m1", [], { labels: ["source"] }));
 	const r = await f.cli(["reply", "m1", "--budget", "5"]);
 	expect([r.code, r.err.trim()]).toEqual([2, "m1 is a tracker ticket's mirror, which is never built: no budget to set, nothing posted."]);
-	expect(f.issues().m1).toMatchObject({ labels: ["source", "needs-human"], comments: [] });
+	expect(f.issues().m1).toMatchObject({ labels: ["source"], comments: [] });
 	expect(existsSync(f.state)).toBe(false);
 });
 
 test("Drop it on a child holding sync's left-the-filter question closes it as wontfix, with no clear asked; another answer or another question's Drop it queues it as usual", async () => {
 	const gone = (by) => ({ "work.question": JSON.stringify({ decision: "T-2 left your tracker filter. Keep building this?", options: [], recommended: "Drop it", why: "", by, at: "2026-01-02T00:00:00Z" }) });
-	const f = fixture(asked("c1", [c("roundhouse", "Decision: …", 2)], { metadata: gone("roundhouse") }), asked("c2", [c("roundhouse", "Decision: …", 2)], { metadata: gone("roundhouse") }),
+	const f = fixture(asked("c1", [c("roundhouse", "Decision: …", 2)], { metadata: { ...gone("roundhouse"), "work.status": "blocked", "work.status_before": "ready" } }), asked("c2", [c("roundhouse", "Decision: …", 2)], { metadata: gone("roundhouse") }),
 		asked("c3", [c("generator", "Drop it or keep it?", 2)], { metadata: gone("generator") }));
 	let r = await f.cli(["reply", "c1", "-m", "drop it."]);
-	expect([r.code, r.out, r.err]).toEqual([0, "Posted your reply on c1; removed needs-human. Closed c1 as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.\n", ""]);
+	expect([r.code, r.out, r.err]).toEqual([0, "Posted your reply on c1; back to ready. Closed c1 as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.\n", ""]);
 	expect(f.issues().c1).toMatchObject({ status: "closed", closed_reason: "wontfix", labels: [] });
 	expect(existsSync(join(f.state, "replied/c1"))).toBe(false);
 	for (const [id, text] of [["c2", "Keep building"], ["c3", "Drop it"]]) {
@@ -63,7 +64,7 @@ test("waiting lists every issue waiting on you, oldest first, with its question:
 });
 
 test("waiting with nothing waiting prints an empty list", async () => {
-	const f = fixture({ ...asked("g1", []), labels: [] });
+	const f = fixture(asked("g1", [], { metadata: { "work.attention": "ok" } }));
 	const r = await f.cli(["waiting"]);
 	expect([r.code, JSON.parse(r.out)]).toEqual([0, []]);
 });
@@ -135,22 +136,22 @@ test("--budget needs a number of USD above 0, and above what the issue's finishe
 	writeFileSync(join(f.state, "log.jsonl"), `${JSON.stringify({ id: "h1", omp: { cost: 2.5 } })}\n`);
 	const low = await f.cli(["reply", "h1", "--budget", "2"]);
 	expect([low.code, low.err.trim()]).toEqual([2, "--budget $2 is not more than the $2.50 h1's finished sessions already cost: nothing posted."]);
-	expect(f.log().filter((l) => /^(comment|label)/.test(l))).toEqual([]);
+	expect(f.log().filter((l) => /^(comment|meta)/.test(l))).toEqual([]);
 	expect(existsSync(join(f.state, "budgets.json"))).toBe(false);
 
 	const r = await f.cli(["reply", "h1", "--budget", "3"]);
 	expect(r.code).toBe(0);
-	expect(r.out).toContain("Posted your reply on h1; removed needs-human. Its own budget is now $3. It's back in the queue: the next loop picks it up.");
+	expect(r.out).toContain("Posted your reply on h1; answered. Its own budget is now $3. It's back in the queue: the next loop picks it up.");
 	expect(f.issues().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Budget for this issue raised to $3." });
 	expect(JSON.parse(readFileSync(join(f.state, "budgets.json"), "utf8"))).toEqual({ h1: 3 });
 });
 
-test("a reply is the text from -m, else stdin; it is posted as yours, needs-human comes off and the loop is asked to clear the issue's counters", async () => {
+test("a reply is the text from -m, else stdin; it is posted as yours, work.attention goes back to ok and the loop is asked to clear the issue's counters", async () => {
 	const f = fixture(asked("h1", [c("generator", "which one?", 2)]), asked("h2", [c("generator", "red or blue?", 2)]));
 	let r = await f.cli(["reply", "h1", "-m", "the first"]);
 	expect([r.code, r.err]).toEqual([0, ""]);
-	expect(r.out).toBe("Posted your reply on h1; removed needs-human. It's back in the queue: the next loop picks it up.\n");
-	expect(f.issues().h1).toMatchObject({ labels: [], comments: [expect.anything(), { author: "human", body: "the first" }] });
+	expect(r.out).toBe("Posted your reply on h1; answered. It's back in the queue: the next loop picks it up.\n");
+	expect(f.issues().h1).toMatchObject({ metadata: { "work.attention": "ok" }, comments: [expect.anything(), { author: "human", body: "the first" }] });
 	expect(existsSync(join(f.state, "replied/h1"))).toBe(true);
 
 	r = await f.cli(["reply", "h2"], { stdin: { isTTY: false, text: async () => "from stdin\n\n" } });
@@ -164,7 +165,7 @@ test("a reply is posted when the newest comment is yours but says something else
 	expect(r.code).toBe(0);
 	expect(r.out).toContain("Posted your reply on h1;");
 	expect(f.issues().h1.comments.map((x) => x.body)).toEqual(["which one?", "the second"]);
-	expect(f.issues().h1.labels).toEqual([]);
+	expect(f.issues().h1.metadata["work.attention"]).toBe("ok");
 });
 
 test("a reply finishes promptly on a newest comment of 100,000 spaces, comparing both ends trimmed by trimEnd", async () => {
@@ -183,36 +184,38 @@ test("a reply finishes promptly on a newest comment of 100,000 spaces, comparing
 	expect(performance.now() - start).toBeLessThan(1000);
 	expect(again.code).toBe(0);
 	expect(f.issues().h2.comments).toHaveLength(1);
-	expect(f.issues().h2.labels).toEqual([]);
+	expect(f.issues().h2.metadata["work.attention"]).toBe("ok");
 });
 
-test("a retried reply whose needs-human removal failed posts nothing again, says so, and has already asked for the clear", async () => {
+test("a retried reply whose answer failed posts nothing again, says so, and has already asked for the clear", async () => {
 	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
-	writeFileSync(join(f.dir, "fail-label-rm"), "");
+	let failing = true;
+	f.w.override((cmd) => (failing && cmd[0] === "kata" && cmd.includes("meta") && cmd.includes("set") ? answer(1, "", "kata: meta set failed") : undefined));
 	let r = await f.cli(["reply", "h1", "-m", "an answer"]);
 	expect(r.code).toBe(1);
-	expect(r.err).toContain("Posted your reply on h1, but removing needs-human failed: kata label rm: kata: label rm failed");
-	expect(r.err).toContain("Run the same command again to retry the removal; the reply isn't posted twice.");
-	expect(existsSync(join(f.state, "replied/h1"))).toBe(true); // before the label came off, so the loop never re-checks the old counters
-	rmSync(join(f.dir, "fail-label-rm"));
+	expect(r.err).toContain("Posted your reply on h1, but answering it failed:");
+	expect(r.err).toContain("meta set failed");
+	expect(r.err).toContain("Run the same command again to retry; the reply isn't posted twice.");
+	expect(existsSync(join(f.state, "replied/h1"))).toBe(true); // before the answer, so the loop never re-checks the old counters
+	expect(f.issues().h1.metadata["work.attention"]).toBe("needs-human");
+	failing = false;
 	r = await f.cli(["reply", "h1", "-m", "an answer"]);
 	expect(r.code).toBe(0);
-	expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; removed needs-human. It's back in the queue: the next loop picks it up.");
+	expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; answered. It's back in the queue: the next loop picks it up.");
 	expect(f.log().filter((l) => /^comment h1 -m/.test(l))).toHaveLength(1);
-	expect(f.log().filter((l) => /^label rm h1 needs-human/.test(l))).toHaveLength(2);
-	expect(f.issues().h1.labels).toEqual([]);
+	expect(f.issues().h1.metadata["work.attention"]).toBe("ok");
 	expect(f.issues().h1.comments.map((x) => x.body)).toEqual(["which one?", "an answer"]);
 });
 
 test("reply refuses an issue that isn't waiting on you (1) and an empty reply (2), posting nothing", async () => {
-	const f = fixture({ ...asked("g1", []), labels: [] }, asked("h1", [c("generator", "which one?", 2)]));
+	const f = fixture(asked("g1", [], { metadata: { "work.attention": "ok" } }), asked("h1", [c("generator", "which one?", 2)]));
 	let r = await f.cli(["reply", "g1", "-m", "hi"]);
-	expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on you (no needs-human label): nothing posted."]);
+	expect([r.code, r.err.trim()]).toEqual([1, "g1 isn't waiting on you (its work.attention is ok): nothing posted."]);
 	r = await f.cli(["reply", "h1", "-m", "  "]);
 	expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
 	r = await f.cli(["reply", "h1"], { stdin: { isTTY: false, text: async () => "\n" } });
 	expect([r.code, r.err.trim()]).toEqual([2, "Empty reply: nothing posted."]);
-	expect(f.log().filter((l) => /^(comment|label)/.test(l))).toEqual([]);
+	expect(f.log().filter((l) => /^(comment|meta)/.test(l))).toEqual([]);
 });
 
 test("a kata that can't be reached, an unknown issue, and a repo that isn't one each exit 1 with kata's or git's own message, posting nothing", async () => {
@@ -227,7 +230,7 @@ test("a kata that can't be reached, an unknown issue, and a repo that isn't one 
 	expect(r.code).toBe(1);
 	expect(r.err).toContain("fatal: not a git repository");
 	expect(r.err).toContain("Nothing posted: run roundhouse reply inside the project's repository.");
-	expect(f.log().filter((l) => /^(comment|label)/.test(l))).toEqual([]);
+	expect(f.log().filter((l) => /^(comment|meta)/.test(l))).toEqual([]);
 
 	writeFileSync(join(f.dir, "fail-kata"), "");
 	for (const args of [["waiting"], ["reply", "h1", "-m", "hi"]]) {

@@ -47,7 +47,7 @@ describe("user config", () => {
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
 		fx.env.XDG_CONFIG_HOME = xdg;
 		rmSync(fx.f("omp-g1.argv"));
-		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null })); // back to a generator's turn, not review's
+		setKata(fx, (s) => Object.assign(s.issues.g1, { owner: null, metadata: { ...s.issues.g1.metadata, "work.status": "ready" } })); // back to a generator's turn, not review's
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("xdg/model");
 		expect(fx.jsonl().at(-1)).toMatchObject({ id: "g1", role: "generator", model: "xdg/model" });
 	}, 60_000);
@@ -153,7 +153,7 @@ describe("keepAwake", () => {
 		expect(overlay.power).toEqual({ sleepPrevention: "system" });
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", keepAwake: "idle" }));
 		rmSync(fx.f("omp-g1.overlay"));
-		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null }));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { owner: null, metadata: { ...s.issues.g1.metadata, "work.status": "ready" } }));
 		const idle = await run(fx, "linux");
 		expect(idle.inhibitors[0].cmd.slice(0, 2)).toEqual(["systemd-inhibit", "--what=idle"]);
 	}, 60_000);
@@ -176,7 +176,7 @@ describe("keepAwake", () => {
 		expect(user.config.sources.keepAwake).toBe("user");
 		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", keepAwake: "display" }));
 		rmSync(fx.f("omp-g1.overlay"));
-		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], owner: null }));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { owner: null, metadata: { ...s.issues.g1.metadata, "work.status": "ready" } }));
 		const own = await run(fx);
 		expect(own.inhibitors.map((i) => i.cmd)).toEqual([["caffeinate", "-di", "-w", pid]]);
 		expect(own.overlay.power).toEqual({ sleepPrevention: "display" });
@@ -213,12 +213,12 @@ describe("routing", () => {
 	const byTitle = (s) => ({ choice: s.title === "Issue two" ? "heavy" : "light", p: s.title === "Issue two" ? 0.99 : 1 });
 	const modelOf = (fx, id) => { const argv = fx.lines(`omp-${id}.argv`); return argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : null; };
 	// g1 waits for a generator, g2 for an evaluator: only generators clash, so both launch at once.
-	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
+	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", metadata: { ...s.issues.g1.metadata, "work.status": "review" }, created_at: "2026-01-02T00:00:00Z" }; });
 
 	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; log.jsonl records the tier; status and history text leave it out", async () => {
 		const fx = await fixture({ model: { default: "cfg/fallback", judge: "typesafe/jev-1.14.0", judgeType: "systemone" }, route: { tiers } });
 		twoIssues(fx);
-		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.branch": "g2-branch" }; });
+		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.status": "review", "work.branch": "g2-branch" }; });
 		await gitIn(fx, "checkout", "-q", "-b", "g2-branch");
 		writeFileSync(join(fx.repo, "feature.txt"), "x\n");
 		await gitIn(fx, "add", "feature.txt");
@@ -241,7 +241,7 @@ describe("routing", () => {
 			expect(seen).toHaveLength(judged.length);
 			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p" && c[1] !== "worktree")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
-			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
+			expect(g2).toMatchObject({ role: "evaluator", status: "review", priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			probedOnce(fx, ["p/heavy", "p/light", "p/std"]);
 			expect(fx.lines("probe.log")).not.toContain("cfg/fallback"); // both roles routed: their own model never runs
 			expect(fx.lines("probe.log")).not.toContain(JUDGE); // the SystemOne judge answers the judge's questions
@@ -410,14 +410,14 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("the third no-progress session is not launched: the issue gets needs-human", async () => {
+	test("the third no-progress session is not launched: the issue is blocked for you", async () => {
 		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		judgeServer(fx, () => ({ choice: "light", p: 1 }));
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator g1": 3 }, rounds: {}, counted: [], escalated: {} }));
 		try {
 			const loop = startLoop(fx);
-			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 			expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
 			loop.stop();
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -502,7 +502,7 @@ describe("routing", () => {
 		let h1;
 		setKata(fx, (s) => {
 			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
-			h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], created_at: "2026-01-03T00:00:00Z", labelBy: { "needs-human": "generator" },
+			h1 = { ...s.issues.g1, short_id: "h1", title: "Question", metadata: { ...s.issues.g1.metadata, "work.status": "blocked", "work.status_before": "ready", "work.status_by": "generator", "work.attention": "needs-human" }, created_at: "2026-01-03T00:00:00Z",
 				comments: [{ author: "generator", body: "Should the cache use lru-cache or a Map?", created_at: "2026-01-03T00:00:00Z" }] };
 		});
 		return () => arrives(fx, (s) => { s.issues.h1 = h1; });
@@ -564,7 +564,7 @@ describe("routing", () => {
 			await waitFor(fx, "both generators and the triage", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")) && nouls(seen).some((r) => r.questions.technical));
 			expect((await status(fx)).waits).toEqual([]);
 			expect(loop.out).not.toContain("question sent back to the agent");
-			expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1.labels).toContain("needs-human");
+			expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
 			loop.stop();
 			fx.release("g1"); fx.release("g2");
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -726,7 +726,7 @@ describe("status --json", () => {
 		writeFileSync(fx.f("hold-check"), "");
 		setKata(fx, (s) => {
 			s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" };
-			s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", labels: ["needs-human"], metadata: { "work.attention_msg": "pick a name" } };
+			s.issues.h1 = { ...s.issues.g1, short_id: "h1", title: "Question", metadata: { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.attention_msg": "pick a name" } };
 		});
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx, ["--slots", "3"]);
@@ -779,7 +779,7 @@ describe("status --json", () => {
 
 	test("says free slots are idle because nothing is ready", async () => {
 		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
+		setKata(fx, (s) => { Object.assign(s.issues.g1.metadata, { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }); });
 		const loop = startLoop(fx, ["--slots", "2"]);
 		const s = await until(fx, "nothing ready", (s) => s.idle?.reason && !s.checking && s.waitingOnYou?.length); // the startup main check and the waiting list settle on their own schedule
 		expect(s).toMatchObject({ running: true, slots: 2, session: "pane", idle: { slots: 2, reason: "nothing is ready" }, waits: [], checking: null, waitingOnYou: [{ id: "g1" }], lock: null });
@@ -1280,4 +1280,50 @@ describe("config", () => {
 			expect(JSON.parse(json.out)).toEqual({ error: NOT_COMMITTED });
 		}, 30_000);
 	});
+});
+
+
+// ── the status migration: lane labels become work.status when a loop starts ─────────────────
+describe("status migration", () => {
+	const issue = (id, labels, metadata = { "intake.done": "done" }, status = "open") => ({ short_id: id, title: `Issue ${id}`, status, labels, owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata, comments: [] });
+	const writes = (fx) => fx.lines("kata.log").filter((l) => /^(--as \S+ )?(meta (set|unset)|label|comment|claim|close)\b/.test(l));
+
+	test("a loop started on lane-labelled issues gives each its mapped status and removes the labels; closed issues are left alone and a second start writes nothing", async () => {
+		const fx = await fixture({ holdWhenLocked: true }); // held before any claim: only the migration writes
+		writeFileSync(fx.f("screen-locked"), "");
+		const cases = {
+			e: [["evaluating"], "reviewing", undefined, undefined],
+			g: [["generating"], "building", "ready", undefined],
+			gw: [["generating", "needs-work"], "building", "rejected", undefined],
+			m: [["merging"], "approved", undefined, undefined],
+			r: [["needs-review"], "review", undefined, undefined],
+			w: [["needs-work"], "rejected", undefined, undefined],
+			n: [[], "ready", undefined, undefined],
+			hr: [["needs-human", "needs-review"], "blocked", "review", "needs-human"],
+			h: [["needs-human"], "blocked", "ready", "needs-human"],
+		};
+		setKata(fx, (s) => {
+			s.issues = {};
+			for (const [id, [labels]] of Object.entries(cases)) s.issues[id] = issue(id, labels);
+			s.issues.c = issue("c", ["needs-review", "generating"], { "intake.done": "done" }, "closed");
+		});
+		const loop = startLoop(fx);
+		const issues = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+		await waitFor(fx, "the migration", () => Object.keys(cases).every((id) => issues()[id].metadata["work.status"] && issues()[id].labels.length === 0));
+		for (const [id, [, status, before, attention]] of Object.entries(cases)) {
+			const m = issues()[id].metadata;
+			expect([id, m["work.status"], m["work.status_before"], m["work.attention"]]).toEqual([id, status, before, attention]);
+			expect(issues()[id].labels).toEqual([]);
+		}
+		expect(issues().c).toMatchObject({ labels: ["needs-review", "generating"], metadata: { "intake.done": "done" } });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const first = writes(fx).length;
+		const again = startLoop(fx);
+		await until(fx, "the second loop held", (s) => s.held === "screen locked");
+		await fx.rounds("admit", 2);
+		again.stop();
+		expect(await exited(fx, again, "the loop to exit")).toBe(0);
+		expect(writes(fx).slice(first)).toEqual([]);
+	}, 60_000);
 });

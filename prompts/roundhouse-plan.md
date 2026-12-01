@@ -46,7 +46,7 @@ A mirror is a ticket from the human's tracker, copied into kata by `roundhouse s
 - **The spec** is `kata show <mirror>` (its body after the line saying what it mirrors). Its key and url are `source.key` and `source.url` in its metadata.
 - **Children first:** if `kata show` lists children, show them to the human (id, title, open or closed) before anything else, and plan only the requirements they don't cover; say which requirements they already cover.
 - **Each issue** is created with `--parent <mirror>` as well, its idempotency key `<source.key>-<slug>`. Its body is self-contained: copy into it what a session needs from the ticket, so no session reads the mirror, and name the source as `Source: <source.key> (<source.url>)`.
-- **After the issues exist**, take the mirror out of the human's inbox: `roundhouse reply <mirror> -m "Planned as <ids>."` (the ids in order, comma-separated). It posts that comment and removes `needs-human`; the mirror stays open. If the human approved nothing, or the plan is empty, run nothing.
+- **After the issues exist**, take the mirror out of the human's inbox: `roundhouse reply <mirror> -m "Planned as <ids>."` (the ids in order, comma-separated). It posts that comment and marks it answered (`work.attention` ok); the mirror stays open. If the human approved nothing, or the plan is empty, run nothing.
 
 ## Finish
 

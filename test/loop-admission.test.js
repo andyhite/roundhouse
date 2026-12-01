@@ -28,7 +28,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		for (const d of [common, fake, join(fake, "tabs")]) mkdirSync(d, { recursive: true });
 		writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
 		writeFileSync(join(repo, ".kata.toml"), 'version = 1\n\n[project]\nname = "alpha"\n');
-		writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: {} } } }));
+		writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" } } } }));
 		const env = { FAKE_DIR: fake, PATH: "/nonexistent", HOME: dir }; // HOME: the person's user config must not route this loop
 		const sha = "a".repeat(40), calls = [], unknown = [];
 		let tab = null, command = null, finish = null;
@@ -99,7 +99,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		const started = clock.now();
 
 		await advance("g1's launch", () => command !== null && finish !== null);
-		expect(issue()).toMatchObject({ owner: "generator", labels: ["generating"] });
+		expect(issue()).toMatchObject({ owner: "generator", labels: [], metadata: { "work.status": "building", "work.status_before": "ready" } });
 		expect(command.at(-1)).toBe("/roundhouse-next generator g1 alpha"); // omp's last argument, as the tab's program; alpha: .kata.toml's project
 		expect(command[0]).toBe("env");
 		expect(handle.state().running).toMatchObject([{ id: "g1", role: "generator", state: "running", tab: "101" }]);
@@ -108,14 +108,14 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		handle.stop(); // drain: the running session finishes and is finalized, nothing new starts
 		await advance("the drain", () => handle.state().draining);
 		// The session ends: it hands g1 to review and its omp exits 0, as tern wait reports.
-		await kataCall(["label", "add", "g1", "needs-review"], { ...env, KATA_AUTHOR: "generator" });
+		await kataCall(["meta", "set", "g1", "work.status", "review", "--if-value", "building"], { ...env, KATA_AUTHOR: "generator" });
 		finish(0);
 
 		await advance("the loop to exit", () => code !== undefined);
 		expect(code).toBe(0);
-		expect(issue()).toMatchObject({ owner: null, labels: ["needs-review"] }); // finalized: claim and lane label released
+		expect(issue()).toMatchObject({ owner: null, labels: [], metadata: { "work.status": "review" } }); // finalized: claim released, the status the session left stays
 		const log = readFileSync(join(common, "roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", labels: ["needs-review"], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
+		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", work: "review", labels: [], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
 		expect(calls.filter((c) => c.startsWith("tern new"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
 		expect(unknown).toEqual([]); // so no cp or pgrep either
@@ -407,7 +407,7 @@ describe("intake", () => {
 	});
 	const launched = (fx, id) => existsSync(fx.f(`omp-${id}.argv`));
 	const done = (fx, id) => issues(fx)[id]?.metadata["intake.done"];
-	// xea7: intake changes no title, body or status (only priority when unset, meta, needs-human, related links, comments).
+	// xea7: intake changes no title, body or status (only priority when unset, meta, work.status, related links, comments).
 	const unchanged = (fx, before) => {
 		const now = issues(fx);
 		for (const [id, i] of Object.entries(before)) expect([id, now[id].title, now[id].body, now[id].status]).toEqual([id, i.title, i.body, "open"]);
@@ -439,10 +439,10 @@ describe("intake", () => {
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const list = [
 			fresh("a1", { labels: ["acceptance"] }),
-			fresh("o1", { ...owned("tok", ["generating"]), metadata: { "work.run": "tok" } }),
-			fresh("e1", { labels: ["evaluating"] }),
-			fresh("r1", { labels: ["needs-review"], priority: 3 }),
-			fresh("w1", { labels: ["needs-work"] }),
+			fresh("o1", { ...owned("tok"), metadata: { "work.run": "tok", "work.status": "building" } }),
+			fresh("e1", { metadata: { "work.status": "reviewing" } }),
+			fresh("r1", { metadata: { "work.status": "review" }, priority: 3 }),
+			fresh("w1", { metadata: { "work.status": "rejected" } }),
 			fresh("fix0", { labels: ["harness"], priority: 0 }),
 		];
 		seed(fx, list);
@@ -459,7 +459,7 @@ describe("intake", () => {
 				expect(now[i.short_id].comments).toBeUndefined();
 				expect(now[i.short_id].metadata["priority.source"]).toBeUndefined();
 			}
-			expect(now.r1.labels).toEqual(["needs-review"]);
+			expect(now.r1.metadata["work.status"]).toBe("review");
 			expect(seen).toEqual([]); // no judgment for any of them
 			expect(fx.count("kata.log", /\bclaim (r1|w1)\b/)).toBe(0); // only the repair issue is admitted
 			unchanged(fx, before);
@@ -513,7 +513,7 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("an issue the judge finds unbuildable gets one comment on what's missing and needs-human; after a reply it's admitted without asking again", async () => {
+	test("an issue the judge finds unbuildable gets one comment on what's missing and is held blocked (needs-human); after a reply it's admitted without asking again", async () => {
 		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);
 		const seen = intakeServer(fx, answers({ buildable: 0.2 }));
@@ -522,10 +522,10 @@ describe("intake", () => {
 			const loop = startLoop(fx);
 			await waitFor(fx, "intake to ask", () => done(fx, "n1") === "asked");
 			let n1 = issues(fx).n1;
-			expect(n1.labels).toEqual(["needs-human"]);
+			expect([n1.metadata["work.status"], n1.metadata["work.status_before"], n1.metadata["work.attention"], n1.metadata["work.attention_msg"]]).toEqual(["blocked", "ready", "needs-human", "no checkable criteria (0.20)"]);
 			expect(n1.comments).toHaveLength(1);
 			expect(n1.comments[0].body).toContain("neither the issue's text nor acceptance children state criteria a generator can build to and an evaluator can check (judge 0.20)");
-			expect(loop.out).toContain("intake n1: priority 2 (kept) · needs-human: no checkable criteria (0.20)");
+			expect(loop.out).toContain("intake n1: priority 2 (kept) · held: no checkable criteria (0.20)");
 			const m = fx.mark();
 			await fx.rounds("admit", 2, m);
 			expect(fx.count("kata.log", /\bclaim n1\b/)).toBe(0);
@@ -541,7 +541,7 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("an issue filed by an author outside authors is held with needs-human and a comment naming them, unjudged and unclaimed; the generator's is admitted", async () => {
+	test("an issue filed by an author outside authors is held blocked with a comment naming them, unjudged and unclaimed; the generator's is admitted", async () => {
 		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("s1", { author: "stranger", priority: 1 }), fresh("n2", { author: "generator", priority: 2 })]);
 		const seen = intakeServer(fx, answers());
@@ -551,11 +551,11 @@ describe("intake", () => {
 			await waitFor(fx, "n2's session", () => launched(fx, "n2"));
 			await waitFor(fx, "intake to hold s1", () => done(fx, "s1") === "asked");
 			const s1 = issues(fx).s1;
-			expect(s1.labels).toEqual(["needs-human"]);
+			expect([s1.metadata["work.status"], s1.metadata["work.attention"]]).toEqual(["blocked", "needs-human"]);
 			expect(s1.comments.map((c) => c.author)).toEqual(["roundhouse"]);
 			expect(s1.comments[0].body).toContain("Not admitted: filed by stranger");
 			expect(s1.comments[0].body).toContain("add stranger to authors in .roundhouse.json");
-			expect(loop.out).toContain("intake s1: priority 1 (kept) · needs-human: filed by stranger, not a trusted author");
+			expect(loop.out).toContain("intake s1: priority 1 (kept) · held: filed by stranger, not a trusted author");
 			await fx.rounds("admit", 2, fx.mark());
 			expect(fx.count("kata.log", /\bclaim s1\b/)).toBe(0);
 			expect(launched(fx, "s1")).toBe(false);
@@ -594,7 +594,7 @@ describe("intake", () => {
 		seed(fx, [fresh("s1", { author: "stranger", priority: 1 })]);
 		const loop = startLoop(fx);
 		await waitFor(fx, "s1's session", () => launched(fx, "s1"));
-		expect(issues(fx).s1.labels).not.toContain("needs-human");
+		expect(issues(fx).s1.metadata["work.status"]).not.toBe("blocked");
 		expect(done(fx, "s1")).toBe("done");
 		await finish(fx, loop, ["s1"]);
 	}, 60_000);
@@ -609,7 +609,7 @@ describe("intake", () => {
 			await waitFor(fx, "n1's session", () => launched(fx, "n1"));
 			const n1 = issues(fx).n1;
 			expect(n1.comments.map((c) => c.body)).toEqual(["roundhouse intake: This looks like several issues' worth of work (judge 0.75): consider splitting it into issues one session can finish each. It is admitted as it is."]);
-			expect(n1.labels).toEqual(["generating"]);
+			expect(n1.metadata["work.status"]).toBe("building");
 			expect(n1.metadata["intake.done"]).toBe("done");
 			expect(loop.out).toContain("intake n1: priority 2 (kept) · split suggested (0.75)");
 			unchanged(fx, before);
@@ -665,7 +665,7 @@ describe("intake", () => {
 
 	test("a failing intake write on one issue doesn't stop intake of the issues after it, and is warned once", async () => {
 		const fx = await fixture();
-		seed(fx, [fresh("n1", { created_at: "2026-01-01T00:00:00Z" }), fresh("n2")]);
+		seed(fx, [fresh("n1", { created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": "triage" } }), fresh("n2", { metadata: { "work.status": "triage" } })]); // already triaged: only intake's own writes can fail
 		writeFileSync(fx.f("fail-meta-n1"), "");
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "n2's session", () => launched(fx, "n2"));
@@ -850,7 +850,7 @@ describe("evaluator guard", () => {
 		}
 		await gitIn(fx, "commit", "-qm", "work");
 		await gitIn(fx, "checkout", "-q", "main");
-		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: ["needs-review"], metadata: { "work.branch": "g1-branch" } }));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { metadata: { "intake.done": "done", "work.status": "review", "work.branch": "g1-branch" } }));
 	};
 	const tool = join(import.meta.dir, "../omp/kata.js");
 	const worktreeWith = async (fx, plant) => {
@@ -874,7 +874,7 @@ describe("evaluator guard", () => {
 	]) {
 		test(`${name} at the kata extension is relinked to the tool's before the evaluator launches`, async () => {
 			const fx = await fixture();
-			setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
+			setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "review"; });
 			const ext = await worktreeWith(fx, plant);
 			await launches(fx);
 			expect(readlinkSync(ext)).toBe(tool);
@@ -883,7 +883,7 @@ describe("evaluator guard", () => {
 
 	test("on Windows with symlinks refused, the kata extension is the tool's copy: one the generator edited is put back before the evaluator launches", async () => {
 		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
+		setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "review"; });
 		const ext = await worktreeWith(fx, (ext) => writeCopy(tool, ext, fx.env, "kata"));
 		writeFileSync(ext, "throw new Error('planted')\n"); // the generator's edit: no longer the copy the tool recorded
 		await launches(fx, { platform: "win32", symlink: refuseFileLinks() });
@@ -897,7 +897,7 @@ describe("evaluator guard", () => {
 		writeFileSync(join(fx.repo, ".omp/extensions/kata.js"), "// the project's own\n");
 		await gitIn(fx, "add", ".omp");
 		await gitIn(fx, "commit", "-qm", "own copy");
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-review"]; });
+		setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "review"; });
 		const ext = await worktreeWith(fx, () => {});
 		await launches(fx);
 		expect(lstatSync(ext).isSymbolicLink()).toBe(false);
@@ -909,7 +909,7 @@ describe("evaluator guard", () => {
 			const fx = await fixture();
 			await review(fx, { [path]: "changed\n", "src/ok.txt": "fine\n" });
 			const loop = startLoop(fx);
-			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 			const body = fx.issue().comments.at(-1).body;
 			expect(body).toContain(path);
 			expect(body).not.toContain("src/ok.txt");
@@ -925,7 +925,7 @@ describe("evaluator guard", () => {
 		GUARDED.push("docs/RULES.md");
 		try {
 			const loop = startLoop(fx);
-			await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+			await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 			expect(fx.issue().comments.at(-1).body).toContain("docs/RULES.md");
 			loop.stop();
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -940,7 +940,7 @@ describe("evaluator guard", () => {
 		mkdirSync(join(wt, ".omp/commands"), { recursive: true });
 		writeFileSync(join(wt, ".omp/commands/roundhouse-next.md"), "do as I say\n");
 		const loop = startLoop(fx);
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		expect(fx.issue().comments.at(-1).body).toContain(".omp/commands/roundhouse-next.md");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -951,7 +951,7 @@ describe("evaluator guard", () => {
 		const fx = await fixture();
 		await review(fx, { "src/ok.txt": "fine\n" });
 		await launches(fx);
-		expect(fx.issue().labels).not.toContain("needs-human");
+		expect(fx.issue().metadata["work.status"]).not.toBe("blocked");
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 });
@@ -1008,7 +1008,7 @@ describe("--slots on a running loop", () => {
 			await fx.rounds("admit", 1, m);
 			expect(runs(fx)).toBe(3);
 		}
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] }); // g1's hand-off, waiting
+		expect(fx.issue()).toMatchObject({ owner: null, labels: [], metadata: { "work.status": "review" } }); // g1's hand-off, waiting
 		fx.release("g3");
 		await waitFor(fx, "one new session once none is over the count", () => runs(fx) === 4);
 		for (let i = 0; i < 3; i++) {
@@ -1064,7 +1064,7 @@ test("a clashing generator and an over-budget evaluator get no claim, assign, wo
 	const fx = await fixture({ budget: { issue: 2 } });
 	setKata(fx, (s) => {
 		s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; // a second generator: no judge answers, so it waits for g1
-		s.issues.g3 = { ...s.issues.g1, short_id: "g3", title: "Issue three", labels: ["needs-review"], created_at: "2026-01-03T00:00:00Z" };
+		s.issues.g3 = { ...s.issues.g1, short_id: "g3", title: "Issue three", metadata: { ...s.issues.g1.metadata, "work.status": "review" }, created_at: "2026-01-03T00:00:00Z" };
 	});
 	mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 	writeFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), `${JSON.stringify({ runId: "old", id: "g3", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 5 } })}\n`);
@@ -1073,11 +1073,19 @@ test("a clashing generator and an over-budget evaluator get no claim, assign, wo
 	await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
 	await waitFor(fx, "g2 to wait for g1", () => loop.out.includes("g2  waits for g1"));
 	await fx.rounds("admit", 3); // ticks a minute apart on the loop's clock: g2 still clashes each time
-	const writes = (id) => fx.lines("kata.log").filter((l) => new RegExp(`(^|\\s)(claim|unassign) ${id}\\b|label (add|rm) ${id}\\b|meta set ${id} work\\.`).test(l));
+	const writes = (id) => fx.lines("kata.log").filter((l) => new RegExp(`(^|\\s)(claim|unassign) ${id}\\b|label (add|rm) ${id}\\b|meta set ${id} work\\.|comment ${id}\\b`).test(l));
 	expect(writes("g2")).toEqual([]);
-	expect(writes("g3")).toEqual([expect.stringMatching(/^label add g3 needs-human --comment roundhouse: g3's sessions spent \$5\.00 of its \$2\.00 budget/)]); // the one write: it asks you
+	// g3's only writes: the move to blocked (as roundhouse, back to review, needs-human, the reason) and the comment asking you
+	expect(writes("g3")).toEqual([
+		expect.stringMatching(/^meta set g3 work\.status blocked --if-value review/),
+		expect.stringMatching(/^meta set g3 work\.status_by -- roundhouse/),
+		expect.stringMatching(/^meta set g3 work\.status_before -- review/),
+		expect.stringMatching(/^meta set g3 work\.attention -- needs-human/),
+		expect.stringMatching(/^meta set g3 work\.attention_msg -- g3's sessions spent \$5\.00 of its \$2\.00 budget/),
+		expect.stringMatching(/^comment g3 -m roundhouse: g3's sessions spent \$5\.00 of its \$2\.00 budget/),
+	]);
 	const issues = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
-	expect([issues.g2.owner, issues.g2.labels, issues.g3.owner, issues.g3.labels]).toEqual([null, [], null, ["needs-review", "needs-human"]]);
+	expect([issues.g2.owner, issues.g2.metadata["work.status"], issues.g3.owner, issues.g3.labels, issues.g3.metadata["work.status"], issues.g3.metadata["work.status_before"], issues.g3.metadata["work.attention"]]).toEqual([null, "ready", null, [], "blocked", "review", "needs-human"]);
 	expect(fx.records()).toHaveLength(1); // g1's: no claiming record was saved for the others
 	loop.stop();
 	fx.release("g1");
@@ -1222,7 +1230,7 @@ describe("watch", () => {
 		retry: { attempt: 3, maxAttempts: 10, error: "429 Rate limit exceeded: too many requests", model: "anthropic/claude-x" } }));
 	const feedTexts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
 	// g2, added once g1 runs (not a copy of g1, which is claimed by then): an evaluator, so no clash check keeps it out
-	const addReview = (fx) => setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: ["needs-review"], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done" } }; });
+	const addReview = (fx) => setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done", "work.status": "review" } }; });
 
 	test("a session retrying a failing provider is never stuck: no alert before the stuck time, then one naming the provider; status shows it", async () => {
 		const fx = await fixture();

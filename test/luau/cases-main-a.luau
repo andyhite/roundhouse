@@ -716,7 +716,7 @@ case("selecting the blocked run shows, in its sheet, its reason and the steps to
 			table.insert(code, s.t)
 		end
 	end
-	for _, c in { "roundhouse --stop --now", "ps", "kata show a3", "kata label rm a3 generating", "kata --as generator unassign a3 --expect-owner generator", "rm '/r/alpha/.git/roundhouse/runs/r3.json'" } do
+	for _, c in { "roundhouse --stop --now", "ps", "kata show a3", "kata meta set a3 work.status <status> --if-value building", "kata --as generator unassign a3 --expect-owner generator", "rm '/r/alpha/.git/roundhouse/runs/r3.json'" } do
 		yes(table.find(code, c), `{c} is drawn in code style`)
 	end
 	-- the sheet's facts (its issue's budget among them, no limit row: none is configured) and its Evidence button

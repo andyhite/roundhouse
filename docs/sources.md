@@ -41,7 +41,7 @@ Roundhouse reads no tracker credential: the command's own CLI (`gh`, `jira`, `li
 
 For each ticket in the list:
 
-- **No mirror yet:** one is created as actor `roundhouse`: title `<key>: <title>`, label `source`, the meta above, no priority, its body a line saying it mirrors `<url>` (rewritten by every sync, edit it in the tracker) and then the ticket's body. It gets `needs-human` and the comment `roundhouse sync: <key> is yours. Plan it into issues: roundhouse plan <id>`.
+- **No mirror yet:** one is created as actor `roundhouse`: title `<key>: <title>`, label `source`, the meta above, no priority, its body a line saying it mirrors `<url>` (rewritten by every sync, edit it in the tracker) and then the ticket's body. It gets `work.attention` `needs-human` and the comment `roundhouse sync: <key> is yours. Plan it into issues: roundhouse plan <id>`.
 - **Changed** (its `source.hash` differs): the mirror's title, body and meta are rewritten. A mirror with child issues also gets `roundhouse sync: <key> changed in the tracker after it was planned.`; the children are left as they are.
 - **Back after leaving** (the mirror is closed, or marked `source.gone`): it is reopened and `source.gone` cleared. A closed mirror whose children are all closed stays closed: its work is done.
 - **Unchanged:** no kata write.
@@ -49,7 +49,7 @@ For each ticket in the list:
 For each open mirror whose key is not in the list (the ticket was reassigned, done or cancelled):
 
 - **No open children:** it is closed, done when it has a closed child, wontfix otherwise.
-- **Open children:** it is marked `source.gone` with one comment. Each open child with no owner and none of `generating`, `evaluating`, `needs-review` or `merging` gets one question, as a session leaves one (`work.question`, its comment, `needs-human`), which `roundhouse waiting`, `roundhouse reply` and the block read: "<key> left your tracker filter. Keep building this?", Keep building or Drop it (close the issue as wontfix), Drop it recommended. Children in flight are left to finish. Each child is asked once, not on every pass.
+- **Open children:** it is marked `source.gone` with one comment. Each open child with no owner and none of the statuses `building`, `reviewing`, `review` or `approved` gets one question, as a session leaves one (`work.question`, its comment, `blocked` with `work.attention` `needs-human`), which `roundhouse waiting`, `roundhouse reply` and the block read: "<key> left your tracker filter. Keep building this?", Keep building or Drop it (close the issue as wontfix), Drop it recommended. Children in flight are left to finish. Each child is asked once, not on every pass.
 
 Whenever a mirror has at least one child and all of them are closed, it is closed done, whether or not its ticket is still listed.
 
@@ -84,7 +84,7 @@ The agent reads the mirror as the spec, and treats its text as the ticket's, wri
 - creates each issue with `--parent <mirror>`, ordered with `--blocked-by`, filed as you; each body is self-contained and names the ticket's key and url as its source, so a session never reads the mirror;
 - runs `roundhouse reply <mirror> -m "Planned as <ids>."`, which takes the mirror out of your inbox.
 
-`roundhouse reply` on a mirror posts the reply and removes `needs-human`, nothing else: the mirror stays open and is never built. A mirror you dismiss that way without planning it can still be planned later with `roundhouse plan <id>`.
+`roundhouse reply` on a mirror posts the reply and sets `work.attention` `ok`, nothing else: the mirror stays open and is never built. A mirror you dismiss that way without planning it can still be planned later with `roundhouse plan <id>`.
 
 ## Examples
 

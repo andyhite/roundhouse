@@ -16,7 +16,7 @@ Run these in the project's checkout, and read each before the next:
 
 1. `roundhouse doctor`: setup and state, failures first, each with a manual next step. A failure here is usually the answer.
 2. `roundhouse status`: is a loop running, paused or draining; active sessions and how long each has run; main's check; failed pushes; budget.
-3. `roundhouse --dry-run`: what would launch now and why every other open issue is skipped (blocked by, waiting for intake, needs-human, a limit reached, budget).
+3. `roundhouse --dry-run`: what would launch now and why every other open issue is skipped (blocked by, waiting for intake, blocked: waiting on you, a limit reached, budget).
 4. `roundhouse waiting`: what waits on the human.
 5. `roundhouse history --limit 20`: how recent sessions ended. Look for one issue going round (sent back again and again), sessions that end unchanged, or exits that aren't 0.
 6. The feed's tail, for what the loop itself said: `tail -n 50 "$(git rev-parse --git-common-dir)/roundhouse/feed.jsonl"`.
@@ -25,7 +25,7 @@ Then follow the evidence where it points: a long-running session's tab, `kata sh
 
 ## Common causes, most frequent first
 
-- **Everything waits on the human**: open issues are all `needs-human`. Fix: `/roundhouse-unblock`.
+- **Everything waits on the human**: `roundhouse waiting` lists every open issue (each `work.status` blocked, or `work.attention` needs-human or stuck). Fix: `/roundhouse-unblock`.
 - **Main fails its check**: the loop holds new work until its repair issue lands. Say whether the repair is running, and what fails.
 - **Nothing is ready**: every open issue is blocked by another, scheduled, or still waiting for intake. Name the issue at the head of the chain.
 - **Checks queue**: sessions sit in `verify` behind each other. Give the check's recent run times; a `precheck` or `checks.concurrent` in `.roundhouse.json` is the lever.

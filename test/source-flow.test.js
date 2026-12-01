@@ -43,7 +43,7 @@ test("a ticket is mirrored, planned into two children that land, and closed done
 	tickets(T1);
 	const loop = startLoop(fx);
 	await waitFor(fx, "T-1 mirrored", () => loop.out.includes("sync T-1: mirrored as s1"));
-	expect(issues().s1).toMatchObject({ title: "T-1: Export to CSV", status: "open", labels: ["source", "needs-human"], metadata: { "source.key": "T-1", "source.url": T1.url } });
+	expect(issues().s1).toMatchObject({ title: "T-1: Export to CSV", status: "open", labels: ["source"], metadata: { "work.attention": "needs-human", "source.key": "T-1", "source.url": T1.url } });
 	expect(loop.out).toContain("T-1 was assigned to you: plan it");
 	expect(JSON.parse(await run(["waiting"]))).toMatchObject([{ id: "s1", source: "T-1" }]);
 	await fx.rounds("pause", 3); // the loop's own rounds go on, launching nothing
@@ -75,13 +75,13 @@ test("a ticket is mirrored, planned into two children that land, and closed done
 	tickets(T1);
 	expect(await sync()).toMatchObject({ held: ["s4"] });
 	expect(issues().s4).toMatchObject({ status: "open", metadata: { "source.gone": "true" } });
-	expect(issues().s5.labels).toContain("needs-human");
+	expect(issues().s5.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
 	expect(JSON.parse(await run(["waiting"])).find((w) => w.id === "s5")).toMatchObject({ question: { author: "roundhouse", body: expect.stringContaining("Decision: T-2 left your tracker filter. Keep building this?\n\n1. Keep building: the issue stays in the queue and is built as planned\n2. Drop it: close the issue as wontfix") } });
 
 	// 5. Replying Drop it closes the child; the next sync closes the mirror.
 	expect(await run(["reply", "s5", "-m", "Drop it"])).toContain("Closed s5 as wontfix");
 	expect(issues().s5).toMatchObject({ status: "closed", closed_reason: "wontfix" });
-	expect(issues().s5.labels).not.toContain("needs-human");
+	expect(issues().s5.metadata["work.attention"]).not.toBe("needs-human");
 	expect(await sync()).toMatchObject({ closed: ["s4"] });
 	expect(issues().s4.status).toBe("closed");
 	expect(existsSync(fx.f("omp-s5.started"))).toBe(false); // s5 was never launched

@@ -55,8 +55,8 @@ const zetaOver = () => ({ dir: ZETA, evidence: (id) => id === "z0", listed: true
 const z0 = "0123456789abcdef".repeat(2) + "01234567";
 const logged = (rec) => ({ role: "generator", start: iso(90), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...rec });
 function zetaRecords(wt) {
-	const f0 = logged({ runId: "f0", id: "z8", title: "Older", end: iso(40), labels: ["needs-work"], handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }); // before models and worktrees were logged
-	const fz = logged({ runId: "fz", id: "z0", title: "Merged", start: iso(120), end: iso(100), labels: ["needs-review"], handoff: { reported: { commit: "f".repeat(40), acceptance: ["z0a", "z0b"], evidence: [".evidence/z0/report.txt"], blocker: null }, acceptance: { changed: [], closed: 0, total: 3 } }, omp: { session: "sess-fz", cost: 0.5 } });
+	const f0 = logged({ runId: "f0", id: "z8", title: "Older", end: iso(40), work: "rejected", handoff: { commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }); // before models and worktrees were logged
+	const fz = logged({ runId: "fz", id: "z0", title: "Merged", start: iso(120), end: iso(100), work: "review", handoff: { reported: { commit: "f".repeat(40), acceptance: ["z0a", "z0b"], evidence: [".evidence/z0/report.txt"], blocker: null }, acceptance: { changed: [], closed: 0, total: 3 } }, omp: { session: "sess-fz", cost: 0.5 } });
 	const f1 = logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: iso(20), status: "closed", landed: true, wt, handoff: { commit: z0, acceptance: { changed: [{ id: "z0a", from: "open", to: "closed" }, { id: "z0b", from: "open", to: "closed" }], closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99, publish: { sha: z0, branch: "roundhouse/z0", push: "pushed" } });
 	return { f0, fz, f1 };
 }
@@ -111,7 +111,7 @@ function mix() {
 	const run = (id, role, tab) => ({ runId: id, id, role, title: `Run ${id}`, state: "running", start: NOW - 5 * MIN, tab });
 	const recent = [
 		done("d1", "evaluator", 100, 90, { status: "closed", landed: true, omp: { cost: 1.5 }, handoff: { commit: "a".repeat(40), acceptance: { closed: 1, total: 1 } }, publish: { push: "pushed" } }),
-		done("d2", "generator", 60, 45, { labels: ["needs-work"], omp: { cost: 0.5 } }),
+		done("d2", "generator", 60, 45, { work: "rejected", omp: { cost: 0.5 } }),
 		done("d3", "generator", 30, 20, { exit: 137, omp: { cost: 0.25 } }),
 	];
 	return json(towerView([repo("mix", good({ slots: 2, active: [run("m1", "generator", "31"), run("m2", "evaluator", "32")], recent }))], NOW));

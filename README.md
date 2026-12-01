@@ -73,11 +73,11 @@ flowchart LR
   G --> E[evaluator checks]
   E -->|verified| M[check passes on main, fast-forward]
   E -->|sent back| G
-  G & E -->|stuck, over a limit, a question| H[needs-human]
+  G & E -->|stuck, over a limit, a question| H[blocked]
   H -->|your reply| Q
 ```
 
-Anything labelled `needs-human` waits for your reply, then goes back in the queue. Each part of the flow: [docs/loop.md](docs/loop.md).
+An issue that is `blocked` waits for your `roundhouse reply`, then goes back in the queue. Each part of the flow: [docs/loop.md](docs/loop.md).
 
 ## The block
 

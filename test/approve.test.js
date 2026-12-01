@@ -41,7 +41,7 @@ async function proposed() {
 describe("roundhouse waiting with a proposal", () => {
 	test("an issue with a pending proposal is listed with its files and diff, beside the questions; without one the output is as before", async () => {
 		const { fx, file, patch } = await proposed();
-		setKata(fx, (s) => { s.issues.h1 = { short_id: "h1", title: "Question", status: "open", labels: ["needs-human"], owner: null, priority: 1, created_at: "2026-01-03T00:00:00Z", metadata: { "work.attention_msg": "pick a name" }, comments: [] }; });
+		setKata(fx, (s) => { s.issues.h1 = { short_id: "h1", title: "Question", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-03T00:00:00Z", metadata: { "work.attention": "needs-human", "work.attention_msg": "pick a name" }, comments: [] }; });
 		const r = await cli(fx, ["waiting"]);
 		expect(r.code).toBe(0);
 		expect(JSON.parse(r.out)).toEqual([
@@ -50,7 +50,7 @@ describe("roundhouse waiting with a proposal", () => {
 		]);
 		expect(JSON.parse(r.out)[0].proposal.diff).toContain("+- roundhouse approve <id>");
 		// an issue that also waits on a question keeps its entry, with the proposal on it
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; s.issues.g1.metadata["work.attention_msg"] = "which wording?"; });
+		setKata(fx, (s) => { s.issues.g1.metadata["work.attention"] = "needs-human"; s.issues.g1.metadata["work.attention_msg"] = "which wording?"; });
 		const both = JSON.parse((await cli(fx, ["waiting"])).out);
 		expect(both.map((e) => [e.id, e.why, e.proposal?.files])).toEqual([["g1", "which wording?", ["AGENTS.md"]], ["h1", "pick a name", undefined]]);
 		// gone: as before

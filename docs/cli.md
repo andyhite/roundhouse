@@ -19,9 +19,9 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse costs [--since <N>d \| <YYYY-MM-DD>] [--by day\|role\|tier\|model\|issue] [--json \| --csv]` | Read-only: what finished sessions cost, from `.git/roundhouse/log.jsonl` alone. [Details](#roundhouse-costs). |
 | `roundhouse doctor [--json]` | Read-only report on whether this repo is ready for the loop and what needs you, failures first, each with one manual next step. Exits 1 when something needs fixing. See [What `doctor` checks](#what-doctor-checks). |
 | `roundhouse cleanup [--dry-run] [--remote] [--json]` | Remove what closed issues left behind that `doctor` lists as safe (the same findings): worktrees whose folder is gone or whose HEAD is in `main` with nothing uncommitted, then local branches that are in `main`. [Details](#roundhouse-cleanup). |
-| `roundhouse waiting` | JSON list of the issues waiting on you, each with its latest question, and of the issues with a proposed change to approve. [Details](#roundhouse-waiting). |
-| `roundhouse reply <id> [--budget <usd>] [-m <text>]` | Reply to a `needs-human` issue (reads stdin without `-m`; on a terminal, without `-m` it prints its usage) and put it back in the queue. `--budget <usd>` also sets that issue's own cost limit (see [Budget](configuration.md#budget)) and needs no `-m`. Run it inside the project's repo: outside it, nothing is posted. On a tracker ticket's mirror (label `source`) it posts the reply and removes `needs-human`, nothing else: the mirror stays open and is never queued, and `--budget` is refused (exit 2). On a child asked by `roundhouse sync` whether to keep building it once its ticket left your filter, the reply `Drop it` closes it as wontfix instead of queuing it ([Tracker sources](sources.md#what-a-sync-does)). |
-| `roundhouse unblock <id>… \| --all` | Open an omp tab running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first); its agent walks you through them and posts your answers. [Details](#roundhouse-unblock). |
+| `roundhouse waiting` | JSON list of the issues waiting on you (open issues whose `work.attention` is `needs-human` or `stuck`, whatever their status), each with its latest question, and of the issues with a proposed change to approve. [Details](#roundhouse-waiting). |
+| `roundhouse reply <id> [--budget <usd>] [-m <text>]` | Reply to an issue waiting on you (`work.attention` `needs-human` or `stuck`; reads stdin without `-m`; on a terminal, without `-m` it prints its usage; refused for an issue that isn't waiting). A `blocked` issue goes back to the status it was blocked from (`work.status_before`) with `work.attention` `ok`; the output ends `back to <status>`. Any other waiting issue keeps its status and gets `work.attention` `ok`. `--budget <usd>` also sets that issue's own cost limit (see [Budget](configuration.md#budget)) and needs no `-m`. Run it inside the project's repo: outside it, nothing is posted. On a tracker ticket's mirror (label `source`) it posts the reply and sets `work.attention` `ok`, nothing else: the mirror stays open and is never queued, and `--budget` is refused (exit 2). On a child asked by `roundhouse sync` whether to keep building it once its ticket left your filter, the reply `Drop it` closes it as wontfix instead of queuing it ([Tracker sources](sources.md#what-a-sync-does)). |
+| `roundhouse unblock <id>… \| --all` | Open an omp tab running `/roundhouse-unblock` on those waiting issues (`--all`: every one waiting on your reply, oldest first); its agent walks you through them and posts your answers. [Details](#roundhouse-unblock). |
 | `roundhouse plan <id>` | Open an omp tab running `/roundhouse-plan <id>` on a tracker ticket's mirror; its agent plans the ticket with you and files the issues under the mirror. [Details](#roundhouse-plan). |
 | `roundhouse sync [--json]` | Mirror the tickets `.roundhouse.json`'s [`source`](configuration.md#source) command lists into kata, one read-only issue labelled `source` per ticket, and withdraw the mirrors whose ticket left. Exit 0 on success, 1 on a failed pass, 2 with no `source` configured. [Details](#roundhouse-sync). |
 | `roundhouse approve <id> [--now]` | Apply the change a session proposed to `AGENTS.md`, `.roundhouse.json` or `.omp` (its handoff's `proposal`, kept in `.git/roundhouse/proposals/`) to main as one commit naming the issue, once the issue's branch is in main (or, the branch deleted, the issue is closed); `--now` applies it before. [Details](#roundhouse-approve). |
@@ -92,7 +92,7 @@ JSON list of the issues waiting on you, each with its latest question (`question
 
 ### `roundhouse unblock`
 
-Open an interactive omp tab, in the Tern session shown and the project's checkout, running `/roundhouse-unblock` on those `needs-human` issues (`--all`: every one waiting on your reply, oldest first, but tracker tickets' mirrors, which `roundhouse plan` plans): its agent walks you through them one at a time, explains what's blocked, the options and what each costs, answers your questions, and once you decide posts your answer with `roundhouse reply`. The tab's agent has only read tools; the tab is not a loop session (no claim, no slot). Prints `{"block","issues"}`. The block's Unblock with agent runs it.
+Open an interactive omp tab, in the Tern session shown and the project's checkout, running `/roundhouse-unblock` on those waiting issues (`--all`: every one waiting on your reply, oldest first, but tracker tickets' mirrors, which `roundhouse plan` plans): its agent walks you through them one at a time, explains what's blocked, the options and what each costs, answers your questions, and once you decide posts your answer with `roundhouse reply`. The tab's agent has only read tools; the tab is not a loop session (no claim, no slot). Prints `{"block","issues"}`. The block's Unblock with agent runs it.
 
 ### `roundhouse plan`
 
@@ -100,7 +100,7 @@ Open an interactive omp tab, in the Tern session shown and the project's checkou
 
 ### `roundhouse sync`
 
-One reconcile of kata's mirrors with the tickets the [`source`](configuration.md#source) command prints, as [Tracker sources](sources.md) describes: it creates a mirror (`needs-human`, a comment to plan it) for each new ticket, rewrites a changed one, reopens one whose ticket is back, and closes or holds one whose ticket left. A second pass over the same list writes nothing to kata.
+One reconcile of kata's mirrors with the tickets the [`source`](configuration.md#source) command prints, as [Tracker sources](sources.md) describes: it creates a mirror (`work.attention` `needs-human`, a comment to plan it) for each new ticket, rewrites a changed one, reopens one whose ticket is back, and closes or holds one whose ticket left. A second pass over the same list writes nothing to kata.
 
 The command runs first, with `sh -c` at the main checkout root and a 60 s deadline. A failure of it (a non-zero exit, the deadline, output that isn't one JSON array of tickets, a repeated key) prints why and exits 1 with nothing in kata changed; it is never read as an empty list. A kata failure later stops the pass, exit 1; the writes before it stand and the next pass carries on from them.
 
@@ -140,11 +140,11 @@ Changes apply at the next loop start; the output says so when this repo's loop i
 
 Counts pending replies as cleared and a paused running loop as launching nothing; with no loop running, counts leftover run records as the next loop's startup recovery will leave them.
 
-An issue for review whose branch `main` already has, published by `roundhouse merge`, is skipped: the loop settles it without an evaluator.
+An issue in `review` whose branch `main` already has, published by `roundhouse merge`, is skipped: the loop settles it without an evaluator.
 
-So is one whose branch head `roundhouse merge` submitted as a pull request: the loop puts it in `merging`.
+So is one whose branch head `roundhouse merge` submitted as a pull request: the loop sets it `approved`.
 
-A `merging` issue is skipped with its pull request's number, link and when it was submitted.
+An `approved` issue is skipped with its pull request's number, link and when it was submitted.
 
 With `model.judgeType` `systemone` and a route it also starts the route's omp gateway to read its model list (no model call, no chat request) and shows each tier's selector as found, not found or not checked (the list can't decide it, or the gateway couldn't start); `--json` adds them as `tiers`.
 
@@ -166,7 +166,7 @@ It also warns, as a step, when the repo has no `main` branch (the loop's trunk i
 
 ### `roundhouse next`
 
-Issues intake hasn't marked yet are skipped.
+Issues intake hasn't marked yet (`triage`) are skipped. A claim takes a `ready` or `rejected` issue for a generator (`building`) and a `review` issue for an evaluator (`reviewing`), as one conditional `work.status` write: a claimer that loses the race writes nothing and takes the next issue. `approved` and `blocked` issues are never picked.
 
 `--exclude` skips an issue (repeatable: the ones other sessions already work); `--released` picks as if that issue's claim were already given back (repeatable: what `--dry-run` does for a dead loop's claims); `--only` asks about that one issue.
 
@@ -175,6 +175,8 @@ Issues intake hasn't marked yet are skipped.
 `--role` and `--run` shape a claim, so they need `--claim`; with `--queue` they, or `--claim`, are a usage error (exit 2).
 
 ### `roundhouse merge`
+
+In a loop's session it publishes only for an `approved` issue: the evaluator hands off a pass first, then runs `roundhouse merge`.
 
 The push never prompts for credentials (`GIT_TERMINAL_PROMPT=0`) and is stopped after `ROUNDHOUSE_PUSH_TIMEOUT` seconds (120 by default) while the publish lock is held: it is then recorded `failed` (`UNPUSHED`, main stays published) and the lock is released.
 
@@ -194,7 +196,7 @@ It never approves a pull request.
 
 A failed push or `gh` step exits 1.
 
-The loop then follows the pull request (`merging`) and rewrites the record's `push` to `merged` or `returned` once it ends.
+The loop then follows the pull request (the issue stays `approved`) and rewrites the record's `push` to `merged` or `returned` once it ends.
 
 ### `roundhouse push`
 
@@ -233,7 +235,7 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 
 | Variable | Set by | Read by | Meaning |
 |---|---|---|---|
-| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse push`, `roundhouse approve`, `roundhouse config` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `.git/roundhouse/runs/`) is for the issue `kata list` shows as evaluating with that branch as `work.branch`; `approve`, `push` and `config set`/`unset` refuse. |
+| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/one-shot.js`, `roundhouse merge`, `roundhouse push`, `roundhouse approve`, `roundhouse config` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `.git/roundhouse/runs/`) is for the issue `kata list` shows with `work.status` `approved` and that branch as `work.branch`; `approve`, `push` and `config set`/`unset` refuse. |
 | `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/one-shot.js`, `omp/verify.js`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. The loop loads `omp/verify.js` into every session; the extension opts the evaluator out itself when this is `evaluator`. `roundhouse reply` and the loop's own writes clear it. |
 | `ROUNDHOUSE_SESSION` | the loop: `<issue>-<run uuid>` | `roundhouse verify` (the label it queues under), the project's `lock` command, the plugin | Names the session. A session's own shell must keep it when it runs `lock`. |
 | `ROUNDHOUSE_ISSUE` | the loop | `omp/one-shot.js` | The issue the session works. |

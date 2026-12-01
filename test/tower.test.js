@@ -338,16 +338,17 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect((await view({ 13: "garbage" })).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
 });
 
+const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you
 test("issues waiting on you are Needs you rows with their question, across projects; the title counts them; an unreadable list is an unknown row", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), broken = await repo(r, "broken");
 	for (const x of [a, b, broken]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	const at = (ms) => new Date(now - ms).toISOString();
-	const issue = (id, created, comments, why = null) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], created_at: created, metadata: why ? { "work.attention_msg": why } : {}, comments });
+	const issue = (id, created, comments, why = null) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], created_at: created, metadata: why ? { ...HELD, "work.attention_msg": why } : { ...HELD }, comments });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
 		h2: issue("h2", "2026-01-02T00:00:00Z", [{ author: "human", body: "mine", created_at: at(1_000) }], "pick a name"),
 		h1: issue("h1", "2026-01-01T00:00:00Z", [{ author: "generator", body: "Which\nname?", created_at: at(7 * 60_000) }, { author: "human", body: "older", created_at: at(9 * 60_000) }]),
-		done: { ...issue("done", "2026-01-01T00:00:00Z", []), labels: [] },
+		done: { ...issue("done", "2026-01-01T00:00:00Z", []), metadata: {} },
 	} }));
 	writeFileSync(join(broken.dir, "fake-kata.json"), "{");
 
@@ -380,10 +381,10 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	const proposal = (id, files, at) => a.put(`proposals/${id}.json`, { id, files, patch, branch: `roundhouse/${id}`, by: "generator", at: new Date(now - at).toISOString() });
 	proposal("p1", ["AGENTS.md"], 5 * 60_000);
 	proposal("h1", [".roundhouse.json", "AGENTS.md"], 2 * 60_000);
-	const issue = (id, labels, comments) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels, created_at: "2026-01-01T00:00:00Z", metadata: {}, comments });
+	const issue = (id, metadata, comments) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata, comments });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
 		p1: issue("p1", [], []),
-		h1: issue("h1", ["needs-human"], [{ author: "generator", body: "Which name?", created_at: new Date(now - 7 * 60_000).toISOString() }]),
+		h1: issue("h1", HELD, [{ author: "generator", body: "Which name?", created_at: new Date(now - 7 * 60_000).toISOString() }]),
 	} }));
 
 	const v = await tower(a.dir);
@@ -402,7 +403,7 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	expect(v.keys.proposal).toEqual([{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }]);
 	expect(v.inbox.all).toEqual({ meta: "2 items · oldest 7m", filters: [{ id: "all", label: "All", count: 2 }, { id: "questions", label: "Questions", count: 0 }, { id: "proposals", label: "Proposals", count: 2 }, { id: "approvals", label: "Approvals", count: 0 }] });
 	// a question without a proposal has no proposal on its target
-	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", ["needs-human"], []) } }));
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", HELD, []) } }));
 	rmSync(join(a.dir, ".git/roundhouse/proposals"), { recursive: true });
 	expect((await tower(a.dir)).targets[`ask ${a.dir}#q2`]).not.toHaveProperty("proposal");
 });
@@ -411,7 +412,7 @@ test("a question's row id carries the ask prefix, so a project whose path holds 
 	const r = root(), c = await repo(r, "c#-app");
 	c.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	c.put("loop.lock/board.json", { draining: false, idle: { slots: 1, reason: "nothing ready" }, waits: [], checking: null, waitingOnYou: [], alerts: {} });
-	writeFileSync(join(c.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] } } }));
+	writeFileSync(join(c.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: [] } } }));
 	const v = await tower(c.dir);
 	expect(c.dir).toContain("#");
 	const ids = Object.keys(v.ids);
@@ -427,7 +428,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	for (const x of [a, b, c, clone]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
 	const board = (alerts) => ({ draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts });
 	const ago = (m) => now - m * 60_000;
-	const asked = { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(ago(4)).toISOString() }] };
+	const asked = { short_id: "q1", title: "Name it", status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: [{ author: "generator", body: "Which name?", created_at: new Date(ago(4)).toISOString() }] };
 	// alpha and its clone share a kata project: the same question twice
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
 	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: ago(9) });
@@ -464,8 +465,8 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	expect(v.needs[2].item).toMatchObject({ kind: "agent asks", filter: "questions", icon: "message", author: "c1 evaluator", meta: "gamma · evaluator · waiting 20m", body: "Merge now?" });
 	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 2", "proposals 0", "approvals 0"]);
 
-	// resolved: the question answered (needs-human off), the blocked run cleared, the agent back at work
-	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, labels: [] } } }));
+	// resolved: the question answered (attention ok), the blocked run cleared, the agent back at work
+	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, metadata: { "work.status": "ready", "work.attention": "ok" } } } }));
 	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 	expect(v.needs).toEqual([]);
@@ -677,7 +678,7 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	a.put("checks.json", { results: { [a.sha]: { status: "fail", at: 1 } } });
 	b.put("checks.json", { results: { [b.sha]: { status: "ok", at: 1 } } });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: {
-		h1: { short_id: "h1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [{ author: "generator", body: "Which name?", created_at: new Date(now).toISOString() }] },
+		h1: { short_id: "h1", title: "Name it", status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: [{ author: "generator", body: "Which name?", created_at: new Date(now).toISOString() }] },
 	} }));
 
 	const v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input" }));
@@ -827,7 +828,7 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 	b.put("checks.json", {});
 	k.put("checks.json", {}); // a stopped loop the block isn't listing: not Carly's
-	const issue = (id, body) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: body ? [{ author: "evaluator", body, created_at: new Date(now).toISOString() }] : [] });
+	const issue = (id, body) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: body ? [{ author: "evaluator", body, created_at: new Date(now).toISOString() }] : [] });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { h1: issue("h1", "Which name?") } }));
 
 	const v = await tower(a.dir, b.dir, "--keep", k.dir, "--agents", JSON.stringify({ 7: "waiting_input", 8: "working" }), "--asked", JSON.stringify({ 7: "Pick one" }));
@@ -869,11 +870,11 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	mkdirSync(join(a.dir, ".worktrees/a2/.evidence/a2"), { recursive: true });
 	a.put("log.jsonl", [
 		logged("f1", "a2", 30, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: "abcdef0123456789".repeat(2) + "abcdef01", acceptance: { closed: 3, total: 3 } }, omp: { session: "sess-f1", cost: 1.25 }, model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 }),
-		logged("f2", "a3", 5, { labels: ["needs-human"], model: null }),
+		logged("f2", "a3", 5, { work: "blocked", model: null }),
 		logged("f3", "a4", 50, { exit: 1 }),
 	].map((x) => JSON.stringify(x)).join("\n") + "\n");
 	b.put("log.jsonl", [ // logged before roundhouse logged models: no model key, an empty cell
-		logged("g1", "b1", 10, { labels: ["needs-work"], handoff: { reported: null, commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
+		logged("g1", "b1", 10, { work: "rejected", handoff: { reported: null, commit: "d".repeat(40), acceptance: { closed: 1, total: 2 } } }),
 		logged("g2", "b2", 20, { handoff: { reported: { blocker: "no API key" }, commit: "e".repeat(40), acceptance: { closed: 0, total: 1 } } }),
 		logged("g3", "b3", 40, { status: "closed", landed: undefined, notes: ["roundhouse/b3 is in main"], title: undefined }), // logged before `landed`; no title: its id stands in
 	].map((x) => JSON.stringify(x)).join("\n") + "\n");
@@ -951,9 +952,10 @@ test("a session whose merge found its commit already on main shows on main, alre
 
 test("a finished row's outcome badge: handed off and landed read success even though the sheet's Outcome keeps to review as info; a record without times has no timer or end badge", async () => {
 	const r = root(), a = await repo(r, "alpha");
-	a.put("log.jsonl", [logged("f1", "a1", 5, { labels: ["needs-review"] }), logged("f2", "a2", 6, { start: undefined, end: undefined })].map((x) => JSON.stringify(x)).join("\n") + "\n");
+	a.put("log.jsonl", [logged("f1", "a1", 5, { work: "review" }), logged("f2", "a2", 6, { start: undefined, end: undefined }), logged("f3", "a3", 7, { work: "approved" })].map((x) => JSON.stringify(x)).join("\n") + "\n");
 	const v = await tower(a.dir), agent = (id) => v.dock.find((row) => row.id === `done ${id}`).agent;
 	expect(agent("f1").badges[1]).toEqual({ text: "to review", tone: "success" });
+	expect(agent("f3").badges[1]).toEqual({ text: "approved", tone: "success" });
 	expect(agent("f1").status).toBe("done");
 	expect(v.targets["done f1"].detail.facts[0]).toEqual(["Outcome", [{ t: "to review", s: "info" }]]);
 	expect(agent("f2").badges).toEqual([{ text: "generator", tone: "info" }, { text: "unfinished", tone: "muted" }]);
@@ -1053,11 +1055,11 @@ test("a selected row's detail lists its issue's attempts oldest first with outco
 	// a session of a3 running now, after one logged attempt
 	a.put("runs/r9.json", { runId: "r9", id: "a3", role: "evaluator", title: "Live", state: "running", start: now - 5 * 60_000 });
 	log(a, [
-		logged("g1", "a1", 120, { labels: ["needs-review"], omp: { session: "s-g1", cost: 2 } }),
+		logged("g1", "a1", 120, { work: "review", omp: { session: "s-g1", cost: 2 } }),
 		logged("x1", "a2", 110, { omp: { cost: 9 } }), // another issue: never in a1's history
-		logged("e1", "a1", 90, { role: "evaluator", labels: ["needs-work"], omp: { session: "s-e1", cost: 1.5 } }),
-		logged("g2", "a1", 60, { labels: ["needs-review"], omp: null }), // the repair, its cost unknown
-		logged("g3", "a3", 30, { labels: ["needs-review"], omp: { cost: 0.75 } }),
+		logged("e1", "a1", 90, { role: "evaluator", work: "rejected", omp: { session: "s-e1", cost: 1.5 } }),
+		logged("g2", "a1", 60, { work: "review", omp: null }), // the repair, its cost unknown
+		logged("g3", "a3", 30, { work: "review", omp: { cost: 0.75 } }),
 	]);
 	const v = await tower(a.dir);
 	const h = history(v.targets["done g2"]);
@@ -1084,8 +1086,8 @@ test("the detail shows each criterion's result, the latest handoff and its evide
 	log(a, [
 		logged("g1", "a5", 200, { handoff: { reported: { commit: "1".repeat(40), acceptance: ["c1", "c2", "c3"], evidence: ["old run"], blocker: null }, acceptance: acc([]) }, omp: { cost: 1 } }),
 		logged("e1", "a5", 150, { role: "evaluator", handoff: { reported: null, acceptance: acc(["c1", "c2", "c3"].map((id) => ({ id, from: "open", to: "closed" }))) } }),
-		logged("e2", "a5", 100, { role: "evaluator", labels: ["needs-work"], handoff: { reported: null, acceptance: acc([{ id: "c3", from: "closed", to: "open" }]) } }),
-		logged("g2", "a5", 50, { labels: ["needs-review"], handoff: { reported: { commit: "2".repeat(40), acceptance: ["c1", "c2", "c3", "c4"], evidence: [".evidence/a5/detail.png", "bun test test/tower.test.js"], blocker: null }, acceptance: acc([]) } }),
+		logged("e2", "a5", 100, { role: "evaluator", work: "rejected", handoff: { reported: null, acceptance: acc([{ id: "c3", from: "closed", to: "open" }]) } }),
+		logged("g2", "a5", 50, { work: "review", handoff: { reported: { commit: "2".repeat(40), acceptance: ["c1", "c2", "c3", "c4"], evidence: [".evidence/a5/detail.png", "bun test test/tower.test.js"], blocker: null }, acceptance: acc([]) } }),
 		logged("n1", "a6", 40, { handoff: { reported: null, commit: "c".repeat(40), acceptance: { changed: [], closed: 0, total: 0 } } }), // no reported handoff, no criteria
 		logged("n2", "a7", 30, { handoff: null }), // logged with no handoff at all
 	]);
@@ -1136,7 +1138,7 @@ test("each running loop's section shows its run budget, and a selected session's
 	const budget = (row) => Object.fromEntries(v.targets[row].detail.facts.filter(([label]) => label.startsWith("Issue ")));
 	expect(budget("run r-1")).toEqual({
 		"Issue spend": [{ t: "$5.00 completed, unknown (1 cost unknown) active" }],
-		"Issue limit": [{ t: "$5.00 issue limit; limit reached: it isn't launched again and asks you (needs-human); a running session continues and can spend more", s: "warning" }],
+		"Issue limit": [{ t: "$5.00 issue limit; limit reached: it isn't launched again and asks you (blocked); a running session continues and can spend more", s: "warning" }],
 	});
 	expect(budget("run r-2")).toEqual({ "Issue spend": [{ t: "$6.00 completed, unknown (1 cost unknown) active" }] });
 	expect(JSON.stringify([v.sections[1].facts, v.targets["run r-2"].detail])).not.toMatch(/limit configured/);
@@ -1268,8 +1270,8 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	mkdirSync(join(a.dir, ".worktrees/a1/.evidence/a1"), { recursive: true });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
-	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: ["needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: {}, comments: [] },
-		m1: { short_id: "m1", title: "PROJ-1: Add login", status: "open", labels: ["source", "needs-human"], created_at: "2026-01-01T00:00:00Z", metadata: { "source.key": "PROJ-1" }, comments: [] } } }));
+	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: [] },
+		m1: { short_id: "m1", title: "PROJ-1: Add login", status: "open", labels: ["source"], created_at: "2026-01-01T00:00:00Z", metadata: { "source.key": "PROJ-1", "work.attention": "needs-human" }, comments: [] } } }));
 	mkdirSync(join(b.dir, ".worktrees/b1/.evidence/b1"), { recursive: true });
 	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
 	let v = await tower(a.dir, b.dir);
@@ -1562,7 +1564,7 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	expect(t.clear.steps).toHaveLength(5);
 	const code = (step) => step.filter((p) => p.s === "code").map((p) => p.t);
 	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
-		["kata label rm a3 evaluating", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
+		["kata meta set a3 work.status <status> --if-value reviewing", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
 });
 

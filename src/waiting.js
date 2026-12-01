@@ -1,10 +1,10 @@
-// Waiting on you (src/loop.js): the open issues labelled needs-human, announced once as they come, and the questions a
+// Waiting on you (src/loop.js): the open issues whose work.attention is needs-human or stuck (core waitsOnYou), whatever their status, announced once as they come, and the questions a
 // session's agent may decide itself sent back to it (triage). makeWaiting(deps) is called once by the loop, which passes
 // the state and effects it uses: human, judge (askModel's), the commands (kata, must, as, showIssue), the feed (say,
 // notify, clock and its colours), announceMirror(id, key) (a source mirror is announced as its ticket being yours, once
 // with the loop's sync pass) and round. It returns checkWaiting, listWaiting and waiting() (the list last read).
 
-import { moveStatus } from "./core.js";
+import { issueStatus, moveStatus, waitsOnYou } from "./core.js";
 
 export function makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round }) {
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────
@@ -19,8 +19,8 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 		waitingBusy = true;
 		round("waiting");
 		try {
-			const list = await kata("list", "--label", "needs-human", "--status", "open");
-			const all = (list.issues ?? list).sort((a, b) => a.created_at.localeCompare(b.created_at));
+			const list = await kata("list", "--status", "open", "--limit", "0");
+			const all = (list.issues ?? list).filter(waitsOnYou).sort((a, b) => a.created_at.localeCompare(b.created_at));
 			const fresh = seen ? all.filter((i) => !seen.has(i.short_id)) : [];
 			seen = new Set(all.map((i) => i.short_id));
 			retriage = new Set([...retriage].filter((id) => seen.has(id))); // gone from the list: its next arrival is fresh
@@ -50,9 +50,9 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 
 	// A question /roundhouse-next's decision rule lets the agent answer goes back to it instead of to you: the model
 	// has to find it technical (≥ 0.8) and none of your kinds of decision (all < 0.5). Once per question. Only a
-	// needs-human a loop session (generator or evaluator) added is judged, on that session's own comment: one anyone
-	// else added (you, to park an issue, or another person on a shared kata) is a hold no model argues away. So is any
-	// on a spike or a source issue (a tracker ticket's mirror, which no session builds).
+	// question a loop session (generator or evaluator) left (the issue blocked by it: work.status_by) is judged, on that
+	// session's own comment: a hold anyone else put on (you, the loop, another person on a shared kata) is one no model
+	// argues away. So is any on a spike or a source issue (a tracker ticket's mirror, which no session builds).
 	const humanKinds = {
 		product: "Is this about what the product should do, its UI wording or copy, or what is in or out of scope?",
 		money: "Does this involve spending money, signing up for a service, or a personal account, login or credential?",
@@ -62,8 +62,8 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 	};
 	async function triage(issue) {
 		if (["spike", "source"].some((l) => (issue.labels ?? []).includes(l))) return false;
-		const shown = await showIssue(issue.short_id), { comments, labels } = shown;
-		const by = labels.find((l) => l.label === "needs-human")?.author;
+		const shown = await showIssue(issue.short_id), { comments } = shown;
+		const by = issueStatus(shown) === "blocked" ? shown.issue.metadata?.["work.status_by"] : null;
 		if (by !== "generator" && by !== "evaluator") return false;
 		const since = comments.slice(comments.findLastIndex((c) => c.author === human) + 1);
 		const question = since.findLast((c) => c.author === by);
@@ -73,8 +73,8 @@ export function makeWaiting({ human, judge, kata, must, as, showIssue, say, noti
 		if (!a) return null; // the judge didn't answer: a failed triage, which checkWaiting runs again
 		const yours = Math.max(...Object.keys(humanKinds).map((k) => a[k]));
 		if (a.technical < 0.8 || yours >= 0.5) return false;
-		await moveStatus((w) => must(["kata", ...w], as("roundhouse")), issue.short_id, shown, "blocked", undefined, { comment:
-			`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, add needs-human again and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.` });
+		await moveStatus((w) => must(["kata", ...w], as("roundhouse")), issue.short_id, shown, "blocked", undefined, { as: "roundhouse", comment:
+			`roundhouse: this looks like a decision /roundhouse-next's decision rule lets you make (technical ${a.technical.toFixed(2)}, ${human}'s kind ${yours.toFixed(2)}). Decide it, say what you decided and why, and carry on. If it really is ${human}'s call, leave the question again (the handoff tool's question) and say which kind: product, copy or scope, money, accounts or credentials, a wrong acceptance entry, or a step at the computer.` });
 		say(`${clock()}  ${blue("↩")} ${bold(issue.short_id)}  ${dim("question sent back to the agent: it's the agent's to decide")}`);
 		return true;
 	}

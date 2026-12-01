@@ -64,10 +64,10 @@ describe("roundhouse sync", () => {
 		expect(first.json).toEqual({ created: ["s1", "s2"], updated: [], closed: [], reopened: [], held: [], unchanged: [] });
 		for (const [i, t] of [[made[0], a], [made[1], b]]) {
 			expect(i.title).toBe(`${t.key}: ${t.title}`);
-			expect(i.labels).toEqual(["source", "needs-human"]);
-			expect(i.labelBy).toEqual({ source: "roundhouse", "needs-human": "roundhouse" });
+			expect(i.labels).toEqual(["source"]);
+			expect(i.labelBy).toEqual({ source: "roundhouse" });
 			expect(i.priority).toBeNull();
-			expect(i.metadata).toEqual({ "source.key": t.key, "source.url": t.url, "source.hash": ticketHash(t) });
+			expect(i.metadata).toEqual({ "source.key": t.key, "source.url": t.url, "source.hash": ticketHash(t), "work.attention": "needs-human" });
 			expect(i.body.split("\n")[0]).toBe(`This issue mirrors ${t.url || t.key}; every roundhouse sync rewrites it, so edit the ticket in the tracker, not here.`);
 			expect(i.body).toEndWith(`\n\n${t.body}`);
 			expect(i.comments).toEqual([{ author: "roundhouse", body: `roundhouse sync: ${t.key} is yours. Plan it into issues: roundhouse plan ${i.short_id}`, created_at: NOW }]);
@@ -148,7 +148,7 @@ describe("roundhouse sync", () => {
 		const setup = () => world([
 			mirror("m1", a), // childless
 			mirror("m2", b), issue("d1", { parent: "m2", status: "closed" }), issue("d2", { parent: "m2", status: "closed" }), // all children closed
-			mirror("m3", c), issue("u1", { parent: "m3" }), issue("g1", { parent: "m3", owner: "generator", labels: ["generating"] }), // open children
+			mirror("m3", c), issue("u1", { parent: "m3", metadata: { "intake.done": "done", "work.status": "ready" } }), issue("g1", { parent: "m3", owner: "generator", metadata: { "work.status": "building" } }), // open children
 			mirror("m4", keep),
 		]);
 
@@ -166,7 +166,8 @@ describe("roundhouse sync", () => {
 			expect(s.m3.status).toBe("open");
 			expect(s.m3.metadata["source.gone"]).toBe("true");
 			expect(s.m3.comments).toHaveLength(1);
-			expect(s.u1.labels).toEqual(["needs-human"]);
+			expect(s.u1.labels).toEqual([]);
+			expect(s.u1.metadata).toMatchObject({ "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.attention_msg": "C-3 left your tracker filter. Keep building this?" });
 			expect(JSON.parse(s.u1.metadata["work.question"])).toEqual({
 				decision: "C-3 left your tracker filter. Keep building this?",
 				options: [{ answer: "Keep building", consequence: "the issue stays in the queue and is built as planned" }, { answer: "Drop it", consequence: "close the issue as wontfix" }],

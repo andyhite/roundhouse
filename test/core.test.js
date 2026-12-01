@@ -665,14 +665,17 @@ describe("dry-run skip reasons", () => {
 		expect(skipReason(x(), c({ ready: new Set() }))).toBe("not ready: blocked"); // the word roundhouse next --queue uses for the same state
 		expect(skipReason(x(), c({ gate: { block: true }, limit: () => "over" }))).toBe("main fails the check and its repair issue isn't filed yet");
 		expect(skipReason(x(), c({ gate: { only: "x" } }))).toBe("no free slot (1 slot, 1 in use)"); // the repair issue itself isn't gated
-		expect(skipReason(x({ labels: ["acceptance", "needs-review"] }), c({ limit: (role) => role }))).toBe("evaluator");
+		expect(skipReason(x({ metadata: { "intake.done": "done", "work.status": "review" } }), c({ limit: (role) => role }))).toBe("evaluator");
+		expect(skipReason(x({ metadata: { "intake.done": "done", "work.status": "rejected" } }), c({ limit: (role) => role }))).toBe("generator");
 	});
 	test("every branch, in order, with its wording", () => {
 		const rows = [
 			[x({ owner: "andy" }), {}, "owned by andy"],
-			[x({ owner: "generator", labels: ["generating"] }), {}, "owned by generator (generating)"],
-			[x({ labels: ["evaluating"] }), {}, "labelled evaluating with no owner"],
-			[x({ labels: ["needs-human"] }), {}, "needs-human: waiting on you"],
+			[x({ owner: "generator", metadata: { "work.status": "building" } }), {}, "owned by generator (building)"],
+			[x({ metadata: { "work.status": "reviewing" } }), {}, "reviewing with no owner"],
+			[x({ metadata: { "work.status": "building" } }), {}, "building with no owner"],
+			[x({ metadata: { "intake.done": "done", "work.status": "blocked" } }), {}, "blocked: waiting on you"],
+			[x({ metadata: { "work.status": "approved" } }), { merging: new Map([["x", "pr#1"]]) }, "approved: pr#1; the loop follows it each round, in no slot"],
 			[x({ labels: ["acceptance"] }), {}, "acceptance criterion: its parent's evaluator checks it"],
 			[x({ metadata: {} }), {}, "waiting for intake"],
 			[x(), { ready: new Set(), open: [{ short_id: "b", blocks: [{ short_id: "x" }] }, { short_id: "c", blocks: [] }] }, "not ready: blocked by b"],
@@ -832,14 +835,14 @@ function harness({ shown, run, kataFail, release, lock = null } = {}) {
 	ctx.must = async (cmd, o) => { const r = await ctx.run(cmd, o); if (r.code) throw Object.assign(new Error(r.err || `status ${r.code}`), { status: r.code, timedOut: r.timedOut }); return r.out; };
 	return ctx;
 }
-const show = (over = {}) => ({ issue: { status: "closed", metadata: { "work.branch": "b1" }, ...over.issue }, labels: [{ label: "generating" }, ...(over.labels ?? [])], children: [], comments: [] });
+const show = (over = {}) => ({ issue: { status: "closed", ...over.issue, metadata: { "work.branch": "b1", "work.status": "building", ...over.issue?.metadata } }, labels: over.labels ?? [], children: [], comments: [] });
 const record = (over = {}) => ({ runId: "r1", id: "abcd", title: "T", role: "generator", session: "abcd-r1", state: "running", start: Date.now(), wt: "/wt", tab: "9", exit: 0, done: {}, notes: [], pre: snapshot(show({ issue: { status: "open" } }), "old"), ...over });
 const cmds = (ctx) => ctx.calls.filter((c) => !c.startsWith("kata ") && !c.startsWith("escalate"));
 const idx = (ctx, prefix) => ctx.calls.findIndex((c) => c.startsWith(prefix));
 const ranGit = (cmd) => (cmd[1] === "merge-base" ? { code: 0, out: "", err: "" } : cmd[1] === "worktree" ? { code: 0, out: "", err: "" } : { code: 0, out: cmd[1] === "status" ? "" : sha, err: "" });
 
 describe("finalize", () => {
-	test("landed and closed: worktree removed without force, lane label cleared then claim released last, one log line", async () => {
+	test("landed and closed: worktree removed without force, claim released last, one log line", async () => {
 		const ctx = harness({ run: ranGit });
 		const rec = await finalize(ctx, record());
 		expect(rec.state).toBe("done");
@@ -852,23 +855,24 @@ describe("finalize", () => {
 		expect(readFileSync(ctx.logFile, "utf8").trim().split("\n")).toHaveLength(1);
 		expect(ctx.records.load().records).toHaveLength(0);
 	});
-	test("the lane label survives the whole finalization until the end", async () => {
+	test("the issue's status survives the whole finalization until the end", async () => {
 		const ctx = harness({ run: ranGit });
 		await finalize(ctx, record());
 		expect(idx(ctx, "clearWorking")).toBeGreaterThan(idx(ctx, "tern close"));
-		expect(ctx.calls.slice(0, idx(ctx, "clearWorking")).some((c) => c.startsWith("kata label rm"))).toBe(false);
+		expect(ctx.calls.slice(0, idx(ctx, "clearWorking")).some((c) => c.startsWith("kata meta set") || c.startsWith("kata label"))).toBe(false);
 	});
-	test("closed but not in main: reopened for the evaluator, no merge, not needs-human, worktree kept; also after a nonzero exit", async () => {
+	test("closed but not in main: reopened to review for the evaluator, no merge, not blocked, worktree kept; also after a nonzero exit", async () => {
 		for (const exit of [0, 1]) {
 			const ctx = harness({ run: (cmd) => (cmd[1] === "merge-base" ? { code: 1, out: "", err: "" } : ranGit(cmd)) });
 			const rec = await finalize(ctx, record({ exit }));
 			expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
-			const label = ctx.calls.find((c) => c.startsWith("kata label add abcd needs-review"));
-			expect(label).toContain(`--verified ${sha}`);
-			expect(ctx.calls.some((c) => c.includes("needs-human") || c.includes("roundhouse merge") && !c.startsWith("kata"))).toBe(false);
+			expect(ctx.calls).toContain("kata meta set abcd work.status review as roundhouse");
+			expect(ctx.calls).toContain("kata meta set abcd work.status_by -- roundhouse as roundhouse");
+			expect(ctx.calls.find((c) => c.startsWith("kata comment abcd"))).toContain(`--verified ${sha}`);
+			expect(ctx.calls.some((c) => c.includes("work.status blocked") || c.includes("needs-human") || c.includes("roundhouse merge") && !c.startsWith("kata"))).toBe(false);
 			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
 			expect(rec.final.status).toBe("open");
-			expect(rec.final.labels).toContain("needs-review");
+			expect(rec.final.work).toBe("review");
 		}
 	});
 	test("no local branch is not success: worktree kept", async () => {
@@ -876,7 +880,7 @@ describe("finalize", () => {
 		await finalize(ctx, record());
 		expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
 		expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
-		expect(ctx.calls.some((c) => c.startsWith("kata label add abcd needs-review") && c.includes("doesn't exist locally"))).toBe(true);
+		expect(ctx.calls.some((c) => c.startsWith("kata comment abcd") && c.includes("doesn't exist locally"))).toBe(true);
 	});
 	test("a closed issue whose work.branch is main, -x or not a ref name is reopened in one pass: never landed, never deleted, no git sees it as an option", async () => {
 		for (const branch of ["main", "Main", "--help", "a..b", "x.lock", "a/"]) {
@@ -896,8 +900,8 @@ describe("finalize", () => {
 		expect(rec.landed).toBe(true);
 		expect(rec.notes).toContain("deleted feat-x");
 	});
-	test("needs-human and open issues keep their worktree", async () => {
-		for (const s of [show({ issue: { status: "open", metadata: { "work.branch": "b1" } }, labels: [{ label: "needs-human" }] }), show({ issue: { status: "open", metadata: {} } })]) {
+	test("blocked and open issues keep their worktree", async () => {
+		for (const s of [show({ issue: { status: "open", metadata: { "work.branch": "b1", "work.status": "blocked" } } }), show({ issue: { status: "open", metadata: {} } })]) {
 			const ctx = harness({ shown: s, run: ranGit });
 			await finalize(ctx, record());
 			expect(ctx.calls.some((c) => c.startsWith("git worktree remove"))).toBe(false);
@@ -1326,7 +1330,7 @@ describe("handoff", () => {
 	});
 	test("acceptance changes and blocker come from the issue", () => {
 		const before = snapshot({ ...show(), children: [{ short_id: "e1", status: "open" }] }, "old");
-		const after = snapshot({ ...show({ labels: [{ label: "needs-human" }], issue: { metadata: { "work.attention_msg": "need a login" } } }), children: [{ short_id: "e1", status: "closed" }] }, sha);
+		const after = snapshot({ ...show({ issue: { metadata: { "work.status": "blocked", "work.attention_msg": "need a login" } } }), children: [{ short_id: "e1", status: "closed" }] }, sha);
 		const h = buildHandoff(before, after);
 		expect(h.acceptance.changed).toEqual([{ id: "e1", from: "open", to: "closed" }]);
 		expect(h.blocker).toBe("need a login");
@@ -1339,7 +1343,9 @@ describe("handoffPlan refusals", () => {
 	const shown = { issue: { metadata: { "work.branch": "feat" } }, labels: [], children: ["a1", "b2", "n3"].map((short_id, i) => ({ short_id, status: "open", labels: [{ label: i < 2 ? "acceptance" : "other" }] })) };
 	const env = { shown, commit: sha, head: sha, exists: () => true };
 	const input = { commit: sha, acceptance: ["a1", "b2"], evidence: ["bun test"], blocker: null, message: "done", verdict: "pass" };
-	const plan = (role, over, e = env) => handoffPlan(role, "x1", { ...input, ...over }, e);
+	// the issue is where the session holds it: generator building, evaluator reviewing
+	const held = (role, e) => ({ ...e, shown: { ...e.shown, issue: { metadata: { ...e.shown.issue.metadata, "work.status": role === "generator" ? "building" : "reviewing" } } } });
+	const plan = (role, over, e = env) => handoffPlan(role, "x1", { ...input, ...over }, held(role, e));
 	// accepted: no refusal and a plan whose first write is work.handoff on the issue
 	const accepted = (r) => expect([r.error, r.writes?.[0]?.slice(0, 4)]).toEqual([undefined, ["meta", "set", "x1", "work.handoff"]]);
 	test("acceptance ids or an evaluator pass with no evidence are refused; a blocker handoff needs none", () => {
@@ -1851,8 +1857,8 @@ describe("the block's small texts", () => {
 		expect(ago(now, now - 90 * 60_000, { secs: true, bare: true })).toBe("1h30m");
 		expect([ago(now, now + 60_000), ago(now, now + 60_000, { secs: true }), ago(now, NaN), ago(now, undefined, { bare: true })]).toEqual(["", "", "", ""]);
 	});
-	test("outcomeOf: the first that holds of interrupted, tab closed, failed, closed, needs-human, blocked, sent back, to review, else unfinished", () => {
-		const all = { interrupted: true, exit: -1, status: "closed", labels: ["needs-human", "needs-work", "needs-review"], handoff: { reported: { blocker: "b" } } };
+	test("outcomeOf: the first that holds of interrupted, tab closed, failed, closed, needs-human, blocked, sent back, to review, approved, else unfinished", () => {
+		const all = { interrupted: true, exit: -1, status: "closed", work: "blocked", handoff: { reported: { blocker: "b" } } };
 		const drop = (r, k) => { const { [k]: _, ...rest } = r; return rest; };
 		let r = all;
 		const seen = [outcomeOf(r)];
@@ -1860,11 +1866,12 @@ describe("the block's small texts", () => {
 		seen.push(outcomeOf({ ...r, exit: 2 }));
 		r = { ...r, exit: 0 }; seen.push(outcomeOf(r));
 		r = drop(r, "status"); seen.push(outcomeOf(r));
-		r = { ...r, labels: ["needs-work", "needs-review"] }; seen.push(outcomeOf(r));
+		r = { ...r, work: "rejected" }; seen.push(outcomeOf(r));
 		r = drop(r, "handoff"); seen.push(outcomeOf(r));
-		r = { ...r, labels: ["needs-review"] }; seen.push(outcomeOf(r));
+		r = { ...r, work: "review" }; seen.push(outcomeOf(r));
+		r = { ...r, work: "approved" }; seen.push(outcomeOf(r));
 		seen.push(outcomeOf({}));
-		expect(seen).toEqual(["interrupted", "tab closed", "failed", "closed", "needs-human", "blocked", "sent back", "to review", "unfinished"]);
+		expect(seen).toEqual(["interrupted", "tab closed", "failed", "closed", "needs-human", "blocked", "sent back", "to review", "approved", "unfinished"]);
 	});
 	test("retryLabel: the model and the first line of its error, cut at 120 characters; its model when none is named", () => {
 		expect(retryLabel({ model: "stub/m1", error: "429 rate limited\nretry-after: 30" })).toBe("stub/m1 (429 rate limited)");
@@ -2093,7 +2100,7 @@ describe("budget summary", () => {
 		const reached = at(2, 3);
 		expect([reached.run.state, reached.run.headroom]).toEqual(["reached", -3]);
 		expect(reached.run.text).toBe("$2.00 completed, $3.00 active of the $2.00 run limit; limit reached: the loop drains, starting no new sessions; running sessions continue and can spend more");
-		expect(reached.issues.x1.text).toBe("$2.00 completed, $3.00 active of the $2.00 issue limit; limit reached: it isn't launched again and asks you (needs-human); a running session continues and can spend more");
+		expect(reached.issues.x1.text).toBe("$2.00 completed, $3.00 active of the $2.00 issue limit; limit reached: it isn't launched again and asks you (blocked); a running session continues and can spend more");
 		const over = at(1.5);
 		expect(over.run.state).toBe("over");
 		expect(over.run.text).toContain("limit over by $0.50: the loop drains");
@@ -2135,11 +2142,11 @@ describe("session prompt", () => {
 		const head = prompt.slice(0, prompt.indexOf("## Start"));
 		expect(head).toMatch(/\{% if args\[1\] %\}\nYou are the \*\*\$1\*\* for kata issue `\$2`[^\n]*\n\{% else %\}\nUsage:[^\n]*stop/);
 	});
-	test("a manual session flips the labels after it records work.handoff, never in a step before Finish", () => {
+	test("a manual session moves work.status after it records work.handoff, never in a step before Finish", () => {
 		const manual = prompt.slice(prompt.indexOf("\n{% else %}\n2. Record the handoff"));
 		expect(manual.indexOf("work.handoff '")).toBeGreaterThan(-1);
-		expect(manual.indexOf("needs-review")).toBeGreaterThan(manual.indexOf("work.handoff '"));
-		expect(prompt.slice(0, prompt.indexOf("## Finish"))).not.toMatch(/kata label (rm|add) <id> needs-(review|work)/);
+		expect(manual.indexOf("work.status review --if-value building")).toBeGreaterThan(manual.indexOf("work.handoff '"));
+		expect(prompt.slice(0, prompt.indexOf("## Finish"))).not.toMatch(/work\.status (review|rejected) --if-value/);
 	});
 	test("the generator section names every guarded path and says a wanted change goes in the handoff's proposal; the evaluator section doesn't", () => {
 		const generator = prompt.slice(prompt.indexOf("## Generator"), prompt.indexOf("## Evaluator"));
@@ -2218,13 +2225,13 @@ describe("shellCommands", () => {
 
 describe("handoffPlan branches", () => {
 	const other = "b".repeat(40);
-	const shown = (labels = [], branch = "feat") => ({ issue: { metadata: branch ? { "work.branch": branch } : {} }, labels: labels.map((label) => ({ label })), children: [{ short_id: "a1", status: "open", labels: [{ label: "acceptance" }] }] });
+	const shown = (status = "building", branch = "feat") => ({ issue: { metadata: { ...(status && { "work.status": status }), ...(branch && { "work.branch": branch }) } }, labels: [], children: [{ short_id: "a1", status: "open", labels: [{ label: "acceptance" }] }] });
 	const env = (over = {}) => ({ shown: shown(), commit: sha, head: sha, exists: () => true, ...over });
 	const input = { commit: "abc1234", acceptance: ["a1"], evidence: ["bun test"], message: "done" };
-	const refused = (role, over, e) => handoffPlan(role, "x1", { ...input, ...over }, env(e)).error;
+	const refused = (role, over, e) => handoffPlan(role, "x1", { ...input, ...over }, env({ shown: shown(role === "generator" ? "building" : "reviewing"), ...e })).error;
 	test("a commit that isn't one, an unset or unknown work.branch, and a commit off its head are refused", () => {
 		expect(refused("generator", {}, { commit: null })).toBe("handoff refused, nothing was written:\n- commit abc1234 is not a commit in this repository");
-		expect(refused("generator", {}, { head: null, shown: shown([], null) })).toContain("- work.branch is not set");
+		expect(refused("generator", {}, { head: null, shown: shown("building", null) })).toContain("- work.branch is not set");
 		expect(refused("generator", {}, { head: null })).toContain("- work.branch (feat) names no branch");
 		expect(refused("generator", {}, { head: other })).toContain(`- commit ${sha} is not the head of work.branch feat (${other})`);
 	});
@@ -2234,8 +2241,8 @@ describe("handoffPlan branches", () => {
 		expect(handoffPlan("generator", "x1", { ...input, acceptance: ["roundhouse#a1"] }, env()).writes).toBeDefined(); // a project prefix is the same child
 	});
 	test("the handoff, attention and message are written first; attention follows the blocker unless given", () => {
-		const { writes } = handoffPlan("generator", "x1", input, env({ shown: shown(["needs-review"]) }));
-		expect(writes).toEqual([
+		const { writes } = handoffPlan("generator", "x1", input, env());
+		expect(writes.slice(0, 3)).toEqual([
 			["meta", "set", "x1", "work.handoff", JSON.stringify({ commit: sha, acceptance: ["a1"], evidence: ["bun test"], blocker: null }), "--json-value"],
 			["meta", "set", "x1", "work.attention", "ok"],
 			["meta", "set", "x1", "work.attention_msg", "--", "done"],
@@ -2246,7 +2253,7 @@ describe("handoffPlan branches", () => {
 	});
 	test("a message starting with - is written after --, so kata takes it as the value: every write succeeds and the message is recorded intact", () => {
 		// kata's parser (cobra): an argument before `--` that starts with "-" is a flag, and an unknown one fails the write
-		const flags = new Set(["--json-value"]), meta = {};
+		const flags = new Set(["--json-value", "--if-value"]), meta = {};
 		const kata = ([cmd, sub, id, key, ...rest]) => {
 			const end = rest.indexOf("--"), before = end < 0 ? rest : rest.slice(0, end), after = end < 0 ? [] : rest.slice(end + 1);
 			const bad = before.find((a) => a.startsWith("-") && !flags.has(a));
@@ -2264,13 +2271,26 @@ describe("handoffPlan branches", () => {
 		for (const out of ["generator ..", "evaluator a/b", "generator A1", "generator -x", "generator a.b"]) expect(() => parseNext(out)).toThrow(`roundhouse next printed "${out}"`);
 		expect(parseNext("")).toBeNull();
 	});
-	test("label flips: the generator hands over for review, a failing evaluator sends it back, a pass leaves them", () => {
-		const labels = (role, verdict, on) => handoffPlan(role, "x1", { ...input, verdict }, env({ shown: shown(on) })).writes.slice(3);
-		expect(labels("generator", undefined, ["needs-work"])).toEqual([["label", "rm", "x1", "needs-work"], ["label", "add", "x1", "needs-review"]]);
-		expect(labels("generator", undefined, ["needs-review"])).toEqual([]);
-		expect(labels("evaluator", "fail", ["needs-review"])).toEqual([["label", "rm", "x1", "needs-review"], ["label", "add", "x1", "needs-work"]]);
-		expect(labels("evaluator", "fail", ["needs-work"])).toEqual([]);
-		expect(labels("evaluator", "pass", ["needs-review"])).toEqual([]);
+	test("status moves: the generator hands over for review, an evaluator's fail sends it back and its pass approves; a blocked issue only changes where it returns to; a wrong status is refused", () => {
+		const moves = (role, verdict, status) => handoffPlan(role, "x1", { ...input, verdict }, env({ shown: shown(status) })).writes?.slice(3);
+		expect(moves("generator", undefined, "building")).toEqual([["meta", "set", "x1", "work.status", "review", "--if-value", "building"], ["meta", "set", "x1", "work.status_by", "--", "generator"]]);
+		expect(moves("generator", undefined, "review")).toEqual([]); // a retried handoff: already there
+		expect(moves("evaluator", "fail", "reviewing")).toEqual([["meta", "set", "x1", "work.status", "rejected", "--if-value", "reviewing"], ["meta", "set", "x1", "work.status_by", "--", "evaluator"]]);
+		expect(moves("evaluator", "pass", "reviewing")).toEqual([["meta", "set", "x1", "work.status", "approved", "--if-value", "reviewing"], ["meta", "set", "x1", "work.status_by", "--", "evaluator"]]);
+		expect(moves("evaluator", "pass", "approved")).toEqual([]);
+		expect(moves("generator", undefined, "blocked")).toEqual([["meta", "set", "x1", "work.status_before", "--", "review"]]);
+		expect(moves("evaluator", "fail", "blocked")).toEqual([["meta", "set", "x1", "work.status_before", "--", "rejected"]]);
+		expect(refused("generator", {}, { shown: shown("ready") })).toContain("x1's work.status is ready, not building");
+		expect(refused("evaluator", {}, { shown: shown("building") })).toContain("x1's work.status is building, not reviewing");
+		expect(handoffPlan("evaluator", "x1", { ...input, verdict: "pass" }, env({ shown: { ...shown("review"), issue: { status: "closed", metadata: { "work.status": "review", "work.branch": "feat" } } } })).writes).toHaveLength(3); // closed: no status writes
+	});
+	test("a question blocks the issue, returning to where the handoff sends it", () => {
+		const question = { decision: "Which name?", options: [{ answer: "a", consequence: "short" }, { answer: "b", consequence: "long" }], recommended: "a", why: "shorter" };
+		const w = (role, verdict) => handoffPlan(role, "x1", { ...input, verdict, question }, env({ shown: shown(role === "generator" ? "building" : "reviewing") })).writes.slice(3);
+		expect(w("generator").map((x) => x.slice(0, 5))).toEqual([["meta", "set", "x1", "work.question", expect.any(String)], ["comment", "x1", "-m", expect.any(String)], ["meta", "set", "x1", "work.status", "blocked"], ["meta", "set", "x1", "work.status_by", "--"], ["meta", "set", "x1", "work.status_before", "--"]]);
+		expect(w("generator").at(-1)).toEqual(["meta", "set", "x1", "work.status_before", "--", "review"]);
+		expect(w("evaluator", "pass").at(-1)).toEqual(["meta", "set", "x1", "work.status_before", "--", "approved"]);
+		expect(w("evaluator", "fail").at(-1)).toEqual(["meta", "set", "x1", "work.status_before", "--", "rejected"]);
 	});
 });
 
@@ -2355,7 +2375,7 @@ describe("intake judgments", () => {
 	const judged = (buildable, oversized, dup) => ({ priority: { value: 0, p: 0.9 }, buildable, oversized, duplicate: dup });
 	test("intakeOutcome thresholds: unbuildable below 0.5, a split at 0.7, a duplicate at 0.8", () => {
 		const rows = [
-			[judged(0.49, 0, null), { ask: true, related: null }, "needs-human: no checkable criteria (0.49)"],
+			[judged(0.49, 0, null), { ask: true, related: null }, "held: no checkable criteria (0.49)"],
 			[judged(0.5, 0, null), { ask: false, related: null }, null],
 			[judged(0.9, 0.69, null), { ask: false }, null],
 			[judged(0.9, 0.7, null), { ask: false }, "split suggested (0.70)"],

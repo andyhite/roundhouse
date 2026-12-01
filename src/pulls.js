@@ -1,27 +1,27 @@
-// Pull requests (publish "pr", src/loop.js): the merging issues the loop follows with gh each round. makePulls(deps) is
+// Pull requests (publish "pr", src/loop.js): the approved issues the loop follows with gh each round. makePulls(deps) is
 // called once by the loop, which passes the state and effects it uses: env, statusDir, wtDir, running and pending (its
 // run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, showIssue),
 // the feed (say, notify, clock, clip and its colours), round, saveBoard, finishIfDone, checkLandings (src/landings.js),
 // fetchMain and fastForward (src/main-check.js), and draining() and gone() as getters. It returns followPulls,
-// submittedHead and adoptMerging (an issue for review whose head was submitted goes to merging), merging() (board.json's
+// submittedHead and adoptMerging (an issue for review whose head was submitted goes to approved), merging() (board.json's
 // merging) and following() (a pass in flight, which the drain waits for).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite, issueStatus, moveStatus, PR_FIELDS, prState, statusUnderHold, submittedWork } from "./core.js";
+import { atomicWrite, holdReason, issueStatus, moveStatus, PR_FIELDS, prState, submittedWork } from "./core.js";
 
 export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
 	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
 	// An evaluator's roundhouse merge in a publish "pr" project submits a pull request (its record's push "submitted",
-	// src/merge.js) and leaves the issue open. The issue then waits labelled merging, which roundhouse next never picks:
-	// no slot, no session. Each round (followPulls: every tick and after each finalize) the loop reads each merging
+	// src/merge.js) and leaves the issue open, approved (the evaluator's pass). It waits there, which roundhouse next never picks:
+	// no slot, no session. Each round (followPulls: every tick and after each finalize) the loop reads each approved
 	// issue's pull request with gh (prState) and acts on it: merged lands it as a local publish would (landPull);
-	// failed checks send it back for work (needs-work) and count a failed round toward limits.rounds; a conflict, or
+	// failed checks send it back for work (rejected) and count a failed round toward limits.rounds; a conflict, or
 	// behind a main it must be up to date with, sends it back to be rebased, uncounted; closed unmerged asks you
-	// (needs-human); waiting for a required approval stays merging and files nothing, the feed and notify hook told once
+	// (blocked, back to ready once answered); waiting for a required approval stays approved and files nothing, the feed and notify hook told once
 	// (the record's notified). An issue for review that isn't claimed and whose branch head is a submitted record's is
-	// put in merging here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
+	// moved to approved here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
 	// the records. A failure to read or act is said once per issue and tried again the next round; the board shows each
-	// merging issue with its pull request's state (merging).
+	// followed issue with its pull request's state (merging).
 	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, approvers, since }
 	const prWarned = new Map(); // id -> the failure the feed last said for it
 	let followingPulls = false;
@@ -33,11 +33,12 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		const sub = submittedWork(statusDir, branch);
 		return sub && (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha ? sub : null;
 	}
-	// labels: what the issue shows (kata list's strings or show's objects); returns the labels it shows after the move
-	async function adoptMerging(id, labels, pub) {
-		await moveStatus(kataDo, id, { labels }, ["review", "rejected"], "approved", { as: "roundhouse" });
-		say(`${clock()}  ${blue("⇡")} ${bold(id)}  ${pub.branch} submitted as ${prWords(pub)}: merging, in no slot, until it merges`);
-		return [...labels.map(labelOf).filter((l) => l !== "needs-review" && l !== "needs-work" && l !== "merging"), "merging"];
+	// row: the issue as read (kata list's or show's); returns it as it reads after the move
+	async function adoptMerging(id, row, pub) {
+		await moveStatus(kataDo, id, row, ["review", "rejected"], "approved", { as: "roundhouse" });
+		say(`${clock()}  ${blue("⇡")} ${bold(id)}  ${pub.branch} submitted as ${prWords(pub)}: approved, in no slot, until it merges`);
+		const i = row.issue ?? row;
+		return { ...i, metadata: { ...i.metadata, "work.status": "approved" } };
 	}
 	async function followPulls() {
 		if (followingPulls || draining() || gone()) return;
@@ -48,13 +49,13 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			prWarned.delete("");
 			const seen = new Set();
 			for (let i of open.issues ?? open) {
-				const id = i.short_id, labels = i.labels ?? [], branch = i.metadata?.["work.branch"];
-				const tracked = statusUnderHold(i) === "approved";
+				const id = i.short_id, branch = i.metadata?.["work.branch"];
+				const tracked = issueStatus(i) === "approved";
 				if (!tracked && !(issueStatus(i) === "review" && !i.owner)) continue;
 				let pub = null;
 				try {
 					if (tracked) pub = submittedWork(statusDir, branch);
-					else if ((pub = await submittedHead(branch))) i = { ...i, labels: await adoptMerging(id, labels, pub) }; // followed as it now is
+					else if ((pub = await submittedHead(branch))) i = await adoptMerging(id, i, pub); // followed as it now is
 					else continue;
 					seen.add(id);
 					if (!pub) throw new Error(`no submitted pull request is recorded for ${branch ?? "its work.branch"} (${join(statusDir, "published")})`);
@@ -87,11 +88,9 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			return saveRecord(pub, { notified: "review" });
 		}
 		if (st.kind === "merged") return landPull(i, pub);
-		// back to work: the lane first, so the issue is never in none; the record last, so a retry finds it again. Closed
-		// unmerged puts a hold on (needs-human) over no lane.
+		// back to work, the record last, so a retry finds it again. Closed unmerged is held (blocked), back to ready once answered.
 		const back = async (to, why) => {
-			await moveStatus(kataDo, id, i, "approved", to, { comment: why, as: "roundhouse" });
-			if (to === "blocked") await moveStatus(kataDo, id, i, "approved", "ready", { as: "roundhouse" });
+			await moveStatus(kataDo, id, i, "approved", to, { comment: why, as: "roundhouse", ...(to === "blocked" ? { before: "ready", attention: "needs-human", reason: holdReason(why) } : {}) });
 			saveRecord(pub, { push: "returned", outcome: st.kind });
 			merging.delete(id);
 		};
@@ -119,7 +118,6 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		for (const c of shown.children.filter((c) => c.status !== "closed" && (c.labels ?? []).some((l) => labelOf(l) === "acceptance")))
 			await kataDo(["close", c.short_id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
 		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
-		if (shown.labels.some((x) => ["merging", "needs-review", "needs-work"].includes(x.label))) await moveStatus(kataDo, id, shown, ["approved", "review", "rejected"], null, { as: "roundhouse" }); // a closed issue is in no lane
 		saveRecord(pub, { push: "merged", merged: tip });
 		merging.delete(id);
 		const notes = [];

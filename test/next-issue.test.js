@@ -6,9 +6,12 @@ import { main, nextRun, picks, queue as listing } from "../src/next.js";
 
 const result = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
 
-// fail: what fails: "claim <id>" (a kata error other than a conflict), "meta", "label" or "label <id>" (label add), or "unassign".
+// fail: what fails: "claim <id>" (a kata error other than a conflict), "meta" (every meta set), "move" or "move <id>" (the
+// work.status write), "attention" (the work.attention write) or "unassign".
+// Like kata, `meta set --if-value`/`--if-absent` is refused with exit 5 when work.status isn't what the caller read.
 function fixture() {
-  const f = { ready: [], list: [], shown: {}, owner: new Map(), labels: {}, meta: {}, fail: new Set(), calls: [] };
+  const f = { ready: [], list: [], shown: {}, owner: new Map(), meta: {}, fail: new Set(), calls: [], onClaim: null };
+  const current = (id, k) => f.meta[id]?.[k] ?? (Array.isArray(f.ready) ? f.ready : f.ready.issues).find((i) => i.short_id === id)?.metadata?.[k];
   f.run = async (cmd) => {
     if (cmd[0] !== "kata") throw new Error(`unexpected command: ${cmd.join(" ")}`);
     let a = cmd.slice(1), role = null;
@@ -22,15 +25,18 @@ function fixture() {
         if (f.fail.has(`claim ${a[1]}`)) return result(1, "", "kata: daemon unavailable");
         if (f.owner.has(a[1])) return result(5, "", "kata: issue is already assigned to someone");
         f.owner.set(a[1], role);
+        f.onClaim?.(a[1]);
         return result();
-      case "label":
-        if (a[1] === "add") { if (f.fail.has("label") || f.fail.has(`label ${a[2]}`)) return result(1, "", "kata: label add failed"); (f.labels[a[2]] ??= []).push(a[3]); }
-        else delete f.labels[a[2]];
+      case "meta": {
+        const [, , id, key] = a, rest = a.slice(4), at = rest.indexOf("--if-value");
+        const value = rest.filter((x) => x !== "--").find((x, i, all) => x !== "--if-value" && all[i - 1] !== "--if-value" && x !== "--if-absent");
+        const move = key === "work.status";
+        if (f.fail.has("meta") || (move && (f.fail.has("move") || f.fail.has(`move ${id}`))) || (key === "work.attention" && f.fail.has("attention"))) return result(1, "", "kata: meta set failed\n");
+        if (move && at >= 0 && current(id, key) !== rest[at + 1]) return result(5, "", "kata: work.status changed");
+        if (move && rest.includes("--if-absent") && current(id, key) !== undefined) return result(5, "", "kata: work.status changed");
+        (f.meta[id] ??= {})[key] = value;
         return result();
-      case "meta":
-        if (f.fail.has("meta")) return result(1, "", "kata: meta set failed\n");
-        (f.meta[a[2]] ??= {})[a[3]] = a[4];
-        return result();
+      }
       case "unassign":
         if (f.fail.has("unassign")) return result(1, "", "kata: unassign failed");
         f.owner.delete(a[1]);
@@ -47,35 +53,39 @@ function fixture() {
   return f;
 }
 
-const issue = (id, o = {}) => ({ short_id: id, owner: null, labels: [], priority: 1, created_at: `2026-01-0${o.n ?? 1}T00:00:00Z`, metadata: { "intake.done": "done" }, ...o });
+// status: the issue's work.status (null: none, as an acceptance or source issue has); metadata replaces the default whole.
+const issue = (id, { status = "ready", ...o } = {}) => ({ short_id: id, owner: null, labels: [], priority: 1, created_at: `2026-01-0${o.n ?? 1}T00:00:00Z`, metadata: { "intake.done": "done", ...(status && { "work.status": status }) }, ...o });
 
 // --- picks ---
 
 test("selector: priority beats review; review wins within a priority; read-only", async () => {
   const f = fixture();
   f.ready = { issues: [
-    issue("rev2", { priority: 2, labels: ["needs-review"] }),
+    issue("rev2", { priority: 2, status: "review" }),
     issue("gen1", { priority: 1, n: 3 }),
-    issue("rev1", { priority: 1, labels: ["needs-review"], n: 4 }),
+    issue("rev1", { priority: 1, status: "review", n: 4 }),
   ] };
   expect((await f.next()).out).toBe("evaluator rev1\n");
   expect((await f.next("--exclude", "rev1")).out).toBe("generator gen1\n");
   expect(f.calls.every((c) => c.startsWith("ready "))).toBe(true);
 });
 
-test("selector skips owned, lane-labelled and not yet intaken issues, --only included", async () => {
+test("selector skips owned, building/reviewing, blocked, approved, acceptance and not yet intaken issues, --only included", async () => {
   const f = fixture();
   f.ready = [
-    issue("owned", { owner: "generator", labels: ["needs-review"] }),
-    issue("gen", { labels: ["generating"] }),
-    issue("evl", { labels: ["needs-review", "evaluating"] }),
-    issue("acc", { labels: ["acceptance"] }),
+    issue("owned", { owner: "generator", status: "review" }),
+    issue("gen", { status: "building" }),
+    issue("evl", { status: "reviewing" }),
+    issue("blk", { status: "blocked" }),
+    issue("apr", { status: "approved" }),
+    issue("acc", { labels: ["acceptance"], status: null }),
     issue("new", { priority: 0, metadata: {} }),
     issue("bare", { priority: 0, metadata: null }),
+    issue("rej", { status: "rejected", n: 4 }),
     issue("free", { n: 5 }),
   ];
-  expect((await f.next()).out).toBe("generator free\n");
-  for (const id of ["owned", "gen", "evl", "new", "bare"]) expect((await f.next("--only", id)).out).toBe("");
+  expect((await f.next()).out).toBe("generator rej\n");
+  for (const id of ["owned", "gen", "evl", "blk", "apr", "acc", "new", "bare"]) expect((await f.next("--only", id)).out).toBe("");
   expect((await f.next("--only", "free")).out).toBe("generator free\n");
 });
 
@@ -91,7 +101,7 @@ test("a null priority sorts after every set one", () => {
 
 test("--released picks an issue the caller already owns, as if its claim were given back", async () => {
   const f = fixture();
-  f.ready = [issue("a1", { owner: "generator", labels: ["generating"] }), issue("b", { n: 2 })];
+  f.ready = [issue("a1", { owner: "generator", status: "building" }), issue("b", { n: 2 })];
   expect((await f.next()).out).toBe("generator b\n");
   expect((await f.next("--released", "a1")).out).toBe("generator a1\n");
   expect(f.owner.size).toBe(0);
@@ -99,22 +109,31 @@ test("--released picks an issue the caller already owns, as if its claim were gi
 
 // --- --claim ---
 
-test("--claim owns the issue as its role with lane label and attention ok", async () => {
+test("--claim owns the issue as its role, moves its status on the condition that it is unchanged, attention ok", async () => {
   const f = fixture();
-  f.ready = [issue("rev", { labels: ["needs-review"] })];
+  f.ready = [issue("rev", { status: "review" })];
   const r = await f.next("--claim");
   expect(r).toEqual({ code: 0, out: "evaluator rev\n", err: "" });
   expect(f.owner.get("rev")).toBe("evaluator");
-  expect(f.labels.rev).toEqual(["evaluating"]);
+  expect(f.meta.rev["work.status"]).toBe("reviewing");
+  expect(f.meta.rev["work.status_by"]).toBe("evaluator");
   expect(f.meta.rev["work.attention"]).toBe("ok");
   expect(f.meta.rev["work.run"]).toMatch(/^[0-9A-Fa-f-]{36}$/);
-  // the same calls, in the same order, as libexec/next-issue made: the loop's kata.log reads the same
   expect(f.calls.slice(1)).toEqual([
     "--as evaluator claim rev --if-unowned",
     `--as evaluator meta set rev work.run ${f.meta.rev["work.run"]}`,
-    "--as evaluator label add rev evaluating",
+    "--as evaluator meta set rev work.status reviewing --if-value review",
+    "--as evaluator meta set rev work.status_by -- evaluator",
     "--as evaluator meta set rev work.attention ok",
   ]);
+});
+
+test("--claim of a generator records the status it was claimed from", async () => {
+  const f = fixture();
+  f.ready = [issue("a", { status: "rejected" })];
+  expect((await f.next("--claim")).out).toBe("generator a\n");
+  expect(f.meta.a).toMatchObject({ "work.status": "building", "work.status_by": "generator", "work.status_before": "rejected", "work.attention": "ok" });
+  expect(f.calls).toContain("--as generator meta set a work.status building --if-value rejected");
 });
 
 test("each claim of an issue gets a fresh work.run token", async () => {
@@ -122,7 +141,7 @@ test("each claim of an issue gets a fresh work.run token", async () => {
   f.ready = [issue("a")];
   expect((await f.next("--claim")).out).toBe("generator a\n");
   const first = f.meta.a["work.run"];
-  f.owner.delete("a"); // released, e.g. after a crash
+  f.owner.delete("a"); f.meta.a["work.status"] = "ready"; // released, e.g. after a crash
   expect((await f.next("--claim")).out).toBe("generator a\n");
   expect(f.meta.a["work.run"]).not.toBe(first);
 });
@@ -164,7 +183,7 @@ test("--claim reports non-conflict kata errors instead of skipping", async () =>
   expect(f.owner.has("b")).toBe(false);
 });
 
-test("--claim setup failure says kata's reason, then releases the claim and the lane label", async () => {
+test("--claim setup failure says kata's reason, then releases the claim", async () => {
   const f = fixture();
   f.ready = [issue("a")];
   f.fail.add("meta");
@@ -173,54 +192,98 @@ test("--claim setup failure says kata's reason, then releases the claim and the 
   expect(r.out).toBe("");
   expect(r.err).toBe("kata: meta set failed\nSetup of a failed after claiming; released it.\n");
   expect(f.owner.has("a")).toBe(false);
-  expect(f.labels.a).toBeUndefined();
+  expect(f.meta.a).toBeUndefined();
 });
 
 test("--claim setup failure that can't release says how to recover", async () => {
   const f = fixture();
   f.ready = [issue("a")];
-  f.fail.add("label");
+  f.fail.add("move");
   f.fail.add("unassign");
   const r = await f.next("--claim");
   expect(r.code).toBe(1);
-  expect(r.err).toBe("kata: label add failed\nClaimed a as generator but could not finish setup or release it; run: kata --as generator unassign a --expect-owner generator\n");
+  expect(r.err).toBe("kata: meta set failed\nClaimed a as generator but could not finish setup or release it; run: kata --as generator unassign a --expect-owner generator\n");
   expect(f.owner.get("a")).toBe("generator");
 });
 
-test("--claim whose lane label alone fails releases the claim, unlabelled", async () => {
+test("--claim whose status write alone fails releases the claim, the status untouched", async () => {
   const f = fixture();
   f.ready = [issue("a")];
-  f.fail.add("label");
+  f.fail.add("move");
   const r = await f.next("--claim");
   expect(r.code).toBe(1);
   expect(r.out).toBe("");
-  expect(r.err).toBe("kata: label add failed\nSetup of a failed after claiming; released it.\n");
+  expect(r.err).toBe("kata: meta set failed\nSetup of a failed after claiming; released it.\n");
   expect(f.owner.has("a")).toBe(false);
-  expect(f.labels.a).toBeUndefined();
+  expect(f.meta.a["work.status"]).toBeUndefined();
+});
+
+test("--claim whose attention write fails after the move puts the status back and releases the claim", async () => {
+  const f = fixture();
+  f.ready = [issue("a")];
+  f.fail.add("attention");
+  const r = await f.next("--claim");
+  expect(r).toEqual({ code: 1, out: "", err: "kata: meta set failed\nSetup of a failed after claiming; released it.\n" });
+  expect(f.owner.has("a")).toBe(false);
+  expect(f.meta.a["work.status"]).toBe("ready");
 });
 
 test("--claim whose first issue's setup fails releases it and claims the next ready issue", async () => {
   const f = fixture();
   f.ready = [issue("a"), issue("b", { n: 2 })];
-  f.fail.add("label a");
+  f.fail.add("move a");
   const r = await f.next("--claim");
-  expect(r).toEqual({ code: 0, out: "generator b\n", err: "kata: label add failed\nSetup of a failed after claiming; released it.\n" });
+  expect(r).toEqual({ code: 0, out: "generator b\n", err: "kata: meta set failed\nSetup of a failed after claiming; released it.\n" });
   expect(f.owner.has("a")).toBe(false);
-  expect(f.labels.a).toBeUndefined();
   expect(f.owner.get("b")).toBe("generator");
-  expect(f.labels.b).toEqual(["generating"]);
+  expect(f.meta.b["work.status"]).toBe("building");
 });
 
 test("--claim whose release fails stops at once, without claiming the next issue", async () => {
   const f = fixture();
   f.ready = [issue("a"), issue("b", { n: 2 })];
-  f.fail.add("label a");
+  f.fail.add("move a");
   f.fail.add("unassign");
   const r = await f.next("--claim");
   expect(r.code).toBe(1);
   expect(r.out).toBe("");
   expect(r.err).toContain("run: kata --as generator unassign a --expect-owner generator");
   expect(f.owner.has("b")).toBe(false);
+});
+
+// Two claimers of one ready issue: kata's `claim --if-unowned` picks the winner, and the loser stops there. It
+// never gets to the status move, so it writes nothing.
+test("two claims racing for one ready issue: one prints the claim and the issue is building, the other prints nothing and writes nothing", async () => {
+  const f = fixture();
+  f.ready = [issue("a")];
+  const [x, y] = await Promise.all([f.next("--claim"), f.next("--claim")]);
+  expect([x, y].filter((r) => r.out === "generator a\n")).toEqual([{ code: 0, out: "generator a\n", err: "" }]);
+  expect([x, y].filter((r) => r.out === "")).toEqual([{ code: 0, out: "", err: "" }]);
+  expect(f.meta.a["work.status"]).toBe("building");
+  expect(f.meta.a["work.attention"]).toBe("ok");
+  expect(f.calls.filter((c) => c.includes("work.status ")).length).toBe(1);
+  expect(f.calls.filter((c) => c.includes("work.attention")).length).toBe(1);
+  expect(f.calls.filter((c) => c.includes("unassign")).length).toBe(0);
+});
+
+// The claim won, but the issue's status moved after kata ready (a session or the human changed it): the conditional
+// move is refused with kata's 5, the claim is given back and nothing more is written.
+test("--claim whose status moved after kata ready gives the claim back and writes nothing more", async () => {
+  const f = fixture();
+  f.ready = [issue("a")];
+  f.onClaim = (id) => { (f.meta[id] ??= {})["work.status"] = "blocked"; };
+  const r = await f.next("--claim");
+  expect(r).toEqual({ code: 0, out: "", err: "a moved while it was being claimed: another session got there first; released it.\n" });
+  expect(f.owner.has("a")).toBe(false);
+  expect(f.meta.a["work.status"]).toBe("blocked");
+  expect(f.meta.a["work.attention"]).toBeUndefined();
+  expect(f.meta.a["work.status_by"]).toBeUndefined();
+  expect(f.calls.slice(1)).toEqual([
+    "--as generator claim a --if-unowned",
+    expect.stringMatching(/^--as generator meta set a work.run /),
+    "--as generator meta set a work.status building --if-value ready",
+    "--as generator unassign a --expect-owner generator",
+  ]);
 });
 
 test("--claim --run stamps the caller's token, which is how a loop recognises its own claim", async () => {
@@ -232,7 +295,7 @@ test("--claim --run stamps the caller's token, which is how a loop recognises it
 
 test("--role skips picks of the other role and claims nothing", async () => {
   const f = fixture();
-  f.ready = [issue("rev", { labels: ["needs-review"] })];
+  f.ready = [issue("rev", { status: "review" })];
   expect(await f.next("--claim", "--only", "rev", "--role", "generator", "--run", "t")).toEqual({ code: 0, out: "", err: "" });
   expect(f.owner.has("rev")).toBe(false);
   expect((await f.next("--claim", "--only", "rev", "--role", "evaluator", "--run", "t")).out).toBe("evaluator rev\n");
@@ -322,7 +385,7 @@ test("--queue lists every pick in the order the picks come, with role, title and
     issue("low", { priority: 3, title: "Low" }),
     issue("mid", { priority: 2, title: "Mid", n: 2 }),
     issue("top", { priority: 1, title: "Top", n: 3 }),
-    issue("rev", { priority: 2, title: "Review me", labels: ["needs-review"], n: 4 }),
+    issue("rev", { priority: 2, title: "Review me", status: "review", n: 4 }),
   ] };
   const q = await queue(f);
   expect(q.ready).toEqual([
@@ -333,7 +396,26 @@ test("--queue lists every pick in the order the picks come, with role, title and
   ]);
   expect(q.ready.map((i) => [i.role, i.id])).toEqual(await pickAll(f));
   expect(f.owner.size).toBe(0);
-  expect(f.calls.slice(0, 2)).toEqual(["ready --no-label needs-human --limit 0 --json", "list --limit 0 --json"]);
+  expect(f.calls.slice(0, 2)).toEqual(["ready --limit 0 --json", "list --limit 0 --json"]);
+});
+
+test("--queue and the pick take ready, review and rejected issues, review first within a priority, and skip triage, blocked, building, reviewing and approved ones", async () => {
+  const f = fixture();
+  f.ready = [
+    issue("tri", { priority: 0, metadata: {} }),
+    issue("blk", { priority: 0, status: "blocked" }),
+    issue("bld", { priority: 0, status: "building" }),
+    issue("rvg", { priority: 0, status: "reviewing" }),
+    issue("apr", { priority: 0, status: "approved" }),
+    issue("rdy", { priority: 1 }),
+    issue("rej", { priority: 1, status: "rejected", n: 2 }),
+    issue("rev", { priority: 1, status: "review", n: 3 }),
+  ];
+  f.list = f.ready;
+  const q = await queue(f);
+  expect(q.ready.map((i) => [i.role, i.id])).toEqual([["evaluator", "rev"], ["generator", "rdy"], ["generator", "rej"]]);
+  expect(q.ready.map((i) => [i.role, i.id])).toEqual(await pickAll(f));
+  expect(q.notReady.map((i) => i.id)).toEqual(["tri"]);
 });
 
 test("one fixture: changing an issue's priority moves it in the queue and in the pick together", async () => {
@@ -357,9 +439,9 @@ test("--queue's notReady: open issues no role picks yet, in pick order, with why
     issue("idea", { title: "Idea", priority: 4, metadata: { someday: true } }),
     issue("plain", { title: "Plain", priority: 3, n: 3 }), // not ready, no blocker, schedule or someday: dry-run says "not ready: blocked" too
     issue("mine", { owner: "andy", priority: 0 }),
-    issue("ask", { labels: ["needs-human"], priority: 0 }),
-    issue("acc", { labels: ["acceptance"], priority: 0 }),
-    issue("gen", { labels: ["generating"], priority: 0 }),
+    issue("ask", { status: "blocked", priority: 0 }),
+    issue("acc", { labels: ["acceptance"], status: null, priority: 0 }),
+    issue("gen", { status: "building", priority: 0 }),
   ] };
   const q = await queue(f);
   expect(q.ready.map((i) => i.id)).toEqual(["go"]);
@@ -382,7 +464,7 @@ test("a schedule that has come is no reason: today is the queue's to say", () =>
 
 test("an issue labelled source is never picked, for either role, with or without --only", async () => {
   const f = fixture();
-  f.ready = [issue("src", { priority: 0, labels: ["source"] }), issue("rsrc", { priority: 0, labels: ["source", "needs-review"] })];
+  f.ready = [issue("src", { priority: 0, labels: ["source"], status: null }), issue("rsrc", { priority: 0, labels: ["source"], status: "review" })];
   expect((await f.next()).out).toBe("");
   for (const id of ["src", "rsrc"]) {
     expect((await f.next("--only", id)).out).toBe("");
@@ -393,7 +475,7 @@ test("an issue labelled source is never picked, for either role, with or without
 
 test("a child of a source issue, filed by the human, is a generator pick", async () => {
   const f = fixture();
-  f.ready = [issue("src", { priority: 0, labels: ["source"] }), issue("kid", { author: "andy", n: 2 })];
+  f.ready = [issue("src", { priority: 0, labels: ["source"], status: null }), issue("kid", { author: "andy", n: 2 })];
   f.shown.src = [{ short_id: "kid", status: "open" }];
   expect((await f.next()).out).toBe("generator kid\n");
   expect((await queue(f)).ready).toEqual([{ role: "generator", id: "kid", title: null, priority: 1 }]);
@@ -401,7 +483,7 @@ test("a child of a source issue, filed by the human, is a generator pick", async
 
 test("--queue lists a source issue in notReady with why its children say", async () => {
   const f = fixture();
-  f.ready = [issue("bare", { title: "Bare", labels: ["source"] }), issue("busy", { title: "Busy", labels: ["source", "needs-review"], n: 2 }), issue("done", { title: "Done", labels: ["source"], n: 3 })];
+  f.ready = [issue("bare", { title: "Bare", labels: ["source"], status: null }), issue("busy", { title: "Busy", labels: ["source"], status: null, n: 2 }), issue("held", { title: "Held", labels: ["source"], status: null, n: 4, metadata: { "work.attention": "needs-human" } }), issue("done", { title: "Done", labels: ["source"], status: null, n: 3 })];
   f.list = f.ready;
   f.shown = {
     busy: [{ short_id: "a", status: "open" }, { short_id: "b", status: "closed" }, { short_id: "c", status: "open" }],
@@ -410,8 +492,8 @@ test("--queue lists a source issue in notReady with why its children say", async
   const q = await queue(f);
   expect(q.ready).toEqual([]);
   expect(q.notReady).toEqual([
-    { id: "busy", title: "Busy", priority: 1, why: "source: 2 open" },
     { id: "bare", title: "Bare", priority: 1, why: "source: needs planning" },
+    { id: "busy", title: "Busy", priority: 1, why: "source: 2 open" },
     { id: "done", title: "Done", priority: 1, why: "source: all work closed" },
   ]);
 });

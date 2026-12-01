@@ -371,7 +371,7 @@ end
 -- xi's plans: three ready issues, one needing you and one blocked.
 local function xiPlans(S: any)
 	local x1, x2, x3 = issue("x1", "Xi x1"), issue("x2", "Xi x2"), issue("x3", "Xi x3")
-	local x4 = { id = "x4", title = "Xi x4", why = "needs-human: waiting on you" }
+	local x4 = { id = "x4", title = "Xi x4", why = "held: waiting on you" }
 	local x5 = { id = "x5", title = "Xi x5", why = "blocked by x1" }
 	local function full(n: number): any
 		return { id = "x" .. (n + 1), title = `Xi x{n + 1}`, why = `no free slot ({n} slots, 0 in use)` }
@@ -404,7 +404,7 @@ case("Start's panel runs the dry run at the project's last slots (2 by default) 
 	w.reply(calls[1], { stdout = encode(S.plans[2]) })
 	w.flush()
 	local t = b.text("main")
-	for _, s in { "With 2 slots it would launch now:", "x1", "Xi x1", "x2", "Skipped:", "x3", "no free slot (2 slots, 0 in use)", "x4", "needs-human: waiting on you", "x5" } do
+	for _, s in { "With 2 slots it would launch now:", "x1", "Xi x1", "x2", "Skipped:", "x3", "no free slot (2 slots, 0 in use)", "x4", "held: waiting on you", "x5" } do
 		has(t, s, "the preview at 2 slots")
 	end
 	lacks(t, "Working out", "the preview once answered")
@@ -1025,7 +1025,7 @@ local function livePlans(S: any)
 				table.insert(skipped, { id = r.id, title = r.title, why = `no free slot ({n} slots, 2 in use)` })
 			end
 		end
-		table.insert(skipped, 1, { id = "g1", title = "Slotted g1", why = "owned by generator (generating)" })
+		table.insert(skipped, 1, { id = "g1", title = "Slotted g1", why = "owned by generator (building)" })
 		S.plans[n] = plan(n, { inUse = { { role = "evaluator", id = "g1" }, { role = "generator", id = "g2" } }, launch = launch, skipped = skipped })
 	end
 end
@@ -1109,7 +1109,7 @@ case("a running loop's Slots field only changes the field: Apply sends one round
 	S.answer("loops-slots-3")
 	local t3 = b.text("main")
 	has(t3, "With 3 slots, 2 in use it would launch now:", "the preview at 3 slots")
-	has(t3, "owned by generator (generating)", "the running issue's reason")
+	has(t3, "owned by generator (building)", "the running issue's reason")
 	local o2at, skippedAt = string.find(t3, "o2", 1, true), string.find(t3, "Skipped:", 1, true)
 	yes(o2at and skippedAt and o2at < skippedAt, "o2 launches, ahead of what's skipped")
 	eq(count(b, live), 3, "the field once the loop runs 3")

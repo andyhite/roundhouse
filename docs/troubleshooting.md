@@ -32,9 +32,9 @@ The block shows the error. The usual ones:
 
 ## Other symptoms
 
-**Nothing launches.** Run `roundhouse --dry-run`: it lists what would launch and why every other open issue is skipped (for example `waiting for intake`, held back, `needs-human`). Also check that the loop isn't paused (`roundhouse --resume`), that a Tern window is open, that `main`'s check isn't failing, and that the slot count isn't already full (`roundhouse --slots N`).
+**Nothing launches.** Run `roundhouse --dry-run`: it lists what would launch and why every other open issue is skipped (for example `waiting for intake`, held back, `blocked`). Also check that the loop isn't paused (`roundhouse --resume`), that a Tern window is open, that `main`'s check isn't failing, and that the slot count isn't already full (`roundhouse --slots N`).
 
-**An issue is stuck in `needs-human`.** `roundhouse waiting` lists the issues waiting on you with their latest question. Answer in the block (Needs you) or run `roundhouse reply <id> -m "<answer>"` inside the project's repo; the issue goes back in the queue. Taking `needs-human` off any other way (`kata label rm`) also requeues it and resets its retry counts.
+**An issue is blocked and waiting on you.** `roundhouse waiting` lists the issues waiting on you with their latest question. Answer in the block (Needs you) or run `roundhouse reply <id> -m "<answer>"` inside the project's repo; `roundhouse reply` puts the issue back in the queue (it returns to the status it was blocked from, with `work.attention` `ok`) and resets its retry counts; changing labels or `work.status` by hand doesn't.
 
 **`main`'s check fails.** The loop files a repair issue and holds other work until `main` passes. `roundhouse status` shows main's check; the full output is in `.git/roundhouse/main-fail-<sha>.log` (the issue holds only its path and last 20 lines). Fix `main` through the repair issue, or close the issue once it passes: the loop reruns the check and releases the queue.
 

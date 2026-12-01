@@ -7,7 +7,7 @@
 // still wait for a running one. With a route, neither is each launch's model tier: that needs its judge; with judgeType systemone, each tier's selector is looked up in the gateway's model list. An issue for
 // review whose branch main already has, published by roundhouse merge, is skipped: the loop settles it without an
 // evaluator (core publishedWork); so is one whose branch head roundhouse merge submitted as a pull request (publish "pr"):
-// the loop puts it in merging. A merging issue is skipped with its pull request: the loop follows it, in no slot.
+// the loop moves it to approved. An approved issue is skipped with its pull request: the loop follows it, in no slot.
 // With no loop running, leftover run records count as the next loop's startup recovery will leave them
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
@@ -17,7 +17,7 @@
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, statusUnderHold, submittedWork, TIERS, trunkRefusal, usage, WORKING } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, issueStatus, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, releasedRow, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "./sources.js";
@@ -72,26 +72,25 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	const active = records.filter((r) => !["blocked", "recovery"].includes(r.state)); // what holds a slot
 
 	const open = list(await kata("list", "--limit", "0"));
-	const byId = new Map(open.map((i) => [i.short_id, i]));
 	// Recovery gives a freed record's claim back only while it is still the record's (claimState); in memory here.
-	const released = loaded.records.filter(freed).map((r) => [r, byId.get(r.id)]).filter(([r, i]) => i && claimState({ issue: i }, r.role, r.token) === "ours").map(([r, i]) => {
-		i.owner = null;
-		i.labels = (i.labels ?? []).filter((l) => !WORKING.includes(l));
-		return r.id;
-	});
+	const released = [];
+	for (const [k, i] of open.entries()) {
+		const r = loaded.records.find((r) => freed(r) && r.id === i.short_id);
+		if (r && claimState({ issue: i }, r.role, r.token) === "ours") { open[k] = releasedRow(i); released.push(r.id); }
+	}
 	// The loop settles these before an evaluator is planned (settlePublished): closed, or asked about their open acceptance;
-	// or, submitted as a pull request at their branch's head, put in merging.
+	// or, submitted as a pull request at their branch's head, moved to approved.
 	const settled = new Map();
 	const git = (cmd) => run(cmd, { cwd: root, env });
 	const prOf = (sub) => `pull request #${sub.pr.number}${sub.pr.url ? ` (${sub.pr.url})` : ""}`;
-	for (const i of open.filter((i) => statusUnderHold(i) === "review")) {
+	for (const i of open.filter((i) => issueStatus(i) === "review")) {
 		const branch = i.metadata?.["work.branch"], p = await publishedWork(dir, branch, git);
 		if (p) { settled.set(i.short_id, `${p.was}: the loop settles it without another evaluator`); continue; }
 		const sub = submittedWork(dir, branch);
-		if (sub && (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha) settled.set(i.short_id, `${branch} was submitted as ${prOf(sub)}: the loop puts it in merging and follows it, without another evaluator`);
+		if (sub && (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out === sub.sha) settled.set(i.short_id, `${branch} was submitted as ${prOf(sub)}: the loop moves it to approved and follows it, without another evaluator`);
 	}
-	// merging: the pull request the loop follows each round (src/loop.js followPulls), from roundhouse merge's record
-	const merging = new Map(open.filter((i) => statusUnderHold(i) === "approved").map((i) => [i.short_id, submittedWork(dir, i.metadata?.["work.branch"])])
+	// approved: the pull request the loop follows each round (src/loop.js followPulls), from roundhouse merge's record
+	const merging = new Map(open.filter((i) => issueStatus(i) === "approved").map((i) => [i.short_id, submittedWork(dir, i.metadata?.["work.branch"])])
 		.filter(([, sub]) => sub).map(([id, sub]) => [id, `${prOf(sub)}, submitted ${sub.at}`]));
 	const limit = (role, id) => {
 		if (role === "evaluator" && settled.has(id)) return settled.get(id);

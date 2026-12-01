@@ -1,9 +1,10 @@
-// Intake (src/loop.js): before each admission pass, every new open issue is marked intake.done once. makeIntake(deps) is
+// Intake (src/loop.js): before each admission pass, every open issue with no work.status gets one (triage for a new
+// issue, core statusMigration), and every new open issue is marked intake.done once and admitted (triage → ready) or held (blocked). makeIntake(deps) is
 // called once by the loop, which passes the state and effects it uses: config, human (whose kata actor the user is),
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
-import { intakeKind, intakeOutcome, intakeQuestions, judgeIntake, moveStatus, pruneBudgets } from "./core.js";
+import { intakeKind, intakeOutcome, intakeQuestions, issueStatus, judgeIntake, migrateStatuses, moveStatus, pruneBudgets } from "./core.js";
 
 export function makeIntake({ config, human, gateway, judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }) {
 	// ── intake ──────────────────────────────────────────────────────────────────────────────────
@@ -11,7 +12,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with judgeType systemone, one SystemOne request
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
-	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held with needs-human, unjudged.
+	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held (blocked, waiting on you), unjudged.
 	// Intake never edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an
 	// admission that finds one running admits without waiting for it. A write that fails for one issue is warned once per
 	// issue and leaves it for the next pass; the others still go through.
@@ -26,6 +27,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 		try {
 			const listed = await kata("list", "--status", "open", "--limit", "0");
 			pruneBudgets(statusDir, (listed.issues ?? listed).map((i) => i.short_id)); // a closed issue's own budget ends with it
+			await migrateStatuses(kataDo, listed.issues ?? listed); // a new issue's first status: triage
 			const now = time.now(), seen = JSON.stringify([listed, (listed.issues ?? listed).filter((i) => i.scheduled_on && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
 			let judgeDown = false;
 			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
@@ -34,7 +36,10 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 				try {
 					const kind = intakeKind(i, checks.state.repair?.issue);
 					if (kind === "wait") continue;
-					if (kind === "exempt") { await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue; }
+					if (kind === "exempt") {
+						if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
+						await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue;
+					}
 					const stranger = !trusted.has(i.author);
 					if (judgeDown && !stranger) continue;
 					let judged = null;
@@ -56,7 +61,9 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
 					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
 					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
-					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse" }); // a hold over whatever lane it shows
+					// asked: held, waiting on you, and admitted (ready) once you reply
+					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse", before: "ready", attention: "needs-human", reason: o.reason });
+					else if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
 					await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
 					intakeWarned.delete(id);
 					say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);

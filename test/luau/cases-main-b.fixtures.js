@@ -9,7 +9,7 @@ const idle = (o = {}) => status({ running: false, ...o });
 const run = (id, title, o = {}) => ({ runId: `${id}r`, id, role: "generator", state: "running", start: NOW - 5 * MIN, title, session: `${id}-s`, ...o });
 const repo = (name, o = {}) => ({ dir: `/r/${name}`, name, listed: true, last: null, error: null, waiting: [], status: status(), ...o });
 const view = (repos, outage = null) => JSON.stringify(towerView(repos, NOW, {}, {}, outage, null));
-const done = (id, title, ago, o = {}) => ({ runId: `${id}d`, id, title, role: "generator", start: NOW - (ago + 10) * MIN, end: iso(ago * MIN), exit: 0, status: "open", labels: ["needs-review"], landed: false, notes: [], omp: null, ...o });
+const done = (id, title, ago, o = {}) => ({ runId: `${id}d`, id, title, role: "generator", start: NOW - (ago + 10) * MIN, end: iso(ago * MIN), exit: 0, status: "open", work: "review", landed: false, notes: [], omp: null, ...o });
 const entry = (text, o = {}) => ({ time: iso(MIN), level: "info", text, ...o });
 const ask = (id, body, title = `Name the ${id} thing`) => ({ id, title, question: { author: "evaluator", at: iso(MIN), body } });
 
@@ -62,7 +62,7 @@ export function fixtures() {
 	const two = (i) => String(i).padStart(2, "0");
 	const attempts = Array.from({ length: 12 }, (_, i) => ({
 		runId: `f${two(i)}`, id: "i00", title: "Inspect 00", role: i % 2 ? "evaluator" : "generator", start: NOW - (130 - 10 * i) * MIN, end: iso((125 - 10 * i) * MIN), exit: 0, status: "open",
-		labels: ["needs-work"], landed: false, notes: [], omp: { session: `sess-${i}`, cost: 0.25 },
+		work: "rejected", landed: false, notes: [], omp: { session: `sess-${i}`, cost: 0.25 },
 		handoff: { reported: { commit: "e".repeat(40), acceptance: ["c1", "c2"], evidence: [`.evidence/i00/run${i}.txt`], blocker: null }, acceptance: { changed: [], closed: 0, total: 2 } },
 	}));
 	out["mainb-inspect"] = view([repo("inspect", { setup: { check: "scripts/check" }, status: status({ slots: 30, recent: attempts,

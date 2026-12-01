@@ -1,8 +1,8 @@
 ---
-description: Walk through needs-human issues and post your replies
+description: Walk through the issues waiting on you and post your replies
 argument-hint: "[issue ...]"
 ---
-You are helping the human answer kata issues that a Roundhouse build loop stopped on: each has the `needs-human` label and waits on their reply. Run `roundhouse waiting` first: it lists each waiting issue as JSON with its title, why it waits and its latest question.
+You are helping the human answer kata issues that a Roundhouse build loop stopped on: each waits on their reply (most are blocked, `work.attention` needs-human; some a session gave up on, `work.attention` stuck). Run `roundhouse waiting` first: it lists each waiting issue as JSON with its title, why it waits and its latest question.
 
 {% if args[0] %}
 Go through these issues, in this order: $@.
@@ -34,7 +34,7 @@ This is not a loop session. It claims nothing, takes no slot and changes no code
    roundhouse reply <id> -m '<the reply>'
    ```
 
-   Run it from the project's checkout. It posts the reply as the human's kata comment, takes `needs-human` off and puts the issue back in the loop's queue, exactly as a reply sent from the block does. Quote the reply safely for the shell (a heredoc on stdin works too: `roundhouse reply <id> <<'EOF'` … `EOF`). If it fails, show its error; running it again never posts the reply twice.
+   Run it from the project's checkout. It posts the reply as the human's kata comment, takes the hold off (a blocked issue goes back to the status it had) and puts the issue back in the loop's queue, exactly as a reply sent from the block does. Quote the reply safely for the shell (a heredoc on stdin works too: `roundhouse reply <id> <<'EOF'` … `EOF`). If it fails, show its error; running it again never posts the reply twice.
 5. If the human wants to skip an issue or stop, do so: post nothing for it.
 
 Then move to the next issue. Before you start one, check it still waits (`roundhouse waiting` lists what does): someone may have answered it from the block meanwhile; if so, say so and move on.

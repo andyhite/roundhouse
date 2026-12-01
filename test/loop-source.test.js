@@ -74,7 +74,7 @@ describe("source sync", () => {
 		await waitFor(fx, "the mirror", () => mirrors(fx).length === 1);
 		const id = mirrors(fx)[0].short_id;
 		await waitFor(fx, "its feed line and announcement", () => loop.out.includes(`sync A-1: mirrored as ${id}`) && loop.out.includes(`${id}  A-1 was assigned to you: plan it`));
-		// past the next pass, and five waiting checks that list the mirror as needs-human
+		// past the next pass, and five waiting checks that list the mirror as waiting on you
 		await waitFor(fx, "the second pass", () => fx.calls.length === 2);
 		await fx.rounds("source", 1, 0);
 		await fx.assertQuiet(2);
@@ -98,7 +98,7 @@ describe("source sync", () => {
 		await fx.rounds("source", 1, 0);
 		// a new issue launches while the source keeps failing
 		writeFileSync(fx.f("linger-g2"), "");
-		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", owner: null, labels: [], metadata: { "intake.done": "done" } }; });
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", owner: null, labels: [], metadata: { "intake.done": "done", "work.status": "ready" } }; });
 		await waitFor(fx, "g2's session", () => loop.handle.state().running.some((r) => r.id === "g2"));
 		expect(count(loop.out, "The source command failed")).toBe(1);
 		expect(fx.lines("kata.log").filter((l) => /source/.test(l))).toEqual([]); // not even the mirrors' list: the pass stops before kata

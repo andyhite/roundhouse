@@ -68,7 +68,7 @@ export const SCHEMA = [
 	{ key: "route.subagents", label: "Subagent tier", type: "enum", enum: TIERS, optionLabels: TIER_NAMES, default: null, doc: "The tier every subagent of a routed session runs on." },
 	{ key: "authors", label: "Trusted authors", type: "string[]", default: DEFAULTS.authors, doc: "Kata actors, besides you and roundhouse's own, whose new issues intake admits." },
 	{ key: "intake.defaultPriority", label: "Default priority", type: "integer", min: 0, max: 4, default: 2, doc: "Priority intake gives an issue that has none when no judge is set." },
-	{ key: "ask.timeoutSeconds", label: "Question timeout", type: "integer", min: 0, default: 600, doc: "Seconds a session's question waits for you before needs-human; 0 skips the ask." },
+	{ key: "ask.timeoutSeconds", label: "Question timeout", type: "integer", min: 0, default: 600, doc: "Seconds a session's question waits for you before it's left on the issue (blocked, waiting on you); 0 skips the ask." },
 	{ key: "checks.concurrent", label: "Concurrent checks", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
 	{ key: "checks.scope", label: "Check slot scope", type: "enum", enum: ["repo", "machine"], optionLabels: { repo: "This repo", machine: "This machine" }, default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
 	{ key: "checks.timeout", label: "Check timeout", type: "number", exclusiveMin: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },

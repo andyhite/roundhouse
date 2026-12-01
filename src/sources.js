@@ -3,7 +3,7 @@
 // so a mirror (label source, meta source.key, source.url, source.hash) is rewritten from the ticket and never written
 // back. The command runs with sh -c at the main checkout root (runCommand, 60 s) and must print one JSON array of
 // { key, url, title, body }; any failure of it fails the pass before the first kata write: a failure is never an empty list.
-// Then, as actor roundhouse: a listed ticket with no mirror gets one (needs-human, a comment to plan it); a changed one is
+// Then, as actor roundhouse: a listed ticket with no mirror gets one (waiting on you: work.attention needs-human, a comment to plan it); a changed one is
 // rewritten (its children never), with a comment when it has children; a closed or source.gone mirror whose ticket is
 // back is reopened; an open mirror whose ticket left is closed when nothing of it is open (done with a closed child,
 // wontfix with none), else marked source.gone and each unowned open child not in flight asked once whether to keep
@@ -21,7 +21,7 @@ import { fileLock } from "./verify.js";
 
 export const usage = "usage: roundhouse sync [--json]";
 const DEADLINE = 60_000;
-// a child in flight: being built or reviewed, waiting for review, or its pull request followed (merging)
+// a child in flight: being built or reviewed, waiting for review, or approved (its pull request followed); a held one by what it returns to
 const IN_FLIGHT = ["building", "reviewing", "review", "approved"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const sha = (s) => createHash("sha256").update(s).digest("hex");
@@ -148,9 +148,8 @@ export async function reconcile(tickets, { kata, now = () => new Date().toISOStr
 			}
 			const q = goneQuestion(key);
 			for (const c of open) {
-				const labels = c.labels ?? [];
 				if (c.owner || IN_FLIGHT.includes(statusUnderHold(c)) || askedAlready(c, q)) continue;
-				for (const w of questionWrites("roundhouse", c.short_id, q, labels, now())) await kata(w);
+				for (const w of questionWrites("roundhouse", c.short_id, q, c, now(), { attention: "needs-human", reason: q.decision })) await kata(w);
 				asked++;
 			}
 			if (!gone || asked) did("held", `${key} left the source's filter; ${asked} open child issue${asked === 1 ? "" : "s"} asked whether to keep building`);
@@ -161,8 +160,8 @@ export async function reconcile(tickets, { kata, now = () => new Date().toISOStr
 	for (const t of tickets) {
 		if (mirrors.has(t.key)) continue;
 		const hash = ticketHash(t);
-		const created = JSON.parse(await kata(["create", `--body=${mirrorBody(t)}`, "--label", "source", "--label", "needs-human", "--priority", "none",
-			"--meta", `source.key=${t.key}`, "--meta", `source.url=${t.url}`, "--meta", `source.hash=${hash}`,
+		const created = JSON.parse(await kata(["create", `--body=${mirrorBody(t)}`, "--label", "source", "--priority", "none",
+			"--meta", `source.key=${t.key}`, "--meta", `source.url=${t.url}`, "--meta", `source.hash=${hash}`, "--meta", "work.attention=needs-human",
 			"--idempotency-key", `roundhouse-source-${sha(t.key).slice(0, 32)}`, "--force-new", "--json", "--", mirrorTitle(t)]));
 		const id = created.issue.short_id;
 		// ponytail: a pass that fails between the create and this comment leaves the mirror without it; the next finds the mirror and writes nothing

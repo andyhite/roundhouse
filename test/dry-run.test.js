@@ -11,7 +11,8 @@ import { claimRecord, cleanup, concurrent as test, owned, runsDir, setKata } fro
 
 afterAll(() => cleanup());
 
-const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" }, ...more });
+// work: the issue's work.status (none: ready, as an admitted issue with no status reads); metadata replaces the default whole.
+const issue = (short_id, { work, ...more } = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", ...(work && { "work.status": work }) }, ...more });
 const seed = (fx, list) => writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
 // Every file under .git/roundhouse with its bytes (null when the folder doesn't exist).
 const stateOf = (fx) => {
@@ -29,11 +30,12 @@ test("lists what would launch and why each other open issue is skipped, creating
 	const fx = await fixture();
 	seed(fx, [
 		issue("g1", { priority: 1, blocks: [{ short_id: "b1" }] }),
-		issue("r1", { labels: ["needs-review"] }),
+		issue("r1", { work: "review" }),
 		issue("g2", { priority: 3 }),
-		issue("o1", { owner: "generator", labels: ["generating"] }),
-		issue("w1", { labels: ["evaluating"] }),
-		issue("h1", { labels: ["needs-human"] }),
+		issue("o1", { owner: "generator", work: "building" }),
+		issue("w1", { work: "reviewing" }),
+		issue("h1", { work: "blocked" }),
+		issue("p1", { work: "approved" }),
 		issue("a1", { labels: ["acceptance"] }),
 		issue("b1"),
 		issue("i0", { priority: 0, metadata: {} }), // first in order, but intake hasn't marked it
@@ -44,9 +46,10 @@ test("lists what would launch and why each other open issue is skipped, creating
 	expect(r.out).toContain("Would launch:\n  generator g1  Issue g1\n  evaluator r1  Issue r1\n");
 	for (const line of [
 		"g2  no free slot (2 slots, 0 in use)",
-		"o1  owned by generator (generating)",
-		"w1  labelled evaluating with no owner",
-		"h1  needs-human: waiting on you",
+		"o1  owned by generator (building)",
+		"w1  reviewing with no owner",
+		"h1  blocked: waiting on you",
+		"p1  approved: its pull request has no submitted record; the loop follows it each round, in no slot",
 		"a1  acceptance criterion: its parent's evaluator checks it",
 		"b1  not ready: blocked by g1",
 		"i0  waiting for intake",
@@ -57,7 +60,7 @@ test("lists what would launch and why each other open issue is skipped, creating
 
 test("counts saved sessions' slots and shows the main-check gate and retry limits, changing nothing", async () => {
 	const fx = await fixture();
-	seed(fx, [issue("g1", { priority: 1 }), issue("n1", { priority: 1 }), issue("fix1"), issue("o1", { owner: "generator", labels: ["generating"] })]);
+	seed(fx, [issue("g1", { priority: 1 }), issue("n1", { priority: 1 }), issue("fix1"), issue("o1", { owner: "generator", work: "building" })]);
 	const dir = join(fx.repo, ".git/roundhouse");
 	mkdirSync(join(dir, "runs"), { recursive: true });
 	writeFileSync(join(dir, "runs/x.json"), JSON.stringify({ runId: "x", id: "o1", role: "generator", state: "running" }));
@@ -84,13 +87,13 @@ test("counts saved sessions' slots and shows the main-check gate and retry limit
 
 test("--json gives the same as one object, and an error as { error }", async () => {
 	const fx = await fixture();
-	seed(fx, [issue("g1", { priority: 1 }), issue("r1", { labels: ["needs-review"] }), issue("g2", { priority: 3 }), issue("h1", { labels: ["needs-human"] })]);
+	seed(fx, [issue("g1", { priority: 1 }), issue("r1", { work: "review" }), issue("g2", { priority: 3 }), issue("h1", { work: "blocked" })]);
 	let r = await dryRun(fx, ["--slots", "2", "--json"]);
 	expect(r).toMatchObject({ code: 0, err: "" });
 	expect(JSON.parse(r.out)).toEqual({
 		slots: 2, inUse: [], main: { broken: null }, paused: false,
 		launch: [{ role: "generator", id: "g1", title: "Issue g1" }, { role: "evaluator", id: "r1", title: "Issue r1" }],
-		skipped: [{ id: "g2", title: "Issue g2", why: "no free slot (2 slots, 0 in use)" }, { id: "h1", title: "Issue h1", why: "needs-human: waiting on you" }],
+		skipped: [{ id: "g2", title: "Issue g2", why: "no free slot (2 slots, 0 in use)" }, { id: "h1", title: "Issue h1", why: "blocked: waiting on you" }],
 		notChecked: "whether a generator would wait for a running one (clash detection needs the judge model)",
 	});
 	r = await dryRun(fx, ["--slots", "3", "--json"]);
@@ -109,7 +112,7 @@ test("an issue for review whose branch main has, published, is skipped as the lo
 	await gitIn(fx, "branch", "roundhouse/r1", sha); // all of it in main, as after a publish
 	mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
 	writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/r1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
-	seed(fx, [issue("r1", { labels: ["needs-review"], metadata: { "intake.done": "done", "work.branch": "roundhouse/r1" } }), issue("r2", { labels: ["needs-review"] })]);
+	seed(fx, [issue("r1", { work: "review", metadata: { "intake.done": "done", "work.status": "review", "work.branch": "roundhouse/r1" } }), issue("r2", { work: "review" })]);
 	const before = stateOf(fx);
 	const r = await dryRun(fx, ["--slots", "2", "--json"]);
 	expect(r).toMatchObject({ code: 0, err: "" });
@@ -120,9 +123,35 @@ test("an issue for review whose branch main has, published, is skipped as the lo
 	expect(stateOf(fx)).toEqual(before);
 }, 60_000);
 
+// The pick order and the skips are the picks' (src/next.js), as --queue reads them: ready, review and rejected issues are
+// launched, review first within a priority; triage, blocked, building/reviewing and approved ones are not.
+test("launches ready, review and rejected issues, review first within a priority, and skips triage, blocked, building, reviewing and approved ones", async () => {
+	const fx = await fixture();
+	seed(fx, [
+		issue("tri", { priority: 0, metadata: {} }),
+		issue("blk", { priority: 0, work: "blocked" }),
+		issue("bld", { priority: 0, work: "building" }),
+		issue("rvg", { priority: 0, work: "reviewing" }),
+		issue("apr", { priority: 0, work: "approved" }),
+		issue("rdy", { priority: 1, created_at: "2026-01-01T00:00:00Z" }),
+		issue("rej", { priority: 1, work: "rejected", created_at: "2026-01-02T00:00:00Z" }),
+		issue("rev", { priority: 1, work: "review", created_at: "2026-01-03T00:00:00Z" }),
+	]);
+	const out = JSON.parse((await dryRun(fx, ["--slots", "9", "--json"])).out);
+	expect(out.launch.map((l) => [l.role, l.id])).toEqual([["evaluator", "rev"], ["generator", "rdy"], ["generator", "rej"]]);
+	expect(Object.fromEntries(out.skipped.map((s) => [s.id, s.why]))).toEqual({
+		tri: "waiting for intake",
+		blk: "blocked: waiting on you",
+		bld: "building with no owner",
+		rvg: "reviewing with no owner",
+		apr: "approved: its pull request has no submitted record; the loop follows it each round, in no slot",
+	});
+	readOnly(fx);
+}, 60_000);
+
 test("with no loop running, leftover records count as startup recovery leaves them: claimed frees its slot and issue, claiming holds neither slot nor launch", async () => {
 	const fx = await fixture();
-	seed(fx, [issue("x1", { priority: 1, ...owned("t1"), metadata: { "work.run": "t1", "intake.done": "exempt" } }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
+	seed(fx, [issue("x1", { priority: 1, ...owned("t1"), metadata: { "work.run": "t1", "work.status": "building", "intake.done": "exempt" } }), issue("c1", { priority: 1 }), issue("y1", { priority: 2 })]);
 	mkdirSync(runsDir(fx), { recursive: true });
 	writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { id: "x1", state: "claimed" })));
 	writeFileSync(join(runsDir(fx), "t2.json"), JSON.stringify(claimRecord(fx, { runId: "t2", token: "t2", id: "c1", state: "claiming" })));
@@ -137,7 +166,7 @@ test("with no loop running, leftover records count as startup recovery leaves th
 	setKata(fx, (s) => { s.issues.x1.metadata["work.run"] = "other"; });
 	out = JSON.parse((await dryRun(fx, ["--slots", "1", "--json"])).out);
 	expect(out).toMatchObject({ inUse: [], launch: [{ role: "generator", id: "y1", title: "Issue y1" }] });
-	expect(out.skipped).toContainEqual({ id: "x1", title: "Issue x1", why: "owned by generator (generating)" });
+	expect(out.skipped).toContainEqual({ id: "x1", title: "Issue x1", why: "owned by generator (building)" });
 	readOnly(fx);
 }, 60_000);
 

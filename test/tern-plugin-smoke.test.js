@@ -123,7 +123,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, ...over });
 	a.put("log.jsonl", [
 		finished("a7", "evaluator", "Landed docs fix", 90, 75, { status: "closed", landed: true, omp: { cost: 1.25 }, publish: { push: "pushed" } }),
-		finished("a8", "generator", "Sent back parser change", 60, 50, { labels: ["needs-work"] }),
+		finished("a8", "generator", "Sent back parser change", 60, 50, { work: "rejected" }),
 		finished("a9", "generator", "Crashed lexer rewrite", 30, 28, { exit: 1 }),
 	].map((e) => JSON.stringify(e)).join("\n") + "\n");
 	// a feed over two days and three landings, so the Feed draws its charts and its timeline under day rules
@@ -144,11 +144,11 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	const at = ago(4);
 	const question = { decision: "Should the new command be called sync or pull?", options: [{ answer: "sync", consequence: "matches the other tools' verb" }, { answer: "pull", consequence: "matches git's verb" }],
 		recommended: "sync", why: "the README already says sync", by: "generator", at };
-	const waiting = (id, title, metadata, comments) => ({ short_id: id, title, status: "open", labels: ["needs-human"], created_at: at, metadata, comments });
+	const waiting = (id, title, metadata, comments) => ({ short_id: id, title, status: "open", labels: [], created_at: at, metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", ...metadata }, comments });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
 		q1: waiting("q1", "Name the command", { "work.question": question }, [{ author: "generator", body: "Decision: Should the new command be called **sync** or `pull`?", created_at: at }]),
 		p1: waiting("p1", "Fix the check wording", {}, []),
-		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source", "needs-human"] },
+		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source"] },
 	} }));
 	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\n", branch: "roundhouse/p1", by: "generator", at });
 	setProjects(a.dir, g.dir);

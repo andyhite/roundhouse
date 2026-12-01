@@ -48,7 +48,7 @@ test("status separates saved active and blocked runs, ignores sidecars and repor
 	expect(readdirSync(join(f.state, "runs")).sort()).toEqual(["a.json", "a.omp.json", "b.json"]);
 	const text = (await f.cli("status")).out;
 	expect(text).toContain("ambiguous launch");
-	expect(text).toContain("4) Release only a claim you have proven is this run's: kata label rm g2 evaluating");
+	expect(text).toContain("4) Release only a claim you have proven is this run's: kata meta set g2 work.status <status> --if-value reviewing");
 	expect(text).toContain("$1.25");
 	expect(text).toContain("finished-session");
 });
@@ -74,7 +74,7 @@ test("status reports the run's and each issue's budget: completed apart from act
 	const text = (await f.cli("status")).out;
 	expect(text).toContain("Budget (limits gate launches and drain the loop; running sessions are never stopped):");
 	expect(text).toContain("  run: $2.50+ (1 cost unknown) completed, $0.40+ (1 cost unknown) active of the $10.00 run limit; at most $7.10 left (incomplete: unknown costs not counted)");
-	expect(text).toContain("  g1: $3.50 completed, $0.40 active of the $3.00 issue limit; limit over by $0.50: it isn't launched again and asks you (needs-human); a running session continues and can spend more");
+	expect(text).toContain("  g1: $3.50 completed, $0.40 active of the $3.00 issue limit; limit over by $0.50: it isn't launched again and asks you (blocked); a running session continues and can spend more");
 	expect(text).toContain("  g3: $0.00 completed, unknown (1 cost unknown) active of the $3.00 issue limit; at most $3.00 left");
 	// no loop: no run, limits still shown
 	f.put("loop.lock/owner.json", { pid: 999_999_999, protocol: 2, token: "gone", run });
@@ -97,13 +97,13 @@ test("history returns newest outcomes first and validates its limit", async () =
 test("history --sent-back gives the rate over every evaluation and lists only the ones sent back, newest first", async () => {
 	const f = fixture();
 	mkdirSync(f.state);
-	const rec = (runId, id, role, labels, extra = {}) => JSON.stringify({ runId, id, role, title: `T ${id}`, end: `2026-01-0${runId.slice(1)}T00:00:00Z`, exit: 0, status: "open", labels, ...extra });
+	const rec = (runId, id, role, work, extra = {}) => JSON.stringify({ runId, id, role, title: `T ${id}`, end: `2026-01-0${runId.slice(1)}T00:00:00Z`, exit: 0, status: "open", work, ...extra });
 	writeFileSync(join(f.state, "log.jsonl"), [
-		rec("r1", "a", "evaluator", ["needs-work"], { handoff: { message: "old one" } }),
-		rec("r2", "b", "generator", ["needs-work"]), // a generator's labels don't make it an evaluation
-		rec("r3", "c", "evaluator", [], { status: "closed" }),
-		rec("r4", "d", "evaluator", ["needs-work"], { resolved: { model: "m/x" }, handoff: { message: "no test\nfor the edge", unverified: { lastComment: { body: "ignored" } } } }),
-		rec("r5", "e", "evaluator", ["needs-review"]),
+		rec("r1", "a", "evaluator", "rejected", { handoff: { message: "old one" } }),
+		rec("r2", "b", "generator", "rejected"), // a generator's status doesn't make it an evaluation
+		rec("r3", "c", "evaluator", null, { status: "closed" }),
+		rec("r4", "d", "evaluator", "rejected", { resolved: { model: "m/x" }, handoff: { message: "no test\nfor the edge", unverified: { lastComment: { body: "ignored" } } } }),
+		rec("r5", "e", "evaluator", "review"),
 	].join("\n") + "\n");
 	const r = await f.cli("history", "--sent-back");
 	expect(r.code).toBe(0);
@@ -118,11 +118,11 @@ test("history --sent-back gives the rate over every evaluation and lists only th
 test("history --sent-back with one of four sent back, and with no evaluation", async () => {
 	const f = fixture();
 	mkdirSync(f.state);
-	const rec = (n, labels) => JSON.stringify({ runId: `r${n}`, id: `g${n}`, role: "evaluator", exit: 0, status: "open", labels });
-	writeFileSync(join(f.state, "log.jsonl"), [rec(1, ["needs-review"]), rec(2, ["needs-work"]), rec(3, []), rec(4, ["needs-human"])].join("\n") + "\n");
+	const rec = (n, work) => JSON.stringify({ runId: `r${n}`, id: `g${n}`, role: "evaluator", exit: 0, status: "open", work });
+	writeFileSync(join(f.state, "log.jsonl"), [rec(1, "review"), rec(2, "rejected"), rec(3, null), rec(4, "blocked")].join("\n") + "\n");
 	expect((await f.cli("history", "--sent-back")).out.split("\n")[0]).toBe("1 of 4 evaluations sent back (25%)");
 	expect(JSON.parse((await f.cli("history", "--sent-back", "--json")).out)).toMatchObject({ sentBack: 1, evaluations: 4, rate: 0.25 });
-	writeFileSync(join(f.state, "log.jsonl"), JSON.stringify({ runId: "g", id: "g", role: "generator", exit: 0, labels: [] }) + "\n");
+	writeFileSync(join(f.state, "log.jsonl"), JSON.stringify({ runId: "g", id: "g", role: "generator", exit: 0, work: null }) + "\n");
 	const none = await f.cli("history", "--sent-back");
 	expect([none.code, none.out.trim()]).toEqual([0, "no evaluations"]);
 	expect(JSON.parse((await f.cli("history", "--sent-back", "--json")).out)).toEqual({ sentBack: 0, evaluations: 0, rate: null, sessions: [] });
@@ -214,7 +214,7 @@ test("history's issues hold every record of the wanted ids, as a full parse find
 		try { r = JSON.parse(line); } catch { continue; }
 		if (!want.has(r.id)) continue;
 		const h = r.handoff;
-		(expected[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, omp: { cost: r.omp.cost }, handoff: h ? { reported: h.reported, acceptance: h.acceptance } : null });
+		(expected[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, work: r.work ?? null, omp: { cost: r.omp.cost }, handoff: h ? { reported: h.reported, acceptance: h.acceptance } : null });
 	}
 	// synchronous, so no concurrent test's JSON.parse lands in the spy
 	const parse = spyOn(JSON, "parse");

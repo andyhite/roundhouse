@@ -6,52 +6,132 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { runCommand } from "./command.js";
 
-export const WORKING = ["generating", "evaluating"];
-// An issue's status in the loop, from a kata issue row (kata list's, kata show's with its label objects, or a run record's
-// {labels, status}): blocked (needs-human), reviewing (evaluating), building (generating), approved (merging), review
-// (needs-review), rejected (needs-work), triage (no intake.done) or ready, first match wins; null for what is no pipeline
-// item (labelled acceptance or source, or closed). statusUnderHold skips the hold: what a blocked issue returns to.
-const STATUS_LABELS = [["evaluating", "reviewing"], ["generating", "building"], ["merging", "approved"], ["needs-review", "review"], ["needs-work", "rejected"]];
-export const issueStatus = (row) => statusOf(row, true);
-export const statusUnderHold = (row) => statusOf(row, false);
-function statusOf(row, hold) {
-	const i = row?.issue ?? row ?? {}, labels = (row?.labels ?? i.labels ?? []).map((l) => l?.label ?? l);
-	if ((row?.status ?? i.status) === "closed" || labels.includes("acceptance") || labels.includes("source")) return null;
-	if (hold && labels.includes("needs-human")) return "blocked";
-	for (const [label, status] of STATUS_LABELS) if (labels.includes(label)) return status;
-	return (row?.metadata ?? i.metadata)?.["intake.done"] == null ? "triage" : "ready";
+// ── an issue's status ───────────────────────────────────────────────────────────────────────
+// An open pipeline issue has one status, its metadata work.status: triage (intake hasn't admitted it), ready (waiting
+// for a generator), building (a generator session holds it), review (handed off, waiting for an evaluator), reviewing
+// (an evaluator session holds it), rejected (sent back: the evaluator's verdict was fail, or its pull request can't
+// merge), approved (the evaluator's verdict was pass and it is publishing: the merge check runs, or its pull request is
+// open) or blocked (held until something outside the loop changes). Issues labelled acceptance or source carry none.
+// work.status_before is what a blocked issue returns to (and what a building one was claimed from: ready or rejected);
+// work.status_by is who set the current status; work.attention says who must act (needs-human, stuck or ok), never where
+// the issue is. The loop, roundhouse reply and the handoff tool are its only writers, each move one conditional write.
+export const STATUSES = ["triage", "ready", "building", "review", "reviewing", "rejected", "approved", "blocked"];
+// The labels statuses lived in before work.status: statusMigration is the one reader, and it removes them.
+export const LANE_LABELS = ["needs-human", "generating", "evaluating", "needs-review", "needs-work", "merging"];
+const rowIssue = (row) => row?.issue ?? row ?? {};
+const metaOf = (row) => row?.metadata ?? rowIssue(row).metadata ?? {};
+const labelsOf = (row) => (row?.labels ?? rowIssue(row).labels ?? []).map((l) => l?.label ?? l);
+const statusless = (row) => (row?.status ?? rowIssue(row).status) === "closed" || labelsOf(row).some((l) => l === "acceptance" || l === "source");
+// row: a kata issue row (list's, or show's with its label objects). Null for what is no pipeline item (closed, or
+// labelled acceptance or source); an open one with no work.status yet (filed since intake's last pass) reads as
+// triage, or ready once intake.done is set.
+export function issueStatus(row) {
+	if (statusless(row)) return null;
+	const m = metaOf(row);
+	return STATUSES.includes(m["work.status"]) ? m["work.status"] : m["intake.done"] == null ? "triage" : "ready";
 }
-// The one way an issue moves between statuses: the kata label writes for issue id going from status `from` to `to`,
-// as argument lists in order. A status is shown by a label: blocked needs-human (a hold), building generating and
-// reviewing evaluating (a claim), approved merging, review needs-review, rejected needs-work; triage and ready by none.
-// A hold or a claim lies over a lane (statusesShown lists every layer row shows). to blocked, building or reviewing
-// puts that layer on; to omitted takes off the layer `from` names, so the issue is back in what it had under it. Any
-// other move is between lanes: to's label on (with comment), from's other lanes' labels off; a claimed issue loses its
-// old lane first, an unclaimed one gains its new lane first, so it is never in none. to null: closed, in no lane.
-// row is the issue as the caller read it (kata list's, show's or a snapshot): from, a status or an array of them, must
-// be one it shows, else nothing is written and this throws a lost race (status 5, kata's conflict exit, and lost), and
-// a label it shows is not added again nor one it lacks removed. row null (unread): every write goes, unchecked; from
-// undefined: no expected status (a hold put on whatever the issue is in).
-const STATUS_LABEL = { blocked: "needs-human", ...Object.fromEntries(STATUS_LABELS.map(([l, s]) => [s, l])) };
-const labelsOf = (row) => (row?.labels ?? row?.issue?.labels ?? []).map((l) => l?.label ?? l);
-export function statusesShown(row) {
-	const labels = labelsOf(row), shown = ["blocked", "building", "reviewing", "approved", "review", "rejected"].filter((s) => labels.includes(STATUS_LABEL[s]));
-	return shown.some((s) => ["approved", "review", "rejected"].includes(s)) ? shown : [...shown, (row?.metadata ?? row?.issue?.metadata)?.["intake.done"] == null ? "triage" : "ready"];
+// Where a claim goes when its session lets go of it: building back to what it was claimed from (rejected, else ready),
+// reviewing back to review; any other status stays.
+export function releasedStatus(row) {
+	const s = issueStatus(row);
+	if (s === "building") return metaOf(row)["work.status_before"] === "rejected" ? "rejected" : "ready";
+	return s === "reviewing" ? "review" : s;
 }
-export function statusWrites(id, row, from, to, { comment = null } = {}) {
-	const froms = from === undefined ? [] : [from].flat(), labels = row && labelsOf(row);
-	if (row && from !== undefined && !froms.some((f) => statusesShown(row).includes(f)))
-		throw Object.assign(new Error(`${id} is ${statusesShown(row).join(" and ")}, not ${froms.join(" or ")}: it moved under this write, which wrote nothing`), { status: 5, lost: true });
-	const say = comment == null ? [] : ["--comment", comment];
-	const on = (s) => (STATUS_LABEL[s] && !labels?.includes(STATUS_LABEL[s]) ? [["label", "add", id, STATUS_LABEL[s], ...say]] : []);
-	if (to === "blocked" || to === "building" || to === "reviewing") return on(to);
-	if (to === undefined) return !labels || labels.includes(STATUS_LABEL[froms[0]]) ? [["label", "rm", id, STATUS_LABEL[froms[0]], ...say]] : [];
-	const off = froms.filter((f) => f !== to && STATUS_LABEL[f] && (!labels || labels.includes(STATUS_LABEL[f]))).map((f) => ["label", "rm", id, STATUS_LABEL[f]]);
-	return labels?.some((l) => l === "generating" || l === "evaluating") ? [...off, ...on(to)] : [...on(to), ...off];
+// What a blocked issue returns to (work.status_before; triage or ready by intake.done when it has none); any other
+// issue's own status.
+export function statusUnderHold(row) {
+	const s = issueStatus(row), before = metaOf(row)["work.status_before"];
+	if (s !== "blocked") return s;
+	return STATUSES.includes(before) && before !== "blocked" ? before : metaOf(row)["intake.done"] == null ? "triage" : "ready";
 }
-// statusWrites, run in order through kata(args, as), as actor as.
-export async function moveStatus(kata, id, row, from, to, { comment = null, as } = {}) {
-	for (const w of statusWrites(id, row, from, to, { comment })) await kata(w, as);
+// The row as it reads once its claim is released (roundhouse next --released, --dry-run): no owner, the released status.
+export const releasedRow = (row) => ({ ...row, owner: null, metadata: { ...metaOf(row), "work.status": releasedStatus(row) } });
+// Who must act on an issue: work.attention needs-human (a person's answer) or stuck (a session gave up). What waits on
+// you (roundhouse waiting, the block's Needs you, the loop's Waiting on you) is the open issues it holds for, whatever their status.
+export const waitsOnYou = (row) => ["needs-human", "stuck"].includes(metaOf(row)["work.attention"]);
+// The one way an issue moves between statuses: the kata writes for issue id going from status `from` to `to`, as
+// argument lists in order. The first is the move itself, `kata meta set id work.status <to>` on the condition that it
+// still holds what row shows (--if-value, or --if-absent for a row with no work.status yet): a failed condition is a
+// lost race (moveStatus throws it as one) and nothing after it is written. Then work.status_by (by), and per move:
+// - to blocked: work.status_before (before, else releasedStatus(row): a claim's issue returns to what it was claimed
+//   from), work.attention and work.attention_msg (attention and reason, when given). On an issue already blocked only
+//   those are written (status_before only when before is given): the hold stays as it was.
+// - to undefined, from blocked: the hold comes off. Back to work.status_before (statusUnderHold), work.attention ok,
+//   work.attention_msg and work.status_before cleared.
+// - to building: work.status_before is what it was claimed from (the status row shows).
+// - to the status row already shows: no move (a retried write is idempotent), only the comment.
+// comment, when given, is posted last. row is the issue as the caller read it: from, a status or an array of them, must be
+// the one it shows, else nothing is written and this throws a lost race (status 5, kata's conflict exit, and lost). row
+// null (unread): unconditional unless from names one status; from undefined: no expected status (a hold put on whatever
+// the issue is in); from null: a closed issue (no status).
+const lostRace = (message) => Object.assign(new Error(message), { status: 5, lost: true });
+export function statusWrites(id, row, from, to, { comment = null, by = null, before = null, attention = null, reason = null } = {}) {
+	const froms = from === undefined || from === null ? [] : [from].flat(), shown = row ? issueStatus(row) : undefined;
+	if (row && from !== undefined && from !== null && !froms.includes(shown)) throw lostRace(`${id} is ${shown ?? "closed"}, not ${froms.join(" or ")}: it moved under this write, which wrote nothing`);
+	const raw = row ? metaOf(row)["work.status"] : undefined;
+	const guard = row ? (STATUSES.includes(raw) ? ["--if-value", raw] : ["--if-absent"]) : froms.length === 1 ? ["--if-value", froms[0]] : [];
+	const set = (k, v) => ["meta", "set", id, k, "--", v];
+	const move = (s) => [["meta", "set", id, "work.status", s, ...guard], ...(by ? [set("work.status_by", by)] : [])];
+	const say = comment == null ? [] : [["comment", id, "-m", comment]];
+	const flag = [...(attention ? [set("work.attention", attention)] : []), ...(reason ? [set("work.attention_msg", reason)] : [])];
+	if (to === "blocked") {
+		if (shown === "blocked") return [...(before ? [set("work.status_before", before)] : []), ...flag, ...say];
+		const back = before ?? (row ? releasedStatus(row) : null);
+		return [...move("blocked"), ...(back ? [set("work.status_before", back)] : []), ...flag, ...say];
+	}
+	if (to === undefined) {
+		const back = before ?? statusUnderHold(row);
+		return [...move(back), set("work.attention", "ok"), ["meta", "unset", id, "work.attention_msg"], ["meta", "unset", id, "work.status_before"], ...say];
+	}
+	if (row && shown === to) return say;
+	return [...move(to), ...(to === "building" && shown ? [set("work.status_before", shown)] : []), ...say];
+}
+// statusWrites, run in order through kata(args, as), as actor as (by defaults to it). A refused move (kata's conflict
+// exit, 5) is thrown as a lost race, and nothing after it is written.
+export async function moveStatus(kata, id, row, from, to, { as, ...opts } = {}) {
+	for (const w of statusWrites(id, row, from, to, { by: as ?? null, ...opts })) {
+		try { await kata(w, as); } catch (e) {
+			if (e.status === 5 && w[3] === "work.status") throw lostRace(`${id} moved under this write (kata refused work.status ${w[4]}: ${e.message}), which wrote nothing`);
+			throw e;
+		}
+	}
+}
+// A reply's writes (roundhouse reply, as by): a blocked issue's hold comes off (statusWrites); any other issue waiting
+// on you (kata set work.attention, or a source mirror) is only marked answered: work.attention ok, its message cleared.
+export const answerWrites = (id, row, by) => issueStatus(row) === "blocked"
+	? statusWrites(id, row, "blocked", undefined, { by })
+	: [["meta", "set", id, "work.attention", "ok"], ["meta", "unset", id, "work.attention_msg"]];
+// A hold's work.attention_msg, from the comment that explains it: its first line, without "roundhouse: ", at most 200 characters.
+export const holdReason = (text) => { const l = String(text).replace(/^roundhouse:\s*/, "").split("\n")[0]; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
+// The status an open issue from before work.status gets from its lane labels, with the writes that record it and take
+// those labels off; null for one that needs none (it has a work.status, is closed, or is labelled acceptance or source).
+// evaluating → reviewing, generating → building (claimed from rejected with needs-work, else ready), merging →
+// approved, needs-review → review, needs-work → rejected, none: triage without intake.done, else ready; needs-human over
+// any of them → blocked, returning to that status, work.attention needs-human. Written --if-absent, as roundhouse: a
+// second run finds every issue with its status and writes nothing.
+const LANES = [["evaluating", "reviewing"], ["generating", "building"], ["merging", "approved"], ["needs-review", "review"], ["needs-work", "rejected"]];
+export function statusMigration(row) {
+	const m = metaOf(row), labels = labelsOf(row), id = rowIssue(row).short_id;
+	if (statusless(row) || m["work.status"] != null) return null;
+	const lane = LANES.find(([l]) => labels.includes(l))?.[1] ?? (m["intake.done"] == null ? "triage" : "ready");
+	const held = labels.includes("needs-human"), status = held ? "blocked" : lane;
+	const writes = [["meta", "set", id, "work.status", status, "--if-absent"], ["meta", "set", id, "work.status_by", "roundhouse"]];
+	if (held) writes.push(["meta", "set", id, "work.status_before", lane], ["meta", "set", id, "work.attention", "needs-human"]);
+	else if (lane === "building") writes.push(["meta", "set", id, "work.status_before", labels.includes("needs-work") ? "rejected" : "ready"]);
+	for (const l of LANE_LABELS) if (labels.includes(l)) writes.push(["label", "rm", id, l]);
+	return { status, before: held ? lane : null, writes };
+}
+// statusMigration's writes for each of rows (kata list's), as roundhouse through kataDo(args, actor); each migrated row
+// is updated in place to read as it now is. One another writer gave a status first (kata's 5 on --if-absent) is left as it is.
+export async function migrateStatuses(kataDo, rows) {
+	for (const i of rows) {
+		const m = statusMigration(i);
+		if (!m) continue;
+		try { await kataDo(m.writes[0], "roundhouse"); } catch (e) { if (e.status === 5) continue; throw e; }
+		for (const w of m.writes.slice(1)) await kataDo(w, "roundhouse");
+		i.metadata = { ...i.metadata, "work.status": m.status, ...(m.before ? { "work.status_before": m.before } : {}) };
+		i.labels = (i.labels ?? []).filter((l) => !LANE_LABELS.includes(l?.label ?? l));
+	}
 }
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
 // infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
@@ -297,7 +377,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["status [--json | --watch [--interval SECONDS]]", "read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)"],
 	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object)"],
 	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
-	["reply <id> [--budget <usd>] [-m <text>]", "post your reply (from stdin without -m) and take needs-human off"],
+	["reply <id> [--budget <usd>] [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was"],
 	["history [--sent-back] [--limit N] [--json]", "read-only: finished sessions from the log (--sent-back: only the evaluations sent back, with the rate)"],
 	["checks [--json]", "read-only: how long this project's checks take (from roundhouse verify's record): per kind, runs, average and median run time, average wait in line and pass rate over the last 7 days, the last 20 runs and the 20 before, and whether the last 20 are slower"],
 	["config [--user] [--json]", "every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)"],
@@ -419,12 +499,12 @@ export function readFeed(file, n = 20) {
 // loop's feed and plain `roundhouse status` give it as stepLines. Nothing is released or deleted for the human.
 export function clearSteps(rec, file) {
 	const code = (t) => ({ t, s: "code" });
-	const mine = rec.token ?? "(none)", lane = rec.role === "evaluator" ? "evaluating" : "generating";
+	const mine = rec.token ?? "(none)", [claimed, back] = rec.role === "evaluator" ? ["reviewing", "review"] : ["building", "ready (rejected when its work.status_before is rejected)"];
 	return { lead: "Nothing is released or deleted for you. To clear it, in order:", steps: [
 		["Stop the loop now (Stop now in the Roundhouse block, or ", code("roundhouse --stop --now"), ")."],
 		[`Confirm nothing for run ${rec.runId} (session ${rec.session}) can still act: its tab ${rec.tab ?? "(none)"}${rec.statusFile ? ` and status file ${rec.statusFile}` : ""}, and no roundhouse loop, kata claim or setup process for ${rec.id} still running (`, code("ps"), ")."],
 		[code(`kata show ${rec.id}`), `. If the owner is ${rec.role} and work.run is ${mine}, the claim is this run's. If the owner is ${rec.role} under any other work.run (or none), it may still be this run's claim, interrupted before it was stamped: don't release or delete it yet, keep this record.`],
-		["Release only a claim you have proven is this run's: ", code(`kata label rm ${rec.id} ${lane}`), "; ", code(`kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`)],
+		["Release only a claim you have proven is this run's: ", code(`kata meta set ${rec.id} work.status <status> --if-value ${claimed}`), `, the status being ${back}; `, code(`kata --as ${rec.role} unassign ${rec.id} --expect-owner ${rec.role}`)],
 		[code(`rm '${file.replaceAll("'", `'\\''`)}'`), ` only once the claim is released, or a newer owner is established and no claim for ${rec.id} can still land. Otherwise leave it blocked. Then start the loop again.`],
 	] };
 }
@@ -615,9 +695,9 @@ export const dur = (ms) => {
 // notify: a command run with sh -c for every loop notification, the message as $1; null means none.
 // route: null (no routing), or { judge, tiers, roles } that picks each session's model, see makeRouter and routeRoles.
 // intake: { defaultPriority } (0-4, default 2): the priority intake gives an issue that has none when no judge is set.
-// ask: { timeoutSeconds } (default 600): how long a session's omp ask waits for you before it escalates to needs-human; 0 skips the ask.
+// ask: { timeoutSeconds } (default 600): how long a session's omp ask waits for you before it leaves the question on the issue (blocked); 0 skips the ask.
 // authors: kata actors, besides you (kata whoami) and roundhouse's own (generator, evaluator, roundhouse), whose new
-// issues intake admits; anyone else's is held with needs-human, since an issue's text becomes an unattended session's task.
+// issues intake admits; anyone else's is held (blocked, waiting on you), since an issue's text becomes an unattended session's task.
 // The user config (userConfigFile) holds the person's settings, USER_KEYS only, for every project; the project file
 // wins per top-level key, except limits, budget, model, intake, ask and checks (all objects) merge one level and route
 // merges tiers and roles key by key. A project null is the key's built-in default, whether or not the user config sets
@@ -884,7 +964,7 @@ function budgetLimit(kind, s, isOwn) {
 	if (s.state === "ok") return `${of}; ${left}`;
 	if (s.state === "running past") return `${of}; active sessions are past it: ${kind === "run" ? "the loop drains once a finished session's cost is logged" : "the issue isn't launched again once its cost is logged"}; ${keeps}`;
 	const where = s.state === "over" ? `over by ${usd(Math.round(((s.completed.usd ?? 0) - s.limit) * 100) / 100)}` : "reached";
-	return `${of}; limit ${where}: ${kind === "run" ? "the loop drains, starting no new sessions" : "it isn't launched again and asks you (needs-human)"}; ${keeps}`;
+	return `${of}; limit ${where}: ${kind === "run" ? "the loop drains, starting no new sessions" : "it isn't launched again and asks you (blocked)"}; ${keeps}`;
 }
 
 // The model each role runs with: role flag > --model > pinned tier (route.roles) > routed tier (makeRouter) >
@@ -1186,10 +1266,10 @@ export function makeRouter(route, judge, gateway, warn, opts) {
 // ── intake ──────────────────────────────────────────────────────────────────────────────────
 // Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
 // What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: source issues, acceptance
-// children, the main-check repair issue, and work already in flight), "wait" (needs-human: until it leaves it), or "check".
+// children, the main-check repair issue, and work already in flight), "wait" (blocked: until the hold comes off), or "check".
 export function intakeKind(issue, repairId) {
 	const under = statusUnderHold(issue);
-	if (!under || issue.short_id === repairId || issue.owner || ["building", "reviewing", "review", "rejected"].includes(under)) return "exempt";
+	if (!under || issue.short_id === repairId || issue.owner || ["building", "reviewing", "review", "rejected", "approved"].includes(under)) return "exempt";
 	return issueStatus(issue) === "blocked" ? "wait" : "check";
 }
 // A source issue (label source) mirrors an outside tracker's ticket: it is planned into child issues and never built.
@@ -1252,7 +1332,7 @@ export async function judgeIntake(gateway, judge, state, questions, opts) {
 }
 // What intake does with a judged issue (judged: readIntake's result, null without a judge): the kata writes and the
 // one comment and feed line. Thresholds: unbuildable below 0.5, a split at 0.7 or more, a duplicate at 0.8 or more.
-// stranger: its author isn't trusted (see authors): held with needs-human, and never judged (judged is null).
+// stranger: its author isn't trusted (see authors): held (blocked), and never judged (judged is null).
 export function intakeOutcome(issue, judged, defaultPriority, stranger = false) {
 	const out = { priority: null, source: null, related: null, ask: false, notes: [], feed: [] };
 	const f2 = (p) => (typeof p === "number" ? p.toFixed(2) : "?");
@@ -1269,14 +1349,16 @@ export function intakeOutcome(issue, judged, defaultPriority, stranger = false) 
 	if (stranger) {
 		const who = issue.author || "an unknown author";
 		out.ask = true;
-		out.notes.push(`Not admitted: filed by ${who}, who isn't you or one of the authors this loop takes work from (generator, evaluator, roundhouse and the authors setting). A session would take this issue's text as its instructions and run unattended with your credentials: read it, then take needs-human off to admit it${issue.author ? `, or add ${issue.author} to authors in ${CONFIG}` : ""}.`);
-		out.feed.push(`needs-human: filed by ${who}, not a trusted author`);
+		out.notes.push(`Not admitted: filed by ${who}, who isn't you or one of the authors this loop takes work from (generator, evaluator, roundhouse and the authors setting). A session would take this issue's text as its instructions and run unattended with your credentials: read it, then reply (roundhouse reply ${issue.short_id}) to admit it${issue.author ? `, or add ${issue.author} to authors in ${CONFIG}` : ""}.`);
+		out.reason = `filed by ${who}, not a trusted author`;
+		out.feed.push(`held: ${out.reason}`);
 	}
 	if (!judged) return out;
 	if (judged.buildable < 0.5) {
 		out.ask = true;
 		out.notes.push(`Not admitted yet: neither the issue's text nor acceptance children state criteria a generator can build to and an evaluator can check (judge ${f2(judged.buildable)}). Add what it should do and how to check it (in the body, or as children labelled acceptance), then reply; intake won't ask again.`);
-		out.feed.push(`needs-human: no checkable criteria (${f2(judged.buildable)})`);
+		out.reason ??= `no checkable criteria (${f2(judged.buildable)})`;
+		out.feed.push(`held: no checkable criteria (${f2(judged.buildable)})`);
 	}
 	if (judged.oversized >= 0.7) {
 		out.notes.push(`This looks like several issues' worth of work (judge ${f2(judged.oversized)}): consider splitting it into issues one session can finish each. It is admitted as it is.`);
@@ -1430,9 +1512,9 @@ export function tabProgram(platform, vars, envFile, argv, tool, bun = process.ex
 
 // ── counters ────────────────────────────────────────────────────────────────────────────────
 // infra: sessions that crashed or whose tab/tern broke (consecutive). rounds: evaluations that sent
-// an issue back to needs-work. noProgress: finished sessions that left HEAD, acceptance and labels as they were.
-// escalated: issues the loop gave needs-human for reaching a limit. Such an issue back in kata ready lost the label
-// to someone (roundhouse reply, the kata board, kata label rm): that is the answer, so its counters clear.
+// an issue back for work (rejected). noProgress: finished sessions that left HEAD, acceptance, state and status as they were.
+// escalated: issues the loop held (blocked) for reaching a limit. Such an issue back in kata ready had its hold taken off
+// by someone (roundhouse reply, or kata itself): that is the answer, so its counters clear.
 export function makeCounters(file, limits = LIMITS) {
 	let s;
 	try { s = readJson(file, null) ?? {}; } catch (e) { throw new Error(`${file} isn't valid JSON: ${e.message}`); } // only a missing file starts empty
@@ -1459,7 +1541,7 @@ export function makeCounters(file, limits = LIMITS) {
 		infraFail(runId) { once(runId, () => { s.infra++; }); return s.infra; },
 		resetInfra() { s.infra = 0; save(); },
 		// A session that exited 0: progressed = HEAD, acceptance, state or labels moved. Only evaluators
-		// move the failed-round count: a needs-work verdict adds one, anything else clears it.
+		// move the failed-round count: a fail verdict (rejected) adds one, anything else clears it.
 		session(runId, { role, id, progressed, sentBack }) {
 			once(runId, () => {
 				s.infra = 0;
@@ -1467,7 +1549,7 @@ export function makeCounters(file, limits = LIMITS) {
 				if (role === "evaluator") { if (sentBack) s.rounds[id] = (s.rounds[id] ?? 0) + 1; else delete s.rounds[id]; }
 			});
 		},
-		// A merging issue's pull request whose checks failed went back for work: a failed round, as an evaluator's needs-work
+		// A merging issue's pull request whose checks failed went back for work: a failed round, as an evaluator's fail
 		// verdict is. key (its pull request and commit) counts it once.
 		failedRound(key, id) { once(key, () => { s.rounds[id] = (s.rounds[id] ?? 0) + 1; }); },
 		// forget: the clear in memory only (roundhouse --dry-run shows a pending reply without writing).
@@ -1488,7 +1570,7 @@ export function makeCounters(file, limits = LIMITS) {
 // An issue waiting on you asks its newest comment that is neither yours nor roundhouse's (a session's question), with
 // roundhouse's newest comment after it as reason: a loop escalation (limits, budget) says why it stopped there, beside
 // the question that is still open. A question you already replied to is answered: roundhouse's newer comment, when
-// there is one, is the question then. When your comment is the newest (an earlier reply went out but needs-human
+// there is one, is the question then. When your comment is the newest (an earlier reply went out but the hold
 // stayed), the newest comment that isn't yours. Returns the comment, with reason (a comment or null), or null.
 export function questionOf(comments, human) {
 	const last = (f) => comments.findLastIndex(f);
@@ -1538,7 +1620,7 @@ export function storedQuestion(issue, asked) {
 }
 // A reply from outside the loop (roundhouse reply) puts the issue back in the queue by asking the loop,
 // counters.json's only writer, to clear its retry counters: one empty file per issue in <dir>/replied.
-// The loop applies them before every admission check, so the clear lands before needs-human's removal can count.
+// The loop applies them before every admission check, so the clear lands before the hold's removal can count.
 export function requestClear(dir, id) {
 	mkdirSync(join(dir, "replied"), { recursive: true, mode: 0o700 });
 	writeFileSync(join(dir, "replied", encodeURIComponent(id)), "");
@@ -1571,14 +1653,15 @@ export function snapshot(shown, head) {
 	return {
 		head: head ?? null,
 		status: issue.status ?? "?",
-		labels: (shown.labels ?? []).map((l) => l.label).filter((l) => !WORKING.includes(l)).sort(),
+		labels: (shown.labels ?? []).map((l) => l.label).sort(),
+		work: issue.metadata?.["work.status"] ?? null, before: issue.metadata?.["work.status_before"] ?? null,
 		children: Object.fromEntries((shown.children ?? []).map((c) => [c.short_id ?? c.title, c.status ?? "?"])),
 		branch: issue.metadata?.["work.branch"] ?? "",
 		meta: { handoff: issue.metadata?.["work.handoff"] ?? null, evidence: issue.metadata?.["work.evidence"] ?? null, attention: issue.metadata?.["work.attention"] ?? null, message: issue.metadata?.["work.attention_msg"] ?? null },
 		comment: (shown.comments ?? []).at(-1) ? (({ author, created_at, body }) => ({ author, at: created_at, body: String(body ?? "").slice(0, 1000) }))(shown.comments.at(-1)) : null,
 	};
 }
-export const sigOf = (s) => JSON.stringify([s.head, s.status, s.labels, s.children]);
+export const sigOf = (s) => JSON.stringify([s.head, s.status, s.work ?? null, s.labels, s.children]);
 // work.handoff is {commit, acceptance:[ids], evidence:[...], blocker} written by the agent. Valid
 // objects are carried as they are; anything else is kept as `unverified` reference and never read
 // as proof that something was verified.
@@ -1598,9 +1681,9 @@ export function buildHandoff(before, after) {
 		commit: after.head, headBefore: before?.head ?? null,
 		acceptance: { changed, closed: Object.values(after.children).filter((v) => v === "closed").length, total: Object.keys(after.children).length },
 		message: after.meta.message ?? null, // work.attention_msg: the handoff in one line (history --sent-back lists the evaluator's)
-		blocker: reported?.blocker ?? (after.labels.includes("needs-human") ? after.meta.message ?? "needs-human" : null),
+		blocker: reported?.blocker ?? (after.work === "blocked" ? after.meta.message ?? "blocked" : null),
 		unverified: { evidence: after.meta.evidence, rawHandoff: reported || after.meta.handoff == null ? null : String(typeof after.meta.handoff === "string" ? after.meta.handoff : JSON.stringify(after.meta.handoff)).slice(0, 1000), lastComment: after.comment },
-		status: after.status, labels: after.labels,
+		status: after.status, work: after.work, labels: after.labels,
 	};
 }
 
@@ -1673,7 +1756,7 @@ export function bashRefusal(command, { role, check, precheck, id }) {
 	for (const [bin, sub, ...rest] of cmds) {
 		if (bin !== "roundhouse" && !bin.endsWith("/roundhouse")) continue;
 		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
-		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, record work.handoff, then label the issue needs-review for the evaluator.";
+		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, then call the handoff tool, which hands the issue over for review.";
 		if (sub === "approve") return "roundhouse: a session never runs `roundhouse approve`: applying or rejecting a proposed change is the human's. It did not run. Propose the change with the handoff tool's `proposal` instead.";
 		if (sub === "config" && (rest[0] === "set" || rest[0] === "unset")) return "roundhouse: a session never runs `roundhouse config set` or `unset`: the settings are the human's. It did not run. Propose a change to .roundhouse.json with the handoff tool's `proposal` instead.";
 		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
@@ -1702,7 +1785,7 @@ export function handoffRefusal(id, start, shown) {
 		: !parseHandoff(now) ? "has a work.handoff that isn't valid ({commit: full sha, acceptance: [ids], evidence: [strings], blocker: string or null})"
 		: start === undefined ? "has a work.handoff this session didn't record (kata couldn't be read when it started)"
 		: "still has the work.handoff an earlier session wrote";
-	return `roundhouse: ${id} ${why}. Before ending, call the handoff tool: it records work.handoff, work.attention and the labels in one checked call.`;
+	return `roundhouse: ${id} ${why}. Before ending, call the handoff tool: it records work.handoff, work.attention and work.status in one checked call.`;
 }
 // The kata project a checkout is bound to: .kata.toml's [project] name in dir (kata finds its project from there), or null.
 export function kataProject(dir) {
@@ -1744,8 +1827,12 @@ export function commitProblems(commits, project, id) {
 // or null }; a patch that changes anything but guarded files is refused. blocker: a string, or null; empty text or a
 // word for nothing (null, none, n/a, no, nil, any case) is stored as null. question (input.question): what the session
 // leaves for a person (questionProblems' shape), and the one way attention becomes needs-human: it's stored as
-// work.question with by and at (now, an ISO time), posted as questionText and labelled needs-human. writes are `kata`
-// argument lists, run in order: the handoff first, the label flip last.
+// work.question with by and at (now, an ISO time), posted as questionText, and the issue is blocked, returning to where
+// the handoff sends it. writes are `kata` argument lists, run in order: the handoff first, the status move last. The
+// move: a generator's to review; an evaluator's pass to approved (it publishes next: roundhouse merge publishes only an
+// approved issue), its fail to rejected. From building (generator) or reviewing (evaluator), or where an earlier try of
+// the same handoff left it; on an issue already blocked (a hold put on it while the session ran) only where it returns
+// to changes; on a closed one, none.
 export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], commits = [], project = null, proposal = null, now = new Date().toISOString() }) {
 	const snap = snapshot(shown), bad = [];
 	const { acceptance, evidence, message, verdict, question = null } = input;
@@ -1757,6 +1844,9 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	if (attention === "needs-human" && !question) bad.push("attention needs-human needs a `question`: the decision, 2 to 4 options with their consequences, the one you recommend and why");
 	else if (question && attention !== "needs-human") bad.push(`a \`question\` puts the issue in front of a person: attention must be needs-human, not ${attention}`);
 	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
+	const target = role === "generator" ? "review" : verdict === "fail" ? "rejected" : "approved", cur = issueStatus(shown);
+	const froms = role === "generator" ? ["building", "review", "blocked"] : ["reviewing", "approved", "rejected", "blocked"];
+	if (cur !== null && !froms.includes(cur)) bad.push(`${id}'s work.status is ${cur}, not ${role === "generator" ? "building" : "reviewing"}: this session doesn't hold it`);
 	if (!commit) bad.push(`commit ${input.commit} is not a commit in this repository`);
 	else if (!head) bad.push(`work.branch ${snap.branch ? `(${snap.branch}) names no branch` : "is not set"}`);
 	else if (commit !== head) bad.push(`commit ${commit} is not the head of work.branch ${snap.branch} (${head})`);
@@ -1783,25 +1873,19 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 		["meta", "set", id, "work.attention", attention],
 		["meta", "set", id, "work.attention_msg", "--", message], // `--`: kata reads a message starting with "-" as flags
 	];
-	if (question) writes.push(...questionWrites(role, id, question, snap.labels, now));
-	// the generator hands over for review; a failing evaluator sends it back; a pass leaves the labels (it closes the issue; finalize then drops the lane labels)
-	const to = role === "generator" ? "review" : verdict === "fail" ? "rejected" : null;
-	try {
-		// the session holds its claim while it hands off, so the lane under it flips old-off-first
-		if (to) writes.push(...statusWrites(id, { labels: [...snap.labels, role === "generator" ? "generating" : "evaluating"] }, ["triage", "ready", "review", "rejected"], to));
-	} catch (e) {
-		if (!e.lost) throw e;
-		return { error: `handoff refused, nothing was written:\n- ${e.message}` };
-	}
+	if (cur === null) return { writes };
+	if (question) writes.push(...questionWrites(role, id, question, shown, now, { before: target }));
+	else writes.push(...(cur === "blocked" ? statusWrites(id, shown, undefined, "blocked", { before: target }) : statusWrites(id, shown, cur, target, { by: role })));
 	return { writes };
 }
-// The kata writes that leave a question (questionProblems' shape, already checked) on issue id: work.question with by
-// (role) and at (now), its questionText as a comment, and needs-human unless labels has it.
-export function questionWrites(role, id, question, labels, now) {
+// The kata writes that leave a question (questionProblems' shape, already checked) on issue id (row: as read): work.question
+// with by (role) and at (now), its questionText as a comment, and the issue blocked by role, returning to before (else
+// where its claim would release it), with attention and reason when given (statusWrites).
+export function questionWrites(role, id, question, row, now, { before = null, attention = null, reason = null } = {}) {
 	const { decision, options, recommended, why, context = null } = question;
 	const q = { decision, options: options.map(({ answer, consequence }) => ({ answer, consequence })), recommended, why, context, by: role, at: now };
 	// ponytail: a retry after the comment went out but the label didn't posts the comment again; kata has no idempotent comment
-	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)], ...statusWrites(id, { labels }, undefined, "blocked")];
+	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)], ...statusWrites(id, row, undefined, "blocked", { by: role, before, attention, reason })];
 }
 
 // ── commands ────────────────────────────────────────────────────────────────────────────────
@@ -2043,7 +2127,7 @@ export async function finalize(ctx, rec) {
 			try { await M(() => ctx.kataDo(["reopen", rec.id], "roundhouse")); } catch (e) { if (e.ambiguous || (await ctx.show(rec.id)).issue.status !== "open") throw e; }
 			await M(() => moveStatus(ctx.kataDo, rec.id, null, null, "review", { comment: `roundhouse: ${why}`, as: "roundhouse" }));
 			after.status = "open";
-			after.labels = [...new Set([...after.labels, "needs-review"])].sort();
+			after.work = "review";
 			rec.notes.push(note);
 		};
 		if (after.branch && !validBranch(after.branch)) return reopen(`the issue was closed with work.branch "${after.branch}", which isn't a usable branch name (main or not a plain git branch name), so nothing shows its work reached main. Evaluator: find the real branch, set work.branch to it, revalidate, and merge with roundhouse merge <branch> --verified <sha>.`, `work.branch "${after.branch}" isn't a usable branch: reopened for the evaluator`);
@@ -2064,7 +2148,8 @@ export async function finalize(ctx, rec) {
 
 	await once("counted", () => {
 		if (code !== 0) return void ctx.counters.infraFail(rec.runId);
-		ctx.counters.session(rec.runId, { role: rec.role, id: rec.id, progressed: !rec.pre || sigOf(rec.pre) !== sigOf(after), sentBack: after.labels.includes("needs-work") && after.status !== "closed" });
+		const sentBack = after.status !== "closed" && (after.work === "rejected" || (after.work === "blocked" && after.before === "rejected"));
+		ctx.counters.session(rec.runId, { role: rec.role, id: rec.id, progressed: !rec.pre || sigOf(rec.pre) !== sigOf(after), sentBack });
 	});
 	rec.handoff ??= buildHandoff(rec.pre, after);
 
@@ -2076,7 +2161,7 @@ export async function finalize(ctx, rec) {
 	}
 
 	// A worktree goes only when its issue is closed and every commit is provably in main; any
-	// doubt (no local branch, needs-human, a failed session, a git error) keeps it. Never --force.
+	// doubt (no local branch, a hold, a failed session, a git error) keeps it. Never --force.
 	await once("cleanup", async () => {
 		if (code !== 0) {
 			if (code > 0) await ctx.tern.rename(rec.tab, tabName(rec.title, rec.role, rec.id, true)).catch((e) => rec.notes.push(`couldn't rename its tab: ${e.message}`));
@@ -2094,19 +2179,10 @@ export async function finalize(ctx, rec) {
 		if (rec.landed && !(await ctx.run(["git", "branch", "-d", after.branch])).code) rec.notes.push(`deleted ${after.branch}`);
 	});
 
-	// Lane labels stay until everything above is finished; only then is the issue free again.
+	// The claim stays until everything above is finished; only then is the issue free again.
 	await once("release", async () => {
 		await R(() => ctx.clearWorking(rec.id, rec.role, rec.token ?? null));
 		await R(() => ctx.release(rec.id, rec.role, rec.token ?? null));
-	});
-
-	// A closed issue is in no lane: an evaluator's pass closes it and the handoff leaves its labels alone, so
-	// needs-review would stay on finished work for good. Last of the issue's steps (after the claim is released),
-	// so an open issue is never without its lane label.
-	await once("lanes", async () => {
-		if (after.status !== "closed" || !after.labels.some((l) => l === "needs-review" || l === "needs-work")) return;
-		for (const w of statusWrites(rec.id, after, ["review", "rejected"], null)) await M(() => ctx.kataDo(w, "roundhouse"));
-		after.labels = after.labels.filter((l) => l !== "needs-review" && l !== "needs-work");
 	});
 
 	// A landing is queued for the check of the open issues tied to it (makeLandings), as a step of its own before the
@@ -2116,7 +2192,7 @@ export async function finalize(ctx, rec) {
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile, ctx.sessions) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile, ctx.sessions) : null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -2447,12 +2523,11 @@ export function supervision(p, repo) {
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────
 // A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it. It reads
-// the labels the session left, not the issue's status (issueStatus): a closed issue's hold is still a blocker, and
-// needs-work names the sending back even beside needs-review.
+// the status the session left (work, its work.status), not the issue's status now: a closed issue's hold is still a blocker.
 export const outcomeOf = (r) => r.interrupted ? "interrupted" : r.exit === -1 ? "tab closed" : r.exit ? "failed" : r.status === "closed" ? "closed"
-	: r.labels?.includes("needs-human") ? "needs-human" : r.handoff?.reported?.blocker ? "blocked"
-	: r.labels?.includes("needs-work") ? "sent back" : r.labels?.includes("needs-review") ? "to review" : "unfinished";
-const OUTCOME_TONE = { closed: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
+	: r.work === "blocked" ? "needs-human" : r.handoff?.reported?.blocker ? "blocked"
+	: r.work === "rejected" ? "sent back" : r.work === "review" ? "to review" : r.work === "approved" ? "approved" : "unfinished";
+const OUTCOME_TONE = { closed: "success", approved: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
 // A finished session's row badge: a handed-off one reads as done like a landed one, the rest as OUTCOME_TONE.
 const BADGE_TONE = { ...OUTCOME_TONE, "to review": "success" };
 // Records logged before `landed` was name it only in their notes.
@@ -3672,22 +3747,21 @@ export function makeFill(d) {
 //   merging?: Map id -> what its pull request is (the loop follows it: no slot, no session), children?: Map of a source issue's id -> its children }
 // A not-ready issue with no open blocker and no someday flag says "blocked", the word roundhouse next --queue uses (src/next.js).
 export function skipReason(issue, c) {
-	const id = issue.short_id, labels = issue.labels ?? [], has = (l) => labels.includes(l);
-	const working = labels.filter((l) => WORKING.includes(l));
-	if (issue.owner) return `owned by ${issue.owner}${working.length ? ` (${working.join(", ")})` : ""}`;
-	if (working.length) return `labelled ${working.join(", ")} with no owner`;
-	if (has("needs-human")) return "needs-human: waiting on you";
+	const id = issue.short_id, has = (l) => (issue.labels ?? []).includes(l), s = issueStatus(issue), claim = s === "building" || s === "reviewing";
+	if (issue.owner) return `owned by ${issue.owner}${claim ? ` (${s})` : ""}`;
+	if (claim) return `${s} with no owner`;
+	if (s === "blocked") return "blocked: waiting on you";
 	if (has("source")) return sourceWhy(c.children?.get(id));
-	if (has("merging")) return `merging: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
-	if (has("acceptance") && !has("needs-review")) return "acceptance criterion: its parent's evaluator checks it";
-	if (issue.metadata?.["intake.done"] == null) return "waiting for intake";
+	if (s === "approved") return `approved: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
+	if (has("acceptance")) return "acceptance criterion: its parent's evaluator checks it";
+	if (s === "triage") return "waiting for intake";
 	if (!c.ready.has(id)) {
 		const by = c.open.filter((o) => o.blocks?.some((b) => b.short_id === id)).map((o) => o.short_id);
 		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "blocked"}`;
 	}
 	if (c.gate?.block) return "main fails the check and its repair issue isn't filed yet";
 	if (c.gate?.only && c.gate.only !== id) return `main fails the check: only its repair issue ${c.gate.only} is admitted`;
-	const why = c.limit(has("needs-review") ? "evaluator" : "generator", id);
+	const why = c.limit(s === "review" ? "evaluator" : "generator", id);
 	if (why) return why;
 	if (c.paused) return "the running loop is paused (roundhouse --resume resumes it)";
 	return `no free slot (${c.slots} slot${c.slots === 1 ? "" : "s"}, ${c.inUse} in use)`;

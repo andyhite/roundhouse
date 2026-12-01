@@ -446,8 +446,8 @@ describe("main check", () => {
 		await gitIn(fx, "commit", "-q", "--allow-empty", "-m", "fix main");
 		const y = await gitIn(fx, "rev-parse", "main");
 		const kata = join(fx.dir, "fake/kata.json"), s = JSON.parse(readFileSync(kata, "utf8"));
-		// needs-human keeps admission from launching it before the check ends
-		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "open", labels: ["harness", "needs-human"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {}, ...fix0 };
+		// blocked keeps admission from launching it before the check ends
+		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "open", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, ...fix0 };
 		writeFileSync(kata, JSON.stringify(s));
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [x]: { status: "fail", at: 1 } }, broken: { sha: x, at: 1, check: "exit 1" }, repair: { sha: x, issue: "fix0" } }));
@@ -479,8 +479,8 @@ describe("publish pr: main", () => {
 	const URL = "https://github.com/o/r.git";
 	// limits.infra: the fake agent of a launched g1 ends at once (exit 99), which a default loop drains on after three
 	const fixture = async (config = {}) => { const fx = await harnessFixture({ publish: "pr", limits: { infra: 1000 }, ...config }); fx.r.remote("origin", URL); return fx; };
-	// kata's create answers fix1 (test/fake-loop-kata.js); needs-human keeps admission from launching it
-	const seedRepair = (fx) => setKata(fx, (s) => { s.issues.fix1 = { short_id: "fix1", title: "Fix main", status: "open", labels: ["harness", "needs-human"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } }; });
+	// kata's create answers fix1 (test/fake-loop-kata.js); blocked keeps admission from launching it
+	const seedRepair = (fx) => setKata(fx, (s) => { s.issues.fix1 = { short_id: "fix1", title: "Fix main", status: "open", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" } }; });
 	const mainOf = (fx) => gitIn(fx, "rev-parse", "main");
 	const remoteAt = (fx, sha) => fx.r.remoteBranch("origin", "main", sha);
 	// a commit GitHub's main has that local main lacks (a pull request merged on the remote, by anyone)
@@ -632,7 +632,7 @@ describe("published", () => {
 		await gitIn(fx, "branch", "roundhouse/g1", sha); // all of it in main, as after a publish (or a fast-forward to main)
 		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
 		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
-		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: ["needs-review"], metadata: { "work.branch": "roundhouse/g1" }, children }));
+		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], metadata: { "work.status": "review", "work.branch": "roundhouse/g1" }, children }));
 		return sha;
 	};
 
@@ -653,13 +653,13 @@ describe("published", () => {
 		const fx = await fixture();
 		await published(fx, [{ short_id: "a1", status: "closed" }, { short_id: "a2", status: "open" }]);
 		const loop = startLoop(fx);
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human") && fx.issue().owner === null);
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked" && fx.issue().owner === null);
 		expect(fx.issue().comments.at(-1).body).toContain("roundhouse/g1 is in main, published at");
 		expect(fx.issue().comments.at(-1).body).toContain("but acceptance a2 is still open. No evaluator is launched to re-verify a commit main already has.");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
-		expect(fx.issue()).toMatchObject({ status: "open", labels: ["needs-review", "needs-human"] });
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.status_before": "rejected", "work.attention": "needs-human" } });
 	}, 60_000);
 });
 
@@ -668,9 +668,9 @@ describe("published", () => {
 describe("pull requests", () => {
 	const URL = "https://github.com/o/r/pull/7";
 	const open = (over = {}) => ({ state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", reviewRequests: [], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }], mergeCommit: null, ...over });
-	// g1's branch, one commit past main, that roundhouse merge submitted as pull request #7 (its record), g1 labelled
-	// `labels`; `children` are acceptance entries under it. gh answers gh.view (a test changes it) and logs each call.
-	const submitted = async (fx, labels, { children = [], view = open() } = {}) => {
+	// g1's branch, one commit past main, that roundhouse merge submitted as pull request #7 (its record), g1 at work.status
+	// `status`; `children` are acceptance entries under it. gh answers gh.view (a test changes it) and logs each call.
+	const submitted = async (fx, status, { children = [], view = open() } = {}) => {
 		await gitIn(fx, "checkout", "-q", "-b", "roundhouse/g1");
 		writeFileSync(join(fx.repo, "work.txt"), "work\n");
 		await gitIn(fx, "commit", "-qam", "work");
@@ -680,7 +680,7 @@ describe("pull requests", () => {
 		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
 		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha } }));
 		setKata(fx, (s) => {
-			Object.assign(s.issues.g1, { labels, metadata: { "intake.done": "done", "work.branch": "roundhouse/g1" } });
+			Object.assign(s.issues.g1, { labels: [], metadata: { "intake.done": "done", "work.branch": "roundhouse/g1", "work.status": status } });
 			for (const id of children) s.issues[id] = { short_id: id, title: `Entry ${id}`, status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
 		});
 		const gh = { view };
@@ -698,21 +698,22 @@ describe("pull requests", () => {
 	};
 	const writes = (fx) => fx.lines("kata.log").filter((l) => /^(label|close|comment|meta|claim|reopen|unassign|edit|create) /.test(l));
 	const countersOf = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")); } catch { return {}; } };
+	const statusMoves = (fx) => fx.lines("kata.log").filter((l) => l.startsWith("meta set g1 work.status "));
 
 	test("a restarted loop follows a merging issue from kata and the records alone, and closes it once merged: main fast-forwarded, acceptance and issue closed with the pull request, worktree and branch removed", async () => {
 		const fx = await fixture();
-		const { sha, gh } = await submitted(fx, ["merging"], { children: ["a1"] });
+		const { sha, gh } = await submitted(fx, "approved", { children: ["a1"] });
 		await gitIn(fx, "worktree", "add", "-q", "--detach", join(fx.repo, ".worktrees/g1"), "roundhouse/g1"); // the evaluator's, kept while open
 		let loop = startLoop(fx);
-		const s = await until(fx, "g1 shown merging", (s) => s.merging?.[0]?.state === "checks running");
+		const s = await until(fx, "g1 shown following its pull request", (s) => s.merging?.[0]?.state === "checks running");
 		expect(s.merging[0]).toMatchObject({ id: "g1", pr: { number: 7, url: URL } });
 		expect(s.active).toEqual([]); // no slot
 		loop.stop();
 		expect(await exited(fx, loop, "the first loop to exit")).toBe(0);
-		expect(fx.issue()).toMatchObject({ status: "open", labels: ["merging"] });
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "approved" } });
 
 		const m = merged(fx, sha, gh);
-		loop = startLoop(fx); // no run records: only kata's merging label and published/<sha>.json
+		loop = startLoop(fx); // no run records: only kata's approved status and published/<sha>.json
 		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
 		await waitFor(fx, "the landing in the feed", () => loop.out.includes("pull request #7 (https://github.com/o/r/pull/7) merged: main is at ffffffff and g1 is closed"));
 		loop.stop();
@@ -721,6 +722,7 @@ describe("pull requests", () => {
 		expect(await gitIn(fx, "rev-parse", "main")).toBe(m);
 		expect(fx.lines("kata.log").find((l) => l.startsWith("close a1"))).toStartWith(`close a1 --done --commit ${sha} --pr ${URL} -m roundhouse: the evaluator verified this at ${sha}`);
 		expect(fx.lines("kata.log").find((l) => l.startsWith("close g1"))).toStartWith(`close g1 --done --commit ${sha} --pr ${URL} -m roundhouse: pull request #7 (${URL}) merged roundhouse/g1`);
+		expect(fx.issue().metadata["work.status"]).toBe("approved"); // closed keeps approved
 		expect(fx.issue().labels).toEqual([]);
 		expect(existsSync(join(fx.repo, ".worktrees/g1"))).toBe(false);
 		expect(fx.r.refs.has("roundhouse/g1")).toBe(false);
@@ -730,7 +732,7 @@ describe("pull requests", () => {
 
 	test("a pull request waiting for approval for hours holds no slot, files nothing and notifies once; approved and merged, it closes on the next round", async () => {
 		const fx = await fixture({ notify: NOTIFY_LOG });
-		const { sha, gh } = await submitted(fx, ["merging"], { view: open({ reviewDecision: "REVIEW_REQUIRED", reviewRequests: [{ __typename: "User", login: "alice" }], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] }) });
+		const { sha, gh } = await submitted(fx, "approved", { view: open({ reviewDecision: "REVIEW_REQUIRED", reviewRequests: [{ __typename: "User", login: "alice" }], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] }) });
 		const loop = startLoop(fx);
 		const s = await until(fx, "g1 waiting for review", (s) => s.merging?.[0]?.state === "waiting for review");
 		expect(s.merging[0]).toMatchObject({ id: "g1", pr: { number: 7, url: URL }, approvers: ["alice"] });
@@ -742,7 +744,7 @@ describe("pull requests", () => {
 		const before = writes(fx).length, reviewed = () => fx.lines("hook.log").filter((l) => l.includes("waits for review")).length;
 		await fx.assertQuiet(120, "a kata write or a second review notice", () => writes(fx).length === before && reviewed() <= 1);
 		expect(reviewed()).toBe(1);
-		expect(fx.issue()).toMatchObject({ status: "open", labels: ["merging"] });
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "approved" } });
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 
 		merged(fx, sha, gh); // approved, and auto-merge merged it
@@ -755,33 +757,33 @@ describe("pull requests", () => {
 
 	test("failed checks send it back for work with each check's name and link and count a failed round toward limits.rounds", async () => {
 		const fx = await fixture({ limits: { rounds: 1 } });
-		const { sha } = await submitted(fx, ["merging"], { view: open({ statusCheckRollup: [
+		const { sha } = await submitted(fx, "approved", { view: open({ statusCheckRollup: [
 			{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci.example/1" },
 			{ __typename: "StatusContext", context: "lint", state: "ERROR", targetUrl: "https://ci.example/2" },
 			{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
 		] }) });
 		const loop = startLoop(fx);
-		await waitFor(fx, "g1 back for work", () => fx.issue().labels.includes("needs-work"));
+		await waitFor(fx, "g1 back for work", () => (fx.issue().comments ?? []).some((c) => c.body.includes("its checks failed")));
 		const back = fx.issue().comments.find((c) => c.body.includes("its checks failed")).body;
 		expect(back).toContain("- test: https://ci.example/1\n- lint: https://ci.example/2\n");
 		expect(back).not.toContain("build");
 		expect(back).toContain("This counts as a failed round (limits.rounds).");
 		expect(countersOf(fx).rounds.g1).toBe(1);
 		// one round is limits.rounds here: the generator isn't launched again, you are asked
-		await waitFor(fx, "the escalation", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		expect(fx.issue().comments.at(-1).body).toContain("1 evaluation rounds sent g1 back for work");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.issue().labels).not.toContain("merging");
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "blocked", "work.status_before": "rejected", "work.attention": "needs-human" });
 		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "failed" });
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 	}, 60_000);
 
 	test("a conflict sends it back to be rebased, not counted as a failed round", async () => {
 		const fx = await fixture({ limits: { rounds: 1 } });
-		const { sha } = await submitted(fx, ["merging"], { view: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
+		const { sha } = await submitted(fx, "approved", { view: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
 		const loop = startLoop(fx);
-		await waitFor(fx, "g1 back for work", () => fx.issue().labels.includes("needs-work"));
+		await waitFor(fx, "g1 back for work", () => (fx.issue().comments ?? []).some((c) => c.body.includes("it conflicts with main")));
 		expect(fx.issue().comments.at(-1).body).toContain(`can't merge: it conflicts with main. Rebase roundhouse/g1 onto main`);
 		expect(fx.issue().comments.at(-1).body).toContain("This isn't a failed round.");
 		// with limits.rounds 1 the generator still runs: the round wasn't counted
@@ -795,55 +797,56 @@ describe("pull requests", () => {
 
 	test("closed without merging asks you a plain question", async () => {
 		const fx = await fixture();
-		const { sha } = await submitted(fx, ["merging"], { view: open({ state: "CLOSED" }) });
+		const { sha } = await submitted(fx, "approved", { view: open({ state: "CLOSED" }) });
 		const loop = startLoop(fx);
-		await waitFor(fx, "the question", () => fx.issue().labels.includes("needs-human"));
+		await waitFor(fx, "the question", () => fx.issue().metadata["work.status"] === "blocked" && fx.issue().metadata["work.attention"] === "needs-human");
 		expect(fx.issue().comments.at(-1).body).toBe(`roundhouse: pull request #7 (${URL}) was closed without merging, so roundhouse/g1 isn't on main: should it be reworked and submitted again, or should g1 be closed?`);
-		await waitFor(fx, "merging off", () => !fx.issue().labels.includes("merging"));
+		expect(fx.issue().metadata["work.status_before"]).toBe("ready");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "closed" });
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 	}, 60_000);
 
-	test("an issue for review whose branch head was submitted goes to merging with no evaluator, and --dry-run says why", async () => {
+	test("an issue for review whose branch head was submitted goes to approved with no evaluator, and --dry-run says why", async () => {
 		const fx = await fixture();
-		await submitted(fx, ["needs-review"]);
+		await submitted(fx, "review");
 		const dry = JSON.parse((await cli(fx, ["--dry-run", "--json"], 30_000)).out);
 		expect(dry.launch).toEqual([]);
-		expect(dry.skipped).toEqual([{ id: "g1", title: "Issue one", why: `roundhouse/g1 was submitted as pull request #7 (${URL}): the loop puts it in merging and follows it, without another evaluator` }]);
+		expect(dry.skipped).toEqual([{ id: "g1", title: "Issue one", why: `roundhouse/g1 was submitted as pull request #7 (${URL}): the loop moves it to approved and follows it, without another evaluator` }]);
 		const loop = startLoop(fx);
-		await waitFor(fx, "g1 merging", () => fx.issue().labels.join() === "merging");
+		await waitFor(fx, "g1 approved", () => fx.issue().metadata["work.status"] === "approved");
 		await until(fx, "g1 on the board", (s) => s.merging?.[0]?.state === "checks running");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 		const again = JSON.parse((await cli(fx, ["--dry-run", "--json"], 30_000)).out);
-		expect(again.skipped).toEqual([{ id: "g1", title: "Issue one", why: `merging: pull request #7 (${URL}), submitted 2026-01-02T00:00:00Z; the loop follows it each round, in no slot` }]);
+		expect(again.skipped).toEqual([{ id: "g1", title: "Issue one", why: expect.stringContaining(`approved: pull request #7 (${URL})`) }]);
 	}, 60_000);
 
-	// adopted and followed in one round: the follow reads the issue as the adoption left it (merging), so it goes back
-	// in that round, with the writes the loop makes for an issue it found merging
+	// adopted and followed in one round: the follow reads the issue as the adoption left it (approved), so it goes back
+	// in that round
 	test("an adopted pull request that conflicts goes back for work in the same round", async () => {
 		const fx = await fixture();
-		await submitted(fx, ["needs-review"], { view: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
+		await submitted(fx, "review", { view: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
 		const loop = startLoop(fx);
-		await waitFor(fx, "g1 back for work", () => fx.issue().labels.join() === "needs-work");
+		await waitFor(fx, "g1 back for work", () => fx.issue().metadata["work.status"] === "rejected");
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(writes(fx).filter((l) => l.startsWith("label ")).map((l) => l.replace(/ --comment .*/s, " --comment …"))).toEqual(["label add g1 merging", "label rm g1 needs-review", "label add g1 needs-work --comment …", "label rm g1 merging"]);
+		expect(statusMoves(fx)).toEqual(["meta set g1 work.status approved --if-value review", "meta set g1 work.status rejected --if-value approved"]);
 		expect(loop.out).not.toContain("tried again next round");
 	}, 60_000);
 
 	test("an adopted pull request closed unmerged asks you in the same round", async () => {
 		const fx = await fixture();
-		await submitted(fx, ["needs-review"], { view: open({ state: "CLOSED" }) });
+		await submitted(fx, "review", { view: open({ state: "CLOSED" }) });
 		const loop = startLoop(fx);
-		await waitFor(fx, "the question, merging off", () => fx.issue().labels.join() === "needs-human");
+		await waitFor(fx, "the question", () => fx.issue().metadata["work.status"] === "blocked");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(writes(fx).filter((l) => l.startsWith("label ")).map((l) => l.replace(/ --comment .*/s, " --comment …"))).toEqual(["label add g1 merging", "label rm g1 needs-review", "label add g1 needs-human --comment …", "label rm g1 merging"]);
+		expect(statusMoves(fx)).toEqual(["meta set g1 work.status approved --if-value review", "meta set g1 work.status blocked --if-value approved"]);
+		expect(fx.issue().metadata).toMatchObject({ "work.status_before": "ready", "work.attention": "needs-human" });
 		expect(loop.out).not.toContain("tried again next round");
 	}, 60_000);
 });
@@ -859,7 +862,7 @@ describe("after a landing", () => {
 		const sha = await gitIn(fx, "rev-parse", "main");
 		await gitIn(fx, "branch", "roundhouse/g1", sha);
 		setKata(fx, (s) => {
-			Object.assign(s.issues.g1, { labels: ["needs-review"], body: "Rename the check to bun test/check.js.", metadata: { ...s.issues.g1.metadata, "work.branch": "roundhouse/g1" } });
+			Object.assign(s.issues.g1, { labels: [], body: "Rename the check to bun test/check.js.", metadata: { ...s.issues.g1.metadata, "work.status": "review", "work.branch": "roundhouse/g1" } });
 			for (const i of issues) s.issues[i.short_id] = i;
 			change(s);
 		});
@@ -976,7 +979,7 @@ describe("after a landing", () => {
 		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1 · updated none · told the sessions on d1`);
 		const note = `roundhouse: g1 (Issue one) landed at ${sha.slice(0, 12)}, and what it delivered changes this issue's plan: g1 made the check bun test/check.js.\n\nIts body would become:\n\nRun bun test/check.js.`;
 		expect(readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text)).toEqual([note]);
-		expect(kataIssue(fx, "d1")).toMatchObject({ body: "The plan for d1.", labels: expect.arrayContaining(["generating"]) });
+		expect(kataIssue(fx, "d1")).toMatchObject({ body: "The plan for d1.", metadata: { "work.status": "building" } });
 		expect(kataIssue(fx, "d1").comments).toEqual([expect.objectContaining({ author: "roundhouse", body: `${note}\n\nA session is working on this issue now, so its text isn't edited under it: this note went to that session's inbox.` })]);
 		expect(fx.count("kata.log", /^edit d1\b/)).toBe(0);
 		loop.stop();
@@ -992,12 +995,12 @@ describe("after a landing", () => {
 		await land(fx, loop);
 		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
 		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1 · updated none · asks you whether d1 is done`);
-		expect(kataIssue(fx, "d1")).toMatchObject({ status: "open", body: "The plan for d1.", labels: ["needs-human"] });
+		expect(kataIssue(fx, "d1")).toMatchObject({ status: "open", body: "The plan for d1.", metadata: { "work.status": "blocked", "work.attention": "needs-human" } });
 		expect(kataIssue(fx, "d1").comments.at(-1)).toMatchObject({ author: "roundhouse",
 			body: `roundhouse: g1 (Issue one) landed at ${sha.slice(0, 12)}, and it looks to have delivered this issue's work already: g1 also renamed the check everywhere d1 asks for.\n\nIs this issue done? It stays open: close it if so, or reply with what is left to build.` });
 		expect((await cli(fx, ["waiting"])).out).toContain("d1");
 		expect((await cli(fx, ["reply", "d1", "-m", "Not done: the docs still say bun test."])).code).toBe(0);
-		expect(kataIssue(fx, "d1").labels).not.toContain("needs-human");
+		expect(kataIssue(fx, "d1").metadata).toMatchObject({ "work.status": "ready", "work.attention": "ok" });
 		loop.handle.resume();
 		await waitFor(fx, "d1's generator, back in the queue", () => existsSync(fx.f("omp-d1.started")));
 		loop.stop();

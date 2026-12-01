@@ -53,7 +53,8 @@
 // follows the pull request from there (src/loop.js followPulls) and rewrites the record's push once it ends.
 // publish and publishMethod in main's copy are checked as readConfig checks them (publishProblem).
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
-// run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the evaluating issue `kata list` shows
+// run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
+// evaluator hands off with verdict pass before it merges)
 // with work.branch <branch>; a human's run has none of these checks.
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
 // checks.timeout, 3000 with the default 1200: the holder's whole check, including its own wait for the verification slot). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
@@ -80,7 +81,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { CHECKS, committedChecks, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId, statusUnderHold } from "./core.js";
+import { CHECKS, committedChecks, issueStatus, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
 import { fileLock, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -162,19 +163,19 @@ export function startMerge({ argv, cwd = process.cwd(), env = process.env, run =
 	return handle;
 }
 
-// The short_id of the issue labelled evaluating whose work.branch is branch in kata's `list --json` (an array, or
-// { issues }), or null.
+// The short_id of the approved issue (work.status: an evaluator's pass, handed off before it merges) whose work.branch
+// is branch in kata's `list --json` (an array, or { issues }), or null.
 const ownerOf = (text, branch) => {
 	try {
 		const list = JSON.parse(text);
-		return (Array.isArray(list) ? list : list.issues).find((i) => statusUnderHold(i) === "reviewing" && i.metadata?.["work.branch"] === branch)?.short_id ?? null;
+		return (Array.isArray(list) ? list : list.issues).find((i) => issueStatus(i) === "approved" && i.metadata?.["work.branch"] === branch)?.short_id ?? null;
 	} catch { return null; }
 };
-// The issue in kata's `list --json` whose work.branch is branch (an evaluating one first), or null.
+// The issue in kata's `list --json` whose work.branch is branch (an approved one first), or null.
 const issueOf = (text, branch) => {
 	try {
 		const list = JSON.parse(text), mine = (Array.isArray(list) ? list : list.issues).filter((i) => i.metadata?.["work.branch"] === branch);
-		return mine.find((i) => statusUnderHold(i) === "reviewing") ?? mine[0] ?? null;
+		return mine.find((i) => issueStatus(i) === "approved") ?? mine[0] ?? null;
 	} catch { return null; }
 };
 
@@ -221,7 +222,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (branch === "main") { stderr("Stopping: branch must not be main."); quit(2); }
 	// A session the loop manages publishes only as the evaluator of an issue that owns this branch. The omp extension
 	// refuses a typed generator merge, but it can't see inside sh -c or eval, so the rule lives here, where every route
-	// ends. KATA_AUTHOR and labels are the session's own to set, so the run record the loop wrote for ROUNDHOUSE_SESSION
+	// ends. KATA_AUTHOR and work.status are the session's own to set, so the run record the loop wrote for ROUNDHOUSE_SESSION
 	// must also say evaluator, of the issue that owns the branch. Not a sandbox: a session can still run git by hand, and
 	// run records are plain files any process of the same user can write. Unmanaged (human) runs skip it.
 	const found = up(await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: start, env }));
@@ -229,7 +230,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const common = found.out, root = dirname(common);
 	if (env.ROUNDHOUSE_MANAGED === "1") {
 		const author = env.KATA_AUTHOR ?? "";
-		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.`); quit(1); }
+		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, then call the handoff tool, which hands the issue over for review.`); quit(1); }
 		const session = env.ROUNDHOUSE_SESSION ?? "";
 		if (!session) { stderr("Stopping: ROUNDHOUSE_MANAGED=1 but ROUNDHOUSE_SESSION is not set, so there is no run record to check; main untouched."); quit(1); }
 		const runId = sessionRunId(session);
@@ -237,9 +238,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (!rec || rec.session !== session) { stderr(`Stopping: no readable run record for ROUNDHOUSE_SESSION ${session} in ${join(common, "roundhouse/runs")}; main untouched.`); quit(1); }
 		if (rec.role !== "evaluator") { stderr(`Stopping: the run record for ${session} says role '${rec.role}', not evaluator; main untouched.`); quit(1); }
 		const issues = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
-		if (issues.code) { if (issues.err) stderr(issues.err); stderr(`Stopping: can't read kata to check that an evaluating issue owns ${branch}; main untouched.`); quit(1); }
+		if (issues.code) { if (issues.err) stderr(issues.err); stderr(`Stopping: can't read kata to check that an approved issue owns ${branch}; main untouched.`); quit(1); }
 		const owner = ownerOf(issues.out, branch);
-		if (!owner) { stderr(`Stopping: no issue labelled evaluating has work.branch ${branch}; main untouched.`); quit(1); }
+		if (!owner) { stderr(`Stopping: no issue with work.status approved has work.branch ${branch}: an evaluator hands off with verdict pass (the handoff tool) before it merges; main untouched.`); quit(1); }
 		if (owner !== rec.id) { stderr(`Stopping: the run record for ${session} is for issue ${rec.id}, but ${branch} belongs to ${owner}; main untouched.`); quit(1); }
 	}
 

@@ -1,20 +1,21 @@
 // roundhouse next: prints the role and kata issue the next build session takes, such as "evaluator 4xr6", or
 // nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
-// Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones
-// labelled generating/evaluating, merging ones (a submitted pull request the loop follows), ones intake hasn't
-// passed yet (no intake.done meta) and source ones (a tracker ticket's mirror: planned into child issues, never built) are skipped.
-// kata's project is the one bound at the cwd.
+// Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones a session holds
+// (work.status building or reviewing), approved ones (published or a submitted pull request the loop follows), ones
+// intake hasn't admitted (triage), blocked ones and source ones (a tracker ticket's mirror: planned into child issues,
+// never built) are skipped. kata's project is the one bound at the cwd.
 // --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
 // --only <id> asks what comes next for that one issue (the loop, between sessions);
-//   owned and generating/evaluating issues are skipped for it too.
-// --claim takes the pick atomically (kata claim --if-unowned as that role, lane label,
-// work.attention ok) and prints it. If another session claimed it first, or its setup failed and it was
-// released, the next eligible issue is tried (exit 1 only if none was claimed and a setup failed; a release
+//   owned and building/reviewing issues are skipped for it too.
+// --claim takes the pick atomically (kata claim --if-unowned as that role, work.run, work.status building or
+// reviewing on the condition that it is still what was picked, work.attention ok) and prints it. If another session
+// claimed it first, or its status moved since it was read (a lost race: the claim is given back), or its setup failed
+// and it was released, the next eligible issue is tried (exit 1 only if none was claimed and a setup failed; a release
 // that fails stops at once, exit 1); any other kata error exits 1. Without --claim nothing changes. The loop picks without
 // --claim, then claims its pick with --only <id> --role <role> --run <token>: the token (work.run) is
 // one it saved first, so a crash mid-claim can be told from someone else's claim. --role (with --claim) skips picks of the other role.
-// --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, no
-// generating/evaluating label): --dry-run, for a dead loop's claim its startup recovery will release.
+// --released <id> (repeatable) picks as if that issue's claim were already given back (no owner, its claim's status
+// released: core releasedRow): --dry-run, for a dead loop's claim its startup recovery will release.
 // --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue tab):
 // {"ready": [{role, id, title, priority}], "notReady": [{id, title, priority, why}]}. ready is the order the picks
 // above come from (picks); notReady, in the same order, is the open issues no role would pick yet and why
@@ -25,7 +26,7 @@
 // fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
 import { randomUUID } from "node:crypto";
 import { runCommand } from "./command.js";
-import { issueStatus, sourceWhy, statusUnderHold, statusWrites } from "./core.js";
+import { issueStatus, releasedRow, sourceWhy, statusWrites } from "./core.js";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
 
@@ -34,18 +35,17 @@ const issues = (v) => (Array.isArray(v) ? v : v.issues);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // The pick order, the one both the picks and --queue use: highest priority first (none set: last), then issues
 // for review, then the oldest.
-// a source issue has no status (it's never built), so its labels rank it, as they hold it below
-const review = (i) => ((lab(i, "source") ? lab(i, "needs-review") : statusUnderHold(i) === "review") ? 0 : 1);
+const review = (i) => (issueStatus(i) === "review" ? 0 : 1);
 const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || review(a) - review(b) || cmp(a.created_at ?? "", b.created_at ?? "");
 
 // kata ready's issues -> every pick in order, [{role, id, title, priority}]; acceptance entries (status null) are never picked.
 export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
 	return issues(ready)
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
-		.map((i) => (released.includes(i.short_id) ? { ...i, owner: null, labels: (i.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : i))
-		.filter((i) => i.owner == null && ["review", "rejected", "ready"].includes(statusUnderHold(i)))
+		.map((i) => (released.includes(i.short_id) ? releasedRow(i) : i))
+		.filter((i) => i.owner == null && ["review", "rejected", "ready"].includes(issueStatus(i)))
 		.sort(rank)
-		.map((i) => ({ role: statusUnderHold(i) === "review" ? "evaluator" : "generator", id: i.short_id, title: i.title ?? null, priority: i.priority ?? null }));
+		.map((i) => ({ role: issueStatus(i) === "review" ? "evaluator" : "generator", id: i.short_id, title: i.title ?? null, priority: i.priority ?? null }));
 }
 
 // kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC); children: Map of a
@@ -61,8 +61,8 @@ export function queue(ready, open, { today, children = new Map(), ...opts }) {
 		return by.length ? `blocked by ${by.join(", ")}` : "blocked";
 	};
 	const notReady = issues(open)
-		// a source issue has no status (it's never built), so its hold is read off its needs-human label
-		.filter((i) => !picked.has(i.short_id) && i.owner == null && (lab(i, "source") ? !lab(i, "needs-human") : ["triage", "ready", "review", "rejected"].includes(issueStatus(i))))
+		// a source issue has no status (it's never built): it waits on you while its work.attention says so
+		.filter((i) => !picked.has(i.short_id) && i.owner == null && (lab(i, "source") ? i.metadata?.["work.attention"] !== "needs-human" : ["triage", "ready", "review", "rejected"].includes(issueStatus(i))))
 		.sort(rank)
 		.map((i) => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: why(i) }));
 	return { ready: q, notReady };
@@ -98,7 +98,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	};
 	let ready, listed;
 	try {
-		ready = await json("ready", "--no-label", "needs-human", "--limit", "0", "--json");
+		ready = await json("ready", "--limit", "0", "--json");
 		if (listing) {
 			const open = await json("list", "--limit", "0", "--json");
 			const children = new Map();
@@ -118,28 +118,33 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	let failed = false; // a candidate's setup failed and was released: exit 1 only if no later one is claimed
 	for (const { role: r, id } of ready) {
 		const as = (...a) => kata("--as", r, ...a);
-		const shown = listed.find((i) => i.short_id === id), row = released.includes(id) ? { ...shown, labels: (shown.labels ?? []).filter((l) => l !== "generating" && l !== "evaluating") } : shown; // as picks saw it
+		const shown = listed.find((i) => i.short_id === id), row = released.includes(id) ? releasedRow(shown) : shown; // as picks saw it
 		const [from, to] = r === "evaluator" ? ["review", "reviewing"] : [["ready", "rejected"], "building"];
 		let claimed;
-		try { claimed = statusWrites(id, row, from, to); } catch (e) { if (e.lost) continue; throw e; } // moved since kata ready: as a lost claim
+		try { claimed = statusWrites(id, row, from, to, { by: r }); } catch (e) { if (e.lost) continue; throw e; } // moved since kata ready: as a lost claim
 		const c = await as("claim", id, "--if-unowned");
 		// kata exits 5 when the issue already has an owner: another session got there first.
 		if (c.code === 5) continue;
 		if (c.code) { stderr(`kata claim ${id} failed (${c.code}): ${[c.out, c.err].filter(Boolean).join("\n")}`); return 1; }
 		// work.run is this claim's token: a later claim by the same actor gets a different one. A failed step's
-		// stderr says why the setup failed, so it goes out before the release (label rm and unassign stay quiet).
-		let set = true;
+		// stderr says why the setup failed, so it goes out before the release (unassign stays quiet). The status move
+		// is conditional: refused (kata's 5), the issue moved since it was read, so the claim is given back and nothing
+		// more is written.
+		let set = true, moved = false, lost = false;
 		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ...claimed, ["meta", "set", id, "work.attention", "ok"]]) {
 			const s = await as(...a);
+			if (s.code === 5 && a[3] === "work.status") { lost = true; set = false; break; }
 			if (s.code) { if (s.err?.trim()) stderr(s.err.trimEnd()); set = false; break; }
+			if (a[3] === "work.status") moved = true;
 		}
 		if (set) { stdout(`${r} ${id}`); return 0; }
-		// Claimed but not set up: hand the issue back so it isn't stranded.
-		for (const a of statusWrites(id, { ...row, labels: [...(row.labels ?? []), to === "reviewing" ? "evaluating" : "generating"] }, to, undefined)) await as(...a);
+		// Claimed but not set up: hand the issue back so it isn't stranded, its status back to what it was picked in.
+		if (moved) for (const a of statusWrites(id, { ...row, metadata: { ...row.metadata, "work.status": to } }, to, issueStatus(row), { by: r })) await as(...a);
 		if ((await as("unassign", id, "--expect-owner", r)).code) {
 			stderr(`Claimed ${id} as ${r} but could not finish setup or release it; run: kata --as ${r} unassign ${id} --expect-owner ${r}`);
 			return 1;
 		}
+		if (lost) { stderr(`${id} moved while it was being claimed: another session got there first; released it.`); continue; }
 		stderr(`Setup of ${id} failed after claiming; released it.`);
 		failed = true;
 	}

@@ -1,7 +1,7 @@
 // Child-process tests of roundhouse's shutdown glue: the real bin, loop, core and one-shot
 // run in a scratch git repo against fake kata, tern, omp and caffeinate (test/loop-fixture.js).
 // A session is a tab: the loop runs `tern new … -- env … omp …`, the fake tern (a shell script) starts that command as a
-// child in the tab's directory, and the fake omp records itself, waits for release-<id>, labels the issue needs-review
+// child in the tab's directory, and the fake omp records itself, waits for release-<id>, sets the issue to review
 // and exits; its status lands in exited-<block>, which `tern wait` reports. Nothing is typed into a tab.
 // Nothing here touches the live loop, kata, tern or defaults.
 // Only what a process shows is tested here, and each test says what in a `// process: ` line directly above it
@@ -46,6 +46,22 @@ test("an issue goes from generator to evaluator to merged on main, and --stop dr
 	expect(existsSync(fx.lockDir)).toBe(false);
 }, 60_000);
 
+// process: the same real loop and evaluator, on an issue filed with no status: kata.log is what the statuses' writes show
+test("an issue filed with no status goes triage, ready, building, review, reviewing, approved, and no lane label is ever written", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g1.metadata = {}; });
+	writeFileSync(fx.f("land-g1"), "");
+	fx.release();
+	const loop = startLoop(fx);
+	await waitFor(fx, "g1 closed by its evaluator", () => fx.issue().status === "closed");
+	await waitFor(fx, "the evaluator's run finalized", () => fx.jsonl().some((r) => r.role === "evaluator"));
+	const statuses = fx.lines("kata.log").map((l) => /meta set g1 work\.status (\w+)/.exec(l)?.[1]).filter(Boolean);
+	expect([...new Set(statuses)]).toEqual(["triage", "ready", "building", "review", "reviewing", "approved"]);
+	expect(fx.count("kata.log", /\blabel (add|rm)\b.*\b(needs-human|generating|evaluating|needs-review|needs-work|merging)\b/)).toBe(0);
+	expect((await cli(fx, ["--stop"])).code).toBe(0);
+	expect(await exited(fx, loop, "the loop to drain and exit")).toBe(0);
+}, 60_000);
+
 // ── drain: the loop outlives the running agent, then finalizes it and exits ─────────────────
 describe("graceful shutdown", () => {
 	// process: `roundhouse --stop` SIGTERMs the loop under the bin/roundhouse wrapper through the lock's pid, and the loop (a real process) drains
@@ -65,15 +81,15 @@ describe("graceful shutdown", () => {
 		expect(existsSync(fx.lockDir)).toBe(true);
 		expect(fx.jsonl()).toHaveLength(0);
 
-		fx.release(); // the agent ends: it marks g1 needs-review, which an undrained loop would hand to an evaluator
+		fx.release(); // the agent ends: it sets g1 to review, which an undrained loop would hand to an evaluator
 		expect(await exited(fx, loop, "the loop to exit after the agent ended")).toBe(0);
 
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: 0, labels: ["needs-review"] }]);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: 0, work: "review" }]);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(existsSync(fx.f("omp-g1.started")) && !readdirSync(fx.f(".")).some((n) => /^omp-.*\.started$/.test(n) && n !== "omp-g1.started")).toBe(true);
-		expect(fx.issue()).toMatchObject({ owner: null, labels: ["needs-review"] });
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "review" } });
 		expect(fx.records()).toEqual([]);
 		expect(existsSync(fx.lockDir)).toBe(false);
 	}, 60_000);
@@ -141,7 +157,7 @@ describe("graceful shutdown", () => {
 		// The first run (the killed loop's) marks .main-check with an untracked file and sleeps; on SIGTERM it says whether
 		// that file is still there, which a reset (git clean) of .main-check under it would have removed. The next run passes.
 		const fx = await fixture({ check: `if [ -e "$FAKE_DIR/old-started" ]; then touch "$FAKE_DIR/new-started"; exit 0; fi; touch "$FAKE_DIR/old-started" built-here; trap 'if [ -e built-here ]; then echo intact; else echo reset; fi > "$FAKE_DIR/old-ended"; exit 143' TERM; sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; }); // nothing to launch: the first loop only checks main
+		setKata(fx, (s) => { Object.assign(s.issues.g1.metadata, { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }); }); // nothing to launch: the first loop only checks main
 		// Not fx.loop(): its bun --no-orphans would pass the flag down to the loop's verify, which then dies with the loop,
 		// as a loop the plugin starts doesn't. What this loop leaves running is killed by the fixture's path below.
 		const first = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "run", "--session", "pane", "--slots", "1"], { cwd: fx.repo, env: fx.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
@@ -220,7 +236,7 @@ describe("files shared between processes", () => {
 		expect(await child.exited).toBe(0);
 		const g1 = fx.issue();
 		expect(g1.labels.length).toBe(200);
-		expect(Object.keys(g1.metadata).length).toBe(201); // intake.done and m0..m199
+		expect(Object.keys(g1.metadata).length).toBe(202); // intake.done, work.status and m0..m199
 	}, 30_000);
 });
 
@@ -636,7 +652,7 @@ describe("reply", () => {
 	// process: the real bin/roundhouse with a real terminal (a pty) on its stdin, which a reply without -m would sit reading
 	test("reply without -m on a terminal exits with the usage line instead of waiting for input, posting nothing", async () => {
 		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
+		setKata(fx, (s) => { Object.assign(s.issues.g1.metadata, { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }); });
 		let out = "";
 		const dec = new TextDecoder();
 		const p = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "reply", "g1"], { cwd: fx.repo, env: fx.env, terminal: { cols: 200, rows: 24, data(_, d) { out += dec.decode(d, { stream: true }); } } });
@@ -644,7 +660,7 @@ describe("reply", () => {
 		expect(await within(p.exited, 10_000, "roundhouse reply g1 on a terminal")).toBe(2);
 		await waitFor(fx, "its output", () => out.includes("usage: roundhouse reply <id> [--budget <usd>] [-m <text>]")); // the pty's output can trail the exit
 		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
-		expect(fx.issue().labels).toEqual(["needs-human"]);
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
 	}, 30_000);
 });
 
