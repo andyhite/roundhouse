@@ -10,6 +10,18 @@ An issue's text becomes a session's instructions. The prompt hands each session 
 - **What isn't filtered.** Comments and acceptance children on an admitted issue, whoever wrote them. Failed criteria are read from the acceptance children's status and the evaluator's comments on them, not from whoever commented last.
 - **`.git/roundhouse/` is trusted as yours.** Everything in it (run records, each session's inbox, cost and state files, locks, proposals, the verify key and its signed results) is believed as written, and any process running as your user, a session included, can write it: nothing in it is authenticated against that. The loop and `roundhouse verify` create it, and the machine-scope verify directory under `XDG_STATE_HOME`, with mode 0700, so other accounts on the machine can't. On Windows that mode does nothing: these folders (and the machine-scope one under `%LOCALAPPDATA%`) rely on your user profile's permissions, which keep other standard accounts out by default; a checkout outside your profile has whatever its folder's permissions allow. A cost file (`<run>.omp.json`) naming a transcript outside omp's session directory (`PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.omp/agent/sessions`) is neither read nor scanned: that session's cost is unknown.
 
-## What goes to model providers
+## What leaves your machine
 
-The loop also uses a small judge model, omp's `pi/smol` by default, with one `omp -p` call per question. The judge sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions. Terminal screens and agent questions go to that model's provider. When a judge call fails, fixed rules decide instead.
+Roundhouse has no telemetry, checks for no updates and fetches no code while it runs. What does leave:
+
+| What | Goes to | When |
+|---|---|---|
+| Each session's work: your code, the issue, command output | The session's model provider, through omp | Always |
+| Terminal screens and agents' questions | The judge model's provider (omp's `pi/smol` by default), one `omp -p` call per question | Always |
+| Each new issue's title, body and acceptance entries | The SystemOne judge, through `omp auth-gateway` | Only with `route.judge` set |
+| `main` | Its git remote (`git push`) | After every landing, unless `"push": false` |
+| Branches and pull requests | GitHub, through `gh` and `git push` | Only with `publish: "pr"` |
+| Each notification's text: issue ids and titles, spend, error text | Wherever your `notify` command sends it | Only with `notify` set |
+| Tracker reads | Wherever your `source.command` asks | Only with `source` set |
+
+The judge sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions. When a judge call fails, fixed rules decide instead.

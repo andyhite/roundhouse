@@ -2,19 +2,30 @@
 
 Part of the [Roundhouse README](../README.md).
 
-Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥⇧R. The block opens in a tab of its own and never splits the pane you were working in. A window has one Roundhouse block: every Roundhouse palette command goes to the open one (switching Tern session if needed) and opens one only when none is open. The loops don't depend on it: they keep running with the block closed.
+Two things must be true of the project before you start:
+
+- **Its trunk is a branch named `main`.** The loop builds from `main` and lands on `main`; the name isn't configurable. On a repo whose trunk is `master`, rename it (`git branch -m master main`, then make `main` the default branch on the remote) rather than creating a second branch.
+- **It is a whole repository.** Adding a subfolder adds the repository it is in: one loop per repository. In a monorepo, point the check at the package (`cd packages/api && bun test`).
+
+Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥⇧R (Ctrl+Alt+Shift+R; on GNOME that chord starts a screen recording, so use the palette). The block opens in a tab of its own and never splits the pane you were working in. A window has one Roundhouse block: every Roundhouse palette command goes to the open one (switching Tern session if needed) and opens one only when none is open. The loops don't depend on it: they keep running with the block closed.
 
 1. **Add project.** Pick one of your kata projects' checkouts, or type a folder. The list has the folders kata knows for each project, and for a project kata knows by its git remote, the checkout with that remote next to them (one level under the same parent, such as `~/Code`). It opens over the block: type to filter it, ↑↓ and ↵ or a click to choose, Other folder… to type a path, Esc to close. Its field (and Set up's) edits at the caret, which ←→, Home, End and a click move.
-2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; it runs `kata init` for `.kata.toml` and `.gitignore` when they are missing. Esc or Cancel closes it. Commit those files on a branch and merge it to `main`. The block lists them but commits nothing.
-3. **File the work** as kata issues (`/roundhouse-issue` and `/roundhouse-plan` in omp write them to this standard, see [omp commands](cli.md#omp-commands)):
-   - Children labelled `acceptance` are what the evaluator checks.
+2. **Set up.** Enter the project's check command: it exits 0 when the project builds and its tests pass. If `scripts/check` exists, it's filled in. ↵ or Set up runs `roundhouse init`, which writes `.roundhouse.json`, adds the loop's board lanes and keeps the kata link out of git through `.git/info/exclude`; when `.kata.toml` is missing it runs `kata init`, which writes `.kata.toml` and `.gitignore` and names the kata project after the folder. Esc or Cancel closes it. Commit those files on a branch and merge it to `main` before you Start: sessions build from `main`, and nothing can land while they are missing from it or uncommitted in the checkout. The block lists them but commits nothing.
+
+   Set up also writes outside the repo: slash commands linked into `~/.omp/agent/prompts/`, the project in kata, and lanes in tern-kata's `lanes.toml`. [What `init` links](files.md#what-init-links) lists each; [Uninstall](#uninstall) removes them.
+
+   Two repos whose folders share a name (`api`, `web`) would share one kata project, and each loop would build the other's issues. For the second one, run `kata init --project <another name>` in it before Set up.
+3. **File the work** as kata issues, each complete in one `kata create` (the loop picks an open issue up as soon as it exists). `/roundhouse-issue` and `/roundhouse-plan` in omp write them to this standard, see [omp commands](cli.md#omp-commands):
+   - An `## Acceptance` list in the body (or child issues labelled `acceptance`) is what the evaluator checks.
    - `priority` orders the queue.
    - Put project specifics, such as how to build, test and verify, in the project's `AGENTS.md`.
-4. **Start.** Choose how many sessions run at once (8 by default). The panel previews what would launch and why every other open issue is skipped. **Start loop** runs the loop in the background, with no pane of its own. The plugin restarts it if it crashes and keeps it running until you stop it. A loop that exits within 10 s with no output 5 times in a row is shown as failed (`exited <status> after <seconds> s with no output, 5 times in a row`), not restarted again; a longer run or a new Start counts from 0.
+4. **Start.** Choose how many sessions run at once (8 by default: pick 1 or 2 the first time). A loop has no spend limit until you set a [`budget`](configuration.md#budget), and it pushes `main` to its remote after every landing unless `"push": false`. The panel previews what would launch and why every other open issue is skipped. **Start loop** runs the loop in the background, with no pane of its own. The plugin restarts it if it crashes and keeps it running until you stop it. A loop that exits within 10 s with no output 5 times in a row is shown as failed (`exited <status> after <seconds> s with no output, 5 times in a row`), not restarted again; a longer run or a new Start counts from 0.
+
+   While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes: `roundhouse merge` fast-forwards that checkout and refuses to publish over them. Do your own work on a branch in another worktree.
 
 ## Requirements
 
-- macOS, Linux or Windows. The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)). The loop also uses, per OS (`roundhouse doctor`'s `platform` area says which it found):
+- macOS or Linux. Windows is experimental: the code paths are there, but its CI job has not passed yet and no loop has run a real session end to end on it ([cross-platform.md](cross-platform.md) has the state of it). The checkout can be on any file system: worktrees are clones `omp worktree add` makes, copy-on-write where the disk supports it (see [`clone`](configuration.md#clone)). The loop also uses, per OS (`roundhouse doctor`'s `platform` area says which it found):
 
   | | macOS | Linux | Windows |
   |---|---|---|---|
@@ -24,17 +35,21 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
   | Screen-lock detection (optional, [`holdWhenLocked`](configuration.md#holdwhenlocked)) | `ioreg`, which macOS ships | `loginctl`, in a login session | unavailable |
 
   Without an optional tool the loop runs and that feature is off; what stays unavailable on each OS: [cross-platform.md](cross-platform.md#unavailable-on-linux).
-- [Tern](https://docs.stencil.so/tern/) 0.9.40 or newer
+- [Tern](https://stencil.so/tern) 0.9.40 or newer. Tern is in closed beta: request access there. ([docs.stencil.so/tern](https://docs.stencil.so/tern/) is its manual.)
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
-- [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), and git
+- [kata](https://katatracker.com), the issue tracker; its site has the install command for each OS. Its daemon starts by itself.
+- [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), signed in to a model provider: `omp login`. The loop tests each model it will use when it starts, the judge's `pi/smol` among them, and refuses to start when one doesn't answer. To test by hand: `omp -p --no-session --model pi/smol 'Reply with OK.'`
+- git
 
 ## `roundhouse` in your own shells
 
-Sessions get `roundhouse` on their PATH: the tool's `bin` comes first. For your own shells, on macOS and Linux symlink it:
+Sessions get `roundhouse` on their PATH: the tool's `bin` comes first. For your own shells, on macOS and Linux symlink it into a folder on your PATH:
 
 ```sh
-ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
+mkdir -p ~/.local/bin && ln -sf "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 ```
+
+Without the link, the full path works anywhere: `"$(tern plugin dir)/roundhouse/bin/roundhouse" doctor`.
 
 On Windows, put the tool's `bin` folder on your user PATH instead: `bin\roundhouse.cmd` beside `bin/roundhouse` runs it with bun, so `roundhouse …` works in cmd and PowerShell (Git Bash runs `bin/roundhouse` itself). In PowerShell, with `tern plugin dir` naming the plugins folder:
 
@@ -44,3 +59,30 @@ $bin = Join-Path (tern plugin dir) 'roundhouse\bin'
 ```
 
 Open a new terminal for it to take effect; `roundhouse --version` prints the version.
+
+## Update
+
+```sh
+tern plugin install --force github.com/andyhite/roundhouse
+```
+
+Without `--force` Tern refuses, because a copy is already installed. The block then shows an Update notice on each running loop: press **Restart** there (running sessions keep going). `roundhouse --version` prints the installed version. After an update that adds a slash command, `roundhouse doctor` names the missing link: run `roundhouse init` in any project to add it.
+
+## Uninstall
+
+1. Stop each loop (**Stop** in the block, or `roundhouse --stop` in the checkout) and let its sessions finish.
+2. Remove the plugin and what it linked for you:
+
+   ```sh
+   tern plugin remove roundhouse
+   rm -f ~/.local/bin/roundhouse ~/.omp/agent/prompts/roundhouse-*.md
+   ```
+
+3. In each project, as far as you want to go:
+   - `rm .omp/extensions/kata.js`: the link to the removed tool.
+   - `rm -rf .git/roundhouse`: the loop's state, history and recorded costs.
+   - Delete the worktrees folder (`.worktrees` by default), then `git worktree prune`. A landed issue's worktree holds nothing `main` lacks; check the others for work you want first.
+   - `.roundhouse.json` and `.kata.toml` are yours to keep or delete.
+4. Your settings and machine-wide state: `~/.config/roundhouse` and `~/.local/state/roundhouse` (or under `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME`).
+
+The kata project and its issues stay in kata, and the lanes stay in tern-kata's `lanes.toml`: neither refers to the tool.

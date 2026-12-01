@@ -2,9 +2,32 @@
 
 Part of the [Roundhouse README](../README.md).
 
-Start with `roundhouse doctor` in the project's checkout: it is read-only and prints failures first, each with one next step.
+Start with `roundhouse doctor` in the project's checkout: it is read-only and prints failures first, each with one next step. If `roundhouse` isn't on your PATH yet, run it by its full path: `"$(tern plugin dir)/roundhouse/bin/roundhouse" doctor`.
 
-**The loop won't start.** The block shows the error. Run `roundhouse doctor`. The usual causes: a key `.roundhouse.json` or the user config doesn't accept (the loop names the key and file; fix it and Start again), Bun older than 1.4.3 or a tool missing from PATH, an uncommitted change in the checkout that has `main` checked out, or a model selector that fails its startup test prompt. A run left blocked by an interrupted claim shows its clearing steps in the block and in `roundhouse status`.
+## The loop won't start
+
+The block shows the error. The usual ones:
+
+- **A key isn't a setting** (`budjet is not a setting`). `.roundhouse.json` or the user config has a key the loop doesn't take. The message names the key and the file; fix it and Start again.
+- **`Model … failed its startup probe`.** The loop sends each model it will use a one-line test prompt, the judge's `pi/smol` included, and one didn't answer. On a fresh omp the cause is that omp isn't signed in: run `omp login`, then `omp -p --no-session --model pi/smol 'Reply with OK.'` until it answers. Otherwise the selector in `model` or `route` is wrong.
+- **`The installed omp has no omp worktree add`.** omp is too old, or isn't installed at all (the message then says `Executable not found`). Install or update omp. `"clone": false` only replaces `omp worktree add`; sessions still need omp.
+- **`there's no main branch`** (from `doctor`). The trunk has another name: rename it to `main` (`git branch -m master main`, then make `main` the default branch on the remote). Don't create a second branch beside it.
+- **`Another loop is running`.** One loop runs per repository. `roundhouse status` shows it; stop it there or in the block.
+- **The block can't find `bun`, `kata` or `omp`, but `doctor` in your shell can.** A loop started from the block doesn't have your shell's PATH. It looks in `~/.bun/bin`, mise's bun, `~/.local/bin`, Tern's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`. Link the tool into `~/.local/bin`.
+- **A run left blocked by an interrupted claim.** Its clearing steps are in the block and in `roundhouse status`.
+
+## Sessions run but nothing lands
+
+- **The setup files aren't on `main`.** A session's check says `can't read .roundhouse.json at <sha>`. Commit `.roundhouse.json`, `.kata.toml` and `.gitignore` and merge them to `main`.
+- **The checkout with `main` checked out has uncommitted changes.** `roundhouse merge` says `<path> has main checked out with uncommitted changes; main untouched`, and the feed warned at startup. Commit, stash or discard them there; the next publish goes through.
+- **`UNPUSHED: <sha>`.** The landing is on local `main` but the push failed, most often because there is no remote, or an HTTPS remote has no credential helper (the loop never prompts for a password). Fix the remote and run `roundhouse push`, or set `"push": false` to stop pushing.
+
+## The loop stopped by itself
+
+- **`The loop is draining: this run spent $X of its $Y budget.`** The run reached `budget.run`. Running sessions finish; Start again for a new run, or raise the limit.
+- **`The loop stopped: repeated infrastructure failures.`** `limits.infra` sessions in a row (3 by default) crashed or couldn't get a worktree or a tab. The feed's lines before it say which; `roundhouse doctor` checks the usual causes.
+
+## Other symptoms
 
 **Nothing launches.** Run `roundhouse --dry-run`: it lists what would launch and why every other open issue is skipped (for example `waiting for intake`, held back, `needs-human`). Also check that the loop isn't paused (`roundhouse --resume`), that a Tern window is open, that `main`'s check isn't failing, and that the slot count isn't already full (`roundhouse --slots N`).
 
@@ -12,6 +35,6 @@ Start with `roundhouse doctor` in the project's checkout: it is read-only and pr
 
 **`main`'s check fails.** The loop files a repair issue and holds other work until `main` passes. `roundhouse status` shows main's check; the full output is in `.git/roundhouse/main-fail-<sha>.log` (the issue holds only its path and last 20 lines). Fix `main` through the repair issue, or close the issue once it passes: the loop reruns the check and releases the queue.
 
-**The block shows an Update fact.** The loop is running older code than the installed plugin. Stop the loop, then Start it again; running sessions keep going across that Stop and Start. Only `src/loop.js` and what it imports (`src/core.js`, `src/command.js`, `src/next.js`) need that restart: they stay as they were when the loop started. A running loop picks up the rest immediately, because it reads them from disk at each use: `bin/roundhouse verify` and `merge` (each check and publish), `omp/` (each session launched from then on) and `prompts/` (each session's prompt from then on). See [Updates](loop.md).
+**The block shows an Update notice.** The loop is running older code than the installed plugin. Press **Restart** on the notice (or Stop the loop, then Start it again); running sessions keep going across it. What a running loop picks up without a restart: [Updates](loop.md#updates).
 
 **No Tern window.** The loop launches nothing while no Tern window is open (its slots read `waiting for a Tern window`). Open a Tern window; launches resume by themselves.

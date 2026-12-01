@@ -15,7 +15,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 |---|---|
 | `roundhouse status [--json \| --watch [--interval SECONDS]]` | Read-only report: active and pending sessions, main's check, publications whose push failed or never finished (with the retry command), recent outcomes with their push outcome and costs, the [budget](configuration.md#budget) of the running run and of each issue listed, plus what a running loop shows now. [Details](#roundhouse-status). |
 | `roundhouse history [--sent-back] [--limit N] [--json]` | Finished sessions, newest first, with their handoffs, push outcomes (`publish`), models and costs. [Details](#roundhouse-history). |
-| `roundhouse checks [--json]` | Read-only: how long this project's checks take, from the record `roundhouse verify` keeps (`.git/roundhouse/times.jsonl`, see [Check times](loop.md)). [Details](#roundhouse-checks). |
+| `roundhouse checks [--json]` | Read-only: how long this project's checks take, from the record `roundhouse verify` keeps (`.git/roundhouse/times.jsonl`, see [Check times](loop.md#check-times)). [Details](#roundhouse-checks). |
 | `roundhouse costs [--since <N>d \| <YYYY-MM-DD>] [--by day\|role\|tier\|model\|issue] [--json \| --csv]` | Read-only: what finished sessions cost, from `.git/roundhouse/log.jsonl` alone. [Details](#roundhouse-costs). |
 | `roundhouse doctor [--json]` | Read-only report on whether this repo is ready for the loop and what needs you, failures first, each with one manual next step. Exits 1 when something needs fixing. See [What `doctor` checks](#what-doctor-checks). |
 | `roundhouse cleanup [--dry-run] [--remote] [--json]` | Remove what closed issues left behind that `doctor` lists as safe (the same findings): worktrees whose folder is gone or whose HEAD is in `main` with nothing uncommitted, then local branches that are in `main`. [Details](#roundhouse-cleanup). |
@@ -105,7 +105,7 @@ The command runs first, with `sh -c` at the main checkout root and a 60 s deadli
 
 It prints one line per change and a closing count; `--json` prints `{ created, updated, closed, reopened, held, unchanged }`, each a list of issue ids. Without `source` it says so and exits 2. It writes to kata as actor `roundhouse` and never to the tracker.
 
-A running loop runs the same reconcile itself, at startup and every `source.every` seconds ([How a loop works](loop.md)). The two never reconcile at once: they share a lock in `.git/roundhouse`, and a `roundhouse sync` run while a loop's pass holds it says so and waits for it to end. Each pass, the loop's or this command's, records its outcome for `roundhouse status`. `roundhouse --dry-run` runs no source command: it says whether a source is configured and when it last synced (`source` in `--json`).
+A running loop runs the same reconcile itself, at startup and every `source.every` seconds ([Source sync](loop.md#source-sync)). The two never reconcile at once: they share a lock in `.git/roundhouse`, and a `roundhouse sync` run while a loop's pass holds it says so and waits for it to end. Each pass, the loop's or this command's, records its outcome for `roundhouse status`. `roundhouse --dry-run` runs no source command: it says whether a source is configured and when it last synced (`source` in `--json`).
 
 ### `roundhouse approve`
 
@@ -123,7 +123,7 @@ Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
 Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`). With `--text` it is what a settings field holds instead, read by the key's type: a list comma-separated (`.env, .envrc`), a number as typed, a blank value `null` where the key takes one, anything else as typed.
 
-Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`: `check`, `precheck`, `shared`, `lock`, `publish` or `publishMethod`; `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1. `--user` takes every other key ([which](configuration.md#user-config)), `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone` among them.
+Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`: `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod` or `source`; `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1. `--user` takes every other key ([which](configuration.md#user-config)), `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone` among them.
 
 `--user` writes the user config through a temp file and a rename, creating its folder. `--project` changes `.roundhouse.json` as one commit on `main` (`roundhouse config: set <key>`), built on `main`'s tree, so no other checkout changes: `main`'s checkout is fast-forwarded, and one with local changes to `.roundhouse.json` is refused. Nothing is pushed (the next `roundhouse merge` pushes main).
 
@@ -252,7 +252,7 @@ Slash commands for your own omp sessions, run in a project's checkout. `init` li
 
 | Command | Does |
 |---|---|
-| `/roundhouse-setup [check command]` | Set the repo up for a loop: finds and times the check, runs `roundhouse init` on a branch, fills gaps in `AGENTS.md`, merges the setup files once you agree, and ends at a clean `roundhouse doctor`. Starts no loop. |
+| `/roundhouse-setup [check command]` | Set the repo up for a loop: finds and times the check, runs `roundhouse init` on a branch, fills gaps in `AGENTS.md`, merges the setup files once you agree, and ends at a clean `roundhouse doctor`. Starts no loop. The first Set up or `roundhouse init` on a machine links it, so it is there from your second project on. |
 | `/roundhouse-issue <what you want \| id>` | File one issue, or rework an existing one, with a Problem, the wanted behavior and acceptance an evaluator can check, sized for one session. A new issue is created complete in one `kata create`, since the loop picks up an open issue as soon as it exists; an issue in flight is commented on, not edited. |
 | `/roundhouse-plan <spec file, description or mirror id>` | Break a PRD or spec into one-session issues ordered with `--blocked-by`, each requirement covered by some issue's acceptance. Shows you the plan first and creates nothing until you approve it, then files blockers first. Given a tracker ticket's mirror (an open issue labelled `source`), it plans that ticket and files the issues under it: see [Planning a mirror](sources.md#planning-a-mirror). What `roundhouse plan` runs. |
 | `/roundhouse-unblock [id…]` | Walk through the issues waiting on your reply (all of them without ids): what is blocked, the options and their cost; posts your answer with `roundhouse reply` once you decide. What the block's Unblock with agent runs. |

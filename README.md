@@ -8,7 +8,7 @@
 <p align="center">
   <img alt="Tern 0.9.40 or newer" src="https://img.shields.io/badge/Tern-%E2%89%A5%200.9.40-2f6f62">
   <img alt="Bun 1.4.3 or newer" src="https://img.shields.io/badge/Bun-%E2%89%A5%201.4.3-f472b6">
-  <img alt="macOS, Linux or Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey">
+  <img alt="macOS or Linux; Windows experimental" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey">
   <a href="https://github.com/andyhite/roundhouse/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/andyhite/roundhouse/actions/workflows/test.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
@@ -17,9 +17,9 @@
   <img alt="The Roundhouse block's Overview: one card per project, with what is busy, what needs you, main's state and today's spend" src="docs/images/overview.png" width="900">
 </p>
 
-Roundhouse works through a project's [kata](https://katatracker.com) issues unattended. For each issue, one [omp](https://github.com/can1357/oh-my-pi) session builds it and a second one checks it, each in its own git worktree and Tern tab.
+Roundhouse works through a project's issues unattended. The issues live in [kata](https://katatracker.com), a local issue tracker. For each one, an [omp](https://github.com/can1357/oh-my-pi) coding-agent session (the generator) builds it and a second one (the evaluator) checks it against the issue's acceptance criteria, each in its own git worktree and Tern tab.
 
-- **`main` stays green.** A commit lands only after your check passes on it, and only by fast-forward.
+- **`main` stays green.** A commit lands only after your check passes on it, and only by fast-forward. `main` is then pushed to its remote (`"push": false` keeps it local).
 - **Runs in parallel.** Up to 8 sessions at once by default; issues that would collide are held back.
 - **One inbox.** Agents' questions and proposed changes from every project wait in **Needs you**.
 - **Your tracker decides.** Tickets assigned to you in GitHub Issues, Jira or Linear come in as kata issues for you to plan: [Tracker sources](docs/sources.md).
@@ -30,19 +30,37 @@ Roundhouse works through a project's [kata](https://katatracker.com) issues unat
 
 ## Install
 
-Needs macOS, Linux or Windows, [Tern](https://docs.stencil.so/tern/) 0.9.40+, [Bun](https://bun.sh) 1.4.3+, [kata](https://katatracker.com), [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add`, and git (on Windows, Git for Windows, for `sh`). What each OS needs besides: [docs/setup.md](docs/setup.md#requirements).
+You need:
+
+- **macOS or Linux.** Windows is experimental: no loop has run end to end there yet ([what works](docs/cross-platform.md)).
+- **[Tern](https://stencil.so/tern) 0.9.40+.** Tern is in closed beta: request access there.
+- **[Bun](https://bun.sh) 1.4.3+** and git.
+- **[kata](https://katatracker.com)**, the issue tracker the loop reads its work from.
+- **[omp](https://github.com/can1357/oh-my-pi)**, the coding agent each session runs, signed in to a model provider: run `omp login`, then check that `omp -p 'Reply with OK.'` answers.
+
+What each OS needs besides: [docs/setup.md](docs/setup.md#requirements).
 
 ```sh
 tern plugin install github.com/andyhite/roundhouse
+
+# the roundhouse command, for your own shells (~/.local/bin must be on your PATH)
+mkdir -p ~/.local/bin && ln -sf "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 ```
+
+To update, run `tern plugin install --force github.com/andyhite/roundhouse`, then press **Restart** on the block's Update notice. Removing it: [docs/setup.md](docs/setup.md#uninstall).
 
 ## Set up a project
 
-1. In Tern, run **Roundhouse: Open overview** from the command palette (⌃⌥⇧R) and choose **Add project**.
+The project's trunk must be a branch named `main`, and a loop works on a whole repository, not a subfolder of one.
+
+1. In Tern, run **Roundhouse: Open overview** from the command palette (⌃⌥⇧R, Ctrl+Alt+Shift+R) and choose **Add project**.
 2. Pick the project's checkout, then **Set up**: enter its check command (exits 0 when it builds and its tests pass).
-3. Commit the files it wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`.
-4. File kata issues, with children labelled `acceptance` for what the evaluator checks.
+3. Commit the files it wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`. Do this before you start: sessions build from `main`, and nothing can land without those files on it.
+4. File kata issues, each complete in one `kata create`, with an `## Acceptance` list of what the evaluator checks. `/roundhouse-issue` in omp writes one for you.
 5. Pick the number of sessions, then **Start loop**.
+
+> [!IMPORTANT]
+> Until you change them, a loop has **no spend limit**, runs up to **8 sessions** at once and **pushes** every landing to `main`'s remote. Before your first Start, set a [`budget`](docs/configuration.md#budget), pick 1 or 2 sessions, and set `"push": false` if `main` shouldn't be pushed. While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes, or verified work can't land.
 
 Each step in full: [docs/setup.md](docs/setup.md). Stuck? Run `roundhouse doctor` in the checkout, or see [docs/troubleshooting.md](docs/troubleshooting.md).
 
@@ -81,7 +99,7 @@ Its views, keys and palette commands: [docs/block.md](docs/block.md).
 - Only issues filed by you, Roundhouse's own sessions or an actor you list in `authors` reach a session. Anyone else's waits for you to read it.
 - Kata authors are labels, not identities: treat write access to your kata daemon as the power to run code as you.
 
-The full picture, including what is sent to model providers: [docs/trust.md](docs/trust.md).
+The full picture, including what leaves your machine: [docs/trust.md](docs/trust.md). Found a way round one of these gates? Report it privately: [SECURITY.md](SECURITY.md).
 
 ## Configuration
 
@@ -91,7 +109,7 @@ A project's settings live in `.roundhouse.json` at its root. Only `check` is req
 {
   "check": "scripts/check",
   "budget": { "issue": 20, "run": 100 },
-  "notify": "curl -d \"$1\" ntfy.sh/my-loop"
+  "notify": "curl -d \"$1\" ntfy.sh/<your-secret-topic>"
 }
 ```
 
@@ -109,11 +127,7 @@ The block covers day-to-day use. The `roundhouse` command is there for terminals
 | `roundhouse waiting` | What is waiting on you. |
 | `roundhouse reply <id> -m <text>` | Answer an issue and put it back in the queue. |
 
-Sessions get `roundhouse` on their PATH. For your own shells, symlink it (Windows: put its `bin` on PATH, see [setup.md](docs/setup.md#roundhouse-in-your-own-shells)):
-
-```sh
-ln -s "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
-```
+On Windows, put the tool's `bin` on PATH instead of the symlink in [Install](#install): [setup.md](docs/setup.md#roundhouse-in-your-own-shells).
 
 Setup also adds slash commands to your own omp sessions, among them `/roundhouse-issue` and `/roundhouse-plan` to file work the loop can build, and `/roundhouse-diagnose` for a loop that isn't making progress. Every command: [docs/cli.md](docs/cli.md).
 

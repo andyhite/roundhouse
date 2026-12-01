@@ -225,16 +225,16 @@ test("several held slots and another repo's checks in machine scope: each is nam
 	const now = 2_000_000, minute = 60_000;
 	const status = { running: true, slots: 1, main: { status: "ok" }, pending: [], active: [{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 }],
 		verify: { scope: "machine", concurrent: 2, repo: "alpha", holders: [
-			{ pid: 1, for: "ab12", issue: "ab12", repo: "widgets", slot: 0, since: now - 4 * minute },
-			{ pid: 2, for: "main check", issue: null, repo: "acme", slot: 1, since: now - 2 * minute },
+			{ pid: 1, for: "ab12", issue: "ab12", repo: "webapp", slot: 0, since: now - 4 * minute },
+			{ pid: 2, for: "main check", issue: null, repo: "api", slot: 1, since: now - 2 * minute },
 		], waiting: [{ pid: 3, for: "a1", issue: "a1", session: "a1-run", repo: "alpha", since: now - minute, position: 1 }] } };
 	const [section] = towerView([{ dir: "/alpha", name: "alpha", status }], now).sections;
-	expect(cell(section.rows[0].cells[4])).toContain("First · waits for the check, 1st in line · 1 min · 2 of 2 slots held: widgets ab12 (4 min), acme main check (2 min)");
-	expect(facts(section)).toContain("Check: widgets ab12 4 min, acme main check 2 min · 1 waiting, longest 1 min");
-	expect(facts(section)).toContain("Main: main ✓ ok"); // acme's main check isn't this repo's
+	expect(cell(section.rows[0].cells[4])).toContain("First · waits for the check, 1st in line · 1 min · 2 of 2 slots held: webapp ab12 (4 min), api main check (2 min)");
+	expect(facts(section)).toContain("Check: webapp ab12 4 min, api main check 2 min · 1 waiting, longest 1 min");
+	expect(facts(section)).toContain("Main: main ✓ ok"); // api's main check isn't this repo's
 	expect(section.rows.slice(1).map((r) => [r.cells[0].text, cell(r.cells[4])])).toEqual([
-		["checking", "widgets ab12 · runs the check · 4 min"],
-		["checking", "acme main check · runs the check · 2 min"],
+		["checking", "webapp ab12 · runs the check · 4 min"],
+		["checking", "api main check · runs the check · 2 min"],
 	]);
 });
 
