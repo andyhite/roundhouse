@@ -404,7 +404,7 @@ const broken = {
 	"a nameless .kata.toml": { area: "kata", text: /names no \[project\] name/, rewrites: ["kata"], next: /\[project\] name/, commit: true, break: ({ r }) => writeFileSync(join(r.dir, ".kata.toml"), `[project]\n`) },
 	"a remote that isn't configured": { area: "publish", text: /origin, which isn't a configured remote/, rewrites: ["publish"], next: /git remote add origin/, break: ({ r }) => r.config.delete("remote.origin.url") },
 	"a lock script that isn't executable": { area: "lock", text: /lock .*lock\.sh isn't executable/, rewrites: ["lock"], next: /^chmod \+x /, commit: true, break: ({ r }) => chmodSync(join(r.dir, "lock.sh"), 0o644) },
-	"no main branch": { area: "repo", text: /no main branch/, rewrites: ["repo", "config", "main check", "leftovers"], next: /git branch main/, break: ({ r, sha }) => { r.refs.delete("main"); r.refs.set("other", sha); r.checkout().branch = "other"; } }, // git branch -m main other
+	"no main branch": { area: "repo", text: /no main branch/, rewrites: ["repo", "config", "main check", "leftovers"], next: /^Rename the trunk: git branch -m other main, then make main the default branch on the remote\.$/, break: ({ r, sha }) => { r.refs.delete("main"); r.refs.set("other", sha); r.checkout().branch = "other"; } }, // git branch -m main other
 };
 
 // The closed issues kata lists: [id, work.branch?]. Doctor's one question to kata about them.
@@ -535,6 +535,28 @@ for (const [name, c] of Object.entries(broken)) {
 		expect(find(c.area, c.text)).toHaveLength(1);
 	});
 }
+
+concurrent("doctor on a trunk named master says to rename it, never to create main beside it; detached it says <trunk>", async () => {
+	const { w, r, sha } = healthy();
+	r.refs.delete("main"); r.refs.set("master", sha); r.checkout().branch = "master";
+	const { human, report, find } = await doctor(w);
+	const [f] = find("repo", /no main branch/);
+	expect(f).toMatchObject({ status: "fail", next: "Rename the trunk: git branch -m master main, then make main the default branch on the remote." });
+	expect(human).not.toContain("git branch main");
+	r.detach();
+	expect((await doctor(w)).find("repo", /no main branch/)[0].next).toBe("Rename the trunk: git branch -m <trunk> main, then make main the default branch on the remote.");
+	expect(report.findings.filter((x) => x.status === "fail")).toHaveLength(1);
+});
+
+concurrent("doctor in a repo with no commits says so with one step, and never claims to be on main", async () => {
+	const w = repoWorld({ prefix: "roundhouse-doctor-" });
+	const r = w.repo(join(w.base, "repo"), { commit: false });
+	const { report, human, find } = await doctor(w, r.dir);
+	expect(find("repo", /no commits yet/).filter((f) => f.status === "fail")).toEqual([expect.objectContaining({ text: "this repo has no commits yet: the loop builds from main.", next: "Make a first commit on main." })]);
+	expect(find("repo", /on main/)).toEqual([]);
+	expect(human.split("\n").filter((l) => !l.startsWith("    next:") && /\bon main\b/.test(l))).toEqual([]);
+	expect(report.findings.filter((f) => f.area === "repo" && f.status === "fail")).toHaveLength(1);
+});
 
 concurrent("doctor fails outside a git repository, and only there", async () => {
 	const { w } = healthy();

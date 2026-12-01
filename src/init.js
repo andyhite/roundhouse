@@ -19,7 +19,7 @@
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, noLockTool, ompAgentDir, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, atomicWrite, excludeFromGit, lanesFile, loadConfig, lockTool, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, sameContent, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { fileLock } from "./verify.js";
 import { ownCopy, place, refreshCopy } from "./links.js";
@@ -57,6 +57,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
 		if (!lockTool(which, platform)) fail(noLockTool(platform).join(". "));
 		todo.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
+		// The loop's trunk is the branch named main; say so now rather than at the first landing.
+		if ((await run(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"], { cwd: here, env })).code) {
+			const branch = (await run(["git", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: here, env })).out || null;
+			const hasCommits = !(await run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], { cwd: here, env })).code;
+			todo.push(noMain(branch, hasCommits).join(" "));
+		}
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
 		const kept = readJson(join(here, CONFIG), null);
 		// The worktrees a project file that leaves them out gets: the user config's, else the built-in default.

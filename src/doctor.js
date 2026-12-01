@@ -15,7 +15,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, loadConfig, loadRecords, makeChecks, makeCounters, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -48,11 +48,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		[here, common] = r.out.split("\n");
 		root = dirname(common);
 		const branch = (await git(here, "symbolic-ref", "--short", "-q", "HEAD")).out || null;
+		const hasCommits = !(await git(here, "rev-parse", "--verify", "--quiet", "HEAD")).code;
 		const dirty = (await git(here, "status", "--porcelain")).out.split("\n").filter(Boolean).length;
 		const data = { checkout: here, main: root, worktree: here !== root, branch, dirty };
-		add("repo", "ok", `${here === root ? "main checkout" : `worktree of ${root}`}, ${branch ? `on ${branch}` : "detached HEAD"}${dirty ? `, ${dirty} uncommitted change${dirty === 1 ? "" : "s"}` : ", clean"}`, null, data);
+		// an empty repo's HEAD names a branch that doesn't exist yet: don't claim to be on it
+		add("repo", "ok", `${here === root ? "main checkout" : `worktree of ${root}`}, ${!hasCommits ? "no commits yet" : branch ? `on ${branch}` : "detached HEAD"}${dirty ? `, ${dirty} uncommitted change${dirty === 1 ? "" : "s"}` : ", clean"}`, null, data);
 		const main = await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main");
-		if (main.code) add("repo", "fail", "there's no main branch: the loop publishes to main.", "Create main (git branch main <commit>) with .roundhouse.json committed on it.");
+		if (main.code) add("repo", "fail", ...noMain(branch, hasCommits));
 		else { hasMain = true; add("repo", "ok", `main at ${main.out.slice(0, 12)}`, null, { main: main.out }); }
 		// roundhouse merge refuses to publish while the checkout holding main has uncommitted changes (src/merge.js).
 		// That checkout is whichever worktree has main checked out, which needn't be the one doctor runs from.

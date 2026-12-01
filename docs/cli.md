@@ -153,6 +153,8 @@ A refusal (not a git repo, kata not on PATH, an unreadable `.kata.toml`, a blank
 
 For a `publish: "pr"` project it also lists the GitHub setup problems `doctor` reports as next steps.
 
+It also warns, as a step, when the repo has no `main` branch (the loop's trunk is the branch named `main`; its output matches `doctor`'s): with commits, to rename the trunk (`git branch -m <current branch> main`, then make `main` the default branch on the remote), never to create a second one; with none, that the repo has no commits yet and needs a first commit on `main`. It still writes its files and exits as before.
+
 ### `roundhouse next`
 
 Issues intake hasn't marked yet are skipped.
@@ -241,6 +243,8 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 | `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` | you (omp's own) | the loop, `roundhouse status`, `roundhouse init`, `roundhouse doctor` | omp's session directory (the first, else the second's `sessions/`, else `~/.omp/agent/sessions/`): the only place a session's cost is read from. `PI_CODING_AGENT_DIR` (when an absolute path, else `~/.omp/agent`) is also omp's user-level folder: `init` links the prompts into its `prompts/` and `doctor` checks them there. |
 
 ## What `doctor` checks
+
+`doctor` also checks the repo: it fails when there is no `main` branch. With commits, its next step is `Rename the trunk: git branch -m <current branch> main, then make main the default branch on the remote.` (`<trunk>` on a detached HEAD): the loop publishes to `main`, and a second trunk beside `master` would push a branch the team never sees. With no commits, it says `this repo has no commits yet: the loop builds from main.` with the next step `Make a first commit on main.`, and prints no line saying the repo is on a branch.
 
 It reports: tools on PATH and a Bun older than 1.4.3; the OS-dependent features (area `platform`), one finding each, `on` with the tool found, `off` with the tool it didn't find, or `unavailable` where nothing implements it on this OS: locks (required: `lockf`, else `flock`, named; with neither it fails naming both; on Windows a byte-range lock held by `powershell`, which Windows ships, named with its path), keep-awake (`caffeinate` on macOS, `systemd-inhibit` on Linux, unavailable on Windows; the finding also states the `keepAwake` level in effect and the inhibitor the loop starts for it), screen-lock detection (`ioreg` on macOS; on Linux `loginctl`, when the loop has a login session; unavailable on Windows; `holdWhenLocked` needs it) and the board lanes file (tern-kata's `lanes.toml`: `~/Library/Application Support/tern-kata/` on macOS, `$XDG_CONFIG_HOME/tern-kata/` or `~/.config/tern-kata/` on Linux, `%APPDATA%\tern-kata\` on Windows), where an optional feature that is off or unavailable is a note (`·`; `"status": "note"` in `--json`), never a failure; an uncommitted change in the checkout that has main checked out (it blocks every merge; the files are named), `.roundhouse.json` validity, main's committed check against your working copy, each role's model selector, the file it comes from and the model and effort omp's `modelRoles` resolve it to (the role name when omp can't say), with a `route` the judge, the three tier selectors and each role's `auto` or pinned tier, each sourced to the user or project file (no `pi/smol` judge line when `route.judge` is set), the kata binding,
 

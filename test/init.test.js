@@ -89,6 +89,20 @@ test("outside a git repository it exits 1 and writes nothing", async () => {
 	expect(f.kataLog()).toBe("");
 });
 
+test("on a master trunk it prints the rename warning, still writes its files and exits 0; in a repo with no commits it says so", async () => {
+	const f = await fixture({ commit: true });
+	f.r.refs.set("master", f.r.refs.get("main")); f.r.refs.delete("main"); f.r.checkout().branch = "master";
+	const o = await f.init("--check", "true");
+	expect(o.code).toBe(0);
+	expect(o.out).toContain("there's no main branch: the loop publishes to main. Rename the trunk: git branch -m master main, then make main the default branch on the remote.");
+	expect(o.out).not.toContain("git branch main");
+	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(true);
+	const empty = await fixture();
+	const e = await empty.init("--check", "true");
+	expect(e.code).toBe(0);
+	expect(e.out).toContain("this repo has no commits yet: the loop builds from main. Make a first commit on main.");
+});
+
 test("without kata on PATH it exits 1 and writes nothing", async () => {
 	const f = (await fixture());
 	unlinkSync(join(f.bin, "kata"));

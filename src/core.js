@@ -27,6 +27,12 @@ export const WINDOWS_LOCK = "a byte-range lock (LockFileEx) held by powershell";
 export const lockTool = (which = Bun.which, platform = process.platform) => (platform === "win32" ? ["powershell"] : LOCK_TOOLS).find((n) => which(n)) ?? null;
 // Why there is no lock tool on platform, and the next step: [why, next].
 export const noLockTool = (platform = process.platform) => (platform === "win32" ? [NO_POWERSHELL, POWERSHELL_NEXT] : [NO_LOCK_TOOL, LOCK_TOOL_NEXT]);
+// What's wrong when refs/heads/main is missing (the loop's trunk is the branch named main), and the one step: [text, next].
+// With commits the trunk is renamed, never a second one made beside it (each landing would push a new main to the
+// remote that the team's trunk never sees); `branch` is the branch HEAD is on (null: detached).
+export const noMain = (branch, hasCommits) => hasCommits
+	? ["there's no main branch: the loop publishes to main.", `Rename the trunk: git branch -m ${branch ?? "<trunk>"} main, then make main the default branch on the remote.`]
+	: ["this repo has no commits yet: the loop builds from main.", "Make a first commit on main."];
 export const MIN_BUN = "1.4.3";
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
 // Only bun reports a version: running tern or omp could start a daemon or a session.
