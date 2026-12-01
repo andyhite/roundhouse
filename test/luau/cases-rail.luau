@@ -300,24 +300,42 @@ case("rail: the sheet's Open tab shows its tab and Evidence its evidence; Stop s
 	eq(#w.callsWith("close"), 0, "nothing stopped")
 	-- its Stop session (↵ too) closes the session's tab, then toasts
 	w.respond(function(call)
-		return if call.argv[2] == "tern" and call.argv[3] == "close" then { status = 0 } else nil
+		return if call.argv[1] == "tern" and call.argv[2] == "close" then { status = 0 } else nil
 	end)
 	b.press("layer", "stop-session")
 	b.key("enter")
 	local runs = w.callsWith("close")
 	eq(#runs, 1, "tern close runs once")
-	same(runs[1].argv, { "/usr/bin/env", "tern", "close", "12" }, "it closes a2's tab")
+	same(runs[1].argv, { "tern", "close", "12" }, "it closes a2's tab")
 	eq(runs[1].cwd, ALPHA, "in its project")
 	lacks(b.text("layer"), "Stop a2's session?", "the modal closed")
 	w.flush()
 	eq(w.toasts[#w.toasts].text, "Stopped a2's session", "the toast once it closed")
 end)
 
+case("rail: Stop session runs tern by name, and finds it through the plugin's PATH: tern's folders first, then the daemon's", function(w)
+	w.os = "linux"
+	w.env.PATH = "/opt/tools/bin"
+	w.paths["/home/u/.local/bin"], w.paths["/opt/tools/bin"] = {}, {}
+	w.respond(function(call)
+		return if call.argv[1] == "tern" then { status = 0 } else nil
+	end)
+	local b = scene(w)
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	b.press("layer", "stop-session")
+	b.key("enter")
+	local runs = w.callsWith("close")
+	eq(#runs, 1, "tern close runs once")
+	eq(runs[1].argv[1], "tern", "a bare name, left to the PATH")
+	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where tern lives")
+end)
+
 case("rail: a Stop session that fails toasts why; a blocked run's sheet offers no Stop session or Open tab", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)
 	w.respond(function(call)
-		return if call.argv[3] == "close" then { status = 1, stderr = "tern: no block 12\n" } else nil
+		return if call.argv[2] == "close" then { status = 1, stderr = "tern: no block 12\n" } else nil
 	end)
 	b.event({ ev = "action", act = "row", value = "run r2" })
 	b.press("layer", "stop-session")

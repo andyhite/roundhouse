@@ -2236,7 +2236,7 @@ local function stopSession(state: any, cx: BlockCx)
 	if not (t and t.pane) then
 		return
 	end
-	local ok, err = pcall(tern.process.run, { "/usr/bin/env", "tern", "close", tostring(t.pane) }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
+	local ok, err = pcall(tern.process.run, { "tern", "close", tostring(t.pane) }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
 		if r.status == 0 then
 			cx:toast("success", `Stopped {t.id}'s session`)
 			pollNow()
@@ -2268,7 +2268,7 @@ local function openIssue(state: any, cx: BlockCx): boolean
 	if not t then
 		return false
 	end
-	local ok, err = pcall(tern.process.run, { "/usr/bin/env", "kata", "ui", t.id }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any)
+	local ok, err = pcall(tern.process.run, { "kata", "ui", t.id }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any)
 		if r.status == 0 then
 			cx:toast("success", `Opened {t.id} in kata's web UI`)
 		else

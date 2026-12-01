@@ -900,7 +900,7 @@ end
 -- kata's `ui` runs answered with status 0 (the web UI opened).
 local function kataOpens(w: any)
 	w.respond(function(call)
-		return if call.argv[2] == "kata" and call.argv[3] == "ui" then { status = 0 } else nil
+		return if call.argv[1] == "kata" and call.argv[2] == "ui" then { status = 0 } else nil
 	end)
 end
 
@@ -1023,12 +1023,27 @@ case("e on a session with no evidence folder says so, its folder with ~; Evidenc
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
 	eq(#runs, 1, "kata ui runs once")
-	same(runs[1].argv, { "/usr/bin/env", "kata", "ui", "z1" }, "kata's command")
+	same(runs[1].argv, { "kata", "ui", "z1" }, "kata's command")
 	eq(runs[1].cwd, ZETA, "its directory: zeta's checkout")
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "its PATH: the host's")
 	eq(runs[1].timeout, 30000, "its deadline")
 	w.flush()
 	eq(toastTexts(w)[3], "success: Opened z1 in kata's web UI", "the toast once kata ran")
+end)
+
+case("Open issue runs kata by name, and finds it through the plugin's PATH: tern's folders first, then the daemon's", function(w)
+	w.os = "linux"
+	w.env.PATH = "/opt/tools/bin"
+	w.paths["/home/u/.local/bin"], w.paths["/opt/tools/bin"] = {}, {}
+	kataOpens(w)
+	local b = scene(w, { ZETA }, "zeta")
+	openProject(b, ZETA)
+	b.event({ ev = "select", item = "run z1" })
+	b.key("i", "i")
+	local runs = w.callsWith("ui")
+	eq(#runs, 1, "kata ui runs once")
+	eq(runs[1].argv[1], "kata", "a bare name, left to the PATH")
+	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where kata lives")
 end)
 
 case("Recent lists the finished sessions newest first with their model, outcome, criteria, commit with its push outcome and cost, with no inspector until a row is selected; selecting one shows its card, its issue's history, its worktree with ~ (removed once gone, not recorded for an old record); e opens its evidence folder, o does nothing, Open issue opens its issue", function(w)
@@ -1101,7 +1116,7 @@ case("Recent lists the finished sessions newest first with their model, outcome,
 	same(opened(w), { ZETA .. "/.worktrees/z0/.evidence/z0" }, "e opens z0's evidence folder")
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
-	same({ #runs, runs[1].argv[4], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
+	same({ #runs, runs[1].argv[3], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "kata ui's PATH: the host's")
 	w.flush()
 	same(toastTexts(w), { "success: Opened z0 in kata's web UI" }, "its toast")
