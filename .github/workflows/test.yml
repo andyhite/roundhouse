@@ -10,7 +10,8 @@ permissions:
 
 # Each job runs what .roundhouse.json's precheck runs: every test file except the Tern smoke test (test/workflow.test.js
 # keeps the two in step). The Luau cases need the pinned luau, which has macOS and Linux builds only
-# (test/luau/run.js), so the Windows job leaves them out until it has one.
+# (test/luau/run.js), so the Windows job leaves them out until it has one. The macOS and Linux jobs must pass; the
+# Windows job runs and reports, but can't fail the workflow (continue-on-error) until Windows is supported.
 jobs:
   macos:
     runs-on: macos-latest
@@ -37,8 +38,10 @@ jobs:
       - run: bun test/luau/run.js
 
   windows:
+    name: windows (experimental)
     runs-on: windows-latest
     timeout-minutes: 30
+    continue-on-error: true
     defaults:
       run:
         shell: bash
@@ -47,4 +50,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      # A step past its timeout fails, which continue-on-error covers; the job's own limit would cancel the job instead.
       - run: bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'
+        timeout-minutes: 25

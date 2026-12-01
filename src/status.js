@@ -83,7 +83,8 @@ const landedAt = (p) => LANDED_PUSH.has(p.push) && typeof p.at === "string" && N
 async function publications(dir, unreadable, exec) {
 	const pubDir = join(dir, "published"), common = dirname(dir);
 	let names = [];
-	try { names = readdirSync(pubDir).filter((n) => n.endsWith(".json")); } catch (e) { if (e.code !== "ENOENT") unreadable.push(pubDir); }
+	// Sorted: the file system's listing order varies (sorted on APFS, hashed on ext4), and records whose `at` ties keep it.
+	try { names = readdirSync(pubDir).filter((n) => n.endsWith(".json")).sort(); } catch (e) { if (e.code !== "ENOENT") unreadable.push(pubDir); }
 	let packed = null;
 	const hasRef = (ref) => existsSync(join(common, ref)) || (packed ??= (() => { try { return readFileSync(join(common, "packed-refs"), "utf8"); } catch { return ""; } })()).includes(` ${ref}\n`);
 	const pubs = await Promise.all(names.map(async (n) => {

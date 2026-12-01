@@ -51,6 +51,15 @@ describe("signals and controls", () => {
 
 	test("on Linux without systemd-inhibit on PATH, the feed says so once, no inhibitor starts, and sessions launch with their keepAwake", async () => {
 		const fx = await fixture();
+		// A PATH with no systemd-inhibit, whatever this host has (Ubuntu's is in /usr/bin): each directory holding one is
+		// replaced by a directory of links to everything else in it.
+		fx.env.PATH = fx.env.PATH.split(":").map((d, i) => {
+			if (!existsSync(join(d, "systemd-inhibit"))) return d;
+			const copy = fx.f(`path-${i}`);
+			mkdirSync(copy);
+			for (const name of readdirSync(d)) if (name !== "systemd-inhibit") symlinkSync(join(d, name), join(copy, name));
+			return copy;
+		}).join(":");
 		const real = fx.loopSpawn, spawned = [];
 		fx.loopSpawn = (cmd, opts) => { spawned.push(cmd[0]); return real(cmd, opts); };
 		const loop = startLoop(fx, undefined, { platform: "linux" });
@@ -744,7 +753,7 @@ describe("startup recovery", () => {
 		});
 		mkdirSync(runsDir(fx), { recursive: true });
 		for (const n of ["x1", "x2", "x3"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
-		const [finName, laterName, heldName] = readdirSync(runsDir(fx)); // the order the loop will meet them in
+		const [finName, laterName, heldName] = readdirSync(runsDir(fx)).sort(); // the order the loop will meet them in (loadRecords sorts)
 		const [fin, later, held] = [finName, laterName, heldName].map((n) => n.replace(".json", ""));
 		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true } });
 		writeFileSync(join(runsDir(fx), finName), JSON.stringify(finalizing(fin, "g1", "Issue one", "tok1")));

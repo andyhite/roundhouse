@@ -75,7 +75,7 @@ What Windows doesn't get:
 
 ## Still unverified on Windows
 
-- **The CI Windows job.** It is no longer allowed to fail, but no run of it has been seen green yet: the fixture's fakes on Windows (`test/fake-exe.js` compiled and hard-linked as `kata.exe`, `tern.exe`, `omp.exe`, running their scripts through Git for Windows' `sh`) have never run there.
+- **The CI Windows job.** It runs on every push as `windows (experimental)`, but it is informational (`continue-on-error`): its result can't fail the workflow or the badge until Windows is supported. No run of it has been seen green yet: the fixture's fakes on Windows (`test/fake-exe.js` compiled and hard-linked as `kata.exe`, `tern.exe`, `omp.exe`, running their scripts through Git for Windows' `sh`) have never run there. The macOS and Linux jobs must pass.
 - **Does Tern on Windows list a session's tab as an agent?** There the tab's program is bun running `src/launch.js`, with omp as its child, not omp itself. On macOS and Linux `env` execs omp, so the tab's program is omp, which Tern lists as an agent; the block's rows, Tern's banner and the needs-you count depend on that.
 - **The Tern plugin.** The smoke test (`test/tern-plugin-smoke.test.js`) and the Luau cases run only on macOS and Linux: there is no pinned `luau` build for Windows.
 - **A real session.** No loop has yet run a real omp session against a real kata and Tern on Windows.

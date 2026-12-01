@@ -69,7 +69,9 @@ for (const group of groups) {
 		const failed = new Map(), retried = [];
 		let error = null, file = "";
 		await Promise.all([pass(runner.stdout, process.stdout, group.label), pass(runner.stderr, process.stderr, group.label, (line) => {
-			if (/^[^\s:()]+\.[jt]sx?:$/.test(line)) file = line.slice(0, -1);
+			// Under GitHub Actions (GITHUB_ACTIONS set) bun prints a file's header as a log group, "::group::<file>:".
+			const header = /^(?:::group::)?([^\s:()]+\.[jt]sx?):$/.exec(line);
+			if (header) file = header[1];
 			else if (line.startsWith("(pass) ")) {
 				const name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
 				error = null; // the error above a retried pass is that test's, not the next failure's

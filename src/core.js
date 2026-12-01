@@ -1355,7 +1355,9 @@ export function toolHash(dir) {
 export function loadRecords(dir) {
 	const records = [], unreadable = [];
 	let names;
-	try { names = readdirSync(dir); } catch (e) { if (e.code === "ENOENT") return { records, unreadable }; throw e; }
+	// Sorted by name (runId), so records that tie on what a reader orders by keep one order on every file system (APFS lists
+	// sorted, ext4 in hash order).
+	try { names = readdirSync(dir).sort(); } catch (e) { if (e.code === "ENOENT") return { records, unreadable }; throw e; }
 	// *.omp.json is omp's {id, file} usage sidecar and *.state.json the session's reported state, not run records.
 	for (const f of names.filter((f) => f.endsWith(".json") && !f.endsWith(".omp.json") && !f.endsWith(".state.json"))) {
 		const rec = readJsonSafe(join(dir, f), null);

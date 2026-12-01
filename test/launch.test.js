@@ -10,10 +10,13 @@ const tool = join(import.meta.dir, "..");
 const dir = mkdtempSync(join(tmpdir(), "roundhouse-launch-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const VALUE = 'a b"c=d é';
-// The child: prints its X and PATH as JSON and exits with its first argument; with "wait", says ready and waits for SIGTERM, then exits 3.
+// The child: prints its X and PATH as JSON and exits with its first argument; with "wait", sets its SIGTERM handler (exit 3)
+// before it prints, so a test that signals once it reads the line never finds the child without it, and waits.
 const child = join(dir, "child.js");
-writeFileSync(child, `process.stdout.write(JSON.stringify({ x: process.env.X, path: process.env.PATH }) + "\\n");
-if (process.argv[2] === "wait") { process.on("SIGTERM", () => process.exit(3)); setInterval(() => {}, 1000); } else process.exit(Number(process.argv[2]));
+writeFileSync(child, `const wait = process.argv[2] === "wait";
+if (wait) process.on("SIGTERM", () => process.exit(3));
+process.stdout.write(JSON.stringify({ x: process.env.X, path: process.env.PATH }) + "\\n");
+if (wait) setInterval(() => {}, 1000); else process.exit(Number(process.argv[2]));
 `);
 const launch = (platform, vars, ...args) => {
 	const file = join(dir, `${Math.random().toString(36).slice(2)}.env`);
