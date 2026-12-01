@@ -30,7 +30,7 @@ const quiet = () => mergeWorld({ config: { check: "scripts/check", push: false }
 // ── 1. what merge decides ───────────────────────────────────────────────────────────────────
 const decision = bothPlatforms(test);
 
-test("usage: missing --verified, a sha that isn't full lowercase hex and main as the branch exit 2 on stderr; --help prints usage", async () => {
+decision("usage: missing --verified, a sha that isn't full lowercase hex and main as the branch exit 2 on stderr; --help prints usage", async () => {
 	const w = mergeWorld();
 	for (const [args, text] of [
 		[["feat"], usage],
@@ -68,26 +68,26 @@ const refused = (w, m, text) => {
 	expect(w.checks).toEqual([]);
 };
 
-test("managed: a caller that isn't the evaluator is refused, main unchanged, nothing checked or recorded", async () => {
+decision("managed: a caller that isn't the evaluator is refused, main unchanged, nothing checked or recorded", async () => {
 	const w = mergeWorld();
 	const m = await managed(w, "generator", owns(["evaluating"]));
 	refused(w, m, "Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is 'generator'); main untouched. Finish instead: commit, record work.handoff, label the issue needs-review.\n");
 	expect(existsSync(join(w.common, "roundhouse/published"))).toBe(false);
 });
 
-test("managed: a generator's run record is refused even with KATA_AUTHOR=evaluator and its issue labelled evaluating", async () => {
+decision("managed: a generator's run record is refused even with KATA_AUTHOR=evaluator and its issue labelled evaluating", async () => {
 	const w = mergeWorld();
 	const m = await managed(w, "evaluator", owns(["evaluating"]), { record: { role: "generator", id: "x" } });
 	refused(w, m, `Stopping: the run record for x-${RUN} says role 'generator', not evaluator; main untouched.\n`);
 });
 
-test("managed: an evaluator's run record for issue A can't publish issue B's branch", async () => {
+decision("managed: an evaluator's run record for issue A can't publish issue B's branch", async () => {
 	const w = mergeWorld();
 	const m = await managed(w, "evaluator", owns(["evaluating"], "feat", "b"), { record: { role: "evaluator", id: "a" } });
 	refused(w, m, `Stopping: the run record for x-${RUN} is for issue a, but feat belongs to b; main untouched.\n`);
 });
 
-test("managed: no ROUNDHOUSE_SESSION, no run record, an unreadable one or one of another session is refused", async () => {
+decision("managed: no ROUNDHOUSE_SESSION, no run record, an unreadable one or one of another session is refused", async () => {
 	const w = mergeWorld();
 	const where = join(w.common, "roundhouse/runs");
 	refused(w, await managed(w, "evaluator", owns(["evaluating"]), { session: null }), "Stopping: ROUNDHOUSE_MANAGED=1 but ROUNDHOUSE_SESSION is not set, so there is no run record to check; main untouched.\n");
@@ -99,7 +99,7 @@ test("managed: no ROUNDHOUSE_SESSION, no run record, an unreadable one or one of
 	refused(w, odd, `Stopping: no readable run record for ROUNDHOUSE_SESSION ../../x in ${where}; main untouched.\n`);
 });
 
-test("managed: the evaluator is refused for a branch no evaluating issue owns or when kata can't say, and merges when its own issue does", async () => {
+decision("managed: the evaluator is refused for a branch no evaluating issue owns or when kata can't say, and merges when its own issue does", async () => {
 	const w = quiet();
 	for (const issues of [[], owns(["evaluating"], "other"), owns(["needs-review", "generating"]), () => answer(0, "not json")]) {
 		const m = await managed(w, "evaluator", issues);
@@ -115,7 +115,7 @@ test("managed: the evaluator is refused for a branch no evaluating issue owns or
 	expect(w.refs.get("main")).toBe(w.sha);
 });
 
-test("a verified candidate: main's check through roundhouse verify in the branch's worktree, under the publish lock, then main fast-forwards where it's checked out", async () => {
+decision("a verified candidate: main's check through roundhouse verify in the branch's worktree, under the publish lock, then main fast-forwards where it's checked out", async () => {
 	const w = mergeWorld(), from = w.refs.get("main");
 	w.onCheck = (c) => { c.lock = readFileSync(lockOf(w), "utf8"); c.held = w.locks.has(lockOf(w)); c.exit(0); };
 	const m = await w.publish(mergeOf(w));
@@ -132,7 +132,7 @@ test("a verified candidate: main's check through roundhouse verify in the branch
 	expect(w.main.ref).toBe("refs/heads/main");
 });
 
-test("main checked out on another branch: main's ref moves by compare-and-swap, the checkout's branch doesn't", async () => {
+decision("main checked out on another branch: main's ref moves by compare-and-swap, the checkout's branch doesn't", async () => {
 	const w = quiet();
 	w.refs.set("dev", w.refs.get("main"));
 	w.main.ref = "refs/heads/dev";
@@ -144,7 +144,7 @@ test("main checked out on another branch: main's ref moves by compare-and-swap, 
 	expect([w.main.ref, w.refs.get("dev")]).toEqual(["refs/heads/dev", dev]);
 });
 
-test("a branch that changes .roundhouse.json is refused before the lock and any check, main untouched", async () => {
+decision("a branch that changes .roundhouse.json is refused before the lock and any check, main untouched", async () => {
 	const w = mergeWorld();
 	const sha = w.commit("feat", { config: { check: "true" } });
 	w.locks.set(lockOf(w), "another merge"); // asking for the lock would wait
@@ -156,7 +156,7 @@ test("a branch that changes .roundhouse.json is refused before the lock and any 
 	expect(w.refs.get("main")).toBe(before);
 });
 
-test("a check that fails or gave up waiting for verification leaves main untouched, nothing pushed or recorded", async () => {
+decision("a check that fails or gave up waiting for verification leaves main untouched, nothing pushed or recorded", async () => {
 	for (const code of [1, 75]) {
 		const w = mergeWorld();
 		w.addRemote("origin");
@@ -170,7 +170,7 @@ test("a check that fails or gave up waiting for verification leaves main untouch
 	}
 });
 
-test("a wrong sha, a dirty worktree, a branch nobody has checked out and an unknown branch are refused before any check", async () => {
+decision("a wrong sha, a dirty worktree, a branch nobody has checked out and an unknown branch are refused before any check", async () => {
 	const w = mergeWorld(), before = w.refs.get("main");
 	const cases = [
 		[() => {}, mergeOf(w, "a".repeat(40)), `Stopping: feat HEAD is ${w.sha}, not verified ${"a".repeat(40)}.`],
@@ -187,7 +187,7 @@ test("a wrong sha, a dirty worktree, a branch nobody has checked out and an unkn
 	expect(w.refs.get("main")).toBe(before);
 });
 
-test("main advanced past the candidate: refused before the lock, main unchanged", async () => {
+decision("main advanced past the candidate: refused before the lock, main unchanged", async () => {
 	const w = mergeWorld();
 	const main = w.commit("main");
 	const m = await w.publish(mergeOf(w));
@@ -196,7 +196,7 @@ test("main advanced past the candidate: refused before the lock, main unchanged"
 	expect(w.checks).toEqual([]);
 });
 
-test("a commit main already contains is reported published at once: no check, no wait for the lock, even after main moved past it", async () => {
+decision("a commit main already contains is reported published at once: no check, no wait for the lock, even after main moved past it", async () => {
 	const w = quiet();
 	expect((await w.publish(mergeOf(w))).code).toBe(0);
 	const main = w.commit("main"); // another issue lands on top
@@ -208,7 +208,7 @@ test("a commit main already contains is reported published at once: no check, no
 	expect(w.pub(w.sha).push).toBe("disabled"); // its own publication's record stands
 });
 
-test("a no-op merge of a commit published some other way records it already published: history and status show it on main with no push warning", async () => {
+decision("a no-op merge of a commit published some other way records it already published: history and status show it on main with no push warning", async () => {
 	const w = mergeWorld(), origin = w.addRemote("origin");
 	w.refs.set("main", w.sha); // carried to main without a record of its own
 	const m = await w.publish(mergeOf(w));
@@ -222,7 +222,7 @@ test("a no-op merge of a commit published some other way records it already publ
 	expect((await w.json("status")).unpushed).toEqual([]);
 });
 
-test("a branch that merged advanced main in publishes at the merge commit, after its own check", async () => {
+decision("a branch that merged advanced main in publishes at the merge commit, after its own check", async () => {
 	const w = quiet();
 	const main = w.commit("main");
 	const sha = w.commit("feat", { parents: [w.sha, main] });
@@ -232,7 +232,7 @@ test("a branch that merged advanced main in publishes at the merge commit, after
 	expect(w.refs.get("main")).toBe(sha);
 });
 
-test("main or the worktree changing during the check is refused after it, main untouched", async () => {
+decision("main or the worktree changing during the check is refused after it, main untouched", async () => {
 	const changes = [
 		["main gains a commit", (w) => w.commit("main"), (w, before) => `Stopping: main changed during the check (was ${before}, now ${w.refs.get("main")}); main untouched. ${rebase("feat")}`],
 		["main's policy changes", (w) => w.commit("main", { config: { check: "true" } }), (w, before) => `Stopping: main changed during the check (was ${before}, now ${w.refs.get("main")}); main untouched. ${rebase("feat")}`],
@@ -250,7 +250,7 @@ test("main or the worktree changing during the check is refused after it, main u
 	}
 });
 
-test("main fast-forwarding during the check with the same config is refused: main stays where it moved", async () => {
+decision("main fast-forwarding during the check with the same config is refused: main stays where it moved", async () => {
 	const w = mergeWorld(), mid = w.sha;
 	const sha = w.commit("feat");
 	w.onCheck = (c) => { w.refs.set("main", mid); c.exit(0); };
@@ -260,7 +260,7 @@ test("main fast-forwarding during the check with the same config is refused: mai
 	expect(w.refs.get("main")).toBe(mid);
 });
 
-test("main moving just before the compare-and-swap: refused, main not rewound", async () => {
+decision("main moving just before the compare-and-swap: refused, main not rewound", async () => {
 	const w = mergeWorld();
 	w.refs.set("dev", w.refs.get("main"));
 	w.main.ref = "refs/heads/dev";
@@ -273,7 +273,7 @@ test("main moving just before the compare-and-swap: refused, main not rewound", 
 	expect(w.refs.get("main")).toBe(raced);
 });
 
-test("a fast-forward git refuses is reported with git's error, main untouched", async () => {
+decision("a fast-forward git refuses is reported with git's error, main untouched", async () => {
 	const w = mergeWorld(), before = w.refs.get("main");
 	w.refLocked = true;
 	const m = await w.publish(mergeOf(w));
@@ -282,7 +282,7 @@ test("a fast-forward git refuses is reported with git's error, main untouched", 
 	expect(w.refs.get("main")).toBe(before);
 });
 
-test("main checked out with uncommitted changes: refused after the check, main untouched", async () => {
+decision("main checked out with uncommitted changes: refused after the check, main untouched", async () => {
 	const w = mergeWorld(), before = w.refs.get("main");
 	w.main.dirty = " M scripts/check";
 	const m = await w.publish(mergeOf(w));
@@ -290,7 +290,7 @@ test("main checked out with uncommitted changes: refused after the check, main u
 	expect(w.refs.get("main")).toBe(before);
 });
 
-test("timeouts that aren't whole seconds are refused before anything is published", async () => {
+decision("timeouts that aren't whole seconds are refused before anything is published", async () => {
 	for (const [env, text] of [
 		[{ ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "abc" }, "Stopping: ROUNDHOUSE_MERGE_LOCK_TIMEOUT must be whole seconds, got 'abc'."],
 		[{ ROUNDHOUSE_PUSH_TIMEOUT: "0" }, "Stopping: ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '0'."],
@@ -320,7 +320,7 @@ for (const [name, config, text] of [
 	});
 }
 
-test("a publish lock path that is a directory is refused with the older-merge message, main untouched", async () => {
+decision("a publish lock path that is a directory is refused with the older-merge message, main untouched", async () => {
 	const w = mergeWorld();
 	mkdirSync(lockOf(w));
 	const m = await w.publish(mergeOf(w));
@@ -339,7 +339,7 @@ const second = (w, from) => {
 const checking = async (w, m) => { await w.until("feat's check to start", () => m.checks.length === 1); return m.checks[0]; };
 const waiting = (w, m) => w.until("the merge to wait for the publish lock", () => m.out.includes("Waiting up to"));
 
-test("a merge based on main, started while another checks, waits for the lock naming its holder, and checks only after that one lands", async () => {
+decision("a merge based on main, started while another checks, waits for the lock naming its holder, and checks only after that one lands", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = second(w, w.sha); // stacked on feat: still based on main once feat lands
@@ -368,7 +368,7 @@ const branchOff = (w, name, from = w.refs.get("main")) => {
 };
 const train = (w, m) => join(w.common, `roundhouse/train-${m.pid}`);
 
-test("a merge main moved past while it waited is rebased onto main, checked once on the result in a worktree of its own, and its branch follows what landed", async () => {
+decision("a merge main moved past while it waited is rebased onto main, checked once on the result in a worktree of its own, and its branch follows what landed", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = second(w, w.refs.get("main")); // diverges from feat
@@ -389,7 +389,7 @@ test("a merge main moved past while it waited is rebased onto main, checked once
 	expect(w.pub(main)).toMatchObject({ sha: main, branch: "feat2", push: "disabled" });
 });
 
-test("a waiting merge that doesn't rebase cleanly onto the main that landed stops without a check, naming the conflict", async () => {
+decision("a waiting merge that doesn't rebase cleanly onto the main that landed stops without a check, naming the conflict", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = second(w, w.refs.get("main"));
@@ -422,7 +422,7 @@ const queued = async (w, names) => {
 	return { shas, ms, moves, passed, release: () => check.exit(0) };
 };
 
-test("three verified branches waiting behind a merge land together on one full check, each told what landed for it", async () => {
+decision("three verified branches waiting behind a merge land together on one full check, each told what landed for it", async () => {
 	const w = quiet();
 	const names = ["feat-a", "feat-b", "feat-c"];
 	w.onCheck = (c) => { if (c.argv.at(-1) !== "merge feat") c.exit(0); };
@@ -447,7 +447,7 @@ test("three verified branches waiting behind a merge land together on one full c
 	expect(readdirSync(join(w.common, "roundhouse/merge-queue"))).toEqual([]); // every waiter cleaned up after itself
 });
 
-test("a bad branch in the train doesn't land and doesn't keep the good ones off main; main only ever moves to a checked tree", async () => {
+decision("a bad branch in the train doesn't land and doesn't keep the good ones off main; main only ever moves to a checked tree", async () => {
 	const w = quiet();
 	const names = ["feat-a", "feat-bad", "feat-c"];
 	w.onCheck = (c) => { if (c.argv.at(-1) !== "merge feat") c.exit(0); };
@@ -470,7 +470,7 @@ test("a bad branch in the train doesn't land and doesn't keep the good ones off 
 	for (const n of ["feat-a", "feat-c"]) expect(q.ms[n].stdout).toContain(`Published ${n} at ${w.refs.get(n)} to main`);
 });
 
-test("a waiter the holder has claimed doesn't give up at its lock timeout: it waits for the train's outcome", async () => {
+decision("a waiter the holder has claimed doesn't give up at its lock timeout: it waits for the train's outcome", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = branchOff(w, "feat-a"), sha3 = branchOff(w, "feat-b");
@@ -494,7 +494,7 @@ test("a waiter the holder has claimed doesn't give up at its lock timeout: it wa
 	expect(w.carries(w.refs.get("main"), sha3)).toBe(true);
 });
 
-test("a waiter a train landed isn't claimed again by the next lock holder before it reads its result, whatever the phase of their polls", async () => {
+decision("a waiter a train landed isn't claimed again by the next lock holder before it reads its result, whatever the phase of their polls", async () => {
 	for (const phase of [50, 100, 150]) {
 		const w = quiet();
 		const gates = [];
@@ -522,7 +522,7 @@ test("a waiter a train landed isn't claimed again by the next lock holder before
 	}
 });
 
-test("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE_MERGE_LOCK_TIMEOUT, naming the holder, main untouched", async () => {
+decision("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE_MERGE_LOCK_TIMEOUT, naming the holder, main untouched", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = second(w, w.sha), before = w.refs.get("main");
@@ -538,7 +538,7 @@ test("a merge waiting for the publish lock gives up after exactly ROUNDHOUSE_MER
 	expect((await w.ended(a)).code).toBe(0);
 });
 
-test("a signal ends a wait for the publish lock at once with 130, publishing nothing; the holder goes on", async () => {
+decision("a signal ends a wait for the publish lock at once with 130, publishing nothing; the holder goes on", async () => {
 	const w = quiet();
 	holding(w);
 	const sha2 = second(w, w.sha);
@@ -555,7 +555,7 @@ test("a signal ends a wait for the publish lock at once with 130, publishing not
 	expect(w.refs.get("main")).toBe(w.sha);
 });
 
-test("a signal during the check is passed to verify as SIGTERM; the merge ends with 130 once the check has, publishing nothing", async () => {
+decision("a signal during the check is passed to verify as SIGTERM; the merge ends with 130 once the check has, publishing nothing", async () => {
 	const w = mergeWorld();
 	w.addRemote("origin");
 	holding(w);
@@ -575,7 +575,7 @@ test("a signal during the check is passed to verify as SIGTERM; the merge ends w
 
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
 
-test("pushed, push failed and push disabled each keep main published and are recorded and reported apart", async () => {
+decision("pushed, push failed and push disabled each keep main published and are recorded and reported apart", async () => {
 	// a requested push that succeeds: git never asks for credentials, whatever the env said
 	const ok = mergeWorld(), origin = ok.addRemote("origin");
 	const r1 = await ok.publish(mergeOf(ok), { env: { GIT_TERMINAL_PROMPT: "1" } });
@@ -619,7 +619,7 @@ test("pushed, push failed and push disabled each keep main published and are rec
 	expect((await bad.cli("status")).out).toContain(`Unpushed: ${bad.sha.slice(0, 12)} (feat) is on main; its push to origin failed: `);
 });
 
-test("a publication keeps the newest 200 records by mtime and every failed or pending one, pushed or not", async () => {
+decision("a publication keeps the newest 200 records by mtime and every failed or pending one, pushed or not", async () => {
 	const ok = mergeWorld();
 	ok.addRemote("origin");
 	for (const w of [ok, quiet()]) {
@@ -639,7 +639,7 @@ test("a publication keeps the newest 200 records by mtime and every failed or pe
 	}
 });
 
-test("a failed push never shows the credentials in its remote URL", async () => {
+decision("a failed push never shows the credentials in its remote URL", async () => {
 	const w = mergeWorld();
 	w.remote = "https://user:s3cret@127.0.0.1:1/x.git";
 	const m = await w.publish(mergeOf(w));
@@ -651,7 +651,7 @@ test("a failed push never shows the credentials in its remote URL", async () => 
 	expect(JSON.stringify(w.pub(w.sha))).not.toContain("s3cret");
 });
 
-test("a hanging push is stopped at exactly ROUNDHOUSE_PUSH_TIMEOUT (SIGTERM, SIGKILL 2 s on), recorded failed with the retry, and the lock is free", async () => {
+decision("a hanging push is stopped at exactly ROUNDHOUSE_PUSH_TIMEOUT (SIGTERM, SIGKILL 2 s on), recorded failed with the retry, and the lock is free", async () => {
 	for (const stubborn of [false, true]) {
 		const w = mergeWorld(), origin = w.addRemote("origin", { hang: true });
 		const m = w.merge(mergeOf(w), { env: { ROUNDHOUSE_PUSH_TIMEOUT: "1" } });
@@ -672,7 +672,7 @@ test("a hanging push is stopped at exactly ROUNDHOUSE_PUSH_TIMEOUT (SIGTERM, SIG
 	}
 });
 
-test("a record that can't be saved only warns: main stays published and the merge exits 0", async () => {
+decision("a record that can't be saved only warns: main stays published and the merge exits 0", async () => {
 	const w = quiet();
 	mkdirSync(join(w.common, "roundhouse"));
 	writeFileSync(join(w.common, "roundhouse/published"), ""); // a file where the folder goes
@@ -682,7 +682,7 @@ test("a record that can't be saved only warns: main stays published and the merg
 	expect(w.refs.get("main")).toBe(w.sha);
 });
 
-test("outcomes survive re-reading, stay bound to their own SHA, and a push a signal interrupts stays pending; legacy records are unknown", async () => {
+decision("outcomes survive re-reading, stay bound to their own SHA, and a push a signal interrupts stays pending; legacy records are unknown", async () => {
 	const w = mergeWorld(), origin = w.addRemote("origin", { reject: "no" });
 	const legacy = "a".repeat(40); // landed before roundhouse recorded pushes
 	expect((await w.publish(mergeOf(w))).code).toBe(0);
@@ -711,7 +711,7 @@ test("outcomes survive re-reading, stay bound to their own SHA, and a push a sig
 	expect(text).not.toContain("pushed to");
 });
 
-test("a later successful push resolves the earlier failures it carries, and only those", async () => {
+decision("a later successful push resolves the earlier failures it carries, and only those", async () => {
 	const w = mergeWorld(), origin = w.addRemote("origin", { reject: "no" }), other = w.addRemote("other", { reject: "no" });
 	// sha1's push to other fails
 	w.remote = "other";
@@ -759,7 +759,7 @@ const prWorld = (config = {}, github = {}) => {
 	return { w, g, kata };
 };
 
-test('publish "pr": the branch is pushed and a pull request from the kata issue gets auto-merge with a merge commit on the verified sha; no lock, no check, main untouched; a second run for the branch reuses it', async () => {
+decision('publish "pr": the branch is pushed and a pull request from the kata issue gets auto-merge with a merge commit on the verified sha; no lock, no check, main untouched; a second run for the branch reuses it', async () => {
 	const { w, g, kata } = prWorld(), main = w.refs.get("main"), origin = w.remotes.get("origin");
 	const m = await w.publish(mergeOf(w));
 	expect(m.code).toBe(0);
@@ -790,7 +790,7 @@ test('publish "pr": the branch is pushed and a pull request from the kata issue 
 	expect([w.refs.get("main"), w.checks]).toEqual([main, []]);
 });
 
-test('publish "pr": a commit on the remote branch this repository lacks is refused, naming it; the remote keeps it and nothing is opened', async () => {
+decision('publish "pr": a commit on the remote branch this repository lacks is refused, naming it; the remote keeps it and nothing is opened', async () => {
 	const { w, g } = prWorld(), origin = w.remotes.get("origin"), theirs = "a".repeat(40);
 	origin.branches.set("feat", theirs);
 	const m = await w.publish(mergeOf(w));
@@ -798,7 +798,7 @@ test('publish "pr": a commit on the remote branch this repository lacks is refus
 	expect([origin.branches.get("feat"), m.pushes, g.calls, w.refs.get("main") === w.sha]).toEqual([theirs, [], [], false]);
 });
 
-test('publish "pr": a remote branch that is an earlier version of this work (before a rebase) is pushed over under a lease on that head, and its pull request reused', async () => {
+decision('publish "pr": a remote branch that is an earlier version of this work (before a rebase) is pushed over under a lease on that head, and its pull request reused', async () => {
 	const { w, g } = prWorld(), origin = w.remotes.get("origin");
 	expect((await w.publish(mergeOf(w))).code).toBe(0);
 	const before = w.sha;
@@ -812,7 +812,7 @@ test('publish "pr": a remote branch that is an earlier version of this work (bef
 	expect(g.prs.length).toBe(1);
 });
 
-test('publish "pr": a commit pushed to the branch between the read and the push fails the push instead of being overwritten', async () => {
+decision('publish "pr": a commit pushed to the branch between the read and the push fails the push instead of being overwritten', async () => {
 	const { w, g } = prWorld(), origin = w.remotes.get("origin"), theirs = "b".repeat(40);
 	origin.onRead = () => origin.branches.set("feat", theirs);
 	const m = await w.publish(mergeOf(w));
@@ -822,7 +822,7 @@ test('publish "pr": a commit pushed to the branch between the read and the push 
 	expect([origin.branches.get("feat"), g.calls]).toEqual([theirs, []]);
 });
 
-test('publish "pr" keeps merge\'s refusals: a branch changing .roundhouse.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
+decision('publish "pr" keeps merge\'s refusals: a branch changing .roundhouse.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
 	const { w, g } = prWorld();
 	w.commit("feat", { config: { check: "true", publish: "pr" } });
 	w.sha = w.refs.get("feat");
@@ -838,7 +838,7 @@ test('publish "pr" keeps merge\'s refusals: a branch changing .roundhouse.json, 
 	for (const [x, gx] of [[w, g], [s, gs], [d, gd], [n, gn]]) expect([gx.calls, x.pushes, x.checks, existsSync(join(x.common, "roundhouse/published"))]).toEqual([[], [], [], false]);
 });
 
-test('publish "pr": a rejected push opens nothing, and auto-merge GitHub refuses leaves the pull request open; both exit 1 with no record', async () => {
+decision('publish "pr": a rejected push opens nothing, and auto-merge GitHub refuses leaves the pull request open; both exit 1 with no record', async () => {
 	const { w, g } = prWorld();
 	w.remotes.get("origin").reject = "protected branch";
 	const m = await w.publish(mergeOf(w));
@@ -857,7 +857,7 @@ test('publish "pr": a rejected push opens nothing, and auto-merge GitHub refuses
 	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; main untouched. roundhouse doctor checks gh's setup.\n"]);
 });
 
-test("main's .roundhouse.json with publishMethod rebase, squash or unknown, or publish \"pr\" with push false, is refused before anything is pushed", async () => {
+decision("main's .roundhouse.json with publishMethod rebase, squash or unknown, or publish \"pr\" with push false, is refused before anything is pushed", async () => {
 	for (const [config, why] of [
 		[{ publishMethod: "squash" }, 'publishMethod must be "merge", got "squash": "squash" gives main new commit SHAs, so main would never contain the verified sha'],
 		[{ publishMethod: "rebase" }, 'publishMethod must be "merge", got "rebase": "rebase" gives main new commit SHAs, so main would never contain the verified sha'],

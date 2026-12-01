@@ -46,7 +46,7 @@ async function holding(w, r, name = "h", opts) {
 	return v;
 }
 
-test("checks get the lock in the order they asked for it, each told its place in line", async () => {
+decision("checks get the lock in the order they asked for it, each told its place in line", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const names = ["w1", "w2", "w3", "w4", "w5"], ws = await w.queue(r, names);
 	expect((await w.status(r)).verify.waiting.map((x) => [x.for, x.position])).toEqual(names.map((n, i) => [n, i + 1]));
@@ -59,7 +59,7 @@ test("checks get the lock in the order they asked for it, each told its place in
 	expect(r.line()).toMatchObject({ holders: [], waiting: [] });
 });
 
-test("a dead waiter's ticket holds no place in line", async () => {
+decision("a dead waiter's ticket holds no place in line", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const ws = await w.queue(r, ["w1", "w3", "w4"]);
 	// a waiter killed outright leaves its ticket: the oldest one here, of a pid nothing has
@@ -76,7 +76,7 @@ test("a dead waiter's ticket holds no place in line", async () => {
 // waiting session checks, never ahead of the holder.
 const mergeCheck = (w, r, branch) => w.verify(r, `merge-${branch}`, { args: ["--main", "--for", `merge ${branch}`] });
 
-test("a merge that asks after two session checks runs before them, as the holder exits; status shows it 1st in line", async () => {
+decision("a merge that asks after two session checks runs before them, as the holder exits; status shows it 1st in line", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const ws = await w.queue(r, ["sa", "sb"]);
 	const m = mergeCheck(w, r, "feat");
@@ -92,7 +92,7 @@ test("a merge that asks after two session checks runs before them, as the holder
 	expect(m.err).toContain(`waiting for verification: 1st in line, held by h (pid ${h.pid})`);
 });
 
-test("merges keep arrival order among themselves, both ahead of waiting session checks", async () => {
+decision("merges keep arrival order among themselves, both ahead of waiting session checks", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const ws = await w.queue(r, ["s1"]);
 	const m1 = mergeCheck(w, r, "one");
@@ -104,7 +104,7 @@ test("merges keep arrival order among themselves, both ahead of waiting session 
 	expect(r.order).toEqual(bothWays(["h", "merge-one", "merge-two", "s1"]));
 });
 
-test("back-to-back merges start ahead of a waiting session check at most 3 times; then it runs before later merges", async () => {
+decision("back-to-back merges start ahead of a waiting session check at most 3 times; then it runs before later merges", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const ws = await w.queue(r, ["s1"]), all = { h, s1: ws.s1 };
 	const bumped = () => r.waiting().find((x) => x.for === "s1")?.bumped ?? 0;
@@ -123,7 +123,7 @@ test("back-to-back merges start ahead of a waiting session check at most 3 times
 	expect(r.order).toEqual(bothWays(["h", "merge-m1", "merge-m2", "merge-m3", "s1", "merge-m4", "merge-m5"]));
 });
 
-test("a ticket whose heartbeat stopped holds no place even while its pid lives again; the next verify prunes it", async () => {
+decision("a ticket whose heartbeat stopped holds no place even while its pid lives again; the next verify prunes it", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const ws = await w.queue(r, ["w1"]);
 	// a waiter killed outright, its pid since reused by a live process: only its stale heartbeat tells
@@ -140,7 +140,7 @@ test("a ticket whose heartbeat stopped holds no place even while its pid lives a
 // MAIN_CHECK_PATIENCE (core.test.js) or main is recorded failing (checks.json has a repair).
 const mainCheck = (w, r) => w.verify(r, "mc", { args: ["--for", "main check"] });
 
-test("a main check that asked first runs after session checks that asked later; each is told the place the order gives", async () => {
+decision("a main check that asked first runs after session checks that asked later; each is told the place the order gives", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const mc = mainCheck(w, r);
 	await w.until("the main check to queue", () => r.waiting().length === 1);
@@ -157,7 +157,7 @@ test("a main check that asked first runs after session checks that asked later; 
 	expect(r.order).toEqual(bothWays(["h", "s1", "s2", "mc"]));
 });
 
-test("while main is recorded failing, a main check runs before session checks that asked earlier, beside the merges", async () => {
+decision("while main is recorded failing, a main check runs before session checks that asked earlier, beside the merges", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
 	writeFileSync(join(r.common, "roundhouse/checks.json"), JSON.stringify({ results: {}, broken: { sha: r.head, at: 1 }, repair: { sha: r.head, issue: "fix0" } }));
@@ -178,7 +178,7 @@ test("while main is recorded failing, a main check runs before session checks th
 	await drain(w, r, [h2, s2.s2, mc2]);
 });
 
-test("work outside the boundary goes on: another repo's verification doesn't wait", async () => {
+decision("work outside the boundary goes on: another repo's verification doesn't wait", async () => {
 	const w = verifyWorld(), r = w.repo(), other = w.repo(), a = await holding(w, r, "a");
 	await drain(w, other, [w.verify(other, "o")]);
 	expect(other.order).toEqual(bothWays(["o"]));
@@ -187,7 +187,7 @@ test("work outside the boundary goes on: another repo's verification doesn't wai
 	await drain(w, r, [a]);
 });
 
-test("a wait is bounded: giving up runs nothing, exits 75 naming the live holder, and leaves its lock alone", async () => {
+decision("a wait is bounded: giving up runs nothing, exits 75 naming the live holder, and leaves its lock alone", async () => {
 	const w = verifyWorld(), r = w.repo(), a = await holding(w, r, "a");
 	const asked = w.clock.now();
 	const b = w.verify(r, "b", { env: { ROUNDHOUSE_VERIFY_TIMEOUT: "1" } });
@@ -204,7 +204,7 @@ test("a wait is bounded: giving up runs nothing, exits 75 naming the live holder
 	expect(r.order).toEqual(bothWays(["a", "d"]));
 });
 
-test("cancelling a wait ends it at once and clears it; cancelling the holder signals its command, which keeps the lock until it exits", async () => {
+decision("cancelling a wait ends it at once and clears it; cancelling the holder signals its command, which keeps the lock until it exits", async () => {
 	const w = verifyWorld(), r = w.repo(), a = await holding(w, r, "a", { stubborn: true }); // a's command traps TERM and cleans up first
 	const b = w.verify(r, "b");
 	await w.until("b to say it waits", () => said(r, "b"));
@@ -228,7 +228,7 @@ test("cancelling a wait ends it at once and clears it; cancelling the holder sig
 	expect(r.line()).toMatchObject({ holders: [], waiting: [] });
 });
 
-test("a signal before verify has anything of its own ends it with 128+n and leaves nothing behind", async () => {
+decision("a signal before verify has anything of its own ends it with 128+n and leaves nothing behind", async () => {
 	const w = verifyWorld(), r = w.repo(), a = w.verify(r, "a");
 	a.signal("SIGTERM"); // still reading the repo
 	expect(await w.ended(a)).toBe(143);
@@ -236,7 +236,7 @@ test("a signal before verify has anything of its own ends it with 128+n and leav
 	expect(existsSync(r.vdir)).toBe(false);
 });
 
-test("a queued duplicate rechecks the signed result after taking the lock", async () => {
+decision("a queued duplicate rechecks the signed result after taking the lock", async () => {
 	const w = verifyWorld(), r = w.repo(undefined, { clean: true }), a = await holding(w, r, "first");
 	const b = w.verify(r, "duplicate");
 	await w.until("the duplicate to wait", () => r.waiting().length === 1);
@@ -249,7 +249,7 @@ test("a queued duplicate rechecks the signed result after taking the lock", asyn
 	expect(r.line()).toMatchObject({ holders: [], waiting: [] });
 });
 
-test("a queued default check refreshes HEAD and policy instead of reusing its pre-wait snapshot", async () => {
+decision("a queued default check refreshes HEAD and policy instead of reusing its pre-wait snapshot", async () => {
 	const w = verifyWorld(), r = w.repo(undefined, { clean: true }), holder = await holding(w, r, "holder");
 	const q = w.verify(r, "queued", { args: ["--for", "queued default"] });
 	await w.until("the default check to wait", () => r.waiting().length === 1);
@@ -261,7 +261,7 @@ test("a queued default check refreshes HEAD and policy instead of reusing its pr
 	expect(r.result()).toMatchObject({ sha, check: "the new check", clean: true, configured: true, by: "queued default" });
 });
 
-test("an existing clean pass can be reused without waiting behind a running check", async () => {
+decision("an existing clean pass can be reused without waiting behind a running check", async () => {
 	const w = verifyWorld(), r = w.repo(undefined, { clean: true });
 	await drain(w, r, [w.verify(r, "first")]);
 	const holder = await holding(w, r, "unrelated", { args: ["--for", "unrelated", "--fresh"] });
@@ -272,7 +272,7 @@ test("an existing clean pass can be reused without waiting behind a running chec
 	await drain(w, r, [holder]);
 });
 
-test("the hold is the run: as the check exits its holder.json goes and the waiting request starts, before the result is recorded", async () => {
+decision("the hold is the run: as the check exits its holder.json goes and the waiting request starts, before the result is recorded", async () => {
 	const w = verifyWorld(), r = w.repo(), a = await holding(w, r, "a");
 	expect((await w.status(r)).verify.holders[0]).toMatchObject({ for: "a", pid: a.pid });
 	const b = w.verify(r, "b");
@@ -294,7 +294,7 @@ test("the hold is the run: as the check exits its holder.json goes and the waiti
 	expect(r.line()).toMatchObject({ holders: [], waiting: [] });
 });
 
-test("a second call queues behind the requests already waiting, even when the lock comes free before they wake", async () => {
+decision("a second call queues behind the requests already waiting, even when the lock comes free before they wake", async () => {
 	const w = verifyWorld(), r = w.repo(), env = { ROUNDHOUSE_SESSION: session("s1") };
 	const a = await holding(w, r, "a", { env, args: [] });
 	const b = w.verify(r, "b");
@@ -312,7 +312,7 @@ test("a second call queues behind the requests already waiting, even when the lo
 });
 
 // ── checks: { concurrent, scope, timeout } ───────────────────────────────────────────────────
-test("checks.concurrent 2 runs two checks at once and queues the third until one finishes, naming both holders", async () => {
+decision("checks.concurrent 2 runs two checks at once and queues the third until one finishes, naming both holders", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { concurrent: 2 } });
 	const a = await holding(w, r, "a"), b = await holding(w, r, "b"); // b runs beside a
 	const c = w.verify(r, "c");
@@ -330,7 +330,7 @@ test("checks.concurrent 2 runs two checks at once and queues the third until one
 	expect(r.feed().map((e) => e.text)).toContain(`c: waiting for verification: 1st in line, 2 of 2 slots held: a (pid ${a.pid}), b (pid ${b.pid})`);
 });
 
-test("the user config's checks apply where main's .roundhouse.json leaves them out; a project leaf keeps the others and a project value wins", async () => {
+decision("the user config's checks apply where main's .roundhouse.json leaves them out; a project leaf keeps the others and a project value wins", async () => {
 	const w = verifyWorld(), userFile = join(w.env.HOME, ".config/roundhouse/config.json");
 	mkdirSync(join(w.env.HOME, ".config/roundhouse"), { recursive: true });
 	writeFileSync(userFile, JSON.stringify({ checks: { concurrent: 2 } }));
@@ -353,7 +353,7 @@ test("the user config's checks apply where main's .roundhouse.json leaves them o
 	expect(bad.err).toContain(`roundhouse verify: ${userFile}: checks.concurrent 0 must be a positive integer; nothing ran.`);
 });
 
-test("machine scope shares the slots across repos, and a wait names the other repo's holder; repo scope runs them together", async () => {
+decision("machine scope shares the slots across repos, and a wait names the other repo's holder; repo scope runs them together", async () => {
 	const w = verifyWorld(), machine = { check: "the check", checks: { scope: "machine", concurrent: 1 } };
 	const r1 = w.repo(machine), r2 = w.repo(machine);
 	const a = await holding(w, r1, "a", { env: { ROUNDHOUSE_SESSION: session("ab12") }, args: [] });
@@ -379,7 +379,7 @@ test("machine scope shares the slots across repos, and a wait names the other re
 	await drain(w, r4, [d]);
 });
 
-test("a first check in a fresh repo creates .git/roundhouse and the machine-scope verify directory with mode 0700", async () => {
+decision("a first check in a fresh repo creates .git/roundhouse and the machine-scope verify directory with mode 0700", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { scope: "machine", concurrent: 1 } });
 	const mode = (dir) => statSync(dir).mode & 0o777;
 	expect(existsSync(join(r.common, "roundhouse"))).toBe(false);
@@ -388,7 +388,7 @@ test("a first check in a fresh repo creates .git/roundhouse and the machine-scop
 	expect([mode(join(r.common, "roundhouse")), mode(r.vdir), mode(w.slots), mode(join(w.slots, ".."))]).toEqual([0o700, 0o700, 0o700, 0o700]);
 });
 
-test("a bad committed checks runs nothing, naming each bad part", async () => {
+decision("a bad committed checks runs nothing, naming each bad part", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { concurrent: 0, scope: "galaxy" } });
 	const p = w.verify(r, "p");
 	expect(await w.ended(p)).toBe(1);
@@ -396,7 +396,7 @@ test("a bad committed checks runs nothing, naming each bad part", async () => {
 	expect(r.order).toEqual([]);
 });
 
-test("a precheck runs at once while a full check holds its slot and another waits; two prechecks of one repo never run at once", async () => {
+decision("a precheck runs at once while a full check holds its slot and another waits; two prechecks of one repo never run at once", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", precheck: "the precheck" }), line = join(r.vdir, "pre");
 	const pre = (name) => w.verify(r, name, { args: ["--pre", "--for", name] });
 	const h = await holding(w, r, "h");
@@ -421,7 +421,7 @@ test("a precheck runs at once while a full check holds its slot and another wait
 	expect(r.line(line)).toMatchObject({ holders: [], waiting: [] });
 });
 
-test("a check that outlives checks.timeout is terminated and exits 124; the slot frees and no pass is left for the commit", async () => {
+decision("a check that outlives checks.timeout is terminated and exits 124; the slot frees and no pass is left for the commit", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 60 } });
 	const a = await holding(w, r, "a"), started = w.clock.now();
 	expect(await w.ended(a)).toBe(124);
@@ -436,7 +436,7 @@ test("a check that outlives checks.timeout is terminated and exits 124; the slot
 	expect(r.result().exit).toBe(0);
 });
 
-test("with no checks.timeout in .roundhouse.json a check is terminated at the 1200 s default and verify exits 124", async () => {
+decision("with no checks.timeout in .roundhouse.json a check is terminated at the 1200 s default and verify exits 124", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check" });
 	const a = await holding(w, r, "a"), started = w.clock.now();
 	expect(await w.ended(a)).toBe(124);
@@ -446,7 +446,7 @@ test("with no checks.timeout in .roundhouse.json a check is terminated at the 12
 	expect(r.result().exit).toBe(124); // no pass stands for the commit
 });
 
-test("a configured checks.timeout replaces the 1200 s default, longer or shorter", async () => {
+decision("a configured checks.timeout replaces the 1200 s default, longer or shorter", async () => {
 	const w = verifyWorld();
 	const longer = w.repo({ check: "the check", checks: { timeout: 3600 } });
 	const l = await holding(w, longer, "l"), started = w.clock.now();
@@ -461,7 +461,7 @@ test("a configured checks.timeout replaces the 1200 s default, longer or shorter
 	expect(started).toBeLessThan(t0);
 });
 
-test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.timeout is untouched", async () => {
+decision("a check that ignores TERM is KILLed 10 s on, and a check inside checks.timeout is untouched", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 60 } });
 	const fast = await holding(w, r, "fast");
 	fast.exit(3);
@@ -474,7 +474,7 @@ test("a check that ignores TERM is KILLed 10 s on, and a check inside checks.tim
 	expect(r.order).toEqual([...bothWays(["fast"]), "enter-s", "kill-s"]);
 });
 
-test("on Windows with no sh on PATH or in Git for Windows' folder, verify exits 1 saying it can't run sh and naming Git for Windows; nothing ran", async () => {
+decision("on Windows with no sh on PATH or in Git for Windows' folder, verify exits 1 saying it can't run sh and naming Git for Windows; nothing ran", async () => {
 	const w = verifyWorld(), r = w.repo();
 	const q = await w.invoke(r, [], { platform: "win32", env: { PATH: "" } });
 	expect(q.code).toBe(1);
@@ -498,7 +498,7 @@ test("on Windows the slot's lock holder is the check's guard: told the check's p
 const times = (r) => readTimes(timesFile(r.common));
 const iso = (t) => new Date(t).toISOString();
 
-test("a pass, a fail and a timed-out run each leave one times.jsonl entry: its kind, when it asked, its wait in line, its run time and outcome", async () => {
+decision("a pass, a fail and a timed-out run each leave one times.jsonl entry: its kind, when it asked, its wait in line, its run time and outcome", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 60 } });
 	const t0 = w.clock.now(), a = await holding(w, r, "a"); // a session's check, at once
 	const tb = w.clock.now(); // roundhouse merge's check, behind a
@@ -527,7 +527,7 @@ test("a pass, a fail and a timed-out run each leave one times.jsonl entry: its k
 	expect((await w.status(r, [], "checks"))).toContain("full check (session, main and merge checks)\n  last 7 days   3 runs");
 });
 
-test("a reused pass and a check a signal ended are recorded without a run time, and move no run-time figure", async () => {
+decision("a reused pass and a check a signal ended are recorded without a run time, and move no run-time figure", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
 	expect((await w.invoke(r)).code).toBe(0); // runs and passes
 	expect((await w.invoke(r)).out).toContain("not rerun"); // reused
@@ -541,7 +541,7 @@ test("a reused pass and a check a signal ended are recorded without a run time, 
 	expect([full.week.runs, full.week.average, full.week.median, full.week.reused, full.week.interrupted, full.last20.median]).toEqual([1, ran.run, ran.run, 1, 1, ran.run]);
 });
 
-test("times.jsonl never grows past TIMES_CAP: a verify that would pass it cuts it to its newest whole entries", async () => {
+decision("times.jsonl never grows past TIMES_CAP: a verify that would pass it cuts it to its newest whole entries", async () => {
 	const w = verifyWorld(), r = w.repo();
 	const line = `${JSON.stringify({ kind: "check", at: iso(0), wait: 0, run: 1, outcome: "pass" })}\n`;
 	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
@@ -575,7 +575,7 @@ const runs = (r, dir = r.dir) => existsSync(join(dir, ".evidence/runs.log")) ? r
 const resultFile = (r, sha = r.head) => join(r.vdir, "results", `${sha}.json`);
 const result = (r, sha) => JSON.parse(readFileSync(resultFile(r, sha), "utf8"));
 
-test("a precheck pass is never recorded: the next verify runs the full check, and a full pass recorded first is still reused after a precheck", async () => {
+decision("a precheck pass is never recorded: the next verify runs the full check, and a full pass recorded first is still reused after a precheck", async () => {
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { log(cwd, command === "the precheck" ? "pre" : "run"); return 0; }, { precheck: "the precheck" });
 	const p = await w.invoke(r, ["--pre"]);
 	expect(p.code).toBe(0);
@@ -601,7 +601,7 @@ test("a precheck pass is never recorded: the next verify runs the full check, an
 	expect(runs(plain)).toEqual(["run"]);
 });
 
-test("the check's status comes through; it runs HEAD's check at the checkout root", async () => {
+decision("the check's status comes through; it runs HEAD's check at the checkout root", async () => {
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd }) => { log(cwd, cwd); return 3; });
 	const sub = join(r.dir, ".evidence/sub");
 	mkdirSync(sub, { recursive: true });
@@ -617,7 +617,7 @@ test("the check's status comes through; it runs HEAD's check at the checkout roo
 	expect(q.err).toMatch(/\.roundhouse\.json at [0-9a-f]{8} has no check; nothing ran\.$/m);
 });
 
-test("a signed clean pass reuses across worktrees without touching the second checkout's marker; --fresh runs again", async () => {
+decision("a signed clean pass reuses across worktrees without touching the second checkout's marker; --fresh runs again", async () => {
 	const w = verifyWorld(), r = committedRepo(w), sha = r.head;
 	const first = await w.invoke(r, ["--for", "session check"], { env: { ROUNDHOUSE_SESSION: session("cache") } });
 	expect(first.code).toBe(0);
@@ -646,7 +646,7 @@ test("a signed clean pass reuses across worktrees without touching the second ch
 	expect(readdirSync(r.vdir).sort()).toEqual(["key", "lock.0", "results"]); // no ticket or holder file outlives its verify
 });
 
-test("a failed fresh run replaces a prior pass and is rerun until an observed success", async () => {
+decision("a failed fresh run replaces a prior pass and is rerun until an observed success", async () => {
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd }) => { log(cwd); return existsSync(join(cwd, ".evidence/fail")) ? 7 : 0; });
 	expect((await w.invoke(r)).code).toBe(0);
 	writeFileSync(join(r.dir, ".evidence/fail"), "");
@@ -660,7 +660,7 @@ test("a failed fresh run replaces a prior pass and is rerun until an observed su
 	expect(runs(r)).toHaveLength(4);
 });
 
-for (const dirty of ["tracked", "untracked"]) test(`${dirty} dirty runs never reuse or preserve an earlier reusable pass`, async () => {
+for (const dirty of ["tracked", "untracked"]) decision(`${dirty} dirty runs never reuse or preserve an earlier reusable pass`, async () => {
 	const w = verifyWorld(), r = committedRepo(w);
 	expect((await w.invoke(r)).code).toBe(0);
 	const file = join(r.dir, dirty === "tracked" ? "tracked.txt" : "untracked.txt");
@@ -677,7 +677,7 @@ for (const dirty of ["tracked", "untracked"]) test(`${dirty} dirty runs never re
 	expect(runs(r)).toHaveLength(4);
 });
 
-test("a check that dirties its checkout after starting clean is never reusable", async () => {
+decision("a check that dirties its checkout after starting clean is never reusable", async () => {
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd }) => { log(cwd); writeFileSync(join(cwd, "produced.txt"), "dirty"); return 0; });
 	expect((await w.invoke(r)).code).toBe(0);
 	expect(result(r)).toMatchObject({ clean: false, exit: 0 });
@@ -687,7 +687,7 @@ test("a check that dirties its checkout after starting clean is never reusable",
 	expect(result(r).clean).toBe(false);
 });
 
-test("a check that changes only HEAD cannot sign a clean pass for its original SHA", async () => {
+decision("a check that changes only HEAD cannot sign a clean pass for its original SHA", async () => {
 	const w = verifyWorld(), move = (cwd) => join(cwd, ".evidence/move-head");
 	const r = committedRepo(w, ({ cwd }) => { log(cwd); if (existsSync(move(cwd))) w.model.git(["update-ref", "HEAD", readFileSync(move(cwd), "utf8")], cwd); return 0; });
 	const old = r.head;
@@ -705,7 +705,7 @@ test("a check that changes only HEAD cannot sign a clean pass for its original S
 	expect(result(r).clean).toBe(true);
 });
 
-test("default verification reads the committed check, not an edited working-copy policy", async () => {
+decision("default verification reads the committed check, not an edited working-copy policy", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 29" }));
 	expect((await w.invoke(r)).code).toBe(0);
@@ -717,7 +717,7 @@ test("default verification reads the committed check, not an edited working-copy
 	expect(runs(r)).toHaveLength(2);
 });
 
-test("another SHA and a changed committed check both require their own observed run", async () => {
+decision("another SHA and a changed committed check both require their own observed run", async () => {
 	const changed = "the changed check";
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { log(cwd); if (command === changed) log(cwd, "changed"); return 0; });
 	expect((await w.invoke(r)).code).toBe(0);
@@ -733,7 +733,7 @@ test("another SHA and a changed committed check both require their own observed 
 	expect(runs(r)).toEqual(["run", "run", "run", "changed"]);
 });
 
-test("a command is refused: verify exits 2 naming the configured check and runs nothing, even with the lock free", async () => {
+decision("a command is refused: verify exits 2 naming the configured check and runs nothing, even with the lock free", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
 	for (const args of [["--", "sh", "-c", "touch .evidence/ran"], ["--for", "bench", "--fresh", "--", "bun", "bench.mjs"], ["--"]]) {
 		const p = await w.invoke(r, args);
@@ -747,7 +747,7 @@ test("a command is refused: verify exits 2 naming the configured check and runs 
 	expect(existsSync(r.vdir)).toBe(false); // no lock taken, no wait, no record
 });
 
-test("--main runs the check committed on main, reusable only when it equals HEAD's", async () => {
+decision("--main runs the check committed on main, reusable only when it equals HEAD's", async () => {
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { if (command === "the weaker check") return 9; log(cwd); return 0; });
 	git(w, r, "switch", "-qc", "feat");
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "the weaker check" }));
@@ -759,7 +759,7 @@ test("--main runs the check committed on main, reusable only when it equals HEAD
 	expect(runs(r)).toEqual(["run", "run"]); // not reused: main's check isn't this commit's
 });
 
-test("missing or malformed committed checks fail usefully and run nothing", async () => {
+decision("missing or malformed committed checks fail usefully and run nothing", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
 	git(w, r, "rm", "-q", ".roundhouse.json");
 	git(w, r, "commit", "-qm", "no check");
@@ -777,7 +777,7 @@ test("missing or malformed committed checks fail usefully and run nothing", asyn
 	expect(existsSync(unborn.vdir)).toBe(false);
 });
 
-test("hand-written, malformed, and tampered pid/run/check records cannot claim an observed pass", async () => {
+decision("hand-written, malformed, and tampered pid/run/check records cannot claim an observed pass", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
 	mkdirSync(join(r.vdir, "results"), { recursive: true });
 	writeFileSync(resultFile(r), JSON.stringify({ sha: r.head, clean: true, check: r.check, command: ["sh", "-c", r.check],
@@ -801,7 +801,7 @@ test("hand-written, malformed, and tampered pid/run/check records cannot claim a
 	expect(runs(r)).toHaveLength(count);
 });
 
-test("status reports distinct hold and wait durations in text and JSON", async () => {
+decision("status reports distinct hold and wait durations in text and JSON", async () => {
 	const w = verifyWorld(), r = w.repo(), now = Date.now(), pid = w.pid();
 	mkdirSync(r.vdir, { recursive: true });
 	const put = (name, minutes) => writeFileSync(join(r.vdir, name), JSON.stringify({ pid, for: name === "holder.0.json" ? "a2" : name, since: now - minutes * 60_000 }));
