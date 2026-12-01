@@ -25,7 +25,7 @@ else if (cmd === "verify" || cmd === "merge") {
 	await v.exited;
 } else {
 	const { helpText, paneless, parseArgs, toolVersion, usage } = await import(join(tool, "src/core.js"));
-	if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log(helpText(toolVersion(tool))); process.exit(0); }
+	if (cmd === "help" || cmd === "--help" || cmd === "-h") { process.stdout.write(`${helpText(toolVersion(tool))}\n`, () => process.exit(0)); await new Promise(() => {}); } // exit once flushed: a pipe takes a long text in pieces
 	if (cmd === "--version") { const v = toolVersion(tool); if (v) console.log(v); else console.error(`roundhouse: no version in ${join(tool, "plugin.toml")}`); process.exit(v ? 0 : 1); }
 	// Anything not a flag that no branch above took is a typo, not a loop flag the loop should reject with bare usage.
 	if (cmd && cmd !== "run" && !cmd.startsWith("-")) { console.error(`roundhouse: unknown command ${JSON.stringify(cmd)}.\n${usage}`); process.exit(2); }
