@@ -157,8 +157,10 @@ describe("roundhouse config", () => {
 		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "Local fast-forward" }, { value: "pr", label: "Pull request" }] });
 		expect(at("publish")).toMatchObject({ label: "Publish method", hint: expect.stringContaining("(publish)") });
 		expect(at("limits.rounds")).toMatchObject({ label: "Review rounds", hint: "Evaluations in a row that may send an issue back. (limits.rounds)" });
-		expect(at("route.judge")).toMatchObject({ section: "Routing", draft: true, control: { k: "text", value: "" } });
-		expect(at("route-on")).toMatchObject({ needs: ["route.judge", "route.tiers.light", "route.tiers.standard", "route.tiers.heavy"].map((k) => `${k}@${fx.repo}`), control: { k: "action", act: "route-on" } });
+		expect(at("route.tiers.light")).toMatchObject({ section: "Routing", draft: true, control: { k: "text", value: "" } });
+		expect(at("route.judge")).toBeUndefined();
+		expect(at("model.judgeType")).toMatchObject({ section: "Models", label: "Judge type", control: { k: "choice", value: "omp", options: [{ value: "omp", label: "omp -p (any model)" }, { value: "systemone", label: "SystemOne (gateway)" }] } });
+		expect(at("route-on")).toMatchObject({ needs: ["route.tiers.light", "route.tiers.standard", "route.tiers.heavy"].map((k) => `${k}@${fx.repo}`), control: { k: "action", act: "route-on" } });
 		expect(at("source.every")).toMatchObject({ section: "Source", changed: false, control: { k: "number", value: 300, min: 60 } });
 		expect(rows["source.command@global"]).toBeUndefined();
 		expect(at("shared")).toMatchObject({ section: "Worktrees", control: { k: "text", value: ".env", mono: true } });
@@ -166,8 +168,8 @@ describe("roundhouse config", () => {
 		// an unset field with a default holds nothing: the default is its placeholder (a project's, the inherited value)
 		expect(at("worktrees").control).toMatchObject({ k: "text", value: "", placeholder: ".worktrees" });
 		expect(rows["checks.timeout@global"].control).toMatchObject({ k: "text", value: "", placeholder: "1200" });
-		// models: the judge's pi/smol; a role's model, with no Default model set, omp's own default role
-		expect([at("model.judge").control.placeholder, at("model.generator").control.placeholder, at("model.default").control.placeholder]).toEqual(["pi/smol", "@default", "@default"]);
+		// models: the judge's @smol; a role's model, with no Default model set, omp's own default role
+		expect([at("model.judge").control.placeholder, at("model.generator").control.placeholder, at("model.default").control.placeholder]).toEqual(["@smol", "@default", "@default"]);
 		const withDefault = settingsView({ keys: SCHEMA.filter((s) => s.user).map((s) => ({ ...s, value: s.key === "model.default" ? "c/m" : s.default, userValue: s.key === "model.default" ? "c/m" : undefined })) }, []);
 		expect(withDefault.sections.flatMap((s) => s.rows).find((r) => r.id === "model.evaluator@global").control).toMatchObject({ value: "", placeholder: "c/m" });
 		expect(at("ask.timeoutSeconds").control).toMatchObject({ k: "number", step: 60 });
@@ -227,27 +229,31 @@ describe("roundhouse config", () => {
 	test("route: a leaf that leaves no complete route is refused with the one-step write; the whole route in one step is taken, then leaves edit it", async () => {
 		const fx = await fixture({}, { realGit: true });
 		const before = read(join(fx.repo, ".roundhouse.json"));
-		for (const [scope, key, value] of [["--project", "route.judge", "x"], ["--project", "route.judge", '"x"'], ["--user", "route.tiers.light", '"x"']]) {
+		for (const [scope, key, value] of [["--project", "route.tiers.light", "x"], ["--project", "route.tiers.light", '"x"'], ["--user", "route.tiers.light", '"x"']]) {
 			const r = await cli(fx, ["config", "set", scope, key, value]);
 			expect([key, r.code]).toEqual([key, 1]);
-			expect(r.err).toContain(`set route in one step: roundhouse config set ${scope} route '{"judge":"<selector>","tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
+			expect(r.err).toContain(`set route in one step: roundhouse config set ${scope} route '{"tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
 		}
 		expect(read(join(fx.repo, ".roundhouse.json"))).toBe(before);
-		let r = await cli(fx, ["config", "set", "--user", "route", '{"judge":"a","tiers":{"light":"b","standard":"c","heavy":"d"}}']);
+		for (const key of ["route.judge"]) {
+			const r = await cli(fx, ["config", "set", "--project", key, '"x"']);
+			expect([r.code, r.err]).toEqual([1, expect.stringContaining('route.judge moved to model.judge with model.judgeType "systemone"')]);
+		}
+		let r = await cli(fx, ["config", "set", "--user", "route", '{"tiers":{"light":"b","standard":"c","heavy":"d"},"roles":"light"}']);
 		expect(r.code).toBe(0);
 		r = await cli(fx, ["config", "set", "--user", "route.subagents", '"light"']);
 		expect(r.code).toBe(0);
-		expect(JSON.parse(read(userFile(fx))).route).toEqual({ judge: "a", tiers: { light: "b", standard: "c", heavy: "d" }, subagents: "light" });
+		expect(JSON.parse(read(userFile(fx))).route).toEqual({ tiers: { light: "b", standard: "c", heavy: "d" }, roles: "light", subagents: "light" });
 		// the settings page's Not set for the subagent tier: an unset, and the file loses the key
 		r = await cli(fx, ["config", "unset", "--user", "route.subagents"]);
 		expect(r.code).toBe(0);
-		expect(JSON.parse(read(userFile(fx))).route).toEqual({ judge: "a", tiers: { light: "b", standard: "c", heavy: "d" } });
+		expect(JSON.parse(read(userFile(fx))).route).toEqual({ tiers: { light: "b", standard: "c", heavy: "d" }, roles: "light" });
 		r = await cli(fx, ["config", "unset", "--user", "route.tiers.heavy"]);
 		expect(r.code).toBe(1);
 		expect(r.err).toContain("set route in one step");
-		r = await cli(fx, ["config", "set", "--project", "route", '{"judge":"a","tiers":{"light":"b","standard":"c","heavy":"d"}}']);
+		r = await cli(fx, ["config", "set", "--project", "route", '{"tiers":{"light":"b","standard":"c","heavy":"d"},"roles":"light"}']);
 		expect(r.code).toBe(0);
-		expect(JSON.parse(read(join(fx.repo, ".roundhouse.json"))).route).toEqual({ judge: "a", tiers: { light: "b", standard: "c", heavy: "d" } });
+		expect(JSON.parse(read(join(fx.repo, ".roundhouse.json"))).route).toEqual({ tiers: { light: "b", standard: "c", heavy: "d" }, roles: "light" });
 	});
 
 	test("source.command and source.every are settings: project-only, every 60 or more; config --json and view list them", async () => {
@@ -299,9 +305,9 @@ describe("roundhouse config --project: one commit on main", () => {
 
 	test("unset falls back to the user value; set route null turns the user's routing off for the project", async () => {
 		const fx = await fixture({ limits: { rounds: 7 } }, { realGit: true });
-		putUser(fx, { limits: { rounds: 4 }, route: { judge: "j", tiers: { light: "a", standard: "b", heavy: "c" } } });
+		putUser(fx, { limits: { rounds: 4 }, route: { tiers: { light: "a", standard: "b", heavy: "c" }, roles: "light" } });
 		expect((await config(fx))["limits.rounds"]).toMatchObject({ value: 7, source: "project" });
-		expect((await config(fx))["route.judge"]).toMatchObject({ value: "j", source: "user" });
+		expect((await config(fx))["route.tiers.light"]).toMatchObject({ value: "a", source: "user" });
 		let r = await cli(fx, ["config", "unset", "--project", "limits.rounds"]);
 		expect(r.code).toBe(0);
 		expect(project(fx)).toEqual({ check: "exit 0" });
@@ -310,7 +316,7 @@ describe("roundhouse config --project: one commit on main", () => {
 		expect(r.code).toBe(0);
 		expect(project(fx)).toEqual({ check: "exit 0", route: null });
 		const keys = await config(fx);
-		expect(keys["route.judge"]).toMatchObject({ userValue: "j", projectValue: null, value: null, source: "project" });
+		expect(keys["route.tiers.light"]).toMatchObject({ userValue: "a", projectValue: null, value: null, source: "project" });
 		const { config: st } = await status(fx);
 		expect(st.effective.route).toBeNull();
 		expect(st.sources.route).toBe("project");

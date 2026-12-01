@@ -845,7 +845,7 @@ export async function readModelRoles(exec, cwd) {
 		return v && typeof v === "object" && !Array.isArray(v) ? v : null;
 	} catch { return null; }
 }
-// The omp role a selector names: none passed is the `default` role, `pi/smol` and `@smol` name smol; null for a concrete model.
+// The omp role a selector names: none passed is the `default` role, `@smol` (or the same role under a `pi/` prefix) names smol; null for a concrete model.
 export const selectorRole = (selector) => selector == null ? "default" : /^(?:pi\/|@)([\w-]+)(?::[\w-]+)?$/.exec(selector)?.[1] ?? null;
 // What a launch records beside its requested selector: { modelRole, resolved }, the role it ran as (null: a concrete
 // selector) and the concrete model:effort (null: roles unreadable, or the role unmapped).
@@ -1080,7 +1080,7 @@ export async function checkJudges(gateway, opts, models) {
 	if (!models.some((m) => m.kind === "judge"))
 		throw new Error(`omp ${gateway.version ?? "(version unknown)"} serves no judge models: routing needs omp ${OMP_JUDGE_MIN} or newer`);
 }
-// Does the gateway's list have this selector? true or false; null when the list can't say: a role (pi/smol, @smol), a comma
+// Does the gateway's list have this selector? true or false; null when the list can't say: a role (@smol), a comma
 // fallback list, or a name without a provider, which omp resolves itself (the chat probe says). A thinking suffix (:low)
 // isn't part of a model's id.
 export function selectorListed(models, selector) {
@@ -3700,7 +3700,7 @@ export async function probeModels(roles, { exec = ompProbe } = {}) {
 	return failed.filter(Boolean);
 }
 export const ompProbe = async (model, timeoutMs = 60_000, run = runCommand) => { await ompPrint("Reply with OK.", timeoutMs, model, run); };
-// The same probe through a loop's gateway (route.judge's): one tiny chat completion, so a loop's startup starts one omp
+// The same probe through a loop's gateway (model.judgeType systemone's): one tiny chat completion, so a loop's startup starts one omp
 // (the gateway) rather than one more per selector. A selector omp can't resolve answers 404 at once, its message as why.
 export async function gatewayProbe(gateway, model, opts) {
 	const r = await gateway.request("/v1/chat/completions", { model, max_tokens: 8, messages: [{ role: "user", content: "Reply with OK." }] }, opts);

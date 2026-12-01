@@ -17,8 +17,8 @@ Roundhouse has no telemetry, checks for no updates and fetches no code while it 
 | What | Goes to | When |
 |---|---|---|
 | Each session's work: your code, the issue, command output | The session's model provider, through omp | Always |
-| Terminal screens and agents' questions | The judge model's provider (omp's `pi/smol` by default), one `omp -p` call per question | Always |
-| Each new issue's title, body and acceptance entries | The SystemOne judge, through `omp auth-gateway` | Only with `route.judge` set |
+| Terminal screens and agents' questions | The judge model's provider (omp's `@smol` role by default), one `omp -p` call per question | Always |
+| Each new issue's title, body and acceptance entries | The SystemOne judge, through `omp auth-gateway` | Only with `model.judgeType` `systemone` |
 | `main` | Its git remote (`git push`) | After every landing, unless `"push": false` |
 | Branches and pull requests | GitHub, through `gh` and `git push` | Only with `publish: "pr"` |
 | Each notification's text: issue ids and titles, spend, error text | Wherever your `notify` command sends it | Only with `notify` set |

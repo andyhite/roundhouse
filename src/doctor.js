@@ -15,7 +15,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, kataNotFound, loadConfig, loadRecords, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, kataNotFound, loadConfig, loadRecords, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -120,7 +120,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				const path = modelPath(role);
 				const { modelRole, resolved } = resolveModel(selector, roles);
 				const fallback = "omp's default role";
-				// no selector: omp runs its default role; a role selector (pi/smol) names that role; either way the model is what omp maps it to
+				// no selector: omp runs its default role; a role selector (@smol) names that role; either way the model is what omp maps it to
 				const shown = modelRole === null ? selector : resolved ? `${selector ?? `@${modelRole}`} → ${resolved}` : `@${modelRole}${selector ? ` (${selector})` : ""}, which model that is can't be read from omp's modelRoles`;
 				if (role === "judge") {
 					const type = judgeTypeOf(config.model), tp = ["model", "judgeType"];

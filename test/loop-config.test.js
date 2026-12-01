@@ -216,7 +216,7 @@ describe("routing", () => {
 	const twoIssues = (fx) => setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", labels: ["needs-review"], created_at: "2026-01-02T00:00:00Z" }; });
 
 	test("each launch runs the tier the judge picks, every judgment a line to one omp gateway; log.jsonl records the tier; status and history text leave it out", async () => {
-		const fx = await fixture({ model: "cfg/fallback", route: { judge: "typesafe/jev-1.14.0", tiers } });
+		const fx = await fixture({ model: { default: "cfg/fallback", judge: "typesafe/jev-1.14.0", judgeType: "systemone" }, route: { tiers } });
 		twoIssues(fx);
 		setKata(fx, (s) => { s.issues.g2.metadata = { "intake.done": "done", "work.branch": "g2-branch" }; });
 		await gitIn(fx, "checkout", "-q", "-b", "g2-branch");
@@ -243,7 +243,7 @@ describe("routing", () => {
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", labels: expect.arrayContaining(["needs-review"]), priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			probedOnce(fx, ["cfg/fallback", "p/heavy", "p/light", "p/std"]);
-			expect(fx.lines("probe.log")).not.toContain(JUDGE); // route.judge answers the judge's questions
+			expect(fx.lines("probe.log")).not.toContain(JUDGE); // the SystemOne judge answers the judge's questions
 			// each selector probed through the gateway, a line each: no `omp -p` started for one
 			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model).sort()).toEqual(["cfg/fallback", "p/heavy", "p/light", "p/std"]);
 			expect(ran.filter((c) => c[0] === "omp" && c.at(-1) === "Reply with OK.")).toEqual([]);
@@ -263,8 +263,8 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("with route.judge, a tier selector the gateway's model list lacks refuses the start naming it, its tier and its file, with no chat request for it; nothing claimed", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "p/hevy" } } });
+	test("with judgeType systemone, a tier selector the gateway's model list lacks refuses the start naming it, its tier and its file, with no chat request for it; nothing claimed", async () => {
+		const fx = await fixture({ model: { judge: "typesafe/jev-1.14.0", judgeType: "systemone" }, route: { tiers: { ...tiers, heavy: "p/hevy" } } });
 		judgeServer(fx, byTitle);
 		try {
 			const loop = startLoop(fx);
@@ -276,7 +276,7 @@ describe("routing", () => {
 	}, 30_000);
 
 	test("a listed selector with a thinking suffix counts as found: the start goes on to its chat probe", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { ...tiers, heavy: "p/heavy:low" } } });
+		const fx = await fixture({ model: { judge: "typesafe/jev-1.14.0", judgeType: "systemone" }, route: { tiers: { ...tiers, heavy: "p/heavy:low" } } });
 		judgeServer(fx, byTitle);
 		try {
 			const loop = startLoop(fx);
@@ -288,8 +288,8 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
-	test("--dry-run with route.judge shows each tier as found, not found or not checked from the gateway's model list, and sends no chat request", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers: { light: "p/light:low", standard: "p/std,p/light", heavy: "p/hevy" } } });
+	test("--dry-run with judgeType systemone shows each tier as found, not found or not checked from the gateway's model list, and sends no chat request", async () => {
+		const fx = await fixture({ model: { judge: "typesafe/jev-1.14.0", judgeType: "systemone" }, route: { tiers: { light: "p/light:low", standard: "p/std,p/light", heavy: "p/hevy" } } });
 		judgeServer(fx, byTitle);
 		try {
 			const json = JSON.parse((await cli(fx, ["--dry-run", "--json"])).out);
@@ -305,16 +305,16 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 30_000);
 
-	test("--dry-run with route.judge shows every tier as not checked when the gateway can't start", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/jev-1.14.0", tiers } });
+	test("--dry-run with judgeType systemone shows every tier as not checked when the gateway can't start", async () => {
+		const fx = await fixture({ model: { judge: "typesafe/jev-1.14.0", judgeType: "systemone" }, route: { tiers } });
 		writeFileSync(fx.f("gateway-down"), "");
 		const json = JSON.parse((await cli(fx, ["--dry-run", "--json"])).out);
 		expect(json.tiers.map((t) => t.listed)).toEqual(["not checked", "not checked", "not checked"]);
 	}, 30_000);
 
-	test("route.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
+	test("model.judge goes to the gateway as the model unchanged: omp resolves any selector", async () => {
 		const judge = "@judge,openrouter/typesafe/jev-1.14";
-		const fx = await fixture({ route: { judge, tiers } });
+		const fx = await fixture({ model: { judge, judgeType: "systemone" }, route: { tiers } });
 		const seen = judgeServer(fx, () => ({ choice: "standard", p: 0.7 }));
 		try {
 			const loop = startLoop(fx);
@@ -328,7 +328,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("a gateway that dies is started again: judgments fall back meanwhile with one warning, then route through it again", async () => {
-		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval", judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // generators side by side
 		let issue;
 		setKata(fx, (s) => { issue = structuredClone(s.issues.g1); });
@@ -361,7 +361,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("rounds the evaluator sent the issue back raise the judged tier", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 1 }, counted: [], escalated: {} }));
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
@@ -392,7 +392,7 @@ describe("routing", () => {
 
 	test("each no-progress session in a row raises the judged tier one step, up to heavy; a reply's clear starts from the judged tier again", async () => {
 		for (const [noProgress, escalated, want] of [[1, {}, "p/std"], [2, {}, "p/heavy"], [3, { g1: true }, "p/light"]]) { // 3 + escalated: needs-human was taken off, so the count clears
-			const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+			const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 			judgeServer(fx, () => ({ choice: "light", p: 1 }));
 			try {
 				expect(await firstLaunch(fx, { "generator g1": noProgress }, escalated)).toBe(want);
@@ -402,7 +402,7 @@ describe("routing", () => {
 	}, 120_000);
 
 	test("a pinned role stays on its tier after no-progress sessions", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles: { generator: "light" } } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, roles: { generator: "light" } } });
 		judgeServer(fx, () => ({ choice: "heavy", p: 1 }));
 		try {
 			expect(await firstLaunch(fx, { "generator g1": 2 })).toBe("p/light");
@@ -410,7 +410,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("the third no-progress session is not launched: the issue gets needs-human", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		judgeServer(fx, () => ({ choice: "light", p: 1 }));
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator g1": 3 }, rounds: {}, counted: [], escalated: {} }));
@@ -424,7 +424,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("the generator relaunched after a send-back runs a raised tier", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		writeFileSync(fx.f("evaluate-g1"), "back");
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
 		try {
@@ -445,7 +445,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("a role flag skips routing for that role only", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		twoIssues(fx);
 		const seen = judgeServer(fx, byTitle);
 		try {
@@ -462,7 +462,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("a drain while a launch's issue is read for routing skips the judgment and says no error", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
 		const real = fx.loopRun;
 		let loop, shows = 0;
@@ -479,7 +479,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("judgments failing mid-run launch on the fallback model and warn once", async () => {
-		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval" }, route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { generator: "cfg/gen", evaluator: "cfg/eval", judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		twoIssues(fx);
 		judgeServer(fx, (s) => (s.title === "Rename a variable" ? { choice: "light", p: 1 } : new Response("{}", { status: 503 })));
 		try {
@@ -507,8 +507,8 @@ describe("routing", () => {
 		return () => arrives(fx, (s) => { s.issues.h1 = h1; });
 	};
 	const nouls = (seen) => seen.filter((r) => !r.questions.tier);
-	test("with route.judge, the clash check and question triage each ask one SystemOne request of noul questions, acted on by the thresholds; no omp -p judge runs", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+	test("with judgeType systemone, the clash check and question triage each ask one SystemOne request of noul questions, acted on by the thresholds; no omp -p judge runs", async () => {
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		const question = clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.9 } : { technical: 0.95, product: 0.1, money: 0, physical: 0, contract: 0, review: 0.2 }));
 		try {
@@ -534,8 +534,27 @@ describe("routing", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("a SystemOne judge answers the clash and question checks with no route at all: the gateway starts, no omp -p judge runs", async () => {
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" } });
+		const question = clashAndQuestion(fx);
+		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.9 } : { technical: 0.95, product: 0.1, money: 0, physical: 0, contract: 0, review: 0.2 }));
+		try {
+			const loop = startLoop(fx, ["--slots", "3"]);
+			await question();
+			await waitFor(fx, "the question sent back", () => loop.out.includes("question sent back to the agent"));
+			const s = await until(fx, "g2's wait", (s) => s.waits?.length);
+			expect(s.waits).toContainEqual({ id: "g2", title: "Issue two", with: "g1", withTitle: "Issue one", why: "the model expects overlap (0.90)" });
+			expect(nouls(seen).length).toBeGreaterThan(0);
+			expect(new Set(seen.map((r) => `${r.path} ${r.model}`))).toEqual(new Set(["/v1/systemone typesafe/j"]));
+			expect(fx.lines("judge.models")).toEqual([]);
+			loop.stop();
+			fx.release("g1");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
 	test("below the thresholds the SystemOne judge's answers change nothing: no clash, the question stays yours", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		const question = clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), (q) => (q.overlap ? { overlap: 0.1 } : { technical: 0.95, product: 0.6, money: 0, physical: 0, contract: 0, review: 0 }));
 		try {
@@ -556,7 +575,7 @@ describe("routing", () => {
 		["an answer missing a question", () => ({}), "answered out of shape"],
 		["an answer out of 0..1", () => ({ overlap: 1.5, technical: 2, product: 0, money: 0, physical: 0, contract: 0, review: 0 }), "answered out of shape"],
 	]) test(`${name} from the SystemOne judge falls back to plain rules and warns once`, async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		const question = clashAndQuestion(fx);
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }), answer);
 		try {
@@ -578,16 +597,16 @@ describe("routing", () => {
 
 	// [what breaks, setup, what the error names]
 	const refused = {
-		"a gateway that won't start": [(fx) => writeFileSync(fx.f("gateway-down"), ""), "Routing judge typesafe/j failed its startup judgment: omp auth-gateway exited 1: fake gateway is down"],
-		"an omp without judge models": [(fx) => writeFileSync(fx.f("gateway-no-judges"), ""), "Routing judge typesafe/j failed its startup judgment: omp 0.0.0-fake serves no judge models: routing needs omp 18.18.8 or newer"],
-		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "Routing judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
-		"an unreachable judge": [(fx) => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = s.port; s.stop(true); fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${port}`; }, "Routing judge typesafe/j failed its startup judgment: HTTP 502"],
+		"a gateway that won't start": [(fx) => writeFileSync(fx.f("gateway-down"), ""), "SystemOne judge typesafe/j failed its startup judgment: omp auth-gateway exited 1: fake gateway is down"],
+		"an omp without judge models": [(fx) => writeFileSync(fx.f("gateway-no-judges"), ""), "SystemOne judge typesafe/j failed its startup judgment: omp 0.0.0-fake serves no judge models: routing needs omp 18.18.8 or newer"],
+		"a refused key": [(fx) => judgeServer(fx, () => Response.json({ error: { message: "invalid API key" } }, { status: 401 })), "SystemOne judge typesafe/j failed its startup judgment: HTTP 401: invalid API key"],
+		"an unreachable judge": [(fx) => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = s.port; s.stop(true); fx.env.FAKE_SYSTEMONE = `http://127.0.0.1:${port}`; }, "SystemOne judge typesafe/j failed its startup judgment: HTTP 502"],
 		"a bad tier selector": [(fx) => judgeServer(fx, () => ({ choice: "light", p: 1 })), "Model bad/typo (tier heavy, from "],
 	};
 	for (const [name, [setup, why]] of Object.entries(refused)) {
 		test(`${name} stops the loop at startup before it claims anything`, async () => {
-			const fx = await fixture({ route: { judge: "typesafe/j", tiers: { ...tiers, heavy: "bad/typo" } } });
-			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", route: { judge: "typesafe/j", tiers } }));
+			const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers: { ...tiers, heavy: "bad/typo" } } });
+			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } }));
 			setup(fx);
 			try {
 				const loop = startLoop(fx);
@@ -601,15 +620,15 @@ describe("routing", () => {
 	}
 
 	test("a bad route shape stops the loop at startup, naming it", async () => {
-		const fx = await fixture({ route: { judge: " ", tiers } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers: { ...tiers, heavy: " " } } });
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-		expect(loop.err + loop.out).toContain("route.judge must be a non-blank omp selector");
+		expect(loop.err + loop.out).toContain("route.tiers must have exactly light, standard and heavy");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 
 	test("route.roles pins the evaluator to heavy: no judgment, no send-back raise; generators still judged", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, roles: { evaluator: "heavy" } } });
 		twoIssues(fx);
 		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g2: 1 }, counted: [], escalated: {} }));
@@ -648,7 +667,7 @@ describe("routing", () => {
 
 	for (const [roles, why] of [["medium", 'route.roles "medium" must be auto, light, standard, heavy'], [{ planner: "heavy" }, "route.roles has unknown key planner"]]) {
 		test(`route.roles ${JSON.stringify(roles)} stops the loop at startup, naming it`, async () => {
-			const fx = await fixture({ route: { judge: "typesafe/j", tiers, roles } });
+			const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, roles } });
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 			expect(loop.err + loop.out).toContain(why);
@@ -658,8 +677,8 @@ describe("routing", () => {
 
 	const launchLines = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new "));
 	test("route.subagents puts that tier's selector on every launch line; without it the line has no such variable", async () => {
-		for (const [route, has] of [[{ judge: "typesafe/j", tiers, roles: "light", subagents: "heavy" }, true], [{ judge: "typesafe/j", tiers, roles: "light" }, false]]) {
-			const fx = await fixture({ route });
+		for (const [route, has] of [[{ tiers, roles: "light", subagents: "heavy" }, true], [{ tiers, roles: "light" }, false]]) {
+			const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route });
 			twoIssues(fx);
 			judgeServer(fx, byTitle);
 			try {
@@ -680,7 +699,7 @@ describe("routing", () => {
 	}, 60_000);
 
 	test("route.subagents that is no tier stops the loop at startup naming the key and file", async () => {
-		const fx = await fixture({ route: { judge: "typesafe/j", tiers, subagents: "medium" } });
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, subagents: "medium" } });
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.err + loop.out).toContain('route.subagents "medium" must be light, standard, heavy');

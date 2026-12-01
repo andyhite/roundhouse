@@ -117,17 +117,17 @@ describe("paths the block shows", () => {
 
 describe("resolveModels", () => {
 	const all = { default: "c/default", generator: "c/gen", evaluator: "c/eval", judge: "c/judge" };
-	test("per role: role flag > --model > config role > config default > omp default; judge > pi/smol", () => {
+	test("per role: role flag > --model > config role > config default > omp default; judge > @smol", () => {
 		expect(resolveModels({ generatorModel: "f/gen", evaluatorModel: "f/eval", judgeModel: "f/judge", model: "f/any" }, all)).toEqual({ generator: "f/gen", evaluator: "f/eval", judge: "f/judge" });
 		expect(resolveModels({ model: "f/any" }, all)).toEqual({ generator: "f/any", evaluator: "f/any", judge: "c/judge" });
 		expect(resolveModels({}, all)).toEqual({ generator: "c/gen", evaluator: "c/eval", judge: "c/judge" });
-		expect(resolveModels({}, { default: "c/default" })).toEqual({ generator: "c/default", evaluator: "c/default", judge: "pi/smol" });
-		expect(resolveModels({}, { generator: null, default: "c/default" })).toEqual({ generator: "c/default", evaluator: "c/default", judge: "pi/smol" });
-		expect(resolveModels({}, null)).toEqual({ generator: null, evaluator: null, judge: "pi/smol" });
+		expect(resolveModels({}, { default: "c/default" })).toEqual({ generator: "c/default", evaluator: "c/default", judge: "@smol" });
+		expect(resolveModels({}, { generator: null, default: "c/default" })).toEqual({ generator: "c/default", evaluator: "c/default", judge: "@smol" });
+		expect(resolveModels({}, null)).toEqual({ generator: null, evaluator: null, judge: "@smol" });
 	});
 	test("a config string covers generator and evaluator, never the judge", () => {
-		expect(resolveModels({}, "c/str")).toEqual({ generator: "c/str", evaluator: "c/str", judge: "pi/smol" });
-		expect(resolveModels({ evaluatorModel: "f/eval" }, "c/str")).toEqual({ generator: "c/str", evaluator: "f/eval", judge: "pi/smol" });
+		expect(resolveModels({}, "c/str")).toEqual({ generator: "c/str", evaluator: "c/str", judge: "@smol" });
+		expect(resolveModels({ evaluatorModel: "f/eval" }, "c/str")).toEqual({ generator: "c/str", evaluator: "f/eval", judge: "@smol" });
 	});
 	test("a role flag or --model pins a role, so a route never picks its model", () => {
 		expect(routableRoles({})).toEqual(["generator", "evaluator"]);
@@ -141,9 +141,9 @@ describe("the model a session ran", () => {
 	const roles = { default: "anthropic/claude-opus-5-5:medium", smol: "anthropic/claude-haiku-5-5:low" };
 	test("no selector is omp's default role, pi/<role> and @<role> name that role, a concrete selector is itself", () => {
 		expect(resolveModel(null, roles)).toEqual({ modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" });
-		expect(resolveModel("pi/smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
 		expect(resolveModel("@smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
-		expect(resolveModel("pi/smol:high", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:high" });
+		expect(resolveModel("@smol", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" });
+		expect(resolveModel("@smol:high", roles)).toEqual({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:high" });
 		expect(resolveModel("openai/gpt-6:high", roles)).toEqual({ modelRole: null, resolved: "openai/gpt-6:high" });
 		expect(resolveModel("@judge", roles)).toEqual({ modelRole: "judge", resolved: null }); // no such role in omp's map
 		expect(resolveModel(null, null)).toEqual({ modelRole: "default", resolved: null });
@@ -151,9 +151,9 @@ describe("the model a session ran", () => {
 	test("shown as the resolved model without its provider, else @role; old null records read @default; unlaunched is empty", () => {
 		expect(modelShown({ model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" })).toBe("claude-opus-5-5:medium");
 		expect(modelShown({ model: null, modelRole: "default", resolved: null })).toBe("@default");
-		expect(modelShown({ model: "pi/smol", modelRole: "smol", resolved: null })).toBe("@smol");
+		expect(modelShown({ model: "@smol", modelRole: "smol", resolved: null })).toBe("@smol");
 		expect(modelShown({ model: null })).toBe("@default"); // logged before roles were recorded
-		expect(modelShown({ model: "pi/smol" })).toBe("@smol");
+		expect(modelShown({ model: "@smol" })).toBe("@smol");
 		expect(modelShown({ model: "a/b:high", modelRole: null, resolved: "a/b:high" })).toBe("b:high");
 		expect(modelShown({ model: "a/b:high", modelRole: null, resolved: "a/b:high" }, { bare: false })).toBe("a/b:high");
 		expect(modelShown({ model: "a/b:high" }, { bare: false })).toBe("a/b:high");
@@ -226,7 +226,7 @@ describe("routing", () => {
 		const s = await serve(() => next());
 		const warned = [];
 		const timeoutMs = Math.round(patient(150)); // a warm round trip through the gateway child, on a loaded machine
-		const route = makeRouter({ judge: "typesafe/j", tiers }, s.gateway, (l) => warned.push(l), { timeoutMs });
+		const route = makeRouter({ tiers }, "typesafe/j", s.gateway, (l) => warned.push(l), { timeoutMs });
 		const starts = () => (readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start /gm) ?? []).length;
 		try {
 			await checkJudges(s.gateway); // the gateway is up (its start has no budget here): timeoutMs covers only round trips
@@ -1060,6 +1060,7 @@ describe("finalize", () => {
 });
 
 describe("loadConfig", () => {
+	const SYS = { judge: "typesafe/j", judgeType: "systemone" };
 	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
 	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in. The env is passed, not patched
 	// into process.env, which concurrent tests share. A HOME of its own with no config file, for every call that names no env.
@@ -1183,41 +1184,51 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at({ check: "x", checks: { concurrent: -1, scope: "all", x: 1 } }))).toThrow("checks has unknown key x: only concurrent, scope and timeout; checks.concurrent -1 must be a positive integer; checks.scope \"all\" must be repo or machine");
 		for (const timeout of [90, 5000]) expect(loadConfig(at({ check: "x", checks: { timeout } })).checks).toEqual({ concurrent: 1, scope: "repo", timeout });
 	});
-	test("route names a judge, any omp selector, and all three tiers; other shapes are refused, naming what's wrong", () => {
+	test("route names all three tiers, and a SystemOne judge, any omp selector, comes from model; other shapes are refused, naming what's wrong", () => {
 		const tiers = { light: "a/l:low", standard: "a/s", heavy: "a/h:high" };
 		for (const judge of ["@judge", "typesafe/jev-1.14.0", "openrouter/typesafe/jev-1.14", "typesafe/jev-latest,openrouter/typesafe/jev-1.14"])
-			expect(loadConfig(at({ check: "x", route: { judge, tiers } })).route).toEqual({ judge, tiers });
+			expect(loadConfig(at({ check: "x", model: { judge, judgeType: "systemone" }, route: { tiers } })).route).toEqual({ tiers });
 		expect(loadConfig(at({ check: "x", route: null })).route).toBeNull();
 		const bad = {
 			"route must be null": [5, [], "typesafe/jev"],
-			"route has unknown key extra": [{ judge: "typesafe/j", tiers, extra: 1 }],
-			"route.judge must be a non-blank omp selector": [{ judge: "", tiers }, { judge: " ", tiers }, { judge: 5, tiers }, { tiers }],
-			"route.tiers must have exactly light, standard and heavy": [{ judge: "typesafe/j" }, { judge: "typesafe/j", tiers: { light: "a", standard: "b" } },
-				{ judge: "typesafe/j", tiers: { ...tiers, heavy: " " } }, { judge: "typesafe/j", tiers: { ...tiers, huge: "c" } }, { judge: "typesafe/j", tiers: { ...tiers, light: 3 } }],
+			"route has unknown key extra": [{ tiers, extra: 1 }],
+			"route.tiers must have exactly light, standard and heavy": [{}, { tiers: { light: "a", standard: "b" } },
+				{ tiers: { ...tiers, heavy: " " } }, { tiers: { ...tiers, huge: "c" } }, { tiers: { ...tiers, light: 3 } }],
 		};
-		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", route }))).toThrow(why);
+		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", model: SYS, route }))).toThrow(why);
+		for (const model of [{ judgeType: "gateway" }, { judgeType: 5 }]) expect(() => loadConfig(at({ check: "x", model }))).toThrow("judgeType of omp or systemone");
 	});
-	test("route.roles pins either role to a tier or leaves it auto; a judge is optional only when both are pinned", () => {
+	test("route.judge moved to model.judge with model.judgeType systemone: a config file that has it is refused, naming the file", () => {
 		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
-		expect(routeRoles(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers } })).route)).toEqual({ generator: "auto", evaluator: "auto" });
-		expect(routeRoles(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers, roles: { evaluator: "heavy" } } })).route)).toEqual({ generator: "auto", evaluator: "heavy" });
+		const refusal = (file) => `${file}: route.judge moved to model.judge with model.judgeType "systemone"`;
+		const dir = at({ check: "x", route: { judge: "typesafe/j", tiers, roles: "light" } });
+		expect(() => loadConfig(dir)).toThrow(refusal(join(dir, ".roundhouse.json")));
+		const env = withUser({ route: { judge: "u/j", tiers } });
+		expect(() => loadConfig(at({ check: "x" }), env)).toThrow(refusal(join(env.HOME, ".config/roundhouse/config.json")));
+	});
+	test("route.roles pins either role to a tier or leaves it auto; a role left auto needs model.judgeType systemone", () => {
+		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
+		expect(routeRoles(loadConfig(at({ check: "x", model: SYS, route: { tiers } })).route)).toEqual({ generator: "auto", evaluator: "auto" });
+		expect(routeRoles(loadConfig(at({ check: "x", model: SYS, route: { tiers, roles: { evaluator: "heavy" } } })).route)).toEqual({ generator: "auto", evaluator: "heavy" });
 		expect(routeRoles(loadConfig(at({ check: "x", route: { tiers, roles: "light" } })).route)).toEqual({ generator: "light", evaluator: "light" });
 		expect(routeRoles(loadConfig(at({ check: "x", route: { tiers, roles: { generator: "standard", evaluator: "heavy" } } })).route)).toEqual({ generator: "standard", evaluator: "heavy" });
 		const bad = {
-			'route.roles "medium" must be auto, light, standard, heavy': [{ judge: "typesafe/j", tiers, roles: "medium" }],
-			'route.roles.evaluator "medium" must be': [{ judge: "typesafe/j", tiers, roles: { evaluator: "medium" } }],
-			"route.roles has unknown key planner: only generator and evaluator": [{ judge: "typesafe/j", tiers, roles: { planner: "light" } }],
-			"route.roles must be a string or": [{ judge: "typesafe/j", tiers, roles: ["light"] }],
-			"route.judge must be": [{ tiers, roles: { evaluator: "heavy" } }, { tiers, roles: "auto" }, { judge: " ", tiers, roles: "light" }],
+			'route.roles "medium" must be auto, light, standard, heavy': [{ tiers, roles: "medium" }],
+			'route.roles.evaluator "medium" must be': [{ tiers, roles: { evaluator: "medium" } }],
+			"route.roles has unknown key planner: only generator and evaluator": [{ tiers, roles: { planner: "light" } }],
+			"route.roles must be a string or": [{ tiers, roles: ["light"] }],
 		};
-		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", route }))).toThrow(why);
+		for (const [why, routes] of Object.entries(bad)) for (const route of routes) expect(() => loadConfig(at({ check: "x", model: SYS, route }))).toThrow(why);
+		for (const model of [undefined, { judge: "typesafe/j" }, { judge: "typesafe/j", judgeType: "omp" }, "x/m"])
+			for (const route of [{ tiers, roles: { evaluator: "heavy" } }, { tiers, roles: "auto" }, { tiers }])
+				expect(() => loadConfig(at({ check: "x", model, route }))).toThrow('needs a SystemOne judge: set model.judgeType to "systemone"');
 	});
 	test("route.subagents names a tier; a value that is no tier is refused, naming the key", () => {
 		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
-		expect(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers, subagents: "light" } })).route.subagents).toBe("light");
-		expect(loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers } })).route.subagents).toBeUndefined();
+		expect(loadConfig(at({ check: "x", model: SYS, route: { tiers, subagents: "light" } })).route.subagents).toBe("light");
+		expect(loadConfig(at({ check: "x", model: SYS, route: { tiers } })).route.subagents).toBeUndefined();
 		for (const subagents of ["medium", "auto", "", 3, null, ["light"]])
-			expect(() => loadConfig(at({ check: "x", route: { judge: "typesafe/j", tiers, subagents } }))).toThrow("route.subagents " + JSON.stringify(subagents) + " must be light, standard, heavy");
+			expect(() => loadConfig(at({ check: "x", model: SYS, route: { tiers, subagents } }))).toThrow("route.subagents " + JSON.stringify(subagents) + " must be light, standard, heavy");
 	});
 	describe("user config", () => {
 		const tiers = { light: "u/l", standard: "u/s", heavy: "u/h" };
@@ -1232,12 +1243,12 @@ describe("loadConfig", () => {
 			expect(loadConfig(at({ check: "x" }), { HOME: tmp() })).toEqual(loadConfig(at({ check: "x" }))); // no file: as before
 		});
 		test("limits, budget and model merge one level, route merges tiers and roles, and a project null turns a user setting off", () => {
-			const env = withUser({ limits: { rounds: 5 }, budget: { run: 9 }, model: { default: "u/d", judge: "u/j" }, route: { judge: "u/judge", tiers, roles: { evaluator: "heavy" } }, notify: "say hi", push: false });
-			const c = loadConfig(at({ check: "x", limits: { infra: 2 }, budget: { issue: 1 }, model: { generator: "p/g" }, route: { judge: "p/judge", tiers: { light: "p/l" }, roles: { generator: "light" } } }), env);
+			const env = withUser({ limits: { rounds: 5 }, budget: { run: 9 }, model: { default: "u/d", judge: "u/j", judgeType: "systemone" }, route: { tiers, roles: { evaluator: "heavy" } }, notify: "say hi", push: false });
+			const c = loadConfig(at({ check: "x", limits: { infra: 2 }, budget: { issue: 1 }, model: { generator: "p/g" }, route: { tiers: { light: "p/l" }, roles: { generator: "light" } } }), env);
 			expect(c.limits).toEqual({ noProgress: 3, rounds: 5, infra: 2 });
 			expect(c.budget).toEqual({ run: 9, issue: 1 });
-			expect(c.model).toEqual({ default: "u/d", judge: "u/j", generator: "p/g" });
-			expect(c.route).toEqual({ judge: "p/judge", tiers: { ...tiers, light: "p/l" }, roles: { evaluator: "heavy", generator: "light" } });
+			expect(c.model).toEqual({ default: "u/d", judge: "u/j", judgeType: "systemone", generator: "p/g" });
+			expect(c.route).toEqual({ tiers: { ...tiers, light: "p/l" }, roles: { evaluator: "heavy", generator: "light" } });
 			const off = loadConfig(at({ check: "x", route: null, limits: null, budget: null, model: null, notify: null, push: null }), env);
 			expect(off).toMatchObject({ route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: null, model: null, notify: null, push: true });
 		});
@@ -1569,12 +1580,12 @@ describe("askModel", () => {
 		expect(warned).toHaveLength(1);
 		expect(warned[0]).toContain("request too large");
 	});
-	test("the call uses the judge model it is given, pi/smol by default", async () => {
+	test("the call uses the judge model it is given, @smol by default", async () => {
 		const seen = [];
 		const exec = async (_prompt, _ms, model) => { seen.push(model); return '{"a": 0.5}'; };
 		await askModel({}, q, { exec });
 		await askModel({}, q, { exec, model: "x/judge" });
-		expect(seen).toEqual(["pi/smol", "x/judge"]);
+		expect(seen).toEqual(["@smol", "x/judge"]);
 	});
 	test("A timed-out `omp -p` judge call is reported as a timeout even when omp printed a warning first", async () => {
 		// The run is a fake: a real omp stand-in waited on a child's exit, and bun sometimes never reports one under the full check's load (main at 1ab570d: 61 s, then the wrong error)
@@ -1584,7 +1595,7 @@ describe("askModel", () => {
 			return seen;
 		};
 		expect(await ask({ code: 124, timedOut: true, out: "", err: "omp -p --no-session timed out after 300ms; its outcome may be unknown.\nwarning: config is old" }, 300)).toEqual(["no answer within 0.3 s"]);
-		expect(await ask({ code: 1, timedOut: false, out: "", err: "Model pi/smol not found" }, 60_000)).toEqual(["Model pi/smol not found"]);
+		expect(await ask({ code: 1, timedOut: false, out: "", err: "Model @smol not found" }, 60_000)).toEqual(["Model @smol not found"]);
 	});
 	test("a failing judge warns once with the failure, and again only after a success in between", async () => {
 		let fail = true;
@@ -1624,10 +1635,10 @@ describe("askModel", () => {
 			expect(s.seen).toHaveLength(n);
 		} finally { s.stop(); }
 	});
-	test("makeJudge with systemOne warns once naming route.judge", async () => {
+	test("makeJudge with systemOne warns once naming the SystemOne judge", async () => {
 		const s = await serve(() => new Response("{}", { status: 503 }));
 		const warned = [];
-		const judge = makeJudge("pi/smol", (l) => warned.push(l), async () => "{}", { gateway: s.gateway, judge: "typesafe/jev" });
+		const judge = makeJudge("@smol", (l) => warned.push(l), async () => "{}", { gateway: s.gateway, judge: "typesafe/jev" });
 		try {
 			expect(await judge({}, q)).toBeNull();
 			expect(await judge({}, q)).toBeNull();
@@ -1640,10 +1651,10 @@ describe("probeModels", () => {
 	test("each distinct selector is tried once; a failure names its selector, every role using it and why; omp's default is not tried", async () => {
 		const tried = [];
 		const exec = async (sel) => { tried.push(sel); if (sel.startsWith("bad/")) throw new Error(`Model "${sel}" not found`); };
-		expect(await probeModels({ generator: "bad/x", evaluator: "bad/x", judge: "pi/smol", other: null }, { exec }))
+		expect(await probeModels({ generator: "bad/x", evaluator: "bad/x", judge: "@smol", other: null }, { exec }))
 			.toEqual([{ selector: "bad/x", roles: ["generator", "evaluator"], why: 'Model "bad/x" not found' }]);
-		expect(tried.sort()).toEqual(["bad/x", "pi/smol"]);
-		expect(await probeModels({ generator: "ok/a", evaluator: "ok/b", judge: "pi/smol" }, { exec })).toEqual([]);
+		expect(tried.sort()).toEqual(["@smol", "bad/x"]);
+		expect(await probeModels({ generator: "ok/a", evaluator: "ok/b", judge: "@smol" }, { exec })).toEqual([]);
 	});
 });
 

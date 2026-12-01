@@ -1,10 +1,10 @@
 // roundhouse --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
 // is skipped, with N slots (default: the running loop's own count, from its lock's owner.json; with no loop, 2). It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
-// changed in .git/roundhouse, no lock, no model calls (with route.judge it starts the route's omp gateway to read its model list, never a chat call), no Tern. Pending replies (replied/) are applied to
+// changed in .git/roundhouse, no lock, no model calls (with judgeType systemone it starts the route's omp gateway to read its model list, never a chat call), no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
-// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge; with route.judge, each tier's selector is looked up in the gateway's model list. An issue for
+// still wait for a running one. With a route, neither is each launch's model tier: that needs its judge; with judgeType systemone, each tier's selector is looked up in the gateway's model list. An issue for
 // review whose branch main already has, published by roundhouse merge, is skipped: the loop settles it without an
 // evaluator (core publishedWork); so is one whose branch head roundhouse merge submitted as a pull request (publish "pr"):
 // the loop puts it in merging. A merging issue is skipped with its pull request: the loop follows it, in no slot.
@@ -12,12 +12,12 @@
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
-// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked, tiers (with route.judge): [{tier, selector, listed: found | not found | not checked}],
+// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked, tiers (with judgeType systemone): [{tier, selector, listed: found | not found | not checked}],
 // source (with one configured): the last sync pass (src/sources.js sourceState) },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage, WORKING } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "./sources.js";

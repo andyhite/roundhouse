@@ -370,7 +370,7 @@ describe("worker model", () => {
 // ── intake: every open issue once, before admission ─────────────────────────────────────────
 describe("intake", () => {
 	const tiers = { light: "p/light", standard: "p/std", heavy: "p/heavy" };
-	const judged = { judge: "typesafe/j", tiers, roles: "light" }; // route.judge set, no role routed: intake alone asks it
+	const judged = { model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, roles: "light" } }; // a SystemOne judge, no role routed: intake alone asks it
 	// Open issues the tests start from (no g1): fresh ones have no priority and no intake.done.
 	const fresh = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, body: `Build ${short_id}; a test shows it works.`, status: "open", labels: [], owner: null, created_at: "2026-01-02T00:00:00Z", metadata: {}, ...more });
 	// The clash judge (omp -p) answers no overlap, so generators run side by side.
@@ -380,7 +380,7 @@ describe("intake", () => {
 	};
 	const issues = (fx) => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
 	// A fake SystemOne behind the fake gateway: the startup judgment gets a tier; the clash and question checks (which
-	// route.judge answers since roundhouse#qz5y) get 0 on every noul, so generators run side by side; each intake
+	// a SystemOne judge answers since roundhouse#qz5y) get 0 on every noul, so generators run side by side; each intake
 	// request is kept and answered by answer(body) → answers, or a Response.
 	const intakeServer = (fx, answer) => {
 		const seen = [];
@@ -434,7 +434,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("acceptance children and in-flight issues are marked exempt untouched; a broken main still admits only its exempt repair issue", async () => {
-		const fx = await fixture({ check: "exit 1", route: judged });
+		const fx = await fixture({ check: "exit 1", ...judged });
 		const seen = intakeServer(fx, answers());
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const list = [
@@ -483,14 +483,14 @@ describe("intake", () => {
 			expect(now.n2.comments).toBeUndefined();
 			expect(loop.out).toContain(`intake n1: priority ${value} (default)`);
 			expect(loop.out).toContain("intake n2: priority 3 (kept)");
-			expect(existsSync(fx.f("gateway.log"))).toBe(false); // without route.judge no request is made
+			expect(existsSync(fx.f("gateway.log"))).toBe(false); // without a SystemOne judge no request is made
 			unchanged(fx, before);
 			await finish(fx, loop, ["n1", "n2"]);
 		}, 60_000);
 	}
 
 	test("with the judge: its score becomes the priority with priority.source judge and a comment; a set priority stays exactly", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1"), fresh("n2", { priority: 3 })]);
 		const seen = intakeServer(fx, answers({ priority: 1, pp: 0.77 }));
 		try {
@@ -514,7 +514,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an issue the judge finds unbuildable gets one comment on what's missing and needs-human; after a reply it's admitted without asking again", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);
 		const seen = intakeServer(fx, answers({ buildable: 0.2 }));
 		try {
@@ -542,7 +542,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an issue filed by an author outside authors is held with needs-human and a comment naming them, unjudged and unclaimed; the generator's is admitted", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("s1", { author: "stranger", priority: 1 }), fresh("n2", { author: "generator", priority: 2 })]);
 		const seen = intakeServer(fx, answers());
 		try {
@@ -566,7 +566,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("a source issue filed by a stranger passes intake exempt, untouched and unjudged; its child filed by you is admitted; --dry-run names the source reason", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("m1", { author: "stranger", labels: ["source"] }), fresh("k1", { author: "human", parent: "m1", priority: 2 })]);
 		const seen = intakeServer(fx, answers());
 		try {
@@ -600,7 +600,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an oversized issue gets a split suggestion and is still admitted", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);
 		intakeServer(fx, answers({ big: 0.75 }));
 		try {
@@ -618,7 +618,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("a likely duplicate among kata search's candidates is linked related with a comment, never closed; none or below 0.8 links nothing", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1", { priority: 1 }), fresh("n2", { priority: 1 }), fresh("n3", { priority: 1 }), fresh("a1", { labels: ["acceptance"] })]);
 		const picks = { "Issue n1": ["n2", 0.9], "Issue n2": ["n1", 0.6], "Issue n3": ["none", 0.99] };
 		const seen = intakeServer(fx, (body) => { const [dup, dp] = picks[body.state.title]; return answers({ dup, dp })(body); });
@@ -640,7 +640,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("an HTTP error or an answer out of shape leaves the issue for the next tick, warned once; the retry asks again over the issue's state", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1", { children: [{ short_id: "c1", title: "It prints hi", body: "Run it and see hi.", labels: ["acceptance"] }] })]);
 		let calls = 0;
 		const good = answers({ dup: "none" });
@@ -708,7 +708,7 @@ describe("intake", () => {
 	}, 60_000);
 
 	test("one request per issue carries all four questions over one state: with candidates it asks priority, buildable, size and duplicate together", async () => {
-		const fx = await fixture({ route: judged });
+		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1"), fresh("n2", { priority: 1 })]);
 		const seen = intakeServer(fx, answers());
 		try {

@@ -90,7 +90,7 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data)).toEqual([
 		{ role: "generator", selector: "g/model", modelRole: null, resolved: "g/model", source: ".roundhouse.json model.generator" },
 		{ role: "evaluator", selector: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium", source: "omp's default role" },
-		{ role: "judge", selector: "j/model", modelRole: null, resolved: "j/model", source: ".roundhouse.json model.judge" },
+		{ role: "judge", selector: "j/model", modelRole: null, resolved: "j/model", judgeType: "omp", source: ".roundhouse.json model.judge", typeSource: "default" },
 	]);
 	expect(find("models", /^evaluator: @default → anthropic\/claude-opus-5-5:medium/)[0].status).toBe("ok"); // the role omp maps it to, not "omp default"
 	expect(find("config", /committed check/)[0].data.committedCheck).toBe(CHECK);
@@ -201,35 +201,35 @@ concurrent("doctor from a worktree reports the main checkout's uncommitted chang
 
 concurrent("doctor shows a role selector's resolved model, or the role name when omp's roles can't be read", async () => {
 	const { w, r } = healthy();
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "pi/smol" } }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "@smol" } }));
 	const resolved = await doctor(w);
-	expect(resolved.find("models", /^generator: pi\/smol/)[0]).toMatchObject({ text: "generator: pi/smol → anthropic/claude-haiku-5-5:low (model.generator in .roundhouse.json)", data: { modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" } });
-	expect(resolved.find("models", /^judge: pi\/smol/)[0].data).toMatchObject({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low", source: "roundhouse's default" });
+	expect(resolved.find("models", /^generator: @smol/)[0]).toMatchObject({ text: "generator: @smol → anthropic/claude-haiku-5-5:low (model.generator in .roundhouse.json)", data: { modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" } });
+	expect(resolved.find("models", /^judge: @smol/)[0].data).toMatchObject({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low", source: "roundhouse's default" });
 	w.modelRoles = null;
 	const unresolved = await doctor(w);
-	expect(unresolved.find("models", /^generator:/)[0]).toMatchObject({ status: "ok", text: "generator: @smol (pi/smol), which model that is can't be read from omp's modelRoles (model.generator in .roundhouse.json)", data: { selector: "pi/smol", modelRole: "smol", resolved: null } });
+	expect(unresolved.find("models", /^generator:/)[0]).toMatchObject({ status: "ok", text: "generator: @smol (@smol), which model that is can't be read from omp's modelRoles (model.generator in .roundhouse.json)", data: { selector: "@smol", modelRole: "smol", resolved: null } });
 	expect(unresolved.find("models", /^evaluator:/)[0].text).toStartWith("evaluator: @default, which model that is can't be read");
 	expect(unresolved.report.findings.filter((f) => f.area === "models").some((f) => f.text.includes("omp default") || f.text.includes("omp's default,"))).toBe(false);
 });
 
-concurrent("doctor lists a route's judge, tiers and roles, each sourced to the file that sets it, and not pi/smol", async () => {
+concurrent("doctor lists a route's judge, tiers and roles, each sourced to the file that sets it, and not @smol", async () => {
 	const { w, r } = healthy(); // project: model.generator and model.judge; user config: the route, roles pinned in the project
 	const userFile = join(w.home, ".config/roundhouse/config.json");
 	mkdirSync(dirname(userFile), { recursive: true });
-	writeFileSync(userFile, JSON.stringify({ route: { judge: "typesafe/jev", tiers: { light: "t/l", standard: "t/s", heavy: "t/h" } } }));
+	writeFileSync(userFile, JSON.stringify({ model: { judge: "typesafe/jev", judgeType: "systemone" }, route: { tiers: { light: "t/l", standard: "t/s", heavy: "t/h" } } }));
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model" }, route: { roles: { evaluator: "heavy" } } }));
 	const { human, report } = await doctor(w);
 	const data = report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data);
 	expect(data).toEqual([
 		{ role: "generator", routing: "auto", selector: null, fallback: "g/model", source: "default", routed: true },
 		{ role: "evaluator", routing: "heavy", selector: "t/h", fallback: null, source: ".roundhouse.json route.roles.evaluator", routed: true },
-		{ role: "judge", selector: "typesafe/jev", source: `${userFile} route.judge`, routed: true },
+		{ role: "judge", selector: "typesafe/jev", modelRole: null, resolved: "typesafe/jev", judgeType: "systemone", source: `${userFile} model.judge`, typeSource: `${userFile} model.judgeType` },
 		{ tier: "light", selector: "t/l", source: `${userFile} route.tiers.light`, routed: true },
 		{ tier: "standard", selector: "t/s", source: `${userFile} route.tiers.standard`, routed: true },
 		{ tier: "heavy", selector: "t/h", source: `${userFile} route.tiers.heavy`, routed: true },
 	]);
-	expect(human).not.toContain("pi/smol (");
-	expect(human).toContain(`judge: typesafe/jev (route.judge in ${userFile})`);
+	expect(human).not.toContain("@smol (");
+	expect(human).toContain(`judge: typesafe/jev, SystemOne through omp's gateway; it answers the tier, clash, question and intake checks (model.judge in ${userFile}; judge type systemone, model.judgeType in ${userFile})`);
 });
 
 concurrent("doctor reads a user config that sets worktrees, clone, checks, ask, intake and holdWhenLocked: the config is valid, its worktrees the user's", async () => {
