@@ -12,9 +12,15 @@
 //   shows the effective value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to
 //   and where from. A page
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
+// Routing: a route needs its judge and all three tiers at once, so a page with no route (none applies there) can't
+// write its leaves one at a time. Its Routing section then holds only those four, as rows marked `draft` whose text the
+// block keeps, and a Turn on routing row (act route-on) whose `needs` are their row ids: the block writes them as one
+// `route` once all four hold something. A page with a route edits each leaf, and its Turn off routing row (act
+// route-off) says how in `off`: "unset" removes the file's route, "null" sets it null where a user route would apply.
 // host.luau sends a row's change as `roundhouse config set --<scope> --text <key> <text>` (fromText reads it), Reset
-// as unset. A row is named by its schema label; its hint is the doc line with the keypath after it, so the search (on
-// label and hint) finds a row by either. A choice's options carry the schema's optionLabels; the value stays raw.
+// and a choice's Not set as unset. A row is named by its schema label; its hint is the doc line with the keypath after
+// it, so the search (on label and hint) finds a row by either. A choice's options carry the schema's optionLabels; the
+// value stays raw.
 
 const SECTIONS = [
 	["models", "Models", (k) => k.startsWith("model.")],
@@ -24,8 +30,11 @@ const SECTIONS = [
 	["worktrees", "Worktrees", (k) => ["worktrees", "shared", "clone"].includes(k)],
 	["publishing", "Publishing", (k) => ["push", "publish", "publishMethod"].includes(k)],
 	["intake", "Intake and questions", (k) => k === "authors" || /^(intake|ask)\./.test(k)],
+	["source", "Source", (k) => k.startsWith("source.")],
 	["notifications", "Notifications", (k) => k === "notify"],
 ];
+// The leaves a route can't be without (core routeProblem), written together by Turn on routing.
+const ROUTE_NEEDS = /^route\.(judge|tiers\.)/;
 const RESTART = "Running loops read settings when they start";
 // Steppers whose unit is too small to step by one.
 const STEPS = { "ask.timeoutSeconds": 60 };
@@ -52,8 +61,18 @@ export function control(k, set, inherited) {
 	return { k: "text", value: text(set), mono: true, placeholder: text(inherited) || (k.type === "string[]" ? "None (comma-separated)" : "Not set") };
 }
 
-function rows(page, keys, row) {
-	return SECTIONS.map(([id, title, has]) => ({ id: `${id}@${page}`, title, page, rows: keys.filter((k) => has(k.key)).map(row) })).filter((s) => s.rows.length);
+// A page's sections. off: how its Turn off routing removes the route (see the header).
+function rows(page, keys, row, off) {
+	const routed = keys.find((k) => k.key === "route.tiers.light")?.value != null;
+	return SECTIONS.map(([id, title, has]) => {
+		let list = keys.filter((k) => has(k.key)).map(row);
+		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", off, control: { k: "action", act: "route-off", label: "Turn off" } });
+		else if (id === "routing") {
+			list = keys.filter((k) => ROUTE_NEEDS.test(k.key)).map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));
+			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the judge and the three tier models together, as one route.", needs: list.map((r) => r.id), control: { k: "action", act: "route-on", label: "Turn on" } });
+		}
+		return { id: `${id}@${page}`, title, page, rows: list };
+	}).filter((s) => s.rows.length);
 }
 
 export function settingsView(user, projects) {
@@ -69,7 +88,7 @@ export function settingsView(user, projects) {
 		id: `${k.key}@global`, label: k.label, hint: hint(k),
 		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
 		control: control(k, k.userValue, fallback(user.keys, k, k.default)),
-	})));
+	}), "unset"));
 	for (const p of projects) {
 		if (p.error) {
 			pages.push({ id: p.dir, label: p.name, group: "Projects", icon: "folder", disabled: p.error });
@@ -81,12 +100,13 @@ export function settingsView(user, projects) {
 			leads[p.dir] = `${RESTART}. This project's loop is running.`;
 			sections.push({ id: `applying@${p.dir}`, title: "Applying", page: p.dir, rows: [{ id: `restart@${p.dir}`, label: "Restart loop", hint: RESTART, control: { k: "action", act: "restart", label: "Restart" } }] });
 		}
+		const userRoute = keys.find((k) => k.key === "route.tiers.light")?.userValue != null;
 		sections.push(...rows(p.dir, keys, (k) => ({
 			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k),
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
 			control: control(k, k.projectValue, fallback(keys, k, k.user && k.userValue !== undefined ? k.userValue : k.default)),
-		})));
+		}), userRoute ? "null" : "unset"));
 	}
 	return { pages, leads, sections };
 }

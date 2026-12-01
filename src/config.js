@@ -14,8 +14,11 @@
 //   turns a user setting off.
 //   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (core bashRefusal refuses
 //   them typed). Changes apply at the next loop start.
-// roundhouse config view [<dir>...]: the block's settings page (settingsView, src/settings.js) for the user config and
-//   each dir's project, as JSON; a dir whose config can't be read is a disabled page saying why.
+// roundhouse config view [--json] [<dir>...]: the block's settings page (settingsView, src/settings.js) for the user
+//   config and each dir's project, as JSON (--json changes nothing); a dir whose config can't be read is a disabled page
+//   saying why. With no dir, cwd's project when cwd is in one that is set up.
+// A route.* leaf write that leaves the route incomplete (core routeProblem: judge and every tier) is refused with the
+//   one-step write's shape, since no leaf can be first.
 // set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
 // main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
 // refused or failed, 2 usage).
@@ -27,7 +30,7 @@ import { runCommand } from "./command.js";
 import { atomicWrite, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "./core.js";
 import { settingsView } from "./settings.js";
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [<dir>...] | roundhouse config set (--user | --project) [--text] <key> <value> | roundhouse config unset (--user | --project) <key>";
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set (--user | --project) [--text] <key> <value> | roundhouse config unset (--user | --project) <key>";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
 const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -68,6 +71,8 @@ export const SCHEMA = [
 	{ key: "checks.concurrent", label: "Concurrent checks", type: "integer", min: 1, default: CHECKS.concurrent, doc: "How many checks roundhouse verify runs at once." },
 	{ key: "checks.scope", label: "Check slot scope", type: "enum", enum: ["repo", "machine"], optionLabels: { repo: "This repo", machine: "This machine" }, default: CHECKS.scope, doc: "Share the check slots within this repo or across the machine." },
 	{ key: "checks.timeout", label: "Check timeout", type: "number", min: 0, default: CHECKS.timeout, doc: "Seconds one run of the check may take." },
+	{ key: "source.command", label: "Tracker command", type: "string", default: null, doc: "Command (sh -c) printing the outside tracker's tickets as JSON, which roundhouse sync mirrors into kata." },
+	{ key: "source.every", label: "Sync interval", type: "integer", min: 60, default: 300, doc: "Seconds between a running loop's syncs of the tracker, 60 or more." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
 // A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.
@@ -174,10 +179,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (verb === "view") {
 			const deps = { env, run, alive };
 			const user = await report({ ...deps, cwd }, true);
-			const projects = await Promise.all(args.map(async (dir) => {
+			const page = async (dir) => {
 				try { return { dir, name: basename(dir), report: await report({ ...deps, cwd: dir }, false) }; }
 				catch (e) { return { dir, name: basename(dir), error: e.why === "unset" ? "Set up first" : e.message }; }
-			}));
+			};
+			const dirs = args.filter((a) => a !== "--json");
+			const projects = dirs.length ? await Promise.all(dirs.map(page)) : [await page(cwd)].filter((p) => !p.error);
 			stdout(JSON.stringify(settingsView(user, projects)));
 			return 0;
 		}
@@ -191,9 +198,15 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			return 0;
 		}
 
-		const { userFile, readFile, user, common, projectFile, running, merge } = await where({ cwd, env, run, alive });
+		const { userFile, readFile, user, common, projectFile, running, merge: validate } = await where({ cwd, env, run, alive });
 		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
 		const [scope, key, raw] = rest, path = key.split(".");
+		const merge = (p, u) => {
+			try { return validate(p, u); } catch (e) {
+				if (path[0] !== "route" || path.length < 2 || !/route\.(judge|tiers)/.test(e.message)) throw e;
+				fail(`${e.message.replace(/\. Nothing changed\.$/, "")}: set route in one step: roundhouse config set ${scope} route '{"judge":"<selector>","tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
+			}
+		};
 		let value;
 		if (verb === "set" && text) value = fromText(key, raw);
 		else if (verb === "set") try { value = JSON.parse(raw); } catch { fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2); }

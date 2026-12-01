@@ -149,16 +149,18 @@ describe("roundhouse config", () => {
 		expect(rows["limits.rounds@global"]).toMatchObject({ page: "global", section: "Budget and limits", changed: true, defaultLabel: "Default: 3", control: { k: "number", value: 5, min: 1 } });
 		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
 		const at = (k) => rows[`${k}@${fx.repo}`];
-		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).length).toBe(SCHEMA.length);
+		// every key but those a lone leaf can't write while there's no route (route.roles.*, route.subagents), and Turn on routing
+		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k)), "route-on"].sort());
 		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
 		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
 		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "Local fast-forward" }, { value: "pr", label: "Pull request" }] });
 		expect(at("publish")).toMatchObject({ label: "Publish method", hint: expect.stringContaining("(publish)") });
 		expect(at("limits.rounds")).toMatchObject({ label: "Review rounds", hint: "Evaluations in a row that may send an issue back. (limits.rounds)" });
-		expect(at("route.subagents").control.options[0]).toEqual({ value: "", label: "Not set" });
-		// unset anywhere, route.roles.* merge to null: the row shows the default the loop reads, auto
-		expect([at("route.roles.generator").control.value, at("route.roles.evaluator").control.value]).toEqual(["auto", "auto"]);
+		expect(at("route.judge")).toMatchObject({ section: "Routing", draft: true, control: { k: "text", value: "" } });
+		expect(at("route-on")).toMatchObject({ needs: ["route.judge", "route.tiers.light", "route.tiers.standard", "route.tiers.heavy"].map((k) => `${k}@${fx.repo}`), control: { k: "action", act: "route-on" } });
+		expect(at("source.every")).toMatchObject({ section: "Source", changed: false, control: { k: "number", value: 300, min: 60 } });
+		expect(rows["source.command@global"]).toBeUndefined();
 		expect(at("shared")).toMatchObject({ section: "Worktrees", control: { k: "text", value: ".env", mono: true } });
 		expect(at("notify")).toMatchObject({ section: "Notifications", changed: false, control: { k: "text", value: "", placeholder: "Not set" } });
 		// an unset field with a default holds nothing: the default is its placeholder (a project's, the inherited value)
@@ -191,12 +193,19 @@ describe("roundhouse config", () => {
 			if (s.optionLabels) expect(Object.keys(s.optionLabels).every((v) => s.enum.includes(v))).toBe(true);
 		}
 		expect(new Set(SCHEMA.map((s) => s.label)).size).toBe(SCHEMA.length);
-		const keys = SCHEMA.map((s) => ({ ...s, value: s.default }));
+		// a page with a route: every key its own row, beside Turn off routing
+		const keys = SCHEMA.map((s) => ({ ...s, value: s.key === "route.tiers.light" ? "l" : s.default }));
 		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys } }]);
 		for (const s of v.sections) for (const row of s.rows) expect({ id: row.id, label: row.label }).not.toEqual({ id: row.id, label: row.id.split("@")[0] });
-		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a"));
+		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action");
 		expect(rows.map((r) => r.label).sort()).toEqual(SCHEMA.map((s) => s.label).sort());
 		expect(rows.find((r) => r.id === "route.roles.generator@/r/a").control.options.map((o) => [o.value, o.label])).toEqual([["auto", "Auto (the judge picks)"], ["light", "Light"], ["standard", "Standard"], ["heavy", "Heavy"]]);
+		expect(rows.find((r) => r.id === "route.subagents@/r/a").control.options[0]).toEqual({ value: "", label: "Not set" });
+		// unset anywhere, route.roles.* merge to null: the row shows the default the loop reads, auto
+		expect(["generator", "evaluator"].map((r) => rows.find((x) => x.id === `route.roles.${r}@/r/a`).control.value)).toEqual(["auto", "auto"]);
+		const off = (userRoute) => settingsView({ keys: [] }, [{ dir: "/r/a", name: "a", report: { running: false, keys: keys.map((k) => ({ ...k, userValue: userRoute && k.key === "route.tiers.light" ? "l" : undefined })) } }]).sections.flatMap((s) => s.rows).find((r) => r.id === "route-off@/r/a");
+		// Turn off routing removes the project's route, or sets it null where the user's would apply again
+		expect([off(false).off, off(true).off]).toEqual(["unset", "null"]);
 	});
 
 	test("set --text reads a settings field's text by the key's schema; a blank check is refused with the loop's message", async () => {
@@ -213,6 +222,52 @@ describe("roundhouse config", () => {
 		expect(r.err).toContain("check must be a command");
 		expect(await fakeGit(fx, "rev-parse", "main")).toBe(before);
 		expect((await cli(fx, ["config", "unset", "--project", "--text", "check"])).code).toBe(2);
+	});
+
+	test("route: a leaf that leaves no complete route is refused with the one-step write; the whole route in one step is taken, then leaves edit it", async () => {
+		const fx = await fixture({}, { realGit: true });
+		const before = read(join(fx.repo, ".roundhouse.json"));
+		for (const [scope, key] of [["--project", "route.judge"], ["--user", "route.tiers.light"]]) {
+			const r = await cli(fx, ["config", "set", scope, key, '"x"']);
+			expect([key, r.code]).toEqual([key, 1]);
+			expect(r.err).toContain(`set route in one step: roundhouse config set ${scope} route '{"judge":"<selector>","tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
+		}
+		expect(read(join(fx.repo, ".roundhouse.json"))).toBe(before);
+		let r = await cli(fx, ["config", "set", "--user", "route", '{"judge":"a","tiers":{"light":"b","standard":"c","heavy":"d"}}']);
+		expect(r.code).toBe(0);
+		r = await cli(fx, ["config", "set", "--user", "route.subagents", '"light"']);
+		expect(r.code).toBe(0);
+		expect(JSON.parse(read(userFile(fx))).route).toEqual({ judge: "a", tiers: { light: "b", standard: "c", heavy: "d" }, subagents: "light" });
+		// the settings page's Not set for the subagent tier: an unset, and the file loses the key
+		r = await cli(fx, ["config", "unset", "--user", "route.subagents"]);
+		expect(r.code).toBe(0);
+		expect(JSON.parse(read(userFile(fx))).route).toEqual({ judge: "a", tiers: { light: "b", standard: "c", heavy: "d" } });
+		r = await cli(fx, ["config", "unset", "--user", "route.tiers.heavy"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("set route in one step");
+		r = await cli(fx, ["config", "set", "--project", "route", '{"judge":"a","tiers":{"light":"b","standard":"c","heavy":"d"}}']);
+		expect(r.code).toBe(0);
+		expect(JSON.parse(read(join(fx.repo, ".roundhouse.json"))).route).toEqual({ judge: "a", tiers: { light: "b", standard: "c", heavy: "d" } });
+	});
+
+	test("source.command and source.every are settings: project-only, every 60 or more; config --json and view list them", async () => {
+		const fx = await fixture({}, { realGit: true });
+		let r = await cli(fx, ["config", "set", "--user", "--text", "source.command", "x"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("source is project-only");
+		expect((await config(fx, ["--user"]))["source.command"]).toBeUndefined();
+		const keys = await config(fx);
+		expect(keys["source.command"]).toMatchObject({ type: "string", user: false, value: null, source: "default" });
+		expect(keys["source.every"]).toMatchObject({ type: "integer", min: 60, default: 300, user: false });
+		r = await cli(fx, ["config", "set", "--project", "--text", "source.command", "cat tickets.json"]);
+		expect([r.code, r.err]).toEqual([0, ""]);
+		r = await cli(fx, ["config", "set", "--project", "source.every", "30"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("source.every 30 must be a whole number of seconds, 60 or more");
+		const v = JSON.parse((await cli(fx, ["config", "view", "--json"])).out);
+		const rows = Object.fromEntries(v.sections.flatMap((s) => s.rows.map((row) => [row.id, { ...row, section: s.title }])));
+		expect(rows[`source.command@${fx.repo}`]).toMatchObject({ section: "Source", changed: true, control: { k: "text", value: "cat tickets.json" } });
+		expect((await config(fx))["source.every"]).toMatchObject({ value: 300 });
 	});
 });
 

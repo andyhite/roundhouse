@@ -3171,8 +3171,11 @@ end
 -- Its pages: Global (the user config), then a page per listed project. What it shows is settingsView's
 -- (src/settings.js), from `roundhouse config view <dirs>`, read again after every write. A row's id is
 -- `<key>@<page>` (a page is "global" or a project's dir). A change runs `roundhouse config set --<scope> --text <key>
--- <value>`, Reset `unset`, in that project's repo (Global's in HOME); a refusal shows as the row's warning and the row
--- keeps the file's value. A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
+-- <value>`, Reset and a choice's Not set `unset`, in that project's repo (Global's in HOME); a refusal shows as the row's
+-- warning and the row keeps the file's value. A page with no route shows the route's four leaves as `draft` rows,
+-- whose text stays in st.drafts until Turn on routing writes them as one `route` (disabled, naming what's empty, until
+-- all four hold something); Turn off routing unsets the route, or sets it null where the row's `off` says so.
+-- A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
 -- cancels); with no row editing, typing goes to the search, which keeps the rows whose label or hint holds it, across
 -- pages. Close and a press on the backdrop (both its plain `close`; an edit or open menu closes first) and Esc with no
 -- edit or search close it, leaving the page behind as it was. While it is open it is the layer's only node (the
@@ -3203,7 +3206,7 @@ end
 
 local function openSettings(state: any, cx: BlockCx)
 	if not state.settings then
-		state.settings = { page = "global", query = "", warn = {} }
+		state.settings = { page = "global", query = "", warn = {}, drafts = {} }
 	end
 	readSettings(state, cx)
 	cx:render()
@@ -3221,20 +3224,29 @@ local function settingsRow(st: any, id: string): any
 	return nil
 end
 
--- Runs row id's change: value as its text, or nil for Reset (unset).
-local function settingsSet(state: any, cx: BlockCx, id: string, value: string?)
+-- Runs row id's change: value as its text, or nil for Reset (unset); a draft row keeps it instead. args, when given,
+-- is the `roundhouse config` command to run in value's place. It runs on the row's page scope, in its repo (Global's in
+-- HOME); then the rows read again, a refusal on the row; done runs after a success.
+local function settingsSet(state: any, cx: BlockCx, id: string, value: string?, args: { string }?, done: (() -> ())?)
 	local key, page = string.match(id, "^([^@]+)@(.+)$")
+	local r = settingsRow(state.settings, id)
 	if not (key and page) then
 		return
+	elseif not args and r and r.draft then
+		state.settings.drafts[id] = if value and trim(value) ~= "" then value else nil
+		return
 	end
-	local scope = if page == "global" then "--user" else "--project"
-	local args = if value == nil then { "config", "unset", scope, key :: string } else { "config", "set", scope, "--text", key :: string, value }
-	roundhouse(args, if page == "global" then HOME else page :: string, 30000, function(r)
+	local argv = args or (if value == nil then { "config", "unset", key :: string } else { "config", "set", "--text", key :: string, value })
+	table.insert(argv, 3, if page == "global" then "--user" else "--project")
+	roundhouse(argv, if page == "global" then HOME else page :: string, 30000, function(res)
 		local st = state.settings
 		if not (blocks[cx] and st) then
 			return
 		end
-		st.warn[id] = if r.status == 0 then nil else failureText(r, "roundhouse config", 30000)
+		st.warn[id] = if res.status == 0 then nil else failureText(res, "roundhouse config", 30000)
+		if res.status == 0 and done then
+			done()
+		end
 		readSettings(state, cx)
 		cx:render()
 	end)
@@ -3252,6 +3264,20 @@ local function settingsNode(state: any): any
 			if (q == "" and s.page == st.page) or (q ~= "" and string.find(string.lower(`{r.label} {r.hint or ""}`), q, 1, true)) then
 				local row = table.clone(r)
 				row.warning = st.warn[r.id]
+				if r.draft then
+					row.control = table.clone(r.control)
+					row.control.value = st.drafts[r.id] or ""
+				elseif r.needs then
+					-- Turn on routing: disabled, naming its empty drafts
+					local missing = {}
+					for _, need in r.needs do
+						if not st.drafts[need] then
+							local n = settingsRow(st, need)
+							table.insert(missing, if n then n.label else need)
+						end
+					end
+					row.disabled = if #missing > 0 then `Fill in {table.concat(missing, ", ")} first.` else nil
+				end
 				table.insert(rows, row)
 			end
 		end
@@ -3284,17 +3310,41 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 		press(state, cx, string.match(ev.value, "@(.+)$") or "", "restart")
 	elseif ev.ev == "action" and ev.act == "restart-all" then
 		allAction(state, cx, "restart")
+	elseif ev.ev == "action" and (ev.act == "route-on" or ev.act == "route-off") and type(ev.value) == "string" then
+		local r, page = settingsRow(st, ev.value), string.match(ev.value, "@(.+)$")
+		if r and ev.act == "route-off" then
+			settingsSet(state, cx, ev.value, nil, if r.off == "null" then { "config", "set", "route", "null" } else { "config", "unset", "route" })
+		elseif r and r.needs then
+			-- Turn on routing, once every draft it needs holds something (Tern sends nothing for it while disabled):
+			-- the page's four drafts as one route, in the order a person reads it
+			for _, need in r.needs do
+				if not st.drafts[need] then
+					return
+				end
+			end
+			local function at(key: string): string
+				return tern.json.encode(trim(st.drafts[`{key}@{page}`]))
+			end
+			local json = `\{"judge":{at("route.judge")},"tiers":\{"light":{at("route.tiers.light")},"standard":{at("route.tiers.standard")},"heavy":{at("route.tiers.heavy")}}}`
+			settingsSet(state, cx, ev.value, nil, { "config", "set", "route", json }, function()
+				for _, need in r.needs do
+					st.drafts[need] = nil
+				end
+			end)
+		end
 	elseif ev.ev == "activate" and type(ev.item) == "string" then
 		-- a text field: its draft, the caret at its end; a popup choice: its menu
 		local r = settingsRow(st, ev.item)
 		if r and r.control.k == "text" then
-			st.editing = { row = ev.item, draft = r.control.value, cursor = u16(r.control.value) }
+			local v = if r.draft then st.drafts[ev.item] or "" else r.control.value
+			st.editing = { row = ev.item, draft = v, cursor = u16(v) }
 		elseif r then
 			st.editing = { row = ev.item }
 		end
 	elseif ev.ev == "change" and type(ev.item) == "string" then
 		st.editing = nil
-		settingsSet(state, cx, ev.item, if ev.value == nil then nil else tostring(ev.value))
+		-- Reset sends null; a choice's Not set "", which unsets too (the loop reads its default)
+		settingsSet(state, cx, ev.item, if ev.value == nil or ev.value == "" then nil else tostring(ev.value))
 	else
 		return
 	end
@@ -3326,7 +3376,7 @@ local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
 		st.editing = nil
 		-- an unset field left empty stays unset (its placeholder is what applies), rather than writing a blank
 		local r = settingsRow(st, e.row)
-		if not (e.draft == "" and r and not r.changed) then
+		if (r and r.draft) or not (e.draft == "" and r and not r.changed) then
 			settingsSet(state, cx, e.row, e.draft)
 		end
 		return true

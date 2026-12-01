@@ -28,7 +28,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse approve <id> --reject -m <why>` | Drop the proposal and comment the reason on the issue. |
 | `roundhouse config [--user] [--json]` | Every setting, one row per leaf (`limits.rounds`, `route.tiers.light`): with `--json`, its schema (type, enum or range, default, a label, a doc line, whether the user config takes it; an enum's `optionLabels` name its values), the user value, the project value, the effective value and its source (`user`, `project` or `default`). In a repo it reads the main checkout's `.roundhouse.json` over the user config, as `status --json` does; `--user` reads the user config alone, anywhere. [Details](#roundhouse-config). |
 | `roundhouse config set (--user \| --project) [--text] <key> <value>` / `unset (--user \| --project) <key>` | Change one setting in the [user config](configuration.md#user-config) or in `main`'s committed `.roundhouse.json`, validated first as the loop validates them at startup. [Details](#roundhouse-config). |
-| `roundhouse config view [<dir>...]` | The block's [settings page](block.md#settings) as JSON: the user config and each dir's project, pages, sections and rows. [Details](#roundhouse-config). |
+| `roundhouse config view [--json] [<dir>...]` | The block's [settings page](block.md#settings) as JSON: the user config and each dir's project (with no dir, the current repo's, when it is set up), pages, sections and rows. [Details](#roundhouse-config). |
 | `roundhouse --pause` / `--resume` | Pause or resume the running loop. |
 | `roundhouse --slots N` | Change the running loop's slot count without a restart. More slots launch work at once; fewer stop nothing: running sessions finish and nothing new starts, hand-offs included, until it is under N. A new `run` uses its own `--slots`. |
 | `roundhouse --stop [--now]` | Drain the running loop, or with `--now` exit at once and leave sessions running. Either one stops a main check in progress. |
@@ -124,7 +124,9 @@ Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
 Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`). With `--text` it is what a settings field holds instead, read by the key's type: a list comma-separated (`.env, .envrc`), a number as typed, a blank value `null` where the key takes one, anything else as typed.
 
-Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`: `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod` or `source`; `limits.rounds -1`, `publishMethod "squash"`) prints the loop's own message, naming the key and file, changes nothing and exits 1. `--user` takes every other key ([which](configuration.md#user-config)), `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone` among them.
+Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`: `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod` or `source`; `limits.rounds -1`, `publishMethod "squash"`, `source.every 30`) prints the loop's own message, naming the key and file, changes nothing and exits 1. `--user` takes every other key ([which](configuration.md#user-config)), `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone` among them.
+
+A `route.*` leaf is taken only when the result is still a complete route (a judge and all three tiers, in either file): on a config with no route, `route.judge x` is refused, ending `set route in one step: roundhouse config set --project route '{"judge":"<selector>","tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'`. `source.command` and `source.every` are leaves like any other: `set --project --text source.command 'cat tickets.json'`.
 
 `--user` writes the user config through a temp file and a rename, creating its folder. `--project` changes `.roundhouse.json` as one commit on `main` (`roundhouse config: set <key>`), built on `main`'s tree, so no other checkout changes: `main`'s checkout is fast-forwarded, and one with local changes to `.roundhouse.json` is refused. Nothing is pushed (the next `roundhouse merge` pushes main).
 
@@ -132,7 +134,7 @@ Before writing, the changed file is merged with the other and validated exactly 
 
 Changes apply at the next loop start; the output says so when this repo's loop is running. Writes refuse in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
-`roundhouse config view <dir>...` prints what the block's [settings page](block.md#settings) draws: a Global page for the user config, then one per dir (a dir whose config can't be read, or that isn't set up, a disabled page saying why), each setting a row with its control, value, whether that file sets it and the value it falls back to.
+`roundhouse config view <dir>...` prints what the block's [settings page](block.md#settings) draws: a Global page for the user config, then one per dir (a dir whose config can't be read, or that isn't set up, a disabled page saying why), each setting a row with its control, value, whether that file sets it and the value it falls back to. With no dir it shows the current repo's project when that is set up. It always prints JSON; `--json` is taken and changes nothing.
 
 ### `roundhouse --dry-run`
 

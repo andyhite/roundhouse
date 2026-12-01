@@ -13,15 +13,15 @@ local ALPHA, BETA, CAROL = "/r/ralpha", "/r/rbeta", "/r/rcarol"
 local SETTINGS = "layer.prefs"
 
 -- The host half with the three projects listed, a block open in pane 5 and the tower drawn. `config view` answers
--- FIXTURES.settings until a write succeeds, then FIXTURES.settingsAfter; `config set`/`unset` answer refuse(call)'s
--- reply, else success; anything else (a preview, a loop control) succeeds.
-local function scene(w: any, refuse: ((any) -> any?)?): any
+-- FIXTURES[first] throughout when given, else FIXTURES.settings until a write succeeds, then FIXTURES.settingsAfter;
+-- `config set`/`unset` answer refuse(call)'s reply, else success; anything else (a preview, a loop control) succeeds.
+local function scene(w: any, refuse: ((any) -> any?)?, first: string?): any
 	local wrote = false
 	w.respond(function(call)
 		if table.find(call.argv, "--dry-run") then
 			return { status = 1, stdout = '{"error":"no preview here"}' }
 		elseif table.find(call.argv, "view") then
-			return { stdout = if wrote then FIXTURES.settingsAfter else FIXTURES.settings }
+			return { stdout = if first then FIXTURES[first] elseif wrote then FIXTURES.settingsAfter else FIXTURES.settings }
 		elseif table.find(call.argv, "config") then
 			local no = refuse and refuse(call)
 			if no then
@@ -120,8 +120,8 @@ case("settings: a press on the backdrop (Tern sends prefs' plain close, as Close
 	b.key("x", "x")
 	b.event({ ev = "action", id = SETTINGS, act = "close" })
 	same({ prefs(b) ~= nil, (prefs(b) :: any).p.editing, #configCalls(w, "set") }, { true, nil, 0 }, "the text edit closes, nothing sent, the settings stay")
-	b.event({ ev = "activate", id = SETTINGS, item = "route.roles.generator@" .. ALPHA })
-	same((prefs(b) :: any).p.editing, { row = "route.roles.generator@" .. ALPHA }, "a menu open")
+	b.event({ ev = "activate", id = SETTINGS, item = "keepAwake@" .. ALPHA })
+	same((prefs(b) :: any).p.editing, { row = "keepAwake@" .. ALPHA }, "a menu open")
 	b.event({ ev = "action", id = SETTINGS, act = "close" })
 	same({ prefs(b) ~= nil, (prefs(b) :: any).p.editing }, { true, nil }, "the menu closes, the settings stay")
 	b.event({ ev = "action", id = SETTINGS, act = "close" })
@@ -223,8 +223,7 @@ case("settings: a project's rows map to controls by schema, with its effective v
 	same({ at("notify").control.k, at("notify").control.mono }, { "text", true }, "notify: mono text")
 	same({ at("shared").control.k, at("shared").control.value }, { "text", ".env, .envrc" }, "shared: comma-separated text")
 	same({ at("check").control.k, at("check").control.value, at("check").changed }, { "text", "bun test", true }, "check")
-	same({ at("route.roles.generator").control.k, at("checks.scope").control.k, at("holdWhenLocked").control.k }, { "choice", "choice", "switch" }, "the rest by schema")
-	same({ at("route.roles.generator").control.value, at("route.roles.evaluator").control.value, at("route.roles.generator").changed }, { "auto", "auto", false }, "route.roles unset anywhere: the effective auto")
+	same({ at("keepAwake").control.k, at("checks.scope").control.k, at("holdWhenLocked").control.k }, { "choice", "choice", "switch" }, "the rest by schema")
 	has((prefs(b) :: any).p.lead, "Running loops read settings when they start", "the restart notice")
 	same({ at("restart").control.k, at("restart").control.act }, { "action", "restart" }, "its Restart")
 	page(b, BETA)
@@ -385,4 +384,72 @@ case("settings: rows are named, not keypathed; searching the keypath or the labe
 	w.flush()
 	local sets = configCalls(w, "set")
 	same({ args(sets[1]), args(sets[2]) }, { "config set --project --text limits.rounds 6", "config set --project --text publish pr" }, "the same commands, raw key and value")
+end)
+
+-- Types text into text row id: a click, the characters, ↵.
+local function fill(b: any, id: string, text: string)
+	b.event({ ev = "activate", id = SETTINGS, item = id })
+	typed(b, text)
+	b.key("enter")
+end
+
+case("settings: with no route, Routing holds the judge and three tiers as drafts and Turn on routing, disabled naming the empty ones; once all four are filled it sends one write of the whole route", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	local function routing(): { string }
+		local out = {}
+		for _, s in (prefs(b) :: any).p.sections do
+			if s.title == "Routing" then
+				for _, r in s.rows do
+					table.insert(out, r.id)
+				end
+			end
+		end
+		return out
+	end
+	same(routing(), { `route.judge@{ALPHA}`, `route.tiers.light@{ALPHA}`, `route.tiers.standard@{ALPHA}`, `route.tiers.heavy@{ALPHA}`, `route-on@{ALPHA}` }, "the four fields and the action, nothing a lone leaf can't write")
+	local on = `route-on@{ALPHA}`
+	same({ rows(b)[on].control.k, rows(b)[on].control.act }, { "action", "route-on" }, "Turn on routing")
+	eq(rows(b)[on].disabled, "Fill in Routing judge, Light tier model, Standard tier model, Heavy tier model first.", "disabled, naming all four")
+	fill(b, `route.judge@{ALPHA}`, "p/judge")
+	fill(b, `route.tiers.light@{ALPHA}`, "p/light")
+	fill(b, `route.tiers.standard@{ALPHA}`, "p/std")
+	w.flush()
+	same({ #configCalls(w, "set"), #configCalls(w, "unset") }, { 0, 0 }, "filling a field writes nothing")
+	same({ rows(b)[`route.judge@{ALPHA}`].control.value, rows(b)[on].disabled }, { "p/judge", "Fill in Heavy tier model first." }, "the drafts show; one left empty, named")
+	b.event({ ev = "action", id = SETTINGS, act = "route-on", value = on })
+	w.flush()
+	eq(#configCalls(w, "set"), 0, "a press while one is empty sends nothing")
+	-- a field edits from its draft
+	b.event({ ev = "activate", id = SETTINGS, item = `route.judge@{ALPHA}` })
+	same((prefs(b) :: any).p.editing, { row = `route.judge@{ALPHA}`, draft = "p/judge", cursor = 7 }, "editing the judge's draft")
+	b.key("escape")
+	fill(b, `route.tiers.heavy@{ALPHA}`, "p/heavy")
+	eq(rows(b)[on].disabled, nil, "all four filled: enabled")
+	b.event({ ev = "action", id = SETTINGS, act = "route-on", value = on })
+	w.flush()
+	local sets = configCalls(w, "set")
+	eq(#sets, 1, "one write")
+	eq(args(sets[1]), 'config set --project route {"judge":"p/judge","tiers":{"light":"p/light","standard":"p/std","heavy":"p/heavy"}}', "holding the whole route")
+	eq(sets[1].cwd, ALPHA, "in ralpha's repo")
+	eq(rows(b)[`route.judge@{ALPHA}`].control.value, "", "the drafts cleared once written")
+end)
+
+case("settings: with a route, Not set for the subagent tier sends an unset, roles show their effective auto, and Turn off routing unsets the route", function(w)
+	local b = scene(w, nil, "settingsRouted")
+	open(b, w)
+	page(b, BETA)
+	local r = rows(b)
+	same({ r[`route.judge@{BETA}`].draft, r[`route.judge@{BETA}`].control.value, r[`route.judge@{BETA}`].changed }, { nil, "j/judge", true }, "each leaf its own row, as the file sets it")
+	same({ r[`route.roles.generator@{BETA}`].control.value, r[`route.roles.evaluator@{BETA}`].control.value }, { "auto", "auto" }, "route.roles unset: the effective auto")
+	same({ r[`route.subagents@{BETA}`].control.value, r[`route.subagents@{BETA}`].control.options[1].label }, { "light", "Not set" }, "the subagent tier, Not set first")
+	eq(r[`route-on@{BETA}`], nil, "no Turn on")
+	b.event({ ev = "change", id = SETTINGS, item = `route.subagents@{BETA}`, value = "" })
+	w.flush()
+	same({ #configCalls(w, "set"), args(configCalls(w, "unset")[1]), configCalls(w, "unset")[1].cwd }, { 0, "config unset --project route.subagents", BETA }, "Not set: an unset, in rbeta's repo")
+	same({ r[`route-off@{BETA}`].control.act, r[`route-off@{BETA}`].off }, { "route-off", "unset" }, "Turn off routing")
+	b.event({ ev = "action", id = SETTINGS, act = "route-off", value = `route-off@{BETA}` })
+	w.flush()
+	eq(args(configCalls(w, "unset")[2]), "config unset --project route", "it removes the route")
 end)
