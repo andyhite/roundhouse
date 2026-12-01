@@ -36,6 +36,8 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			const k = a.join(" ");
 			if (k === "rev-parse --path-format=absolute --git-common-dir") return ok(common);
 			if (k === "rev-parse main" || k === "rev-parse HEAD" || k === "rev-parse --verify --quiet HEAD") return ok(sha);
+			if (k === "rev-parse --verify --quiet refs/heads/main") return ok(sha);
+			if (k === "cat-file -e refs/heads/main:.roundhouse.json") return ok();
 			if (k === `show ${sha}:.roundhouse.json`) return ok(JSON.stringify({ check: "exit 0" }));
 			if (a[0] === "worktree" && a[1] === "add") { mkdirSync(a.at(-2), { recursive: true }); return ok(); }
 			if (a[0] === "worktree" && a[1] === "remove") { rmSync(a[2], { recursive: true, force: true }); return ok(); }
