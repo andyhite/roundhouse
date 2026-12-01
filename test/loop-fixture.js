@@ -200,6 +200,7 @@ case " $* " in *" --restore "*) eval "$(${JSON.stringify(bun)} ${JSON.stringify(
 id=\${last##* }
 echo "$$ $last" > "$FAKE_DIR/omp-$id.started"
 echo "$(pwd) $ROUNDHOUSE_MANAGED $ROUNDHOUSE_SESSION $(command -v roundhouse)" > "$FAKE_DIR/omp-$id.env"
+printf '%s' "$PATH" > "$FAKE_DIR/omp-$id.path"
 printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
 mv "$FAKE_DIR/omp-$id.argv.tmp" "$FAKE_DIR/omp-$id.argv"
 t="$FAKE_DIR/no-transcript.jsonl"

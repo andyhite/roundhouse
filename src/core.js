@@ -1193,6 +1193,17 @@ export function makeRecords(dir) {
 // read as a record): the env its tab's command sets, which omp/one-shot.js reads back into an omp Tern restarted without
 // it (restoredEnv). Null for an overlay that isn't a run's.
 export const runEnvFile = (config) => (config.endsWith(".config.yml") ? `${config.slice(0, -".config.yml".length)}.env` : null);
+// A session's PATH: the tool's bin first, so its `roundhouse` is this tool's, then path, joined with platform's
+// separator (`;` on Windows, `:` elsewhere).
+export const sessionPath = (platform, tool, path = "") => `${join(tool, "bin")}${platform === "win32" ? ";" : ":"}${path}`;
+// A tab's program: argv (omp …) with vars set. On macOS and Linux `env K=V … argv`, which execs omp, so the tab's
+// program is omp itself and Tern lists it as an agent (the block's rows, Tern's banner and the needs-you count follow
+// that). Windows has no env: bun runs the tool's launcher (src/launch.js), which sets vars from envFile (JSON, vars as
+// saved there) and runs argv as its child, so no value is quoted on a command line.
+export function tabProgram(platform, vars, envFile, argv, tool, bun = process.execPath) {
+	if (platform !== "win32") return ["env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`), ...argv];
+	return [bun, join(tool, "src/launch.js"), envFile, ...argv];
+}
 
 // ── counters ────────────────────────────────────────────────────────────────────────────────
 // infra: sessions that crashed or whose tab/tern broke (consecutive). rounds: evaluations that sent

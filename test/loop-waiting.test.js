@@ -3,7 +3,7 @@
 // helpers are test/loop-helpers.js's. What only a process shows is test/cli.test.js's.
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cli, fixture, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { arrives, until } from "./loop-helpers.js";
 import { claimRecord, cleanup, exited, concurrent as test, owned, readRecord, runsDir, scratchDir, setKata, waitFor } from "./loop-fixture.js";
@@ -344,6 +344,18 @@ describe("waiting and reply from another terminal", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
+
+	test("unblock on Windows: no env and no K=V words before omp; the launcher reads PATH, this tool's bin first and ;-joined, from a file of its own", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.labels = ["needs-human"]; });
+		const r = await cli(fx, ["unblock", "g1"], undefined, undefined, "win32");
+		expect([r.code, r.err]).toEqual([0, ""]);
+		const cmd = fx.lines(`cmd-${JSON.parse(r.out).block}`), tool = join(import.meta.dir, "..");
+		expect(cmd.slice(0, 2)).toEqual([process.execPath, join(tool, "src/launch.js")]);
+		expect(cmd.slice(3)).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "/roundhouse-unblock g1"]);
+		expect(JSON.parse(readFileSync(cmd[2], "utf8"))).toEqual({ PATH: `${join(tool, "bin")};${fx.env.PATH}` });
+		rmSync(dirname(cmd[2]), { recursive: true });
+	}, 30_000);
 });
 
 

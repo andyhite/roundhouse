@@ -517,6 +517,19 @@ test("tower --project, --keep or --wanted with no value is a usage error: exit 2
 }, 30_000);
 
 
+// ── a session's environment through a real launch ───────────────────────────────────────────
+// process: the real loop's `tern new tab … -- env K=V … omp` run by the fake tern as a real program, so env and the shell between them pass the value.
+test.skipIf(process.platform === "win32")("a value with spaces, quotes, = and non-ASCII reaches a session's omp intact through a real launch: its PATH, this tool's bin first (macOS and Linux; Windows' launcher has test/launch.test.js)", async () => {
+	const fx = await fixture();
+	fx.env.PATH += ':/nowhere/a b"c=d é';
+	const loop = startLoop(fx);
+	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+	expect(readFileSync(fx.f("omp-g1.path"), "utf8")).toBe(`${join(fx.tool, "bin")}:${fx.env.PATH}`);
+	fx.release();
+	loop.stop();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);
+
 // ── a session across restarts of Tern ───────────────────────────────────────────────────────
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
 // arguments and --restore, without the env or the prompt. The loop adopts it: the session goes on there,

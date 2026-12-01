@@ -5,7 +5,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../src/loop.js";
-import { GUARDED, LOCK_TOOL_NEXT, localTime, NO_LOCK_TOOL } from "../src/core.js";
+import { GUARDED, LOCK_TOOL_NEXT, localTime, NO_LOCK_TOOL, runEnvFile } from "../src/core.js";
 import { fileLock } from "../src/verify.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
@@ -1269,4 +1269,28 @@ describe("watch", () => {
 		fx.release("g1"); fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 90_000);
+});
+
+// ── a session's tab program on each OS (core tabProgram) ─────────────────────────────────────
+describe("a session's tab program", () => {
+	const tool = join(import.meta.dir, "..");
+	for (const platform of ["darwin", "linux", "win32"])
+		test(platform === "win32"
+			? "on Windows: no env and no K=V words before the program, which is the tool's launcher reading the run's .env file, whose PATH is ;-joined; the session runs managed"
+			: `on ${platform}: env K=V … omp, as before, PATH :-joined; the session runs managed`, async () => {
+			const fx = await fixture();
+			const loop = startLoop(fx, undefined, { platform });
+			await waitFor(fx, "g1's session", () => existsSync(fx.f("omp-g1.argv")));
+			const cmd = fx.lines("cmd-101"), omp = cmd.indexOf("omp");
+			const envFile = runEnvFile(readRecord(fx, fx.records()[0]).configFile), vars = JSON.parse(readFileSync(envFile, "utf8"));
+			expect(vars.PATH).toBe(`${join(tool, "bin")}${platform === "win32" ? ";" : ":"}${fx.env.PATH}`);
+			expect(cmd.slice(0, omp)).toEqual(platform === "win32"
+				? [process.execPath, join(tool, "src/launch.js"), envFile]
+				: ["env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`)]);
+			expect(fx.lines("omp-g1.argv")).toEqual(cmd.slice(omp + 1));
+			expect(readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[1]).toBe("1"); // ROUNDHOUSE_MANAGED
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		}, 60_000);
 });

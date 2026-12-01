@@ -48,8 +48,8 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `SIGUSR1`, `SIGUSR2` | `src/loop.js:237`, `:273`, `:280`, `src/reply.js:112` | `--stop --now`, waking the loop for a reply |
 | `ps -o command= -p`, `pgrep -f` | `src/main-check.js:113`, `src/worktrees.js:35` | A killed loop's leftover verify; `busy` |
 | `symlinkSync` | `src/init.js:146`, `src/worktrees.js:61`, `:81` | Prompts, the kata extension, `shared` |
-| `env K=V … omp` as a tab's program | `src/loop.js:675-681`, `src/unblock.js:35` | Launching a session |
-| `:` as the PATH separator | `src/loop.js:675`, `src/unblock.js:35` | Sessions' PATH |
+| `env K=V … omp` as a tab's program | `tabProgram` in `src/core.js`, used by `src/loop.js` and `src/unblock.js` | Launching a session; on Windows the tab's program is `bun src/launch.js <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
+| `:` as the PATH separator | `sessionPath` in `src/core.js` | Sessions' PATH; `;` on Windows |
 | `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself) |
 | Paths compared as text with `/` | `src/supervise.js:24`, `src/tower.js:160`, `src/project.js:69-70`, `src/approve.js:40`, `src/core.js:407`, `:954`, `:1033` | Matching projects, guarded files |
 | `mode & 0o111` | `src/doctor.js:207` | Doctor's "lock isn't executable" |
@@ -63,6 +63,10 @@ What Linux doesn't get, now that the Linux milestone has landed (`bun test/linux
 - **Keep-awake without systemd.** With no `systemd-inhibit` on PATH (a container, a non-systemd distribution) keep-awake is off; sessions still keep their own `power.sleepPrevention`.
 - **Screen-lock detection outside a local login session.** It reads systemd-logind's `LockedHint` for the loop's session. A loop with no login session (a headless machine, a service) has none, so `holdWhenLocked: true` refuses to start there; in a remote one (ssh) the hint never changes, so the state is unknown: no alert, and launches go on.
 - **The real-`caffeinate` test.** `test/cli.test.js`'s test of a real `caffeinate` held by a real loop is macOS-only and says so in its name; `systemd-inhibit`'s command and the loop's handling of it are covered with fakes on every OS.
+
+## Open questions
+
+- **Does Tern on Windows list a session's tab as an agent?** There the tab's program is bun running `src/launch.js`, with omp as its child, not omp itself. On macOS and Linux `env` execs omp, so the tab's program is omp, which Tern lists as an agent; the block's rows, Tern's banner and the needs-you count depend on that. Unknown until it runs on Windows.
 
 ## Issues, in order
 

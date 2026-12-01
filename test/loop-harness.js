@@ -124,6 +124,15 @@ async function ompWorktree(fx, git, argv) {
 	return result();
 }
 
+// The variables a tab's command sets and omp's own arguments: `env K=V … omp …`, or on Windows the launcher's
+// `<bun> <tool>/src/launch.js <env file> omp …` (core tabProgram), whose variables are that file's.
+function tabEnv(command) {
+	if (command[1]?.endsWith("src/launch.js")) return { vars: JSON.parse(readFileSync(command[2], "utf8")), argv: command.slice(4) };
+	const vars = {};
+	let i = command[0] === "env" ? 1 : 0;
+	for (; /^[A-Z_]+=/.test(command[i]); i++) { const [k, ...v] = command[i].split("="); vars[k] = v.join("="); }
+	return { vars, argv: command.slice(i + 1) };
+}
 // The agent a tab's command starts (env PATH=… KATA_AUTHOR=… … omp … '/roundhouse-next <role> <id>', in cwd), as the
 // fixture's fake omp: records itself, waits (at most 60 s of the clock) for release-<id>, hands the issue to review and
 // exits 0 (evaluate-<id> sends it down the send-back path instead: see below). linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
@@ -134,12 +143,10 @@ async function ompWorktree(fx, git, argv) {
 // unanswered, or at 0, it comments the question, adds needs-human and exits 0.
 // Its exit is the tab's: exited-<block> holds the status, and tern events says pane_exited.
 async function agent(fx, block, cwd, command) {
-	const dir = fx.f("."), env = { ...fx.env };
-	let i = command[0] === "env" ? 1 : 0;
-	for (; /^[A-Z_]+=/.test(command[i]); i++) { const [k, ...v] = command[i].split("="); env[k] = v.join("="); }
-	const argv = command.slice(i + 1), last = argv.at(-1), id = last.split(" ").at(-1);
+	const dir = fx.f("."), { vars, argv } = tabEnv(command), env = { ...fx.env, ...vars };
+	const last = argv.at(-1), id = last.split(" ").at(-1);
 	writeFileSync(join(dir, `omp-${id}.started`), `in-process ${last}\n`); // no pid: nothing for cleanup() to kill
-	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(":")[0], "roundhouse")}\n`);
+	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(/[:;]/)[0], "roundhouse")}\n`);
 	writeFileSync(join(dir, `omp-${id}.argv`), argv.map((a) => `${a}\n`).join(""));
 	if (argv.includes("--config")) writeFileSync(join(dir, `omp-${id}.overlay`), readFileSync(argv[argv.indexOf("--config") + 1])); // the run's, which finalize removes
 	let t = join(dir, "no-transcript.jsonl");
@@ -241,8 +248,9 @@ function tern(fx, argv) {
 			mkdirSync(f("where"), { recursive: true });
 			writeFileSync(f(`where/${n}`), argv[2]);
 			if (existsSync(f("fail-new"))) return result(1, "", "timed out"); // the tab exists (a stray one), but tern starts no program for a failed new
+			if (dash >= 0) writeFileSync(f(`cmd-${n}`), argv.slice(dash + 1).map((a) => `${a}\n`).join("")); // the tab's program, a word a line, as the fake tern keeps it
 			// a loop session's omp is the fake agent; another program (roundhouse unblock's omp) is a tab nothing runs here
-			if (dash >= 0 && argv.includes("ROUNDHOUSE_MANAGED=1")) void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
+			if (dash >= 0 && tabEnv(argv.slice(dash + 1)).vars.ROUNDHOUSE_MANAGED === "1") void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
 			fx.event({ event: "pane_spawned", pane: n, by: 3 });
 			return result(0, JSON.stringify({ block: n }));
 		}
@@ -495,15 +503,16 @@ export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform =
 }
 
 // ── roundhouse's own commands, in-process ───────────────────────────────────────────────────
-// cli(fx, args, ms, cwd) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
+// cli(fx, args, ms, cwd, platform) and status(fx) as test/loop-fixture.js's, with the same result ({ code, out, err }: what the
 // command printed, a line each) but run in this process, on the fixture's fake commands (fx.loopRun), env and fx.alive:
 // next, status, history, tower, waiting, reply, approve and --dry-run as their mains, verify through fx.verify (its wait
 // moves the clock, as waitFor does), and the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a
 // script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
 // merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
-// would reach this process (the lock names it): the loop tests drain their loops with loop.stop().
+// would reach this process (the lock names it): the loop tests drain their loops with loop.stop(). platform: the OS a main
+// is told it runs on (unblock's tab program), this one's when unset.
 const mains = { next: nextMain, status: statusMain, history: statusMain, tower: towerMain, waiting: replyMain, reply: replyMain, unblock: unblockMain, approve: approveMain, config: configMain };
-export async function cli(fx, args, ms = 15_000, cwd) {
+export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	if (args[0] === "verify") {
 		const v = fx.verify(args.slice(1), { cwd: cwd ?? fx.repo });
 		await waitFor(fx, `roundhouse ${args.join(" ")}`, () => v.code !== undefined, ms);
@@ -514,7 +523,7 @@ export async function cli(fx, args, ms = 15_000, cwd) {
 	const dryRun = args.includes("--dry-run");
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
 	const out = [], err = [];
-	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
+	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`), ...(platform ? { platform } : {}) };
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {

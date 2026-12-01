@@ -7,17 +7,19 @@
 // your answer with `roundhouse reply` (this tool's, first on its PATH), which unblocks the issue as a reply from the block does.
 // The tab is not a loop session: no claim, no record, no slot, nothing under .git/roundhouse, no ROUNDHOUSE_* env.
 // Prints { block, issues } as JSON: the tab's block id and the issue ids, in order.
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { commands } from "./core.js";
+import { commands, sessionPath, tabProgram } from "./core.js";
 import { main as replyMain } from "./reply.js";
 
 const tool = resolve(import.meta.dir, "..");
 const usage = "usage: roundhouse unblock <id>… | --all";
 
 // argv as after `roundhouse` (unblock <id>… | unblock --all); returns the exit code. Commands run through run, so tests run it
-// in-process (test/loop-harness.js).
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+// in-process (test/loop-harness.js); platform is the OS (process.platform's names), which picks how the tab gets its PATH.
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	const ids = argv.slice(1), all = ids.length === 1 && ids[0] === "--all";
 	if (!ids.length || (!all && ids.some((i) => i.startsWith("-")))) { stderr(usage); return 2; }
 	const { must } = commands(run, { cwd, env });
@@ -32,8 +34,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (gone.length) throw new Error(`${gone.join(", ")} ${gone.length === 1 ? "isn't" : "aren't"} waiting on your reply: no tab opened.`);
 		if (!picked.length) throw new Error("Nothing is waiting on your reply: no tab opened.");
 		// No --keep-open: quitting omp closes the tab. PATH: this tool's bin first, so the agent's `roundhouse reply` is this one.
-		const out = await must(["tern", "new", "tab", "--cwd", root, "--json", "--", "env", `PATH=${join(tool, "bin")}:${env.PATH ?? ""}`,
-			"omp", "--tools", "read,bash,glob,grep,find", `/roundhouse-unblock ${picked.map((e) => e.id).join(" ")}`]);
+		// On Windows the launcher reads it from a file of its own (no run's .env here), in the temp folder.
+		// ponytail: one small file per unblock is left there for the OS to clear; remove it once omp exits if that ever matters.
+		const vars = { PATH: sessionPath(platform, tool, env.PATH) };
+		const envFile = platform === "win32" ? join(mkdtempSync(join(tmpdir(), "roundhouse-unblock-")), "env.json") : null;
+		if (envFile) writeFileSync(envFile, JSON.stringify(vars));
+		const out = await must(["tern", "new", "tab", "--cwd", root, "--json", "--", ...tabProgram(platform, vars, envFile,
+			["omp", "--tools", "read,bash,glob,grep,find", `/roundhouse-unblock ${picked.map((e) => e.id).join(" ")}`], tool)]);
 		stdout(JSON.stringify({ block: JSON.parse(out).block, issues: picked.map((e) => e.id) }));
 		return 0;
 	} catch (e) {
