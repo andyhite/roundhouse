@@ -17,7 +17,7 @@
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, usage, WORKING } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage, WORKING } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "./sources.js";
@@ -54,6 +54,8 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	const list = (v) => (Array.isArray(v) ? v : v?.issues ?? []);
 
 	const config = loadConfig(root, env);
+	const refused = await trunkRefusal((cmd) => run(cmd, { cwd: root, env }));
+	if (refused) throw new Error(refused);
 	// Corrupt state throws here and is reported; a missing file reads as empty and is not created.
 	const counters = makeCounters(join(dir, "counters.json"), config.limits), checks = makeChecks(join(dir, "checks.json"));
 	for (const id of pendingClears(dir)) counters.forget(id); // what the loop applies before it admits; nothing written

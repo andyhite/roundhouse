@@ -625,6 +625,14 @@ export function readConfig(root, env = process.env) {
 	try { user = readJson(userFile, {}); } catch (e) { throw new Error(`${userFile} isn't valid JSON: ${e.message}`); }
 	return mergeConfig(raw, user, { projectFile, userFile });
 }
+// Why the loop can't start from this repo, or null: it builds from main and lands on it, and roundhouse verify and merge read the
+// check committed on main, so a main without .roundhouse.json would give paid sessions whose work can't land. git(argv) is the
+// caller's command runner ({ code }); the loop's startup and --dry-run (so the block's Start preview) say it in these words.
+export async function trunkRefusal(git) {
+	if ((await git(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"])).code) return "there's no main branch: the loop builds from main and lands on it. Rename the trunk to main (git branch -m <current> main).";
+	if ((await git(["git", "cat-file", "-e", `refs/heads/main:${CONFIG}`])).code) return `${CONFIG} isn't committed on main: commit the setup files (${CONFIG}, .kata.toml, .gitignore) and merge them to main, then Start.`;
+	return null;
+}
 // The checks for a reader of a .roundhouse.json read raw (roundhouse verify reads main's committed copy, status the main
 // checkout's): its checks overlaid on the user config's as mergeConfig does, a project null being the built-in default.
 // { checks } or { problem }, the problem naming the file it came from (file: the project copy's name in it).

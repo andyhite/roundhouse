@@ -8,12 +8,13 @@ Start with `roundhouse doctor` in the project's checkout: it is read-only and pr
 
 The block shows the error. The usual ones:
 
+- **`.roundhouse.json isn't committed on main`.** The loop refuses before it claims anything, and the supervisor doesn't retry. Commit `.roundhouse.json`, `.kata.toml` and `.gitignore` and merge them to `main`, then Start. The Start preview and `roundhouse --dry-run` show the same refusal.
 - **A key isn't a setting** (`budjet is not a setting`). `.roundhouse.json` or the user config has a key the loop doesn't take. The message names the key and the file; fix it and Start again.
 - **`Model … failed its startup probe`.** The loop sends each model it will use a one-line test prompt, the judge's `pi/smol` included, and one didn't answer. When every model failed, or the failure says there are no credentials, the error ends `If omp isn't signed in to a model provider yet, run omp login.`: run `omp login`, then `omp -p --no-session --model pi/smol 'Reply with OK.'` until it answers. When only some failed, that line is absent and the selector named in `model` or `route` is wrong.
 - **`omp isn't on PATH`.** omp isn't installed (https://github.com/can1357/oh-my-pi), or your shell finds it and the block doesn't: link it into `~/.local/bin`. Sessions need omp whatever `clone` says.
 - **`The installed omp has no omp worktree add`.** omp is too old. Update it, or set `"clone": false` to make plain checkouts without `omp worktree add`.
 - **`bun … is older than 1.4.3`.** The loop refuses to start on a Bun older than 1.4.3, which has a subprocess-wait bug. Run `bun upgrade`.
-- **`there's no main branch`** (from `doctor`). The trunk has another name: rename it to `main` (`git branch -m master main`, then make `main` the default branch on the remote). Don't create a second branch beside it.
+- **`there's no main branch`** (from the loop, `--dry-run` and `doctor`). The trunk has another name: rename it to `main` (`git branch -m master main`, then make `main` the default branch on the remote). Don't create a second branch beside it.
 - **`Another loop is running`.** One loop runs per repository. `roundhouse status` shows it; stop it there or in the block.
 - **The block can't find `bun`, `kata` or `omp`, but `doctor` in your shell can.** A loop started from the block doesn't have your shell's PATH. It looks in `~/.bun/bin`, mise's bun, `~/.local/bin`, Tern's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`. Link the tool into `~/.local/bin`.
 - **A run left blocked by an interrupted claim.** Its clearing steps are in the block and in `roundhouse status`.

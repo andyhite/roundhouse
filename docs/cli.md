@@ -150,6 +150,8 @@ With `route.judge` set it also starts the route's omp gateway to read its model 
 
 Changes nothing.
 
+Refuses the way the loop does, with an error and no launch list, when `.roundhouse.json` isn't committed on `main` or there is no `main` branch (`--json`: `{ "error": … }`, exit 1).
+
 ### `roundhouse init`
 
 A `.roundhouse.json` it creates holds the check, `"budget": { "issue": 10, "run": 50 }` and, in a repo with no git remote, `"push": false`; its report says each (`budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)`, `push: off (this repo has no remote)`), and the block's Set up notes show those lines. An existing `.roundhouse.json` is never changed.

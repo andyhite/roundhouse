@@ -1194,4 +1194,70 @@ describe("config", () => {
 		expect(loop.err).toContain("run roundhouse init");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
+
+	// The loop builds from main and lands on it: roundhouse verify and merge read the config committed there.
+	describe("the trunk", () => {
+		const NOT_COMMITTED = ".roundhouse.json isn't committed on main: commit the setup files (.roundhouse.json, .kata.toml, .gitignore) and merge them to main, then Start.";
+		const NO_MAIN = "there's no main branch: the loop builds from main and lands on it. Rename the trunk to main (git branch -m <current> main).";
+		// Main as it is after `roundhouse init` with nothing committed: its tree has no config, the working copy does.
+		const uncommitted = async () => {
+			const fx = await fixture();
+			const config = readFileSync(join(fx.repo, ".roundhouse.json"), "utf8");
+			rmSync(join(fx.repo, ".roundhouse.json"));
+			fx.r.commit(fx.repo, "before init");
+			writeFileSync(join(fx.repo, ".roundhouse.json"), config);
+			return fx;
+		};
+		const startError = (fx) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/start-error.json"), "utf8")).error;
+
+		test("a config not committed on main refuses the start, claiming nothing, and saves the message for the block; committing it lets the next start launch", async () => {
+			const fx = await uncommitted();
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(NOT_COMMITTED);
+			expect(startError(fx)).toBe(NOT_COMMITTED);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(existsSync(fx.f("omp-g1.env"))).toBe(false);
+
+			fx.r.commit(fx.repo, "setup");
+			const next = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+			next.stop();
+			fx.release();
+			expect(await exited(fx, next, "the loop to exit")).toBe(0);
+		}, 60_000);
+
+		test("a config committed on main that differs from the working copy starts as before", async () => {
+			const fx = await fixture();
+			writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+			const loop = startLoop(fx);
+			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
+			loop.stop();
+			fx.release();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		}, 60_000);
+
+		test("a repository whose trunk is master refuses to start, naming main and the rename", async () => {
+			const fx = await fixture();
+			fx.r.refs.set("master", fx.r.refs.get("main"));
+			fx.r.refs.delete("main");
+			fx.r.checkouts[0].branch = "master";
+			const loop = startLoop(fx);
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(NO_MAIN);
+			expect(startError(fx)).toBe(NO_MAIN);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		}, 30_000);
+
+		test("--dry-run says the same refusal and lists no launch, as text and as the block's --json", async () => {
+			const fx = await uncommitted();
+			const text = await cli(fx, ["--dry-run"]);
+			expect(text.code).toBe(1);
+			expect(text.err).toContain(NOT_COMMITTED);
+			expect(text.out).not.toContain("Would launch");
+			const json = await cli(fx, ["--dry-run", "--json"]);
+			expect(json.code).toBe(1);
+			expect(JSON.parse(json.out)).toEqual({ error: NOT_COMMITTED });
+		}, 30_000);
+	});
 });
