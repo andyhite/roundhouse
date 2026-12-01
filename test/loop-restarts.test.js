@@ -673,13 +673,14 @@ describe("claiming", () => {
 		expect(name).toBe(`${rec.token}.json`);
 		expect(fx.issue().owner).toBeNull();
 		fx.kill9(first);
-		rmSync(fx.f("hold-claim"));
 		// A real kata claim outlives its loop and may still land: land it as it would, owned, and unstamped, since the
-		// loop isn't there to stamp it.
+		// loop isn't there to stamp it. The dead loop's own claim call stays held (hold-claim) until the restart has read
+		// the record: released first, the dead loop's code would finish the claim and drop the record in a race with the restart.
 		setKata(fx, (s) => { s.issues.g1.owner = "generator"; });
 
 		const second = startLoop(fx);
 		await waitFor(fx, "the restart to report the interrupted claim", () => second.out.includes("is blocked"));
+		rmSync(fx.f("hold-claim"));
 		expect(readRecord(fx, name)).toMatchObject({ state: "blocked" });
 		expect(fx.issue().owner).toBe("generator"); // not stolen, not released
 		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
