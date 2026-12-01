@@ -122,7 +122,7 @@ Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
 ### `roundhouse config`
 
-Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`). With `--text` it is what a settings field holds instead, read by the key's type: a list comma-separated (`.env, .envrc`), a number as typed, a blank value `null` where the key takes one, anything else as typed.
+Keys are dotted to reach a leaf (`limits.rounds`, `route.tiers.light`) or name a whole key (`route`). The value is JSON: quote strings (`'"local"'`); a value that isn't JSON is taken as text for a text or choice key (`route.judge x`). With `--text` it is what a settings field holds instead, read by the key's type: a list comma-separated (`.env, .envrc`), a number as typed, a blank value `null` where the key takes one, anything else as typed.
 
 Before writing, the changed file is merged with the other and validated exactly as the loop does at startup; a refusal (an unknown key such as `budjet`, a project-only key with `--user`: `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod` or `source`; `limits.rounds -1`, `publishMethod "squash"`, `source.every 30`) prints the loop's own message, naming the key and file, changes nothing and exits 1. `--user` takes every other key ([which](configuration.md#user-config)), `ask`, `intake`, `checks`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone` among them.
 

@@ -209,7 +209,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		};
 		let value;
 		if (verb === "set" && text) value = fromText(key, raw);
-		else if (verb === "set") try { value = JSON.parse(raw); } catch { fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2); }
+		else if (verb === "set") try { value = JSON.parse(raw); } catch {
+			// A bare word for a text or choice key is that text (route.judge x); anything else must be JSON.
+			if (/^(string|enum)(\|null)?$/.test(SCHEMA.find((s) => s.key === key)?.type)) value = raw;
+			else fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2);
+		}
 		const said = verb === "set" ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
 
 		if (scope === "--user") {

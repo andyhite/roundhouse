@@ -227,8 +227,8 @@ describe("roundhouse config", () => {
 	test("route: a leaf that leaves no complete route is refused with the one-step write; the whole route in one step is taken, then leaves edit it", async () => {
 		const fx = await fixture({}, { realGit: true });
 		const before = read(join(fx.repo, ".roundhouse.json"));
-		for (const [scope, key] of [["--project", "route.judge"], ["--user", "route.tiers.light"]]) {
-			const r = await cli(fx, ["config", "set", scope, key, '"x"']);
+		for (const [scope, key, value] of [["--project", "route.judge", "x"], ["--project", "route.judge", '"x"'], ["--user", "route.tiers.light", '"x"']]) {
+			const r = await cli(fx, ["config", "set", scope, key, value]);
 			expect([key, r.code]).toEqual([key, 1]);
 			expect(r.err).toContain(`set route in one step: roundhouse config set ${scope} route '{"judge":"<selector>","tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
 		}
