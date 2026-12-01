@@ -142,6 +142,7 @@ Setup also adds slash commands to your own omp sessions, among them `/roundhouse
 | [cli.md](docs/cli.md) | Every command, the omp commands, environment variables |
 | [trust.md](docs/trust.md) | What sessions can reach, and what gates them |
 | [sources.md](docs/sources.md) | Mirroring an outside tracker's tickets into kata with `roundhouse sync` |
+| [tasks.md](docs/tasks.md) | Commands the loop runs on a schedule, headless at `main` |
 | [troubleshooting.md](docs/troubleshooting.md) | A loop that won't start, launches nothing or is stuck |
 | [files.md](docs/files.md) | What setup links, and the loop's state in `.git/roundhouse/` |
 | [development.md](docs/development.md) | Working on Roundhouse itself |
