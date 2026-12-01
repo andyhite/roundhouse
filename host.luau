@@ -3274,7 +3274,11 @@ local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
 	local c = carets.d
 	if e and key.name == "enter" then
 		st.editing = nil
-		settingsSet(state, cx, e.row, e.draft)
+		-- an unset field left empty stays unset (its placeholder is what applies), rather than writing a blank
+		local r = settingsRow(st, e.row)
+		if not (e.draft == "" and r and not r.changed) then
+			settingsSet(state, cx, e.row, e.draft)
+		end
 		return true
 	elseif e and (key.name == "left" or key.name == "right") then
 		carets.d = step16(texts.d, c, if key.name == "left" then -1 else 1)

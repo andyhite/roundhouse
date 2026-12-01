@@ -160,7 +160,10 @@ describe("roundhouse config", () => {
 		// unset anywhere, route.roles.* merge to null: the row shows the default the loop reads, auto
 		expect([at("route.roles.generator").control.value, at("route.roles.evaluator").control.value]).toEqual(["auto", "auto"]);
 		expect(at("shared")).toMatchObject({ section: "Worktrees", control: { k: "text", value: ".env", mono: true } });
-		expect(at("notify")).toMatchObject({ section: "Notifications", changed: false, control: { k: "text", value: "" } });
+		expect(at("notify")).toMatchObject({ section: "Notifications", changed: false, control: { k: "text", value: "", placeholder: "Not set" } });
+		// an unset field with a default holds nothing: the default is its placeholder (a project's, the inherited value)
+		expect(at("worktrees").control).toMatchObject({ k: "text", value: "", placeholder: ".worktrees" });
+		expect(rows["checks.timeout@global"].control).toMatchObject({ k: "text", value: "", placeholder: "1200" });
 		expect(at("ask.timeoutSeconds").control).toMatchObject({ k: "number", step: 60 });
 		expect(at("check")).toMatchObject({ section: "Checks", changed: true, control: { k: "text", value: "exit 0" } });
 		// no loop runs: no restart notice

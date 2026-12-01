@@ -7,8 +7,10 @@
 // - leads: page id -> the line under its title, while a loop it affects runs.
 // - sections: every page's, each with its `page`; a row id is `<key>@<page id>` (a page id is "global" or the
 //   project's dir), so a search across pages names each row apart. A row's control follows its schema: boolean a
-//   switch, enum a choice, integer a stepper, the rest text (a list comma-separated). A project row shows the effective
-//   value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to and where from. A page
+//   switch, enum a choice, integer a stepper, the rest text (a list comma-separated). A text row holds only what its
+//   file sets: what applies without it (the default, or a project's inherited value) is its placeholder. A project row
+//   shows the effective value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to
+//   and where from. A page
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
 // host.luau sends a row's change as `roundhouse config set --<scope> --text <key> <text>` (fromText reads it), Reset
 // as unset. A row is named by its schema label; its hint is the doc line with the keypath after it, so the search (on
@@ -32,15 +34,17 @@ const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(
 const hint = (k) => `${k.doc} (${k.key})`;
 const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : String(v));
 
-// One key's control, showing value.
-export function control(k, value) {
+// One key's control: set is what this scope's file sets (undefined when unset), inherited what applies without it.
+export function control(k, set, inherited) {
+	// a file's null turns a setting off: the loop reads the default
+	const value = set === undefined ? inherited : set ?? k.default;
 	if (k.type === "boolean") return { k: "switch", on: value === true };
 	if (k.type === "enum") {
 		const options = [...(k.default === null ? [{ value: "", label: "Not set" }] : []), ...k.enum.map((v) => ({ value: v, label: k.optionLabels?.[v] ?? v }))];
 		return { k: "choice", value: value ?? "", options };
 	}
 	if (k.type === "integer") return { k: "number", value: value ?? k.default ?? k.min ?? 0, min: k.min, max: k.max, step: STEPS[k.key] ?? 1 };
-	return { k: "text", value: text(value), mono: true, placeholder: k.type === "string[]" ? "None (comma-separated)" : "Not set" };
+	return { k: "text", value: text(set), mono: true, placeholder: text(inherited) || (k.type === "string[]" ? "None (comma-separated)" : "Not set") };
 }
 
 function rows(page, keys, row) {
@@ -59,7 +63,7 @@ export function settingsView(user, projects) {
 	sections.push(...rows("global", user.keys, (k) => ({
 		id: `${k.key}@global`, label: k.label, hint: hint(k),
 		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
-		control: control(k, k.userValue === undefined ? k.default : k.userValue),
+		control: control(k, k.userValue, k.default),
 	})));
 	for (const p of projects) {
 		if (p.error) {
@@ -76,8 +80,7 @@ export function settingsView(user, projects) {
 			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k),
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
-			// A key the merged config holds as null (route.roles.* unset) falls back to its default, as the loop reads it.
-			control: control(k, k.value ?? k.default),
+			control: control(k, k.projectValue, k.user && k.userValue !== undefined ? k.userValue : k.default),
 		})));
 	}
 	return { pages, leads, sections };
