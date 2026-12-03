@@ -732,6 +732,24 @@ describe("pull requests", () => {
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 	}, 60_000);
 
+	test("a merged pull request whose branch moved on after it was submitted keeps the branch: git branch -d refuses what main lacks", async () => {
+		const fx = await fixture();
+		const { sha, gh } = await submitted(fx, "approved");
+		await gitIn(fx, "checkout", "-q", "roundhouse/g1");
+		writeFileSync(join(fx.repo, "later.txt"), "later\n");
+		await gitIn(fx, "commit", "-qam", "pushed after the pull request was submitted");
+		const later = await gitIn(fx, "rev-parse", "HEAD");
+		await gitIn(fx, "checkout", "-q", "main");
+		merged(fx, sha, gh);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the landing in the feed", () => loop.out.includes("merged: main is at ffffffff and g1 is closed"));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.issue().status).toBe("closed");
+		expect(loop.out).not.toContain("deleted roundhouse/g1");
+		expect(fx.r.refs.get("roundhouse/g1")).toBe(later);
+	}, 60_000);
+
 	test("a merged pull request's landing attaches what the handoffs cite of .evidence/ before it removes the worktree; a landing that cites none runs no attachment command", async () => {
 		const kept = async (cited) => {
 			const fx = await fixture();

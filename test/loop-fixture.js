@@ -248,7 +248,7 @@ if [ -e "$FAKE_DIR/land-$id" ]; then
 	generator) git switch -q -c "roundhouse/$id" && echo "$id" > "landed-$id.txt" && git add "landed-$id.txt" && git commit -q -m "roundhouse#$id: land it" \\
 		&& kata meta set "$id" work.branch "roundhouse/$id" >/dev/null && kata meta set "$id" work.status review --if-value building >/dev/null || exit 1 ;;
 	evaluator) kata meta set "$id" work.status approved --if-value reviewing >/dev/null \\
-		&& roundhouse merge "roundhouse/$id" --verified "$(git rev-parse HEAD)" > "$FAKE_DIR/merge-$id.log" 2>&1 && kata close "$id" --done >/dev/null || exit 1 ;;
+		&& roundhouse merge "roundhouse/$id" --verified "$(git rev-parse HEAD)" > "$FAKE_DIR/merge-$id.log" 2>&1 && kata close "$id" --done -m "The evaluator verified $id and roundhouse merge published it." >/dev/null || exit 1 ;;
 	esac
 	exit 0
 fi

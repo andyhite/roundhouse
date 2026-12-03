@@ -50,6 +50,20 @@ test("Drop it on a child holding sync's left-the-filter question closes it as wo
 	}
 });
 
+test("Drop it on a child kata won't close (it has an open child of its own) says the reply was posted but closing it failed, and the retry posts nothing twice", async () => {
+	const gone = { "work.question": JSON.stringify({ decision: "T-2 left your tracker filter. Keep building this?", options: [], recommended: "Drop it", why: "", by: "roundhouse", at: "2026-01-02T00:00:00Z" }) };
+	const f = fixture(asked("c1", [c("roundhouse", "Decision: …", 2)], { metadata: gone }), { short_id: "c9", title: "Under c1", status: "open", labels: [], parent: { short_id: "c1" }, metadata: {}, comments: [] });
+	let r = await f.cli(["reply", "c1", "-m", "Drop it"]);
+	expect(r.code).toBe(1);
+	expect(r.err).toStartWith("Posted your reply on c1, but closing it failed: kata close c1: ");
+	expect(r.err).toContain("open child issue(s): c9");
+	expect(r.err).toContain("Run the same command again to retry; the reply isn't posted twice.");
+	expect(f.issues().c1).toMatchObject({ status: "open", comments: [{ author: "roundhouse" }, { author: "human", body: "Drop it" }] });
+	r = await f.cli(["reply", "c1", "-m", "Drop it"]);
+	expect([r.code, r.err.split(":")[0]]).toEqual([1, "Your reply was already posted, so nothing was posted on c1, but closing it failed"]);
+	expect(f.issues().c1.comments).toHaveLength(2);
+});
+
 test("waiting lists every issue waiting on you, oldest first, with its question: the newest comment that isn't yours", async () => {
 	const f = fixture(
 		asked("h2", [c("roundhouse", "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply.", 4)], { created_at: "2026-01-03T00:00:00Z" }),

@@ -57,7 +57,9 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel(), platform 
 		if (cmd[0] !== "git") throw new Error(`the fake world runs only git, not: ${cmd.join(" ")} in ${cwd}`);
 		return model.git(cmd.slice(1), cwd);
 	};
-	const world = { clock, env, alive, live, model, settle, platform, effect: null, slots: join(state, "roundhouse/verify") };
+	// lockFails: what every slot's lock answers instead of taking it, as lockf failing does: { code } (an exit other than
+	// 0 and 75) or { error } (it couldn't run); null: the lock works.
+	const world = { clock, env, alive, live, model, settle, platform, effect: null, lockFails: null, slots: join(state, "roundhouse/verify") };
 	// A new live pid, for a holder or ticket a test writes by hand.
 	world.pid = () => { const pid = ++pids; live.add(pid); return pid; };
 
@@ -100,6 +102,7 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel(), platform 
 		};
 		const flock = async (file) => {
 			if (!existsSync(file)) writeFileSync(file, ""); // as lockf leaves it
+			if (world.lockFails) return world.lockFails;
 			if (locks.has(file)) return { code: 75 };
 			locks.set(file, v);
 			const release = () => { if (locks.get(file) === v) locks.delete(file); };

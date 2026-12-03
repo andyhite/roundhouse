@@ -8,13 +8,15 @@
 //   "dir/" unless --untracked-files=all; a nested checkout is always one "dir/" entry).
 // - refs: branches (r.refs), HEAD per checkout (a branch, or detached at a sha), refs/remotes/* read from the real files
 //   under .git, first-parent history (merge-base, A...B diffs, log: each commit's -m message and --stat). Checking out,
-//   resetting, switching and stashing rewrite the working tree's tracked files and leave untracked ones, as git does.
+//   resetting, switching and stashing rewrite the working tree's tracked files and leave untracked ones, as git does;
+//   checkout, switch and merge --ff-only refuse (changing nothing) when a path they would change is locally modified or
+//   untracked and not ignored. branch -d refuses a branch HEAD doesn't contain; -D deletes it anyway.
 // - git config (r.config: branch.main.remote, remote.<name>.url ...), worktrees (r.worktree(), `worktree add`), and
 //   check-ignore [-q] <path>... (the ignore patterns above, a tracked path never ignored), and ls-files -z -- <path>... (HEAD's files).
 // - fetch <remote> <ref> brings nothing (a test writes what it would, r.remoteBranch); merge --ff-only <rev>; update-ref
 //   with an old value compares first.
 // What isn't modelled throws, naming the command, so a test never gets a made-up answer.
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 export const answer = (code = 0, out = "", err = "", extra = {}) => ({ code, out, err, signal: null, timedOut: false, ...extra });
@@ -57,7 +59,7 @@ export function gitModel() {
 			if (branch && !r.refs.has(branch)) r.refs.set(branch, at);
 			const c = { dir: realpathSync(path), branch: branch ?? null, head: branch ? null : at };
 			r.checkouts.push(c);
-			place(c.dir, new Map(), r.files(r.headOf(c)));
+			place(c.dir, new Map(), r.files(r.headOf(c)), { hard: true });
 			return c;
 		};
 		r.checkout = checkout;
@@ -127,6 +129,7 @@ export function gitModel() {
 				const name = rest[0];
 				if (!r.refs.has(name)) return answer(1, "", `error: branch '${name}' not found`);
 				if (r.checkouts.some((k) => k.branch === name)) return answer(1, "", `error: cannot delete branch '${name}' used by worktree`);
+				if (!flags.has("-D") && !history(r.headOf(c)).includes(r.refs.get(name))) return answer(1, "", `error: the branch '${name}' is not fully merged.\nIf you are sure you want to delete it, run 'git branch -D ${name}'.`);
 				r.refs.delete(name);
 				return answer(0, `Deleted branch ${name}.`);
 			}
@@ -286,7 +289,8 @@ export function gitModel() {
 				if (r.refs.has(branch)) return answer(128, "", `fatal: a branch named '${branch}' already exists`);
 				r.refs.set(branch, sha);
 			} else if (branch && r.checkouts.some((k) => k !== c && k.branch === branch)) return answer(128, "", `fatal: '${branch}' is already used by worktree`);
-			const was = r.files(r.headOf(c));
+			const was = r.files(r.headOf(c)), blocked = place(c.dir, was, r.files(sha), { common: r.common, dry: true, by: cmd });
+			if (blocked) return answer(1, "", blocked);
 			Object.assign(c, branch ? { branch, head: null } : { branch: null, head: sha });
 			place(c.dir, was, r.files(sha));
 			return answer();
@@ -298,7 +302,7 @@ export function gitModel() {
 			if (!sha) return unknownRev(x[1]);
 			const was = r.files(r.headOf(c));
 			r.setHead(c, sha);
-			place(c.dir, was, r.files(sha), true);
+			place(c.dir, was, r.files(sha), { hard: true });
 			return answer();
 		}
 		case "clean": {
@@ -328,6 +332,8 @@ export function gitModel() {
 			const sha = rev(rest[1]), head = r.headOf(c);
 			if (!sha) return answer(1, "", `merge: ${rest[1]} - not something we can merge`);
 			if (!history(sha).includes(head)) return answer(128, "", "fatal: Not possible to fast-forward, aborting.");
+			const blocked = place(c.dir, r.files(head), r.files(sha), { common: r.common, dry: true, by: "merge" });
+			if (blocked) return answer(1, "", `Updating ${head.slice(0, 7)}..${sha.slice(0, 7)}\n${blocked}`);
 			r.setHead(c, sha);
 			place(c.dir, r.files(head), r.files(sha));
 			return answer();
@@ -341,7 +347,7 @@ export function gitModel() {
 				if (!entries.length) return answer(0, "No local changes to save");
 				r.stashes.unshift({ branch: c.branch, label: a[3], files: scan(c.dir, r.common, r.files(head)).files });
 				for (const e of entries) if (e.startsWith("?? ")) rmSync(join(c.dir, e.slice(3)), { recursive: true, force: true });
-				place(c.dir, r.files(head), r.files(head), true);
+				place(c.dir, r.files(head), r.files(head), { hard: true });
 				return answer(0, `Saved working directory and index state On ${c.branch}: ${a[3]}`);
 			}
 			break;
@@ -415,7 +421,22 @@ function scan(dir, common, tracked = new Map()) {
 }
 // The working tree at dir moved from commit files `was` to `now`: what `was` tracked and `now` doesn't goes, `now`'s files
 // are written. Untracked files stay; a tracked file changed in the tree is overwritten only when hard (reset --hard).
-function place(dir, was, now, hard = false) {
+// dry: write nothing; return git's refusal (by: the command it names) when a path the move changes is locally modified
+// (its text differs from `was`'s) or untracked and not ignored (common: the repo's .git, for its exclude file), else null.
+function place(dir, was, now, { hard = false, dry = false, common = null, by = "checkout" } = {}) {
+	if (dry) {
+		const skip = ignored(dir, common), modified = [], untracked = [];
+		for (const p of new Set([...was.keys(), ...now.keys()])) {
+			if (was.get(p) === now.get(p)) continue;
+			const here = onDisk(join(dir, p));
+			if (here === null) continue;
+			if (was.has(p) ? here !== was.get(p) : !skip(p)) (was.has(p) ? modified : untracked).push(p);
+		}
+		const list = (ps) => ps.sort().map((p) => `\t${p}\n`).join("");
+		if (modified.length) return `error: Your local changes to the following files would be overwritten by ${by}:\n${list(modified)}Please commit your changes or stash them before you ${by === "merge" ? "merge" : "switch branches"}.\nAborting`;
+		if (untracked.length) return `error: The following untracked working tree files would be overwritten by ${by}:\n${list(untracked)}Please move or remove them before you ${by === "merge" ? "merge" : "switch branches"}.\nAborting`;
+		return null;
+	}
 	for (const p of was.keys()) if (!now.has(p)) rmSync(join(dir, p), { force: true });
 	for (const [p, text] of now) {
 		const file = join(dir, p);
@@ -424,6 +445,13 @@ function place(dir, was, now, hard = false) {
 		rmSync(file, { force: true });
 		if (text.startsWith(LINK)) symlinkSync(text.slice(LINK.length), file); else writeFileSync(file, text);
 	}
+}
+// A path's text as a commit would hold it (a symlink's target after LINK), or null when it is missing or a folder.
+function onDisk(file) {
+	try {
+		const st = lstatSync(file);
+		return st.isSymbolicLink() ? `${LINK}${readlinkSync(file)}` : st.isFile() ? readFileSync(file, "utf8") : null;
+	} catch { return null; }
 }
 // porcelain v1 entries ("XY path"), by path. all: --untracked-files=all; ignored: --ignored; paths: a pathspec.
 function status(c, r, { all = false, ignored: withIgnored = false, paths = null }) {

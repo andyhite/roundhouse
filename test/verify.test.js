@@ -229,6 +229,20 @@ decision("a wait is bounded: giving up runs nothing, exits 75 naming the live ho
 	expect(r.order).toEqual(bothWays(["a", "d"]));
 });
 
+decision("a slot's lock that fails (an exit other than 0 and 75, or no lock tool at all) runs nothing and says it couldn't take a verification slot", async () => {
+	const w = verifyWorld(), r = w.repo();
+	w.lockFails = { code: 9 };
+	const a = w.verify(r, "a");
+	expect(await w.ended(a)).toBe(1);
+	expect(a.err).toMatch(/roundhouse verify: couldn't take a verification slot in \S+ \(\S+ exited 9\); nothing ran\./);
+	w.lockFails = { error: "no lockf or flock on PATH." };
+	const b = w.verify(r, "b");
+	expect(await w.ended(b)).toBe(1);
+	expect(b.err).toContain("roundhouse verify: couldn't take a verification slot: no lockf or flock on PATH. Nothing ran.");
+	expect(r.order).toEqual([]);
+	expect(r.line().holders).toEqual([]);
+});
+
 // The holder is in another repo of the machine-scope line, with a long checks.timeout, so its own timeout never frees the slot first.
 decision("a wait's default bound follows checks.timeout: max(1800 s, 1.5 × it); the env var and --timeout still win", async () => {
 	const w = verifyWorld(), line = { scope: "machine", concurrent: 1 };

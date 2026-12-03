@@ -86,6 +86,20 @@ export function kataArgs(argv) {
 }
 // kata's not-found failure for an issue
 export const notFound = (json) => ({ code: 4, out: "", err: json ? `${JSON.stringify({ error: { kind: "not_found", code: "issue_not_found", message: "issue not found", exit_code: 4 } })}\n` : "kata: issue not found\n" });
+// kata close's refusals (`kata close --help`, v0.24): its message (-m) must be at least 40 characters for done and
+// audit-no-change, 20 for duplicate and superseded, 60 for wontfix (no reason: done's), and an issue with an open child
+// stays open. → { reason } to close with, or { code, err } the refusal (exit 3, kata's validation JSON with --json).
+const CLOSE_MIN = { done: 40, "audit-no-change": 40, duplicate: 20, superseded: 20, wontfix: 60 };
+export function closeCheck(flags, children, json) {
+	const reason = flags["--reason"]?.at(-1) ?? (["--wontfix", "--duplicate-of", "--superseded-by", "--audit-no-change"].map((f) => f in flags && f.slice(2).replace(/-of$|-by$/, "")).find(Boolean) || "done");
+	const why = (code, message) => ({ code: 3, out: "", err: json ? `${JSON.stringify({ error: { kind: "validation", code, message, exit_code: 3 } })}\n` : `kata: ${message}\n` });
+	if (!(reason in CLOSE_MIN)) return why("invalid_reason", `unknown close reason ${reason}`);
+	const message = (flags["-m"] ?? flags["--message"])?.at(-1) ?? "";
+	if (message.trim().length < CLOSE_MIN[reason]) return why("close_message_too_short", `close message must be at least ${CLOSE_MIN[reason]} characters for ${reason} (got ${message.trim().length})`);
+	const open = children.filter((c) => c.status !== "closed");
+	if (open.length) return why("open_children", `cannot close: ${open.length} open child issue(s): ${open.map((c) => c.short_id).join(", ")}`);
+	return { reason };
+}
 // What a call prints: v as JSON with --json, else a text line per issue, result or project (never JSON).
 export function kataOut(v, json) {
 	if (json) return `${JSON.stringify(v)}\n`;
@@ -252,7 +266,11 @@ export async function kataCall(argv, env) {
 				break;
 			}
 			case "reopen": i.status = "open"; save(s); break;
-			case "close": i.status = "closed"; i.closed_reason = "--wontfix" in flags ? "wontfix" : "--done" in flags ? "done" : null; save(s); break;
+			case "close": {
+				const c = closeCheck(flags, i.children ?? all.filter((o) => o.parent === id), json);
+				if (c.code) return c;
+				i.status = "closed"; i.closed_reason = c.reason; save(s); break;
+			}
 			case "claim": // another's claim always refuses; --if-unowned refuses one's own too
 				if (i.owner && ("--if-unowned" in flags || i.owner !== role)) return { code: 5, out, err: "already owned\n" };
 				i.owner = role; save(s);
@@ -354,7 +372,11 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 		case "label rm":
 			if (existsSync(join(dir, "fail-label-rm"))) return done(1, "kata: label rm failed");
 			issue.labels = issue.labels.filter((l) => l !== pos[1]); save(); break;
-		case "close": issue.status = "closed"; issue.closed_reason = "--wontfix" in flags ? "wontfix" : "--done" in flags ? "done" : null; save(); break;
+		case "close": {
+			const c = closeCheck(flags, all.filter((o) => o.parent?.short_id === pos[0]), json);
+			if (c.code) return done(c.code, c.err);
+			issue.status = "closed"; issue.closed_reason = c.reason; save(); break;
+		}
 		case "projects list": case "projects show": {
 			const file = join(home, "fake-kata-projects.json");
 			const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};

@@ -207,8 +207,12 @@ async function agent(fx, block, cwd, command) {
 	if (existsSync(verdictFile)) {
 		rmSync(join(dir, `release-${id}`), { force: true });
 		const verdict = readFileSync(verdictFile, "utf8").trim();
-		if (role === "evaluator" && verdict === "close") await kataCall(["close", id, "--done"], env);
-		else if (role === "evaluator") await move("rejected", "reviewing");
+		if (role === "evaluator" && verdict === "close") {
+			// as the prompt's evaluator: each open acceptance child, then the issue (kata refuses a parent with an open child)
+			const { children = [] } = JSON.parse((await kataCall(["show", id, "--json"], env)).out);
+			for (const c of children.filter((c) => c.status !== "closed" && (c.labels ?? []).includes("acceptance"))) await kataCall(["close", c.short_id, "--done", "-m", `The evaluator verified ${c.short_id} on ${id}'s published commit.`], env);
+			await kataCall(["close", id, "--done", "-m", `The evaluator verified ${id}'s acceptance and closed it.`], env);
+		} else if (role === "evaluator") await move("rejected", "reviewing");
 		else await move("review", "building");
 		return exit(0);
 	}

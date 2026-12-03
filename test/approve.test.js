@@ -84,6 +84,31 @@ describe("roundhouse approve", () => {
 		expect((await cli(fx, ["approve", "g1"])).err).toContain("No proposal pending for g1. Nothing changed.");
 	});
 
+	test("with an uncommitted change to AGENTS.md in main's checkout, git refuses the fast-forward: it says main couldn't move, and main, the change, the proposal and the records stay as they were", async () => {
+		const { fx, file, main, records, before } = await proposed();
+		writeFileSync(join(fx.repo, "AGENTS.md"), `${AGENTS}mine, not committed\n`);
+		const r = await cli(fx, ["approve", "g1", "--now"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("couldn't move main to the approved commit (");
+		expect(r.err).toContain("AGENTS.md");
+		expect(r.err).toContain("Main and the proposal are untouched; run it again.");
+		expect(await main()).toBe(before);
+		expect(readFileSync(join(fx.repo, "AGENTS.md"), "utf8")).toBe(`${AGENTS}mine, not committed\n`);
+		expect(existsSync(file)).toBe(true);
+		expect(records()).toEqual([]);
+	});
+
+	test("run from a subfolder of the repo it applies the proposal's change to AGENTS.md at the root", async () => {
+		const { fx, git, file, records, before } = await proposed();
+		mkdirSync(join(fx.repo, "sub"));
+		const r = await cli(fx, ["approve", "g1", "--now"], 15_000, join(fx.repo, "sub"));
+		expect([r.code, r.err]).toEqual([0, ""]);
+		expect(await git("diff", "--name-only", before, "main")).toBe("AGENTS.md");
+		expect(readFileSync(join(fx.repo, "AGENTS.md"), "utf8")).toContain("- roundhouse approve <id>");
+		expect(records()).toMatchObject([{ id: "g1", decision: "approved", files: ["AGENTS.md"] }]);
+		expect(existsSync(file)).toBe(false);
+	});
+
 	test("once the branch is in main it applies without --now; with the branch gone, a closed issue counts as landed and an open one does not", async () => {
 		const landed = await proposed();
 		await landed.git("merge", "-q", "--no-edit", "g1-work");

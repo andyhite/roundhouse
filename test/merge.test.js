@@ -405,6 +405,25 @@ decision("a merge main moved past while it waited is rebased onto main, checked 
 	expect(w.pub(main)).toMatchObject({ sha: main, branch: "feat2", push: "disabled" });
 });
 
+decision("a rebased merge whose branch git won't move (reset --keep refuses) still publishes, and warns that main has it and the branch needs resetting by hand", async () => {
+	const w = quiet();
+	holding(w);
+	const sha2 = second(w, w.refs.get("main"));
+	w.keepFails = true;
+	const a = w.merge(mergeOf(w));
+	const check = await checking(w, a);
+	const b = w.merge(mergeOf(w, sha2, "feat2"));
+	await waiting(w, b);
+	check.exit(0);
+	await w.ended(b);
+	const main = w.refs.get("main");
+	expect(b.code).toBe(0);
+	expect(w.carries(main, sha2)).toBe(true);
+	expect(b.stdout).toContain(`Published feat2 at ${main} to main (rebased from ${sha2}).`);
+	expect(`${b.stdout}${b.stderr}`).toMatch(new RegExp(`Warning: couldn't move feat2 to ${main} in \\S+ \\(error: Entry 'f\\.txt' not uptodate\\. Cannot merge\\.\\nfatal: Could not reset index file to revision '${main}'\\.\\); main has it, reset the branch there by hand\\.`));
+	expect(w.refs.get("feat2")).toBe(sha2); // left where it was
+});
+
 decision("a waiting merge that doesn't rebase cleanly onto the main that landed stops without a check, naming the conflict", async () => {
 	const w = quiet();
 	holding(w);

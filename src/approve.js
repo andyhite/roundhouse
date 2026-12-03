@@ -97,6 +97,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		if (!id || id.startsWith("-") || !(reject ? rest.length === 3 && rest[1] === "-m" : rest.length === 0 || (rest.length === 1 && rest[0] === "--now"))) fail(usage, 2);
 		if (reject && !rest[2].trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
 		if (processEnv.ROUNDHOUSE_MANAGED === "1") fail("roundhouse approve is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
+		// git apply reads a patch's paths from where it runs: from a subfolder it would skip the root's files and exit 0.
+		cwd = await must(["git", "rev-parse", "--show-toplevel"]);
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		const file = join(proposalsDir(common), `${id}.json`);
 		let p;

@@ -37,6 +37,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		clock, root, common, env, refs, locks: new Map(), remotes: new Map(), worktrees: [], checks: [], pushes: [],
 		remote: null, // branch.main.remote, unset by default (git then pushes to origin)
 		refLocked: false, // git can't take main's ref lock: the fast-forward fails
+		keepFails: false, // reset --keep refuses (a local change it would lose): the branch stays where it was
 		onGit: null, // (args, dir): called before each git command is answered (a race a test stages)
 		conflicts: new Set(), // commits a rebase can't replay cleanly
 		live: new Set(), // the pids of the merges still running (alive)
@@ -116,7 +117,11 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		}
 		if (s === "rebase --abort") return answer(0);
 		if (a[0] === "checkout" && a.includes("--detach")) { t.head = resolve(a.at(-1), t); return answer(0); }
-		if (a[0] === "reset" && a.includes("--keep")) { refs.set(t.ref.slice("refs/heads/".length), resolve(a.at(-1), t)); return answer(0); }
+		if (a[0] === "reset" && a.includes("--keep")) {
+			if (w.keepFails) return answer(128, "", `error: Entry 'f.txt' not uptodate. Cannot merge.\nfatal: Could not reset index file to revision '${a.at(-1)}'.`);
+			refs.set(t.ref.slice("refs/heads/".length), resolve(a.at(-1), t));
+			return answer(0);
+		}
 		if (s === "symbolic-ref -q HEAD") return t.ref ? answer(0, t.ref) : answer(1);
 		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, t.dirty);
 		// diff --name-only <x> <y> -- <pathspec>…: the paths y's commits x lacks change (.roundhouse.json when its text
