@@ -123,6 +123,31 @@ decision("back-to-back merges start ahead of a waiting session check at most 3 t
 	expect(r.order).toEqual(bothWays(["h", "merge-m1", "merge-m2", "merge-m3", "s1", "merge-m4", "merge-m5"]));
 });
 
+// A merge writes its holder file as it takes the slot and again once its check has started: a waiter that looks at the
+// line in between still counts that merge once, so a session check is passed by MERGE_BUMPS merges, not fewer.
+decision("a waiter that looks at the line between a merge's two holder writes counts that merge once", async () => {
+	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
+	const ws = await w.queue(r, ["s1"]), m = mergeCheck(w, r, "one");
+	await w.until("the merge to queue", () => r.waiting().length === 2);
+	const bumped = () => r.waiting().find((x) => x.for === "s1")?.bumped ?? 0;
+	const holderFile = join(r.vdir, "holder.0.json");
+	let open = null;
+	m.stall = () => { // the merge's first git call once it holds the slot waits for the test: its check hasn't started
+		if (open || !existsSync(holderFile) || JSON.parse(readFileSync(holderFile, "utf8")).pid !== m.pid) return;
+		return new Promise((res) => { open = res; });
+	};
+	h.exit();
+	await w.until("the merge to hold the slot before its check starts", () => !!open);
+	await w.pass(1000); // s1 looks at the line five times meanwhile
+	expect(bumped()).toBe(1);
+	open();
+	await w.until("the merge's check to run", () => r.order.includes("enter-merge-one"));
+	await w.pass(1000);
+	expect(bumped()).toBe(1);
+	await drain(w, r, [m, ws.s1]);
+	expect(r.order).toEqual(bothWays(["h", "merge-one", "s1"]));
+});
+
 decision("a ticket whose heartbeat stopped holds no place even while its pid lives again; the next verify prunes it", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
 	const ws = await w.queue(r, ["w1"]);
@@ -488,6 +513,40 @@ decision("a check that ignores TERM is KILLed 10 s on, and a check inside checks
 	expect(stubborn.signals).toEqual(["SIGTERM", "SIGKILL"]);
 	expect(w.clock.now() - started).toBe(70_000);
 	expect(r.order).toEqual([...bothWays(["fast"]), "enter-s", "kill-s"]);
+});
+
+decision("two first checks at once both run: one that finds the signing key just created waits for its 32 bytes", async () => {
+	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { concurrent: 2 } });
+	mkdirSync(r.vdir, { recursive: true });
+	writeFileSync(join(r.vdir, "key"), ""); // another first check's, created, its key not yet written
+	const a = w.verify(r, "a"), b = w.verify(r, "b");
+	await w.pass(500);
+	expect(r.order).toEqual([]); // both hold a slot and wait for the key
+	const key = Buffer.alloc(32, 7);
+	writeFileSync(join(r.vdir, "key"), key);
+	await drain(w, r, [a, b]);
+	expect(r.order.filter((e) => e.startsWith("enter-")).sort()).toEqual(["enter-a", "enter-b"]);
+	expect(readFileSync(join(r.vdir, "key"))).toEqual(key);
+});
+
+decision("a signing key still incomplete 5 s after another check created it ends verify with exit 1; nothing ran", async () => {
+	const w = verifyWorld(), r = w.repo();
+	mkdirSync(r.vdir, { recursive: true });
+	writeFileSync(join(r.vdir, "key"), "");
+	const q = await w.invoke(r, ["--for", "a"]);
+	expect(q.code).toBe(1);
+	expect(q.err).toContain("is still incomplete after 5s; nothing ran.");
+	expect(r.order).toEqual([]);
+});
+
+decision("a user checks.timeout of -1 under the project's checks.timeout of 600 verifies: what's validated is what applies", async () => {
+	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { timeout: 600 } });
+	mkdirSync(join(w.env.HOME, ".config/roundhouse"), { recursive: true });
+	writeFileSync(join(w.env.HOME, ".config/roundhouse/config.json"), JSON.stringify({ checks: { timeout: -1 } }));
+	const q = await w.invoke(r, [], { effect: () => 0 });
+	expect(q.err).toBe("");
+	expect(q.code).toBe(0);
+	expect(r.order).toEqual(bothWays(["verify"]));
 });
 
 decision("on Windows with no sh on PATH or in Git for Windows' folder, verify exits 1 saying it can't run sh and naming Git for Windows; nothing ran", async () => {
@@ -1059,6 +1118,18 @@ test("as processes: a check that outlives checks.timeout is terminated with its 
 	expect(pidAlive(Number(readFileSync(join(r.dir, "sleeper.pid"), "utf8")))).toBe(false);
 	expect(pidAlive(Number(readFileSync(join(r.dir, "a.pid"), "utf8")))).toBe(false);
 	expect(readdirSync(r.vdir).filter((n) => n.startsWith("holder"))).toEqual([]);
+	expect((await r.status()).verify).toMatchObject({ holders: [], waiting: [] });
+});
+
+test("as processes: a check whose child ignores TERM is gone, its whole group, when verify returns after checks.timeout", async () => {
+	const r = await repo({ check: bodyCheck, checks: { timeout: 1 } });
+	// the child ignores TERM (inherited across exec); the check's sh exits on it, leaving the child in its group. Its output
+	// goes to /dev/null, so verify's own stderr closing never waits on it.
+	const a = verify(r, "a", { body: "(trap '' TERM; exec sleep 60 >/dev/null 2>&1) & echo $! > stubborn.pid; wait" });
+	expect(await a.done).toBe(124);
+	const stubborn = Number(readFileSync(join(r.dir, "stubborn.pid"), "utf8"));
+	// SIGKILLed before verify returned; its reaping (it was reparented) can trail by a moment, far inside the 10 s KILL
+	await until("the TERM-ignoring child to be gone", () => !pidAlive(stubborn), 2_000);
 	expect((await r.status()).verify).toMatchObject({ holders: [], waiting: [] });
 });
 

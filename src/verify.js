@@ -14,7 +14,7 @@
 // process keeps open and its command never inherits. A guard (a small sh, in a process group of its own)
 // shares that descriptor while the command runs: if this process dies without seeing its command exit
 // (a SIGKILL), the guard sees its stdin close, TERMs the command's process group (KILL after 10 s) and
-// keeps the slot until the command has exited, so no extra check ever starts beside a live one. The kernel
+// keeps the slot until that whole group has gone, so no extra check ever starts beside a live one. The kernel
 // drops the lock once both are gone, so a dead holder never wedges the next one, no lock file is ever
 // removed, and no other process can release it while its holder lives. The command runs in a process group
 // of its own; the signals that end this process are passed on to that group. On Windows the slot is a byte-range lock
@@ -48,6 +48,8 @@
 // ticket and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
 // checks.timeout (seconds, default 1200; .roundhouse.json replaces it) bounds the run itself: the command's process group
 // is TERMed when it passes (KILL 10 s later) and verify exits 124, recording that exit, so no pass stands for the commit.
+// A check that ends after that TERM, or after a signal verify passed on, has its group KILLed before the slot is released,
+// so a member that ignored the signal never runs beside the next check.
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting. Each recorded result prunes results/ to the newest KEEP (200) by mtime.
@@ -95,9 +97,9 @@ const KEEP = 200; // recorded results kept, newest by mtime
 // The guard: fd 3 is the slot's lock; its stdin closes when this process is gone, however it went.
 const GUARD = `read c || exit 0
 read x
-kill -0 "$c" 2>/dev/null || exit 0
+kill -0 -"$c" 2>/dev/null || exit 0
 kill -TERM -"$c" 2>/dev/null; n=0
-while kill -0 "$c" 2>/dev/null; do sleep 0.2 3>&-; n=$((n+1)); [ $n = 50 ] && kill -KILL -"$c" 2>/dev/null; done`;
+while kill -0 -"$c" 2>/dev/null; do sleep 0.2 3>&-; n=$((n+1)); [ $n = 50 ] && kill -KILL -"$c" 2>/dev/null; done`;
 
 // flock(2) on file through the lock tool (lockTool: lockf, else flock) on a descriptor of this process (its fd 3), asked
 // once without waiting: both lock the descriptor they're given and exit 75 while another holds it (flock's -E). The
@@ -430,7 +432,8 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	if (got !== 0) die(`roundhouse verify: couldn't take a verification slot in ${slotDir} (${lockTool(Bun.which, platform)} exited ${got}); nothing ran.`);
 	// Name the new holder before leaving the line, so the waits behind, told their new place, never see the slot unheld.
 	holderFile = join(slotDir, `holder.${slot}.json`);
-	atomicWrite(holderFile, me(clock.now(), { slot }));
+	const heldSince = clock.now(); // kept when the file is rewritten: a waiter counts a merge once, by pid and since
+	atomicWrite(holderFile, me(heldSince, { slot }));
 	rmSync(waitFile, { force: true });
 	const waited = clock.now() - since;
 	if (said !== null) feed("info", `${label}: ${what} starts after waiting ${Math.round(waited / 1000)}s`);
@@ -446,7 +449,15 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 				keyFd = openSync(keyFile, "wx", 0o600);
 				writeFileSync(keyFd, key);
 				fsyncSync(keyFd);
-			} catch (e) { die(`roundhouse verify: can't initialize its signing key: ${e.message}; nothing ran.`); }
+			} catch (e) {
+				if (e.code !== "EEXIST") die(`roundhouse verify: can't initialize its signing key: ${e.message}; nothing ran.`);
+				// another holder's first check created it a moment ago: use its key once it has been written
+				const until = clock.now() + 5000;
+				while (!(key = readKey())) {
+					if (clock.now() >= until) die(`roundhouse verify: its signing key ${keyFile} is still incomplete after 5s; nothing ran.`);
+					up(await new Promise((r) => after(r, 50)));
+				}
+			}
 			finally { if (keyFd !== undefined) closeSync(keyFd); }
 		}
 		mkdirSync(results, { recursive: true, mode: 0o700 });
@@ -462,7 +473,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const started = clock.now();
 	if (guard) guard.stdin.write(`${child.pid}\n`);
 	else hold.guard(child.pid);
-	atomicWrite(holderFile, me(clock.now(), { slot, guard: guard?.pid ?? hold.pid }));
+	atomicWrite(holderFile, me(heldSince, { slot, guard: guard?.pid ?? hold.pid }));
 	// checks.timeout: a check still running after it is TERMed, KILLed 10 s on, as its group, and counts as exit 124.
 	let timedOut = false;
 	if (checks.timeout) after(() => {
@@ -480,7 +491,10 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	handle.cleanups.push(onExit(child, async (code, sig) => {
 		if (gone()) return;
 		const exit = timedOut ? 124 : code ?? exitFor(sig);
+		const group = child.pid;
 		child = null; // later signals must not target the exited command's process group while we record
+		// TERMed (a timeout, a signal passed on): whatever of its group ignored that goes now, before the slot does.
+		if (timedOut || stopped) try { kill(group, "SIGKILL"); } catch {}
 		// The hold is the run: end it now (the holder file, the guard's and our descriptor), then record.
 		dropHolder();
 		try { guard?.kill("SIGKILL"); } catch {}

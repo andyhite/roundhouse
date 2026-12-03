@@ -1361,7 +1361,10 @@ describe("loadConfig", () => {
 			expect(committedChecks(undefined, env)).toEqual({ checks: { concurrent: 3, scope: "repo", timeout: 90 } });
 			expect(committedChecks({ timeout: 30 }, env)).toEqual({ checks: { concurrent: 3, scope: "repo", timeout: 30 } });
 			expect(committedChecks(null, env)).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
-			expect(committedChecks({ scope: "x" }, env).problem).toBe('.roundhouse.json: checks.scope "x" must be repo or machine');
+			expect(committedChecks({ scope: "x" }, env).problem).toBe(`.roundhouse.json merged over ${join(env.HOME, ".config/roundhouse/config.json")}: checks.scope "x" must be repo or machine`);
+			expect(committedChecks({ scope: "x" }, { HOME: tmp() }).problem).toBe('.roundhouse.json: checks.scope "x" must be repo or machine');
+			// a user value the project's hides is no problem: what's validated is what applies
+			expect(committedChecks({ timeout: 600 }, withUser({ checks: { timeout: -1 } }))).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 600 } });
 			expect(committedChecks(undefined, withUser({ checks: { concurrent: 0 } })).problem).toMatch(/config\.json: checks\.concurrent 0 must be a positive integer$/);
 			expect(committedChecks(undefined, { HOME: tmp() })).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 		});

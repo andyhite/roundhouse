@@ -800,16 +800,19 @@ export async function trunkRefusal(git) {
 }
 // The checks for a reader of a .roundhouse.json read raw (roundhouse verify reads main's committed copy, status the main
 // checkout's): its checks overlaid on the user config's as mergeConfig does, a project null being the built-in default.
-// { checks } or { problem }, the problem naming the file it came from (file: the project copy's name in it).
+// { checks } or { problem }; the merged checks are what's validated, so a user value the project's hides is no problem,
+// and the problem names the files as mergeConfig does (file: the project copy's name in it).
 export function committedChecks(projectChecks, env = process.env, file = CONFIG) {
+	if (projectChecks === null) return { checks: { ...CHECKS } };
 	const userFile = userConfigFile(env);
 	let user;
 	try { user = readJson(userFile, {}); } catch (e) { return { problem: `${userFile} isn't valid JSON: ${e.message}` }; }
-	const u = isObject(user) ? user.checks : undefined, userBad = checksProblem(u), projectBad = projectChecks === null ? null : checksProblem(projectChecks);
-	if (projectBad) return { problem: `${file}: ${projectBad}` };
-	if (projectChecks === null) return { checks: { ...CHECKS } };
-	if (userBad) return { problem: `${userFile}: ${userBad}` };
-	return { checks: { ...CHECKS, ...u, ...projectChecks } };
+	const u = isObject(user) ? user.checks : undefined;
+	const [checks, from] = projectChecks === undefined ? [u, userFile]
+		: isObject(u) && isObject(projectChecks) ? [{ ...u, ...projectChecks }, `${file} merged over ${userFile}`]
+		: [projectChecks, file];
+	const bad = checksProblem(checks);
+	return bad ? { problem: `${from}: ${bad}` } : { checks: { ...CHECKS, ...checks } };
 }
 // readConfig on contents already read (roundhouse config validates a candidate file this way before writing it). raw
 // null: no project file, so only the user file's keys are validated (roundhouse config --user outside a project).
