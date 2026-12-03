@@ -453,7 +453,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			try {
 				// seen: the open issues intake read this round, null when it didn't. With what runs after the fill (a claim
 				// that list predates), refreshQueue skips its kata calls while it's what the last read saw.
-				const seen = !draining && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
+				const seen = !draining && !detachAsked && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
 				checkSlots();
 				clashes.clear(); // this fill says again what still waits
 				releaseHolds();
@@ -482,7 +482,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
 	});
-	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
+	// --stop --now stops intake before its next issue as a drain does: the one being written still gets its intake.done.
+	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: () => draining || Boolean(detachAsked), gone });
 	// A new source mirror (a tracker ticket now yours) is announced once, by whichever sees it first: the loop's own sync
 	// pass that made it, or waiting on you finding one a hand-run roundhouse sync made.
 	const mirrorsAnnounced = new Set();
@@ -882,8 +883,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			}
 		} catch (e) {
 			rec.failures = (rec.failures ?? 0) + 1;
-			say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
+			// kata's usage, validation or not-found exits (2-4): the issue was deleted or can't be read as it was claimed;
+			// asking again every minute never settles it, so it's blocked at once and frees its slot.
+			const lost = [2, 3, 4].includes(e.status) && e.message.startsWith("kata ");
+			if (!lost) say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
 			if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
+			else if (lost) block(rec, `${rec.id} is gone from kata or can't be read (${e.message}), so it can't be finalized`);
 			else if (draining && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
 			else { rec.state = "finalizing"; records.save(rec); retries.add(rec.runId); after(() => finalizeRun(rec, true), ms(Math.min(60, 5 * rec.failures) * 1000)); }
 		} finally {
@@ -1084,6 +1089,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		occupied,
 		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids]), ...landings.pending().flatMap((l) => l.tied ?? [])], // a tied issue waits for its landing's check, not to build on the old plan
 		draining: () => draining || checkPause() || windowWait || lockHeld, // paused, waiting for a Tern window or a locked screen (holdWhenLocked) admits nothing either
+		stopping: () => Boolean(detachAsked), // --stop --now: no new pick; a claim in flight still launches
 		gate: () => checks.gate(),
 		nextIssue: ({ exclude, only }) => next(...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])),
 		reserve,

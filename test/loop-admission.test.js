@@ -1403,6 +1403,24 @@ describe("watch", () => {
 	}, 90_000);
 });
 
+test("an issue deleted while its session runs is blocked at once with one feed line, and its slot admits the next issue", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", priority: 3, created_at: "2026-01-02T00:00:00Z" }; });
+	const loop = startLoop(fx); // one slot
+	await waitFor(fx, "g1's session", () => existsSync(fx.f("omp-g1.started")));
+	setKata(fx, (s) => { delete s.issues.g1; });
+	writeFileSync(fx.f("linger-g2"), "");
+	fx.release("g1");
+	await waitFor(fx, "g2 admitted in g1's slot", () => existsSync(fx.f("omp-g2.started")));
+	await fx.rounds("admit", 3);
+	const about = feed(fx).filter((e) => /\bg1\b/.test(e.text) && /gone|finaliz/.test(e.text));
+	expect(about).toEqual([expect.objectContaining({ level: "alert", text: expect.stringContaining("g1 is gone from kata") })]);
+	expect((await status(fx)).pending).toMatchObject([{ id: "g1", state: "blocked" }]);
+	loop.stop();
+	fx.release("g2");
+	expect(await exited(fx, loop, "the loop to exit")).toBe(1); // g1's blocked record is left for you
+}, 60_000);
+
 // ── a session's tab program on each OS (core tabProgram) ─────────────────────────────────────
 describe("a session's tab program", () => {
 	const tool = join(import.meta.dir, "..");

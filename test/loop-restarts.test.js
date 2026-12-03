@@ -234,6 +234,21 @@ describe("drain and detach", () => {
 		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
 	}, 60_000);
 
+	test("an exit-now signal during the first of 3 claims (3 ready issues, 3 slots) lets that claim launch and makes no other", async () => {
+		const fx = await fixture();
+		// g2 and g3 up for review: an evaluator has no clash check to keep it waiting for g1
+		setKata(fx, (s) => { for (const id of ["g2", "g3"]) s.issues[id] = { ...s.issues.g1, short_id: id, title: `Issue ${id}`, metadata: { ...s.issues.g1.metadata, "work.status": "review" } }; });
+		writeFileSync(fx.f("hold-claim"), "");
+		const loop = startLoop(fx, ["--slots", "3"]);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		loop.p.kill("SIGUSR1");
+		await waitFor(fx, "the deferred exit notice", () => loop.out.includes("Asked to exit now"));
+		rmSync(fx.f("hold-claim"));
+		expect(await exited(fx, loop, "the loop to exit after the claim")).toBe(0);
+		expect(fx.lines("kata.log").filter((l) => /\bclaim g\d\b/.test(l))).toHaveLength(1);
+		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ state: "running" }]);
+	}, 60_000);
+
 	// Windows (the platform the loop and its controls are told): no SIGUSR1, SIGUSR2 or catchable SIGTERM, so the controls
 	// reach the loop as a file it reads each second (core signalLoop); fx.kill records any signal they send.
 	const windows = async () => {

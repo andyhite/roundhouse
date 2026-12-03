@@ -3904,7 +3904,7 @@ const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "lo
 const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
-// The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), gate() -> null | {only} | {block},
+// The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), stopping()?, gate() -> null | {only} | {block},
 //   nextIssue({exclude, only}) -> "role id" | "" (read-only: nothing is claimed),
 //   clash(role, id), onClash(id, clash), allowed(role, id) -> false | plan (what the record starts with: its model),
 //   reserve(role, id, plan) -> record | null (saves a "claiming" record with its token, then claims; null: someone else got it),
@@ -3915,7 +3915,8 @@ const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuc
 // clash, allowed or reserve throwing skips just that issue for the rest of the pass (onSkip says why); launch throwing
 // still rejects the fill.
 // false: nothing started. "keep": a blocked record holds the claim. Drain is rechecked after each await; a claim not
-// launched is always released through unreserve.
+// launched is always released through unreserve. stopping (--stop --now asked) ends the pass before any new pick, as
+// drain does, but a claim already made still launches: the loop exits once it is recorded.
 export function parseNext(out) {
 	if (!out) return null;
 	const m = /^(generator|evaluator) ([a-z0-9]+)$/.exec(out.trim()); // the id names a worktree dir: never "..", "/" or "-"
@@ -3925,25 +3926,25 @@ export function parseNext(out) {
 export function makeFill(d) {
 	let running = null, again = false;
 	async function pass() {
-		const later = new Set();
-		while (!d.draining() && d.occupied() < d.slots()) {
+		const later = new Set(), halt = () => d.draining() || d.stopping?.();
+		while (!halt() && d.occupied() < d.slots()) {
 			const gate = d.gate?.() ?? null;
 			if (gate?.block) return;
 			const next = parseNext(await d.nextIssue({ exclude: [...d.busy(), ...later], only: gate?.only ?? "" }));
 			if (!next) return;
 			const [role, id] = next;
-			if (d.draining()) return; // nothing is claimed yet
+			if (halt()) return; // nothing is claimed yet
 			// A throw from this issue's admission (a failed show, a refused label, an unexpected claim output) skips only it
 			// for this pass; reserve settles or blocks its own claim.
 			let plan;
 			try {
 				const clash = role === "generator" ? await d.clash(role, id) : null;
-				if (d.draining()) return;
+				if (halt()) return;
 				if (clash) { later.add(id); d.onClash(id, clash); continue; }
 				plan = await d.allowed(role, id);
 			} catch (e) { later.add(id); d.onSkip(id, e); continue; }
 			if (!plan) { later.add(id); continue; }
-			if (d.draining()) return;
+			if (halt()) return;
 			// The run's token is on disk before the claim; reserve removes it unless the claim holds.
 			let rec;
 			try { rec = await d.reserve(role, id, plan); } catch (e) { later.add(id); d.onSkip(id, e); continue; }

@@ -50,7 +50,8 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			const seen = new Set();
 			for (let i of open.issues ?? open) {
 				const id = i.short_id, branch = i.metadata?.["work.branch"];
-				const tracked = issueStatus(i) === "approved";
+				// owned: its evaluator is still in roundhouse merge (it hands off approved first, in every publish mode)
+				const tracked = issueStatus(i) === "approved" && !i.owner;
 				if (!tracked && !(issueStatus(i) === "review" && !i.owner)) continue;
 				let pub = null;
 				try {

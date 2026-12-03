@@ -877,6 +877,21 @@ describe("pull requests", () => {
 		expect(fx.issue().metadata).toMatchObject({ "work.status_before": "ready", "work.attention": "needs-human" });
 		expect(loop.out).not.toContain("tried again next round");
 	}, 60_000);
+
+	test("publish local: an evaluator still in roundhouse merge (approved, its claim held) across two rounds isn't followed as a pull request", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "review"; });
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1's evaluator", () => existsSync(fx.f("omp-g1.started")) && fx.issue().owner === "evaluator");
+		setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "approved"; }); // its handoff's pass, before its merge
+		await fx.rounds("merging", 2);
+		expect(loop.out).not.toContain("no submitted pull request");
+		expect((await status(fx)).merging).toEqual([]);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
 });
 
 
