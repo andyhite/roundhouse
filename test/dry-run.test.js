@@ -183,15 +183,16 @@ test("a bad invocation exits 2 with the reason and the usage, running no command
 		[["--dry-run", "--bogus"], "unknown option \"--bogus\"."],
 		[["--dry-run", "--now"], "--now goes with --stop."],
 		[["--json"], "--json goes with --dry-run."],
+		// a control isn't something to preview: refused rather than dropped
+		...["--stop", "--pause", "--resume"].map((c) => [["--dry-run", c], "--dry-run takes no --stop, --pause or --resume: it changes nothing."]),
+		[["--pause", "--dry-run"], "--dry-run takes no --stop, --pause or --resume: it changes nothing."],
 	]) {
 		const r = await exit(argv);
 		expect([argv, r.code, r.err.startsWith(`${why}\nusage: roundhouse `), r.out]).toEqual([argv, 2, true, []]);
 	}
-	// --stop is a control, not something to preview: the usage alone
-	const stop = await exit(["--dry-run", "--stop"]);
-	expect(stop.code).toBe(2);
-	expect(stop.err).toStartWith("usage: roundhouse ");
-	expect(stop.out).toEqual([]);
+	// --help prints the usage on stdout and exits 0, running no command
+	const help = await exit(["--dry-run", "--help"]);
+	expect([help.code, help.err, help.out.length, help.out[0]?.startsWith("usage: roundhouse ")]).toEqual([0, "", 1, true]);
 });
 
 test("outside a git repository it exits 1 saying so, as { error } for --json", async () => {

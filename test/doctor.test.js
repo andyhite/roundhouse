@@ -17,7 +17,7 @@ const CHECK = `touch "$FAKE_DIR/check-ran"`;
 function healthy() {
 	const w = repoWorld({ prefix: "roundhouse-doctor-" });
 	const r = w.repo(join(w.base, "repo"), { commit: false });
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "./lock.sh", model: { generator: "g/model", judge: "j/model" } }));
 	writeFileSync(join(r.dir, "lock.sh"), `#!/bin/sh\n`);
 	chmodSync(join(r.dir, "lock.sh"), 0o755);
 	writeFileSync(join(r.dir, ".kata.toml"), `[project]\nname = "proj"\n`);
@@ -110,7 +110,7 @@ concurrent("doctor's source line: a note when none is configured; configured, th
 	const line = async () => { const { report } = await doctor(w); return report.findings.filter((f) => f.area === "source").map(({ status, text, next }) => ({ status, text, next })); };
 	expect(await line()).toEqual([{ status: "note", text: "not configured: no tracker decides which tickets are yours (docs/sources.md)", next: null }]);
 	const command = `touch "$FAKE_DIR/source-ran"; echo []`;
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "lock.sh", source: { command } }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "./lock.sh", source: { command } }));
 	expect(await line()).toEqual([{ status: "ok", text: `configured (${command}, every 300 s); last sync: not synced yet`, next: null }]);
 	writeFileSync(join(state, "source.json"), JSON.stringify({ at: Date.now() - 120_000, ok: true, error: null, mirrors: 3, since: null }));
 	expect(await line()).toEqual([{ status: "ok", text: `configured (${command}, every 300 s); last sync: synced 2m ago, 3 tickets`, next: null }]);
@@ -190,7 +190,7 @@ concurrent('doctor reports the CI status of main for a publish "pr" project: no 
 
 concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {
 	const { w, r } = healthy();
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model", judge: "j/model" } }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "./lock.sh", model: { generator: "g/model", judge: "j/model" } }));
 	writeFileSync(join(r.dir, "stray.txt"), "x");
 	const { code, find } = await doctor(w);
 	expect(code).toBe(1);
@@ -218,7 +218,7 @@ concurrent("doctor from a worktree reports the main checkout's uncommitted chang
 
 concurrent("doctor shows a role selector's resolved model, or the role name when omp's roles can't be read", async () => {
 	const { w, r } = healthy();
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "@smol" } }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "./lock.sh", model: { generator: "@smol" } }));
 	const resolved = await doctor(w);
 	expect(resolved.find("models", /^generator: @smol/)[0]).toMatchObject({ text: "generator: @smol → anthropic/claude-haiku-5-5:low (model.generator in .roundhouse.json)", data: { modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low" } });
 	expect(resolved.find("models", /^judge: @smol/)[0].data).toMatchObject({ modelRole: "smol", resolved: "anthropic/claude-haiku-5-5:low", source: "roundhouse's default" });
@@ -234,7 +234,7 @@ concurrent("doctor lists a route's judge, tiers and roles, each sourced to the f
 	const userFile = join(w.home, ".config/roundhouse/config.json");
 	mkdirSync(dirname(userFile), { recursive: true });
 	writeFileSync(userFile, JSON.stringify({ model: { judge: "typesafe/jev", judgeType: "systemone" }, route: { tiers: { light: "t/l", standard: "t/s", heavy: "t/h" } } }));
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "lock.sh", model: { generator: "g/model" }, route: { roles: { evaluator: "heavy" } } }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "./lock.sh", model: { generator: "g/model" }, route: { roles: { evaluator: "heavy" } } }));
 	const { human, report } = await doctor(w);
 	const data = report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data);
 	expect(data).toEqual([
@@ -256,6 +256,43 @@ concurrent("doctor reads a user config that sets worktrees, clone, checks, ask, 
 	writeFileSync(userFile, JSON.stringify({ worktrees: "../all-loops", clone: false, checks: { concurrent: 2 }, ask: { timeoutSeconds: 60 }, intake: { defaultPriority: 1 }, holdWhenLocked: true }));
 	const { report } = await doctor(w);
 	expect(report.findings.find((f) => f.area === "config")).toMatchObject({ status: "ok", data: { worktrees: "../all-loops" } });
+});
+
+concurrent("doctor fails holdWhenLocked without screen-lock detection in the loop's words, naming the file that sets it; on with detection it's fine", async () => {
+	const { w, r } = healthy();
+	const project = join(r.dir, ".roundhouse.json"), effect = "holdWhenLocked can't be on and a locked screen isn't alerted";
+	writeFileSync(project, JSON.stringify({ check: CHECK, lock: "./lock.sh", holdWhenLocked: true }));
+	r.commit(); // or doctor fails the uncommitted change too
+	const off = await doctor(w, undefined, { platform: "linux" });
+	expect(off.code).toBe(1);
+	expect(off.human).not.toContain("Nothing to fix.");
+	expect(off.report.findings.filter((f) => f.status === "fail")).toEqual([{ area: "platform", status: "fail", text: `holdWhenLocked is true in ${project}, but screen-lock detection is off: loginctl isn't on PATH; ${effect}.`, next: `Set holdWhenLocked to false in ${project}.`, data: { holdWhenLocked: true, file: project } }]);
+	// set in the user config: that file is named
+	writeFileSync(project, JSON.stringify({ check: CHECK, lock: "./lock.sh" }));
+	r.commit();
+	const userFile = join(w.home, ".config/roundhouse/config.json");
+	mkdirSync(dirname(userFile), { recursive: true });
+	writeFileSync(userFile, JSON.stringify({ holdWhenLocked: true }));
+	w.onPath("loginctl");
+	const unavailable = await doctor(w, undefined, { platform: "linux" });
+	expect(unavailable.code).toBe(1);
+	expect(unavailable.find("platform", /^holdWhenLocked/)).toEqual([expect.objectContaining({ status: "fail", text: `holdWhenLocked is true in ${userFile}, but screen-lock detection is unavailable: this loop has no login session (XDG_SESSION_ID isn't set: a headless machine or a service); ${effect}.`, next: `Set holdWhenLocked to false in ${userFile}.` })]);
+	const on = await doctor(w, undefined, { platform: "linux", env: { XDG_SESSION_ID: "2" } });
+	expect(on.find("platform", /^holdWhenLocked/)).toEqual([]);
+	expect(on.code).toBe(0);
+});
+
+concurrent("doctor looks a lock with no path separator up on PATH: ok when it's there, a fail naming PATH when it isn't", async () => {
+	const { w, r } = healthy();
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "simlock" }));
+	r.commit();
+	const missing = await doctor(w);
+	expect(missing.code).toBe(1);
+	expect(missing.report.findings.filter((f) => f.status === "fail")).toEqual([{ area: "lock", status: "fail", text: ".roundhouse.json names lock simlock, which isn't on PATH (a lock with no / is looked up there).", next: "Put simlock on PATH, name the file by its path (./simlock), or remove lock from .roundhouse.json.", data: { lock: "simlock", path: null } }]);
+	const at = w.onPath("simlock");
+	const found = await doctor(w);
+	expect(found.code).toBe(0);
+	expect(found.find("lock", /./)).toEqual([expect.objectContaining({ status: "ok", text: `lock simlock is on PATH at ${at}; its holder isn't asked (that runs project code).`, data: { path: at } })]);
 });
 
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
@@ -695,7 +732,7 @@ concurrent("doctor fails when the installed omp has no worktree add, naming it; 
 	const { code, find } = await doctor(w);
 	expect(code).toBe(1);
 	expect(find("tools", /omp worktree add/)[0]).toMatchObject({ status: "fail", text: expect.stringContaining("The installed omp has no `omp worktree add`") });
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "lock.sh", model: { generator: "g/model", judge: "j/model" }, clone: false }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "./lock.sh", model: { generator: "g/model", judge: "j/model" }, clone: false }));
 	r.commit();
 	const plain = await doctor(w);
 	expect(plain.find("tools", /worktree/)).toEqual([]);

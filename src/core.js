@@ -279,6 +279,20 @@ export function lockState(platform, { code, out }) {
 	const hint = /^LockedHint=(yes|no)$/m.exec(out)?.[1];
 	return hint ? (hint === "yes" ? "locked" : "unlocked") : null;
 }
+// Why the loop refuses to start on holdWhenLocked, or null: it is on and screen-lock detection isn't. file: the config that
+// sets it (sources: readConfig's). The loop's startup and doctor say it in these words.
+export function heldWithoutDetection(config, sources, screenLock, root, env) {
+	if (!config.holdWhenLocked || screenLock.state === "on") return null;
+	const file = sources?.holdWhenLocked === "user" ? userConfigFile(env) : join(root, CONFIG);
+	return { file, text: `holdWhenLocked is true in ${file}, but screen-lock detection is ${screenLock.state}: ${screenLock.why}.` };
+}
+// Where the loop's spawn of the lock command finds it: a name with no path separator on PATH (onPath; path null when it
+// isn't there), any other path from the repo root. Windows' process search tries the working directory (the repo root) first.
+export function lockLocation(lock, root, which, platform = process.platform) {
+	if (/[\\/]/.test(lock)) return { onPath: false, path: resolve(root, lock) };
+	if (platform === "win32" && existsSync(join(root, lock))) return { onPath: false, path: join(root, lock) };
+	return { onPath: true, path: which(lock) ?? null };
+}
 // One line saying a feature's state: what doctor's finding and the loop's startup note print.
 export const featureLine = (f) => f.state === "on" ? (f.tool ? `${f.feature} on: ${f.tool} at ${f.path}` : `${f.feature}: ${f.path}`)
 	: f.required ? `${f.why}.` : `${f.feature} ${f.state}: ${f.why}.`;

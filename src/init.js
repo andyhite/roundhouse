@@ -18,7 +18,7 @@
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockLocation, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { linkTool, ownCopy } from "./links.js";
 
@@ -69,9 +69,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			warnings.push(noMain(branch, hasCommits).join(" "));
 		}
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
-		const kept = readJson(join(here, CONFIG), null);
-		// The worktrees a project file that leaves them out gets: the user config's, else the built-in default.
-		const globalWorktrees = readJsonSafe(userConfigFile(env), {})?.worktrees ?? DEFAULTS.worktrees;
+		let kept;
+		try { kept = readJson(join(here, CONFIG), null); } catch (e) { fail(`${join(here, CONFIG)} isn't valid JSON: ${e.message}.`); }
+		// The user config's worktrees fill in for a project file that leaves them out (else the built-in default), and its budget
+		// wins over the one a new project file would start with, so a user budget means none is written.
+		const user = readJsonSafe(userConfigFile(env), {}) ?? {};
+		const globalWorktrees = user.worktrees ?? DEFAULTS.worktrees, userBudget = Object.hasOwn(Object(user), "budget");
 		let keptProject;
 		if (opts.project && existsSync(join(here, ".kata.toml")))
 			try { keptProject = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
@@ -121,9 +124,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		else {
 			// A new project starts with a spend limit, and with no push where there's nowhere to push (every landing would record a failed one).
 			const noRemote = !(await run(["git", "remote"], { cwd: here, env })).out.trim();
-			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && opts.worktrees !== globalWorktrees && { worktrees: opts.worktrees }), budget: NEW_BUDGET, ...(noRemote && { push: false }) }, null, "\t") + "\n");
+			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && opts.worktrees !== globalWorktrees && { worktrees: opts.worktrees }), ...(!userBudget && { budget: NEW_BUDGET }), ...(noRemote && { push: false }) }, null, "\t") + "\n");
 			wrote.push(CONFIG);
-			done.push(`wrote ${CONFIG} (check: ${check})`, `budget: $${NEW_BUDGET.issue} per issue, $${NEW_BUDGET.run} per run (change it in ${CONFIG} or the block's settings)`);
+			done.push(`wrote ${CONFIG} (check: ${check})`, userBudget ? "budget: from your user config" : `budget: $${NEW_BUDGET.issue} per issue, $${NEW_BUDGET.run} per run (change it in ${CONFIG} or the block's settings)`);
 			if (noRemote) done.push("push: off (this repo has no remote)");
 		}
 		let config;
@@ -144,7 +147,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 
 		const lock = readJson(join(here, CONFIG)).lock;
-		if (lock && !existsSync(resolve(here, lock))) warnings.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
+		if (typeof lock === "string") {
+			const { path, onPath } = lockLocation(lock, here, which, platform);
+			if (onPath && !path) warnings.push(`${CONFIG} names lock ${lock}, which isn't on PATH (a lock with no / is looked up there).`);
+			else if (!onPath && !existsSync(path)) warnings.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
+		}
 		next.push("Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.",
 			"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 			"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",

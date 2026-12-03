@@ -38,7 +38,10 @@ async function tierLookup(route, { spawn, env }) {
 // through run, and it prints through stdout/stderr, so tests run it in-process (test/loop-harness.js).
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, stdout = console.log, stderr = console.error }) {
 	const args = parseArgs(argv);
-	if (args.error || args.stop) { stderr(args.error ?? usage); return 2; }
+	if (args.error) { stderr(args.error); return 2; }
+	if (args.help) { stdout(usage); return 0; }
+	// A dry run only reads: a control beside it would be silently dropped.
+	if (args.stop || args.pause || args.resume) { stderr(`--dry-run takes no --stop, --pause or --resume: it changes nothing.\n${usage}`); return 2; }
 	try { await report({ args, cwd, env, run, spawn, stdout }); return 0; } catch (e) {
 		if (args.json) stdout(JSON.stringify({ error: homeText(e.message, env.HOME) }));
 		else stderr(e.message);

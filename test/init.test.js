@@ -193,6 +193,39 @@ test("a new .roundhouse.json starts with a $10/$50 budget, and push off only in 
 	expect(k.out).not.toContain("budget:");
 });
 
+test("an invalid .roundhouse.json is refused naming the file and the parse error, exit 1, nothing changed, no stack", async () => {
+	const f = await fixture({ commit: true });
+	writeFileSync(join(f.repo, ".roundhouse.json"), "{ \"check\": ");
+	const r = await f.init();
+	expect(r.code).toBe(1);
+	expect(r.out).toMatch(new RegExp(`^${join(f.repo, ".roundhouse.json").replace(/[.\\/]/g, "\\$&")} isn't valid JSON: [^\\n]+\\. Nothing changed\\.\\n$`));
+	expect(f.kataLog()).toBe("");
+	expect(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).toBe("{ \"check\": ");
+});
+
+test("a user config with a budget key keeps budget out of a new .roundhouse.json and says the user config's applies", async () => {
+	const f = await fixture({ commit: true });
+	mkdirSync(join(f.w.home, ".config/roundhouse"), { recursive: true });
+	writeFileSync(join(f.w.home, ".config/roundhouse/config.json"), JSON.stringify({ budget: { issue: 3 } }));
+	const r = await f.init("--check", "true");
+	expect(r.code).toBe(0);
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "true", push: false });
+	expect(r.out).toContain("✓ budget: from your user config\n");
+	expect(r.out).not.toContain("$10 per issue");
+});
+
+test("a lock with no path separator is looked up on PATH: no warning when it's there, one naming PATH when it isn't", async () => {
+	const f = await fixture({ commit: true });
+	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "true", lock: "simlock" }));
+	const missing = await f.init();
+	expect(missing.code).toBe(0);
+	expect(missing.out).toContain(". .roundhouse.json names lock simlock, which isn't on PATH (a lock with no / is looked up there).\n");
+	f.w.onPath("simlock");
+	const found = await f.init();
+	expect(found.code).toBe(0);
+	expect(found.out).not.toContain("simlock");
+});
+
 test("a --worktrees that only repeats the user config's worktrees isn't written, and a rerun with it is no conflict", async () => {
 	const f = (await fixture({ commit: true }));
 	mkdirSync(join(f.w.home, ".config/roundhouse"), { recursive: true });

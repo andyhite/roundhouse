@@ -16,7 +16,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, kataNotFound, loadConfig, loadRecords, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -38,7 +38,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	// One check's crash is its own unknown finding, never the end of the report.
 	async function check(area, fn) { try { await fn(); } catch (e) { add(area, "unknown", `couldn't check: ${e.message}`); } }
 
-	let here = null, root = null, common = null, config = null, hasMain = false;
+	let here = null, root = null, common = null, config = null, sources = null, hasMain = false;
 
 	await check("tools", () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath }, which)));
 
@@ -69,7 +69,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (root) {
 		await check("config", async () => {
 			// The loop reads the main checkout's working copy; it judges main by the check committed on main.
-			try { config = loadConfig(root, env); } catch (e) { // the loop's own startup message, naming its file(s) once
+			try { ({ config, sources } = readConfig(root, env)); } catch (e) { // the loop's own startup message, naming its file(s) once
 				add("config", "fail", e.message, e.files?.length ? `Fix ${e.files.join(" and ")} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : "Run roundhouse init --check '<command>' there.");
 			}
 			if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
@@ -237,7 +237,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		await check("lock", () => {
 			if (!config?.lock) return;
-			const path = resolve(root, config.lock);
+			// The loop spawns it as given: a name with no path separator is looked up on PATH, any other path from the repo root.
+			const { path, onPath } = lockLocation(config.lock, root, which, platform);
+			if (onPath) {
+				if (!path) add("lock", "fail", `${CONFIG} names lock ${config.lock}, which isn't on PATH (a lock with no / is looked up there).`, `Put ${config.lock} on PATH, name the file by its path (./${config.lock}), or remove lock from ${CONFIG}.`, { lock: config.lock, path: null });
+				else add("lock", "ok", `lock ${config.lock} is on PATH at ${path}; its holder isn't asked (that runs project code).`, null, { path });
+				return;
+			}
 			let st = null;
 			try { st = statSync(path); } catch {}
 			if (!st) add("lock", "fail", `${CONFIG} names lock ${config.lock}, which doesn't exist.`, `Create ${path} (an executable taking acquire, release, recover or holder), or remove lock from ${CONFIG}.`);
@@ -310,8 +316,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		});
 	}
 
-	// After the config: the keep-awake finding states the level the config sets.
-	await check("platform", () => findings.push(...platformFindings(platformFeatures({ platform, which, env }), config?.keepAwake ?? null)));
+	// After the config: the keep-awake finding states the level the config sets; holdWhenLocked needs screen-lock detection,
+	// without which the loop refuses to start (src/loop.js), in the same words.
+	await check("platform", () => {
+		const features = platformFeatures({ platform, which, env });
+		findings.push(...platformFindings(features, config?.keepAwake ?? null));
+		const held = config && heldWithoutDetection(config, sources, features.screenLock, root, env);
+		if (held) add("platform", "fail", held.text, `Set holdWhenLocked to false in ${held.file}.`, { holdWhenLocked: true, file: held.file });
+	});
 
 	await check("tool", async () => {
 		const version = toolVersion(tool);
