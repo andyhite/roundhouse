@@ -113,7 +113,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				await must(["kata", "comment", short, "-m", text]);
 			}
 			const drop = !source && dropsChild(shown.issue, text);
-			if (drop) await must(["kata", "close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter."])
+			// kata refuses a --wontfix message under 60 characters
+			if (drop) await must(["kata", "close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter, so this child won't be built."])
 				.catch((e) => fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
 			try {
 				if (!source && !drop) requestClear(dir, short); // before the answer, so the loop never re-checks the old counters
