@@ -297,6 +297,40 @@ local function step16(s: string, c: number, by: number): number
 	return u16(string.sub(s, 1, (to :: number) - 1))
 end
 
+local Caret = {}
+
+-- The block's one caret editor, under every field (the reply and answer drafts, the issue sheet's comment and Add label,
+-- the overlay's fields, the filter, the settings' text rows and search): texts[field] and its caret carets[field] (the
+-- end until one is placed), in UTF-16 units. A one-line field (lines false) drops the newlines typed or pasted into it.
+-- Caret.edit puts text over from..to, the caret after it (or at caret, when nothing was dropped).
+function Caret.edit(texts: any, carets: any, field: string, from: number, to: number, text: string, lines: boolean?, caret: number?)
+	local clean = if lines then text else (string.gsub(text, "[\r\n]", ""))
+	splice(texts, carets, field, from, to, clean, if clean == text then caret else nil)
+end
+
+-- A key in that editor: ←/→, Home and End move the caret ("move"); ⌫, typing and paste edit at it, and ↵ too in a
+-- multi-line field ("edit"); nil for a key it doesn't take (⌘ and ⌃ chords but paste among them).
+function Caret.key(texts: any, carets: any, field: string, key: Key, lines: boolean?): string?
+	local s = texts[field] or ""
+	local c = carets[field] or u16(s)
+	if key.name == "left" or key.name == "right" then
+		carets[field] = step16(s, c, if key.name == "left" then -1 else 1)
+		return "move"
+	elseif key.name == "home" or key.name == "end" then
+		carets[field] = if key.name == "home" then 0 else u16(s)
+		return "move"
+	elseif key.name == "backspace" then
+		Caret.edit(texts, carets, field, step16(s, c, -1), c, "", lines)
+	elseif key.name == "enter" and lines then
+		Caret.edit(texts, carets, field, c, c, "\n", lines)
+	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
+		Caret.edit(texts, carets, field, c, c, key.text, lines)
+	else
+		return nil
+	end
+	return "edit"
+end
+
 -- The node id of the view's only editor (the reply or answer field, or a structured question's Something else… input),
 -- as the worker names it: each child
 -- is <parent id>.<its key, else its 0-based index>. The focus op names it.
@@ -1318,13 +1352,12 @@ local function dialogField(d: any): string
 	return if d.path then "path" else "query"
 end
 
--- Puts text over UTF-16 range from..to of the overlay's field, the caret after it (or at caret); newlines become
--- spaces (every field is one line). A change to the filter selects its first row again.
+-- A native edit of the overlay's field (every field is one line: Caret.edit). A change to the filter selects its
+-- first row again, as one by a key does.
 local function dialogEdit(d: any, from: number, to: number, text: string, caret: number?)
-	local f = dialogField(d)
-	local before, clean = d[f], string.gsub(text, "[\r\n]+", " ")
-	splice(d, d.carets, f, from, to, clean, if clean == text then caret else nil)
-	if f == "query" and d.query ~= before then
+	local before = d.query
+	Caret.edit(d, d.carets, dialogField(d), from, to, text, false, caret)
+	if d.query ~= before then
 		d.sel = 1
 	end
 end
@@ -1335,8 +1368,7 @@ end
 local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 	local d = state.dialog
 	local f = dialogField(d)
-	local s = d[f]
-	local c = d.carets[f] or u16(s)
+	local before = d.query
 	if key.name == "escape" then
 		state.dialog = nil
 	elseif key.name == "enter" then
@@ -1356,14 +1388,10 @@ local function dialogKey(state: any, key: Key, cx: BlockCx): boolean
 			return false
 		end
 		d.sel = math.clamp(d.sel + (if key.name == "down" then 1 else -1), 1, #choices(d))
-	elseif key.name == "left" or key.name == "right" then
-		d.carets[f] = step16(s, c, if key.name == "left" then -1 else 1)
-	elseif key.name == "home" or key.name == "end" then
-		d.carets[f] = if key.name == "home" then 0 else u16(s)
-	elseif key.name == "backspace" then
-		dialogEdit(d, step16(s, c, -1), c, "")
-	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
-		dialogEdit(d, c, c, key.text)
+	elseif Caret.key(d, d.carets, f, key) then
+		if d.query ~= before then
+			d.sel = 1
+		end
 	else
 		return false
 	end
@@ -2505,31 +2533,11 @@ function Issues.key(state: any, key: Key, cx: BlockCx): boolean?
 		state.typing = nil
 		return nil
 	end
-	local text = texts[field] or ""
-	local c = carets[field] or u16(text)
-	if key.name == "left" or key.name == "right" then
-		carets[field] = step16(text, c, if key.name == "left" then -1 else 1)
-		return true
-	elseif key.name == "home" or key.name == "end" then
-		carets[field] = if key.name == "home" then 0 else u16(text)
-		return true
-	end
-	local from, to, put
-	if key.name == "enter" and kind == "comment" then
-		from, to, put = c, c, "\n"
-	elseif key.name == "backspace" then
-		from, to, put = step16(text, c, -1), c, ""
-	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
-		from, to, put = c, c, key.text
-	else
-		return nil
-	end
-	if kind == "label" then
-		put = string.gsub(put, "[\r\n]+", " ")
+	local took = Caret.key(texts, carets, field, key, kind == "comment")
+	if took == "edit" and kind == "label" then
 		d.add.hi, d.labelError = nil, nil
 	end
-	splice(texts, carets, field, from, to, put)
-	return true
+	return if took then true else nil
 end
 
 -- An `edit` event in the comment or label field (Tern's selection typed over, or a click placing the caret); one
@@ -2543,13 +2551,12 @@ function Issues.edit(state: any, ev: UiEvent)
 	if ev.id == state.cfield then
 		local key = Issues.ckey(r)
 		if not state.sending[key] and ev.len == u16(state.drafts[key] or "") then
-			splice(state.drafts, state.cursors, key, ev.from, ev.to, text, ev.cursor)
+			Caret.edit(state.drafts, state.cursors, key, ev.from, ev.to, text, true, ev.cursor)
 		end
 	else
 		local d = state.issueDetail[r.id]
 		if d and d.add and ev.len == u16(d.add.text) then
-			local clean = string.gsub(text, "[\r\n]+", " ")
-			splice(d.add, d.add.carets, "text", ev.from, ev.to, clean, if clean == text then ev.cursor else nil)
+			Caret.edit(d.add, d.add.carets, "text", ev.from, ev.to, text, false, ev.cursor)
 			d.add.hi, d.labelError = nil, nil
 		end
 	end
@@ -4186,12 +4193,12 @@ end
 local LEVEL = PAGE .. ".feed.head.level"
 Issues.HEAD = PAGE .. ".issues.head"
 
--- Puts text over UTF-16 range from..to of the filter, the caret after it (or at caret); newlines become spaces. A change
--- shows the matches from their first page, dropping a selection they don't hold.
+-- A native edit of the filter (one line: Caret.edit). A change shows the matches from their first page, dropping a
+-- selection they don't hold, as one by a key does.
 local function filterEdit(state: any, from: number, to: number, text: string, caret: number?)
 	local f = state.filter
-	local before, clean = f.text, (string.gsub(text, "[\r\n]+", " "))
-	splice(f, f.carets, "text", from, to, clean, if clean == text then caret else nil)
+	local before = f.text
+	Caret.edit(f, f.carets, "text", from, to, text, false, caret)
 	if f.text ~= before then
 		state.pages[state.view] = 1
 		dropHidden(state)
@@ -4213,20 +4220,16 @@ local function filterKey(state: any, key: Key, cx: BlockCx): boolean?
 		end
 		return nil
 	end
-	local s = f.text
-	local c = f.carets.text or u16(s)
+	local before = f.text
 	if key.name == "escape" then
 		state.filter = nil
 		state.pages[state.view] = 1
 		dropHidden(state)
-	elseif key.name == "left" or key.name == "right" then
-		f.carets.text = step16(s, c, if key.name == "left" then -1 else 1)
-	elseif key.name == "home" or key.name == "end" then
-		f.carets.text = if key.name == "home" then 0 else u16(s)
-	elseif key.name == "backspace" then
-		filterEdit(state, step16(s, c, -1), c, "")
-	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
-		filterEdit(state, c, c, key.text)
+	elseif Caret.key(f, f.carets, "text", key) then
+		if f.text ~= before then
+			state.pages[state.view] = 1
+			dropHidden(state)
+		end
 	else
 		return nil
 	end
@@ -4284,19 +4287,19 @@ end
 -- draws prefs as an empty 32 px strip, so it goes in the layer itself.)
 -- Its pages: Global (the user config), then a page per listed project. What it shows is settingsView's
 -- (src/settings.js), from `roundhouse config view <dirs>`, read again after every write. A row's id is
--- `<key>@<page>` (a page is "global" or a project's dir). A change runs `roundhouse config set --<scope> --text <key>
--- <value>`, Reset and a choice's Not set `unset`, in that project's repo (Global's in HOME); a refusal shows as the row's
--- warning and the row keeps the file's value. A page with no route shows the route's three leaves as `draft` rows,
--- whose text stays in st.drafts until Turn on routing writes them as one `route` (disabled, naming what's empty, until
--- all three hold something); Turn off routing unsets the route, or sets it null where the row's `off` says so.
+-- `<key>@<page>` (a page is "global" or a project's dir). Every write runs the `roundhouse config` argv the row
+-- carries (settingsView's `set`, `unset`, `run` or `swaps[value]`, its parts filled in by Settings.argv), in that
+-- project's repo (Global's in HOME): a change its `set` with the text, Reset and a choice's Not set its `unset`; a
+-- refusal shows as the row's warning and the row keeps the file's value. A page with no route shows the route's three
+-- leaves as `draft` rows, whose text stays in st.drafts until Turn on routing runs its `run` (disabled, naming what's
+-- empty, until all three hold something); Turn off routing runs its `run`.
 -- A project's Name row (`name@<dir>`) is no config key: its change renames the project in kv (Names.rename; Reset or
 -- an empty one goes back to the folder's name), and the read after it hands `config view` the names (--names).
--- A project's Tasks (settingsView's task rows): Add task, once the New task draft holds a name, runs `config set
--- --project --new tasks.<name> <row.add>` and then edits the new task's command; a choice with `swaps` writes the whole
--- task (`config set --project <row.key> <swaps[value]>`, one write; nothing for an option without one), then edits
--- `then[value]`; Run now runs `roundhouse task run <name>` in the project (as Sync now runs sync: one at a time per row,
--- reading Running… and disabled until it answers, the rows read again then, a failure toasted); Remove shows its
--- `confirm` row until a second press unsets `row.key` (Esc, or another page, keeps the task).
+-- A project's Tasks (settingsView's task rows): Add task, once the New task draft holds a name, runs its `run` and then
+-- edits the new task's `then`; a choice with `swaps` runs `swaps[value]` (one write; nothing for an option without
+-- one), then edits `then[value]`; Run now runs `roundhouse task run <name>` in the project (as Sync now runs sync: one
+-- at a time per row, reading Running… and disabled until it answers, the rows read again then, a failure toasted);
+-- Remove shows its `confirm` row until a second press runs its `run` (Esc, or another page, keeps the task).
 -- A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
 -- cancels); with no row editing, typing goes to the search, which keeps the rows whose label or hint holds it, across
 -- pages. Close and a press on the backdrop (both its plain `close`; an edit or open menu closes first) and Esc with no
@@ -4339,8 +4342,11 @@ local function openSettings(state: any, cx: BlockCx)
 	cx:render()
 end
 
--- The row with id `id` as settingsView drew it, else nil.
-local function settingsRow(st: any, id: string): any
+local Settings = {}
+
+-- The row with id `id` as settingsView drew it, else st.made (the `then` row a write made, which the next read draws)
+-- when it is that one, else nil.
+function Settings.row(st: any, id: string): any
 	for _, s in (if st.view then st.view.sections else {}) do
 		for _, r in s.rows do
 			if r.id == id then
@@ -4348,28 +4354,42 @@ local function settingsRow(st: any, id: string): any
 			end
 		end
 	end
-	return nil
+	return if st.made and st.made.id == id then st.made else nil
 end
 
--- Runs row id's change: value as its text, or nil for Reset (unset); a draft row keeps it instead. args, when given,
--- is the `roundhouse config` command to run in value's place. It runs on the row's page scope, in its repo (Global's in
--- HOME); then the rows read again, a refusal on the row; done runs after a success.
-local function settingsSet(state: any, cx: BlockCx, id: string, value: string?, args: { string }?, done: (() -> ())?)
-	local key, page = string.match(id, "^([^@]+)@(.+)$")
-	local r = settingsRow(state.settings, id)
-	if not (key and page) then
-		return
-	elseif key == "name" then
-		Names.rename(cx, page :: string, if value then trim(value) else "")
-		readSettings(state, cx)
-		return
-	elseif not args and r and r.draft then
-		state.settings.drafts[id] = if value and trim(value) ~= "" then value else nil
-		return
+-- The argv a row's write runs, from settingsView's (src/settings.js says its parts): value fills a { value } part, as
+-- typed (with no value the part stays, for a later fill: a `then` row's set); a { draft } part is that draft's text,
+-- trimmed (JSON-encoded with json).
+function Settings.argv(st: any, argv: { any }, value: string?): { any }
+	local function part(p: any): any
+		if type(p) == "string" then
+			return p
+		elseif p.value then
+			return value or p
+		end
+		local t = trim(st.drafts[p.draft] or "")
+		return if p.json then tern.json.encode(t) else t
 	end
-	local argv = args or (if value == nil then { "config", "unset", key :: string } else { "config", "set", "--text", key :: string, value })
-	table.insert(argv, 3, if page == "global" then "--user" else "--project")
-	roundhouse(argv, if page == "global" then HOME else page :: string, 30000, function(res)
+	local out = {}
+	for _, a in argv do
+		if type(a) == "table" and a[1] ~= nil then
+			local s = ""
+			for _, p in a do
+				s ..= part(p)
+			end
+			table.insert(out, s)
+		else
+			table.insert(out, part(a))
+		end
+	end
+	return out
+end
+
+-- Runs row id's write, argv on its row (Settings.argv's), in its page's repo (Global's in HOME); then the rows read
+-- again, a refusal on the row; done runs after a success.
+function Settings.run(state: any, cx: BlockCx, id: string, argv: { string }, done: (() -> ())?)
+	local page = string.match(id, "@(.+)$") :: string
+	roundhouse(argv, if page == "global" then HOME else page, 30000, function(res)
 		local st = state.settings
 		if not (blocks[cx] and st) then
 			return
@@ -4381,6 +4401,22 @@ local function settingsSet(state: any, cx: BlockCx, id: string, value: string?, 
 		readSettings(state, cx)
 		cx:render()
 	end)
+end
+
+-- Row id's change: value as its text (its `set`), or nil for Reset (its `unset`); a draft row keeps it instead, and the
+-- Name row renames the project.
+function Settings.set(state: any, cx: BlockCx, id: string, value: string?)
+	local st = state.settings
+	local key, page = string.match(id, "^([^@]+)@(.+)$")
+	local r = Settings.row(st, id)
+	if key == "name" and page then
+		Names.rename(cx, page, if value then trim(value) else "")
+		readSettings(state, cx)
+	elseif r and r.draft then
+		st.drafts[id] = if value and trim(value) ~= "" then value else nil
+	elseif r then
+		Settings.run(state, cx, id, Settings.argv(st, if value == nil then r.unset else r.set, value))
+	end
 end
 
 -- The prefs node: the page's sections, or with a search every page's rows whose label or hint holds it.
@@ -4412,7 +4448,7 @@ local function settingsNode(state: any): any
 					local missing = {}
 					for _, need in r.needs do
 						if not st.drafts[need] then
-							local n = settingsRow(st, need)
+							local n = Settings.row(st, need)
 							table.insert(missing, if n then n.label else need)
 						end
 					end
@@ -4451,22 +4487,17 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 	elseif ev.ev == "action" and ev.act == "restart-all" then
 		allAction(state, cx, "restart")
 	elseif ev.ev == "action" and (ev.act == "route-on" or ev.act == "route-off") and type(ev.value) == "string" then
-		local r, page = settingsRow(st, ev.value), string.match(ev.value, "@(.+)$")
+		local r = Settings.row(st, ev.value)
 		if r and ev.act == "route-off" then
-			settingsSet(state, cx, ev.value, nil, if r.off == "null" then { "config", "set", "route", "null" } else { "config", "unset", "route" })
+			Settings.run(state, cx, ev.value, Settings.argv(st, r.run))
 		elseif r and r.needs then
-			-- Turn on routing, once every draft it needs holds something (Tern sends nothing for it while disabled):
-			-- the page's three drafts as one route, in the order a person reads it
+			-- Turn on routing, once every draft it needs holds something (Tern sends nothing for it while disabled)
 			for _, need in r.needs do
 				if not st.drafts[need] then
 					return
 				end
 			end
-			local function at(key: string): string
-				return tern.json.encode(trim(st.drafts[`{key}@{page}`]))
-			end
-			local json = `\{"tiers":\{"light":{at("route.tiers.light")},"standard":{at("route.tiers.standard")},"heavy":{at("route.tiers.heavy")}}}`
-			settingsSet(state, cx, ev.value, nil, { "config", "set", "route", json }, function()
+			Settings.run(state, cx, ev.value, Settings.argv(st, r.run), function()
 				for _, need in r.needs do
 					st.drafts[need] = nil
 				end
@@ -4474,25 +4505,24 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 		end
 	elseif ev.ev == "action" and ev.act == "task-add" and type(ev.value) == "string" then
 		-- Add task, once its name draft holds something: the task its row writes, then its command edits
-		local r, page = settingsRow(st, ev.value), string.match(ev.value, "@(.+)$")
-		local name = r and r.needs and st.drafts[r.needs[1]]
-		if r and name then
-			name = trim(name)
-			settingsSet(state, cx, ev.value, nil, { "config", "set", "--new", `tasks.{name}`, r.add }, function()
+		local r = Settings.row(st, ev.value)
+		if r and r.needs and st.drafts[r.needs[1]] then
+			local made = { id = Settings.argv(st, { r["then"].id })[1], set = Settings.argv(st, r["then"].set) }
+			Settings.run(state, cx, ev.value, Settings.argv(st, r.run), function()
 				st.drafts[r.needs[1]] = nil
-				st.editing = { row = `tasks.{name}.{r["then"]}@{page}`, draft = "", cursor = 0 }
+				st.made, st.editing = made, { row = made.id, draft = "", cursor = 0 }
 			end)
 		end
 	elseif ev.ev == "action" and ev.act == "task-remove" and type(ev.value) == "string" then
-		local r = settingsRow(st, ev.value)
+		local r = Settings.row(st, ev.value)
 		if r and st.confirm ~= ev.value then
 			st.confirm = ev.value
 		elseif r then
 			st.confirm = nil
-			settingsSet(state, cx, ev.value, nil, { "config", "unset", r.key })
+			Settings.run(state, cx, ev.value, Settings.argv(st, r.run))
 		end
 	elseif ev.ev == "action" and ev.act == "task-run" and type(ev.value) == "string" then
-		local r, page, id = settingsRow(st, ev.value), string.match(ev.value, "@(.+)$"), ev.value
+		local r, page, id = Settings.row(st, ev.value), string.match(ev.value, "@(.+)$"), ev.value
 		if r and page and not r.disabled and not st.taskRuns[id] then
 			local function settle()
 				st.taskRuns[id] = nil
@@ -4515,7 +4545,7 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 		end
 	elseif ev.ev == "activate" and type(ev.item) == "string" then
 		-- a text field: its draft, the caret at its end; a popup choice: its menu
-		local r = settingsRow(st, ev.item)
+		local r = Settings.row(st, ev.item)
 		if r and r.control.k == "text" then
 			local v = if r.draft then st.drafts[ev.item] or "" else r.control.value
 			st.editing = { row = ev.item, draft = v, cursor = u16(v) }
@@ -4524,21 +4554,21 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 		end
 	elseif ev.ev == "change" and type(ev.item) == "string" then
 		st.editing = nil
-		local r = settingsRow(st, ev.item)
+		local r = Settings.row(st, ev.item)
 		if r and r.swaps then
 			-- a task's Trigger or Action: the whole task in one write, then the row it names edits
-			local json = r.swaps[tostring(ev.value)]
+			local argv = r.swaps[tostring(ev.value)]
 			local after = r["then"] and r["then"][tostring(ev.value)]
-			if json then
-				settingsSet(state, cx, ev.item, nil, { "config", "set", r.key, json }, function()
+			if argv then
+				Settings.run(state, cx, ev.item, Settings.argv(st, argv), function()
 					if after then
-						st.editing = { row = after, draft = "", cursor = 0 }
+						st.made, st.editing = after, { row = after.id, draft = "", cursor = 0 }
 					end
 				end)
 			end
 		else
 			-- Reset sends null; a choice's Not set "", which unsets too (the loop reads its default)
-			settingsSet(state, cx, ev.item, if ev.value == nil or ev.value == "" then nil else tostring(ev.value))
+			Settings.set(state, cx, ev.item, if ev.value == nil or ev.value == "" then nil else tostring(ev.value))
 		end
 	else
 		return
@@ -4546,8 +4576,8 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 	cx:render()
 end
 
--- Keys while the settings page shows: a text row's draft while one edits, else the search; Esc cancels the edit,
--- then clears the search, then closes the page.
+-- Keys while the settings page shows: a text row's draft while one edits (Caret.key, one line: a pasted newline is
+-- dropped), else the search; Esc cancels the edit, then clears the search, then closes the page.
 local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
 	local st = state.settings
 	local e = st.editing
@@ -4566,26 +4596,20 @@ local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
 	if e and e.draft == nil then
 		return false -- an open menu: its clicks choose
 	end
-	local texts = { d = if e then e.draft else st.query }
-	local carets = { d = if e then e.cursor else u16(st.query) }
-	local c = carets.d
 	if e and key.name == "enter" then
 		st.editing = nil
 		-- an unset field left empty stays unset (its placeholder is what applies), rather than writing a blank
-		local r = settingsRow(st, e.row)
-		if (r and r.draft) or not (e.draft == "" and r and not r.changed) then
-			settingsSet(state, cx, e.row, e.draft)
+		local r = Settings.row(st, e.row)
+		if r and (r.draft or not (e.draft == "" and not r.changed)) then
+			Settings.set(state, cx, e.row, e.draft)
 		end
 		return true
-	elseif e and (key.name == "left" or key.name == "right") then
-		carets.d = step16(texts.d, c, if key.name == "left" then -1 else 1)
-	elseif e and (key.name == "home" or key.name == "end") then
-		carets.d = if key.name == "home" then 0 else u16(texts.d)
-	elseif key.name == "backspace" then
-		splice(texts, carets, "d", step16(texts.d, c, -1), c, "")
-	elseif key.text and not ((key.meta or key.ctrl) and key.name ~= "paste") then
-		splice(texts, carets, "d", c, c, key.text)
-	else
+	elseif not e and (key.name == "left" or key.name == "right" or key.name == "home" or key.name == "end") then
+		return false -- the search's caret stays at its end
+	end
+	local texts = { d = if e then e.draft else st.query }
+	local carets = { d = if e then e.cursor else nil }
+	if not Caret.key(texts, carets, "d", key) then
 		return false
 	end
 	if e then
@@ -4907,7 +4931,7 @@ tern.block.define("loops", {
 			-- Native editing: Tern's selection typed or deleted over, or the caret placed by a click. An edit
 			-- computed against another text than the draft (len) is stale: dropped.
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
-				splice(state.drafts, state.cursors, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", ev.cursor)
+				Caret.edit(state.drafts, state.cursors, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", not state.oneLine, ev.cursor)
 			end
 		elseif ev.ev == "edit" and ev.id ~= nil and (ev.id == state.cfield or ev.id == state.lfield) then
 			-- the issue sheet's comment draft or Add label field, edited the same way
@@ -5424,20 +5448,9 @@ tern.block.define("loops", {
 				end
 				return true
 			end
-			-- typed text, a paste, Enter and Backspace act at the kept caret (the end until one is placed)
-			if not state.sending[sel] and not ((key.meta or key.ctrl) and key.name ~= "paste") then
-				local d = state.drafts[sel] or ""
-				local c = state.cursors[sel] or u16(d)
-				if key.name == "enter" then
-					splice(state.drafts, state.cursors, sel, c, c, "\n")
-					return true
-				elseif key.name == "backspace" then
-					splice(state.drafts, state.cursors, sel, step16(d, c, -1), c, "")
-					return true
-				elseif key.text then
-					splice(state.drafts, state.cursors, sel, c, c, key.text)
-					return true
-				end
+			-- typed text, a paste, Enter, Backspace and the caret keys act at the kept caret (the end until one is placed)
+			if not state.sending[sel] and Caret.key(state.drafts, state.cursors, sel, key, not state.oneLine) then
+				return true
 			end
 			if key.name ~= "up" and key.name ~= "down" then
 				return false

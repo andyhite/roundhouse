@@ -3,7 +3,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { edited, main as configMain, fromText, leaf, SCHEMA } from "../src/config.js";
+import { edited, main as configMain, fromText, leaf, reportKeys, SCHEMA } from "../src/config.js";
 import { settingsView } from "../src/settings.js";
 import { bashRefusal, mergeConfig } from "../src/core.js";
 import { cli, fixture, gitIn as fakeGit, status } from "./loop-harness.js";
@@ -259,7 +259,31 @@ describe("roundhouse config", () => {
 		expect(["generator", "evaluator"].map((r) => rows.find((x) => x.id === `route.roles.${r}@/r/a`).control.value)).toEqual(["auto", "auto"]);
 		const off = (userRoute) => settingsView({ keys: [] }, [{ dir: "/r/a", name: "a", report: { running: false, keys: keys.map((k) => ({ ...k, userValue: userRoute && k.key === "route.tiers.light" ? "l" : undefined })) } }]).sections.flatMap((s) => s.rows).find((r) => r.id === "route-off@/r/a");
 		// Turn off routing removes the project's route, or sets it null where the user's would apply again
-		expect([off(false).off, off(true).off]).toEqual(["unset", "null"]);
+		expect([off(false).run, off(true).run]).toEqual([["config", "unset", "--project", "route"], ["config", "set", "--project", "route", "null"]]);
+	});
+
+	test("settingsView: each row's write is the whole config argv: a leaf's set and unset, Turn on routing's route, a task's add, swap and remove", () => {
+		const project = { check: "exit 0", tasks: { nightly: { at: "02:00", command: "make" } } };
+		const keys = reportKeys({}, project, mergeConfig(project, {}, { projectFile: ".roundhouse.json", userFile: "config.json" }).config, false);
+		const tasks = [{ name: "nightly", task: project.tasks.nightly, line: "never run" }];
+		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys, tasks } }]);
+		const row = Object.fromEntries(v.sections.flatMap((s) => s.rows).map((r) => [r.id, r]));
+		expect([row["push@/r/a"].set, row["push@/r/a"].unset]).toEqual([["config", "set", "--project", "--text", "push", { value: true }], ["config", "unset", "--project", "push"]]);
+		expect([row["limits.rounds@global"].set, row["limits.rounds@global"].unset]).toEqual([["config", "set", "--user", "--text", "limits.rounds", { value: true }], ["config", "unset", "--user", "limits.rounds"]]);
+		expect(row["tasks.nightly.command@/r/a"].set).toEqual(["config", "set", "--project", "--text", "tasks.nightly.command", { value: true }]);
+		// a draft row writes nothing of its own: Turn on routing writes the three as one route
+		expect([row["route.tiers.light@/r/a"].set, row["route.tiers.light@/r/a"].unset]).toEqual([undefined, undefined]);
+		const on = row["route-on@/r/a"].run;
+		expect(on.slice(0, 4)).toEqual(["config", "set", "--project", "route"]);
+		const drafts = { "route.tiers.light@/r/a": 'l/"m"', "route.tiers.standard@/r/a": "s/m", "route.tiers.heavy@/r/a": "h/m" };
+		const route = on[4].map((p) => (typeof p === "string" ? p : JSON.stringify(drafts[p.draft]))).join("");
+		expect(route).toBe('{"tiers":{"light":"l/\\"m\\"","standard":"s/m","heavy":"h/m"}}');
+		expect(JSON.parse(route)).toEqual({ tiers: { light: 'l/"m"', standard: "s/m", heavy: "h/m" } });
+		expect(row["task-add@/r/a"].run).toEqual(["config", "set", "--project", "--new", ["tasks.", { draft: "task-name@/r/a" }], '{"at":"09:00"}']);
+		expect(row["task-add@/r/a"].then).toEqual({ id: ["tasks.", { draft: "task-name@/r/a" }, ".command@/r/a"], set: ["config", "set", "--project", "--text", ["tasks.", { draft: "task-name@/r/a" }, ".command"], { value: true }] });
+		expect(row["tasks.nightly.action@/r/a"].swaps).toEqual({ issue: ["config", "set", "--project", "tasks.nightly", '{"at":"02:00","issue":{"title":"Task nightly"}}'] });
+		expect(row["tasks.nightly.trigger@/r/a"].swaps).toEqual({ every: ["config", "set", "--project", "tasks.nightly", '{"command":"make","every":3600}'] });
+		expect(row["task-remove.nightly@/r/a"].run).toEqual(["config", "unset", "--project", "tasks.nightly"]);
 	});
 
 	test("set --text reads a settings field's text by the key's schema; a blank check is refused with the loop's message", async () => {

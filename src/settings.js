@@ -15,22 +15,28 @@
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
 // A project's page then has a Project section: its Name row (id `name@<dir>`), the block's display name for it. That is
 //   no config key: host.luau keeps it in its project list (an empty one shows the folder's name, the placeholder).
+// Writes: a row carries the `roundhouse config` argv its action runs, scope flag and route JSON included; host.luau
+// runs it as given (in the page's repo, Global's in HOME) and builds none itself. An argv element is a string, a part,
+// or a list of parts joined into one: a part is a string, { value: true } (the text the row's change carries, as typed)
+// or { draft: <row id> } (that draft row's text, trimmed; JSON-encoded with json: true). A leaf row's `set` is its
+// change (`config set --<scope> --text <key> <value>`, fromText reads it), `unset` its Reset and a choice's Not set.
 // Routing: a route needs all three tiers at once, so a page with no route (none applies there) can't
 // write its leaves one at a time. Its Routing section then holds only those three, as rows marked `draft` whose text the
-// block keeps, and a Turn on routing row (act route-on) whose `needs` are their row ids: the block writes them as one
-// `route` once all three hold something. A page with a route edits each leaf, and its Turn off routing row (act
-// route-off) says how in `off`: "unset" removes the file's route, "null" sets it null where a user route would apply.
-// host.luau sends a row's change as `roundhouse config set --<scope> --text <key> <text>` (fromText reads it), Reset
-// and a choice's Not set as unset. A row is named by its schema label; its hint is the doc line with the keypath after
+// block keeps, and a Turn on routing row (act route-on) whose `needs` are their row ids: once all three hold something
+// the block runs its `run`, the three as one `route`. A page with a route edits each leaf, and its Turn off routing row
+// (act route-off) runs its `run`: unset the file's route, or set it null where a user route would apply.
+// A row is named by its schema label; its hint is the doc line with the keypath after
 // it, so the search (on label and hint) finds a row by either. A choice's options carry the schema's optionLabels; the
 // value stays raw.
 // Tasks (a project's page only: they are project-only): a Tasks section with a New task draft row and Add task (act
-// task-add, its `needs` the name row; `add` the task it writes, `then` the leaf the block edits next), then a section
+// task-add, its `needs` the name row; `run` writes the task, `then` the row the block edits next), then a section
 // per task (main's, then this clone's drafts), titled by its name: its head (act task-run: Run now, `task` its name,
 // `wait` the ms it may take; disabled for a draft, or while a run of it holds it), Trigger and Action choices whose
-// `swaps` are the one write each other option makes (`key` tasks.<name>, `swaps[value]` the whole task as JSON; `then`
+// `swaps` are the one write each other option makes (`swaps[value]` the argv setting the whole task as JSON; `then[value]`
 // the row the block edits after it), the trigger's stepper or HH:MM field, Only if, the action's rows, and Remove (act
-// task-remove, `key` what it unsets, `confirm` the row it shows once pressed, until a second press removes it).
+// task-remove, `run` what it unsets, `confirm` the row it shows once pressed, until a second press removes it).
+// A `then` row is { id, set } (id parts like an argv element's), so the block can edit and write it before the read
+// that draws it.
 import { basename } from "node:path";
 
 const SECTIONS = [
@@ -50,6 +56,9 @@ const ROUTE_NEEDS = /^route\.tiers\./;
 const RESTART = "Running loops read settings when they start";
 // Steppers whose unit is too small to step by one.
 const STEPS = { "ask.timeoutSeconds": 60 };
+const scope = (page) => (page === "global" ? "--user" : "--project");
+// A leaf row's writes (see the header).
+const writes = (page, key) => ({ set: ["config", "set", scope(page), "--text", key, { value: true }], unset: ["config", "unset", scope(page), key] });
 
 const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") || "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const hint = (k) => `${k.doc} (${k.key})`;
@@ -75,16 +84,19 @@ export function control(k, set, inherited) {
 
 // The models a route replaces: with one, every role launches on a tier (a failed judgment on the standard one).
 const ROLE_MODELS = /^model\.(default|generator|evaluator)$/;
-// A page's sections. off: how its Turn off routing removes the route (see the header). A routed page leaves out the
-// role models, which nothing it launches runs.
+// A page's sections. off: how its Turn off routing removes the route, "unset" or "null" (see the header). A routed page
+// leaves out the role models, which nothing it launches runs.
 function rows(page, keys, row, off) {
 	const routed = keys.find((k) => k.key === "route.tiers.light")?.value != null;
 	return SECTIONS.map(([id, title, has]) => {
 		let list = keys.filter((k) => has(k.key) && !(routed && ROLE_MODELS.test(k.key))).map(row);
-		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", off, control: { k: "action", act: "route-off", label: "Turn off" } });
+		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", run: off === "null" ? ["config", "set", scope(page), "route", "null"] : ["config", "unset", scope(page), "route"], control: { k: "action", act: "route-off", label: "Turn off" } });
 		else if (id === "routing") {
-			list = keys.filter((k) => ROUTE_NEEDS.test(k.key)).map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));
-			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the three tier models together, as one route.", needs: list.map((r) => r.id), control: { k: "action", act: "route-on", label: "Turn on" } });
+			const tiers = keys.filter((k) => ROUTE_NEEDS.test(k.key));
+			list = tiers.map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));
+			// the route as JSON, each tier its draft's text, in the order a person reads them
+			const route = ['{"tiers":{', ...tiers.flatMap((k, i) => [`${i ? "," : ""}${JSON.stringify(k.key.replace(ROUTE_NEEDS, ""))}:`, { draft: `${k.key}@${page}`, json: true }]), "}}"];
+			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the three tier models together, as one route.", needs: list.map((r) => r.id), run: ["config", "set", scope(page), "route", route], control: { k: "action", act: "route-on", label: "Turn on" } });
 		}
 		return { id: `${id}@${page}`, title, page, rows: list };
 	}).filter((s) => s.rows.length);
@@ -97,16 +109,17 @@ function taskSections(dir, keys, tasks) {
 	const name = `task-name@${dir}`;
 	const out = [{ id: `tasks@${dir}`, title: "Tasks", page: dir, rows: [
 		{ id: name, label: "New task", hint: `Its name: lowercase letters, digits and -. ${RESTART} (tasks too); Run now runs a task as the file has it now.`, draft: true, control: { k: "text", value: "", mono: true, placeholder: "Name" } },
-		{ id: `task-add@${dir}`, label: "Add task", hint: "Adds it daily at 09:00, running the command you type next (kept in this clone until it is in).", needs: [name], add: JSON.stringify({ at: "09:00" }), then: "command", control: { k: "action", act: "task-add", label: "Add task" } },
+		{ id: `task-add@${dir}`, label: "Add task", hint: "Adds it daily at 09:00, running the command you type next (kept in this clone until it is in).", needs: [name], run: ["config", "set", "--project", "--new", ["tasks.", { draft: name }], JSON.stringify({ at: "09:00" })],
+			then: { id: ["tasks.", { draft: name }, `.command@${dir}`], set: ["config", "set", "--project", "--text", ["tasks.", { draft: name }, ".command"], { value: true }] }, control: { k: "action", act: "task-add", label: "Add task" } },
 	] }];
 	const priority = keys.find((x) => x.key === "intake.defaultPriority")?.value ?? 2;
 	for (const t of tasks ?? []) {
 		const n = t.name, task = isObject(t.task) ? t.task : {}, key = `tasks.${n}`, issue = isObject(task.issue) ? task.issue : {};
 		const k = (l) => keys.find((x) => x.key === `${key}.${l}`);
 		const id = (l) => `${key}.${l}@${dir}`;
-		const field = (l, control) => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
-		// the whole task with drop's keys gone and add's set: a choice's one write
-		const swap = (drop, add) => JSON.stringify({ ...Object.fromEntries(Object.entries(task).filter(([x]) => !drop.includes(x))), ...add });
+		const field = (l, control) => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...writes(dir, `${key}.${l}`), ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
+		// the argv writing the whole task with drop's keys gone and add's set: a choice's one write
+		const swap = (drop, add) => ["config", "set", "--project", key, JSON.stringify({ ...Object.fromEntries(Object.entries(task).filter(([x]) => !drop.includes(x))), ...add })];
 		const trigger = "every" in task ? "every" : "at", action = "issue" in task ? "issue" : "command";
 		const needs = [!("every" in task || "at" in task) && "a trigger", !("command" in task || "issue" in task) && "an action"].filter(Boolean);
 		const rows = [
@@ -114,14 +127,14 @@ function taskSections(dir, keys, tasks) {
 				hint: t.draft ? `Kept in this clone until it has ${needs.join(" and ") || "what it lacks"}; then it is written to main.` : "Its last run and when it is next due. Run now runs it as the file has it, loop running or not.",
 				...(t.draft ? { disabled: "A draft can't run yet." } : t.running && { disabled: "Running now: the loop's run, or another roundhouse task run." }),
 				control: { k: "action", act: "task-run", label: "Run now" } },
-			{ id: id("trigger"), label: "Trigger", hint: `Every N seconds, or once a day at a local time (${key}.every or ${key}.at).`, key,
+			{ id: id("trigger"), label: "Trigger", hint: `Every N seconds, or once a day at a local time (${key}.every or ${key}.at).`,
 				swaps: trigger === "every" ? { at: swap(["every"], { at: "09:00" }) } : { every: swap(["at"], { every: 3600 }) },
 				control: { k: "choice", style: "segmented", value: trigger, options: [{ value: "every", label: "Every" }, { value: "at", label: "Daily at" }] } },
 			trigger === "every" ? field("every", { k: "number", value: task.every, min: 60, step: 60, unit: "s" }) : field("at", { k: "text", value: text(task.at), mono: true, placeholder: "HH:MM" }),
 			field("if", { k: "text", value: text(task.if), mono: true, placeholder: "Always runs" }),
-			{ id: id("action"), label: "Action", hint: `Run a command, or file an issue for an agent (${key}.command or ${key}.issue).`, key,
+			{ id: id("action"), label: "Action", hint: `Run a command, or file an issue for an agent (${key}.command or ${key}.issue).`,
 				swaps: action === "command" ? { issue: swap(["command", "worktree", "timeout"], { issue: { title: `Task ${n}` } }) } : { command: swap(["issue"], t.draft ? {} : { command: "true" }) },
-				then: action === "command" ? { issue: id("issue.title") } : { command: id("command") },
+				then: action === "command" ? { issue: { id: id("issue.title"), set: writes(dir, `${key}.issue.title`).set } } : { command: { id: id("command"), set: writes(dir, `${key}.command`).set } },
 				control: { k: "choice", style: "segmented", value: action, options: [{ value: "command", label: "Command" }, { value: "issue", label: "Issue" }] } },
 			...(action === "command" ? [
 				field("command", { k: "text", value: text(task.command), mono: true, placeholder: "Not set" }),
@@ -133,7 +146,7 @@ function taskSections(dir, keys, tasks) {
 				field("issue.priority", { k: "number", value: issue.priority ?? priority, min: 0, max: 4 }),
 				field("issue.labels", { k: "text", value: text(issue.labels), placeholder: "None (comma-separated)" }),
 			]),
-			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse.json.`, key,
+			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse.json.`, run: ["config", "unset", "--project", key],
 				confirm: { label: `Remove ${n}?`, hint: "Press Remove again to remove it; Esc keeps it.", button: "Remove" },
 				control: { k: "action", act: "task-remove", label: "Remove…" } },
 		];
@@ -152,7 +165,7 @@ export function settingsView(user, projects) {
 		sections.push({ id: "applying@global", title: "Applying", page: "global", rows: [{ id: "restart-all@global", label: "Restart all", hint: `Restarts ${running.map((p) => p.name).join(", ")}.`, control: { k: "action", act: "restart-all", label: "Restart all" } }] });
 	}
 	sections.push(...rows("global", user.keys, (k) => ({
-		id: `${k.key}@global`, label: k.label, hint: hint(k),
+		id: `${k.key}@global`, label: k.label, hint: hint(k), ...writes("global", k.key),
 		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
 		control: control(k, k.userValue, fallback(user.keys, k, k.default)),
 	}), "unset"));
@@ -172,7 +185,7 @@ export function settingsView(user, projects) {
 			changed: p.label !== undefined, defaultLabel: `Folder: ${basename(p.dir)}`, control: { k: "text", value: p.label ?? "", placeholder: basename(p.dir) } }] });
 		const userRoute = keys.find((k) => k.key === "route.tiers.light")?.userValue != null;
 		sections.push(...rows(p.dir, keys, (k) => ({
-			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k),
+			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k), ...writes(p.dir, k.key),
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
 			control: control(k, k.projectValue, fallback(keys, k, k.user && k.userValue !== undefined ? k.userValue : k.default)),
