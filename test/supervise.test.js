@@ -31,7 +31,7 @@ test("the fifth fast silent exit in a row is failed and saved as the start error
 	}
 	expect(delays).toEqual([1_000, 2_000, 4_000, 8_000]);
 	const failed = await ask({ exit: exit(200, { status: 137 }), backoff, quick });
-	expect(failed).toEqual({ dir, act: "failed", error: "exited 137 after 0.2 s with no output, 5 times in a row" });
+	expect(failed).toEqual({ dir, ...gaveUp("exited 137 after 0.2 s with no output, 5 times in a row") });
 	expect(JSON.parse(await Bun.file(join(dir, ".git/roundhouse/start-error.json")).text())).toEqual({ at: NOW, error: failed.error });
 
 	// a healthy run between them (or the Start that clears the plugin's count) starts it again, from a launch after the saved error
@@ -45,6 +45,40 @@ const NOW = 1_800_000_000_000;
 const projects = (w, list, deps = {}) => w.main(main, ["supervise", "--projects", JSON.stringify(list)], { now: () => NOW, ...deps });
 const answers = async (w, list, deps) => { const r = await projects(w, list, deps); expect([r.code, r.err]).toEqual([0, ""]); return JSON.parse(r.out); };
 const ternCalls = (w) => w.calls.filter((c) => c.cmd[0] === "tern").length;
+// bookkeeping()'s parts of an answer: what the plugin keeps with nothing kept before; a retry's (since `since`); a launch
+// now; a stop for good, its error logged
+const KEPT = { backoff: 0, quick: 0 };
+const retried = (since = NOW) => ({ ...KEPT, retrying: since });
+const launched = (backoff = 0, quick = 0) => ({ set: { since: NOW, pid: false }, keep: { backoff, quick }, launch: true });
+const gaveUp = (error) => ({ act: "failed", error, set: { run: false }, keep: {}, warn: error });
+
+test("what the plugin applies, round after round: a crash waits its delay, then launches and sets since; a retry keeps the launch time; a clean stop clears run", async () => {
+	const w = repoWorld({ prefix: "roundhouse-supervise-" });
+	const dir = w.repo(join(w.base, "alpha")).dir;
+	// one round at clock t, the plugin's ask carrying the last answer's keep, as host.luau sends it
+	const round = async (t, p, keep = {}) => (await answers(w, [{ dir, slots: 2, session: "s", own: false, since: NOW - 5_000, ...p, ...keep }], { now: () => t, alive: () => false })).projects[0];
+	const crash = { status: 137, ms: 5_000, stderr: "", timedOut: false };
+	const args = ["run", "--session", "s", "--slots", "2"];
+
+	// a crash: the first answer sets when it may launch and a round then; nothing is set on the entry yet
+	const waits = await round(NOW, { exit: crash });
+	expect(waits).toEqual({ dir, act: "start", delay: 1_000, quick: 1, args, keep: { backoff: 0, quick: 0, due: NOW + 1_000 }, wake: 1_000 });
+	// asked again before it's due (a backstop round): it still waits, with no second wake
+	expect(await round(NOW + 500, { exit: crash }, waits.keep)).toEqual({ dir, act: "start", delay: 1_000, quick: 1, args, keep: waits.keep });
+	// a retry meanwhile (git timed out) keeps the launch time and counts how long it has retried
+	let slowGit = true;
+	w.override((cmd) => (slowGit && cmd[0] === "git" ? answer(1, "", "", { timedOut: true }) : undefined));
+	const retry = await round(NOW + 600, { exit: crash }, waits.keep);
+	expect(retry).toEqual({ dir, act: "retry", error: `git rev-parse in ${dir} failed: git exited 1`, keep: { ...waits.keep, retrying: NOW + 600 } });
+	expect((await round(NOW + 700, { exit: crash }, retry.keep)).keep.retrying).toBe(NOW + 600);
+	slowGit = false;
+	// due: launch now, the entry's since set and its pid cleared; the delay waited is the backoff kept, the count too
+	expect(await round(NOW + 1_000, { exit: crash }, retry.keep)).toEqual({ dir, act: "start", delay: 1_000, quick: 1, args,
+		set: { since: NOW + 1_000, pid: false }, keep: { backoff: 1_000, quick: 1 }, launch: true });
+
+	// a clean stop (exit 0): the entry stops being kept running, and nothing is kept for a next launch
+	expect(await round(NOW, { exit: { ...crash, status: 0 } }, { backoff: 1_000, quick: 1 })).toEqual({ dir, act: "stopped", set: { run: false }, keep: {} });
+});
 
 test("a bad invocation exits 2 with the usage and prints no answer", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
@@ -61,9 +95,9 @@ test("no projects is an empty answer stamped with the clock; an entry with no di
 	const dir = w.repo(join(w.base, "alpha")).dir;
 	const out = await answers(w, [{ slots: 2 }, null, { dir, slots: 2, session: "S", own: false, since: null }]);
 	expect(out.projects).toEqual([
-		{ dir: null, act: "retry", error: `a project entry without a dir: ${JSON.stringify({ slots: 2 })}` },
-		{ dir: null, act: "retry", error: "a project entry without a dir: null" },
-		{ dir, act: "start", delay: 0, args: ["run", "--session", "S", "--slots", "2"] },
+		{ dir: null, act: "retry", error: `a project entry without a dir: ${JSON.stringify({ slots: 2 })}`, keep: retried() },
+		{ dir: null, act: "retry", error: "a project entry without a dir: null", keep: retried() },
+		{ dir, act: "start", delay: 0, args: ["run", "--session", "S", "--slots", "2"], ...launched() },
 	]);
 });
 
@@ -74,14 +108,14 @@ test("a git that can't say where the state is: a missing folder or a non-reposit
 		[shaky]: answer(128, "", "fatal: detected dubious ownership in repository"), [slow]: answer(1, "", "", { timedOut: true }) };
 	w.override((cmd, opts) => (cmd[0] === "git" ? fail[opts.cwd] : undefined));
 	const ask = async (dir, p = {}) => (await answers(w, [{ dir, slots: 2, own: false, since: null, ...p }])).projects[0];
-	expect(await ask(gone)).toEqual({ dir: gone, act: "failed", error: `${gone} isn't a git checkout: fatal: cannot change directory` });
+	expect(await ask(gone)).toEqual({ dir: gone, ...gaveUp(`${gone} isn't a git checkout: fatal: cannot change directory`) });
 	expect(await ask(plain)).toMatchObject({ act: "failed", error: expect.stringContaining("isn't a git checkout: fatal: not a git repository") });
 	// dubious ownership never goes away by asking again, but a busy index does: it has to last RETRY_MS
 	const error = `git rev-parse in ${shaky} failed: fatal: detected dubious ownership in repository`;
-	expect(await ask(shaky)).toEqual({ dir: shaky, act: "retry", error });
-	expect(await ask(shaky, { retrying: NOW - 59_999 })).toEqual({ dir: shaky, act: "retry", error });
-	expect(await ask(shaky, { retrying: NOW - 60_000 })).toEqual({ dir: shaky, act: "failed", error });
-	expect(await ask(slow, { retrying: NOW - 3_600_000 })).toEqual({ dir: slow, act: "retry", error: `git rev-parse in ${slow} failed: git exited 1` });
+	expect(await ask(shaky)).toEqual({ dir: shaky, act: "retry", error, keep: retried() });
+	expect(await ask(shaky, { retrying: NOW - 59_999 })).toEqual({ dir: shaky, act: "retry", error, keep: retried(NOW - 59_999) });
+	expect(await ask(shaky, { retrying: NOW - 60_000 })).toEqual({ dir: shaky, ...gaveUp(error) });
+	expect(await ask(slow, { retrying: NOW - 3_600_000 })).toEqual({ dir: slow, act: "retry", error: `git rev-parse in ${slow} failed: git exited 1`, keep: retried(NOW - 3_600_000) });
 });
 
 test("a start runs in the entry's session; else in the Tern session holding a pane in the repo, else one named after the folder; Tern is asked once and only for a start", async () => {
@@ -119,10 +153,10 @@ test("a start with Tern's sessions unreadable is a retry, not a start in the wro
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir;
 	const entry = (dir, p = {}) => ({ dir, own: false, since: null, ...p });
-	const unreadable = { act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
+	const unreadable = { act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)", keep: retried() };
 	w.tern = null; // tern inspect fails
 	expect((await answers(w, [entry(a), entry(b, { session: "kept" })])).projects).toEqual([
-		{ dir: a, ...unreadable }, { dir: b, act: "start", delay: 0, args: ["run", "--session", "kept", "--slots", "2"] },
+		{ dir: a, ...unreadable }, { dir: b, act: "start", delay: 0, args: ["run", "--session", "kept", "--slots", "2"], ...launched() },
 	]);
 	w.tern = { sessions: "none" }; // an answer out of shape
 	expect((await answers(w, [entry(a)])).projects).toEqual([{ dir: a, ...unreadable }]);
@@ -136,13 +170,13 @@ test("a loop holding the lock is running (or restarting, when it's the one a Res
 	w.calls.length = 0; // that start asked Tern for its session
 	mkdirSync(join(state, "loop.lock"), { recursive: true });
 	writeFileSync(join(state, "loop.lock/owner.json"), JSON.stringify({ pid: 4242, protocol: 2, token: "t" }));
-	expect(await ask()).toEqual({ dir: r.dir, act: "running" });
-	expect(await ask({ restart: 4242 })).toEqual({ dir: r.dir, act: "restarting" });
-	expect(await ask({ restart: 4243 })).toEqual({ dir: r.dir, act: "running" });
+	expect(await ask()).toEqual({ dir: r.dir, act: "running", keep: KEPT });
+	expect(await ask({ restart: 4242 })).toEqual({ dir: r.dir, act: "restarting", keep: KEPT });
+	expect(await ask({ restart: 4243 })).toEqual({ dir: r.dir, act: "running", keep: KEPT, set: { restart: false } }); // another loop holds the lock: the restart is done
 	expect(ternCalls(w)).toBe(0); // no start asked, so no Tern
 	// the lock's pid is gone: the loop isn't running
 	writeFileSync(join(state, "stopped.json"), JSON.stringify({ at: NOW - 1_000, how: "drained" }));
-	expect(await ask({}, { alive: () => false })).toEqual({ dir: r.dir, act: "stopped" });
+	expect(await ask({}, { alive: () => false })).toEqual({ dir: r.dir, act: "stopped", set: { run: false }, keep: {} });
 	expect(await ask({ since: NOW }, { alive: () => false })).toMatchObject({ act: "start" }); // a stop from before this launch counts for nothing
 });
 
@@ -157,9 +191,9 @@ test("a retryable start error (a probe's timeout, connection error or 5xx) is st
 		return (await answers(w, [{ dir: r.dir, slots: 2, session: "s", own: false, since: NOW - 5_000, exit: exit(error), backoff }], { alive: () => false })).projects[0];
 	};
 	const probe = "Model a/b (generator) failed its startup probe: no answer within 60 s";
-	expect(await ask(probe, true, 0)).toEqual({ dir: r.dir, act: "start", delay: 1_000, args: ["run", "--session", "s", "--slots", "2"] });
+	expect(await ask(probe, true, 0)).toEqual({ dir: r.dir, act: "start", delay: 1_000, args: ["run", "--session", "s", "--slots", "2"], keep: { ...KEPT, due: NOW + 1_000 }, wake: 1_000 });
 	expect(await ask(probe, true, 2_000)).toMatchObject({ act: "start", delay: 4_000 });
 	expect(await ask(probe, true, 60_000)).toMatchObject({ act: "start", delay: 60_000 });
 	const config = ".roundhouse.json: check must be a command";
-	expect(await ask(config, false, 2_000)).toEqual({ dir: r.dir, act: "failed", error: config });
+	expect(await ask(config, false, 2_000)).toEqual({ dir: r.dir, ...gaveUp(config) });
 });

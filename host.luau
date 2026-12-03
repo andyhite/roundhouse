@@ -431,16 +431,17 @@ end
 -- ── keeping loops running ──────────────────────────────────────────────────────────────────────
 -- A listed project's kv entry has run = true from Start until a stop: Stop or Stop now from the block, or
 -- `roundhouse supervise` finding the loop stopped or failed at startup. While any has it, this
--- asks `roundhouse supervise` (src/supervise.js; the rule is supervision() in src/core.js, where bun test
--- covers it) what to do about each, and starts `bun <the plugin's bin/roundhouse> run --session S --slots N`
--- in the main checkout when it says start, waiting the delay it gives. A loop that's already running (its
+-- asks `roundhouse supervise` (src/supervise.js; the rules are supervision() and bookkeeping() in src/core.js, where bun
+-- test covers them) what to do about each, and applies its answer: the kv entry's fields it sets, what it keeps for the
+-- project (sent back with the next ask), a round when a start falls due, and a launch of
+-- `bun <the plugin's bin/roundhouse> run --session S --slots N` in the main checkout. A loop that's already running (its
 -- lock's owner lives: one this VM started, one an earlier load of the plugin or daemon left running, or one
 -- started by hand) is adopted: watched through its lock, never started twice. The entry's `since` is when
 -- its loop was last launched, or first adopted (supervise's clock), so a loop that stops after it, a reload in between or not, isn't
 -- taken for a crash. The loop is a tern.process.spawn child, never stopped by this VM going away; the entry's `pid` is
 -- that child's, so a loop that ends after a reload (Tern reports that as a process_exit event, its exit callback having
 -- gone with the old VM) is matched to its project and reaches supervise with its status and stderr, as one this VM
--- watched does. What only this VM can know (its process while it runs, the backoff) is lost on reload.
+-- watched does. What only this VM can know (its process while it runs, what supervise asked it to keep) is lost on reload.
 -- Supervise rounds come every SUPERVISE_MS, the backstop for a loop this VM didn't start, and at once when a loop
 -- this VM started exits or a start's delay falls due.
 local SUPERVISE_MS = 10000 * SCALE
@@ -448,10 +449,7 @@ local pollNow: () -> () -- below: a loop launched or exited changes what the blo
 local STDERR_KEEP = 4000 -- bytes of a loop's stderr kept for supervise
 local procs: { [string]: boolean } = {} -- dirs whose loop process this VM started and that still runs
 local exits: { [string]: any } = {} -- how that process ended ({ status, ms, stderr, timedOut }), until the next launch
-local backoff: { [string]: number } = {} -- the delay its last restart waited
-local quick: { [string]: number } = {} -- fast silent exits in a row up to its last launch (supervise's `quick`)
-local due: { [string]: number } = {} -- tern.now() at which a start supervise answered may launch
-local retrying: { [string]: number } = {} -- supervise's `now` on the first of an unbroken run of retry answers
+local books: { [string]: any } = {} -- the last answer's keep (backoff, quick, due, retrying), sent with the next ask
 local supervising = false
 local again = false -- a round was asked for while one ran: run it once that one's answer is in
 local supervise: () -> ()
@@ -542,13 +540,9 @@ local function moveProject(state: any, dir: string, to: number): boolean
 	return true
 end
 
-local function launch(p: any, args: { string }, since: number, delay: number, fast: number)
+local function launch(p: any, args: { string })
 	local dir, started = p.path, tern.now()
-	-- the entry first: when kv can't take it, nothing is marked launched and the next round tries again
-	if not pcall(setEntry, dir, { since = since, pid = false }) then
-		return
-	end
-	procs[dir], exits[dir], due[dir], backoff[dir], quick[dir] = true, nil, nil, delay, fast
+	procs[dir], exits[dir] = true, nil
 	for cx in blocks do -- its card stops offering Cancel start now, not a poll later
 		cx:render()
 	end
@@ -602,7 +596,11 @@ function supervise()
 	local ask, restarts = {}, {}
 	for _, p in want do
 		restarts[p.path] = p.restart or false
-		table.insert(ask, { dir = p.path, slots = p.slots, session = p.session, own = procs[p.path] == true, exit = exits[p.path], since = p.since, backoff = backoff[p.path] or 0, quick = quick[p.path] or 0, retrying = retrying[p.path], restart = p.restart })
+		local a = { dir = p.path, slots = p.slots, session = p.session, own = procs[p.path] == true, exit = exits[p.path], since = p.since, restart = p.restart }
+		for k, v in books[p.path] or {} do
+			a[k] = v
+		end
+		table.insert(ask, a)
 	end
 	local ok = pcall(roundhouse, { "supervise", "--projects", tern.json.encode(ask) }, tern.plugin.dir, 15000, function(r)
 		supervising = false
@@ -624,29 +622,19 @@ function supervise()
 			if not p or (p.restart or false) ~= restarts[d.dir] then
 				continue -- stopped from the block meanwhile, or restarted: this answer is about the loop before
 			end
-			retrying[d.dir] = if d.act == "retry" then retrying[d.dir] or answer.now else nil
-			if p.restart and d.act ~= "restarting" and d.act ~= "retry" then
-				setEntry(d.dir, { restart = false }) -- the detached loop is gone (or another holds the lock): the restart is done
+			if d.warn then
+				tern.log.warn(`roundhouse: {d.dir}: {d.warn}`)
 			end
-			if d.act == "stopped" or d.act == "failed" then
-				if d.error then
-					tern.log.warn(`roundhouse: {d.dir}: {d.error}`)
-				end
-				setEntry(d.dir, { run = false })
-				exits[d.dir], due[d.dir], backoff[d.dir], quick[d.dir] = nil, nil, nil, nil
-			elseif d.act == "start" then
-				if not due[d.dir] and d.delay > 0 then
-					tern.timer(d.delay, supervise) -- when it falls due, not a backstop round later
-				end
-				due[d.dir] = due[d.dir] or tern.now() + d.delay
-				if tern.now() >= due[d.dir] then
-					launch(p, d.args, answer.now, d.delay, d.quick or 0)
-				end
-			elseif d.act ~= "retry" and d.act ~= "restarting" then -- retry: git couldn't answer this round; keep everything, ask again next round. restarting: the detached loop is still going
-				due[d.dir] = nil
-				if d.act == "running" and p.since == nil then
-					setEntry(d.dir, { since = answer.now }) -- adopted before any launch: a stop from now on is a stop
-				end
+			-- the entry first: when kv can't take it, nothing else applies and the next round asks again
+			if d.set and not pcall(setEntry, d.dir, d.set) then
+				continue
+			end
+			books[d.dir] = d.keep
+			if d.wake then
+				tern.timer(d.wake, supervise) -- when the start falls due, not a backstop round later
+			end
+			if d.launch then
+				launch(p, d.args)
 			end
 		end
 	end)
@@ -666,7 +654,7 @@ tern.timer(500, superviseTick)
 -- for to go (supervision's restarting). Start clears both: supervise picks the session, as for a first start.
 local function keepRunning(dir: string, slots: number, session: string?, restart: number?)
 	setEntry(dir, { slots = slots, run = true, since = false, session = session or false, restart = restart or false })
-	exits[dir], backoff[dir], quick[dir], due[dir] = nil, nil, nil, nil
+	exits[dir], books[dir] = nil, nil
 	supervise()
 end
 
@@ -1227,7 +1215,7 @@ local function remove(cx: BlockCx, dir: string)
 		cx:toast("error", "Can't remove that project", errorLine(why))
 		return
 	end
-	exits[dir], due[dir], backoff[dir], quick[dir], retrying[dir], kept[dir], lives[dir] = nil, nil, nil, nil, nil, nil, nil
+	exits[dir], books[dir], kept[dir], lives[dir] = nil, nil, nil, nil
 	for _, st in blocks do
 		st.setups[dir], st.starts[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil
 		if st.all then
@@ -3060,7 +3048,7 @@ local function hint(state: any): any
 	local picked = sel and state.data.targets[sel]
 	local field = sel and (isQuestion(sel) or answering(state))
 	local row = not field and Issues.row(state, sel)
-	local list = if field then (if picked and picked.proposal and not picked.question then keys.proposal else keys.field) elseif row and state.view == "board" and keys.board then keys.board[state.scope] elseif row and keys.issues then keys.issues[state.scope] else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
+	local list = if field then keys[picked and picked.inbox and picked.inbox.keys or "field"] elseif row and state.view == "board" and keys.board then keys.board[state.scope] elseif row and keys.issues then keys.issues[state.scope] else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
 	for i, k in list do
 		add(k)
 		if i == 1 and row and row.kids > 0 and state.view == "issues" then
@@ -3176,7 +3164,11 @@ local function detailCard(state: any, asking: any): any
 	elseif t.plan then -- a tracker ticket's mirror: an agent to plan it into issues
 		table.insert(body, tern.ui.node("row", { key = "plan", gap = "sm" }, { tern.ui.button("Plan with agent", { key = "plan", icon = "app-omp", size = "sm", actions = { click = "plan" } }) }))
 	end
-	table.insert(body, tern.ui.kv(d.facts))
+	local facts = {} -- [label, spans] rows (a session's carry its sheet slot third, which the kv leaves out)
+	for _, f in d.facts do
+		table.insert(facts, { f[1], f[2] })
+	end
+	table.insert(body, tern.ui.kv(facts))
 	if d.agent then
 		local agent = table.clone(d.agent)
 		agent.key = "agent"
@@ -3209,37 +3201,27 @@ local function sessionSheet(state: any, asking: any): any
 	end
 	local d = t.detail
 	local live = t.pane ~= nil
-	-- its head (pageHead): the issue's title, under it the project and role (towerView's meta), its state and its model
-	-- (when known); then Started and Cost as a stats strip ("—" for an unknown one), and the rest of its facts
-	-- (Worktree, issue spend) as a kv
+	-- its head (pageHead): the issue's title, under it towerView's sub (project and role, its state, its model when known),
+	-- toned as its state; then its facts by their slot: tiles as a stats strip ("—" for an unknown one), kv as a kv (a
+	-- head fact is what the head already says)
 	local title = trim(if type(d.head) == "table" and d.head[2] then d.head[2].t else t.id)
-	local inHead = { State = true, Model = true, Project = true, Role = true }
-	local tiles, rest, now, model = {}, {}, nil, nil -- now: the State fact's span (its text and tone); model: the Model's
+	local tiles, rest = {}, {}
 	for _, f in d.facts do
-		local label, spans = f[1], f[2]
-		if label == "State" then
-			now = spans[1]
-		elseif label == "Model" and spans[1] and spans[1].s ~= "muted" then
-			model = spans[1].t
-		end
-		if label == "Started" or label == "Cost" then
+		local label, spans, slot = f[1], f[2], f[3]
+		if slot == "tile" then
 			local unknown = spans[1] and spans[1].s == "muted"
 			table.insert(tiles, { label = label, value = if unknown then "—" else spans, sub = if unknown then spans else nil })
-		elseif not inHead[label] then
-			table.insert(rest, f)
+		elseif slot == "kv" then
+			table.insert(rest, { label, spans })
 		end
 	end
-	local sub = { tern.ui.span(d.meta or "", "muted") }
-	if now then
-		table.insert(sub, tern.ui.span(" · ", "muted"))
-		table.insert(sub, tern.ui.span(now.t, now.s))
-	end
-	if model then
-		table.insert(sub, tern.ui.span(" · " .. model, "muted"))
+	local sub = {}
+	for _, s in d.sub or {} do
+		table.insert(sub, tern.ui.span(s.t, s.s))
 	end
 	local body = {
 		tern.ui.button("", { key = "close", icon = "x", size = "sm", variant = "quiet", title = "Close", keys = { "esc" }, actions = { click = "sheet-close" } }),
-		pageHead("head", "terminal", now and now.s, title, nil, sub, {}),
+		pageHead("head", "terminal", d.tone, title, nil, sub, {}),
 		tern.ui.node("stats", { key = "stats", items = tiles }),
 	}
 	if #rest > 0 then
@@ -3644,15 +3626,16 @@ end
 -- `questions` of its options (one click picks one; its consequence under it, the recommended one marked) with a Something
 -- else… field, the draft, and its own submit is Reply; any other question a reply field. A proposal adds its files,
 -- branch and author, its diff, and a reason field (Reject's). Under them, the error of a failed send, then the answer's
--- actions, when it has any: Reject and Approve (⌘↵ while no question asks), Reply (⌘↵).
+-- actions (towerView's target inbox: which, their labels and which is primary, the field's placeholder and the line when
+-- nothing was asked); this adds only each one's disabled, while what it sends is blank.
 -- Anything else (an alert, a blocked run) is its card as Sessions shows it.
 local function inboxDetail(state: any, row: any): any
 	local t = state.data.targets[row.id]
 	local it, key = row.item, row.id
-	if not t or (it.filter ~= "questions" and it.filter ~= "proposals") then
+	if not t or not t.inbox then
 		return detailCard(state, answering(state))
 	end
-	local p, q = t.proposal, t.ask
+	local p, q, inbox = t.proposal, t.ask, t.inbox
 	local draft = state.drafts[key] or ""
 	-- its head (pageHead): the kind's icon and tone, the issue's title, then kind · id · project, role and age; Open session
 	-- and Unblock with agent (Walk me through all N) at its right, the answers' buttons staying under the form
@@ -3678,8 +3661,8 @@ local function inboxDetail(state: any, row: any): any
 		table.insert(nodes, tern.ui.node("message", { key = "message", author = it.author or t.id, time = if it.value ~= "" then it.value .. " ago" else nil }, {
 			tern.ui.node("md", { text = it.body, run = false }),
 		}))
-	elseif not p then
-		table.insert(nodes, tern.ui.text(tern.ui.span(if t.pane then "It said nothing before waiting: its tab has the whole conversation." else "No question asked", "muted")))
+	elseif inbox.empty then
+		table.insert(nodes, tern.ui.text(tern.ui.span(inbox.empty, "muted")))
 	end
 	if t.said then
 		table.insert(nodes, tern.ui.text(tern.ui.span(t.said, "muted")))
@@ -3716,23 +3699,19 @@ local function inboxDetail(state: any, row: any): any
 		}))
 		table.insert(nodes, tern.ui.card({ tern.ui.span(table.concat(p.files, ", "), "path") }, { tern.ui.node("diff", { key = "diff", text = p.diff, path = p.files[1] }) }, { key = "diff" }))
 	end
-	if not q then
-		table.insert(nodes, tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), maxLines = 8,
-			placeholder = if p and not t.question then `Reason for rejecting {t.id}'s proposal` elseif t.pane then `Answer {t.id}'s agent` else `Reply to {t.id}` }))
+	if inbox.placeholder then
+		table.insert(nodes, tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), maxLines = 8, placeholder = inbox.placeholder }))
 	end
 	if state.failed[key] then
 		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
 	end
 	local busy, lead = state.sending[key] ~= nil, primary(state) == "send"
 	local acts = {}
-	if p then
-		table.insert(acts, tern.ui.button("Reject", { key = "reject", variant = "danger", busy = busy, disabled = if trim(draft) == "" then "Type the reason first" else nil, actions = { click = "reject=" .. key } }))
-		table.insert(acts, tern.ui.button("Approve", { key = "approve", variant = if lead and not t.question then "primary" else "default", busy = busy,
-			keys = if t.question then nil else { "cmd", "enter" }, actions = { click = "approve=" .. key } }))
-	end
-	if not q and (t.question or not p) then
-		table.insert(acts, tern.ui.button("Reply", { key = "reply", variant = if lead then "primary" else "default", busy = busy, keys = { "cmd", "enter" },
-			disabled = if trim(if t.pane then draft else replyText(state, t, key)) == "" then "Type a reply first" else nil, actions = { click = "send=" .. key } }))
+	for _, b in inbox.buttons do
+		-- Reply sends replyText (a structured question's pick too); Reject, the reason typed
+		local blank = trim(if b.act == "send" then replyText(state, t, key) else draft) == ""
+		table.insert(acts, tern.ui.button(b.label, { key = b.key, variant = if b.primary and lead then "primary" else b.variant, busy = busy, keys = b.keys,
+			disabled = if b.needs and blank then b.needs else nil, actions = { click = `{b.act}={key}` } }))
 	end
 	if #acts > 0 then
 		table.insert(nodes, tern.ui.node("row", { key = "acts", gap = "sm", justify = "end" }, acts))
@@ -5339,7 +5318,7 @@ tern.block.define("loops", {
 			-- process the card no longer offers it (a click on a card drawn before that does nothing): Stop stops it.
 			if not procs[ev.value] then
 				setEntry(ev.value, { run = false })
-				due[ev.value] = nil
+				books[ev.value] = nil
 			end
 			cx:render()
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then

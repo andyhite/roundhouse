@@ -26,9 +26,20 @@ const carol = () => repo("rcarol", good({ running: false, slots: null, main: {} 
 
 const view = (agents) => JSON.stringify(towerView([alpha(), beta(), carol()], NOW, agents, { 11: "" }));
 
+// towerView's answer as it would be with its "Cost" fact label renamed in src/ (to "Spend"): the sheet places facts by
+// their slot, so the renamed one stays a tile
+const renamed = (json) => {
+	const v = JSON.parse(json);
+	for (const t of Object.values(v.targets)) for (const f of t.detail?.facts ?? []) if (f[0] === "Cost") f[0] = "Spend";
+	return JSON.stringify(v);
+};
+
 export function fixtures() {
+	const rail = view({ 11: "waiting_input", 12: "working" });
 	return {
 		// a1's agent waits for input; a2's works
-		rail: view({ 11: "waiting_input", 12: "working" }),
+		rail,
+		// the same, its Cost label renamed
+		"rail-cost-renamed": renamed(rail),
 	};
 }

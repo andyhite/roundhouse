@@ -35,10 +35,47 @@ local function slotsOf(call: any, default: number): number
 	return if at then tonumber(call.argv[at + 1]) :: number else default
 end
 
+-- supervise's whole answer for a decision d (supervision()'s act, delay, quick, args, error) about ask p at now: what
+-- bookkeeping() in src/core.js adds (keep, set, wake, launch, warn), which supervise.test.js covers; the host applies it.
+local function book(p: any, d: any, now: number): any
+	local was = { backoff = p.backoff or 0, quick = p.quick or 0, due = p.due, retrying = nil :: number? }
+	local out, set = table.clone(d), {}
+	if p.restart ~= nil and d.act ~= "restarting" and d.act ~= "retry" then
+		set.restart = false
+	end
+	local keep: any = was
+	if d.act == "retry" then
+		keep = { backoff = was.backoff, quick = was.quick, due = was.due, retrying = p.retrying or now }
+	elseif d.act == "stopped" or d.act == "failed" then
+		set.run, keep, out.warn = false, {}, d.error
+	elseif d.act == "start" then
+		local due = was.due or now + d.delay
+		if was.due == nil and d.delay > 0 then
+			out.wake = d.delay
+		end
+		if now >= due then
+			set.since, set.pid, out.launch = now, false, true
+			keep = { backoff = d.delay, quick = d.quick or 0 }
+		else
+			keep = { backoff = was.backoff, quick = was.quick, due = due }
+		end
+	elseif d.act ~= "restarting" then
+		keep = { backoff = was.backoff, quick = was.quick }
+		if d.act == "running" and p.since == nil then
+			set.since = now
+		end
+	end
+	out.keep = keep
+	if next(set) ~= nil then
+		out.set = set
+	end
+	return out
+end
+
 -- The host half loaded with `projects` listed (default: alpha) and a block open in pane 5, its watcher started and the
 -- tower answer `fixture` drawn. Every process the block runs is answered here but the controls' (--pause, --stop, …,
 -- --slots) and the project setup's: the case replies to those after looking at what ran.
---   S.sup(ask) -> decision: supervise's answer for each project asked about (default: running)
+--   S.sup(ask) -> decision: supervision()'s decision for each project asked about (default: running), answered as book's
 --   S.plans[n] / S.dry(call): the dry run's answer at n slots (default: launches nothing); S.loopSlots and
 --   S.loopPaused: what the running loop's own lock says; S.hold: dry runs wait for the case's reply
 --   opts.paths: the folders that exist (default /usr/bin and /bin), opts.path: the PATH the host then builds
@@ -74,11 +111,11 @@ local function scene(w: any, fixture: string?, opts: any?): any
 		elseif a[3] == "supervise" then
 			local ask = decode(a[5])
 			table.insert(S.asks, ask)
-			local out = {}
+			local out, now = {}, EPOCH_MS + w.now
 			for _, p in ask do
-				table.insert(out, if S.sup then S.sup(p) else { dir = p.dir, act = "running" })
+				table.insert(out, book(p, if S.sup then S.sup(p) else { dir = p.dir, act = "running" }, now))
 			end
-			return { stdout = encode({ now = EPOCH_MS + w.now, projects = out }) }
+			return { stdout = encode({ now = now, projects = out }) }
 		elseif a[3] == "tower" and a[4] == "--forget" then
 			return { status = 0 }
 		end
@@ -576,7 +613,7 @@ case("Start loop runs the loop as bun in the project under the plugin's PATH (bu
 	eq(ask.dir, DIR, "supervise's project")
 	eq(ask.slots, 2, "supervise's slots")
 	eq(ask.own, false, "supervise: this host's process")
-	eq(ask.backoff, 0, "supervise's backoff")
+	eq(ask.backoff, nil, "supervise's backoff: nothing kept before the first answer")
 	eq(ask.exit, nil, "supervise: how its last process ended")
 	local calls = w.callsWith("supervise")
 	same({ table.unpack(calls[1].argv, 1, 4) }, { "bun", BIN, "supervise", "--projects" }, "supervise's command")
@@ -1038,7 +1075,7 @@ case("a loop that exits at once and silent keeps its count across launches; the 
 	has(S.b.text("main"), "· failed", "the project's state")
 	S.b.press("main", "retry-start")
 	w.flush()
-	eq(S.asks[#S.asks][1].quick, 0, "the count after Retry")
+	eq(S.asks[#S.asks][1].quick, nil, "the count after Retry: forgotten, as supervise counts nothing kept from 0")
 	eq(#w.children, children + 1, "Retry starts the loop")
 end)
 

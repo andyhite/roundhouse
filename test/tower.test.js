@@ -441,11 +441,23 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	// an issue that also asks keeps its question beside the proposal
 	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
 	expect(v.keys.proposal).toEqual([{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }]);
+	// the inbox's answer controls on each target: a proposal alone is decided (Approve primary, ⌘↵; Reject needs a reason),
+	// one that also asks is replied to (Reply primary, Approve without a key)
+	const reject = { key: "reject", act: "reject", label: "Reject", variant: "danger", primary: false, keys: null, needs: "Type the reason first" };
+	const reply = { key: "reply", act: "send", label: "Reply", variant: "default", primary: true, keys: ["cmd", "enter"], needs: "Type a reply first" };
+	expect(v.targets[`ask ${a.dir}#p1`].inbox).toEqual({ buttons: [reject, { key: "approve", act: "approve", label: "Approve", variant: "default", primary: true, keys: ["cmd", "enter"], needs: null }],
+		placeholder: "Reason for rejecting p1's proposal", empty: null, keys: "proposal" });
+	expect(v.targets[`ask ${a.dir}#h1`].inbox).toEqual({ buttons: [reject, { key: "approve", act: "approve", label: "Approve", variant: "default", primary: false, keys: null, needs: null }, reply],
+		placeholder: "Reply to h1", empty: null, keys: "field" });
 	expect(v.inbox.all).toEqual({ meta: "2 items · oldest 7m", filters: [{ id: "all", label: "All", count: 2 }, { id: "questions", label: "Questions", count: 0 }, { id: "proposals", label: "Proposals", count: 2 }, { id: "approvals", label: "Approvals", count: 0 }] });
-	// a question without a proposal has no proposal on its target
-	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", HELD, []) } }));
+	// a held issue that asked nothing: Reply alone, and the line saying nothing was asked; one that asks: Reply under its question
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", HELD, []),
+		q3: issue("q3", HELD, [{ author: "generator", body: "Ship it?", created_at: new Date(now - 60_000).toISOString() }]) } }));
 	rmSync(join(a.dir, ".git/roundhouse/proposals"), { recursive: true });
-	expect((await tower(a.dir)).targets[`ask ${a.dir}#q2`]).not.toHaveProperty("proposal");
+	const held = await tower(a.dir);
+	expect(held.targets[`ask ${a.dir}#q2`]).not.toHaveProperty("proposal");
+	expect(held.targets[`ask ${a.dir}#q2`].inbox).toEqual({ buttons: [reply], placeholder: "Reply to q2", empty: "No question asked", keys: "field" });
+	expect(held.targets[`ask ${a.dir}#q3`].inbox).toEqual({ buttons: [reply], placeholder: "Reply to q3", empty: null, keys: "field" });
 });
 
 test("a question's row id carries the ask prefix, so a project whose path holds a # gets reply only on its questions", async () => {
@@ -960,10 +972,12 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".worktrees/a1/.evidence/a1"), evidenceShown: join(a.dir, ".worktrees/a1/.evidence/a1"), hasEvidence: false, asked: null, alert: null, reason: null, clear: null, question: null });
 	const { agent: { stats, ...agent }, history: _running, lifecycle, ...card } = d1;
 	expect(lifecycle.map((s) => `${s.id} ${s.status}`)).toEqual(["claimed done", "generator active", "precheck pending", "evaluator pending", "main pending"]);
-	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", stage: "generator working", facts: [
-		["State", [{ t: "running", s: "success" }]], ["Role", [{ t: "generator" }]], ["Model", [{ t: "claude-opus-5-5:high", s: "code" }]], ["Project", [{ t: "alpha" }]], ["Started", [{ t: "3m ago", s: "mono" }]],
-		["Cost", [{ t: "unknown", s: "muted" }]], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }]],
-		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }]],
+	// each fact carries where the session sheet shows it: the head (state, role, model, project), a tile or the kv
+	expect(card).toEqual({ head: [{ t: "a1", s: "code" }, { t: "  Running" }], meta: "alpha · generator", stage: "generator working",
+		sub: [{ t: "alpha · generator", s: "muted" }, { t: " · ", s: "muted" }, { t: "running", s: "success" }, { t: " · claude-opus-5-5:high", s: "muted" }], tone: "success", facts: [
+		["State", [{ t: "running", s: "success" }], "head"], ["Role", [{ t: "generator" }], "head"], ["Model", [{ t: "claude-opus-5-5:high", s: "code" }], "head"], ["Project", [{ t: "alpha" }], "head"], ["Started", [{ t: "3m ago", s: "mono" }], "tile"],
+		["Cost", [{ t: "unknown", s: "muted" }], "tile"], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }], "kv"],
+		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }], "kv"],
 	] });
 	expect(agent).toEqual({ name: "a1", task: "Running", status: "running", badges: [{ text: "generator", tone: "info" }] });
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
@@ -972,10 +986,12 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".worktrees/a2/.evidence/a2"), evidenceShown: join(a.dir, ".worktrees/a2/.evidence/a2"), hasEvidence: true, asked: null, alert: null, reason: null, clear: null, question: null });
 	const { history: _finished, lifecycle: finishedLife, ...df1Card } = df1;
 	expect(finishedLife.every((s) => s.status === "done")).toBe(true); // on main: every step done
-	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, stage: "on main", facts: [
-		["Outcome", [{ t: "closed", s: "success" }]], ["Role", [{ t: "evaluator" }]], ["Model", [{ t: "claude-sonnet-5-5:low", s: "code" }]], ["Project", [{ t: "alpha" }]], ["Ended", [{ t: "30m ago", s: "mono" }]], ["Criteria", [{ t: "3/3", s: "mono" }]],
-		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }]], ["Cost", [{ t: "$1.25", s: "mono" }]], ["Worktree", [{ t: "not recorded", s: "muted" }]],
-		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }]],
+	// a finished session's head has no state: its outcome is a kv fact, as its end, criteria and commit
+	expect(df1Card).toEqual({ head: [{ t: "a2", s: "code" }, { t: "  Title a2" }], meta: "alpha · evaluator", agent: null, stage: "on main",
+		sub: [{ t: "alpha · evaluator", s: "muted" }, { t: " · claude-sonnet-5-5:low", s: "muted" }], tone: null, facts: [
+		["Outcome", [{ t: "closed", s: "success" }], "kv"], ["Role", [{ t: "evaluator" }], "head"], ["Model", [{ t: "claude-sonnet-5-5:low", s: "code" }], "head"], ["Project", [{ t: "alpha" }], "head"], ["Ended", [{ t: "30m ago", s: "mono" }], "kv"], ["Criteria", [{ t: "3/3", s: "mono" }], "kv"],
+		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }], "kv"], ["Cost", [{ t: "$1.25", s: "mono" }], "tile"], ["Worktree", [{ t: "not recorded", s: "muted" }], "kv"],
+		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }], "kv"],
 	] });
 	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
@@ -1006,7 +1022,7 @@ test("a finished row's outcome badge: handed off and landed read success even th
 	expect(agent("f1").badges[1]).toEqual({ text: "to review", tone: "success" });
 	expect(agent("f3").badges[1]).toEqual({ text: "approved", tone: "success" });
 	expect(agent("f1").status).toBe("done");
-	expect(v.targets["done f1"].detail.facts[0]).toEqual(["Outcome", [{ t: "to review", s: "info" }]]);
+	expect(v.targets["done f1"].detail.facts[0]).toEqual(["Outcome", [{ t: "to review", s: "info" }], "kv"]);
 	expect(agent("f2").badges).toEqual([{ text: "generator", tone: "info" }, { text: "unfinished", tone: "muted" }]);
 	expect(agent("f2").stats).toEqual({});
 });

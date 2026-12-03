@@ -22,12 +22,14 @@ local function scene(w: any): any
 		if table.find(a, "--dry-run") then
 			return { status = 1, stdout = '{"error":"no preview here"}' }
 		elseif a[3] == "supervise" then
-			local out = {}
+			local out, now = {}, 1800000000000 + w.now
 			for _, p in fake.jsonDecode(a[5]) do
 				local name = string.match(p.dir, "[^/]+$")
-				table.insert(out, if p.own or p.since then { dir = p.dir, act = "running" } else { dir = p.dir, act = "start", delay = 0, args = { "run", "--session", name, "--slots", tostring(p.slots) } })
+				-- bookkeeping()'s answer (src/core.js): a loop running, or one started at once
+				table.insert(out, if p.own or p.since then { dir = p.dir, act = "running", keep = {} }
+					else { dir = p.dir, act = "start", delay = 0, args = { "run", "--session", name, "--slots", tostring(p.slots) }, set = { since = now, pid = false }, keep = { backoff = 0, quick = 0 }, launch = true })
 			end
-			return { stdout = fake.jsonEncode({ now = 1800000000000 + w.now, projects = out }) }
+			return { stdout = fake.jsonEncode({ now = now, projects = out }) }
 		end
 		return nil
 	end)

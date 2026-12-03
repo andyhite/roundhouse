@@ -14,7 +14,7 @@ local RAIL, PLACES, PROJECTS = "main.frame.rail", "main.frame.rail.places", "mai
 
 -- The host half loaded with the three projects listed, a block open in pane 5 and the fixture drawn. Previews of a
 -- running loop (--dry-run) are answered with an error: no case here is about them.
-local function scene(w: any): any
+local function scene(w: any, fixture: string?): any
 	w.respond(function(call)
 		if table.find(call.argv, "--dry-run") then
 			return { status = 1, stdout = '{"error":"no preview here"}' }
@@ -25,7 +25,7 @@ local function scene(w: any): any
 	w.load("host")
 	local b = w.open(5)
 	w.flush() -- the watcher starts on the next tick
-	w.say(w.children[1], FIXTURES.rail)
+	w.say(w.children[1], FIXTURES[fixture or "rail"])
 	return b
 end
 
@@ -266,6 +266,39 @@ case("rail: the sheet shows the session's facts, its lifecycle at its stage and 
 	same(w.events, {}, "a click opens nothing")
 	b.event({ ev = "action", act = "open-row", value = "run r2" })
 	same(w.events, { { pane = 5, open = "roundhouse://focus/12" } }, "the double-click's open")
+end)
+
+-- The sheet's stats strip and its kv, as label lists.
+local function sheetSlots(b: any): ({ string }, { string })
+	local sheet = sheetOf(b)
+	local tiles, kv = {}, {}
+	for _, it in find(sheet, "stats", "stats").p.items do
+		table.insert(tiles, it.label)
+	end
+	for _, row in find(sheet, "kv", "facts").p.items do
+		table.insert(kv, row[1])
+	end
+	return tiles, kv
+end
+
+case("rail: the sheet places each fact by the slot towerView gives it: Started and Cost as tiles, Worktree in the kv", function(w)
+	local b = scene(w)
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	local tiles, kv = sheetSlots(b)
+	same(tiles, { "Started", "Cost" }, "the stats strip")
+	same(kv, { "Worktree" }, "the kv")
+	same(find(sheetOf(b), "stats", "stats").p.items[2].value, { { t = "$1.50", s = "mono" } }, "the Cost tile's value")
+end)
+
+case("rail: Cost renamed in src/ (the fixture's label) stays the second tile with its value: the sheet places by slot, never by label", function(w)
+	local b = scene(w, "rail-cost-renamed")
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	local tiles, kv = sheetSlots(b)
+	same(tiles, { "Started", "Spend" }, "the stats strip with Cost renamed")
+	same(kv, { "Worktree" }, "the kv with Cost renamed")
+	same(find(sheetOf(b), "stats", "stats").p.items[2].value, { { t = "$1.50", s = "mono" } }, "the renamed tile's value")
 end)
 
 case("rail: with the sheet open ↑↓ move to the next session and the sheet follows; Esc closes it, and so does its close button", function(w)

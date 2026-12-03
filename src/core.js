@@ -2660,6 +2660,41 @@ export function supervision(p, repo) {
 	const healthy = !p.exit || p.exit.timedOut || p.exit.ms >= SUPERVISE.healthyMs;
 	return { act: "start", delay: healthy ? SUPERVISE.minDelay : backoff(), ...(quick ? { quick } : {}) };
 }
+// What the plugin does with supervision's answer d (or a retry supervise gives itself) about p, which it asked with what it
+// keeps for the project (backoff, quick, due and retrying, on supervise's clock), at now. Returns d with:
+// - keep: all the plugin keeps for the project from now on, sent back in its next ask (an empty one forgets it all): due is
+//   when a start may launch (its first answer sets it), retrying the `now` of the first of an unbroken run of retries.
+// - set: the fields to set on the project's kv entry (false clears one), when any: run false for stopped and failed, since
+//   (with pid cleared) for a launch or the first round that finds a loop running before any launch, restart false once the
+//   loop a Restart detached is gone. A set the plugin can't write voids the rest of the answer: it asks again next round.
+// - wake: ms until a start falls due, with the first answer that sets its due, so a round comes then and not a backstop later.
+// - launch: true when the plugin launches d.args now (its due has come); warn: a line for its log (failed's, stopped's error).
+export function bookkeeping(p, d, now) {
+	const was = { backoff: p?.backoff ?? 0, quick: p?.quick ?? 0, due: p?.due ?? null, retrying: null };
+	const set = {}, out = { ...d };
+	if (p?.restart != null && d.act !== "restarting" && d.act !== "retry") set.restart = false;
+	let keep = was;
+	if (d.act === "retry") keep = { ...was, retrying: p?.retrying ?? now }; // git couldn't answer: everything stays as it was
+	else if (d.act === "stopped" || d.act === "failed") {
+		set.run = false;
+		keep = {};
+		if (d.error) out.warn = d.error;
+	} else if (d.act === "start") {
+		const due = was.due ?? now + d.delay;
+		if (was.due === null && d.delay > 0) out.wake = d.delay;
+		if (now >= due) {
+			Object.assign(set, { since: now, pid: false });
+			keep = { backoff: d.delay, quick: d.quick ?? 0, due: null, retrying: null };
+			out.launch = true;
+		} else keep = { ...was, due };
+	} else if (d.act !== "restarting") { // running, starting: a start no longer waits (restarting: the detached loop still runs)
+		keep = { ...was, due: null };
+		if (d.act === "running" && p?.since == null) set.since = now; // adopted before any launch: a stop from now on is a stop
+	}
+	out.keep = Object.fromEntries(Object.entries(keep).filter(([, v]) => v !== null));
+	if (Object.keys(set).length) out.set = set;
+	return out;
+}
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────
 // A finished session's outcome (a log.jsonl record), as the loop's closing summary and the tower's dock name it. It reads
@@ -3019,13 +3054,16 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   the files and the diff, with Approve and Reject; absent otherwise), plan: a tracker ticket's mirror's key (roundhouse
 //   waiting's `source`: Plan with agent runs `roundhouse plan <id>`; absent otherwise), unblock: on a question there is
 //   to reply to (not a proposal alone, not a mirror), how many its project has (Unblock with agent, Walk me through all N),
+//   inbox (a target its Needs you row shows under Questions or Proposals): its answer controls (inboxAnswer),
 //   detail: its card beside the table: { head (spans: issue id and title), meta (project · role), facts
-//   ([label, spans] for a kv: state or outcome, project, started or ended and the like, cost, worktree (with ~); "unknown"
+//   ([label, spans] for a kv; a session's [label, spans, slot], slot where its sheet shows it: head (its head says it: the
+//   state in sub, project, role and model in meta and sub), tile (the stats strip) or kv): state or outcome, project, started or ended and the like, cost, worktree (with ~); "unknown"
 //   where not recorded, but a finished session's worktree is its path with ~, "· removed" after it once the
 //   directory is gone, or "not recorded" for a log record from before the loop logged it; then Issue spend and,
 //   with an issue limit configured, Issue limit: the two halves of the issue's budget summary in its repo,
 //   status budget.issues spentText and limitText, when it has one),
-//   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise),
+//   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise), and for a session sub (spans: the
+//   sheet's line under its title: meta, its state toned, its model when known) and tone (its state's, null when it has none),
 //   history: the issue's history in its own project (issueHistory: Handoff, Attempts as table rows, Acceptance,
 //   Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
 // - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
@@ -3207,12 +3245,15 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		...tools.recent.toReversed().map((s, i) => ({ id: `s${i}`, icon: stepLook(s.name).icon, title: stepLook(s.name).done, target: s.target, status: s.ok ? "done" : "error", took: s.ms, ...(s.note ? { detail: s.note } : {}) })),
 		...(tools.current ? [{ id: "now", icon: stepLook(tools.current.name).icon, title: stepLook(tools.current.name).now, target: tools.current.target, status: "running", age: tools.current.ran }] : []),
 	];
+	// a session's detail; facts: its state or outcome, then the rest of what its kind knows, each [label, spans, slot]
 	const detailOf = (repo, r, facts, agent = null, stage = "unknown") => {
 		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id], tools = toolsOf(r, now), model = modelCell(r);
-		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta: `${repo.name} · ${r.role}`, facts: [
-			facts[0], ["Role", [{ t: r.role ?? "unknown" }]], ["Model", model ? [{ t: model, s: "code" }] : unknown], ["Project", [{ t: repo.name }]], ...facts.slice(1),
-			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: homePath(r.wt), s: "path" }] : unknown],
-			...(b ? [["Issue spend", [{ t: b.spentText }]], ...(b.limit == null ? [] : [["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }]]])] : []),
+		const meta = `${repo.name} · ${r.role}`, state = facts[0][2] === "head" ? facts[0][1][0] : null;
+		const sub = [{ t: meta, s: "muted" }, ...(state ? [{ t: " · ", s: "muted" }, state] : []), ...(model ? [{ t: ` · ${model}`, s: "muted" }] : [])];
+		return { head: [{ t: r.id, s: "code" }, { t: `  ${r.title ?? r.id}` }], meta, sub, tone: state?.s ?? null, facts: [
+			facts[0], ["Role", [{ t: r.role ?? "unknown" }], "head"], ["Model", model ? [{ t: model, s: "code" }] : unknown, "head"], ["Project", [{ t: repo.name }], "head"], ...facts.slice(1),
+			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown, "tile"], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: homePath(r.wt), s: "path" }] : unknown, "kv"],
+			...(b ? [["Issue spend", [{ t: b.spentText }], "kv"], ...(b.limit == null ? [] : [["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }], "kv"]])] : []),
 		], agent, stage, lifecycle: lifecycleOf(stage), ...(tools && { tools, trace: traceOf(tools) }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
@@ -3433,10 +3474,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		};
 		for (const r of active) if (r.tab) sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id };
 		// a session's card: its facts, and its agent with cost and age, the age counting on while it runs
-		const started = (r) => ["Started", r.start ? [{ t: ago(now, r.start, { secs: true }), s: "mono" }] : unknown];
+		const started = (r) => ["Started", r.start ? [{ t: ago(now, r.start, { secs: true }), s: "mono" }] : unknown, "tile"];
 		const agentOf = (r, live) => ({ name: r.id, task: r.title ?? r.id, status: live && !stale && !partialRepo ? "running" : "parked", badges: [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }],
 			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(r.start ? { age: Math.max(0, now - r.start) } : {}) } });
-		const stateFact = (st) => ["State", [{ t: st.text, s: st.dot }]];
+		const stateFact = (st) => ["State", [{ t: st.text, s: st.dot }], "head"];
 		// The lifecycle stage the reads can place; anything else is "unknown", never a guess. A session waiting for or
 		// running a check is its generator's precheck (verify --pre) or its evaluator's merge (roundhouse merge's check).
 		const stage = (r) => {
@@ -3564,9 +3605,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const id = `done ${r.runId}`, outcome = outcomeOf(r), acc = r.handoff?.acceptance, ended = now - Date.parse(r.end);
 		const commit = landedOf(r) && r.handoff?.commit ? { dot: pushOf(r.publish)[1], text: `${r.handoff.commit.slice(0, 8)} ${pushOf(r.publish)[0]}` } : "";
 		const when = ended < 86_400_000 ? ago(now, Date.parse(r.end)) : String(r.end ?? "").slice(0, 10);
-		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }]], ["Ended", [{ t: when, s: "mono" }]],
-			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
-			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])], null, landedOf(r) ? "on main" : "unknown"));
+		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }], "kv"], ["Ended", [{ t: when, s: "mono" }], "kv"],
+			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }], "kv"]] : []),
+			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }], "kv"]] : [])], null, landedOf(r) ? "on main" : "unknown"));
 		const tone = landedOf(r) ? "success" : BADGE_TONE[outcome] ?? "muted", ran = Date.parse(r.end) - Date.parse(r.start);
 		const row = { id, dir: repo.dir, cells: fitRow([
 			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
@@ -3662,6 +3703,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const t = targets[row.id];
 		return withMenu(row, [...(row.id.startsWith("ask ") || t?.asked != null ? ["reply"] : []), ...(t?.unblock ? ["unblock-with-agent"] : []), ...(t?.plan ? ["plan-with-agent"] : []), ...showTab(t), ...(t ? ["open-issue"] : [])]);
 	});
+	// what the inbox draws under a question or proposal it shows (its answer controls), on its target: inboxAnswer's
+	for (const row of needList) if (targets[row.id] && ["questions", "proposals"].includes(row.item.filter)) targets[row.id].inbox = inboxAnswer(targets[row.id], row.item);
 	for (const [i, r] of dock.entries()) dock[i] = withMenu(r, targetActs(targets[r.id]));
 	const menuKeys = { "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock", "plan-with-agent": "plan" };
 	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => s.row), ...Object.values(issueViews).flatMap((v) => v.rows)].filter((r) => !r.disabled).map((r) => [r.id, true]));
@@ -3954,6 +3997,23 @@ const MERGING_TIP = "Roundhouse follows this pull request until it merges; nothi
 const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while", provider: "its model provider keeps failing: omp has retried it for a while" };
 // A session's state cell while the loop's watch alerts about it.
 const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
+// The answer controls the inbox draws under a question or proposal (target t, its row's item):
+// - buttons, in order: { key, act (its click is `<act>=<row id>`), label, variant (danger or default), primary (the
+//   one the block makes primary while its primary rule gives the inbox its send), keys (its shortcut, else null), needs
+//   (its tooltip, disabled, while what it sends is blank: Reject's reason, Reply's reply; null: never disabled) }.
+// - placeholder: the reply field's; null for a structured question, whose own form takes the answer.
+// - empty: the line shown in place of what was asked when nothing was; null when there is something to show.
+// - keys: which of towerView's key hints its open field takes: proposal (⌘↵ approves) for a proposal alone, else field.
+function inboxAnswer(t, item) {
+	const p = t.proposal ?? null, q = t.ask ?? null, decideOnly = Boolean(p && !t.question);
+	const buttons = [
+		...(p ? [{ key: "reject", act: "reject", label: "Reject", variant: "danger", primary: false, keys: null, needs: "Type the reason first" },
+			{ key: "approve", act: "approve", label: "Approve", variant: "default", primary: decideOnly, keys: decideOnly ? ["cmd", "enter"] : null, needs: null }] : []),
+		...(!q && (t.question || !p) ? [{ key: "reply", act: "send", label: "Reply", variant: "default", primary: true, keys: ["cmd", "enter"], needs: "Type a reply first" }] : []),
+	];
+	return { buttons, placeholder: q ? null : decideOnly ? `Reason for rejecting ${t.id}'s proposal` : t.pane ? `Answer ${t.id}'s agent` : `Reply to ${t.id}`,
+		empty: item.body || p ? null : t.pane ? "It said nothing before waiting: its tab has the whole conversation." : "No question asked", keys: decideOnly ? "proposal" : "field" };
+}
 
 // ── admission ───────────────────────────────────────────────────────────────────────────────
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), stopping()?, gate() -> null | {only} | {block},
