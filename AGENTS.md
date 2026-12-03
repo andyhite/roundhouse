@@ -11,7 +11,7 @@ Bun scripts. No build step, no dependencies to install.
 - `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toasts for the loops' notices). Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
-  `towerView` in `src/core.js`) returns.
+  `towerView` in `src/tower-view.js`) returns.
 
 ## Check
 
