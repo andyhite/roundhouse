@@ -105,6 +105,27 @@ case("the window's agents backstop follows ROUNDHOUSE_TIME_SCALE", function(w)
 	eq(w.kv.get("agents")["3"], "idle", "kv at 5 s")
 end)
 
+case("a kv set that fails in the window's sync is tried again at the backstop: agents and asked get the new text", function(w)
+	w.agents = { { pane = 3, state = "working" } }
+	w.load("window")
+	w.flush()
+	local kv = w.tern.kv
+	local set = rawget(kv, "set")
+	rawset(kv, "set", function(k: string, v: any)
+		if k == "asked" then
+			rawset(kv, "set", set) -- once
+			error("EOF while parsing a list at line 1 column 14", 0)
+		end
+		return set(k, v)
+	end)
+	w.agents[1].state, w.agents[1].last_message = "waiting_input", "Proceed?"
+	eq(pcall(w.fire, "agent_state", { pane = 3, state = "waiting_input" }), false, "the sync raised")
+	same(w.kv.get("asked"), {}, "kv asked after the failed set")
+	w.advance(10000 - w.now) -- the backstop
+	same(w.kv.get("agents"), { ["3"] = "waiting_input" }, "kv agents at the backstop")
+	same(w.kv.get("asked"), { ["3"] = "Proceed?" }, "kv asked at the backstop")
+end)
+
 case("the window writes agents and asked to kv as it loads, and Answer waiting agent is there", function(w)
 	local data = decode(FIXTURES["host-waiting"])
 	w.kv.set("tower", { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly })

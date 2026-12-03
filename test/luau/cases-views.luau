@@ -659,7 +659,7 @@ case("views: a torn kv.json draws the last answer stale, refuses Add and Remove 
 	local toast = lastToast(w)
 	same({ toast.level, toast.text }, { "error", "Can't remove that project" }, "Remove's toast")
 	has(toast.sub, "EOF while parsing", "Remove's reason")
-	openAdd(w, b, {}, {})
+	openAdd(w, b, {}, { ALARM, KVS }) -- the last list read, not none
 	b.click("pick=1")
 	typeText(b, "/r/kvt")
 	b.key("enter")

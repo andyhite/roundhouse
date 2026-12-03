@@ -371,15 +371,21 @@ local kept: { [string]: boolean } = {}
 -- Each running loop's preview, shared by every open block (see refreshLives).
 local lives: { [string]: any } = {}
 
--- The listed projects' paths, in the order they were added.
+-- The listed projects' paths, in the order they were added; while kv can't be read, the last list it read (not none:
+-- the watcher would forget every project and the block draw "No projects yet").
+local lastListed: { string } = {}
 local function listed(): { string }
 	local ok, list = pcall(tern.kv.get, PROJECTS)
+	if not ok then
+		return lastListed
+	end
 	local paths = {}
-	for _, p in (if ok and type(list) == "table" then list else {}) do
+	for _, p in (if type(list) == "table" then list else {}) do
 		if type(p) == "table" and type(p.path) == "string" then
 			table.insert(paths, p.path)
 		end
 	end
+	lastListed = paths
 	return paths
 end
 
@@ -416,9 +422,13 @@ local function entries(): { any }
 	return if ok and type(list) == "table" then list else {}
 end
 
--- Sets fields (false clears one) on dir's kv entry, if it's still listed.
+-- Sets fields (false clears one) on dir's kv entry, if it's still listed. A kv.get that raises raises here, before
+-- anything is written: writing back a list it couldn't read would delete every project.
 local function setEntry(dir: string, fields: { [string]: any })
-	local list = entries()
+	local list = tern.kv.get(PROJECTS)
+	if type(list) ~= "table" then
+		return
+	end
 	for _, p in list do
 		if type(p) == "table" and p.path == dir then
 			for k, v in fields do
@@ -495,11 +505,14 @@ end
 
 local function launch(p: any, args: { string }, since: number, delay: number, fast: number)
 	local dir, started = p.path, tern.now()
+	-- the entry first: when kv can't take it, nothing is marked launched and the next round tries again
+	if not pcall(setEntry, dir, { since = since, pid = false }) then
+		return
+	end
 	procs[dir], exits[dir], due[dir], backoff[dir], quick[dir] = true, nil, nil, delay, fast
 	for cx in blocks do -- its card stops offering Cancel start now, not a poll later
 		cx:render()
 	end
-	setEntry(dir, { since = since, pid = false })
 	local said = ""
 	local ok, child = pcall(tern.process.spawn, roundhouseArgv(args), {
 		cwd = dir,
@@ -511,13 +524,13 @@ local function launch(p: any, args: { string }, since: number, delay: number, fa
 		exit = function(r: any)
 			procs[dir] = nil
 			exits[dir] = { status = r.status, ms = tern.now() - started, stderr = said, timedOut = false }
-			setEntry(dir, { pid = false })
+			pcall(setEntry, dir, { pid = false }) -- a kv that can't be written still lets supervise see the exit
 			supervise()
 			pollNow()
 		end,
 	})
 	if ok then
-		setEntry(dir, { pid = child.pid })
+		pcall(setEntry, dir, { pid = child.pid })
 	else
 		procs[dir] = nil
 		exits[dir] = { status = 127, ms = 0, stderr = NO_BUN or tostring(child), timedOut = false }
@@ -5184,6 +5197,7 @@ tern.block.define("loops", {
 				state.confirm = nil
 				return true
 			end
+			return true -- every other key does nothing while it asks
 		end
 		-- Esc closes an Overview card's open Slots panel, putting its field back to the count the loop runs
 		if key.name == "escape" and state.scope == "all" and next(state.slotsOpen) then

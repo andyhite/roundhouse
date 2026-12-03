@@ -274,7 +274,7 @@ case("while a loop drains, Stop's modal offers only Stop now: s and the Stop but
 	b.event({ ev = "select", item = "run r2" })
 	eq(b.key("s", "s"), true, "s on a draining loop")
 	has(b.text("layer"), "Stop alpha's loop?", "the layer after s")
-	eq(b.key("S", "S"), false, "⇧S does nothing")
+	eq(b.key("S", "S"), true, "⇧S taken by the modal, doing nothing")
 	eq(enterLabel(b), "Stop now", "the choice on ↵")
 	lacks(b.text("layer"), "Let them finish", "the draining modal")
 	eq(b.key("escape"), true, "Esc on the modal")
@@ -858,6 +858,78 @@ case("launching a loop redraws the blocks at once: Cancel start goes in the same
 	w.advance(500)
 	eq(#w.children, 2, "processes")
 	yes(S.b.renders > before, "the block redrawn by the launch")
+end)
+
+-- kv.json torn for `key`: tern.kv's `op` (get or set) raises for it until the returned function makes it whole, or only on
+-- its next call with `once` (the case's w.kv still reads and writes as before).
+local function tornKv(w: any, op: string, key: string, once: boolean?): () -> ()
+	local kv = w.tern.kv
+	local real = rawget(kv, op)
+	local function whole()
+		rawset(kv, op, real)
+	end
+	rawset(kv, op, function(k: string, ...: any)
+		if k ~= key then
+			return real(k, ...)
+		elseif once then
+			whole()
+		end
+		error("EOF while parsing a list at line 1 column 14", 0)
+	end)
+	return whole
+end
+
+case("a kv write that fails as a loop launches leaves it unlaunched: the next round spawns it, and its card isn't stuck on starting", function(w)
+	local S = scene(w, "loops-starting", { projects = { { path = DIR, run = true, slots = 2 } } })
+	S.sup = sup
+	S.select()
+	tornKv(w, "set", "projects", true)
+	w.advance(500) -- the round says start now; the entry can't be written
+	eq(#w.children, 1, "processes after the failed write")
+	same({ S.entry(DIR).since, S.entry(DIR).pid }, { nil, nil }, "the entry after the failed write")
+	yes(button(S.b, "main", "unwant"), "Cancel start still offered: the project isn't marked launched")
+	w.advance(10000) -- the next round
+	eq(S.asks[2][1].own, false, "the next round: no process of this host's")
+	eq(#w.children, 2, "processes once the next round launched it")
+	same({ S.entry(DIR).since, S.entry(DIR).pid }, { EPOCH_MS + 10500, w.children[2].pid }, "the entry once launched")
+	w.advance(10000)
+	eq(S.asks[3][1].own, true, "the round after: its process runs")
+end)
+
+case("a kv read that fails while an exit writes the entry writes nothing over the list, the watcher keeps the projects it last read, and supervise still hears of the exit", function(w)
+	local S, loop = started(w)
+	local before = w.kv.get("projects")
+	local whole = tornKv(w, "get", "projects")
+	local writes = #S.watcher.writes
+	w.exit(loop, 137, "")
+	w.flush()
+	yes(#S.watcher.writes > writes, "the exit polled the watcher")
+	local args = table.concat(S.lastArgs(), " ")
+	has(args, "--project " .. DIR, "the watcher's projects while kv can't be read")
+	whole()
+	same(w.kv.get("projects"), before, "the stored list")
+	w.advance(10000)
+	local ask = S.asks[#S.asks][1]
+	same({ ask.own, ask.exit and ask.exit.status }, { false, 137 }, "the next round's account of the exit")
+	S.answer("loops-running")
+	lacks(S.b.text("main"), "No projects yet", "the block")
+	has(S.b.text("main"), "alpha", "the block shows the project")
+end)
+
+case("while Stop's modal asks, every key but ↵ and Esc does nothing: p pauses no loop and the modal still asks", function(w)
+	local S = scene(w, "loops-running")
+	S.select()
+	S.b.choose("main", "stop")
+	has(S.b.text("layer"), "Stop alpha's loop?", "the modal")
+	for _, k in { { "p", "p" }, { "s", "s" }, { "/", "/" }, { "tab" }, { "down" }, { "e", "e" }, { "i", "i" } } do
+		eq(S.b.key(k[1], k[2]), true, `{k[1]} taken by the modal`)
+	end
+	w.flush()
+	same({ #w.callsWith("--pause"), #w.callsWith("--resume") }, { 0, 0 }, "pause and resume runs")
+	has(S.b.text("layer"), "Stop alpha's loop?", "the modal still asks")
+	yes(S.b.state.confirm, "the confirm")
+	S.b.key("escape")
+	eq(S.b.state.confirm, nil, "Esc still cancels")
 end)
 
 local ERR = "Model bad/nope (generator, evaluator) failed its startup probe"

@@ -83,9 +83,9 @@ local function sync(cx: WindowCx)
 	reads = kept
 	local text = tern.json.encode({ agents, now })
 	if text ~= wrote then
-		wrote = text
 		tern.kv.set("agents", agents)
 		tern.kv.set("asked", now)
+		wrote = text -- only once both are written: a set that raised is tried again next sync
 		-- no chrome redraw: the status line reads kv `tower`, not `agents`; Tern marks a waiting agent's tab itself
 		for _, p in cx.session:panes() do
 			if p.block == "roundhouse.loops" then
