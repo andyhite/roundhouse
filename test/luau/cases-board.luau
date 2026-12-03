@@ -238,13 +238,13 @@ end
 
 case("board: with three configured columns the board shows those three titles with all their statuses' cards, then Done", function(w)
 	local b = scene(w, "board-three")
-	same(summary(b), { "Todo  2: tri,rdy", "In progress  5: rev,rej,bld,rvw,app", "Blocked  1: blk", "Done  1: done" }, "Todo, In progress, Blocked, then Done; one column's cards in the loop's pick order, then priority")
+	same(summary(b), { "Todo  2: tri,rdy", "In progress  5: rev,bld,rvw,rej,app", "Blocked  1: blk", "Done  1: done" }, "Todo, In progress, Blocked, then Done; one column's cards in the loop's pick order (rej waits on you: not picked), then priority")
 	eq(find(b.view().main, "text", "hidden"), nil, "nothing hidden: no head note")
 end)
 
 case("board: a status in no column has no card, and the board's head says how many open issues are hidden", function(w)
 	local b = scene(w, "board-hidden")
-	same(summary(b), { "Todo  2: tri,rdy", "In progress  5: rev,rej,bld,rvw,app", "Done  1: done" }, "no Blocked column")
+	same(summary(b), { "Todo  2: tri,rdy", "In progress  5: rev,bld,rvw,rej,app", "Done  1: done" }, "no Blocked column")
 	eq(card(b, "blk"), nil, "the blocked issue has no card")
 	has(fake.text(find(b.view().main, "text", "hidden")), "1 open issue hidden", "the head counts it")
 end)
