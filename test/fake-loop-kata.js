@@ -4,7 +4,8 @@
 // every call is logged to kata.log. While hold-claim exists a claim blocks (and writes claim-started), so a test
 // can stop the loop mid-claim; while hold-show-<id> exists a show of <id> blocks, and while fail-show-<id> exists it
 // fails (exit 4, not found: no in-call retries; its stderr the file's text, if any). hold-comment-<id> blocks a comment on <id> the same way (writing
-// comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1); fail-list fails `list` and fail-projects `projects show`. Calls run one at a time under
+// comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1); fail-list fails `list` and fail-projects `projects show`;
+// docbank-off and fail-docbank make `docbank attachments add` answer as a kata with no Docbank, or whose upload fails (see its case). Calls run one at a time under
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
 // unlocked load → save would drop the other's change. While hold-lock exists a call that holds the lock blocks
 // between its load and its save (and writes lock-held first), so a test can keep the lock held. The lock is a
@@ -43,10 +44,12 @@ const FLAGS = {
 	"projects list": {},
 	"projects show": {},
 	init: { "--agent-hooks": true, "--contract-only": false, "--reassign": false, "--replace": false, "--with-agent-hooks": true, "--with-agents": false, "--with-codex-hooks": false, "--with-hooks": false },
+	"docbank attachments add": { "--reuse-existing": false },
+	"docbank attachments link": { "--reuse-existing": false },
 	ui: {},
 };
 // The subcommands that act on an issue (their first argument): an unknown one is kata's not_found, exit 4.
-export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set", "meta unset"]);
+export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set", "meta unset", "docbank attachments add"]);
 
 // argv → { cmd ("label add" for a two-word one), pos (its arguments), flags ({ flag: [values] }, a switch's value
 // true), json, role (--as) } or, for what the real kata refuses, { code: 2, err }. Flags go anywhere, --flag=value
@@ -61,6 +64,7 @@ export function kataArgs(argv) {
 			if (cmd !== null) pos.push(x);
 			else if (x in FLAGS) cmd = x;
 			else if (["label", "meta", "projects"].includes(x) && `${x} ${argv[k + 1]}` in FLAGS) cmd = `${x} ${argv[++k]}`;
+			else if (x === "docbank" && argv[k + 1] === "attachments" && `docbank attachments ${argv[k + 2]}` in FLAGS) { cmd = `docbank attachments ${argv[k + 2]}`; k += 2; }
 			else return refuse(`unknown command "${x}"`);
 			continue;
 		}
@@ -265,6 +269,31 @@ export async function kataCall(argv, env) {
 				break;
 			case "meta set": { const g = metaGuard(i.metadata, pos[1], flags); if (g) return g; i.metadata[pos[1]] = pos[2]; save(s); break; }
 			case "meta unset": delete i.metadata[pos[1]]; save(s); break;
+			// docbank attachments add <issue> <file>... [--reuse-existing], as kata's daemon answers it: each file becomes an
+			// attachment.<id> reference on the issue ({name, media_type, size, docbank_version}, a digest of the bytes standing for
+			// Docbank's version of them; ids att0001, att0002, …), and prints { results: [{ file, attachment_id }] }.
+			// --reuse-existing hands back the smallest id already naming that file's name and version. A file that can't be read
+			// ends the call there with its error (exit 3); the ones before it stay attached. docbank-off, in the fake's
+			// directory: the daemon has no Docbank (its stdout results carry the error, stderr the docbank_not_configured JSON, exit 1);
+			// fail-docbank: the upload fails with nothing attached (exit 1).
+			case "docbank attachments add": {
+				const files = pos.slice(1), fail = (code, error, results) => ({ code, out: `${JSON.stringify({ kata_api_version: 1, results })}\n`, err: `${JSON.stringify({ error })}\n` });
+				if (existsSync(`${dir}/docbank-off`)) return fail(1, { kind: "internal", code: "docbank_not_configured", message: "docbank not configured", exit_code: 1 }, files.map((file) => ({ file, attachment_id: "", error: "docbank not configured" })));
+				if (existsSync(`${dir}/fail-docbank`)) return fail(1, { kind: "internal", message: "docbank: connection refused", exit_code: 1 }, files.map((file) => ({ file, attachment_id: "", error: "docbank: connection refused" })));
+				const results = [];
+				for (const file of files) {
+					if (!existsSync(file)) { results.push({ file, attachment_id: "", error: `open ${file}: no such file or directory` }); return fail(3, { kind: "validation", message: results.at(-1).error, exit_code: 3 }, results); }
+					const bytes = readFileSync(file), ref = { name: file.split("/").pop(), media_type: "application/octet-stream", size: bytes.length, docbank_version: new Bun.CryptoHasher("sha1").update(bytes).digest("hex") };
+					const made = Object.entries(i.metadata).filter(([k]) => k.startsWith("attachment.")).map(([k, v]) => [k.slice("attachment.".length), v]);
+					const same = "--reuse-existing" in flags && made.filter(([, v]) => v.name === ref.name && v.docbank_version === ref.docbank_version).map(([k]) => k).sort()[0];
+					const att = same || `att${String(made.length + 1).padStart(4, "0")}`;
+					if (!same) i.metadata[`attachment.${att}`] = ref;
+					results.push({ file, attachment_id: att });
+				}
+				save(s);
+				print({ kata_api_version: 1, results });
+				break;
+			}
 			case "projects show":
 				if (existsSync(`${dir}/fail-projects`)) return { code: 1, out, err: "projects show failed\n" };
 				print({ project: { name: id, uid: `uid-${id}`, metadata: {} } }); break;
@@ -286,6 +315,8 @@ export async function kataCall(argv, env) {
 //   as a local:// alias, anything else (github.com/o/r) a git one; without it there are no projects.
 // - $HOME/kata-init-gitignore: `init --project <name>`, which writes .kata.toml, also appends .kata/ to .gitignore.
 // - $HOME/fail-kata-init: `init` fails (exit 1) and writes nothing.
+// - $HOME/fake-kata-docbank: the daemon has a Docbank: `docbank attachments link` (doctor's probe, of a path that isn't there)
+//   answers docbank_not_found; without it, docbank_not_configured.
 // `ui <ref>` prints the web UI address it would open. Its argv, filters, output and not-found failure are kataArgs's
 // (above). Run as a program (the plugin tests put a symlink to this file on PATH), or in-process:
 // fakeKata(argv, { cwd, home }) answers one call as runCommand would ({ code, out, err }, out trimmed).
@@ -330,6 +361,10 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 			if (existsSync(join(home, "kata-init-gitignore"))) appendFileSync(join(cwd, ".gitignore"), ".kata/\n");
 			break;
 		case "ui": stdout += `web UI: http://kata.invalid/issues/${pos[0]}\n`; break;
+		case "docbank attachments link": {
+			const configured = existsSync(join(home, "fake-kata-docbank"));
+			return done(configured ? 4 : 1, `${JSON.stringify({ error: configured ? { kind: "not_found", code: "docbank_not_found", message: "Docbank file or version not found", exit_code: 4 } : { kind: "internal", code: "docbank_not_configured", message: "docbank not configured", exit_code: 1 } })}\n`);
+		}
 		default: return done(2, `fake kata: ${argv.join(" ")}`);
 	}
 	return done();

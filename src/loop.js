@@ -68,6 +68,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
 import { holdReason, issueStatus, migrateStatuses, releasedStatus } from "./core.js";
+import { makeEvidence } from "./evidence.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
 import { makeMainCheck } from "./main-check.js";
@@ -462,9 +463,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
 		after, ms, round, tick, finishIfDone, draining: isDraining, pristine, drift,
 	});
+	// What a landed issue's handoffs cite of .evidence/ becomes its attachments before its worktree goes (src/evidence.js).
+	const { keep: keepEvidence } = makeEvidence({ logFile, show: showIssue, kata: (args, opts) => must(["kata", ...args], { ...as("roundhouse"), ...opts }), say, clock, yellow });
 	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
-		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
+		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
 	});
 	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: isDraining, gone });
@@ -578,7 +581,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const occupied = () => running.size;
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
 	const ctx = {
-		run, must, kataDo, escalate, records, counters, logFile, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, sessions: ompSessionsDir(env),
+		run, must, kataDo, escalate, records, counters, logFile, keepEvidence, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, sessions: ompSessionsDir(env),
 		show: showIssue,
 		// A claim's status and the claim are touched only while work.run still matches this record's token
 		// (claimState): a newer worker, even the same actor, is never disturbed. A failed write is

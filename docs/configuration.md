@@ -53,7 +53,7 @@ A missing path is left for whoever creates it; until then its links dangle (on W
 
 On Windows a shared folder is a junction, which needs no rights. A shared file is a symlink where Windows allows one; without symlink rights (no Developer Mode, not an administrator) it is a copy: it goes one way, from the main checkout into the worktree, refreshed at each launch while the worktree's copy is unedited. Edits to it in a worktree don't reach the main checkout, and `doctor` notes each shared file that is a copy.
 
-Sessions keep their evidence in their worktree's own `.evidence/` (kept out of git), never in the main checkout: it goes with the worktree once the issue lands, so it doesn't pile up. Don't list `.evidence` here.
+Sessions keep their evidence in their worktree's own `.evidence/` (kept out of git), never in the main checkout: it goes with the worktree once the issue lands, so it doesn't pile up, except what the issue's handoffs cite, which the loop first attaches to the issue as kata attachments (Docbank; [Evidence](loop.md#evidence)). Don't list `.evidence` here.
 
 ### `clone`
 

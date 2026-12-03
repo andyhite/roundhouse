@@ -994,7 +994,7 @@ export function budgetReason(budget, logFile, id, own) {
 	const spent = loggedSpend(logFile, { id });
 	return spent >= cap ? `${id}'s sessions spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} budget (${own == null ? "budget.issue" : "its own limit, set with roundhouse reply --budget"})` : null;
 }
-function logRecords(logFile) {
+export function logRecords(logFile) {
 	let text;
 	try { text = readFileSync(logFile, "utf8"); } catch (e) { if (e.code === "ENOENT") return []; throw e; }
 	return text.split("\n").flatMap((line) => { try { const r = JSON.parse(line); return r && typeof r === "object" ? [r] : []; } catch { return []; } });
@@ -2120,7 +2120,7 @@ export function appendFeed(file, entry, cap = FEED_CAP) {
 // ── completion ──────────────────────────────────────────────────────────────────────────────
 // ctx: { run, must, show(id), kataDo(args, as), escalate(id, msg), clearWorking(id, role, token),
 //        release(id, role, token), lock: null | { command, holder(), recover(session) }, tern: { close(tab), rename(tab, name) },
-//        records, counters, logFile, onFinished?, landed?(id, sha), retry }
+//        records, counters, logFile, onFinished?, landed?(id, sha), keepEvidence?(id, wt, handoff), retry }
 // Every step is recorded in rec.done as it completes, so a crash or a transient failure resumes
 // where it stopped; the issue's claim is released last. Throws on a transient failure: the record
 // stays "finalizing" and the caller runs it again. Returns with rec.state "recovery" when the app
@@ -2256,6 +2256,9 @@ export async function finalize(ctx, rec) {
 		// The branch may not be what's checked out: the worktree's own HEAD must be in main too.
 		const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
 		if (head.code !== 0) return void rec.notes.push(`kept ${rec.wt}: its HEAD ${head.code === 1 ? "has commits main lacks" : "couldn't be checked"}`);
+		// What its handoffs cite of .evidence/ becomes the issue's attachments first (src/evidence.js): a failed upload keeps the worktree.
+		const unkept = await ctx.keepEvidence?.(rec.id, rec.wt, after.meta.handoff);
+		if (unkept) return void rec.notes.push(`kept ${rec.wt}: ${unkept}`);
 		const r = await ctx.run(["git", "worktree", "remove", rec.wt]);
 		if (r.code) return void rec.notes.push(`kept ${rec.wt}: ${r.err || r.out}`);
 		if (rec.landed && !(await ctx.run(["git", "branch", "-d", after.branch])).code) rec.notes.push(`deleted ${after.branch}`);

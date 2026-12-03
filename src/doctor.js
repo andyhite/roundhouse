@@ -5,7 +5,7 @@
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
 // runs the project's check or lock or tern, and never fetches or pushes. Its outside
-// calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues)
+// calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
 // and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
 // omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
@@ -162,6 +162,22 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else if (r.code) add("kata", "fail", `kata projects show ${name} failed: ${r.err || r.out || r.code}`, `Check the name in ${file} against kata projects list.`, { project: name });
 			else if (!info?.uid) add("kata", "unknown", `bound to ${name}; kata projects show gave no project back.`, null, { project: name });
 			else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid: info.uid });
+		});
+
+		// Whether kata's daemon has a Docbank, where the loop keeps a landed issue's cited evidence as attachments. kata has no
+		// read for it, so doctor asks to link a Docbank path that isn't there to the project's first issue: not_configured says no
+		// Docbank, not_found says there is one, and nothing is ever attached either way.
+		await check("docbank", async () => {
+			if (!existsSync(join(root, ".kata.toml")) || !which("kata")) return; // the kata finding says what is wrong
+			const issues = await run(["kata", "list", "--status", "all", "--limit", "1", "--json"], { cwd: root, env, timeout: 10_000 });
+			let ref = null;
+			try { ref = JSON.parse(issues.out).issues?.[0]?.short_id ?? null; } catch {}
+			if (!ref) return add("docbank", "unknown", "whether kata has a Docbank can't be told: the project has no issue to ask about.");
+			const r = await run(["kata", "docbank", "attachments", "link", ref, "/roundhouse-doctor/probe-no-such-file", "--json"], { cwd: root, env, timeout: 10_000 });
+			const said = `${r.err}\n${r.out}`;
+			if (said.includes("docbank_not_found")) add("docbank", "ok", "kata has a Docbank: the files an issue's handoffs cite of its .evidence/ are kept as the issue's attachments once it lands", null, { configured: true });
+			else if (said.includes("docbank_not_configured")) add("docbank", "note", "kata has no Docbank: a landed issue's .evidence/ goes with its worktree, and the loop says so once per run", null, { configured: false });
+			else add("docbank", "unknown", `whether kata has a Docbank can't be told: ${(r.err || r.out || `status ${r.code}`).slice(-300)}`);
 		});
 
 		// A link init makes: ok when it resolves to this tool's file (or a copy with the same content; on Windows a junction,

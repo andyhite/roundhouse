@@ -151,7 +151,8 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	}
 	if (carried !== undefined) seen = carried;
 	if (forget.size) { save({}, forget); return { code: 0, watch: [] }; }
-	// A session's evidence is its worktree's own .evidence/<id> (src/worktrees.js), so it goes with the worktree. It is
+	// A session's evidence is its worktree's own .evidence/<id> (src/worktrees.js), so it goes with the worktree (what a handoff
+	// cites is first attached to the issue: src/evidence.js). It is
 	// offered (and opened by the block) only for a real directory under a .evidence that is no link, whose real path lies
 	// inside it: a file, an executable or a link out of the folder, which the session can write, never qualifies.
 	const worktreesOf = (dir) => { try { return resolve(dir, loadConfig(dir, env).worktrees); } catch { return join(dir, ".worktrees"); } };

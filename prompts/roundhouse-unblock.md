@@ -21,7 +21,7 @@ This is not a loop session. It claims nothing, takes no slot and changes no code
 
 ## For each issue, one at a time
 
-1. Read what you need to explain it: `kata show <id>` (its body, acceptance children and comments, and its attachments: `kata docbank attachments ls <id>`), and the code, branch or evidence (the issue's worktree's `.evidence/<id>/`) the question points at. Read only; keep it brief.
+1. Read what you need to explain it: `kata show <id>` (its body, acceptance children and comments, and its attachments: `kata docbank attachments ls <id>`, where a landed issue's cited evidence is kept), and the code, branch or evidence (the issue's worktree's `.evidence/<id>/`, there until the issue lands; what its handoffs cite is then its attachments) the question points at. Read only; keep it brief.
 2. Explain the decision in plain language:
    - what is blocked, and why the agent couldn't decide it itself
    - the options, as the question gives them or as they follow from it

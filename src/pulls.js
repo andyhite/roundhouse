@@ -1,6 +1,6 @@
 // Pull requests (publish "pr", src/loop.js): the approved issues the loop follows with gh each round. makePulls(deps) is
 // called once by the loop, which passes the state and effects it uses: env, statusDir, wtDir, running and pending (its
-// run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, showIssue),
+// run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, showIssue), keepEvidence (src/evidence.js),
 // the feed (say, notify, clock, clip and its colours), round, saveBoard, finishIfDone, checkLandings (src/landings.js),
 // fetchMain and fastForward (src/main-check.js), and draining() and gone() as getters. It returns followPulls,
 // submittedHead and adoptMerging (an issue for review whose head was submitted goes to approved), merging() (board.json's
@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, holdReason, issueStatus, moveStatus, PR_FIELDS, prState, submittedWork } from "./core.js";
 
-export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
+export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
 	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
 	// An evaluator's roundhouse merge in a publish "pr" project submits a pull request (its record's push "submitted",
 	// src/merge.js) and leaves the issue open, approved (the evaluator's pass). It waits there, which roundhouse next never picks:
@@ -108,7 +108,8 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 	}
 	// A merged pull request lands as a local publish does: main fetched and fast-forwarded, the acceptance entries (the
 	// evaluator verified each) and the issue closed with the pull request as evidence, the worktree and branch removed
-	// once main has them, and the landing's tied issues checked (checkLandings).
+	// once main has them and what its handoffs cite of .evidence/ is the issue's attachments (src/evidence.js: a failed
+	// upload keeps the worktree), and the landing's tied issues checked (checkLandings).
 	async function landPull(i, pub) {
 		const id = i.short_id, url = pub.pr.url ? ["--pr", pub.pr.url] : [];
 		const { remote, tip } = await fetchMain();
@@ -123,8 +124,10 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		const notes = [];
 		const wt = join(wtDir, id);
 		if (existsSync(wt) && ![...running.values(), ...pending.values()].some((r) => r.id === id)) {
-			const kept = (await run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: wt })).code || (await run(["git", "worktree", "remove", wt])).code;
-			notes.push(kept ? `kept ${wt}` : `removed ${wt}`);
+			const behind = (await run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: wt })).code;
+			const unkept = behind ? null : await keepEvidence(id, wt, shown.issue.metadata?.["work.handoff"]);
+			const kept = behind || unkept || (await run(["git", "worktree", "remove", wt])).code;
+			notes.push(kept ? `kept ${wt}${unkept ? `: ${unkept}` : ""}` : `removed ${wt}`);
 		}
 		if (!(await run(["git", "branch", "-d", pub.branch])).code) notes.push(`deleted ${pub.branch}`);
 		if (landings.add(id, pub.sha)) void checkLandings();

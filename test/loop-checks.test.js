@@ -730,6 +730,32 @@ describe("pull requests", () => {
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 	}, 60_000);
 
+	test("a merged pull request's landing attaches what the handoffs cite of .evidence/ before it removes the worktree; a landing that cites none runs no attachment command", async () => {
+		const kept = async (cited) => {
+			const fx = await fixture();
+			const { sha, gh } = await submitted(fx, "approved");
+			const wt = join(fx.repo, ".worktrees/g1");
+			await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "roundhouse/g1");
+			mkdirSync(join(wt, ".evidence/g1/narrow"), { recursive: true });
+			for (const [p, text] of Object.entries({ "run.txt": "5 passed\n", "narrow/list.png": "png bytes", "uncited.txt": "mine" })) writeFileSync(join(wt, ".evidence/g1", p), text);
+			setKata(fx, (s) => { s.issues.g1.metadata["work.handoff"] = JSON.stringify({ commit: sha, acceptance: [], evidence: cited, blocker: null }); });
+			merged(fx, sha, gh);
+			const loop = startLoop(fx);
+			await waitFor(fx, "the landing in the feed", () => loop.out.includes("merged: main is at ffffffff and g1 is closed"));
+			loop.stop();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect(existsSync(wt)).toBe(false);
+			return fx;
+		};
+		const fx = await kept([".evidence/g1/run.txt", ".evidence/g1/narrow/list.png", "ran the tests"]);
+		expect(fx.lines("kata.log").filter((l) => l.startsWith("docbank attachments add"))).toEqual([expect.stringMatching(/^docbank attachments add g1 \S+\/narrow-list\.png \S+\/run\.txt --reuse-existing --json$/)]);
+		const made = Object.entries(fx.issue().metadata).filter(([k]) => k.startsWith("attachment.")).map(([k, v]) => ({ id: k.slice(11), ...v }));
+		expect(made.map((a) => [a.name, a.size]).sort()).toEqual([["narrow-list.png", 9], ["run.txt", 9]]);
+		expect(JSON.parse(fx.issue().metadata["evidence.attachments"]).sort()).toEqual(made.map((a) => a.id).sort());
+		const none = await kept(["ran the tests"]);
+		expect(none.lines("kata.log").filter((l) => l.includes("docbank"))).toEqual([]);
+	}, 90_000);
+
 	test("a pull request waiting for approval for hours holds no slot, files nothing and notifies once; approved and merged, it closes on the next round", async () => {
 		const fx = await fixture({ notify: NOTIFY_LOG });
 		const { sha, gh } = await submitted(fx, "approved", { view: open({ reviewDecision: "REVIEW_REQUIRED", reviewRequests: [{ __typename: "User", login: "alice" }], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] }) });

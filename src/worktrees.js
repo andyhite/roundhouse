@@ -17,7 +17,7 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 	// worktree. They, .evidence, the kata extension link and a worktrees folder inside the repo stay out of git
 	// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
 	// its link dangles until then and is relinked on each launch. .evidence is where a session keeps its evidence,
-	// and it's each worktree's own: it goes when the worktree does, so nothing outlives its issue.
+	// and it's each worktree's own: it goes when the worktree does, after the loop attached what the handoffs cite (src/evidence.js).
 	const glob = (p) => /[*?[]/.test(p);
 	// Globs are expanded at each launch: a match created after the loop started is linked too.
 	const shared = () => config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));

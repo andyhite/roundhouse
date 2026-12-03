@@ -58,9 +58,10 @@ function snapshot(root) {
 	return out;
 }
 
-// What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, omp's `config get modelRoles`
-// and `worktree --help`, and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
-const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || cmd.slice(1).join(" ") === "list --status closed --limit 0 --json")) || ["omp config get modelRoles --json", "omp worktree --help"].includes(cmd.join(" "))
+// What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, `kata list --status all --limit 1` and the
+// attachment-less probe `kata docbank attachments link <issue> <a path that isn't there>` (whether kata has a Docbank), omp's
+// `config get modelRoles` and `worktree --help`, and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
+const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || ["list --status closed --limit 0 --json", "list --status all --limit 1 --json"].includes(cmd.slice(1).join(" ")) || (cmd.slice(1, 4).join(" ") === "docbank attachments link" && cmd[5].endsWith("no-such-file")))) || ["omp config get modelRoles --json", "omp worktree --help"].includes(cmd.join(" "))
 	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && (cmd.length === 3 || cmd[2] === "graphql"))));
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list. deps: main's
@@ -152,6 +153,22 @@ concurrent('doctor reports a publish "pr" project\'s GitHub setup, each problem 
 	]);
 	gh.protection = "forbidden";
 	expect((await pr()).filter((f) => f.status === "unknown")).toEqual([{ status: "unknown", text: "couldn't read main's branch protection on o/r: whether pull requests wait for a person's approval isn't known.", next: null }]);
+});
+
+concurrent("doctor says whether kata has a Docbank, by asking to link a path that isn't there to the project's first issue: attached nothing, a note when it is missing, never a failure", async () => {
+	const { w } = healthy();
+	const found = (report) => report.findings.filter((f) => f.area === "docbank").map(({ status, text, data }) => ({ status, text, data }));
+	expect(found((await doctor(w)).report)).toEqual([{ status: "unknown", text: "whether kata has a Docbank can't be told: the project has no issue to ask about.", data: null }]); // no issue yet
+	w.override((cmd) => (cmd[0] === "kata" && cmd[1] === "list" && cmd.includes("all") ? answer(0, JSON.stringify({ issues: [{ short_id: "ab12" }] })) : undefined));
+	let r = await doctor(w);
+	expect(r.code).toBe(0);
+	expect(found(r.report)).toEqual([{ status: "note", text: "kata has no Docbank: a landed issue's .evidence/ goes with its worktree, and the loop says so once per run", data: { configured: false } }]);
+	writeFileSync(join(w.home, "fake-kata-docbank"), ""); // the daemon now has one
+	r = await doctor(w);
+	expect(found(r.report)).toEqual([{ status: "ok", text: "kata has a Docbank: the files an issue's handoffs cite of its .evidence/ are kept as the issue's attachments once it lands", data: { configured: true } }]);
+	expect(w.calls.filter((c) => c.cmd[0] === "kata" && c.cmd[1] === "docbank").every((c) => c.cmd.slice(2, 5).join(" ") === "attachments link ab12" && c.cmd[5] === "/roundhouse-doctor/probe-no-such-file")).toBe(true);
+	w.override((cmd) => (cmd[0] === "kata" && cmd[1] === "docbank" ? answer(1, "", '{"error":{"kind":"internal","code":"docbank_key_unavailable","message":"no key"}}') : undefined));
+	expect(found((await doctor(w)).report)[0]).toMatchObject({ status: "unknown", text: expect.stringContaining("can't be told: {\"error\"") });
 });
 
 concurrent('doctor reports the CI status of main for a publish "pr" project: no status at all is unknown, not a failure', async () => {
@@ -397,7 +414,7 @@ concurrent("a Bun older than the README's minimum is a failing tools finding nam
 // (compared without the sha, which the commit changes), apart from the areas the break legitimately rewrites.
 const noSha = (f) => ({ area: f.area, status: f.status, text: f.text.replace(/\b[0-9a-f]{12,40}\b/g, "<sha>"), next: f.next });
 const broken = {
-	"a missing .kata.toml": { area: "kata", text: /\.kata\.toml is missing/, rewrites: ["kata"], next: /roundhouse init/, commit: true, break: ({ r }) => rmSync(join(r.dir, ".kata.toml")) },
+	"a missing .kata.toml": { area: "kata", text: /\.kata\.toml is missing/, rewrites: ["kata", "docbank"], next: /roundhouse init/, commit: true, break: ({ r }) => rmSync(join(r.dir, ".kata.toml")) }, // docbank: nothing to ask kata about
 	"a nameless .kata.toml": { area: "kata", text: /names no \[project\] name/, rewrites: ["kata"], next: /\[project\] name/, commit: true, break: ({ r }) => writeFileSync(join(r.dir, ".kata.toml"), `[project]\n`) },
 	"a remote that isn't configured": { area: "publish", text: /origin, which isn't a configured remote/, rewrites: ["publish"], next: /git remote add origin/, break: ({ r }) => r.config.delete("remote.origin.url") },
 	"a lock script that isn't executable": { area: "lock", text: /lock .*lock\.sh isn't executable/, rewrites: ["lock"], next: /^chmod \+x /, commit: true, break: ({ r }) => chmodSync(join(r.dir, "lock.sh"), 0o644) },
