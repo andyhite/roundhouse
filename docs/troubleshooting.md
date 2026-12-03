@@ -22,7 +22,7 @@ The block shows the error. The usual ones:
 ## Sessions run but nothing lands
 
 - **The setup files aren't on `main`.** A session's check says `can't read .roundhouse.json at <sha>`. Commit `.roundhouse.json`, `.kata.toml` and `.gitignore` and merge them to `main`.
-- **The checkout with `main` checked out has uncommitted changes.** `roundhouse merge` says `<path> has main checked out with uncommitted changes; main untouched`, and the feed warned at startup. Commit, stash or discard them there; the next publish goes through.
+- **The checkout with `main` checked out has uncommitted changes.** `roundhouse merge` says `<path> has main checked out with uncommitted changes; main untouched`, and the feed warned at startup. Only modified or staged tracked files count; untracked ones don't. Commit, stash or discard them there; the next publish goes through.
 - **`UNPUSHED: <sha>`.** The landing is on local `main` but the push failed, most often because there is no remote, or an HTTPS remote has no credential helper (the loop never prompts for a password). Fix the remote and run `roundhouse push`, or set `"push": false` to stop pushing.
 
 ## The loop stopped by itself

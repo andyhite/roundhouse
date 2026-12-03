@@ -188,29 +188,30 @@ concurrent('doctor reports the CI status of main for a publish "pr" project: no 
 	expect((await ci())[0]).toMatchObject({ status: "ok", text: `CI is still running on main (${at})` });
 });
 
-concurrent("doctor from the main checkout fails on a dirty main and names the files", async () => {
+concurrent("doctor from the main checkout fails on a dirty main and names the changed tracked files, not untracked ones", async () => {
 	const { w, r } = healthy();
 	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 1", lock: "./lock.sh", model: { generator: "g/model", judge: "j/model" } }));
 	writeFileSync(join(r.dir, "stray.txt"), "x");
 	const { code, find } = await doctor(w);
 	expect(code).toBe(1);
 	const [dirty] = find("repo", /has main checked out/);
-	expect(dirty).toMatchObject({ status: "fail", data: { mainCheckout: r.dir, files: [".roundhouse.json", "stray.txt"] } });
+	expect(dirty).toMatchObject({ status: "fail", data: { mainCheckout: r.dir, files: [".roundhouse.json"] } });
 	expect(dirty.text).toContain(".roundhouse.json");
-	expect(dirty.text).toContain("stray.txt");
+	expect(dirty.text).not.toContain("stray.txt");
 	expect(dirty.next).toContain(r.dir);
 	expect(find("config", /differs/)[0].data).toEqual({ checkout: r.dir, workingCheck: "exit 1", committedCheck: CHECK });
 });
 
-concurrent("doctor from a worktree reports the main checkout's uncommitted changes, and nothing once it is clean", async () => {
+concurrent("doctor from a worktree reports the main checkout's uncommitted changes, and nothing once only untracked files are left", async () => {
 	const { w, r } = healthy();
 	const wt = w.side();
 	writeFileSync(join(r.dir, "stray.txt"), "x");
+	writeFileSync(join(r.dir, "lock.sh"), "#!/bin/sh\n# edited\n");
 	const dirty = await doctor(w, wt);
 	expect(dirty.code).toBe(1);
-	expect(dirty.find("repo", /has main checked out/)[0]).toMatchObject({ status: "fail", data: { mainCheckout: r.dir, files: ["stray.txt"] } });
-	expect(dirty.find("repo", /has main checked out/)[0].text).toContain("stray.txt");
-	rmSync(join(r.dir, "stray.txt"));
+	expect(dirty.find("repo", /has main checked out/)[0]).toMatchObject({ status: "fail", data: { mainCheckout: r.dir, files: ["lock.sh"] } });
+	expect(dirty.find("repo", /has main checked out/)[0].text).toContain("lock.sh");
+	writeFileSync(join(r.dir, "lock.sh"), "#!/bin/sh\n");
 	const clean = await doctor(w, wt);
 	expect(clean.code).toBe(0);
 	expect(clean.find("repo", /has main checked out/)).toEqual([]);

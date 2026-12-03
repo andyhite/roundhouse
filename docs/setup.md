@@ -19,7 +19,7 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
    - Put project specifics, such as how to build, test and verify, in the project's `AGENTS.md`.
 4. **Start.** Choose how many sessions run at once (2 by default; the project's last count once it has run). Set up gave the project a [`budget`](configuration.md#budget) of $10 per issue and $50 per run, and the loop pushes `main` to its remote after every landing unless `"push": false` (which Set up writes in a repo with no remote). The panel previews what would launch and why every other open issue is skipped. **Start loop** runs the loop in the background, with no pane of its own. The plugin restarts it if it crashes and keeps it running until you stop it. A loop that exits within 10 s with no output 5 times in a row is shown as failed (`exited <status> after <seconds> s with no output, 5 times in a row`), not restarted again; a longer run or a new Start counts from 0.
 
-   While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes: `roundhouse merge` fast-forwards that checkout and refuses to publish over them. Do your own work on a branch in another worktree.
+   While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes to tracked files: `roundhouse merge` fast-forwards that checkout and refuses to publish over them (untracked files don't stop it). Do your own work on a branch in another worktree.
 
 ## Requirements
 

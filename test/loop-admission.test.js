@@ -45,7 +45,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (k === "symbolic-ref -q HEAD") return ok("", 1);
 			if (k === "merge-base --is-ancestor HEAD main") return ok();
 			if (k === "branch --show-current") return ok(cwd === repo ? "main" : "");
-			if (["status --porcelain", "worktree prune"].includes(k)) return ok();
+			if (["status --porcelain", "status --porcelain --untracked-files=no", "worktree prune"].includes(k)) return ok();
 			if (k === "cat-file -e main:.omp/extensions/kata.js") return ok("", 1); // main tracks no copy of its own
 			return null;
 		};

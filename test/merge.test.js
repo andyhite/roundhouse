@@ -1,13 +1,13 @@
 import { expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { LOCK_TOOLS } from "../src/core.js";
 import { startMerge } from "../src/merge.js";
 import { fileLock } from "../src/verify.js";
 import { fakeClock } from "./loop-harness.js";
 import { git } from "./git.js";
-import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
+import { concurrent as test, exitOf, fakeOmpBin, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
 import { mergeWorld } from "./merge-harness.js";
 import { bothPlatforms } from "./verify-harness.js";
 
@@ -298,12 +298,20 @@ decision("a fast-forward git refuses is reported with git's error, main untouche
 	expect(w.refs.get("main")).toBe(before);
 });
 
-decision("main checked out with uncommitted changes: refused after the check, main untouched", async () => {
-	const w = mergeWorld(), before = w.refs.get("main");
-	w.main.dirty = " M scripts/check";
+decision("main checked out with modified or staged tracked files: refused after the check, main untouched; untracked files there don't block", async () => {
+	for (const dirty of [" M scripts/check", "M  scripts/check\n?? notes.txt"]) {
+		const w = mergeWorld(), before = w.refs.get("main");
+		w.main.dirty = dirty;
+		const m = await w.publish(mergeOf(w));
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: ${w.root} has main checked out with uncommitted changes; main untouched.\n`]);
+		expect(w.refs.get("main")).toBe(before);
+	}
+	const w = quiet();
+	w.main.dirty = "?? .DS_Store\n?? notes.txt";
 	const m = await w.publish(mergeOf(w));
-	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${w.root} has main checked out with uncommitted changes; main untouched.\n`]);
-	expect(w.refs.get("main")).toBe(before);
+	expect(m.code).toBe(0);
+	expect(m.stdout).toContain(`Published feat at ${w.sha} to main.`);
+	expect(w.refs.get("main")).toBe(w.sha);
 });
 
 decision("timeouts that aren't whole seconds are refused before anything is published", async () => {
@@ -397,6 +405,7 @@ decision("a merge main moved past while it waited is rebased onto main, checked 
 	const main = w.refs.get("main");
 	expect(b.code).toBe(0);
 	expect(b.checks.map((c) => [c.argv, c.cwd])).toEqual([[["verify", "--main", "--for", "merge feat2"], train(w, b)]]);
+	expect(w.added).toEqual([["omp", "worktree", "add", "-q", "--detach", "-C", w.root, train(w, b), w.sha]]); // made as a session's worktree is
 	expect(w.carries(main, w.sha) && w.carries(main, sha2)).toBe(true);
 	expect(main).not.toBe(sha2);
 	expect(b.stdout).toContain(`Published feat2 at ${main} to main (rebased from ${sha2}).\nNot pushed`);
@@ -527,6 +536,38 @@ decision("a waiter the holder has claimed doesn't give up at its lock timeout: i
 	await w.ended(b);
 	expect([a.code, b.code, w.checks.length]).toEqual([0, 0, 2]);
 	expect(w.carries(w.refs.get("main"), sha3)).toBe(true);
+});
+
+decision("a member landed before a later member's check is stopped keeps its publish record and its result, and roundhouse push pushes it", async () => {
+	const w = mergeWorld(), origin = w.addRemote("origin");
+	const names = ["feat-y", "feat-a", "feat-b"];
+	w.onCheck = (c) => { if (c.argv.at(-1) !== "merge feat") c.exit(0); };
+	const q = await queued(w, names); // feat-y takes the lock next and claims feat-a and feat-b
+	const held = [];
+	w.onCheck = (c) => {
+		const tip = w.headAt(c.cwd);
+		if (w.carries(tip, q.shas["feat-y"])) c.exit(1); // feat-y never passes: feat-a is the first to land
+		else if (w.carries(tip, q.shas["feat-b"])) held.push(c);
+		else c.exit(0);
+	};
+	q.release();
+	await w.until("feat-b's own check", () => held.length === 1);
+	const landed = w.refs.get("feat-a");
+	expect(w.refs.get("main")).toBe(landed);
+	expect(w.pub(landed)).toMatchObject({ sha: landed, branch: "feat-a", remote: "origin", push: "pending" });
+	q.ms["feat-y"].signal("SIGTERM");
+	await w.ended(q.ms["feat-y"]);
+	await w.ended(q.ms["feat-a"]);
+	expect([q.ms["feat-y"].code, q.ms["feat-a"].code]).toEqual([130, 0]);
+	expect(q.ms["feat-a"].stdout).toContain(`Published feat-a at ${landed} to main (rebased from ${q.shas["feat-a"]}).`);
+	await w.until("feat-b to check on its own", () => held.length === 2); // its claim had no result: it runs itself
+	const r = await w.pushRetry();
+	expect(r.code).toBe(0);
+	expect(r.out).toContain(`PUSHED: ${landed}`);
+	expect([origin.main, w.pub(landed).push]).toEqual([landed, "pushed"]);
+	held[1].exit(0);
+	await w.ended(q.ms["feat-b"]);
+	expect(q.ms["feat-b"].code).toBe(0);
 });
 
 decision("a waiter a train landed isn't claimed again by the next lock holder before it reads its result, whatever the phase of their polls", async () => {
@@ -1022,8 +1063,11 @@ const spawnTracked = (cmd, opts) => {
 	return p;
 };
 const toolBin = join(import.meta.dir, "../bin/roundhouse");
+// The fake omp first on PATH: a train's worktree is made with omp worktree add, never the developer's omp.
+const ompBin = fakeOmpBin();
+const procEnv = (extra = {}) => isolatedEnv({ PATH: [ompBin, process.env.PATH].join(delimiter), ...extra });
 const run = async (cwd, cmd, env = {}) => {
-	const r = await runCommand(cmd, { cwd, env: isolatedEnv(env) });
+	const r = await runCommand(cmd, { cwd, env: procEnv(env) });
 	return { code: r.code, out: [r.out, r.err].filter(Boolean).join("\n") };
 };
 const lockFree = async (f) => { const r = await fileLock(join(f.root, ".git/roundhouse-merge.lock")); r.release?.(); return r.code === 0; };
@@ -1055,7 +1099,7 @@ async function holdingFixture() {
 	f.setCheck(f.wt, `echo $$ > "${pidFile}"; until [ -e "${go}" ]; do sleep 0.02; done`);
 	await git(f.wt, "commit", "-qam", "holding check");
 	const sha = await git(f.wt, "rev-parse", "HEAD");
-	const start = () => spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: isolatedEnv(), stdout: "pipe", stderr: "pipe" });
+	const start = () => spawnTracked([toolBin, "merge", "feat", "--verified", sha], { cwd: f.root, env: procEnv(), stdout: "pipe", stderr: "pipe" });
 	const started = async () => { await until("feat's check to start", () => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")); return Number(readFileSync(pidFile, "utf8")); };
 	const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 	return { ...f, sha, go, pidFile, start, started, alive };
@@ -1085,7 +1129,7 @@ test("end to end (a process): roundhouse merge runs main's check through roundho
 test("a real queue (processes, real git): three branches waiting behind a merge land on one more full check, main linear", async () => {
 	const f = await fixture('git rev-parse HEAD >> "$CHECK_LOG"');
 	const log = join(f.base, "checks.log"), go = join(f.base, "go");
-	const env = isolatedEnv({ CHECK_LOG: log, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "60" });
+	const env = procEnv({ CHECK_LOG: log, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "60" });
 	f.setCheck(f.wt, `git rev-parse HEAD >> "$CHECK_LOG"; until [ -e "${go}" ]; do sleep 0.02; done`);
 	await git(f.wt, "commit", "-qam", "holding check");
 	const sha = await git(f.wt, "rev-parse", "HEAD");
@@ -1119,6 +1163,40 @@ test("a real queue (processes, real git): three branches waiting behind a merge 
 	}
 	expect(await git(f.root, "worktree", "list")).not.toContain("train-");
 	expect(await lockFree(f)).toBe(true);
+}, 30_000);
+
+test("a merge the train rebases (processes, real git) is checked in a clone of the main checkout: its ignored files are there and its shared paths linked", async () => {
+	const check = 'pwd >> "$CHECK_LOG"; until [ -e "$GO" ]; do sleep 0.02; done\ntest "$(cat build/out.txt)" = built && test -L cache && test "$(cat cache/data.txt)" = shared';
+	const f = await fixture(check, { shared: ["cache"], push: false });
+	const log = join(f.base, "checks.log"), go = join(f.base, "go"), a = join(f.base, "feat-a");
+	const env = procEnv({ CHECK_LOG: log, GO: go, ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "60" });
+	// The main checkout holds a build output git ignores and the shared folder, as a project's would.
+	for (const [dir, file, text] of [["build", "out.txt", "built"], ["cache", "data.txt", "shared"]]) {
+		mkdirSync(join(f.root, dir));
+		writeFileSync(join(f.root, dir, file), text);
+	}
+	writeFileSync(join(f.root, ".git/info/exclude"), "/build\n/cache\n");
+	// feat-a lands first, from a worktree that has both (a session's, as the loop makes it); feat waits, so main moves past it.
+	await git(f.root, "worktree", "add", "-q", "-b", "feat-a", a, "main");
+	writeFileSync(join(a, "a.txt"), "a");
+	await git(a, "add", "-A"); await git(a, "commit", "-qm", "feat-a");
+	mkdirSync(join(a, "build"));
+	writeFileSync(join(a, "build/out.txt"), "built");
+	symlinkSync(join(f.root, "cache"), join(a, "cache"));
+	const start = (b, s) => spawnTracked([toolBin, "merge", b, "--verified", s], { cwd: f.root, env, stdout: "pipe", stderr: "pipe" });
+	const lines = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+	const x = start("feat-a", await git(a, "rev-parse", "HEAD"));
+	await until("feat-a's check to start", () => lines().length === 1);
+	const y = start("feat", f.sha);
+	await until("feat to wait for the publish lock", () => y.log.includes("Waiting up to"));
+	writeFileSync(go, "");
+	expect([await x.exited, await y.exited]).toEqual([0, 0]);
+	await y.drained;
+	const main = await git(f.root, "rev-parse", "main");
+	expect(y.log).toContain(`Published feat at ${main} to main (rebased from ${f.sha}).`);
+	expect(lines()[1]).toContain(join(".git", "roundhouse", "train-"));
+	expect((await git(f.root, "ls-tree", "--name-only", "main")).split("\n")).toEqual(expect.arrayContaining(["a.txt", "f.txt"]));
+	expect(await git(f.root, "worktree", "list")).not.toContain("train-");
 }, 30_000);
 
 test("a precheck pass at the candidate SHA (a process) doesn't let merge skip the full check", async () => {

@@ -56,11 +56,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const main = await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main");
 		if (main.code) add("repo", "fail", ...noMain(branch, hasCommits));
 		else { hasMain = true; add("repo", "ok", `main at ${main.out.slice(0, 12)}`, null, { main: main.out }); }
-		// roundhouse merge refuses to publish while the checkout holding main has uncommitted changes (src/merge.js).
+		// roundhouse merge refuses to publish while the checkout holding main has uncommitted changes to tracked files (src/merge.js).
 		// That checkout is whichever worktree has main checked out, which needn't be the one doctor runs from.
 		if (!main.code) {
 			const mainWt = ((await git(root, "worktree", "list", "--porcelain")).out.split("\n\n").find((b) => b.split("\n").includes("branch refs/heads/main")) ?? "").split("\n")[0].replace(/^worktree /, "");
-			const st = mainWt ? await git(mainWt, "status", "--porcelain") : null;
+			const st = mainWt ? await git(mainWt, "status", "--porcelain", "--untracked-files=no") : null;
 			const files = st && !st.code ? st.out.split("\n").filter(Boolean).map((l) => l.replace(/^\s?\S{1,2} /, "")) : []; // runCommand trims, so the first line may have lost its leading space
 			if (files.length) add("repo", "fail", `${mainWt} has main checked out with uncommitted changes, so roundhouse merge refuses to publish: ${files.slice(0, 5).join(", ")}${files.length > 5 ? `, and ${files.length - 5} more` : ""}.`, `Commit, stash or discard them in ${mainWt}.`, { mainCheckout: mainWt, files });
 		}

@@ -11,12 +11,16 @@
 // merge that takes the lock claims every live waiter (renamed <pid>.claimed.json; a claimed one no longer times out,
 // it waits for its outcome) and stacks them after its own candidate in arrival order: a member the stack's tip is an
 // ancestor of stays as it is, any other (main moved past it while it waited) is rebased onto the tip, its own commits
-// only, in a detached worktree of this merge's own (roundhouse/train-<pid>); one that doesn't rebase cleanly is left
-// out. The check runs once on the tip; on a pass main fast-forwards to exactly that tip, and each rebased branch is
+// only, in a detached worktree of this merge's own (roundhouse/train-<pid>), made as the loop makes a session's
+// (src/worktrees.js: omp worktree add as a clone of the main checkout unless main's config sets clone false, then its
+// shared paths linked), so a check that needs ignored files or shared paths runs there as it does in a session; one
+// that doesn't rebase cleanly is left out. The check runs once on the tip; on a pass main fast-forwards to exactly that tip, and each rebased branch is
 // moved to its rebased commit (reset --keep in its clean worktree). If the stack's check fails, each member is
 // checked alone on the main it then reaches and lands or is refused on its own: a bad member never lands and never
 // keeps a good one off main, and main only ever moves to a tree the check passed on. Each waiter's outcome (its lines
-// and exit code) is left in <pid>.result.json, which it prints once the lock is its own.
+// and exit code) is left in <pid>.result.json, which it prints once the lock is its own. Each fast-forward saves its
+// landed members' publish records (push "pending", or "disabled") and their waiters' results before the next check
+// starts, so a signal during a later member's check leaves what landed recorded, for roundhouse push and its waiter.
 // The check is the command named in main's
 // .roundhouse.json (never the branch's: a candidate can't weaken its own gate), run through roundhouse verify --main
 // (src/verify.js, in this process) in the tip member's worktree when nothing was rebased, else in the train's
@@ -83,8 +87,9 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { CHECKS, committedChecks, CONFIG, guardedSpecs, issueStatus, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
+import { CHECKS, commands, committedChecks, CONFIG, DEFAULTS, guardedSpecs, issueStatus, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId, userConfigFile } from "./core.js";
 import { fileLock, startVerify } from "./verify.js";
+import { makeWorktrees } from "./worktrees.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
 const rebase = (b) => `Rebase ${b} onto main, then recheck and re-walk affected slices.`;
@@ -517,7 +522,20 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// Stacks list on main (base): a member main already is an ancestor of stays as it is; any other is rebased onto
 	// the stack's tip in a detached worktree of this merge's own. One that doesn't rebase cleanly is left out (m.conflict).
 	const train = join(common, `roundhouse/train-${pid}`);
-	let trainMade = false;
+	let trainMade = false, made = null;
+	// The loop's worktree maker on main's committed config (a key it sets to null is the default; one it leaves out, the
+	// user config's, as readConfig merges them), its commands bound to the main checkout.
+	const trees = () => {
+		if (made) return made;
+		const user = readJsonSafe(userConfigFile(env, platform), {}) ?? {};
+		const pick = (k) => policy[k] ?? (policy[k] === null ? DEFAULTS[k] : user[k] ?? DEFAULTS[k]);
+		const wrun = async (cmd, o) => up(await run(cmd, { cwd: root, env, ...o }));
+		handle.cleanups.push(() => rmSync(train, { recursive: true, force: true }));
+		return (made = makeWorktrees({
+			config: { shared: policy.shared ?? [], clone: pick("clone") !== false }, root, common, wtDir: join(root, pick("worktrees")),
+			run: wrun, must: commands(wrun).must, warn: (text) => stdout(`Warning: ${text}`), platform, env,
+		}));
+	};
 	const build = async (list) => {
 		const built = [];
 		let tip = base;
@@ -526,10 +544,15 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			if (!(await git(root, "merge-base", "--is-ancestor", tip, m.sha)).code) { m.landAs = m.sha; tip = m.sha; built.push(m); continue; }
 			if (!trainMade) {
 				await git(root, "worktree", "prune");
-				const made = await git(root, "worktree", "add", "--detach", "-q", train, base);
-				if (made.code) { refuse(m, `couldn't make a worktree at ${train} to rebase ${m.branch} in (${made.err || made.out}); main untouched.`); continue; }
+				try {
+					await trees().add(train, base);
+					await trees().linkShared(train, true);
+				} catch (e) {
+					if (e === STOPPED) throw e;
+					refuse(m, `couldn't make a worktree at ${train} to rebase ${m.branch} in (${e.message}); main untouched.`);
+					continue;
+				}
 				trainMade = true;
-				handle.cleanups.push(() => rmSync(train, { recursive: true, force: true }));
 			}
 			// Only m's own commits: from the newest earlier member it is built on, else from main.
 			let upstream = base;
@@ -553,6 +576,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	let halted = false;
 	const halt = (why) => { for (const m of members) if (!m.done) refuse(m, why(m)); halted = true; };
 	const landed = [];
+	const rec = (m) => ({ sha: m.landAs, branch: m.branch, at: m.at, remote: rname });
 	// One check on built's tip, then main fast-forwards to exactly that tip. Returns whether it landed; a group whose
 	// check failed is left unsettled for the one-at-a-time pass, a single member is refused.
 	const checkLand = async (built) => {
@@ -590,7 +614,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const mainWt = await checkoutOf("main");
 		if (mainWt === null) { halt(() => "cannot list worktrees."); return false; }
 		if (mainWt) {
-			const st = await git(mainWt, "status", "--porcelain");
+			// Untracked files don't block: --ff-only itself refuses to overwrite one.
+			const st = await git(mainWt, "status", "--porcelain", "--untracked-files=no");
 			if (st.code) { halt(() => `cannot read git status of ${mainWt}.`); return false; }
 			if (st.out) { halt(() => `${mainWt} has main checked out with uncommitted changes; main untouched.`); return false; }
 			const ff = await git(mainWt, "merge", "--ff-only", tip);
@@ -602,6 +627,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			if (moved.code) { halt(() => `could not fast-forward main to ${tip} (main moved concurrently); main untouched.`); return false; }
 		}
 		base = tip;
+		const at = stamp(clock.now());
 		for (const m of built) {
 			const notes = [];
 			if (m.landAs !== m.sha) notes.push(`rebased from ${m.sha}`);
@@ -610,12 +636,16 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			m.done = true;
 			m.code = 0;
 			landed.push(m);
+			m.at = at;
+			// Recorded now, not after the train: a signal during a later member's check must not leave main moved unrecorded.
+			save(m.landAs, { ...rec(m), push: policy.push === false ? "disabled" : "pending" });
 			if (m.landAs === m.sha) continue;
 			// The branch follows what landed, so its issue's branch is the one main has. Its worktree was just seen
 			// clean on the old commit; --keep refuses anything it would lose.
 			const moved = await git(m.wt, "reset", "-q", "--keep", m.landAs);
 			if (moved.code) say(m, `Warning: couldn't move ${m.branch} to ${m.landAs} in ${m.wt} (${moved.err || moved.out}); main has it, reset the branch there by hand.`);
 		}
+		tell();
 		return true;
 	};
 
@@ -636,17 +666,11 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	tell(); // so far: a signal during the push leaves the waiters at least what landed
 	if (!landed.length) quit(me.code);
 
-	const at0 = stamp(clock.now());
-	const rec = (m) => ({ sha: m.landAs, branch: m.branch, at: at0, remote: rname });
 	const finish = () => { prune(); tell(); handle.end(me.code); };
 	if (policy.push === false) {
-		for (const m of landed) {
-			save(m.landAs, { ...rec(m), push: "disabled" });
-			say(m, 'Not pushed: .roundhouse.json says "push": false.');
-		}
+		for (const m of landed) say(m, 'Not pushed: .roundhouse.json says "push": false.');
 		return finish();
 	}
-	for (const m of landed) save(m.landAs, { ...rec(m), push: "pending" });
 	// The lock is held through this push, so a hung remote or a credential prompt would stall every other merge: bounded.
 	const sent = await sendPush(["git", "-C", root, "push", "--quiet", remote, "main"], join(pubs, `${base}.push.${pid}`));
 	if (sent.ok) {

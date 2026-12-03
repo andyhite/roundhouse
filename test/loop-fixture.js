@@ -255,6 +255,20 @@ fi
 [ "$role" = generator ] && kata meta set "$id" work.status review --if-value building >/dev/null
 exit 0
 `;
+// A folder holding only the fake omp above, to put first on PATH for a spawned roundhouse merge whose train makes its
+// worktree with omp worktree add (test/merge.test.js); its FAKE_DIR switches are off unless env sets FAKE_DIR.
+export function fakeOmpBin() {
+	const bin = scratchDir("omp-");
+	if (windows) {
+		mkdirSync(join(bin, "fakes"));
+		writeFileSync(join(bin, "fakes", "omp"), fakeOmp.replace(/^#!\/bin\/sh\n/, `#!${sh}\n`));
+		linkExe(join(bin, "omp.exe"));
+	} else {
+		writeFileSync(join(bin, "omp"), fakeOmp);
+		chmodSync(join(bin, "omp"), 0o755);
+	}
+	return bin;
+}
 
 // A test's scratch directory, under base for the reason at the top of this file: the concurrent test running when it is made removes
 // it as it finishes; one made outside a test (a file's shared fake bin) goes when the process exits. root: only for

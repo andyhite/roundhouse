@@ -219,7 +219,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		if ((await run(["git", "merge-base", "--is-ancestor", tip, "main"])).code === 0) return; // main has it
 		const at = (await must(["git", "worktree", "list", "--porcelain"])).split("\n\n").find((b) => b.split("\n").includes("branch refs/heads/main"))?.match(/^worktree (.+)$/m)?.[1];
 		if (at) {
-			if (await must(["git", "status", "--porcelain"], { cwd: at })) throw new Error(`${at} has main checked out with uncommitted changes, so main can't be fast-forwarded to ${tip.slice(0, 8)}`);
+			if (await must(["git", "status", "--porcelain", "--untracked-files=no"], { cwd: at })) throw new Error(`${at} has main checked out with uncommitted changes, so main can't be fast-forwarded to ${tip.slice(0, 8)}`);
 			await must(["git", "merge", "--ff-only", "--quiet", tip], { cwd: at });
 		} else await must(["git", "update-ref", "-m", "roundhouse: pull request merged", "refs/heads/main", tip, await must(["git", "rev-parse", "--verify", "refs/heads/main"])]);
 	}

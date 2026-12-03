@@ -142,8 +142,8 @@ export function gitModel() {
 		}
 		case "status": {
 			const dash = a.indexOf("--"), paths = dash >= 0 ? a.slice(dash + 1) : null;
-			if (!(dash >= 0 ? a.slice(0, dash) : a).every((f) => ["--porcelain", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"].includes(f))) break;
-			const entries = status(c, r, { all: a.includes("--untracked-files=all"), ignored: a.includes("--ignored"), paths });
+			if (!(dash >= 0 ? a.slice(0, dash) : a).every((f) => ["--porcelain", "--porcelain=v1", "-z", "--untracked-files=all", "--untracked-files=no", "--ignored"].includes(f))) break;
+			const entries = status(c, r, { all: a.includes("--untracked-files=all"), ignored: a.includes("--ignored"), paths }).filter((e) => !a.includes("--untracked-files=no") || !e.startsWith("?? "));
 			return a.includes("-z") ? answer(0, entries.map((e) => `${e}\0`).join("")) : answer(0, entries.join("\n"));
 		}
 		case "check-ignore": { // exit 0 printing the ignored paths, 1 when none is

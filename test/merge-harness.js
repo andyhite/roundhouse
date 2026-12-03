@@ -35,6 +35,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	const commits = new Map(), refs = new Map(); // sha -> { parents, config (its text), from (the sha a rebase replayed) }; branch -> sha
 	const w = {
 		clock, root, common, env, refs, locks: new Map(), remotes: new Map(), worktrees: [], checks: [], pushes: [],
+		added: [], // each command that made a worktree (omp worktree add, or git worktree add with clone false)
 		remote: null, // branch.main.remote, unset by default (git then pushes to origin)
 		refLocked: false, // git can't take main's ref lock: the fast-forward fails
 		keepFails: false, // reset --keep refuses (a local change it would lose): the branch stays where it was
@@ -97,7 +98,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		if (a[0] === "rev-parse" && a[1] === "--verify") { const x = resolve(a.at(-1), t); return x ? answer(0, x) : answer(1); }
 		if (s === "worktree list --porcelain") return answer(0, w.worktrees.map((x) => `worktree ${x.path}\nHEAD ${head(x)}\n${x.ref ? `branch ${x.ref}` : "detached"}`).join("\n\n"));
 		if (s === "worktree prune") return answer(0);
-		if (a[0] === "worktree" && a[1] === "add" && a[2] === "--detach") { w.worktree(a[4]).head = resolve(a[5]); return answer(0); }
+		if (a[0] === "worktree" && a[1] === "add") { w.worktree(a.at(-2)).head = resolve(a.at(-1)); w.added.push(["git", ...a]); return answer(0); }
 		if (a[0] === "worktree" && a[1] === "remove") { w.worktrees = w.worktrees.filter((x) => x.path !== a.at(-1)); return answer(0); }
 		if (!t) throw new Error(`the fake git has no worktree at ${dir} for: git ${s}`);
 		// rebase --onto <onto> <upstream> <commit>: replays commit's first-parent line back to upstream onto onto, detached.
@@ -123,7 +124,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			return answer(0);
 		}
 		if (s === "symbolic-ref -q HEAD") return t.ref ? answer(0, t.ref) : answer(1);
-		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, t.dirty);
+		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, a.includes("--untracked-files=no") ? t.dirty.split("\n").filter((l) => l && !l.startsWith("??")).join("\n") : t.dirty);
 		// diff --name-only <x> <y> -- <pathspec>…: the paths y's commits x lacks change (.roundhouse.json when its text
 		// differs), within a pathspec (:(icase) ignores case).
 		if (a[0] === "diff" && a[1] === "--name-only" && a[4] === "--") {
@@ -162,7 +163,9 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	const run = async (cmd, { cwd, env: e } = {}) => {
 		if (cmd[0] === "kata") return w.kata(cmd.slice(1));
 		if (cmd[0] === "gh") return w.gh(cmd.slice(1), { cwd, env: e });
-		if (cmd[0] !== "git") throw new Error(`the fake world runs only git, kata and gh, not: ${cmd.join(" ")}`);
+		// omp worktree add -q --detach -C <root> <path> <commit>: the train's worktree, as a clone (the world has no files to carry).
+		if (cmd.slice(0, 3).join(" ") === "omp worktree add") { w.worktree(cmd.at(-2)).head = resolve(cmd.at(-1)); w.added.push(cmd); return answer(0); }
+		if (cmd[0] !== "git") throw new Error(`the fake world runs only git, kata, gh and omp worktree add, not: ${cmd.join(" ")}`);
 		let a = cmd.slice(1), dir = cwd;
 		if (a[0] === "-C") { dir = a[1]; a = a.slice(2); }
 		await w.onGit?.(a, dir);

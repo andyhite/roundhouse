@@ -1376,7 +1376,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		}
 	}
 	await run(["git", "worktree", "prune"]);
-	if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
+	if ((await run(["git", "branch", "--show-current"])).out === "main" && (await must(["git", "status", "--porcelain", "--untracked-files=no"]))) say(yellow("The main checkout is on main with uncommitted changes: the evaluator's merges into main will fail until it's clean."));
 	if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
 
 	repeat(tick, 60_000);
