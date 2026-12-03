@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, lockState, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, towerView, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "../src/core.js";
-import { BOARD, checkTimes, dur, inhibitorCommand, issueTree, issueView, selection, toastOf } from "../src/core.js";
+import { BOARD, checkTimes, dur, inhibitorCommand, issueTree, issueView, missingParents, selection, toastOf } from "../src/core.js";
 import { concurrent as test, exitOf, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git, gitEnv } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -1213,6 +1213,37 @@ describe("loadConfig", () => {
 		expect(shape(mine)).toEqual(["triage/Todo: a", "building/Doing: b,d", "done/Done: x,y"]);
 		expect([mine.doneDays, mine.hidden]).toEqual([7, 1]);
 		expect(shape(view({ ...cfg, doneDays: 0 }, 0))).toEqual(["triage/Todo: a", "building/Doing: b,d"]);
+	});
+	test("an open issue whose parent closed past doneDays sits at depth 1 under that parent's context row, a grandparent missing the same way at depth 0 above it", () => {
+		const NOW = 1_800_000_000_000, DAY = 86_400_000, iso = (ago) => new Date(NOW - ago).toISOString();
+		const ref = (id, project = "p") => ({ short_id: id, project, qualified_id: `${project}#${id}`, status: "closed" });
+		const issue = (id, extra = {}) => ({ short_id: id, qualified_id: `p#${id}`, title: id, status: "open", priority: 2, labels: [], created_at: iso(40 * DAY), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, ...extra });
+		const shut = (id, extra) => issue(id, { status: "closed", closed_at: iso(30 * DAY), closed_reason: "done", metadata: {}, ...extra });
+		const child = issue("kid", { parent: ref("par") });
+		const par = shut("par", { parent: ref("gp"), child_counts: { open: 1, total: 1 } }), gp = shut("gp", { child_counts: { open: 0, total: 1 } });
+		const queue = { ready: [{ id: "kid" }], notReady: [] };
+		// par is in the closed list (closed 30 days ago, past doneDays 3); gp is in neither list: what tower reads with kata show
+		expect(missingParents([child], [par], NOW, 3).map((p) => p.short_id)).toEqual(["gp"]);
+		expect(missingParents([child], [par], NOW, 3, [gp])).toEqual([]);
+		const rows = issueTree([child], [par], queue, NOW, 3, [gp]);
+		expect(rows.map((r) => [r.id, r.depth, r.state, r.context ?? false])).toEqual([["gp", 0, "closed", true], ["par", 1, "closed", true], ["kid", 2, "open", false]]);
+		// with no grandparent: kid at depth 1 under par's context row at depth 0
+		const lone = { ...par, parent: undefined };
+		expect(issueTree([child], [lone], queue, NOW, 3).map((r) => [r.id, r.depth, r.context ?? false])).toEqual([["par", 0, true], ["kid", 1, false]]);
+		// gp unread (kata can't read it): par stays the top, kid under it
+		expect(issueTree([child], [par], queue, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["par", 0], ["kid", 1]]);
+		// the view: muted closed context rows with their reason; no card, not counted among the open
+		const v = issueView("/r", rows, null);
+		expect(v.rows.map((r) => [r.issue, r.context ?? false, r.note ?? null])).toEqual([["gp", true, "closed: done"], ["par", true, "closed: done"], ["kid", false, null]]);
+		expect(v.board.flatMap((c) => c.cards.map((k) => v.rows[k.at - 1].issue))).toEqual(["kid"]);
+		// a context row with no issue left under it isn't drawn
+		expect(issueTree([], [par], queue, NOW, 3, [gp])).toEqual([]);
+	});
+	test("an issue whose parent is in another project stays at depth 0, and that parent isn't asked for", () => {
+		const NOW = 1_800_000_000_000;
+		const child = { short_id: "kid", qualified_id: "p#kid", title: "kid", status: "open", labels: [], parent: { short_id: "far", project: "other", qualified_id: "other#far", status: "closed" } };
+		expect(missingParents([child], [], NOW, 3)).toEqual([]);
+		expect(issueTree([child], [], { ready: [], notReady: [] }, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["kid", 0]]);
 	});
 	test("authors is a list of kata actors, from the project or the user config; other shapes are refused", () => {
 		expect(loadConfig(at({ check: "x", authors: ["review-loop"] })).authors).toEqual(["review-loop"]);

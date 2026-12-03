@@ -10,7 +10,9 @@
 // listed folder that isn't a repo any more (its error says so). The project list is what finds loops: an
 // unlisted repo shows only while it is the repo of a --keep DIR (a loop the block stopped, shown as stopped).
 // Each repo's `waiting` list (what's waiting on you) comes with it, and so does the tail of its loop's
-// feed.jsonl (readFeed), and a set-up project's issues (issueTree: the queue's kata calls and one of closed issues). Each repo's last clean status read is kept in $TERN_PLUGIN_DATA/tower.json (the plugin's data dir,
+// feed.jsonl (readFeed), and a set-up project's issues (issueTree: the queue's kata calls, one of closed issues, and a `kata show` of
+// each parent an issue has in its project that neither list holds, its context row; what a show read is kept across a --watch's
+// answers while that parent is still wanted, so a poll with nothing new reads none). Each repo's last clean status read is kept in $TERN_PLUGIN_DATA/tower.json (the plugin's data dir,
 // set for every process Tern runs; nothing is kept without it) with the dirs its status line covers, so a repo
 // whose next read fails (git, status, or a partial read) shows that one, stale (towerView's `last`). The file is merged,
 // not replaced: a run keeps the entries of listed repos it didn't read, and the newer read of a repo wins; --forget DIR
@@ -32,7 +34,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { createInterface } from "node:readline";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, BOARD, issueTree, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, BOARD, issueTree, loadConfig, missingParents, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { readQueue } from "./next.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";
@@ -51,6 +53,7 @@ export async function main(deps) {
 	const { argv, stdin = process.stdin, watch = fsWatch } = deps;
 	if (argv[1] !== "--watch") return (await answer(deps, argv.slice(1))).code;
 	let args = argv.slice(2), at = 0, busy = false, again = false, timer = null, stop, seen;
+	const parents = new Map(); // dir -> Map(parent key -> kata show's issue, or null: unreadable): the context rows' parents, kept between answers
 	const stopped = new Promise((r) => { stop = r; }); // an exit code: stdin ended (0), or an input was refused
 	const watchers = new Map(); // watched path -> its FSWatcher
 	const rewatch = (commons) => {
@@ -74,7 +77,7 @@ export async function main(deps) {
 		try {
 			do {
 				again = false;
-				const r = await answer(deps, args, at, seen);
+				const r = await answer(deps, args, at, seen, parents);
 				if (r.code) return stop(r.code);
 				rewatch(r.watch);
 				seen = r.seen ?? seen;
@@ -102,8 +105,9 @@ export async function main(deps) {
 }
 
 // One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the git common
-// dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass.
-async function answer({ env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error, platform = process.platform }, args, at, carried) {
+// dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass. parents: the
+// context rows' parents read before ({ [dir]: Map }); this answer leaves in it only those it still wants.
+async function answer({ env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error, platform = process.platform }, args, at, carried, parents = new Map()) {
 	const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 	const file = env.TERN_PLUGIN_DATA ? join(env.TERN_PLUGIN_DATA, "tower.json") : null;
 	const started = now(); // an entry's `at`: what this run reads is the state as of its start
@@ -273,8 +277,26 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			};
 			try {
 				const t = Number(env.ROUNDHOUSE_NOW) || Date.now();
-				const [{ open, queue }, closed] = await Promise.all([readQueue(json, { today: new Date(t).toISOString().slice(0, 10) }), json("list", "--status", "closed", "--limit", "200", "--json")]);
-				return { issues: issueTree(open, closed.issues ?? closed, queue, t, board.doneDays), issuesError: null };
+				const [{ open, queue }, closedList] = await Promise.all([readQueue(json, { today: new Date(t).toISOString().slice(0, 10) }), json("list", "--status", "closed", "--limit", "200", "--json")]);
+				const closed = closedList.issues ?? closedList;
+				// the parents neither list holds, a level at a time (a grandparent is known once its child is): each read
+				// once, kept from an earlier answer when it was read there; null for one kata can't read (its child stays top-level)
+				const had = parents.get(dir) ?? new Map(), got = new Map();
+				const context = () => [...got.values()].filter(Boolean);
+				for (let want; (want = missingParents(open, closed, t, board.doneDays, context()).filter((p) => !got.has(p.qualified_id ?? p.short_id))).length;) {
+					await Promise.all(want.map(async (p) => {
+						const k = p.qualified_id ?? p.short_id;
+						if (had.has(k)) return got.set(k, had.get(k));
+						const s = await run(["kata", "show", p.short_id, "--json"], { cwd: dir, env, timeout: deadline(5_000) });
+						let shown = null;
+						try { if (!s.code) shown = JSON.parse(s.out); } catch {}
+						const links = shown?.links ?? [], kids = links.filter((l) => l.type === "parent" && l.to?.short_id === p.short_id);
+						got.set(k, shown?.issue ? { ...shown.issue, qualified_id: p.qualified_id, parent: links.find((l) => l.type === "parent" && l.from?.short_id === p.short_id)?.to ?? null,
+							child_counts: { open: kids.filter((l) => l.from.status !== "closed").length, total: kids.length } } : null);
+					}));
+				}
+				parents.set(dir, got);
+				return { issues: issueTree(open, closed, queue, t, board.doneDays, context()), issuesError: null };
 			} catch (e) { return { issues: null, issuesError: e.message }; }
 		})();
 		if (!existsSync(join(common, "roundhouse"))) return { ...base, ...(await issuesRead), feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run

@@ -29,13 +29,16 @@ const blk = issue(6, "blk", "Blocked work", { priority: 1, blockedBy: "top" });
 const epic = issue(7, "epic", "Epic", { priority: 3, work: "triage", kids: [1, 1] });
 const rev = issue(8, "rev", "Review me", { parent: "epic", priority: 2, work: "review" });
 const low = issue(9, "low", "Low task", { priority: 3 });
+// Orphan (ready) whose parent Old epic closed 30 days ago, past doneDays: Old epic is its context row
+const old = issue(10, "old", "Old epic", { closedAgo: 30 * 24 * HOUR, kids: [1, 1] });
+const orph = issue(11, "orph", "Orphan", { parent: "old", priority: 1 });
 
 // What roundhouse tower reads: kata ready (the unblocked issues without open children), kata list's open and closed
 // issues, and --queue's answer from them (next.js queue: what `roundhouse next --queue` prints).
-const read = (open) => {
+const read = (open, closed = [kid2]) => {
 	const ready = open.filter((i) => !i.blocked_by && i.child_counts.open === 0);
 	const q = queue(ready, open, { today: iso(0).slice(0, 10) });
-	return { q, issues: issueTree(open, [kid2], q, NOW) };
+	return { q, issues: issueTree(open, closed, q, NOW) };
 };
 const alpha = (over) => ({ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], status, ...over });
 const view = (repo) => JSON.stringify(towerView([repo], NOW));
@@ -70,6 +73,8 @@ export async function fixtures() {
 		// the next answer, Child one updated since (a comment on it), nothing else changed
 		"issues-tree-touched": view(alpha({ issues: read(all.map((i) => (i === kid1 ? { ...kid1, updated_at: iso(-HOUR) } : i))).issues, issuesError: null })),
 		"issues-empty": view(alpha({ issues: [], issuesError: null })),
+		// Orphan added, its parent Old epic closed 30 days ago: a context row above it
+		"issues-context": view(alpha({ issues: read([...all, orph], [kid2, old]).issues, issuesError: null })),
 		"issues-error": view(alpha({ issues: null, issuesError: "kata: can't reach the kata daemon" })),
 		"issue-kid1": await detail("kid1"),
 		"issue-gk": await detail("gk"),

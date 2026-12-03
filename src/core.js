@@ -2749,18 +2749,21 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 
 // A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
 // closed ones, of which those closed in the last doneDays (board.doneDays) are kept) and queue (roundhouse next --queue's answer)
-// -> rows in display order, each child right after its parent at depth + 1, to any depth; an issue whose parent isn't
-// among them (closed long ago, another project's) is top-level (depth 0), and so is one the walk never reaches (a parent
+// -> rows in display order, each child right after its parent at depth + 1, to any depth. An issue whose parent, in its
+// own project, isn't among them gets that parent as a context row above it (and that one's missing ancestors likewise):
+// found in closed (closed before doneDays) or context (kata show's answers, as missingParents asked for), flagged
+// context: true. An issue whose parent is in neither (another project's, or one kata couldn't read) is top-level
+// (depth 0), and so is one the walk never reaches (a parent
 // cycle: two issues each other's parent), each issue once. Siblings: open before closed, then the pick
 // order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
 // one), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, parent (its
 // id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed
 // ({ at, reason } for a closed issue, else null), queue (an open issue's place in the picks, 1 the next) and why (an
 // open issue the loop wouldn't pick: --queue's reason), both null otherwise }. Never a body or a comment.
-export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays) {
-	const since = now - doneDays * 86_400_000;
-	const all = [...open, ...(doneDays > 0 ? closed.filter((i) => i.status === "closed" && Date.parse(i.closed_at) >= since) : [])];
-	const key = (i) => i.qualified_id ?? i.short_id, has = new Set(all.map(key));
+export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, context = []) {
+	const { all: listed, ctx } = treeIssues(open, closed, now, doneDays, context);
+	const aside = new Set(ctx), all = [...listed, ...ctx];
+	const key = issueKey, has = new Set(all.map(key));
 	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1])), why = new Map(queue.notReady.map((p) => [p.id, p.why]));
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
@@ -2774,7 +2777,7 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays) {
 			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
 			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, reason: i.closed_reason ?? null },
-			queue: isOpen ? pos.get(i.short_id) ?? null : null, why: isOpen && !pos.has(i.short_id) ? why.get(i.short_id) ?? null : null });
+			queue: isOpen ? pos.get(i.short_id) ?? null : null, why: isOpen && !pos.has(i.short_id) ? why.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}) });
 		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1);
 	};
 	for (const i of kids.get(null) ?? []) add(i, 0);
@@ -2782,11 +2785,35 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays) {
 	return rows;
 }
 
+const issueKey = (i) => i.qualified_id ?? i.short_id;
+const projectOf = (r) => r.project ?? r.qualified_id?.split("#")[0] ?? null;
+// What issueTree draws: all (the open issues and those closed in the last doneDays), ctx (each one's ancestors in its own
+// project that aren't among all, from closed or context) and missing (the parent refs, { short_id, qualified_id, … } as
+// kata gives a parent, found in neither: what tower reads with kata show).
+function treeIssues(open, closed, now, doneDays, context) {
+	const since = now - doneDays * 86_400_000;
+	const all = [...open, ...(doneDays > 0 ? closed.filter((i) => i.status === "closed" && Date.parse(i.closed_at) >= since) : [])];
+	const has = new Set(all.map(issueKey)), pool = new Map([...closed, ...context].map((i) => [issueKey(i), i]));
+	const ctx = [], missing = [];
+	const up = (i) => {
+		const p = i.parent;
+		if (!p || has.has(issueKey(p)) || projectOf(p) !== projectOf(i)) return;
+		has.add(issueKey(p));
+		const c = pool.get(issueKey(p));
+		if (c) { ctx.push(c); up(c); } else missing.push(p);
+	};
+	for (const i of all) up(i);
+	return { all, ctx, missing };
+}
+// The parents issueTree(open, closed, …, context) would draw as context rows but has no issue for: kata's parent refs.
+export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, context = []) => treeIssues(open, closed, now, doneDays, context).missing;
+
 // A project's Issues and Board tabs (towerView's scoped issues), from issueTree's rows (null: none read), the read's error and
 // evidence(id) ({ path, shown } of the issue's evidence folder, null without one): { error, statuses (the status
 // control's choices past All), rows, orders, board }, kept small: an answer carries every project's. rows, in issueTree's
 // order: { id ("issue <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent
-// at the top), depth, kids (how many rows are its children), closed (true for a closed one), status (work.status),
+// at the top), depth, kids (how many rows are its children), context (true for an ancestor issueTree added only for
+// the issues under it: never a card, never counted, never a match of the block's filters), closed (true for a closed one), status (work.status),
 // n (its place in the loop's picks), why (an open issue the loop wouldn't pick: why), title, waits (true while it
 // waits on a person), note (a closed one's `closed: <reason>`), badge (the status cell: `blocked by <ids>` in error
 // while an open issue blocks it, its work.status as the tooltip; closed muted; else its status), owner, priority
@@ -2811,7 +2838,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 		stack.push(n + 1);
 		const badge = i.blockedBy.length ? { text: `blocked by ${i.blockedBy.join(", ")}`, tone: "error", ...(i.status ? { title: i.status } : {}) }
 			: closed ? { text: "closed", tone: "muted" } : i.status ? { text: i.status, tone: STATUS_TONE[i.status] ?? "muted" } : null;
-		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), depth: i.depth, kids: 0, ...(closed ? { closed, note: i.closed?.reason ? `closed: ${i.closed.reason}` : "closed" } : {}),
+		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}), ...(closed ? { closed, note: i.closed?.reason ? `closed: ${i.closed.reason}` : "closed" } : {}),
 			...(i.status ? { status: i.status } : {}), ...(i.queue != null ? { n: i.queue } : {}), ...(i.why ? { why: i.why } : {}), title: i.title ?? i.id,
 			...(i.attention?.state === "needs-human" ? { waits: true } : {}), ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
@@ -2835,7 +2862,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 		return [k, out];
 	}));
 	const colOf = new Map(board.columns.flatMap((c, n) => c.statuses.map((s) => [s, n])));
-	const kept = list.map((i, n) => ({ i, at: n + 1 })).filter(({ i }) => !i.labels.includes("acceptance") && (i.state === "closed" || i.status));
+	const kept = list.map((i, n) => ({ i, at: n + 1 })).filter(({ i }) => !i.context && !i.labels.includes("acceptance") && (i.state === "closed" || i.status));
 	const hidden = kept.filter(({ i }) => i.state !== "closed" && !colOf.has(i.status)).length;
 	const cards = Map.groupBy(kept, ({ i }) => (i.state === "closed" ? "done" : colOf.get(i.status)));
 	const pick = (a, b) => (a.i.queue ?? 1e9) - (b.i.queue ?? 1e9) || (a.i.priority ?? 1e9) - (b.i.priority ?? 1e9) || (a.i.created ?? "").localeCompare(b.i.created ?? "");
@@ -3648,7 +3675,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const inbox = { all: inboxOf(counted), ...byDir((s) => inboxOf(counted.filter((n) => n.row.dir === s.dir))) };
 	const views = { all: [{ id: "projects", label: "Projects", count: sections.length }, needsView(neededRows)], ...byDir((s) => [
 		{ id: "sessions", label: "Sessions", count: own(selectable, s.dir).length, empty: "Nothing is running" }, needsView(own(neededRows, s.dir)),
-		{ id: "issues", label: "Issues", count: issueViews[s.dir].rows.filter((r) => !r.closed).length, empty: "No open issues" },
+		{ id: "issues", label: "Issues", count: issueViews[s.dir].rows.filter((r) => !r.closed && !r.context).length, empty: "No open issues" },
 		{ id: "board", label: "Board", count: issueViews[s.dir].board.reduce((n, c) => n + (c.id === "done" ? 0 : c.cards.length), 0), empty: "No open issues" },
 		{ id: "feed", label: "Feed", count: own(feedRows, s.dir).length, empty: "No loop events yet" }]) };
 	// The block's rail (its dropdown in a narrow block): Overview, Needs you with the count its page shows, then each

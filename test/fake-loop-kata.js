@@ -340,7 +340,14 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 		case "whoami": out({ actor: "human" }); break;
 		case "list": out({ issues: kataFilter(all, flags, { limit: 200 }) }); break;
 		case "ready": out({ issues: kataFilter(all.filter((i) => !i.blocked), flags) }); break;
-		case "show": out({ issue, labels: issue.labels.map((label) => ({ label })), children: all.filter((o) => o.parent?.short_id === pos[0]), comments: issue.comments }); break;
+		// links as real kata gives them: its parent, and each child's parent link to it
+		case "show": {
+			const ref = (i) => ({ short_id: i.short_id, qualified_id: i.qualified_id, status: i.status });
+			const kids = all.filter((o) => o.parent?.short_id === pos[0]);
+			out({ issue, labels: issue.labels.map((label) => ({ label })), children: kids, comments: issue.comments,
+				links: [...(issue.parent ? [{ type: "parent", from: ref(issue), to: issue.parent }] : []), ...kids.map((k) => ({ type: "parent", from: ref(k), to: ref(issue) }))] });
+			break;
+		}
 		case "comment": issue.comments.push({ author: "human", body: opt("-m") ?? opt("--body"), created_at: new Date().toISOString() }); save(); break;
 		case "meta set": { const g = metaGuard(issue.metadata, pos[1], flags); if (g) return done(g.code, g.err); issue.metadata = { ...issue.metadata, [pos[1]]: pos[2] }; save(); break; }
 		case "meta unset": if (issue.metadata) delete issue.metadata[pos[1]]; save(); break;

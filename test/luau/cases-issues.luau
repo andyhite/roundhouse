@@ -266,6 +266,27 @@ case("issues: Last 3 days shows a closed issue muted with its close reason; Hide
 	eq(row(b, "kid2"), nil, "Hide removes it")
 end)
 
+case("issues: a parent closed long ago shows above its open child muted with its close reason under Hide, uncounted, and goes when nothing under it shows", function(w)
+	local b = scene(w, "issues-context")
+	local tabs = {}
+	for _, it in find(b.view().main, "tabs", "nav").p.items do
+		table.insert(tabs, spans(it.label))
+	end
+	same({ tabs[3], tabs[4] }, { "Issues 9", "Board 9" }, "the open issues counted, the context parent not, and no card of it")
+	local shown = ids(b)
+	local at = table.find(shown, "old")
+	yes(at, "the context parent drawn under Hide")
+	eq(shown[(at :: number) + 1], "orph", "its open child right under it")
+	local old, orph = row(b, "old"), row(b, "orph")
+	same({ old.muted, old.status }, { true, "closed" }, "muted, its badge closed")
+	has(old.title, "Old epic  · closed: done", "its close reason")
+	has(orph.title, "│      Orphan", "the child one level under it")
+	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
+	yes(row(b, "old"), "shown under Last 3 days too")
+	b.event({ ev = "change", id = HEAD .. ".status", value = "review" })
+	same(ids(b), { "epic", "rev" }, "a status nothing under it has: the context parent goes too")
+end)
+
 case("issues: ↑/↓ move the selection through the rows shown; the next answer without the selected issue deselects it", function(w)
 	local b, watcher = scene(w, "issues-tree")
 	b.key("down")

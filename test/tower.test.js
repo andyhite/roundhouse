@@ -2208,6 +2208,33 @@ test("two issues that parent each other both appear in the issues, once each, th
 	expect(rows.map((i) => [i.id, i.depth])).toEqual([["cc", 0], ["aa", 0], ["bb", 1]]);
 });
 
+// kata list reads at most 200 closed issues: a parent and grandparent closed long ago, behind 200 newer ones, are read
+// with kata show; a --watch keeps what it read, so a second poll with nothing changed shows neither again.
+test("a parent past the closed list is a context row, read with one kata show however many polls ask for it", async () => {
+	const r = root(), DAY = 86_400_000;
+	const fill = Array.from({ length: 200 }, (_, n) => kataIssue(`f${n}`, { closedAgo: 20 * DAY }));
+	const a = await setUp(r, "alpha", [...fill, kataIssue("kid", { parent: "par" }), kataIssue("par", { parent: "gp", closedAgo: 30 * DAY, kids: [1, 1] }), kataIssue("gp", { closedAgo: 30 * DAY, kids: [0, 1] }), kataIssue("far", { parent: "gone" })]);
+	const stdin = new PassThrough(), lines = [];
+	let wake = () => {};
+	const answers = (n) => new Promise((res) => { wake = () => lines.length >= n && setImmediate(res); wake(); });
+	const done = current.getStore().w.main(towerMain, ["tower", "--watch", "--project", a.dir], {
+		env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW) }, alive, stdin, watch: () => ({ close: () => {}, on: () => {} }), stdout: (t) => { lines.push(JSON.parse(t)); wake(); },
+	});
+	await answers(1);
+	stdin.write(`${JSON.stringify({ at: 1, args: ["--project", a.dir] })}\n`);
+	await answers(2);
+	stdin.end();
+	expect((await done).code).toBe(0);
+	for (const v of lines) {
+		const s = v.sections[0];
+		expect(s.issues.map((i) => [i.id, i.depth, i.context ?? false])).toEqual([["far", 0, false], ["gp", 0, true], ["par", 1, true], ["kid", 2, false]]);
+		expect(v.views[a.dir].find((x) => x.id === "issues").count).toBe(2); // kid and far: the context rows aren't counted
+	}
+	const shows = readFileSync(join(a.dir, "fake-kata.log"), "utf8").split("\n").filter((l) => l.startsWith("show "));
+	// one read of each over both polls; gone, which kata can't read, too: it leaves far at the top
+	expect(shows.toSorted()).toEqual(["show gone", "show gp", "show par"]);
+});
+
 test("200 issues with 5 kB bodies keep the answer under 200 kB", async () => {
 	const r = root(), body = "x".repeat(5_000);
 	const a = await setUp(r, "alpha", Array.from({ length: 200 }, (_, n) => kataIssue(`i${n}`, { body })));

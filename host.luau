@@ -2177,8 +2177,9 @@ function Issues.row(state: any, id: string?): any
 end
 
 -- The Issues rows drawn, in the sort's order: a row the status, closed and `/` filters keep, and each of its
--- ancestors for context, minus what a closed parent hides. Each { row, at (its index in the rows, as a row's up names
--- its parent's), context (an ancestor only shown for a match under it, drawn muted) }.
+-- ancestors for context, minus what a closed parent hides. A context row of towerView's (r.context: a parent shown only
+-- for the issues under it) is never kept itself, whatever the controls say. Each { row, at (its index in the rows, as a
+-- row's up names its parent's), context (an ancestor only shown for a match under it, drawn muted) }.
 function Issues.rows(state: any): { any }
 	local v, out = Issues.of(state), {}
 	if not v then
@@ -2186,7 +2187,7 @@ function Issues.rows(state: any): { any }
 	end
 	local u, n, rows, keep = Issues.ui(state), needle(state), v.rows, {}
 	for i, r in rows do
-		if (u.status == "all" or r.status == u.status) and (not r.closed or u.closed == "recent") and (not n or string.find(string.lower(r.issue .. " " .. r.title), n, 1, true)) then
+		if not r.context and (u.status == "all" or r.status == u.status) and (not r.closed or u.closed == "recent") and (not n or string.find(string.lower(r.issue .. " " .. r.title), n, 1, true)) then
 			keep[i] = "match"
 			local up = r.up
 			while up and not keep[up] do
