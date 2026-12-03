@@ -2846,23 +2846,72 @@ local function stopSession(state: any, cx: BlockCx)
 	end
 end
 
+-- Opens a file or folder with the OS's own opener (cx:open takes a file and shows an error for a folder: the opener shows a
+-- folder in its file manager); a failure toasts why under title.
+function Issues.opener(cx: BlockCx, path: string, title: string)
+	local os = tern.runtime.os
+	local argv = if os == "macos" then { "open", path } elseif os == "windows" then { "cmd", "/c", "start", "", path } else { "xdg-open", path }
+	local ok, err = pcall(tern.process.run, argv, { env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
+		if r.status ~= 0 then
+			cx:toast("error", title, failureText(r, argv[1], 15000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", title, tostring(err))
+	end
+end
+
+-- An attachment of issue r selected in its sheet: downloaded (`kata docbank attachments get`, in the scope's project) to
+-- <temp>/roundhouse-attachments/<issue>/<id>/<name>, a folder outside every repo, replacing an earlier download, then opened
+-- with the OS's opener. One download of a file at a time; a failure of either step toasts why.
+function Issues.download(state: any, cx: BlockCx, r: any, id: string)
+	local d = state.issueDetail[r.id]
+	local file
+	for _, a in (if d and d.data and type(d.data.attachments) == "table" then d.data.attachments else {}) do
+		if type(a) == "table" and a.id == id then
+			file = a
+		end
+	end
+	if not file or d.getting == id then
+		return
+	end
+	local title = `Can't open {tostring(file.name)}`
+	-- names are kata's: only plain characters reach the path, whatever the file is called
+	local function plain(s: any): string
+		return (string.gsub(tostring(s), "[^%w%._%- ]", "_"))
+	end
+	local windows = tern.runtime.os == "windows"
+	local slash = if windows then "\\" else "/"
+	local tmp = tern.getenv(if windows then "TEMP" else "TMPDIR") or (if windows then "C:\\Windows\\Temp" else "/tmp")
+	local dir = table.concat({ (string.gsub(tmp, "[/\\]+$", "")), "roundhouse-attachments", plain(r.issue), plain(id) }, slash)
+	local path = `{dir}{slash}{(string.gsub(plain(file.name), "^%.+", "_"))}`
+	local made, why = pcall(tern.fs.mkdir, dir)
+	if not made then
+		cx:toast("error", title, tostring(why))
+		return
+	end
+	d.getting = id
+	local ok, err = pcall(tern.process.run, { "kata", "docbank", "attachments", "get", r.issue, id, "-o", path, "--force" }, { cwd = state.scope, env = { PATH = PATH }, timeout_ms = 120000 }, function(res: any)
+		d.getting = nil
+		if res.status == 0 then
+			Issues.opener(cx, path, title)
+		else
+			cx:toast("error", title, failureText(res, "kata docbank attachments get", 120000))
+		end
+	end)
+	if not ok then
+		d.getting = nil
+		cx:toast("error", title, tostring(err))
+	end
+end
+
 local function evidence(state: any, cx: BlockCx): boolean
 	local t = target(state)
 	if not t then
 		return false
 	end
 	if t.hasEvidence then
-		-- cx:open takes a file and shows an error for a folder: the OS's own opener shows a folder in its file manager.
-		local os = tern.runtime.os
-		local argv = if os == "macos" then { "open", t.evidence } elseif os == "windows" then { "cmd", "/c", "start", "", t.evidence } else { "xdg-open", t.evidence }
-		local ok, err = pcall(tern.process.run, argv, { env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
-			if r.status ~= 0 then
-				cx:toast("error", `Can't open {t.id}'s evidence folder`, failureText(r, argv[1], 15000))
-			end
-		end)
-		if not ok then
-			cx:toast("error", `Can't open {t.id}'s evidence folder`, tostring(err))
-		end
+		Issues.opener(cx, t.evidence, `Can't open {t.id}'s evidence folder`)
 	else
 		cx:toast("info", `{t.id} has no evidence folder`, t.evidenceShown)
 	end
@@ -3257,7 +3306,8 @@ end
 -- The selected issue's sheet (Issues.picked: an Issues row; its detail Issues.load reads, `roundhouse issue --json`):
 -- its head (the title, under it its id and status), then, once read, its facts (status, attention, owner, priority; closed
 -- and why), its labels as chips (Issues.labels), its parent, children and blockers as rows of a table (a click selects
--- that issue: Issues.go), its body and then its comments, oldest first, as Markdown whose shell code blocks offer no Run
+-- that issue: Issues.go), its attachments as rows of another (a click downloads the file and opens it: Issues.download;
+-- none, no section), its body and then its comments, oldest first, as Markdown whose shell code blocks offer no Run
 -- (issue text is untrusted), and under them the comment field (Issues.commentBox). While the first read runs a skeleton
 -- stands under the head; a failed read shows its reason and Retry.
 -- Returns its body's nodes and its footer row (Show tab while a session runs on it, Evidence when it has a folder, Open
@@ -3269,6 +3319,23 @@ Issues.REL = {
 	{ id = "id", head = "Id", mono = true, priority = 4 },
 	{ id = "status", head = "Status", priority = 2 },
 }
+Issues.ATT = {
+	{ id = "name", head = "File", grow = 1, priority = 5 },
+	{ id = "size", head = "Size", priority = 4 },
+}
+-- A file's size as the sheet shows it: bytes, then KB, MB and GB with one decimal; blank when kata gave none.
+function Issues.size(n: any): string
+	if type(n) ~= "number" then
+		return ""
+	elseif n < 1024 then
+		return `{n} B`
+	elseif n < 1024 * 1024 then
+		return string.format("%.1f KB", n / 1024)
+	elseif n < 1024 * 1024 * 1024 then
+		return string.format("%.1f MB", n / (1024 * 1024))
+	end
+	return string.format("%.1f GB", n / (1024 * 1024 * 1024))
+end
 function Issues.sheet(state: any): ({ any }?, any)
 	local r = Issues.picked(state)
 	if not r then
@@ -3332,6 +3399,21 @@ function Issues.sheet(state: any): ({ any }?, any)
 		if #rels > 0 then
 			table.insert(body, keyed(tern.ui.rule("Relations"), "rule-rel"))
 			table.insert(body, keyed(tern.ui.table(Issues.REL, rels, { selectable = true }), "rel"))
+		end
+		-- the attachments: a row each, in kata's order (a click downloads and opens it: Issues.download); none, no section
+		local files = {}
+		for _, a in (if type(v.attachments) == "table" then v.attachments else {}) do
+			if type(a) == "table" and type(a.id) == "string" then
+				local name = if type(a.name) == "string" then a.name else a.id
+				table.insert(files, { id = a.id, cells = {
+					{ text = { tern.ui.span(name) }, title = name },
+					tern.ui.span(Issues.size(a.size), "muted"),
+				} })
+			end
+		end
+		if #files > 0 then
+			table.insert(body, keyed(tern.ui.rule({ tern.ui.span("Attachments "), tern.ui.span(tostring(#files), "muted") }), "rule-att"))
+			table.insert(body, keyed(tern.ui.table(Issues.ATT, files, { selectable = true }), "att"))
 		end
 		table.insert(body, keyed(tern.ui.rule("Description"), "rule-body"))
 		if text(v.body) ~= "" then
@@ -4757,6 +4839,13 @@ tern.block.define("loops", {
 			local r = Issues.picked(state)
 			if r then
 				Issues.commit(state, cx, r)
+			end
+			cx:render()
+		elseif ev.ev == "select" and type(ev.id) == "string" and string.match(ev.id, "%.att$") and type(ev.item) == "string" and (state.view == "issues" or state.view == "board") then
+			-- a file row in the issue sheet's attachments: downloaded to a temporary folder and opened
+			local r = Issues.picked(state)
+			if r then
+				Issues.download(state, cx, r, ev.item)
 			end
 			cx:render()
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.id) == "string" and string.match(ev.id, "%.rel$") and type(ev.item) == "string" and (state.view == "issues" or state.view == "board") then

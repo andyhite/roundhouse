@@ -52,8 +52,10 @@ async function detail(id, more = []) {
 		kid2: { issue: { ...kid2, body: "Shipped." }, labels: [{ label: "bug" }, { label: "source" }], children: [], links: [], comments: [] },
 		par: { issue: par }, top: { issue: top },
 	};
+	// kata docbank attachments ls: Child one has two files (kata's order: a screenshot, then a note), the others none
+	const files = { kid1: { "01A": { name: "shot.png", media_type: "image/png", size: 2048 }, "01B": { name: "notes.txt", media_type: "text/plain", size: 12 } } };
 	const out = [];
-	await issueMain({ argv: ["issue", id, "--json"], run: async (cmd) => ({ code: 0, out: JSON.stringify(shown[cmd[2]]), err: "" }), stdout: (s) => out.push(s), stderr: () => {} });
+	await issueMain({ argv: ["issue", id, "--json"], run: async (cmd) => ({ code: 0, out: JSON.stringify(cmd[1] === "docbank" ? { attachments: files[cmd[4]] ?? {} } : shown[cmd[2]]), err: "" }), stdout: (s) => out.push(s), stderr: () => {} });
 	return out.join("");
 }
 

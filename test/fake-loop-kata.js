@@ -46,10 +46,11 @@ const FLAGS = {
 	init: { "--agent-hooks": true, "--contract-only": false, "--reassign": false, "--replace": false, "--with-agent-hooks": true, "--with-agents": false, "--with-codex-hooks": false, "--with-hooks": false },
 	"docbank attachments add": { "--reuse-existing": false },
 	"docbank attachments link": { "--reuse-existing": false },
+	"docbank attachments ls": {},
 	ui: {},
 };
 // The subcommands that act on an issue (their first argument): an unknown one is kata's not_found, exit 4.
-export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set", "meta unset", "docbank attachments add"]);
+export const ON_ISSUE = new Set(["show", "comment", "edit", "close", "reopen", "claim", "unassign", "label add", "label rm", "meta set", "meta unset", "docbank attachments add", "docbank attachments ls"]);
 
 // argv → { cmd ("label add" for a two-word one), pos (its arguments), flags ({ flag: [values] }, a switch's value
 // true), json, role (--as) } or, for what the real kata refuses, { code: 2, err }. Flags go anywhere, --flag=value
@@ -361,6 +362,8 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 			if (existsSync(join(home, "kata-init-gitignore"))) appendFileSync(join(cwd, ".gitignore"), ".kata/\n");
 			break;
 		case "ui": stdout += `web UI: http://kata.invalid/issues/${pos[0]}\n`; break;
+		// as kata answers it: the issue's attachment.<id> references, as an object keyed by attachment id
+		case "docbank attachments ls": out({ attachments: Object.fromEntries(Object.entries(issue.metadata ?? {}).filter(([k]) => k.startsWith("attachment.")).map(([k, v]) => [k.slice(11), v])) }); break;
 		case "docbank attachments link": {
 			const configured = existsSync(join(home, "fake-kata-docbank"));
 			return done(configured ? 4 : 1, `${JSON.stringify({ error: configured ? { kind: "not_found", code: "docbank_not_found", message: "Docbank file or version not found", exit_code: 4 } : { kind: "internal", code: "docbank_not_configured", message: "docbank not configured", exit_code: 1 } })}\n`);

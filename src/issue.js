@@ -1,9 +1,10 @@
 // roundhouse issue: one issue of this repo's kata project, for the Tern block's issue sheet (host.luau's Issues.sheet).
 //   issue <id> --json            read-only: `kata show <id>`, then `kata show` of its parent and of the issues it is blocked by or
-//     blocks, for their titles. Prints { id, title, status (work.status), attention ({ state, message } while work.attention
-//     isn't ok, else null), owner, priority, labels, created, updated, closed ({ at, reason } once closed, else null), parent
-//     ({ id, title } or null), children ([{ id, title, status: work.status, or "closed" }]), blockedBy and blocks ([{ id, title,
-//     open }]), body, comments ([{ author, at, body }], oldest first) }.
+//     blocks, for their titles, and `kata docbank attachments ls` for its files. Prints { id, title, status (work.status),
+//     attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created, updated, closed
+//     ({ at, reason } once closed, else null), parent ({ id, title } or null), children ([{ id, title, status: work.status, or
+//     "closed" }]), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's order; [] where
+//     kata has no Docbank), body, comments ([{ author, at, body }], oldest first) }.
 //   issue <id> comment -m <text> posts the text as a kata comment.
 //   issue <id> label add|rm <label> attaches or detaches a label (never `acceptance` or `source`: roundhouse sets those).
 //   issue --labels               the project's label names, a JSON array.
@@ -57,8 +58,18 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	// links: blocks from → to (kata's); the related issues' titles from their own show (null when that read fails)
 	const blocks = shown.links.filter((l) => l.type === "blocks");
 	const blockedBy = blocks.filter((l) => l.to.short_id === i.short_id).map((l) => l.from), blocking = blocks.filter((l) => l.from.short_id === i.short_id).map((l) => l.to);
-	const titles = new Map(await Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter(Boolean))]
-		.map(async (ref) => [ref, await kata("show", ref).then((s) => s.issue?.title ?? null, () => null)])));
+	// kata answers the files as an object keyed by attachment id (ULIDs: JSON keeps their order); without a Docbank it fails with
+	// the code docbank_not_configured, which is no files, not a failed read
+	const files = () => kata("docbank", "attachments", "ls", ids[0]).then((r) => Object.entries(r.attachments ?? {}).map(([id, a]) => ({ id, name: a.name ?? id, size: a.size ?? null })),
+		(e) => (String(e.message).includes("docbank_not_configured") ? [] : Promise.reject(e)));
+	let titles, attachments;
+	try {
+		[titles, attachments] = await Promise.all([
+			Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter(Boolean))]
+				.map(async (ref) => [ref, await kata("show", ref).then((s) => s.issue?.title ?? null, () => null)])).then((e) => new Map(e)),
+			files(),
+		]);
+	} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 	const rel = (b) => ({ id: b.short_id, title: titles.get(b.short_id) ?? null, open: b.status !== "closed" });
 	const closed = i.status === "closed";
 	stdout(JSON.stringify({
@@ -68,7 +79,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
 		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id) ?? null } : null,
 		children: shown.children.map((c) => ({ id: c.short_id, title: c.title ?? null, status: c.status === "closed" ? "closed" : c.metadata?.["work.status"] ?? null })),
-		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel),
+		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
 		body: i.body ?? "",
 		comments: shown.comments.toSorted((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "")).map((c) => ({ author: c.author ?? null, at: c.created_at ?? null, body: c.body ?? "" })),
 	}));

@@ -18,7 +18,10 @@ const SHOWN = {
 	blk: { issue: { short_id: "blk", title: "Fix the grammar", status: "open" } },
 	later: { issue: { short_id: "later", title: "Ship it", status: "open" } },
 };
+// kata docbank attachments ls --json: an object keyed by attachment id (kid has two files, in kata's order, one with no media type)
+const FILES = { kid: { "01B": { name: "shot.png", media_type: "image/png", size: 2048 }, "01A": { name: "notes", size: 12 } } };
 const kata = (cmd) => {
+	if (cmd[1] === "docbank") return { code: 0, out: JSON.stringify({ attachments: FILES[cmd[4]] ?? {} }), err: "" };
 	const shown = cmd[1] === "show" ? SHOWN[cmd[2]] : null;
 	return shown ? { code: 0, out: JSON.stringify(shown), err: "" } : { code: 4, out: "", err: JSON.stringify({ error: { kind: "not_found", message: `issue ${cmd[2]} not found` } }) };
 };
@@ -37,9 +40,19 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 		parent: { id: "par", title: "Rework the parser" },
 		children: [{ id: "c1", title: "Tokens", status: "ready" }, { id: "c2", title: "Spans", status: "closed" }],
 		blockedBy: [{ id: "blk", title: "Fix the grammar", open: true }], blocks: [{ id: "later", title: "Ship it", open: true }],
+		attachments: [{ id: "01B", name: "shot.png", size: 2048 }, { id: "01A", name: "notes", size: 12 }],
 		body: "Do it.\n\n```sh\nrm -rf /\n```",
 		comments: [{ author: "generator", at: "2026-01-01T01:00:00Z", body: "first" }, { author: "human", at: "2026-01-01T02:00:00Z", body: "second" }, { author: "evaluator", at: "2026-01-01T03:00:00Z", body: "third" }],
 	});
+});
+
+test("issue --json gives no attachments, and no error, where kata has no Docbank; any other failure of the list fails the read", async () => {
+	const run = (code) => (cmd) => (cmd[1] === "docbank"
+		? { code: 1, out: JSON.stringify({ error: { kind: "validation", code, message: "x" } }), err: "" } : kata(cmd));
+	const none = await issue(["kid", "--json"], run("docbank_not_configured"));
+	expect([none.code, none.err, JSON.parse(none.out.join("")).attachments]).toEqual([0, [], []]);
+	const down = await issue(["kid", "--json"], run("docbank_unreachable"));
+	expect([down.code, down.out, down.err.length]).toEqual([1, [], 1]);
 });
 
 test("issue on an unknown id, or a failed kata, exits 1 with one line on stderr and nothing on stdout", async () => {

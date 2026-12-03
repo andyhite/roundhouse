@@ -184,7 +184,9 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		m1: { ...waiting("m1", "PROJ-1: Add login", { "source.key": "PROJ-1" }, [{ author: "roundhouse", body: "roundhouse sync: PROJ-1 is yours. Plan it into issues: roundhouse plan m1", created_at: at }]), labels: ["source"] },
 		// the Issues tab: a parent, its child and grandchild, nested
 		par: { short_id: "par", title: "Rework the parser and every caller of it across the tool", status: "open", labels: [], priority: 1, created_at: at, updated_at: at, metadata: { "work.status": "triage" }, child_counts: { open: 1, total: 1 } },
-		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: ["enhancement", "bug"], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" },
+		kid: { short_id: "kid", title: "Split the lexer out", status: "open", labels: ["enhancement", "bug"], priority: 2, created_at: at, updated_at: at, child_counts: { open: 1, total: 1 }, parent: { short_id: "par", status: "open" },
+			// two attachments, as kata keeps them: attachment.<id> references on the issue (the second one's name is long)
+			metadata: { "work.status": "ready", "attachment.01A": { name: "lexer-before.png", media_type: "image/png", size: 48210 }, "attachment.01B": { name: "an-evidence-transcript-with-a-rather-long-name.txt", media_type: "text/plain", size: 1572864 } },
 			body: "Move the lexer into **its own module**, with its tests.\n\n```sh\nbun test test/lexer.test.js\n```", comments: [{ author: "generator", body: "Plan: move `lex()` and its helpers, then the callers.", created_at: at }] },
 		gk: { short_id: "gk", title: "Name the token kinds", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 0, total: 0 }, parent: { short_id: "kid", status: "open" } },
 	} }));
@@ -341,7 +343,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		ctl("wait", "500"); // the sheet slides in
 		shot(`${width}-issue-sheet`);
 		const issueCard = issueBox(), issueText = textOf(issueCard);
-		for (const t of ["Split the lexer out", "Relations", "Rework the parser", "Name the token kinds", "its own module", "Comments"]) expect(issueText).toContain(t);
+		for (const t of ["Split the lexer out", "Relations", "Rework the parser", "Name the token kinds", "Attachments", "lexer-before.png", "47.1 KB", "an-evidence-transcript", "1.5 MB", "its own module", "Comments"]) expect(issueText).toContain(t);
 		// the label chips and the comment field under the comments: Add label, a remove control per chip, Comment
 		for (const t of ["enhancement", "bug", "Add label", "Comment"]) expect(issueText).toContain(t);
 		for (const n of [...within(issueCard, "sf-button"), ...within(issueCard, "sf-tbl-row")]) {

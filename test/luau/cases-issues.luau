@@ -358,6 +358,72 @@ case("issue sheet: a failed read shows its message and Retry, which runs the rea
 	eq(find(b.view().layer, "row", "error"), nil, "the detail in its place")
 end)
 
+-- The attachments table's rows as drawn: "<name> <size>" each; nil when the sheet has no such section.
+local function attachments(b: any): { string }?
+	local t = find(b.view().layer, "table", "att")
+	if not t then
+		return nil
+	end
+	local out = {}
+	for _, r in t.p.rows do
+		table.insert(out, `{spans(r.cells[1])} {spans(r.cells[2])}`)
+	end
+	return out
+end
+
+case("issue sheet: attachments draw as a section of their own, each file's name and size in kata's order; an issue with none has no section", function(w)
+	local b = scene(w, "issues-tree")
+	select(b, "kid1")
+	b.view()
+	w.flush()
+	same(attachments(b), { "shot.png 2.0 KB", "notes.txt 12 B" }, "both files, in kata's order")
+	has(fake.text(find(b.view().layer, "rule", "rule-att")), "Attachments", "the section's head")
+	select(b, "gk")
+	b.view()
+	w.flush()
+	eq(attachments(b), nil, "no table for an issue with none")
+	eq(find(b.view().layer, "rule", "rule-att"), nil, "no section head")
+end)
+
+case("issue sheet: selecting an attachment runs one kata docbank attachments get for that issue and id into a temporary path, then the opener on it; a failed get toasts why and opens nothing", function(w)
+	local openStatus = 0
+	w.respond(function(call)
+		return if call.argv[1] == "open" then { status = openStatus, stderr = "no handler" } else nil
+	end)
+	local b = scene(w, "issues-tree")
+	select(b, "kid1")
+	b.view()
+	w.flush()
+	local dir = "/tmp/roundhouse-attachments/kid1/01A"
+	b.event({ ev = "select", id = "layer.sheet.att", item = "01A" })
+	local gets = w.callsWith("attachments")
+	same({ #gets, gets[1].argv, gets[1].cwd }, { 1, { "kata", "docbank", "attachments", "get", "kid1", "01A", "-o", `{dir}/shot.png`, "--force" }, DIR }, "one get, in alpha, into a temporary folder")
+	same(w.dirs, { dir }, "its folder made first")
+	eq(#w.callsWith("open"), 0, "nothing opened before it arrived")
+	b.event({ ev = "select", id = "layer.sheet.att", item = "01A" })
+	eq(#w.callsWith("attachments"), 1, "the same file again while it downloads: no second get")
+	w.reply(gets[1], { status = 0 })
+	w.flush()
+	local opens = w.callsWith("open")
+	same({ #opens, opens[1].argv }, { 1, { "open", `{dir}/shot.png` } }, "the opener on that path")
+	eq(#w.toasts, 0, "no toast")
+	-- a failed get: its error toasted, no opener
+	b.event({ ev = "select", id = "layer.sheet.att", item = "01B" })
+	gets = w.callsWith("attachments")
+	same(gets[2].argv[8], "/tmp/roundhouse-attachments/kid1/01B/notes.txt", "the second file's own folder")
+	w.reply(gets[2], { status = 4, stderr = "kata: attachment not found\n" })
+	w.flush()
+	eq(#w.callsWith("open"), 1, "no opener for a failed get")
+	same({ #w.toasts, w.toasts[1].level, w.toasts[1].text }, { 1, "error", "Can't open notes.txt" }, "the toast")
+	has(w.toasts[1].sub, "attachment not found", "says why")
+	-- a failed opener toasts too
+	openStatus = 1
+	b.event({ ev = "select", id = "layer.sheet.att", item = "01A" })
+	w.reply(w.callsWith("attachments")[3], { status = 0 })
+	w.flush()
+	same({ #w.toasts, w.toasts[2].text }, { 2, "Can't open shot.png" }, "the opener's failure toasted")
+end)
+
 case("issue sheet: an answer where the selected issue's updated time changed reads it again; one where it didn't does not", function(w)
 	local b, watcher = scene(w, "issues-tree")
 	select(b, "kid1")

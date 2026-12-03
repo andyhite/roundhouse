@@ -403,6 +403,7 @@ function M.world(sources: { [string]: (any, any) -> () })
 		store = {} :: { [string]: string }, -- kv: key -> JSON text, as the SDK keeps it
 		logs = {},
 		calls = {}, -- every tern.process.run: { argv, cwd, env, timeout, answered }
+		dirs = {}, -- every tern.fs.mkdir path
 		children = {}, -- every tern.process.spawn child
 		handlers = {} :: { [string]: { (...any) -> ...any } },
 		blockDefs = {},
@@ -801,6 +802,9 @@ function M.world(sources: { [string]: (any, any) -> () })
 					error(`No such file or directory: {path}`, 2)
 				end
 				return table.clone(entries)
+			end,
+			mkdir = function(path: string)
+				table.insert(w.dirs, path)
 			end,
 		}, "tern.fs"),
 		runtime = setmetatable({}, { -- read at each call: a case sets w.os before it loads the host
