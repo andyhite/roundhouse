@@ -313,6 +313,9 @@ export const OMP_MISSING = "omp isn't on PATH: install it (https://github.com/ca
 // A probe failure that says omp has no provider login: the start error then points at `omp login`.
 export const ompSignedOut = (text) => /no credentials|no api key|not (logged|signed) in|omp login/i.test(text ?? "");
 export const OMP_LOGIN = "If omp isn't signed in to a model provider yet, run omp login.";
+// A probe failure that may pass on its own: no answer in time, no connection (the network not up yet after a reboot) or the
+// provider's 5xx. A start that failed only on these is retryable: supervision starts it again with its backoff.
+export const probeTransient = (text) => /no answer within|timed? ?out|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|unable to connect|connection (refused|reset|error|closed)|network|(^|[^\w.-])5\d\d([^\w.-]|$)|internal server error|bad gateway|service unavailable|gateway timeout|overloaded/i.test(text ?? "");
 // Why the installed omp can't make the loop's worktrees (it isn't there, or has no `omp worktree add`), or null. `omp worktree --help`
 // only prints: it starts no session or daemon.
 export async function ompWorktreeProblem(run) {
@@ -518,6 +521,20 @@ export const stepLines = ({ lead, steps, after }) => [lead, ...steps.map((s, i) 
 export function pidAlive(pid) {
 	if (!Number.isSafeInteger(pid) || pid <= 0) return false; // kill(0) signals our own group, kill(-n) another's: both "succeed"
 	try { return process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; }
+}
+// A process's command line (ps; on Windows, PowerShell's Win32_Process), or null when it can't be read (gone, or no ps).
+export async function commandOf(pid, run, platform = process.platform) {
+	const r = await run(platform === "win32"
+		? ["powershell", "-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]
+		: ["ps", "-o", "command=", "-p", String(pid)]);
+	return r.code || !r.out ? null : r.out;
+}
+// Is owner (loop.lock's owner.json) a loop running now? Its pid alive and its command line naming src/loop.js: after a SIGKILL
+// or power loss owner.json outlives the loop, and after a reboot its pid can be another process, which a loop's signals
+// (SIGUSR1, SIGUSR2: their default action ends a process) would kill.
+export async function loopRunning(owner, run, { platform = process.platform, alive = pidAlive } = {}) {
+	if (owner?.protocol !== 2 || !alive(owner.pid)) return false;
+	return /\bsrc[\\/]loop\.js\b/.test((await commandOf(owner.pid, run, platform)) ?? "");
 }
 // A signal for the loop holding loop.lock (statusDir: .git/roundhouse; owner: the lock's owner.json): SIGTERM drains, SIGUSR1
 // detaches (--stop --now), SIGUSR2 wakes it for a reply. Windows has no SIGUSR1 or SIGUSR2 and its SIGTERM ends a process
@@ -2593,7 +2610,7 @@ export function reportedText(r, now) {
 // delay its last restart waited), quick (how many exits in a row, up to that launch, were faster than startupMs and said
 // nothing; 0 after a healthy run or a Start), restart (the pid of the loop the block's Restart detached, until it's gone). repo:
 // what the project's state says: alive (a loop holds its lock: the plugin's or one started by hand) and pid (that
-// loop's), stopped ({ at } the loop wrote when it drained or detached) and startError ({ at, error }, start-error.json).
+// loop's), stopped ({ at } the loop wrote when it drained or detached) and startError ({ at, error, retryable? }, start-error.json).
 // Returns { act } and, by act:
 // - running: a loop runs; adopt it, never start another. starting: the plugin's process hasn't taken the lock yet.
 // - restarting: the loop a Restart detached still holds the lock (a detach first lets a claim in flight finish); wait.
@@ -2601,7 +2618,8 @@ export function reportedText(r, now) {
 // - stopped: it drained, detached or exited 0 (asked to stop): drop it from the projects to keep running.
 // - failed: it failed at startup (start-error.json since the launch, or a nonzero exit in its first seconds
 //   that said why on stderr, or the quickExits-th in a row that said nothing: `save`, for start-error.json); stopped
-//   too, `error` shown, not retried.
+//   too, `error` shown, not retried. A start error marked retryable (a probe's timeout, connection error or provider
+//   5xx: it may pass on its own, as a network not up yet after a reboot does) is a start, with the crash backoff.
 // - start: launch after `delay` ms: at once when nothing was launched yet, else a crash or kill, backing off
 //   1 s doubling to 60 s, from 1 s again after a run of 60 s. `quick` (when above 0) is the plugin's count to keep.
 export const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000, quickExits: 5 };
@@ -2611,14 +2629,15 @@ export function supervision(p, repo) {
 	if (p.since == null) return { act: "start", delay: 0 };
 	const since = (f) => typeof f?.at === "number" && f.at >= p.since;
 	if (since(repo.stopped) || p.exit?.status === 0) return { act: "stopped" };
-	if (since(repo.startError)) return { act: "failed", error: repo.startError.error };
+	const backoff = () => Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2));
+	if (since(repo.startError)) return repo.startError.retryable === true ? { act: "start", delay: backoff() } : { act: "failed", error: repo.startError.error };
 	const said = (p.exit?.stderr ?? "").trim().split("\n").slice(-8).join("\n");
 	const fast = p.exit && !p.exit.timedOut && p.exit.ms < SUPERVISE.startupMs;
 	if (fast && said) return { act: "failed", error: said, save: true };
 	const quick = fast ? (p.quick ?? 0) + 1 : 0;
 	if (quick >= SUPERVISE.quickExits) return { act: "failed", error: `exited ${p.exit.status} after ${+(p.exit.ms / 1000).toFixed(1)} s with no output, ${quick} times in a row`, save: true };
 	const healthy = !p.exit || p.exit.timedOut || p.exit.ms >= SUPERVISE.healthyMs;
-	return { act: "start", delay: healthy ? SUPERVISE.minDelay : Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2)), ...(quick ? { quick } : {}) };
+	return { act: "start", delay: healthy ? SUPERVISE.minDelay : backoff(), ...(quick ? { quick } : {}) };
 }
 
 // ── control tower ───────────────────────────────────────────────────────────────────────────

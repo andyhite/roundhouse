@@ -19,7 +19,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
-import { answerWrites, bounded, commands, issueStatus, loggedSpend, lockOwner, normalizeShow, pidAlive, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, statusUnderHold, storedQuestion, waitsOnYou } from "./core.js";
+import { answerWrites, bounded, commands, issueStatus, loggedSpend, lockOwner, loopRunning, normalizeShow, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, statusUnderHold, storedQuestion, waitsOnYou } from "./core.js";
 import { dropsChild } from "./sources.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
@@ -128,8 +128,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (drop) { stdout(`${done} Closed ${short} as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.`); return 0; }
 			const owner = lockOwner(join(dir, "loop.lock"));
 			let woke = false;
-			if (owner?.protocol === 2 && pidAlive(owner.pid)) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it
-			stdout(`${done}${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": the next loop picks it up"}.`);
+			if (await loopRunning(owner, run, { platform })) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it
+			stdout(`${done}${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": no loop is running, so the next loop picks it up"}.`);
 		}
 		return 0;
 	} catch (e) {

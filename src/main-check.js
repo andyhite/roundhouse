@@ -9,7 +9,7 @@
 // them), checking() and checkingSha() (board.json's checking), and stop() (a drain or detach aborts a running check).
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite, CONFIG, MAIN_CHECK, pidAlive, readCi, verifyDir, verifyState } from "./core.js";
+import { atomicWrite, commandOf as readCommand, CONFIG, MAIN_CHECK, pidAlive, readCi, verifyDir, verifyState } from "./core.js";
 
 export function makeMainCheck({ config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, pristine, drift: driftOf }) {
 	let checking = false, checkingSha = null, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
@@ -78,12 +78,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 	// and its check's tree. A record whose pid is alive but no longer a roundhouse verify (reused) is stale: skipped. One
 	// whose command can't be read is never stopped and not waited on: the feed says so, once per pid.
 	const termed = new Set();
-	const commandOf = async (pid) => {
-		const r = await run(platform === "win32"
-			? ["powershell", "-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]
-			: ["ps", "-o", "command=", "-p", String(pid)]);
-		return r.code || !r.out ? null : r.out;
-	};
+	const commandOf = (pid) => readCommand(pid, run, platform);
 	async function earlierChecks() {
 		const real = (dir) => { try { return realpathSync(dir); } catch { return dir; } };
 		const v = verifyState(verifyDir(common, config.checks, env), config.checks), here = real(mainCheck), live = [];

@@ -134,7 +134,9 @@ describe("main check", () => {
 
 	test("a leftover main check whose command can't be read is left alone, the feed says so once, and main is checked", async () => {
 		const fx = await fixture({ check: "exit 0" });
-		const sha = await gitIn(fx, "rev-parse", "main"), { mc } = leftover(fx); // the harness's ps exits 1
+		const sha = await gitIn(fx, "rev-parse", "main"), { mc } = leftover(fx);
+		const real = fx.loopRun; // ps can't read the leftover check's pid (this process's)
+		fx.loopRun = (cmd, opts) => (cmd[0] === "ps" ? fx.track(Promise.resolve({ code: 1, out: "", err: "", signal: null, timedOut: false })) : real(cmd, opts));
 		const loop = startLoop(fx, undefined, { platform: "linux" });
 		expect((await verdict(fx, sha)).results[sha].status).toBe("ok");
 		const said = `pid ${process.pid}, recorded as an earlier main check in ${mc}, is alive but its command can't be read: left alone, and checking main doesn't wait for it`;

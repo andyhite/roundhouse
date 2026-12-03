@@ -5,8 +5,8 @@
 // tool's only while its bytes are still those: one edited since is the user's, and nothing here overwrites it.
 // symlink: fs.symlinkSync, or a test's stand-in (one that refuses, as Windows without the rights does).
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { atomicWrite, sameContent, stateDir } from "./core.js";
 
 export const copiesDir = (env = process.env) => join(stateDir(env), "copies");
@@ -52,4 +52,29 @@ export function place(src, dest, { platform = process.platform, env = process.en
 	try { symlink(src, dest, "file"); return "link"; } catch (e) { if (e.code !== "EPERM" && e.code !== "EACCES") throw e; }
 	writeCopy(src, dest, env, kind);
 	return "copy";
+}
+// Links dest to the tool's src as init does (and the loop at start, for the prompts): a link or the tool's copy with src's
+// content is kept, a link elsewhere or dangling is relinked, the tool's stale copy refreshed, a file of the user's kept.
+// Returns what it did, a line starting "kept" when nothing changed.
+export function linkTool(src, dest, { platform = process.platform, env = process.env, symlink = symlinkSync } = {}) {
+	let st = null;
+	try { st = lstatSync(dest); } catch {}
+	let old = null;
+	if (st) {
+		if (!st.isSymbolicLink()) {
+			if (!ownCopy(dest, env) || sameContent(dest, src)) return `kept ${dest}`;
+			refreshCopy(src, dest, env);
+			return `refreshed ${dest} from ${src} (roundhouse's copy: this system refuses symlinks)`;
+		}
+		old = readlinkSync(dest);
+		if (sameContent(dest, src)) return `kept ${dest}`;
+		rmSync(dest, { force: true });
+	}
+	mkdirSync(dirname(dest), { recursive: true });
+	// The prompts are links under HOME, shared by every repo's init and loop: another can make one between the lstat and
+	// here. Its link is to this same tool, so it is kept.
+	let how;
+	try { how = place(src, dest, { platform, env, symlink }); } catch (e) { if (e.code === "EEXIST") return `kept ${dest}`; throw e; }
+	return how === "copy" ? `copied ${src} to ${dest} (this system refuses symlinks; init refreshes the copy when the tool's file changes)`
+		: old === null ? `linked ${dest} → ${src}` : `relinked ${dest} → ${src} (was ${old})`;
 }

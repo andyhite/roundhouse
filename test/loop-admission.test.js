@@ -207,6 +207,42 @@ describe("worker model", () => {
 		expect(text).not.toContain("omp login");
 	}, 30_000);
 
+	test("a start whose every probe failed on a timeout or a provider 5xx is saved retryable; a model not listed or signed out is not", async () => {
+		const probeAnswer = (fx, r) => { const real = fx.loopRun; fx.loopRun = (cmd, opts) => (cmd[0] === "omp" && opts?.input === "Reply with OK." ? fx.track(Promise.resolve({ signal: null, timedOut: false, out: "", err: "", ...r })) : real(cmd, opts)); };
+		const saved = (fx) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/start-error.json"), "utf8"));
+		for (const [r, retryable] of [
+			[{ code: 124, timedOut: true }, true],
+			[{ code: 1, err: "Error: 503 Service Unavailable" }, true],
+			[{ code: 1, err: "fetch failed: ECONNREFUSED 127.0.0.1:443" }, true],
+			[{ code: 1, err: 'Model "bad/typo" not found' }, false],
+			[{ code: 1, err: "No API key for provider anthropic: run omp login" }, false],
+		]) {
+			const fx = await fixture({});
+			probeAnswer(fx, r);
+			expect(await exited(fx, startLoop(fx), "the loop to refuse")).toBe(1);
+			expect([r, saved(fx).retryable ?? false]).toEqual([r, retryable]);
+			expect(fx_claims(fx)).toBe(0);
+		}
+	}, 60_000);
+
+	test("with no prompts under HOME the loop links them to this tool at start and says so in the feed; a later start keeps them and says nothing", async () => {
+		const fx = await fixture({});
+		const next = join(fx.env.HOME, ".omp/agent/prompts/roundhouse-next.md"), tool = join(import.meta.dir, "../prompts/roundhouse-next.md");
+		expect(existsSync(next)).toBe(false);
+		const loop = startLoop(fx);
+		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+		expect(realpathSync(next)).toBe(realpathSync(tool));
+		expect(loop.out).toContain(`Linked ${next} → ${tool} (the prompt roundhouse-next sessions run)`);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const again = startLoop(fx);
+		await waitFor(fx, "the second loop to hold its lock", () => existsSync(fx.lockDir));
+		again.stop();
+		expect(await exited(fx, again, "the second loop to exit")).toBe(0);
+		expect(again.out).not.toContain("roundhouse-next sessions run");
+	}, 60_000);
+
 	for (const config of [{}, { clone: false }]) {
 		test(`with no omp on PATH (clone ${JSON.stringify(config.clone ?? true)}) the loop refuses to start with omp's own message`, async () => {
 			const fx = await fixture(config);

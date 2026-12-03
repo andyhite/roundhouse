@@ -359,6 +359,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 	// roundhouse verify, in-process on the loop's clock: its pids are fake, so what reads the line is told which live.
 	fx.vw = verifyWorld({ clock: fx.clock, model });
 	fx.alive = (pid) => fx.vw.alive(pid) || pidAlive(pid);
+	fx.loopPids = new Set(); // pids `ps` answers with a loop's command line (the "ps" case below)
 	fx.checks = new Map(); // a check's command -> its effect, ({ cwd, env }) => exit code (or { code, out }; undefined: it keeps running)
 	fx.runCheck = ({ command, cwd, env }) => {
 		const exit = /^exit (\d+)$/.exec(command);
@@ -409,7 +410,16 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 				while (opts.input === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
 				if (cmd[1] === "worktree") return ompWorktree(fx, async (a, cwd) => (realGit ? runCommand(["git", ...a], { cwd, env }) : model.git(a, cwd)), cmd.slice(2));
 				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), opts.input, fx.f("."));
-			case "ps": return result(1); // no verify of the harness has a real pid
+			// A command line: the in-process loops' lock names this process, read as the loop script it stands for while one
+			// of them runs (reply and the loop's controls signal only a loop), else as what it is (bun test); a pid a test put
+			// in fx.loopPids (a loop's lock it wrote) reads as a loop too. No verify of the harness has a real pid.
+			case "ps": case "powershell": {
+				const pid = Number(basename(cmd[0]) === "ps" ? cmd.at(-1) : /ProcessId=(\d+)/.exec(cmd.at(-1))?.[1]);
+				const loop = `${process.execPath} ${join(import.meta.dir, "../src/loop.js")} run --session pane`;
+				if (fx.loopPids.has(pid)) return result(0, loop);
+				if (pid !== process.pid) return result(1);
+				return result(0, fx.inproc.some((l) => l.handle.code === undefined) ? loop : process.argv.join(" "));
+			}
 			case "ioreg": case "loginctl": // each watch reads one of them once (ioreg.log counts them); screen-locked: the screen is locked; lock-probe-fails: the probe exits 1
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
 				if (existsSync(fx.f("lock-probe-fails"))) return result(1, "", "probe failed");

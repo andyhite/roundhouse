@@ -93,7 +93,8 @@ describe("signals and controls", () => {
 
 	test("--stop against a loop that exits before the signal says so in one line", async () => {
 		const fx = await fixture();
-		const pid = 4_000_003; // the lock's owner: alive at pidAlive, gone by the signal
+		const pid = 4_000_003; // the lock's owner: alive at pidAlive, a loop by its command line, gone by the signal
+		fx.loopPids.add(pid);
 		mkdirSync(join(fx.repo, ".git/roundhouse/loop.lock"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/loop.lock/owner.json"), JSON.stringify({ protocol: 2, pid }));
 		const real = process.kill;
@@ -529,11 +530,25 @@ describe("controls of a running loop", () => {
 		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
 	}, 30_000);
 
+	test("a live pid in owner.json whose command line isn't a loop's (reused after a reboot) gets no signal: --stop and --stop --now say no loop is running", async () => {
+		const fx = await fixture();
+		mkdirSync(fx.lockDir, { recursive: true });
+		writeFileSync(join(fx.lockDir, "owner.json"), JSON.stringify({ pid: process.pid, protocol: 2, token: "t", run: 1 })); // alive, and no loop of this test runs
+		const sent = [];
+		fx.kill = (pid, signal) => sent.push([pid, signal]);
+		for (const args of [["--stop", "--now"], ["--stop"]]) {
+			const r = await cli(fx, args);
+			expect([r.code, r.out, r.err.trim()]).toEqual([1, "", "No loop is running."]);
+		}
+		expect(sent).toEqual([]);
+	}, 30_000);
+
 	test("--slots and --pause refuse a running loop whose lock names no run: it predates them", async () => {
 		const fx = await fixture();
 		const lock = join(fx.repo, ".git/roundhouse/loop.lock");
 		mkdirSync(lock, { recursive: true });
 		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, protocol: 2, token: "t", slots: 1 })); // a live pid, no run
+		fx.loopPids.add(process.pid); // a loop's, by its command line
 		for (const [args, word] of [[["--slots", "2"], "slots"], [["--pause"], "pause"]]) {
 			const r = await cli(fx, args);
 			expect(r).toMatchObject({ code: 1, out: "" });

@@ -145,3 +145,21 @@ test("a loop holding the lock is running (or restarting, when it's the one a Res
 	expect(await ask({}, { alive: () => false })).toEqual({ dir: r.dir, act: "stopped" });
 	expect(await ask({ since: NOW }, { alive: () => false })).toMatchObject({ act: "start" }); // a stop from before this launch counts for nothing
 });
+
+test("a retryable start error (a probe's timeout, connection error or 5xx) is started again after the backoff; a config error is failed", async () => {
+	const w = repoWorld({ prefix: "roundhouse-supervise-" });
+	const r = w.repo(join(w.base, "alpha")), state = join(r.common, "roundhouse");
+	mkdirSync(state, { recursive: true });
+	// the loop said why on stderr and exited 1 within seconds, as a failed start does
+	const exit = (error) => ({ status: 1, ms: 3_000, stderr: error, timedOut: false });
+	const ask = async (error, retryable, backoff) => {
+		writeFileSync(join(state, "start-error.json"), JSON.stringify({ at: NOW - 1_000, error, ...(retryable && { retryable }) }));
+		return (await answers(w, [{ dir: r.dir, slots: 2, session: "s", own: false, since: NOW - 5_000, exit: exit(error), backoff }], { alive: () => false })).projects[0];
+	};
+	const probe = "Model a/b (generator) failed its startup probe: no answer within 60 s";
+	expect(await ask(probe, true, 0)).toEqual({ dir: r.dir, act: "start", delay: 1_000, args: ["run", "--session", "s", "--slots", "2"] });
+	expect(await ask(probe, true, 2_000)).toMatchObject({ act: "start", delay: 4_000 });
+	expect(await ask(probe, true, 60_000)).toMatchObject({ act: "start", delay: 60_000 });
+	const config = ".roundhouse.json: check must be a command";
+	expect(await ask(config, false, 2_000)).toEqual({ dir: r.dir, act: "failed", error: config });
+});

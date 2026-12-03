@@ -60,13 +60,14 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in core.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
-import { bunProblem, OMP_LOGIN, OMP_MISSING, ompMissing, ompSignedOut } from "./core.js";
+import { bunProblem, loopRunning, OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient } from "./core.js";
+import { linkTool } from "./links.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, guardedFiles, guardedSpecs, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, guardedFiles, guardedSpecs, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
 import { holdReason, issueStatus, migrateStatuses, releasedStatus } from "./core.js";
 import { makeEvidence } from "./evidence.js";
 import { makeIntake } from "./intake.js";
@@ -206,14 +207,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		notify(text);
 	}
 	// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
-	// block shows it on a stopped project), until a loop gets through startup or a running one exits.
-	function fail(text) {
+	// block shows it on a stopped project), until a loop gets through startup or a running one exits. retryable: it may
+	// pass on its own (a probe's timeout, connection error or 5xx), so supervision starts the loop again after its backoff.
+	function fail(text, { retryable = false } = {}) {
 		if (args.session) feed([text], "error");
 		stderr(text);
-		if (!(args.stop || args.pause || args.resume || control)) saveStartError(text);
+		if (!(args.stop || args.pause || args.resume || control)) saveStartError(text, retryable);
 		quit(1);
 	}
-	function saveStartError(text) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text })); } catch {} }
+	function saveStartError(text, retryable = false) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text, ...(retryable && { retryable }) })); } catch {} }
 
 	// ── commands ────────────────────────────────────────────────────────────────────────────────
 	// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
@@ -256,9 +258,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const pauseFile = join(statusDir, "paused"), slotsFile = join(statusDir, "slots");
 	if (args.stop || args.pause || args.resume || control) {
 		const owner = readJson(join(lockDir, "owner.json"), null);
-		if (owner?.protocol !== 2 || !pidAlive(owner.pid)) fail("No loop is running.");
+		if (!(await loopRunning(owner, run, { platform }))) fail("No loop is running.");
 		if (args.stop) {
-			// It can exit between pidAlive and the signal: say so, not a stack.
+			// It can exit between the check and the signal: say so, not a stack.
 			try { signalLoop(statusDir, owner, args.now ? "SIGUSR1" : "SIGTERM", { platform, kill }); } catch (e) { fail(e.code === "ESRCH" ? "The loop exited meanwhile." : `Couldn't signal loop ${owner.pid}: ${e.message}`); }
 			stdout(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 		} else if (args.resume) {
@@ -324,6 +326,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		releaseLock(lockDir, lockToken);
 		if (!initializing) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 	});
+	// The prompts every session starts with (/roundhouse-next) are user-level links only init makes: on another machine or
+	// a teammate's clone nothing made them, so the loop links each one a project doesn't override, as init does.
+	for (const file of readdirSync(join(tool, "prompts")).filter((n) => n.endsWith(".md")).sort()) {
+		if (existsSync(join(root, ".omp/commands", file))) continue;
+		let did;
+		try { did = linkTool(join(tool, "prompts", file), join(ompAgentDir(env), "prompts", file), { platform, env, symlink }); } catch (e) { fail(`Couldn't link the prompt ${file}: ${e.message}. Run roundhouse init, then start again. Nothing was claimed.`); }
+		if (!did.startsWith("kept ")) say(`${clock()}  ${did[0].toUpperCase()}${did.slice(1)} (the prompt ${file.slice(0, -3)} sessions run)`);
+	}
 	// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
 	// (roundhouse supervise) tells it from a crash by this, written as the loop exits.
 	const stoppedFile = join(statusDir, "stopped.json");
@@ -399,7 +409,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`SystemOne judge ${models.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => f.notListed ? `Model ${f.selector} (${f.roles.map((r) => `${r}, from ${from(r)}`).join("; ")}) ${f.why}`
 				: `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
-			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`);
+			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`,
+			// A model not listed, or no login, is no passing trouble: only a start whose every probe failed on one is retried.
+			{ retryable: !failed.some((f) => f.notListed) && !whys.some(ompSignedOut) && whys.filter(Boolean).every(probeTransient) });
 		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model) => ompPrint(prompt, timeoutMs, model, run), s1);
 	}
 	startupDone();

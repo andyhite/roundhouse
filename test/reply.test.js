@@ -141,7 +141,7 @@ test("--budget needs a number of USD above 0, and above what the issue's finishe
 
 	const r = await f.cli(["reply", "h1", "--budget", "3"]);
 	expect(r.code).toBe(0);
-	expect(r.out).toContain("Posted your reply on h1; answered. Its own budget is now $3. It's back in the queue: the next loop picks it up.");
+	expect(r.out).toContain("Posted your reply on h1; answered. Its own budget is now $3. It's back in the queue: no loop is running, so the next loop picks it up.");
 	expect(f.issues().h1.comments.at(-1)).toMatchObject({ author: "human", body: "Budget for this issue raised to $3." });
 	expect(JSON.parse(readFileSync(join(f.state, "budgets.json"), "utf8"))).toEqual({ h1: 3 });
 });
@@ -150,7 +150,7 @@ test("a reply is the text from -m, else stdin; it is posted as yours, work.atten
 	const f = fixture(asked("h1", [c("generator", "which one?", 2)]), asked("h2", [c("generator", "red or blue?", 2)]));
 	let r = await f.cli(["reply", "h1", "-m", "the first"]);
 	expect([r.code, r.err]).toEqual([0, ""]);
-	expect(r.out).toBe("Posted your reply on h1; answered. It's back in the queue: the next loop picks it up.\n");
+	expect(r.out).toBe("Posted your reply on h1; answered. It's back in the queue: no loop is running, so the next loop picks it up.\n");
 	expect(f.issues().h1).toMatchObject({ metadata: { "work.attention": "ok" }, comments: [expect.anything(), { author: "human", body: "the first" }] });
 	expect(existsSync(join(f.state, "replied/h1"))).toBe(true);
 
@@ -208,10 +208,27 @@ test("a retried reply whose answer failed posts nothing again, says so, and has 
 	failing = false;
 	r = await f.cli(["reply", "h1", "-m", "an answer"]);
 	expect(r.code).toBe(0);
-	expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; answered. It's back in the queue: the next loop picks it up.");
+	expect(r.out).toContain("Your reply on h1 was already the newest comment, so nothing was posted again; answered. It's back in the queue: no loop is running, so the next loop picks it up.");
 	expect(f.log().filter((l) => /^comment h1 -m/.test(l))).toHaveLength(1);
 	expect(f.issues().h1.metadata["work.attention"]).toBe("ok");
 	expect(f.issues().h1.comments.map((x) => x.body)).toEqual(["which one?", "an answer"]);
+});
+
+test("a reply signals the lock's pid only while its command line is a loop's: a live pid owner.json outlived (reused after a reboot) gets nothing", async () => {
+	const f = fixture(asked("h1", [c("generator", "which one?", 2)]), asked("h2", [c("generator", "red or blue?", 2)]));
+	mkdirSync(join(f.state, "loop.lock"), { recursive: true });
+	writeFileSync(join(f.state, "loop.lock/owner.json"), JSON.stringify({ pid: process.pid, protocol: 2, token: "t" })); // alive
+	let command = "/usr/sbin/cupsd -l";
+	f.w.override((cmd) => (cmd[0] === "ps" ? answer(0, command) : undefined));
+	const sent = [];
+	const kill = (pid, signal) => sent.push([pid, signal]);
+	let r = await f.cli(["reply", "h1", "-m", "the first"], { kill, platform: "darwin" });
+	expect([r.code, r.out]).toEqual([0, "Posted your reply on h1; answered. It's back in the queue: no loop is running, so the next loop picks it up.\n"]);
+	expect(sent).toEqual([]);
+	command = "/opt/bun /x/roundhouse/src/loop.js run --session s";
+	r = await f.cli(["reply", "h2", "-m", "red"], { kill, platform: "darwin" });
+	expect(r.out).toBe("Posted your reply on h2; answered. It's back in the queue: the running loop picks it up now.\n");
+	expect(sent).toEqual([[process.pid, "SIGUSR2"]]);
 });
 
 test("reply refuses an issue that isn't waiting on you (1) and an empty reply (2), posting nothing", async () => {

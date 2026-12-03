@@ -16,11 +16,11 @@
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
 // (symlink: fs.symlinkSync or a stand-in, as src/links.js takes it).
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, sameContent, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
-import { ownCopy, place, refreshCopy } from "./links.js";
+import { linkTool, ownCopy } from "./links.js";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
 const tool = resolve(import.meta.dir, "..");
@@ -133,28 +133,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			for (const f of await prFindings({ run, cwd: here, env, which }))
 				if (f.status === "ok") done.push(f.text); else warnings.push(f.next ? `${f.text} ${f.next}` : f.text);
 
-		const link = (src, dest) => {
-			let st = null;
-			try { st = lstatSync(dest); } catch {}
-			let old = null;
-			if (st) {
-				if (!st.isSymbolicLink()) {
-					if (!ownCopy(dest, env) || sameContent(dest, src)) return done.push(`kept ${dest}`);
-					refreshCopy(src, dest, env);
-					return done.push(`refreshed ${dest} from ${src} (roundhouse's copy: this system refuses symlinks)`);
-				}
-				old = readlinkSync(dest);
-				if (sameContent(dest, src)) return done.push(`kept ${dest}`);
-			}
-			if (st) rmSync(dest, { force: true });
-			mkdirSync(dirname(dest), { recursive: true });
-			// The prompts are links under HOME, shared by every repo's init: a concurrent init can make one between the
-			// lstat and here. Its link is to this same tool, so it is kept.
-			let how;
-			try { how = place(src, dest, { platform, env, symlink }); } catch (e) { if (e.code === "EEXIST") return done.push(`kept ${dest}`); throw e; }
-			done.push(how === "copy" ? `copied ${src} to ${dest} (this system refuses symlinks; init refreshes the copy when the tool's file changes)`
-				: old === null ? `linked ${dest} → ${src}` : `relinked ${dest} → ${src} (was ${old})`);
-		};
+		const link = (src, dest) => done.push(linkTool(src, dest, { platform, env, symlink }));
 		link(join(tool, "omp/kata.js"), join(here, KATA_EXT));
 		excludeFromGit(common, [KATA_EXT]);
 		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) warnings.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
