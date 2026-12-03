@@ -169,13 +169,14 @@ describe("limits", () => {
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 	}, 60_000);
 
-	test("work.status put back with kata meta set, not roundhouse reply, relaunches the issue in a running loop", async () => {
+	test("work.status and work.attention put back with kata meta set, not roundhouse reply, relaunch the issue in a running loop", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		rmSync(fx.f("exit-g1")); // the next session waits for release
 		expect((await kataCall(["meta", "set", "g1", "work.status", "ready"], fx.env)).code).toBe(0);
+		expect((await kataCall(["meta", "set", "g1", "work.attention", "ok"], fx.env)).code).toBe(0); // needs-human alone keeps it waiting on you, unpicked
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^meta set g1 work.status blocked/)).toBe(1);
@@ -185,7 +186,7 @@ describe("limits", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	test("work.status put back with kata meta set while no loop runs: the next loop launches the issue", async () => {
+	test("work.status and work.attention put back with kata meta set while no loop runs: the next loop launches the issue", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
 		writeFileSync(fx.f("exit-g1"), "0");
 		let loop = startLoop(fx);
@@ -194,6 +195,7 @@ describe("limits", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		rmSync(fx.f("exit-g1"));
 		expect((await kataCall(["meta", "set", "g1", "work.status", "ready"], fx.env)).code).toBe(0);
+		expect((await kataCall(["meta", "set", "g1", "work.attention", "ok"], fx.env)).code).toBe(0);
 		loop = startLoop(fx);
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^meta set g1 work.status blocked/)).toBe(1);
