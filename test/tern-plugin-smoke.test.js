@@ -57,15 +57,34 @@ const rowFaults = () => {
 	}
 	return out;
 };
-// The Issues tab: its head row's controls (the filter field, the sort, the status, Hide / Last 3 days) and its table's
-// rows, each wholly inside the main region.
+// The Issues tab's elements with data-role role (host.luau's issuesView: an issue's row, its children's col, its badge's
+// and id's cells), each with its rect and text.
+const byRole = (role) => ctl("tree", `[data-role='${role}']`).nodes ?? [];
+const issueRows = () => [...byRole("roundhouse.issue"), ...byRole("roundhouse.issue-picked")].sort((x, y) => x.rect[1] - y.rect[1]);
+// The Issues tab: its head row's controls (the filter field, the sort, the status, Hide / Last 3 days) and its tree's
+// rows, each wholly inside the main region with its status badge and id inside it; the badges and the ids at one x and
+// width at every depth; each open parent's guide (its children's col, whose left border styles.css draws) starting at
+// its row and running to its last child's row, deeper ones indented further.
 const issueFaults = () => {
 	const { main, issuesHead, issuesList } = regions(), out = [];
 	if (!issuesHead || !issuesList) return ["no Issues head row or list"];
 	for (const c of [...(issuesHead.children ?? []), ...within(issuesHead, "sf-tab")]) if (!inside(c.rect, main.rect)) out.push(`Issues control ${textOf(c) || c.class} at ${c.rect} outside ${main.rect}`);
-	const rows = within(issuesList, "sf-tbl-row");
+	const rows = issueRows(), cells = (role) => byRole(role).filter((c) => rows.some((r) => inside(c.rect, r.rect)));
 	if (rows.length < 5) out.push(`${rows.length} Issues rows drawn`);
 	for (const r of rows) if (!inside(r.rect, main.rect)) out.push(`Issues row ${textOf(r)} at ${r.rect} outside ${main.rect}`);
+	for (const role of ["roundhouse.status", "roundhouse.id"]) {
+		const cs = byRole(role);
+		if (cells(role).length !== rows.length || cs.length !== rows.length) out.push(`${cs.length} ${role} cells for ${rows.length} rows, ${cells(role).length} inside one`);
+		for (const c of cs) if (Math.abs(c.rect[0] - cs[0].rect[0]) > 0.5 || Math.abs(c.rect[2] - cs[0].rect[2]) > 0.5) out.push(`${role} ${textOf(c)} at ${c.rect}, not lined up with ${cs[0].rect}`);
+	}
+	const kids = byRole("roundhouse.kids");
+	if (kids.length < 2) out.push(`${kids.length} open parents' guides drawn`);
+	for (const k of kids) {
+		const above = rows.filter((r) => r.rect[1] + r.rect[3] <= k.rect[1] + 0.5).at(-1), under = rows.filter((r) => inside(r.rect, k.rect));
+		if (!above || k.rect[1] - (above.rect[1] + above.rect[3]) > 2) out.push(`a guide at ${k.rect} not joined to its parent's row ${above?.rect}`);
+		if (!under.length || Math.abs(k.rect[1] + k.rect[3] - (under.at(-1).rect[1] + under.at(-1).rect[3])) > 2) out.push(`a guide at ${k.rect} not running to its last child's row ${under.at(-1)?.rect}`);
+		if (above && k.rect[0] <= above.rect[0]) out.push(`a guide at ${k.rect} not indented past its parent's row ${above.rect}`);
+	}
 	return out;
 };
 // The Board tab: nine columns, each column's head and each card's text and badges whole inside it (a column never
@@ -233,11 +252,21 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
 			// alpha's Sessions: its running session, then under a Recent head its three finished ones, the outcomes as badges, each
 			// row whole inside the block (the shot shows both sections)
-			// alpha's Issues: the parent, its child and grandchild nested, its head row's controls and rows whole in the block
+			// alpha's Issues: the parent, its child and grandchild nested, its head row's controls and rows whole in the block;
+			// a click on the parent's chevron closes it and selects nothing (no sheet opens), a second opens it again
 			if (view === "Issues") {
 				const text = textOf(regions().main);
 				for (const t of ["Rework the parser", "Split the lexer out", "Name the token kinds", "Queue", "Last 3 days"]) expect(text).toContain(t);
 				seen.push(...issueFaults().map((c) => `${name}: ${c}`));
+				const n = issueRows().length, chev = (role) => byRole(role).find((c) => issueRows().some((r) => inside(c.rect, r.rect) && textOf(r).includes("Rework the parser"))) ?? null;
+				for (const [from, to, rows] of [["roundhouse.chev-open", "roundhouse.chev", n - 2], ["roundhouse.chev", "roundhouse.chev-open", n]]) {
+					const c = chev(from);
+					expect(c).not.toBeNull();
+					ctl("click", String(c.rect[0] + c.rect[2] / 2), String(c.rect[1] + c.rect[3] / 2));
+					await until(`the parent's chevron turned to ${to} at the ${width} width`, () => (ctl("wait", "200"), chev(to) !== null && issueRows().length === rows), 5_000);
+					expect([within(ctl("tree").tree, "sf-ov-card").length, byRole("roundhouse.issue-picked").length]).toEqual([0, 0]);
+					if (to === "roundhouse.chev") shot(`${name}-closed`);
+				}
 			}
 			// alpha's Board: a column per status, its cards whole in them; at the narrow width the columns run past the block
 			// and scroll sideways. At the ordinary width a card clicked opens the issue sheet, and → to the Blocked column
@@ -334,7 +363,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			const box = issueBox(), text = box ? textOf(box) : "";
 			if (text.includes("Plan: move") && text.includes("Open issue")) return true;
 			if (!within(box, "sf-btn-label").some((n) => n.text === "Open issue")) {
-				const row = within(regions().main, "sf-tbl-row").find((r) => textOf(r).includes("Split the lexer out"));
+				const row = issueRows().find((r) => textOf(r).includes("Split the lexer out"));
 				if (row) ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
 			}
 			ctl("wait", "300");

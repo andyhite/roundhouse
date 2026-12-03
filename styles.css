@@ -61,7 +61,7 @@
 	background: color-mix(in srgb, var(--tc, var(--accent)) 8%, transparent);
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc, var(--accent)) 30%, transparent);
 }
-/* the Feed's entries, the Issues table under its toolbar and the Overview's project cards */
+/* the Feed's entries, the Issues tree under its toolbar and the Overview's project cards */
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-id='main.frame.page.feed'], [data-id='main.frame.page.issues'], [data-id='main.frame.page.projects']) > .sf-scroll {
 	flex: 1 1 0px;
 	overflow: hidden;
@@ -182,4 +182,74 @@
    focused field's caret shows where typing goes */
 .sf-layer[data-surface='plugin.roundhouse.loops'] .sf-input:not(.focused) .sf-caret {
 	visibility: hidden;
+}
+/* the Issues tree (host.luau's issuesView): every node, children's col and row as wide as the list, so the badges and
+   ids at the rows' ends line up at every depth; an issue's row, a click selecting it, the selected one drawn as a list's */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.tree'], [data-role='roundhouse.tree-queue'], [data-role='roundhouse.kids']) > .sf-col,
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.issues.list'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) {
+	align-self: stretch;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) {
+	padding: 1px 6px 1px 2px;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-row[data-role='roundhouse.issue']:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-row[data-role='roundhouse.issue-picked'] {
+	background: var(--sf-sel, color-mix(in srgb, var(--accent) 12%, transparent));
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+/* a parent's children: indented under its chevron, one guide line down the length of them, so a deeper parent's guide
+   runs beside its own and every open level's joins from its parent's row to its last child */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role='roundhouse.kids'] {
+	margin-left: 13px;
+	padding-left: 8px;
+	border-left: 1px solid var(--l3);
+}
+/* under Queue the pick number comes first, so the guide moves past it to stay under the chevron */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.tree-queue'] .sf-col[data-role='roundhouse.kids'] {
+	margin-left: calc(3ch + 19px);
+}
+/* the chevron: an icon button pointing right while its parent is closed, turned down while it's open; a leaf's keeps
+   its place, unseen and inert, so titles line up */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-button:is([data-role='roundhouse.chev'], [data-role='roundhouse.chev-open'], [data-role='roundhouse.chev-none']) {
+	flex: none;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-button:is([data-role='roundhouse.chev'], [data-role='roundhouse.chev-open']) .ico {
+	transition: transform 150ms ease;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-button[data-role='roundhouse.chev-open'] .ico {
+	transform: rotate(90deg);
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-button[data-role='roundhouse.chev-none'] {
+	visibility: hidden;
+}
+/* the pick number, the status badge and the id at fixed widths, so they line up at every depth: the badge and id
+   at the row's end, the badge cut with an ellipsis when its text is longer */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.pick'] {
+	flex: none;
+	width: 3ch;
+	text-align: end;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-row[data-role='roundhouse.status'] {
+	flex: none;
+	width: 18ch;
+	justify-content: flex-end;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-row[data-role='roundhouse.status'] > .sf-badge {
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.id'] {
+	flex: none;
+	width: 6ch;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) > [data-id$='.note'] {
+	flex: 0 1 auto;
+	max-width: 40%;
 }

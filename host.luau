@@ -23,9 +23,9 @@
 --   finished sessions as agent rows of the same look (towerView's recent: an outcome badge, how long each ran, its cost, how
 --   long ago it ended; a range pager under them); Needs you, its own inbox; Issues, its head row (the filter field, the
 --   sort: Queue, Priority, Updated, Created; the status: All or one; closed issues: Hide or Last <doneDays> days, none with 0), then the
---   project's issues as a table, each child under its parent indented by its depth (towerView's scoped issues: Queue
---   numbers the loop's picks in its order and mutes the rest, why after their title); ←/→ close and open the selected
---   parent, as a double-click toggles it, and the parents closed, the sort, the controls and the selection outlive a poll;
+--   project's issues as a tree, each child's node nested in its parent's (towerView's scoped issues: Queue numbers
+--   the loop's picks in its order and mutes the rest, why after their title); a parent's chevron, ←/→ and a double-click
+--   close and open it, and the parents closed, the sort, the controls and the selection outlive a poll;
 --   Board, a column per board.columns entry with its count (towerView's scoped issues' board: by default Triage … Blocked, then Done,
 --   which doneDays 0 removes), each open
 --   issue's card in its status's column, scrolling sideways when they don't fit (Issues.boardView); its head says how many open issues no column shows; ↑/↓ move within a
@@ -325,21 +325,10 @@ local function keyedId(n: any, id: string, key: string): string?
 	end
 	return nil
 end
--- The Issues view's parts, in one table (a Luau chunk holds at most 200 locals). COLS, its table's columns
--- (towerView's scoped issues): # the loop's pick order (Queue sort only), the title (indented by depth, a parent's
--- chevron) taking the spare width; a narrow block hides Owner first, then # and Children, Priority, Id. SORTS and
--- CLOSED's choices (closedItems): the sorts, and Hide or Last <doneDays> days for closed issues (board.doneDays).
--- HEAD (its head row's id) and its functions follow below.
+-- The Issues view's parts, in one table (a Luau chunk holds at most 200 locals). SORTS and CLOSED's choices
+-- (closedItems): the sorts, and Hide or Last <doneDays> days for closed issues (board.doneDays). HEAD (its head row's
+-- id) and its functions follow below.
 local Issues: any = {
-	COLS = {
-		{ id = "n", head = "#", align = "end", mono = true, priority = 2 },
-		{ id = "issue", head = "Issue", grow = 1, priority = 6 },
-		{ id = "id", head = "Id", mono = true, priority = 4 },
-		{ id = "status", head = "Status", priority = 5 },
-		{ id = "owner", head = "Owner", priority = 1 },
-		{ id = "priority", head = "Priority", mono = true, priority = 3 },
-		{ id = "children", head = "Children", align = "end", mono = true, priority = 2 },
-	},
 	SORTS = { { id = "queue", label = "Queue" }, { id = "priority", label = "Priority" }, { id = "updated", label = "Updated" }, { id = "created", label = "Created" } },
 }
 -- The closed control's choices for a project whose Done window is days (>0) long.
@@ -2171,8 +2160,8 @@ function Issues.row(state: any, id: string?): any
 end
 
 -- The Issues rows drawn, in the sort's order: a row the status, closed and `/` filters keep, and each of its
--- ancestors for context, minus what a closed parent hides. Each { row, context (an ancestor only shown for a match
--- under it, drawn muted) }.
+-- ancestors for context, minus what a closed parent hides. Each { row, at (its index in the rows, as a row's up names
+-- its parent's), context (an ancestor only shown for a match under it, drawn muted) }.
 function Issues.rows(state: any): { any }
 	local v, out = Issues.of(state), {}
 	if not v then
@@ -2196,7 +2185,7 @@ function Issues.rows(state: any): { any }
 			up = rows[up].up
 		end
 		if keep[at] and not hidden then
-			table.insert(out, { row = rows[at], context = keep[at] == "context" })
+			table.insert(out, { row = rows[at], at = at, context = keep[at] == "context" })
 		end
 	end
 	return out
@@ -3728,11 +3717,49 @@ local function feedView(state: any): any
 end
 
 -- The Issues view: its head row (the filter field, `/` or a click opening it, as the Feed's; the sort; the status, All or
--- one; closed issues hidden or the last doneDays days', none with 0), then the project's issues (issueRows) as one selectable table, each
--- title indented by its depth with a guide per level and a parent's chevron (▾ open, ▸ closed). Muted: a closed
--- issue (its close reason after its title), an ancestor shown only for context, and under Queue an issue the loop
--- wouldn't pick (why after its title); under Queue the picks are numbered. An issue waiting on you has a warning
--- marker after its title. A failed issue read is an error card with Retry in the table's place.
+-- one; closed issues hidden or the last doneDays days', none with 0), then the project's issues (issueRows) as a tree of
+-- nodes: each issue a `col` keyed by its id holding its row and, while it is open, a `kids` col of its children's nodes,
+-- which styles.css indents and draws a guide down. A row: under Queue the pick number, then the chevron (an icon button
+-- a click on folds or unfolds the parent, turned while open; a leaf's hidden but keeping its place), the title (the spare
+-- width, cut with an ellipsis), the waits-on-you marker, the muted note (a closed issue's close reason; under Queue why it
+-- isn't picked), then the status badge and the id at fixed widths. Muted: a closed issue, an ancestor shown only for
+-- context, and under Queue an issue the loop wouldn't pick. A click on a row selects it (`row`), a double-click folds it
+-- (`open-row`), a right-click offers its menu (`rowmenu`). A failed issue read is an error card with Retry in the list's place.
+function Issues.node(state: any, x: any, kids: { any }, queue: boolean): any
+	local r, u = x.row, Issues.ui(state)
+	local muted = x.context or r.closed or (queue and r.n == nil)
+	local tone = if muted then "muted" else nil
+	local cells = {}
+	if queue then
+		table.insert(cells, tern.ui.node("text", { key = "n", role = "roundhouse.pick", spans = { tern.ui.span(if r.n then tostring(r.n) else "", "mono muted") } }))
+	end
+	local open = not u.shut[r.id]
+	table.insert(cells, if r.kids > 0
+		then tern.ui.button("", { key = "chev", icon = "chev-r", variant = "quiet", size = "sm", title = if open then "Close" else "Open",
+			role = if open then "roundhouse.chev-open" else "roundhouse.chev", actions = { click = "fold=" .. r.id } })
+		else tern.ui.button("", { key = "chev", icon = "chev-r", variant = "quiet", size = "sm", disabled = true, role = "roundhouse.chev-none" }))
+	table.insert(cells, tern.ui.node("text", { key = "title", grow = 1, truncate = "end", title = r.title, spans = { tern.ui.span(r.title, tone) } }))
+	if r.waits then
+		table.insert(cells, tern.ui.node("text", { key = "waits", wrap = "none", spans = { tern.ui.span("● waits on you", "warning") } }))
+	end
+	local note = r.note or (queue and r.why)
+	if note then
+		table.insert(cells, tern.ui.node("text", { key = "note", truncate = "end", title = note, spans = { tern.ui.span(note, "muted") } }))
+	end
+	table.insert(cells, tern.ui.node("row", { key = "status", role = "roundhouse.status" },
+		if r.badge then { tern.ui.node("badge", { key = "badge", text = r.badge.text, tone = r.badge.tone, title = r.badge.title }) } else {}))
+	table.insert(cells, tern.ui.node("text", { key = "id", role = "roundhouse.id", wrap = "none", spans = { tern.ui.span(r.issue, if muted then "mono muted" else "mono") } }))
+	local menu = {}
+	for _, name in r.menu or {} do
+		table.insert(menu, { id = `rowmenu={name} {r.id}`, label = menuLabel(name) })
+	end
+	local nodes = { tern.ui.node("row", { key = "row", gap = "sm", role = if r.id == state.sel then "roundhouse.issue-picked" else "roundhouse.issue",
+		actions = { click = "row=" .. r.id, dblclick = "open-row=" .. r.id, menu = if #menu > 0 then menu else nil } }, cells) }
+	if #kids > 0 then
+		table.insert(nodes, tern.ui.node("col", { key = "kids", role = "roundhouse.kids" }, kids))
+	end
+	return tern.ui.node("col", { key = r.id }, nodes)
+end
 local function issuesView(state: any): any
 	local v, u, f = Issues.of(state), Issues.ui(state), state.filter
 	local statuses = { { value = "all", label = "All statuses" } }
@@ -3751,39 +3778,30 @@ local function issuesView(state: any): any
 			tern.ui.code(v.error),
 		}, { key = "error", tone = "error", ["end"] = PAGE .. ".issues.error.end" }) })
 	end
-	local queue = u.sort == "queue"
-	local rows = {}
-	for _, x in Issues.rows(state) do
-		local r = x.row
-		local muted = x.context or r.closed or (queue and r.n == nil)
-		local tone = if muted then "muted" else nil
-		-- the indent's spaces are no-break ones (U+00A0): a run of plain spaces collapses to one when drawn
-		local title = {}
-		for _ = 1, r.depth do
-			table.insert(title, tern.ui.span("│\u{A0}\u{A0}\u{A0}", "muted"))
-		end
-		table.insert(title, tern.ui.span(if r.kids == 0 then "\u{A0}\u{A0}\u{A0}" elseif u.shut[r.id] then "▸\u{A0}\u{A0}" else "▾\u{A0}\u{A0}", "muted"))
-		table.insert(title, tern.ui.span(r.title, tone))
-		if r.waits then
-			table.insert(title, tern.ui.span("\u{A0}\u{A0}● waits on you", "warning"))
-		end
-		if r.note or (queue and r.why) then
-			table.insert(title, tern.ui.span("\u{A0}\u{A0}· " .. (r.note or r.why), "muted"))
-		end
-		table.insert(rows, { id = r.id, menu = r.menu, cells = {
-			if queue and r.n then tern.ui.span(tostring(r.n), "mono") else "",
-			{ text = title, title = r.title },
-			tern.ui.span(r.issue, if muted then "mono muted" else "mono"),
-			if r.badge then { badge = r.badge } else "",
-			tern.ui.span(r.owner or "", tone),
-			tern.ui.span(r.priority or "", tone),
-			tern.ui.span(r.children or "", tone),
-		} })
+	-- the rows drawn come parents first (an ancestor of a drawn row is always drawn), so each one's children are known
+	-- once the list has been walked; the nodes are built from the bottom up
+	local queue, shown, kids, top = u.sort == "queue", Issues.rows(state), {}, {}
+	for _, x in shown do
+		kids[x.at] = {}
 	end
-	local empty = if #v.rows == 0 or needle(state) then emptyLine(state, "issues") elseif u.status ~= "all" then `No {u.status} issues` else "No open issues"
+	for _, x in shown do
+		table.insert(if x.row.up then kids[x.row.up] else top, x)
+	end
+	local function build(list: { any }): { any }
+		local out = {}
+		for _, x in list do
+			table.insert(out, Issues.node(state, x, build(kids[x.at]), queue))
+		end
+		return out
+	end
+	local tree = build(top)
+	if #tree == 0 then
+		local empty = if #v.rows == 0 or needle(state) then emptyLine(state, "issues") elseif u.status ~= "all" then `No {u.status} issues` else "No open issues"
+		tree = { tern.ui.node("text", { key = "empty", spans = { tern.ui.span(empty or "", "muted") } }) }
+	end
 	return tern.ui.node("col", { key = "issues", gap = "sm" }, {
 		head,
-		tern.ui.node("scroll", { key = "list" }, { tern.ui.table(Issues.COLS, rows, { selectable = true, selected = state.sel, empty = empty }) }),
+		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "tree", role = if queue then "roundhouse.tree-queue" else "roundhouse.tree" }, tree) }),
 	})
 end
 
@@ -4917,14 +4935,24 @@ tern.block.define("loops", {
 			end
 			cx:render()
 		elseif ev.ev == "action" and (ev.act == "row" or ev.act == "open-row") and type(ev.value) == "string" then
-			-- an agent row of a project's Sessions: a click selects it, a double-click also shows its tab
+			-- an agent row of a project's Sessions, a Board card or an Issues row: a click selects it, a double-click also
+			-- shows its session's tab, and folds or unfolds an Issues parent
 			if state.data and state.data.ids[ev.value] then
 				state.sel, state.railFocus = ev.value, false
 				if ev.act == "open-row" then
 					reveal(state, cx)
+					if state.view == "issues" then
+						Issues.fold(state)
+					end
 				end
 				cx:render()
 			end
+		elseif ev.ev == "action" and ev.act == "fold" and type(ev.value) == "string" and state.view == "issues" then
+			-- an Issues parent's chevron: its children hidden or shown, the selection left where it was
+			local u = Issues.ui(state)
+			u.shut[ev.value] = if u.shut[ev.value] then nil else true
+			state.railFocus = false
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "rowmenu" and type(ev.value) == "string" then
 			-- an agent row's right-click choice: as a table row's (below), the row selected, then its key run on it
 			local name, id = string.match(ev.value, "^(%S+) (.+)$")
@@ -4937,11 +4965,9 @@ tern.block.define("loops", {
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			state.sel, state.railFocus = ev.item, false
 			if ev.ev == "activate" then
-				-- a double-click: a session's tab, a project's page, or an Issues parent opened or closed
+				-- a double-click: a session's tab, or a project's page
 				if not reveal(state, cx) and state.view == "projects" and picked(state) then
 					enter(state, picked(state).dir)
-				elseif state.view == "issues" then
-					Issues.fold(state)
 				end
 			end
 			cx:render()

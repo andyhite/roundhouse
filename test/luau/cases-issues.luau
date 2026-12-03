@@ -44,7 +44,7 @@ local function scene(w: any, fixture: string, manual: boolean?): (any, any)
 	return b, watcher
 end
 
--- A cell's or span list's text, its no-break spaces (the title's indent) read as spaces.
+-- A cell's or span list's text, no-break spaces read as spaces.
 local function spans(v: any): string
 	if type(v) == "string" then
 		return (string.gsub(v, "\u{A0}", " "))
@@ -64,18 +64,39 @@ local function spans(v: any): string
 	return table.concat(out)
 end
 
--- The Issues table's rows as drawn: { id, n (the # cell), title (the whole title cell: guides, chevron, title and what
--- follows it), status, children, muted (its id cell's style says so), cells }.
+-- The Issues tree's rows as drawn, in order: { id, depth, parent (the id of the issue whose node holds its node, nil at
+-- the top), n (the pick number), title, note, status (the badge's text), waits (its marker node), muted (its id's
+-- style says so), row (the row node), chev (its chevron button) }. Every issue's node is a col keyed by its id holding
+-- its row and, while it has children shown, a `kids` col of their nodes.
 local function rows(b: any): { any }
 	local list = find(b.view().main, "scroll", "list")
 	yes(list, "the Issues list")
-	local t = list.c[1]
-	eq(t.k, "table", "the Issues table")
+	local tree = list.c[1]
+	eq(tree.p.key, "tree", "the Issues tree")
 	local out = {}
-	for _, r in t.p.rows do
-		table.insert(out, { id = r.id, n = spans(r.cells[1]), title = spans(r.cells[2]), status = spans(r.cells[4]), children = spans(r.cells[7]),
-			muted = string.find(r.cells[3].s or "", "muted", 1, true) ~= nil, cells = r.cells, menu = r.menu })
+	local function walk(nodes: { any }, depth: number, parent: string?)
+		for _, n in nodes do
+			if n.p.key == "empty" then
+				continue
+			end
+			eq(n.k, "col", "an issue's node")
+			local row = n.c[1]
+			eq(row.p.key, "row", "its row first")
+			local cell: any = {}
+			for _, c in row.c do
+				cell[c.p.key] = c
+			end
+			local badge = cell.status.c and cell.status.c[1]
+			table.insert(out, { id = n.p.key, depth = depth, parent = parent, n = if cell.n then spans(cell.n.p.spans) else "",
+				title = spans(cell.title.p.spans), note = if cell.note then spans(cell.note.p.spans) else "", status = if badge then badge.p.text else "",
+				waits = cell.waits, muted = string.find(cell.id.p.spans[1].s or "", "muted", 1, true) ~= nil, row = row, chev = cell.chev })
+			if n.c[2] then
+				eq(n.c[2].p.key, "kids", "its children's col second")
+				walk(n.c[2].c, depth + 1, n.p.key)
+			end
+		end
 	end
+	walk(tree.c, 0, nil)
 	return out
 end
 
@@ -97,11 +118,25 @@ local function row(b: any, issue: string): any
 	return nil
 end
 
-local function select(b: any, issue: string)
-	b.event({ ev = "select", id = "main.frame.page.issues.list.0", item = `issue {DIR} {issue}` })
+-- The empty line under the head row, nil while issues show.
+local function emptyLine(b: any): string?
+	local e = find(find(b.view().main, "col", "tree"), "text", "empty")
+	return if e then spans(e.p.spans) else nil
 end
 
-case("issues: the tab replaces Queue, counts the open issues and nests children under their parents with guides, chevrons and a parent's closed/total", function(w)
+-- A click on issue's row (its click action, as Tern sends it).
+local function select(b: any, issue: string)
+	local r = row(b, issue)
+	yes(r, `{issue}'s row`)
+	b.click(r.row.p.actions.click)
+end
+
+-- Every string the view holds.
+local function anySpan(b: any, needle: string): boolean
+	return string.find(b.text(), needle, 1, true) ~= nil
+end
+
+case("issues: the tab replaces Queue, counts the open issues and nests each child's node inside its parent's, with no indent, guide or chevron characters and no table", function(w)
 	local b = scene(w, "issues-tree")
 	local tabs = {}
 	for _, it in find(b.view().main, "tabs", "nav").p.items do
@@ -109,30 +144,50 @@ case("issues: the tab replaces Queue, counts the open issues and nests children 
 	end
 	same(tabs, { "Sessions 0", "Needs you 0", "Issues 8", "Board 8", "Feed 0" }, "the project's tabs: Issues, no Queue")
 	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "the Queue sort: the closed child hidden")
-	local par, kid1, gk = row(b, "par"), row(b, "kid1"), row(b, "gk")
-	same({ par.title, kid1.title, gk.title }, {
-		"▾  Parent work  · blocked",
-		"│   ▾  Child one  · blocked",
-		"│   │      Grandchild  ● waits on you",
-	}, "parent, child and grandchild indented by depth, each parent's chevron open")
-	eq(par.children, "1/2", "the parent's closed/total children")
-	same({ row(b, "blk").status, row(b, "top").status }, { "blocked by top", "ready" }, "the blocked issue's badge names its blocker")
-	local marker = nil
-	for _, s in row(b, "gk").cells[2].text do
-		if spans(s) == "  ● waits on you" then
-			marker = s.s
-		end
+	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
+	local par, kid1, kid2, gk = row(b, "par"), row(b, "kid1"), row(b, "kid2"), row(b, "gk")
+	same({ par.parent, kid1.parent, kid2.parent, gk.parent }, { nil, par.id, par.id, kid1.id }, "both children inside the parent's node, the grandchild inside the first child's")
+	same({ par.depth, kid1.depth, kid2.depth, gk.depth }, { 0, 1, 1, 2 }, "nested one level each")
+	same({ par.title, kid1.title, gk.title }, { "Parent work", "Child one", "Grandchild" }, "the titles alone")
+	for _, c in { "│", "▾", "▸", "\u{A0}" } do
+		yes(not anySpan(b, c), `no span of the view holds {c}`)
 	end
-	eq(marker, "warning", "the waiting-on-you marker's tone")
+	eq(#fake.allWithIds(b.view().main, "main", "table", {}), 0, "no table")
+	same({ par.chev.p.icon, par.chev.p.role, par.chev.p.actions.click }, { "chev-r", "roundhouse.chev-open", `fold={par.id}` }, "a parent's chevron: an icon button, turned open")
+	same({ gk.chev.p.role, gk.chev.p.disabled }, { "roundhouse.chev-none", true }, "a leaf keeps the chevron's place, hidden and inert")
+	same({ row(b, "blk").status, row(b, "top").status }, { "blocked by top", "ready" }, "the blocked issue's badge names its blocker")
+	same({ spans(gk.waits.p.spans), gk.waits.p.spans[1].s }, { "● waits on you", "warning" }, "the waiting-on-you marker, in the warning tone")
+	local function keys(r: any): { string }
+		local out = {}
+		for _, c in r.row.c do
+			table.insert(out, c.p.key)
+		end
+		return out
+	end
+	same(keys(gk), { "n", "chev", "title", "waits", "status", "id" }, "a row's parts in order: the marker after the title")
+	same(keys(row(b, "blk")), { "n", "chev", "title", "note", "status", "id" }, "the note after the title")
+	same({ par.title, par.row.c[3].p.title, par.row.c[3].p.truncate }, { "Parent work", "Parent work", "end" }, "the title cut at its end, the whole title its tooltip")
+	lacks(b.text("main"), "1/2", "no children count on the row")
 end)
 
-case("issues: ← on a parent hides its descendants, → shows them, and the closed parent stays closed through the next answer", function(w)
+case("issues: a click on a parent's chevron hides its descendants and leaves the selection; they stay hidden after the next answer; ← and → on the selected parent do the same", function(w)
 	local b, watcher = scene(w, "issues-tree")
+	select(b, "top")
+	b.click(row(b, "par").chev.p.actions.click)
+	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "par's child and grandchild hidden")
+	eq(b.state.sel, `issue {DIR} top`, "the selection left where it was")
+	same({ row(b, "par").chev.p.role, row(b, "par").chev.p.title }, { "roundhouse.chev", "Open" }, "the chevron turned back")
+	w.advance(10000) -- the backstop asks again
+	answer(w, watcher, "issues-tree")
+	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "still hidden after the next answer")
+	b.click(row(b, "par").chev.p.actions.click)
+	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "a second click opens it")
+	eq(b.state.sel, `issue {DIR} top`, "the selection still where it was")
 	select(b, "par")
 	eq(b.key("left"), true, "← taken on a parent")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "par's child and grandchild hidden")
-	has(row(b, "par").title, "▸  Parent work", "the closed chevron")
-	w.advance(10000) -- the backstop asks again
+	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "← hides them")
+	eq(row(b, "par").chev.p.role, "roundhouse.chev", "the closed chevron")
+	w.advance(10000)
 	answer(w, watcher, "issues-tree")
 	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "still hidden after the next answer")
 	eq(b.state.sel, `issue {DIR} par`, "the selection kept")
@@ -140,11 +195,26 @@ case("issues: ← on a parent hides its descendants, → shows them, and the clo
 	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "→ opens it again")
 	select(b, "top")
 	eq(b.key("left"), false, "← on a leaf does nothing")
-	b.event({ ev = "activate", id = "main.frame.page.issues.list.0", item = `issue {DIR} epic` })
+	b.click(row(b, "epic").row.p.actions.dblclick)
 	same(ids(b), { "top", "epic", "low", "blk", "par", "kid1", "gk" }, "a double-click closes a parent")
 end)
 
-case("issues: the Queue sort numbers the picks as next --queue orders them, mutes the rest with why; Priority reorders the top-level rows", function(w)
+case("issues: a click on a row selects it and the issue sheet shows; its right-click menu offers Open issue", function(w)
+	local b = scene(w, "issues-tree")
+	select(b, "rev")
+	eq(b.state.sel, `issue {DIR} rev`, "rev selected")
+	eq(row(b, "rev").row.p.role, "roundhouse.issue-picked", "drawn selected")
+	eq(row(b, "top").row.p.role, "roundhouse.issue", "another row not")
+	yes(find(b.view().layer, "overlay", "sheet"), "the issue sheet shows")
+	has(fake.text(b.view().layer), "Review me", "rev's sheet")
+	local menu = row(b, "low").row.p.actions.menu
+	same({ #menu, menu[1].label }, { 1, "Open issue" }, "a row's right-click menu")
+	b.click(menu[1].id)
+	local runs = w.callsWith("ui")
+	same({ #runs, runs[1].argv[3], runs[1].cwd, b.state.sel }, { 1, "low", DIR, `issue {DIR} low` }, "Open issue on low selects it and opens it in kata's web UI")
+end)
+
+case("issues: the Queue sort numbers the picks as next --queue orders them, mutes the rest with why; Priority shows no numbers and reorders the top-level rows", function(w)
 	local b = scene(w, "issues-tree")
 	local picks = decode(FIXTURES["issues-picks"])
 	local numbered = {}
@@ -154,31 +224,34 @@ case("issues: the Queue sort numbers the picks as next --queue orders them, mute
 		end
 	end
 	same(numbered, picks, "the numbered rows: next --queue's picks in its order")
+	eq(row(b, "top").row.c[1].p.key, "n", "the pick number before the chevron")
 	local blk = row(b, "blk")
-	same({ blk.n, blk.muted }, { "", true }, "a not-ready issue: no number, muted")
-	has(blk.title, "Blocked work  · blocked by top", "its reason after its title")
+	same({ blk.n, blk.muted, blk.note }, { "", true, "blocked by top" }, "a not-ready issue: no number, muted, its reason after its title")
 	eq(row(b, "top").muted, false, "a pick isn't muted")
 	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" })
 	local top = {}
 	for _, r in rows(b) do
-		if not string.find(r.title, "│", 1, true) then
+		if r.depth == 0 then
 			table.insert(top, (string.match(r.id, "(%S+)$")))
 		end
+		eq(r.n, "", "no number outside Queue")
 	end
 	same(top, { "top", "blk", "par", "epic", "low" }, "Priority: the top-level rows by priority")
-	same({ row(b, "top").n, row(b, "blk").muted }, { "", false }, "no numbers or not-ready muting outside Queue")
-	lacks(row(b, "blk").title, "· blocked by", "why only under Queue")
+	same({ row(b, "blk").muted, row(b, "blk").note }, { false, "" }, "no not-ready muting or why outside Queue")
 end)
 
-case("issues: the status control on review shows only review issues and their ancestors, the ancestor muted", function(w)
+case("issues: the status control on one status shows a matching grandchild with its parent and grandparent as muted context rows", function(w)
 	local b = scene(w, "issues-tree")
+	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" }) -- Queue would mute the unpicked grandchild too
+	b.event({ ev = "change", id = HEAD .. ".status", value = "blocked" })
+	same(ids(b), { "par", "kid1", "gk" }, "the blocked grandchild and its ancestors")
+	same({ row(b, "par").muted, row(b, "kid1").muted, row(b, "gk").muted }, { true, true, false }, "the ancestors muted for context")
+	same({ row(b, "kid1").parent, row(b, "gk").parent }, { `issue {DIR} par`, `issue {DIR} kid1` }, "still nested")
 	b.event({ ev = "change", id = HEAD .. ".status", value = "review" })
 	same(ids(b), { "epic", "rev" }, "the review issue and its parent")
-	same({ row(b, "epic").muted, row(b, "rev").muted }, { true, false }, "the parent shown for context, muted")
 	b.event({ ev = "change", id = HEAD .. ".status", value = "approved" })
 	same(ids(b), {}, "no approved issues")
-	local t = find(b.view().main, "scroll", "list").c[1]
-	eq(t.p.empty, "No approved issues", "the empty line")
+	eq(emptyLine(b), "No approved issues", "the empty line")
 end)
 
 case("issues: Last 3 days shows a closed issue muted with its close reason; Hide removes it", function(w)
@@ -187,8 +260,7 @@ case("issues: Last 3 days shows a closed issue muted with its close reason; Hide
 	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
 	local kid2 = row(b, "kid2")
 	yes(kid2, "the closed child under Last 3 days")
-	same({ kid2.muted, kid2.status }, { true, "closed" }, "muted, its badge closed")
-	has(kid2.title, "Child two  · closed: done", "its close reason")
+	same({ kid2.muted, kid2.status, kid2.note }, { true, "closed", "closed: done" }, "muted, its badge closed, its close reason")
 	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk", "kid2" }, "under its parent, after its open sibling")
 	b.event({ ev = "select", id = HEAD .. ".closed", item = "hide" })
 	eq(row(b, "kid2"), nil, "Hide removes it")
@@ -203,8 +275,7 @@ case("issues: ↑/↓ move the selection through the rows shown; the next answer
 	eq(b.state.sel, `issue {DIR} rev`, "↓↓ the third")
 	b.key("up")
 	eq(b.state.sel, `issue {DIR} epic`, "↑ the one before")
-	local t = find(b.view().main, "scroll", "list").c[1]
-	eq(t.p.selected, `issue {DIR} epic`, "drawn selected")
+	eq(row(b, "epic").row.p.role, "roundhouse.issue-picked", "drawn selected")
 	select(b, "low")
 	w.advance(10000)
 	answer(w, watcher, "issues-tree-nolow")
@@ -212,7 +283,7 @@ case("issues: ↑/↓ move the selection through the rows shown; the next answer
 	lacks(b.text("main"), "Low task", "its row gone")
 end)
 
-case("issues: / opens the filter, matching title or id; i and the right-click menu open the issue in kata's web UI", function(w)
+case("issues: / opens the filter, matching title or id; i opens the issue in kata's web UI", function(w)
 	local b = scene(w, "issues-tree")
 	eq(b.key("slash", "/"), true, "/ opens the filter")
 	for _, c in { "g", "r", "a", "n", "d" } do
@@ -225,10 +296,6 @@ case("issues: / opens the filter, matching title or id; i and the right-click me
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
 	same({ #runs, runs[1].argv[3], runs[1].cwd }, { 1, "rev", DIR }, "i runs kata ui rev in alpha")
-	same(row(b, "low").menu, { "open-issue" }, "a row's right-click menu")
-	b.event({ ev = "action", id = "main.frame.page.issues.list.0", act = "open-issue", item = `issue {DIR} low` })
-	runs = w.callsWith("ui")
-	same({ #runs, runs[2].argv[3], b.state.sel }, { 2, "low", `issue {DIR} low` }, "Open issue on low selects it and opens it")
 	lacks(fake.text(b.view().dock), "close / open", "a leaf's key hints")
 	select(b, "par")
 	has(fake.text(b.view().dock), "close / open", "a parent's key hints: ←→")
@@ -236,7 +303,7 @@ end)
 
 case("issues: an empty project says No open issues", function(w)
 	local b = scene(w, "issues-empty")
-	eq(find(b.view().main, "scroll", "list").c[1].p.empty, "No open issues", "the empty line")
+	eq(emptyLine(b), "No open issues", "the empty line")
 end)
 
 case("issues: a failed read shows its error with Retry, which asks the watcher again", function(w)
@@ -327,9 +394,8 @@ end)
 
 case("issue sheet: clicking a child row selects that child in the list, opening its closed ancestor, and reads its detail", function(w)
 	local b = scene(w, "issues-tree")
-	select(b, "par")
-	b.key("left") -- par closed: kid1 and gk hidden
 	select(b, "kid1")
+	b.click(row(b, "par").chev.p.actions.click) -- par closed: kid1 and gk hidden, kid1 still selected
 	b.view()
 	w.flush()
 	b.event({ ev = "select", id = "layer.sheet.rel", item = `issue {DIR} gk` })
