@@ -372,21 +372,25 @@ local kept: { [string]: boolean } = {}
 local lives: { [string]: any } = {}
 
 -- The listed projects' paths, in the order they were added; while kv can't be read, the last list it read (not none:
--- the watcher would forget every project and the block draw "No projects yet").
-local lastListed: { string } = {}
-local function listed(): { string }
-	local ok, list = pcall(tern.kv.get, PROJECTS)
-	if not ok then
-		return lastListed
-	end
-	local paths = {}
-	for _, p in (if type(list) == "table" then list else {}) do
-		if type(p) == "table" and type(p.path) == "string" then
-			table.insert(paths, p.path)
+-- the watcher would forget every project and the block draw "No projects yet"). The last list lives in a do block:
+-- the main chunk is at Luau's 200-local limit.
+local listed: () -> { string }
+do
+	local last: { string } = {}
+	function listed(): { string }
+		local ok, list = pcall(tern.kv.get, PROJECTS)
+		if not ok then
+			return last
 		end
+		local paths = {}
+		for _, p in (if type(list) == "table" then list else {}) do
+			if type(p) == "table" and type(p.path) == "string" then
+				table.insert(paths, p.path)
+			end
+		end
+		last = paths
+		return paths
 	end
-	lastListed = paths
-	return paths
 end
 
 -- ── keeping loops running ──────────────────────────────────────────────────────────────────────
