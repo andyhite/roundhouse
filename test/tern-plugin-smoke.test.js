@@ -58,8 +58,8 @@ const rowFaults = () => {
 	return out;
 };
 // The Issues tab's elements with data-role role (host.luau's issuesView: an issue's row, its children's col, its badge's
-// and id's cells), each with its rect and text.
-const byRole = (role) => ctl("tree", `[data-role='${role}']`).nodes ?? [];
+// and id's cells), each with its rect and text; a role is one of a node's marks (data-role holds a list of them).
+const byRole = (role) => ctl("tree", `[data-role~='${role}']`).nodes ?? [];
 const issueRows = () => [...byRole("roundhouse.issue"), ...byRole("roundhouse.issue-picked")].sort((x, y) => x.rect[1] - y.rect[1]);
 // The Issues tab: its head row's controls (the filter field, the sort, the status, Hide / Last 3 days) and its tree's
 // rows, each wholly inside the main region with its status badge and id inside it; the badges and the ids at one x and
@@ -71,10 +71,17 @@ const issueFaults = () => {
 	for (const c of [...(issuesHead.children ?? []), ...within(issuesHead, "sf-tab")]) if (!inside(c.rect, main.rect)) out.push(`Issues control ${textOf(c) || c.class} at ${c.rect} outside ${main.rect}`);
 	const rows = issueRows(), cells = (role) => byRole(role).filter((c) => rows.some((r) => inside(c.rect, r.rect)));
 	if (rows.length < 5) out.push(`${rows.length} Issues rows drawn`);
-	for (const r of rows) if (!inside(r.rect, main.rect)) out.push(`Issues row ${textOf(r)} at ${r.rect} outside ${main.rect}`);
+	for (const r of rows) {
+		if (!inside(r.rect, main.rect)) out.push(`Issues row ${textOf(r)} at ${r.rect} outside ${main.rect}`);
+		// the chevron, the badge and the id whole inside their row: none clipped
+		for (const c of [...within(r, "sf-button"), ...within(r, "sf-badge")]) if (!inside(c.rect, r.rect)) out.push(`${textOf(c) || c.class} at ${c.rect} outside its row ${textOf(r)} at ${r.rect}`);
+	}
+	// every row has its badge; the ids are all drawn or, in a block too narrow for them, none; each at one x and width at every depth
+	const ids = byRole("roundhouse.id").length;
+	if (ids !== 0 && ids !== rows.length) out.push(`${ids} ids for ${rows.length} rows`);
 	for (const role of ["roundhouse.status", "roundhouse.id"]) {
 		const cs = byRole(role);
-		if (cells(role).length !== rows.length || cs.length !== rows.length) out.push(`${cs.length} ${role} cells for ${rows.length} rows, ${cells(role).length} inside one`);
+		if (role === "roundhouse.status" && (cells(role).length !== rows.length || cs.length !== rows.length)) out.push(`${cs.length} ${role} cells for ${rows.length} rows, ${cells(role).length} inside one`);
 		for (const c of cs) if (Math.abs(c.rect[0] - cs[0].rect[0]) > 0.5 || Math.abs(c.rect[2] - cs[0].rect[2]) > 0.5) out.push(`${role} ${textOf(c)} at ${c.rect}, not lined up with ${cs[0].rect}`);
 	}
 	const kids = byRole("roundhouse.kids");
@@ -381,6 +388,8 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			else if (label && !inside(label.rect, n.rect)) seen.push(`${width}-issue-sheet: ${label.text}'s label at ${label.rect} outside its button at ${n.rect}`);
 		}
 		expect(within(issueCard, "sf-btn-label").map((n) => n.text).filter((t) => t === "Open issue" || t === "Back")).toEqual(width === "ordinary" ? ["Open issue"] : ["Back", "Open issue"]);
+		// the docked sheet (an ordinary block): no badge or id under it, whatever the list's rows hold
+		if (width === "ordinary") for (const c of [...byRole("roundhouse.status"), ...byRole("roundhouse.id")]) if (c.rect[0] + c.rect[2] > issueCard.rect[0] + 0.5) seen.push(`${width}-issue-sheet: ${textOf(c) || c.class} at ${c.rect} under the sheet ${issueCard.rect}`);
 		ctl("key", "Escape");
 		await until("the issue sheet closed", () => !textOf(issueBox() ?? {}).includes("Plan: move"), 5_000);
 		// Stop's confirm modal over the block, from the Overview (`s` on its one running loop): every button whole inside

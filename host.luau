@@ -3743,7 +3743,58 @@ end
 -- isn't picked), then the status badge and the id at fixed widths. Muted: a closed issue, an ancestor shown only for
 -- context, and under Queue an issue the loop wouldn't pick. A click on a row selects it (`row`), a double-click folds it
 -- (`open-row`), a right-click offers its menu (`rowmenu`). A failed issue read is an error card with Retry in the list's place.
-function Issues.node(state: any, x: any, kids: { any }, queue: boolean): any
+-- At a narrow width the id drops, then the note (Issues.fit); the selected row is revealed once per place (see the view's reveal).
+Issues.SHEET_COLS = 64 -- the docked issue sheet's 480 px (`md`), in the columns of an ordinary cell: styles.css pads the tree by its px
+Issues.DEEP = 3 -- from this depth the tree's indent stops growing (styles.css)
+
+-- What a row keeps at this width: { id, note (a row's parts that drop, the id first, then the muted note), narrow (the
+-- indent per level shrinks), sheeted (the docked sheet covers the list's right side, so styles.css pads the tree clear of it) }.
+-- The chevron, title and status badge always stay, and the title keeps a readable width (TITLE) before a part drops: the
+-- list's room (the block less the rail, less the sheet while it docks) must hold them, the deepest drawn level's indent
+-- (INDENT per level) and the parts kept.
+function Issues.fit(state: any, queue: boolean, deepest: number): any
+	local cols = state.cols or RAIL_COLS
+	local wide = cols >= RAIL_COLS
+	local sheeted = wide and Issues.picked(state) ~= nil
+	local room = if wide then cols - math.max(math.floor(cols * 0.2), 22) else cols
+	if sheeted then
+		room -= Issues.SHEET_COLS
+	end
+	local TITLE, CHEV, BADGE, ID, NOTE, INDENT = 24, 3, 18, 6, 12, 3
+	local base = CHEV + TITLE + BADGE + 3 + math.min(deepest, Issues.DEEP) * INDENT + (if queue then 3 else 0)
+	local id = room >= base + NOTE + ID + 2
+	return { id = id, note = room >= base + NOTE + 1, narrow = not id, sheeted = sheeted }
+end
+
+-- Row r's node path under the tree: its ancestors' ids (parents first) each followed by "kids", then its own id and "row", as
+-- Tern joins the keys of nested nodes into an id.
+function Issues.path(state: any, r: any): string
+	local v, parts = Issues.of(state), { "row", r.id }
+	local up = r.up
+	while up do
+		table.insert(parts, "kids")
+		table.insert(parts, v.rows[up].id)
+		up = v.rows[up].up
+	end
+	local out = {}
+	for i = #parts, 1, -1 do
+		table.insert(out, parts[i])
+	end
+	return table.concat(out, ".")
+end
+
+-- Where the selected issue is in the rows drawn ("<id> <index>"), nil when it isn't drawn: what the list scrolls to
+-- show once, not again while a poll leaves it there.
+function Issues.spot(state: any, shown: { any }): string?
+	for i, x in shown do
+		if x.row.id == state.sel then
+			return `{state.sel} {i}`
+		end
+	end
+	return nil
+end
+
+function Issues.node(state: any, x: any, kids: { any }, queue: boolean, fit: any, depth: number): any
 	local r, u = x.row, Issues.ui(state)
 	local muted = x.context or r.closed or (queue and r.n == nil)
 	local tone = if muted then "muted" else nil
@@ -3758,15 +3809,19 @@ function Issues.node(state: any, x: any, kids: { any }, queue: boolean): any
 		else tern.ui.button("", { key = "chev", icon = "chev-r", variant = "quiet", size = "sm", disabled = true, role = "roundhouse.chev-none" }))
 	table.insert(cells, tern.ui.node("text", { key = "title", grow = 1, truncate = "end", title = r.title, spans = { tern.ui.span(r.title, tone) } }))
 	if r.waits then
-		table.insert(cells, tern.ui.node("text", { key = "waits", wrap = "none", spans = { tern.ui.span("● waits on you", "warning") } }))
+		-- without room for the note, the marker is its dot alone: the title keeps its width
+		table.insert(cells, tern.ui.node("text", { key = "waits", wrap = "none", title = if fit.note then nil else "waits on you",
+			spans = { tern.ui.span(if fit.note then "● waits on you" else "●", "warning") } }))
 	end
 	local note = r.note or (queue and r.why)
-	if note then
+	if note and fit.note then
 		table.insert(cells, tern.ui.node("text", { key = "note", truncate = "end", title = note, spans = { tern.ui.span(note, "muted") } }))
 	end
 	table.insert(cells, tern.ui.node("row", { key = "status", role = "roundhouse.status" },
 		if r.badge then { tern.ui.node("badge", { key = "badge", text = r.badge.text, tone = r.badge.tone, title = r.badge.title }) } else {}))
-	table.insert(cells, tern.ui.node("text", { key = "id", role = "roundhouse.id", wrap = "none", spans = { tern.ui.span(r.issue, if muted then "mono muted" else "mono") } }))
+	if fit.id then
+		table.insert(cells, tern.ui.node("text", { key = "id", role = "roundhouse.id", wrap = "none", spans = { tern.ui.span(r.issue, if muted then "mono muted" else "mono") } }))
+	end
 	local menu = {}
 	for _, name in r.menu or {} do
 		table.insert(menu, { id = `rowmenu={name} {r.id}`, label = menuLabel(name) })
@@ -3774,7 +3829,7 @@ function Issues.node(state: any, x: any, kids: { any }, queue: boolean): any
 	local nodes = { tern.ui.node("row", { key = "row", gap = "sm", role = if r.id == state.sel then "roundhouse.issue-picked" else "roundhouse.issue",
 		actions = { click = "row=" .. r.id, dblclick = "open-row=" .. r.id, menu = if #menu > 0 then menu else nil } }, cells) }
 	if #kids > 0 then
-		table.insert(nodes, tern.ui.node("col", { key = "kids", role = "roundhouse.kids" }, kids))
+		table.insert(nodes, tern.ui.node("col", { key = "kids", role = if depth + 1 >= Issues.DEEP then "roundhouse.kids roundhouse.deep" else "roundhouse.kids" }, kids))
 	end
 	return tern.ui.node("col", { key = r.id }, nodes)
 end
@@ -3798,17 +3853,20 @@ local function issuesView(state: any): any
 	end
 	-- the rows drawn come parents first (an ancestor of a drawn row is always drawn), so each one's children are known
 	-- once the list has been walked; the nodes are built from the bottom up
-	local queue, shown, kids, top = u.sort == "queue", Issues.rows(state), {}, {}
+	local queue, shown, kids, top, depth, deepest = u.sort == "queue", Issues.rows(state), {}, {}, {}, 0
 	for _, x in shown do
 		kids[x.at] = {}
 	end
 	for _, x in shown do
 		table.insert(if x.row.up then kids[x.row.up] else top, x)
+		depth[x.at] = if x.row.up then depth[x.row.up] + 1 else 0
+		deepest = math.max(deepest, depth[x.at])
 	end
+	local fit = Issues.fit(state, queue, deepest)
 	local function build(list: { any }): { any }
 		local out = {}
 		for _, x in list do
-			table.insert(out, Issues.node(state, x, build(kids[x.at]), queue))
+			table.insert(out, Issues.node(state, x, build(kids[x.at]), queue, fit, depth[x.at]))
 		end
 		return out
 	end
@@ -3817,9 +3875,11 @@ local function issuesView(state: any): any
 		local empty = if #v.rows == 0 or needle(state) then emptyLine(state, "issues") elseif u.status ~= "all" then `No {u.status} issues` else "No open issues"
 		tree = { tern.ui.node("text", { key = "empty", spans = { tern.ui.span(empty or "", "muted") } }) }
 	end
+	-- the tree's role is a list of marks (styles.css): the queue's pick column, a narrow list's smaller indent, the sheet's padding
+	local role = "roundhouse.tree" .. (if queue then " roundhouse.queue" else "") .. (if fit.narrow then " roundhouse.narrow" else "") .. (if fit.sheeted then " roundhouse.sheeted" else "")
 	return tern.ui.node("col", { key = "issues", gap = "sm" }, {
 		head,
-		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "tree", role = if queue then "roundhouse.tree-queue" else "roundhouse.tree" }, tree) }),
+		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "tree", role = role }, tree) }),
 	})
 end
 
@@ -4720,12 +4780,17 @@ tern.block.define("loops", {
 		state.cfield = keyedId(main, "main", "issue-comment") or (layer and keyedId(layer, "layer", "issue-comment"))
 		state.lfield = keyedId(main, "main", "issue-label") or (layer and keyedId(layer, "layer", "issue-label"))
 		-- the Board keeps the selected card's column in view (it scrolls sideways): revealed once per card and column, so
-		-- a card a poll moves to another column is brought into view there too
-		local cols = if state.view == "board" and any and (wide or not issueBody) then Issues.columns(state) else {}
+		-- a card a poll moves to another column is brought into view there too. The Issues list does the same for the
+		-- selected row: once per place in the rows drawn ("nearest": no scroll when it is in view already), so ↑/↓, a
+		-- relation's click in the sheet and a poll that moves it bring it into view, and a poll that leaves it doesn't
+		local listed = (wide or not issueBody) and any
+		local cols = if state.view == "board" and listed then Issues.columns(state) else {}
 		local ci = Issues.at(state, cols)
-		local shown = ci and `{state.sel} {cols[ci].id}`
+		local at = if state.view == "issues" and listed and Issues.of(state) then Issues.spot(state, Issues.rows(state)) else nil
+		local shown = if ci then `{state.sel} {cols[ci].id}` else at
 		if shown and shown ~= state.revealed then
-			cx:frame({ { "reveal", `{PAGE}.board.cols.{cols[ci].id}.list.{state.sel}`, "nearest" } })
+			local r = Issues.row(state, state.sel)
+			cx:frame({ { "reveal", if ci then `{PAGE}.board.cols.{cols[ci].id}.list.{state.sel}` else `{PAGE}.issues.list.tree.{Issues.path(state, r)}`, "nearest" } })
 		end
 		state.revealed = shown
 		-- A reply or answer field showing for a new selection takes the focus, so its caret draws live (a session's
@@ -4962,6 +5027,9 @@ tern.block.define("loops", {
 					if state.view == "issues" then
 						Issues.fold(state)
 					end
+				end
+				if state.view == "issues" and Issues.of(state) then
+					state.revealed = Issues.spot(state, Issues.rows(state)) -- a row clicked is in view: no scroll
 				end
 				cx:render()
 			end

@@ -89,7 +89,7 @@ local function rows(b: any): { any }
 			local badge = cell.status.c and cell.status.c[1]
 			table.insert(out, { id = n.p.key, depth = depth, parent = parent, n = if cell.n then spans(cell.n.p.spans) else "",
 				title = spans(cell.title.p.spans), note = if cell.note then spans(cell.note.p.spans) else "", status = if badge then badge.p.text else "",
-				waits = cell.waits, muted = string.find(cell.id.p.spans[1].s or "", "muted", 1, true) ~= nil, row = row, chev = cell.chev })
+				waits = cell.waits, idCell = cell.id, muted = string.find(cell.title.p.spans[1].s or "", "muted", 1, true) ~= nil, row = row, chev = cell.chev })
 			if n.c[2] then
 				eq(n.c[2].p.key, "kids", "its children's col second")
 				walk(n.c[2].c, depth + 1, n.p.key)
@@ -212,6 +212,86 @@ case("issues: a click on a row selects it and the issue sheet shows; its right-c
 	b.click(menu[1].id)
 	local runs = w.callsWith("ui")
 	same({ #runs, runs[1].argv[3], runs[1].cwd, b.state.sel }, { 1, "low", DIR, `issue {DIR} low` }, "Open issue on low selects it and opens it in kata's web UI")
+end)
+
+-- The `reveal` ops sent since `from` frames, as the node ids they name.
+local function reveals(w: any, from: number): { string }
+	local out = {}
+	for i = from + 1, #w.frames do
+		for _, op in w.frames[i].ops do
+			if op[1] == "reveal" then
+				table.insert(out, op[2])
+			end
+		end
+	end
+	return out
+end
+local TREE = "main.frame.page.issues.list.tree."
+local function at(issue: string): string
+	return `issue {DIR} {issue}`
+end
+
+case("issues: as the block narrows a row keeps its chevron, title and badge: the id drops first, then the muted note; the indent shrinks and the tree is marked narrow", function(w)
+	local b = scene(w, "issues-tree")
+	local function parts(issue: string): { string }
+		local out = {}
+		for _, c in row(b, issue).row.c do
+			table.insert(out, c.p.key)
+		end
+		return out
+	end
+	same(parts("blk"), { "n", "chev", "title", "note", "status", "id" }, "an ordinary block: every part")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue", "ordinary indent")
+	b.cx.cols = 76
+	same(parts("blk"), { "n", "chev", "title", "note", "status" }, "narrower: the id goes first")
+	b.cx.cols = 60
+	same(parts("blk"), { "n", "chev", "title", "status" }, "narrower still: the note goes too, the chevron, title and badge stay")
+	local gk = row(b, "gk")
+	same({ gk.title, gk.status, gk.chev.p.role, gk.idCell, gk.row.c[4].p.key, spans(gk.waits.p.spans), gk.waits.p.title }, { "Grandchild", "blocked", "roundhouse.chev-none", nil, "waits", "●", "waits on you" }, "a leaf: its badge, no id; the waits marker only its dot")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue roundhouse.narrow", "a narrow list's smaller indent")
+	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" })
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.narrow", "no pick column under Priority")
+end)
+
+case("issues: a block wide enough for the sheet beside the list pads the tree clear of it, and a row's parts drop for the room left", function(w)
+	local b = scene(w, "issues-tree")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue", "no sheet: no padding")
+	select(b, "top")
+	b.view()
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue roundhouse.narrow roundhouse.sheeted", "the sheet docked: padded, and its room too little for the ids")
+	b.cx.cols = 260
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue roundhouse.sheeted", "a very wide block keeps them with the sheet")
+	same(#rows(b) > 0 and row(b, "top").idCell ~= nil, true, "the id shows")
+end)
+
+case("issues: ↓ onto a row sends one reveal for that row; a click on a row sends none; a poll that leaves the selection where it was sends none, one that moves it sends one", function(w)
+	local b, watcher = scene(w, "issues-tree")
+	local from = #w.frames
+	select(b, "top")
+	b.view()
+	same(reveals(w, from), {}, "a click on a row: no reveal")
+	b.key("down")
+	b.view()
+	same(reveals(w, from), { TREE .. at("epic") .. ".row" }, "↓ onto Epic: one reveal for its row")
+	b.key("down")
+	b.view()
+	same(reveals(w, from), { TREE .. at("epic") .. ".row", TREE .. at("epic") .. ".kids." .. at("rev") .. ".row" }, "↓ onto Review me: its row under its parent's kids")
+	from = #w.frames
+	w.advance(10000)
+	answer(w, watcher, "issues-tree-touched")
+	b.view()
+	same(reveals(w, from), {}, "a poll that leaves it where it was")
+	select(b, "kid1")
+	b.view()
+	same(reveals(w, from), {}, "a click on a row in view")
+	w.advance(10000)
+	answer(w, watcher, "issues-tree-nolow")
+	b.view()
+	same(reveals(w, from), { TREE .. at("par") .. ".kids." .. at("kid1") .. ".row" }, "a poll that moves it: one reveal, nested under its parent")
+	from = #w.frames
+	b.click(row(b, "kid1").chev.p.actions.click)
+	b.view()
+	same(reveals(w, from), {}, "folding the selected parent with the selection in place sends none")
 end)
 
 case("issues: the Queue sort numbers the picks as next --queue orders them, mutes the rest with why; Priority shows no numbers and reorders the top-level rows", function(w)

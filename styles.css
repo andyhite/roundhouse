@@ -185,7 +185,7 @@
 }
 /* the Issues tree (host.luau's issuesView): every node, children's col and row as wide as the list, so the badges and
    ids at the rows' ends line up at every depth; an issue's row, a click selecting it, the selected one drawn as a list's */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.tree'], [data-role='roundhouse.tree-queue'], [data-role='roundhouse.kids']) > .sf-col,
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role~='roundhouse.tree'], [data-role~='roundhouse.kids']) > .sf-col,
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.issues.list'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) {
 	align-self: stretch;
 }
@@ -202,15 +202,33 @@
 	box-shadow: inset 2px 0 0 var(--accent);
 }
 /* a parent's children: indented under its chevron, one guide line down the length of them, so a deeper parent's guide
-   runs beside its own and every open level's joins from its parent's row to its last child */
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role='roundhouse.kids'] {
+   runs beside its own and every open level's joins from its parent's row to its last child. The tree's role is a list of
+   marks (host.luau's Issues.fit): under Queue the pick number comes first, so the guide moves past it to stay under the
+   chevron; a narrow list takes a smaller indent per level; from the third level down a level adds almost none, so a deep
+   title keeps its room. */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role~='roundhouse.kids'] {
 	margin-left: 13px;
 	padding-left: 8px;
 	border-left: 1px solid var(--l3);
 }
-/* under Queue the pick number comes first, so the guide moves past it to stay under the chevron */
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.tree-queue'] .sf-col[data-role='roundhouse.kids'] {
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.queue'] .sf-col[data-role~='roundhouse.kids'] {
 	margin-left: calc(3ch + 19px);
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.narrow'] .sf-col[data-role~='roundhouse.kids'] {
+	margin-left: 6px;
+	padding-left: 4px;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.narrow'][data-role~='roundhouse.queue'] .sf-col[data-role~='roundhouse.kids'] {
+	margin-left: calc(3ch + 12px);
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.tree'] .sf-col[data-role~='roundhouse.kids'][data-role~='roundhouse.deep'] {
+	margin-left: 0;
+	padding-left: 4px;
+}
+/* while the issue sheet (480 px, its `md`) docks over the list's right side, the tree stops short of it, so no badge or id
+   sits under the sheet */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.tree'][data-role~='roundhouse.sheeted'] {
+	padding-right: 480px;
 }
 /* the chevron: an icon button pointing right while its parent is closed, turned down while it's open; a leaf's keeps
    its place, unseen and inert, so titles line up */
