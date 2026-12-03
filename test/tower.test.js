@@ -790,11 +790,11 @@ test("each project's Overview card: its state as the chip or a badge, error tone
 	], now, { 7: "working" });
 	const [alpha, beta, gamma, delta] = v.sections.map((s) => s.card);
 	expect(alpha).toEqual({ status: "running", badge: null, tone: "error", needs: "1 needs you", collapsed: false,
-		menu: [{ id: "pause", label: "Pause" }, { id: "stop", label: "Stop…", danger: true }, { id: "slots", label: "Slots…" }, "-", { id: "open", label: "Open" }, { id: "rename", label: "Rename…" }, { id: "remove", label: "Remove", danger: true }],
+		menu: [{ id: "pause", label: "Pause" }, { id: "stop", label: "Stop…", danger: true }, { id: "slots", label: "Slots…" }, "-", { id: "open", label: "Open" }, { id: "remove", label: "Remove", danger: true }],
 		meter: { busy: 1, slots: 3, text: "1/3 busy" }, main: { text: "failing", tone: "error" }, queue: 2,
 		check: { text: "1m42s", tone: "success", series: [90_000, 102_000, 110_000] }, sessions: ["run r1"] });
 	// stopped: no chip or badge (its Start says it), folded, no queue while its loop doesn't run
-	expect([beta.status, beta.badge, beta.tone, beta.collapsed, beta.queue, beta.menu, v.sections[1].buttons[0].act]).toEqual([null, null, null, true, null, [{ id: "open", label: "Open" }, { id: "rename", label: "Rename…" }, { id: "remove", label: "Remove", danger: true }], "start"]);
+	expect([beta.status, beta.badge, beta.tone, beta.collapsed, beta.queue, beta.menu, v.sections[1].buttons[0].act]).toEqual([null, null, null, true, null, [{ id: "open", label: "Open" }, { id: "remove", label: "Remove", danger: true }], "start"]);
 	// a state no chip says is a badge in its tone
 	expect([gamma.status, gamma.badge, gamma.collapsed]).toEqual([null, { text: "paused", tone: "warning" }, false]);
 	// no read: Failed, folded, no figures

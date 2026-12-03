@@ -224,7 +224,7 @@ end
 -- buttons that take keys (Reply, Show tab, Evidence, Open tab, Retry, the dialogs' ↵ and Esc, a modal's default) have
 -- none. LOOP_ICONS: a project's own buttons and its card menu's rows, by act (towerView's buttons and card.menu ids).
 local LOOP_ICONS = { start = "play", ["retry-start"] = "repeat", setup = "wrench", add = "plus", pause = "pause", resume = "play",
-	restart = "repeat", stop = "stop", slots = "sliders", open = "open", rename = "pencil", remove = "trash" }
+	restart = "repeat", stop = "stop", slots = "sliders", open = "open", remove = "trash" }
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
@@ -1125,8 +1125,8 @@ local function add(state: any, cx: BlockCx, path: string, label: string)
 	end)
 end
 
--- Rename: the project's kv entry takes the name (a blank one clears it: the folder's name again). Display only: the
--- kata project, the checkout and the sessions' names are untouched.
+-- Rename (the settings page's Name row): the project's kv entry takes the name (a blank one clears it: the folder's
+-- name again). Display only: the kata project, the checkout and the sessions' names are untouched.
 function Names.rename(cx: BlockCx, dir: string, label: string)
 	local ok, why = pcall(setEntry, dir, { name = if label == "" then false else label })
 	if not ok then
@@ -1134,17 +1134,6 @@ function Names.rename(cx: BlockCx, dir: string, label: string)
 		return
 	end
 	pollNow()
-end
-
--- Rename's overlay for section s: its own name (none: the field is empty and shows the folder's name as its hint).
-function Names.open(state: any, cx: BlockCx, s: any)
-	local label = ""
-	for _, p in entries() do
-		if type(p) == "table" and p.path == s.dir and type(p.name) == "string" then
-			label = p.name
-		end
-	end
-	openDialog(state, cx, { kind = "rename", dir = s.dir, name = s.name, folder = Names.folder(s.dir), label = label, focus = "label" }, Names.FIELD)
 end
 
 local OTHER = { name = "Other folder…", detail = "Type the path of a checkout", group = "Other", other = true }
@@ -1301,9 +1290,6 @@ local function submit(state: any, cx: BlockCx)
 			state.dialog = nil
 			setup(state, cx, d)
 		end
-	elseif d.kind == "rename" then
-		state.dialog = nil
-		Names.rename(cx, d.dir, trim(d.label))
 	elseif d.path then
 		if trim(d.path) ~= "" then
 			state.dialog = nil
@@ -1314,12 +1300,12 @@ local function submit(state: any, cx: BlockCx)
 	end
 end
 
--- The overlay's field: Set up's check or (focused, not bound) its Project, Rename's name or (focused) Add's, Other
--- folder…'s path, else the add list's filter.
+-- The overlay's field: Set up's check or (focused, not bound) its Project, Add's name (focused), Other folder…'s
+-- path, else the add list's filter.
 local function dialogField(d: any): string
 	if d.kind == "setup" then
 		return if d.focus == "project" and not d.bound then "project" else "text"
-	elseif d.kind == "rename" or d.focus == "label" then
+	elseif d.focus == "label" then
 		return "label"
 	end
 	return if d.path then "path" else "query"
@@ -1423,11 +1409,6 @@ local function dialogOverlay(d: any): any
 			table.insert(body, keyed(tern.ui.text(tern.ui.span(d.error, "error")), "error"))
 		end
 		primary = tern.ui.button("Set up", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.text) == "" then "Type a check command first" else nil, actions = { click = "ask-ok" } })
-	elseif d.kind == "rename" then
-		head, icon = `Rename {d.name}`, "pencil"
-		table.insert(body, keyed(tern.ui.text(tern.ui.span("Shown in the block, the status line and toasts. Clear it to show the folder's name. The kata project, the checkout and the sessions keep theirs.", "muted")), "about"))
-		field(`Name (the folder's: {d.folder})`, nil, "label", "label")
-		primary = tern.ui.button("Rename", { key = "ok", variant = "primary", keys = { "↵" }, actions = { click = "ask-ok" } })
 	elseif d.path then
 		field("Full path of the project's checkout", "folder", nil, "path")
 		field("Name (optional: the folder's by default)", nil, "label", "label")
@@ -4129,6 +4110,8 @@ end
 -- warning and the row keeps the file's value. A page with no route shows the route's three leaves as `draft` rows,
 -- whose text stays in st.drafts until Turn on routing writes them as one `route` (disabled, naming what's empty, until
 -- all three hold something); Turn off routing unsets the route, or sets it null where the row's `off` says so.
+-- A project's Name row (`name@<dir>`) is no config key: its change renames the project in kv (Names.rename; Reset or
+-- an empty one goes back to the folder's name), and the read after it hands `config view` the names (--names).
 -- A project's Tasks (settingsView's task rows): Add task, once the New task draft holds a name, runs `config set
 -- --project --new tasks.<name> <row.add>` and then edits the new task's command; a choice with `swaps` writes the whole
 -- task (`config set --project <row.key> <swaps[value]>`, one write; nothing for an option without one), then edits
@@ -4146,6 +4129,11 @@ local HOME = tern.getenv("HOME") or "/"
 
 local function readSettings(state: any, cx: BlockCx)
 	local args = { "config", "view" }
+	local names = Names.arg()
+	if names then
+		table.insert(args, "--names")
+		table.insert(args, names)
+	end
 	for _, dir in listed() do
 		table.insert(args, dir)
 	end
@@ -4191,6 +4179,10 @@ local function settingsSet(state: any, cx: BlockCx, id: string, value: string?, 
 	local key, page = string.match(id, "^([^@]+)@(.+)$")
 	local r = settingsRow(state.settings, id)
 	if not (key and page) then
+		return
+	elseif key == "name" then
+		Names.rename(cx, page :: string, if value then trim(value) else "")
+		readSettings(state, cx)
 		return
 	elseif not args and r and r.draft then
 		state.settings.drafts[id] = if value and trim(value) ~= "" then value else nil
@@ -4513,9 +4505,6 @@ tern.block.define("loops", {
 			for _, b in projectButtons(state, proj, primary(state), nil, "md") do
 				table.insert(headEnd, b)
 			end
-			if proj.listed then
-				table.insert(headEnd, tern.ui.button("", { key = "rename", icon = "pencil", size = "md", variant = "quiet", title = `Rename {proj.name}`, actions = { click = "rename=" .. proj.dir } }))
-			end
 		elseif inboxPage then
 			table.insert(headEnd, inboxFilter(state))
 		else
@@ -4741,7 +4730,7 @@ tern.block.define("loops", {
 			Issues.edit(state, ev)
 			cx:render()
 		elseif ev.ev == "edit" and (ev.id == FIELD or ev.id == PROJECT_FIELD or ev.id == Names.FIELD) and state.dialog and not (ev.id == PROJECT_FIELD and (state.dialog.kind ~= "setup" or state.dialog.bound)) and not (ev.id == Names.FIELD and state.dialog.kind == "setup") then
-			-- the overlay's fields, edited the same way (Set up's Project: unless .kata.toml binds it; the name: Add's and Rename's)
+			-- the overlay's fields, edited the same way (Set up's Project: unless .kata.toml binds it; the name: Add's)
 			local d = state.dialog
 			if d.kind == "setup" then
 				d.focus = if ev.id == PROJECT_FIELD then "project" else "text"
@@ -4911,8 +4900,6 @@ tern.block.define("loops", {
 				end
 				state.slotsOpen[s.dir] = true
 				refreshLives(latest.data)
-			elseif ev.act == "rename" then
-				Names.open(state, cx, s)
 			elseif ev.act == "remove" then
 				remove(cx, s.dir)
 			else
@@ -5034,12 +5021,6 @@ tern.block.define("loops", {
 			addProject(state, cx)
 		elseif ev.ev == "action" and ev.act == "remove" and type(ev.value) == "string" then
 			remove(cx, ev.value)
-		elseif ev.ev == "action" and ev.act == "rename" and type(ev.value) == "string" then
-			for _, s in (if state.data then state.data.sections else {}) do
-				if s.dir == ev.value and s.listed then
-					Names.open(state, cx, s)
-				end
-			end
 		elseif ev.ev == "action" and ev.act == "setup" and type(ev.value) == "string" then
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.dir == ev.value and s.setup then

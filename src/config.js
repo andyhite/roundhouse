@@ -14,9 +14,10 @@
 //   is the built-in default, whatever the user config sets.
 //   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (core bashRefusal refuses
 //   them typed). Changes apply at the next loop start.
-// roundhouse config view [--json] [<dir>...]: the block's settings page (settingsView, src/settings.js) for the user
-//   config and each dir's project, as JSON (--json changes nothing); a dir whose config can't be read is a disabled page
-//   saying why. With no dir, cwd's project when cwd is in one that is set up.
+// roundhouse config view [--json] [--names JSON] [<dir>...]: the block's settings page (settingsView, src/settings.js)
+//   for the user config and each dir's project, as JSON (--json changes nothing); a dir whose config can't be read is a
+//   disabled page saying why. With no dir, cwd's project when cwd is in one that is set up. --names is the block's
+//   display names ({ [dir]: name }, as tower's): a page is titled by its dir's, which its Name row holds.
 // A route.* leaf write that leaves the route incomplete (core routeProblem: every tier) is refused with the
 //   one-step write's shape, since no leaf can be first.
 // set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
@@ -39,7 +40,7 @@ import { atomicWrite, BOARD, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, owne
 import { settingsView } from "./settings.js";
 import { nextDue, taskRecord, taskWhen } from "./tasks.js";
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key>";
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key>";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
 const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -243,11 +244,16 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (verb === "view") {
 			const deps = { env, run, alive };
 			const user = await report({ ...deps, cwd }, true);
+			// --names: unreadable, or a blank name, is the folder's name
+			const ni = args.indexOf("--names");
+			let names = {};
+			if (ni >= 0) try { names = JSON.parse(args[ni + 1]) ?? {}; } catch {}
+			const label = (dir) => (typeof names[dir] === "string" && names[dir].trim() ? names[dir] : undefined);
 			const page = async (dir) => {
-				try { return { dir, name: basename(dir), report: await report({ ...deps, cwd: dir }, false) }; }
-				catch (e) { return { dir, name: basename(dir), error: e.why === "unset" ? "Set up first" : e.message }; }
+				try { return { dir, name: label(dir) ?? basename(dir), label: label(dir), report: await report({ ...deps, cwd: dir }, false) }; }
+				catch (e) { return { dir, name: label(dir) ?? basename(dir), error: e.why === "unset" ? "Set up first" : e.message }; }
 			};
-			const dirs = args.filter((a) => a !== "--json");
+			const dirs = args.filter((a, i) => a !== "--json" && (ni < 0 || (i !== ni && i !== ni + 1)));
 			const projects = dirs.length ? await Promise.all(dirs.map(page)) : [await page(cwd)].filter((p) => !p.error);
 			stdout(JSON.stringify(settingsView(user, projects)));
 			return 0;

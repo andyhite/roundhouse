@@ -2,7 +2,7 @@
 // its fake git; the commits to main run on a realGit fixture, since git's own commit and fast-forward are the point.
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { edited, main as configMain, fromText, leaf, SCHEMA } from "../src/config.js";
 import { settingsView } from "../src/settings.js";
 import { bashRefusal, mergeConfig } from "../src/core.js";
@@ -184,10 +184,12 @@ describe("roundhouse config", () => {
 		putUser(fx, { limits: { rounds: 5 } });
 		const none = join(fx.env.HOME, "plain");
 		mkdirSync(none);
-		const r = await cli(fx, ["config", "view", fx.repo, none]);
+		const r = await cli(fx, ["config", "view", "--names", JSON.stringify({ [fx.repo]: "Mine", [none]: " " }), fx.repo, none]);
 		expect(r.code).toBe(0);
 		const v = JSON.parse(r.out);
 		expect(v.pages.map((p) => [p.id, p.group, p.changed, p.disabled])).toEqual([["global", undefined, 1, undefined], [fx.repo, "Projects", 4, undefined], [none, "Projects", undefined, expect.stringContaining("not in a git repository")]]);
+		// --names titles a page; a blank one is the folder's
+		expect(v.pages.map((p) => p.label)).toEqual(["Global", "Mine", "plain"]);
 		const rows = Object.fromEntries(v.sections.flatMap((s) => s.rows.map((row) => [row.id, { ...row, page: s.page, section: s.title }])));
 		// Global: only the user config's keys
 		expect(["check", "precheck", "shared", "lock", "publish", "publishMethod"].filter((k) => rows[`${k}@global`])).toEqual([]);
@@ -195,7 +197,9 @@ describe("roundhouse config", () => {
 		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
 		const at = (k) => rows[`${k}@${fx.repo}`];
 		// every key but those a lone leaf can't write while there's no route (route.roles.*, route.subagents), and Turn on routing
-		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).filter((id) => !/^task/.test(id)).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k)), "route-on"].sort());
+		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).filter((id) => !/^task/.test(id)).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k)), "route-on", "name"].sort());
+		// its Name row holds the block's name for it, the folder's as its placeholder
+		expect(at("name")).toMatchObject({ section: "Project", changed: true, defaultLabel: `Folder: ${basename(fx.repo)}`, control: { k: "text", value: "Mine", placeholder: basename(fx.repo) } });
 		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
 		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
@@ -230,7 +234,7 @@ describe("roundhouse config", () => {
 		const first = (page) => v.sections.find((s) => s.page === page);
 		expect(first("global").rows).toEqual([expect.objectContaining({ id: "restart-all@global", control: { k: "action", act: "restart-all", label: "Restart all" } })]);
 		expect(first("/r/a").rows).toEqual([expect.objectContaining({ id: "restart@/r/a", control: { k: "action", act: "restart", label: "Restart" } })]);
-		expect(first("/r/b").title).toBe("Models");
+		expect(first("/r/b").title).toBe("Project");
 	});
 
 	test("every schema key has a label: sentence case, a few words, never its keypath; an enum's optionLabels name only its values; each settings row shows it", () => {
@@ -244,7 +248,7 @@ describe("roundhouse config", () => {
 		const keys = SCHEMA.map((s) => ({ ...s, value: s.key === "route.tiers.light" ? "l" : s.default }));
 		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys } }]);
 		for (const s of v.sections) for (const row of s.rows) expect({ id: row.id, label: row.label }).not.toEqual({ id: row.id, label: row.id.split("@")[0] });
-		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action" && !/^task/.test(r.id));
+		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action" && !/^(task|name@)/.test(r.id));
 		expect(rows.map((r) => r.label).sort()).toEqual(SCHEMA.filter((s) => !/^model\.(default|generator|evaluator)$/.test(s.key)).map((s) => s.label).sort());
 		// unrouted, the role models are back
 		const plain = settingsView({ keys: [] }, [{ dir: "/r/a", name: "a", report: { running: false, keys: SCHEMA.map((s) => ({ ...s, value: s.default })) } }]).sections.flatMap((s) => s.rows);

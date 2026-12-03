@@ -3255,7 +3255,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			return { status: chip, badge: chip || shown.text === "stopped" ? null : { text: shown.text, tone: shown.dot }, tone: body?.main.text === "failing" && !stale && !partialRepo ? "error" : null,
 				needs: n ? plural(n) : null, collapsed: !body?.sessions.length && !s?.running,
 				menu: [...ctl.map((c) => ({ id: c.act, label: c.confirm ? `${c.label}…` : c.label, ...(c.confirm ? { danger: true } : {}) })), ...(body?.live ? [{ id: "slots", label: "Slots…" }] : []), ...(ctl.length ? ["-"] : []),
-					{ id: "open", label: "Open" }, ...(listed ? [{ id: "rename", label: "Rename…" }, { id: "remove", label: "Remove", danger: true }] : [])],
+					{ id: "open", label: "Open" }, ...(listed ? [{ id: "remove", label: "Remove", danger: true }] : [])],
 				meter: body?.meter ?? null, main: body?.main ?? null, queue: body?.queue ?? null, check: body?.check ?? null, sessions: body?.sessions ?? [] };
 		};
 		if (!s) {

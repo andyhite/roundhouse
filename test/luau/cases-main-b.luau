@@ -467,7 +467,7 @@ local function backspaces(b: any, n: number)
 	end
 end
 
-case("main-b: Add project takes an optional name; Rename changes it, clearing it goes back to the folder's, and the name survives a reload", function(w)
+case("main-b: Add project takes an optional name, and the name survives a reload", function(w)
 	local b, watcher = scene(w, {}, "mainb-empty")
 	-- named: ↓ to sigma, Tab to the name field, type it, ↵
 	b.press("main", "add")
@@ -494,29 +494,9 @@ case("main-b: Add project takes an optional name; Rename changes it, clearing it
 	same(lastToast(w), { level = "success", text = "Added omega", sub = "/r/omega" }, "the toast names the folder")
 	answer(w, watcher, "mainb-added")
 
-	-- Rename, from sigma's page: the field holds its name; ↵ keeps the new one
-	open(b, "/r/sigma")
-	b.press("main", "rename")
-	has(b.text("layer"), "Rename sigma", "Rename's overlay")
-	backspaces(b, #"Roundhouse app")
-	typeText(b, "Sigma two")
-	b.key("enter")
-	eq(b.view().layer, nil, "Rename closes the overlay")
-	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Sigma two" }, { path = "/r/omega" } }, "sigma renamed, omega's entry untouched")
-	same(namesOf(decode(watcher.writes[#watcher.writes]).args), { ["/r/sigma"] = "Sigma two" }, "the watcher is handed the new name")
-
 	-- a reload keeps it: the plugin loads afresh from kv and hands its new watcher the name
-	local nb, nw = reload(w, b)
-	same(namesOf(nw.argv), { ["/r/sigma"] = "Sigma two" }, "the new watcher's names")
-	answer(w, nw, "mainb-added")
-
-	-- cleared: the entry has no name any more, and the watcher is handed none
-	open(nb, "/r/sigma")
-	nb.press("main", "rename")
-	backspaces(nb, #"Sigma two")
-	nb.key("enter")
-	same(w.kv.get("projects"), { { path = "/r/sigma" }, { path = "/r/omega" } }, "the name cleared")
-	eq(namesOf(decode(nw.writes[#nw.writes]).args), nil, "no names handed")
+	local _, nw = reload(w, b)
+	same(namesOf(nw.argv), { ["/r/sigma"] = "Roundhouse app" }, "the new watcher's names")
 end)
 
 -- ---- a check waiting for the verification lock
@@ -668,7 +648,7 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 	local labels, variants, items = actions(b, key)
 	same(labels, { "Set up" }, "the card's buttons: Set up")
 	same(variants, { "primary" }, "Set up the only primary")
-	same(items, { "pause", "stop", "slots", "open", "rename", "remove" }, "the card's menu")
+	same(items, { "pause", "stop", "slots", "open", "remove" }, "the card's menu")
 	rawset(b.cx, "cols", 100)
 	yes(card(b, key).p.selected, "selected in a narrow block too")
 	rawset(b.cx, "cols", 140)

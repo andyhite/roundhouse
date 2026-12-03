@@ -282,6 +282,36 @@ case("settings: a switch, a stepper, a choice and a text field each run config s
 	eq(args(configCalls(w, "set")[5]), "config set --user --text limits.rounds 4", "Global's rows write the user config")
 end)
 
+case("settings: a project's Name row renames it in the block's project list, with no config write, and the next read is handed the names; Reset goes back to the folder's name", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	local name = rows(b)["name@" .. ALPHA]
+	same({ name.control.k, name.control.value, name.control.placeholder }, { "text", "", "ralpha" }, "the Name row: empty, the folder's name its placeholder")
+	b.event({ ev = "activate", id = SETTINGS, item = "name@" .. ALPHA })
+	for _, ch in { "A", "l" } do
+		b.key(ch, ch)
+	end
+	b.key("enter")
+	w.flush()
+	local function names(): { any }
+		local out = {}
+		for _, p in w.kv.get("projects") do
+			table.insert(out, p.name or false)
+		end
+		return out
+	end
+	same(names(), { "Al", false, false }, "ralpha renamed, the others untouched")
+	local views = configCalls(w, "view")
+	yes(#views == 2 and table.find(views[2].argv, "--names"), "the rows read again, with the names")
+	has(args(views[2]), '"Al"', "the new name among them")
+	b.event({ ev = "change", id = SETTINGS, item = "name@" .. ALPHA, value = nil })
+	w.flush()
+	same(names(), { false, false, false }, "Reset clears the name")
+	eq(args(configCalls(w, "view")[3]), `config view {ALPHA} {BETA} {CAROL}`, "read again with no names")
+	same({ #configCalls(w, "set"), #configCalls(w, "unset") }, { 0, 0 }, "no config write")
+end)
+
 case("settings: a refused value shows the loop's message on its row and the row keeps the file's value", function(w)
 	local why = ".roundhouse.json: check must be a command. Nothing changed."
 	local b = scene(w, function(call)
