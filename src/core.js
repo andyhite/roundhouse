@@ -57,7 +57,8 @@ export const waitsOnYou = (row) => ["needs-human", "stuck"].includes(metaOf(row)
 //   from), work.attention and work.attention_msg (attention and reason, when given). On an issue already blocked only
 //   those are written (status_before only when before is given): the hold stays as it was.
 // - to undefined, from blocked: the hold comes off. Back to work.status_before (statusUnderHold), work.attention ok,
-//   work.attention_msg and work.status_before cleared.
+//   work.attention_msg cleared. work.status_before stays (it now names the status the issue is in, as after any other
+//   move): a claim made as soon as the move lands writes it too, the same value, and an unset after it would erase the claim's.
 // - to building: work.status_before is what it was claimed from (the status row shows).
 // - to the status row already shows: no move (a retried write is idempotent), only the comment.
 // comment, when given, is posted last. row is the issue as the caller read it: from, a status or an array of them, must be
@@ -69,7 +70,7 @@ export function statusWrites(id, row, from, to, { comment = null, by = null, bef
 	const froms = from === undefined || from === null ? [] : [from].flat(), shown = row ? issueStatus(row) : undefined;
 	if (row && from !== undefined && from !== null && !froms.includes(shown)) throw lostRace(`${id} is ${shown ?? "closed"}, not ${froms.join(" or ")}: it moved under this write, which wrote nothing`);
 	const raw = row ? metaOf(row)["work.status"] : undefined;
-	const guard = row ? (STATUSES.includes(raw) ? ["--if-value", raw] : ["--if-absent"]) : froms.length === 1 ? ["--if-value", froms[0]] : [];
+	const guard = row ? (raw != null ? ["--if-value", raw] : ["--if-absent"]) : froms.length === 1 ? ["--if-value", froms[0]] : [];
 	const set = (k, v) => ["meta", "set", id, k, "--", v];
 	const move = (s) => [["meta", "set", id, "work.status", s, ...guard], ...(by ? [set("work.status_by", by)] : [])];
 	const say = comment == null ? [] : [["comment", id, "-m", comment]];
@@ -81,7 +82,7 @@ export function statusWrites(id, row, from, to, { comment = null, by = null, bef
 	}
 	if (to === undefined) {
 		const back = before ?? statusUnderHold(row);
-		return [...move(back), set("work.attention", "ok"), ["meta", "unset", id, "work.attention_msg"], ["meta", "unset", id, "work.status_before"], ...say];
+		return [...move(back), set("work.attention", "ok"), ["meta", "unset", id, "work.attention_msg"], ...say];
 	}
 	if (row && shown === to) return say;
 	return [...move(to), ...(to === "building" && shown ? [set("work.status_before", shown)] : []), ...say];
@@ -104,31 +105,36 @@ export const answerWrites = (id, row, by) => issueStatus(row) === "blocked"
 // A hold's work.attention_msg, from the comment that explains it: its first line, without "roundhouse: ", at most 200 characters.
 export const holdReason = (text) => { const l = String(text).replace(/^roundhouse:\s*/, "").split("\n")[0]; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
 // The status an open issue from before work.status gets from its lane labels, with the writes that record it and take
-// those labels off; null for one that needs none (it has a work.status, is closed, or is labelled acceptance or source).
+// those labels off; null for one that needs none (a work.status and no lane label, closed, or labelled acceptance or source).
 // evaluating → reviewing, generating → building (claimed from rejected with needs-work, else ready), merging →
 // approved, needs-review → review, needs-work → rejected, none: triage without intake.done, else ready; needs-human over
 // any of them → blocked, returning to that status, work.attention needs-human. Written --if-absent, as roundhouse: a
-// second run finds every issue with its status and writes nothing.
+// second run finds every issue with its status and writes nothing. A row with a work.status that still carries a lane
+// label is a migration cut short after its first write: it gets the writes after the status, when the status is the one
+// its labels map to; else another writer set it, and only the labels come off.
 const LANES = [["evaluating", "reviewing"], ["generating", "building"], ["merging", "approved"], ["needs-review", "review"], ["needs-work", "rejected"]];
 export function statusMigration(row) {
-	const m = metaOf(row), labels = labelsOf(row), id = rowIssue(row).short_id;
-	if (statusless(row) || m["work.status"] != null) return null;
+	const m = metaOf(row), labels = labelsOf(row), id = rowIssue(row).short_id, had = m["work.status"];
+	if (statusless(row) || (had != null && !labels.some((l) => LANE_LABELS.includes(l)))) return null;
 	const lane = LANES.find(([l]) => labels.includes(l))?.[1] ?? (m["intake.done"] == null ? "triage" : "ready");
-	const held = labels.includes("needs-human"), status = held ? "blocked" : lane;
+	const held = labels.includes("needs-human"), status = held ? "blocked" : lane, before = held ? lane : null;
 	const writes = [["meta", "set", id, "work.status", status, "--if-absent"], ["meta", "set", id, "work.status_by", "roundhouse"]];
 	if (held) writes.push(["meta", "set", id, "work.status_before", lane], ["meta", "set", id, "work.attention", "needs-human"]);
 	else if (lane === "building") writes.push(["meta", "set", id, "work.status_before", labels.includes("needs-work") ? "rejected" : "ready"]);
-	for (const l of LANE_LABELS) if (labels.includes(l)) writes.push(["label", "rm", id, l]);
-	return { status, before: held ? lane : null, writes };
+	const rm = LANE_LABELS.filter((l) => labels.includes(l)).map((l) => ["label", "rm", id, l]);
+	if (had == null) return { status, before, writes: [...writes, ...rm] };
+	return had === status ? { status, before, writes: [...writes.slice(1), ...rm] } : { status: had, before: null, writes: rm };
 }
 // statusMigration's writes for each of rows (kata list's), as roundhouse through kataDo(args, actor); each migrated row
-// is updated in place to read as it now is. One another writer gave a status first (kata's 5 on --if-absent) is left as it is.
+// is updated in place to read as it now is. One another writer gave a status first (kata's 5 on --if-absent) is left as
+// it is: the next run finds its status beside its lane labels.
 export async function migrateStatuses(kataDo, rows) {
 	for (const i of rows) {
 		const m = statusMigration(i);
 		if (!m) continue;
-		try { await kataDo(m.writes[0], "roundhouse"); } catch (e) { if (e.status === 5) continue; throw e; }
-		for (const w of m.writes.slice(1)) await kataDo(w, "roundhouse");
+		const [first, ...rest] = m.writes;
+		try { await kataDo(first, "roundhouse"); } catch (e) { if (e.status === 5 && first[3] === "work.status") continue; throw e; }
+		for (const w of rest) await kataDo(w, "roundhouse");
 		i.metadata = { ...i.metadata, "work.status": m.status, ...(m.before ? { "work.status_before": m.before } : {}) };
 		i.labels = (i.labels ?? []).filter((l) => !LANE_LABELS.includes(l?.label ?? l));
 	}
@@ -2275,7 +2281,7 @@ export async function finalize(ctx, rec) {
 		const ref = await ctx.run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${after.branch}`]);
 		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with roundhouse merge <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
 		if (ref.code) throw new Error(`git rev-parse: ${ref.err || ref.code}`);
-		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", after.branch, "main"]);
+		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", ref.out, "main"]); // the sha: a bare heads/foo would resolve to refs/heads/foo first
 		if (anc.code === 0) { rec.landed = rec.reachable = true; return void rec.notes.push(`${after.branch} is in main`); }
 		if (anc.code !== 1) throw new Error(`git merge-base: ${anc.err || anc.code}`);
 		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with roundhouse merge ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
@@ -4089,6 +4095,7 @@ export function skipReason(issue, c) {
 	if (issue.owner) return `owned by ${issue.owner}${claim ? ` (${s})` : ""}`;
 	if (claim) return `${s} with no owner`;
 	if (s === "blocked") return "blocked: waiting on you";
+	if (waitsOnYou(issue) && !has("source")) return "waiting on you";
 	if (has("source")) return sourceWhy(c.children?.get(id));
 	if (s === "approved") return `approved: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
 	if (has("acceptance")) return "acceptance criterion: its parent's evaluator checks it";

@@ -193,7 +193,7 @@ It also warns, as a step, when the repo has no `main` branch (the loop's trunk i
 
 ### `roundhouse next`
 
-Issues intake hasn't marked yet (`triage`) are skipped. A claim takes a `ready` or `rejected` issue for a generator (`building`) and a `review` issue for an evaluator (`reviewing`), as one conditional `work.status` write: a claimer that loses the race writes nothing and takes the next issue. `approved` and `blocked` issues are never picked.
+Issues intake hasn't marked yet (`triage`) are skipped. A claim takes a `ready` or `rejected` issue for a generator (`building`) and a `review` issue for an evaluator (`reviewing`), as one conditional `work.status` write: a claimer that loses the race writes nothing and takes the next issue. `approved` and `blocked` issues are never picked, nor is an issue waiting on you (`work.attention` `stuck` or `needs-human`, whatever its status) until `roundhouse reply` answers it; `--queue` and `--dry-run` give its reason as `waiting on you`.
 
 `--exclude` skips an issue (repeatable: the ones other sessions already work); `--released` picks as if that issue's claim were already given back (repeatable: what `--dry-run` does for a dead loop's claims); `--only` asks about that one issue.
 

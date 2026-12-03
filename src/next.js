@@ -2,8 +2,8 @@
 // nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
 // Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones a session holds
 // (work.status building or reviewing), approved ones (published or a submitted pull request the loop follows), ones
-// intake hasn't admitted (triage), blocked ones and source ones (a tracker ticket's mirror: planned into child issues,
-// never built) are skipped. kata's project is the one bound at the cwd.
+// intake hasn't admitted (triage), blocked ones, ones waiting on you (work.attention stuck or needs-human: a reply
+// clears it) and source ones (a tracker ticket's mirror: planned into child issues, never built) are skipped. kata's project is the one bound at the cwd.
 // --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
 // --only <id> asks what comes next for that one issue (the loop, between sessions);
 //   owned and building/reviewing issues are skipped for it too.
@@ -26,7 +26,7 @@
 // fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
 import { randomUUID } from "node:crypto";
 import { runCommand } from "./command.js";
-import { issueStatus, releasedRow, sourceWhy, statusWrites } from "./core.js";
+import { issueStatus, releasedRow, sourceWhy, statusWrites, waitsOnYou } from "./core.js";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
 
@@ -43,7 +43,7 @@ export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
 	return issues(ready)
 		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
 		.map((i) => (released.includes(i.short_id) ? releasedRow(i) : i))
-		.filter((i) => i.owner == null && ["review", "rejected", "ready"].includes(issueStatus(i)))
+		.filter((i) => i.owner == null && !waitsOnYou(i) && ["review", "rejected", "ready"].includes(issueStatus(i)))
 		.sort(rank)
 		.map((i) => ({ role: issueStatus(i) === "review" ? "evaluator" : "generator", id: i.short_id, title: i.title ?? null, priority: i.priority ?? null }));
 }
@@ -54,6 +54,7 @@ export function queue(ready, open, { today, children = new Map(), ...opts }) {
 	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id));
 	const why = (i) => {
 		if (lab(i, "source")) return sourceWhy(children.get(i.short_id));
+		if (waitsOnYou(i)) return "waiting on you";
 		if (readyIds.has(i.short_id)) return "waits for intake";
 		if ((i.scheduled_on ?? "").slice(0, 10) > today) return `scheduled for ${i.scheduled_on.slice(0, 10)}`;
 		if (i.metadata?.someday === true) return "someday";

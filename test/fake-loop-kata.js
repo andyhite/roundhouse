@@ -4,7 +4,7 @@
 // every call is logged to kata.log. While hold-claim exists a claim blocks (and writes claim-started), so a test
 // can stop the loop mid-claim; while hold-show-<id> exists a show of <id> blocks, and while fail-show-<id> exists it
 // fails (exit 4, not found: no in-call retries; its stderr the file's text, if any). hold-comment-<id> blocks a comment on <id> the same way (writing
-// comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1); fail-list fails `list` and fail-projects `projects show`;
+// comment-started first); fail-comment-<id> and fail-meta-<id> fail a comment or meta write on <id> (exit 1), fail-meta-<id>-<key> one of that key; fail-list fails `list` and fail-projects `projects show`;
 // docbank-off and fail-docbank make `docbank attachments add` answer as a kata with no Docbank, or whose upload fails (see its case). Calls run one at a time under
 // kata.json.lock (taken after the holds): the loop and a test's own `kata` call write concurrently, and an
 // unlocked load → save would drop the other's change. While hold-lock exists a call that holds the lock blocks
@@ -192,7 +192,7 @@ export async function kataCall(argv, env) {
 		if (e) return e;
 	}
 	const verb = cmd.split(" ")[0];
-	if ((verb === "comment" || verb === "meta") && existsSync(`${dir}/fail-${verb}-${id}`)) return { code: 1, out, err: `${verb} failed\n` };
+	if ((verb === "comment" || verb === "meta") && (existsSync(`${dir}/fail-${verb}-${id}`) || (verb === "meta" && existsSync(`${dir}/fail-meta-${id}-${pos[1]}`)))) return { code: 1, out, err: `${verb} failed\n` };
 	if (cmd === "claim" && existsSync(`${dir}/hold-claim`)) {
 		appendFileSync(`${dir}/claim-started`, `${id}\n`);
 		const e = await held(`${dir}/hold-claim`, env);

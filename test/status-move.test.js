@@ -47,10 +47,10 @@ test("escalate: blocked with its before, attention, reason and comment", async (
 	expect(await calls(null, undefined, "blocked", { comment: "c" })).toEqual([["meta", "set", "a1", "work.status", "blocked", null], ["comment", "a1", "-m", "c", null]]);
 });
 
-test("reply/unblock: back to status_before, attention ok, message and before cleared", async () => {
+test("reply/unblock: back to status_before, attention ok, message cleared; status_before stays for the claim that may follow", async () => {
 	expect(await calls(shown("blocked", { "work.status_before": "review" }), "blocked", undefined, { as: "andy", comment: "go" })).toEqual([
 		["meta", "set", "a1", "work.status", "review", "--if-value", "blocked", "andy"], set("work.status_by", "andy", "andy"), set("work.attention", "ok", "andy"),
-		["meta", "unset", "a1", "work.attention_msg", "andy"], ["meta", "unset", "a1", "work.status_before", "andy"], ["comment", "a1", "-m", "go", "andy"]]);
+		["meta", "unset", "a1", "work.attention_msg", "andy"], ["comment", "a1", "-m", "go", "andy"]]);
 });
 
 test("an issue already blocked: no move, only the hold's own fields", async () => {
@@ -115,10 +115,18 @@ test("statusMigration: each lane label combination maps to a status, with its wr
 	expect(mig(["needs-work"], {}).status).toBe("rejected");
 });
 
-test("statusMigration: an issue with work.status, closed, acceptance or source needs none", () => {
+test("statusMigration: an issue with work.status and no lane label, closed, acceptance or source needs none", () => {
 	const r = (o) => ({ short_id: "a1", status: "open", labels: ["needs-review"], metadata: { "intake.done": "done" }, ...o });
-	expect(statusMigration(r({ metadata: { "work.status": "review" } }))).toBeNull();
+	expect(statusMigration(r({ labels: ["bug"], metadata: { "work.status": "review" } }))).toBeNull();
 	expect(statusMigration(r({ status: "closed" }))).toBeNull();
 	expect(statusMigration(r({ labels: ["acceptance", "needs-review"] }))).toBeNull();
 	expect(statusMigration(r({ labels: ["source", "needs-human"] }))).toBeNull();
+});
+
+test("statusMigration: a work.status beside a lane label finishes the cut-short migration, or only takes the labels off a status another writer set", () => {
+	const mig = (labels, meta) => statusMigration({ short_id: "a1", status: "open", labels, metadata: { "intake.done": "done", ...meta } }).writes.map((w) => w.join(" "));
+	expect(mig(["needs-human", "needs-review"], { "work.status": "blocked" })).toEqual([
+		"meta set a1 work.status_by roundhouse", "meta set a1 work.status_before review", "meta set a1 work.attention needs-human", "label rm a1 needs-human", "label rm a1 needs-review"]);
+	expect(mig(["needs-review"], { "work.status": "review" })).toEqual(["meta set a1 work.status_by roundhouse", "label rm a1 needs-review"]);
+	expect(mig(["needs-review"], { "work.status": "building" })).toEqual(["label rm a1 needs-review"]);
 });

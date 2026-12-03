@@ -1329,4 +1329,21 @@ describe("status migration", () => {
 		expect(await exited(fx, again, "the loop to exit")).toBe(0);
 		expect(writes(fx).slice(first)).toEqual([]);
 	}, 60_000);
+
+	test("a migration whose second write fails stops that start; the next start completes it", async () => {
+		const fx = await fixture({ holdWhenLocked: true });
+		writeFileSync(fx.f("screen-locked"), "");
+		setKata(fx, (s) => { s.issues = { h: issue("h", ["needs-human", "needs-review"]) }; });
+		const issues = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
+		writeFileSync(fx.f("fail-meta-h-work.status_by"), "");
+		const first = startLoop(fx);
+		expect(await exited(fx, first, "the loop to stop on the failed write")).not.toBe(0);
+		expect(issues().h).toMatchObject({ labels: ["needs-human", "needs-review"], metadata: { "work.status": "blocked" } });
+		rmSync(fx.f("fail-meta-h-work.status_by"));
+		const again = startLoop(fx);
+		await waitFor(fx, "the migration to finish", () => issues().h.labels.length === 0);
+		expect(issues().h.metadata).toMatchObject({ "work.status": "blocked", "work.status_by": "roundhouse", "work.status_before": "review", "work.attention": "needs-human" });
+		again.stop();
+		expect(await exited(fx, again, "the loop to exit")).toBe(0);
+	}, 60_000);
 });

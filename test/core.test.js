@@ -675,6 +675,7 @@ describe("dry-run skip reasons", () => {
 			[x({ metadata: { "work.status": "reviewing" } }), {}, "reviewing with no owner"],
 			[x({ metadata: { "work.status": "building" } }), {}, "building with no owner"],
 			[x({ metadata: { "intake.done": "done", "work.status": "blocked" } }), {}, "blocked: waiting on you"],
+			[x({ metadata: { "intake.done": "done", "work.status": "review", "work.attention": "stuck" } }), {}, "waiting on you"],
 			[x({ metadata: { "work.status": "approved" } }), { merging: new Map([["x", "pr#1"]]) }, "approved: pr#1; the loop follows it each round, in no slot"],
 			[x({ labels: ["acceptance"] }), {}, "acceptance criterion: its parent's evaluator checks it"],
 			[x({ metadata: {} }), {}, "waiting for intake"],
@@ -899,6 +900,22 @@ describe("finalize", () => {
 		const rec = await finalize(ctx, record());
 		expect(rec.landed).toBe(true);
 		expect(rec.notes).toContain("deleted feat-x");
+	});
+	test("a closed issue on branch heads/foo whose work isn't in main is reopened, though main has a branch foo: git is given the sha, never the bare name", async () => {
+		const repo = tmp();
+		await git(repo, "init", "-q", "-b", "main");
+		await git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+		await git(repo, "branch", "foo"); // refs/heads/foo, in main: what a bare heads/foo resolves to
+		await git(repo, "switch", "-q", "-c", "heads/foo");
+		await git(repo, "commit", "-q", "--allow-empty", "-m", "work");
+		await git(repo, "switch", "-q", "main");
+		const real = (cmd) => runCommand(cmd, { cwd: repo, env: gitEnv() });
+		const ctx = harness({ shown: show({ issue: { metadata: { "work.branch": "heads/foo" } } }), run: (cmd) => (["rev-parse", "merge-base"].includes(cmd[1]) ? real(cmd) : ranGit(cmd)) });
+		const rec = await finalize(ctx, record());
+		expect(rec.landed).toBeFalsy();
+		expect(ctx.calls).toContain("kata reopen abcd as roundhouse");
+		expect(rec.notes.join("\n")).toContain("heads/foo isn't in main");
+		expect(ctx.calls.some((c) => c.startsWith("git branch -d") || c.startsWith("git worktree remove"))).toBe(false);
 	});
 	test("blocked and open issues keep their worktree", async () => {
 		for (const s of [show({ issue: { status: "open", metadata: { "work.branch": "b1", "work.status": "blocked" } } }), show({ issue: { status: "open", metadata: {} } })]) {

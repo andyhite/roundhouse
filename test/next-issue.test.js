@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { main, nextRun, picks, queue as listing } from "../src/next.js";
+import { main as replyMain } from "../src/reply.js";
 
 // roundhouse next (src/next.js) in this process against an in-memory fake kata answered through run: no process
 // starts and no real time passes. Nothing touches the real tracker.
@@ -507,4 +511,69 @@ test("--queue lists a source issue in notReady with why its children say", async
     { id: "busy", title: "Busy", priority: 1, why: "source: 2 open" },
     { id: "done", title: "Done", priority: 1, why: "source: all work closed" },
   ]);
+});
+
+// --- waiting on you, unknown statuses and replies ---
+
+// The issue as kata now shows it: its ready row with the fake's meta writes over it.
+const live = (f, id) => { const i = (Array.isArray(f.ready) ? f.ready : f.ready.issues).find((x) => x.short_id === id); return { ...i, owner: f.owner.get(id) ?? null, metadata: { ...i.metadata, ...f.meta[id] } }; };
+// roundhouse reply <id> -m <text> (src/reply.js), as andy, on f's fake kata: whoami, show, comment and git answered here;
+// afterWrite(args) runs after each of its kata meta writes.
+async function reply(f, id, text, afterWrite = async () => {}) {
+  const dir = mkdtempSync(join(tmpdir(), "rh-next-reply-")), err = [];
+  const run = async (cmd) => {
+    if (cmd[0] === "git") return result(0, dir);
+    const a = cmd.slice(1);
+    if (a[0] === "whoami") return result(0, JSON.stringify({ actor: "andy" }));
+    if (a[0] === "show") return result(0, JSON.stringify({ issue: { ...live(f, a[1]), status: "open" }, labels: [], comments: [], children: [] }));
+    if (a[0] === "comment") return result();
+    const r = await f.run(cmd);
+    if (a[0] === "meta") await afterWrite(a);
+    return r;
+  };
+  const code = await replyMain({ argv: ["reply", id, "-m", text], cwd: dir, env: {}, run, stdout: () => {}, stderr: (t) => err.push(t), kill: () => {} });
+  return { code, err: err.join("\n") };
+}
+
+test("an issue whose work.attention is stuck or needs-human is not picked, whatever its status; after roundhouse reply it is", async () => {
+  const f = fixture();
+  const rv = issue("rv", { status: "review" }), nh = issue("nh", { n: 2 });
+  rv.metadata["work.attention"] = "stuck";
+  nh.metadata["work.attention"] = "needs-human";
+  f.ready = f.list = [rv, nh];
+  expect((await f.next()).out).toBe("");
+  expect((await f.next("--claim", "--only", "rv")).out).toBe("");
+  expect((await queue(f)).notReady.map((i) => [i.id, i.why])).toEqual([["rv", "waiting on you"], ["nh", "waiting on you"]]);
+  expect(await reply(f, "rv", "Go on.")).toEqual({ code: 0, err: "" });
+  f.ready = [live(f, "rv"), nh];
+  expect(f.ready[0].metadata).toMatchObject({ "work.status": "review", "work.attention": "ok" });
+  expect((await f.next("--claim")).out).toBe("evaluator rv\n");
+  expect(f.meta.rv["work.status"]).toBe("reviewing");
+});
+
+test("an issue with a work.status roundhouse doesn't know is claimed as ready, guarded by the value it holds", async () => {
+  const f = fixture();
+  f.ready = [issue("odd", { status: "needs-review" })];
+  expect(await f.next("--claim")).toEqual({ code: 0, out: "generator odd\n", err: "" });
+  expect(f.calls).toContain("--as generator meta set odd work.status building --if-value needs-review");
+  expect(f.meta.odd).toMatchObject({ "work.status": "building", "work.status_before": "ready" });
+  expect(f.owner.get("odd")).toBe("generator");
+});
+
+test("a claim made between a reply's writes keeps work.status_before rejected", async () => {
+  const f = fixture();
+  const held = issue("a", { status: "blocked" });
+  Object.assign(held.metadata, { "work.status_before": "rejected", "work.attention": "needs-human", "work.attention_msg": "which name?" });
+  f.ready = [held];
+  let claimed = null;
+  const r = await reply(f, "a", "Call it b.", async (w) => {
+    if (claimed || w[3] !== "work.attention") return;
+    f.ready = [live(f, "a")]; // rejected and answered now: a loop claims it before the reply's next write
+    claimed = await f.next("--claim");
+  });
+  expect(r).toEqual({ code: 0, err: "" });
+  expect(claimed.out).toBe("generator a\n");
+  expect(f.owner.get("a")).toBe("generator");
+  expect(f.meta.a["work.status"]).toBe("building");
+  expect(f.meta.a["work.status_before"]).toBe("rejected");
 });
