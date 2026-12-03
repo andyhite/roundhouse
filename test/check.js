@@ -13,7 +13,7 @@
 // `roundhouse merge` and the loop's main check run it that way), so there is one queue. Tests without a
 // timeout get 60 s (see patient() in test/loop-fixture.js).
 import { existsSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, constants } from "node:os";
 import { join, resolve } from "node:path";
 
 const args = process.argv.slice(2).map((a) => (existsSync(a) ? resolve(a) : a));
@@ -51,6 +51,17 @@ const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 // into each other's, each with its runner's label when there are several. Each "(fail) <name>" line is kept with the
 // error bun printed above it (its message, and the expected and received values of a failed expect) so the closing
 // lines name both: a group that finishes early prints its failure summary far above the output's tail.
+// A runner's exit code (128 + n for signal n): on runner.exited, or, since under load bun sometimes never reports a
+// child's exit, once the runner shows a status (exitOf in test/loop-fixture.js; this file can't import the fixture, it
+// runs alone in check.test.js's scratch suites).
+const exitOf = (p) => new Promise((resolve) => {
+	const end = (code) => { clearInterval(watch); resolve(code); };
+	const watch = setInterval(() => {
+		if (p.exitCode != null) end(p.exitCode);
+		else if (p.signalCode != null) end(128 + (constants.signals[p.signalCode] ?? 0));
+	}, 250);
+	p.exited.then(end);
+});
 async function pass(stream, out, label, each = () => {}) {
 	const decoder = new TextDecoder(), prefix = label ? `[${label}] ` : "";
 	let rest = "";
@@ -84,7 +95,7 @@ for (const group of groups) {
 			else if (error && /^\s+at /.test(line)) error.done = true;
 			else if (error && !error.done && line.trim() && error.length < 4) error.push(line.trim());
 		})]);
-		return { code: await runner.exited, took: Date.now() - started, retried, failed: [...failed].map(([name, why]) => (why ? `${name}: ${why}` : name)) };
+		return { code: await exitOf(runner), took: Date.now() - started, retried, failed: [...failed].map(([name, why]) => (why ? `${name}: ${why}` : name)) };
 	})();
 }
 const results = await Promise.all(groups.map((group) => group.done));
@@ -92,7 +103,9 @@ const results = await Promise.all(groups.map((group) => group.done));
 // check's speed is measured by, the groups' show which one bounds it.
 const failed = (r) => (r.code ? ` (failed${r.failed.length ? `: ${r.failed.join("; ")}` : ""})` : "");
 if (groups.length > 1) groups.forEach((group, i) => console.error(`check: ${secs(results[i].took)}, ${group.name}${failed(results[i])}`));
-// A test that failed and then passed on a retry (bun's --retry) is a pass to the exit status; naming it here is how a flaky one gets noticed.
-for (const name of results.flatMap((r) => r.retried)) console.error(`check: retried: ${name}`);
+// A test that failed and then passed on a retry (bun's --retry) is a pass to the exit status; counting and naming them here is how a flaky one gets noticed.
+const retried = results.flatMap((r) => r.retried);
+if (retried.length) console.error(`check: retried: ${retried.length} test${retried.length === 1 ? "" : "s"}`);
+for (const name of retried) console.error(`check: retried: ${name}`);
 console.error(`check: ${secs(Date.now() - started)}, ${groups.length === 1 ? "one bun test" : parallel === 1 ? "one bun test beside the Luau cases" : `the Tern smoke test and the Luau cases beside ${parallel} workers`}`);
 process.exit(results.find((r) => r.code !== 0)?.code ?? 0);

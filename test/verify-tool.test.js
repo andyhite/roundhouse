@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tool } from "../omp/verify.js";
 import { pidAlive } from "../src/core.js";
+import { slack } from "./patience.js";
 
 const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
@@ -58,7 +59,7 @@ test("an already aborted call starts nothing; an aborted one whose roundhouse ve
 	live.abort();
 	await expect(res).rejects.toThrow(/^cancelled: roundhouse verify ended \(exit signal SIGKILL\)/);
 	// the grace, then the exit's notice (onExit's 250 ms poll at worst), with room for a loaded check
-	expect(Date.now() - at).toBeLessThan(300 + 3000);
+	expect(Date.now() - at).toBeLessThan(300 + 3000 * slack());
 	expect(Date.now() - at).toBeGreaterThanOrEqual(290);
 	expect(pidAlive(pid)).toBe(false);
 });

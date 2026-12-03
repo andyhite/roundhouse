@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { killTree, onExit, runCommand } from "../src/command.js";
-import { until } from "./loop-fixture.js";
+import { slack, until } from "./loop-fixture.js";
 // The kill's own 2 s, not the harness's patience: the test's 5 s timeout bounds it.
 const gone = (child) => until(`pid ${child} killed`, () => { try { process.kill(child, 0); return false; } catch { return true; } }, 2000, { every: 20, scale: (t) => t });
 
@@ -137,7 +137,7 @@ test("a signal aborted before the start runs the command no further than its kil
 	const r = await runCommand(["sh", "-c", "sleep 30; echo ran"], { timeout: 0, signal: ac.signal });
 	expect(r.code).toBe(137);
 	expect(r.out).toBe("");
-	expect(Date.now() - started).toBeLessThan(2000);
+	expect(Date.now() - started).toBeLessThan(2000 * slack());
 }, 5000);
 
 // The abort's kill is on the process group: once the command is over, its pid may be someone else's.

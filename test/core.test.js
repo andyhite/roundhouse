@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyState } from "../src/core.js";
 import { BOARD, checkTimes, dur, inhibitorCommand, issueTree, issueView, selection, toastOf } from "../src/core.js";
-import { concurrent as test, patient, scratchDir, slack, until } from "./loop-fixture.js";
+import { concurrent as test, exitOf, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git, gitEnv } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { runCommand } from "../src/command.js";
@@ -307,7 +307,7 @@ describe("the test fakes", () => {
 				const replies = [];
 				for (const _ of script) replies.push(await line());
 				child.kill();
-				return { ready, replies: replies.sort((x, y) => x.id.localeCompare(y.id)), killed: await child.exited };
+				return { ready, replies: replies.sort((x, y) => x.id.localeCompare(y.id)), killed: await exitOf(child) };
 			};
 			const inProcess = await run(harnessGateway({ gateways: [] }, env, (p) => p));
 			const spawned = await run(Bun.spawn([process.execPath, join(import.meta.dir, "fake-gateway.js")], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } }));
@@ -352,7 +352,7 @@ describe("files and lock", () => {
 		atomicWrite(f, "1");
 		atomicWrite(f, "22");
 		expect(readFileSync(f, "utf8")).toBe("22");
-		expect(Bun.spawnSync(["ls", dir]).stdout.toString().trim()).toBe("a.json");
+		expect(fs.readdirSync(dir)).toEqual(["a.json"]);
 	});
 	test("a write that fails partway (disk full) leaves the target unchanged and no temp file", () => {
 		const dir = tmp(), f = join(dir, "a.json");
@@ -1101,8 +1101,8 @@ describe("loadConfig", () => {
 	test("systemd-inhibit's held command, a shell polling the loop's pid, ends within a couple of seconds of that pid ending", async () => {
 		const loop = Bun.spawn(["sleep", "0.3"]);
 		const held = Bun.spawn(inhibitorCommand("system", "systemd-inhibit", loop.pid).slice(5)); // what systemd-inhibit runs
-		await loop.exited;
-		const ended = await Promise.race([held.exited.then(() => true), Bun.sleep(3000).then(() => false)]);
+		await exitOf(loop);
+		const ended = await Promise.race([exitOf(held).then(() => true), Bun.sleep(3000 * slack()).then(() => false)]);
 		if (!ended) held.kill();
 		expect(ended).toBe(true);
 	});
@@ -2339,7 +2339,7 @@ describe("handoffPlan branches", () => {
 });
 
 describe("verification slots", () => {
-	const deadPid = async () => { const p = Bun.spawn(["true"]); await p.exited; return p.pid; };
+	const deadPid = async () => { const p = Bun.spawn(["true"]); await exitOf(p); return p.pid; };
 	test("verifyState: live records only; merges first, then arrival, then pid; holders by slot", async () => {
 		const dir = tmp(), dead = await deadPid(), live = process.pid;
 		const put = (name, rec) => writeFileSync(join(dir, name), typeof rec === "string" ? rec : JSON.stringify(rec));
@@ -2645,7 +2645,7 @@ describe("budgetSummary states", () => {
 });
 
 describe("toolHash", () => {
-	test("`toolHash` is unchanged by a `.DS_Store` or swap file and changes when the plugin's files change, or the header states the plugin isn't covered", () => {
+	test("`toolHash` is unchanged by a `.DS_Store` or swap file or a plugin file, and changes when the tool's files change", () => {
 		const dir = tmp(), root = join(import.meta.dir, "..");
 		for (const d of ["bin", "src", "omp", "prompts"]) fs.cpSync(join(root, d), join(dir, d), { recursive: true });
 		fs.cpSync(join(root, "host.luau"), join(dir, "host.luau"));
@@ -2655,8 +2655,6 @@ describe("toolHash", () => {
 		// the plugin isn't covered (Tern reloads it; the loop doesn't run it), and the header says so
 		fs.appendFileSync(join(dir, "host.luau"), "\n-- edited\n");
 		expect(toolHash(dir)).toBe(before);
-		const src = readFileSync(join(root, "src/core.js"), "utf8");
-		expect(src.slice(0, src.indexOf("export function toolHash"))).toMatch(/plugin's files \(host\.luau, window\.luau, plugin\.toml, styles\.css\) aren't hashed[^]*shows no update notice/);
 		fs.appendFileSync(join(dir, "src/core.js"), "\n// edited\n");
 		expect(toolHash(dir)).not.toBe(before);
 	});

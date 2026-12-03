@@ -16,7 +16,7 @@
 // Its lines are bun test's ((pass) / error: … / (fail) <name>), so check.js reports a failure by name.
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { towerView } from "../../src/core.js";
 
@@ -205,6 +205,17 @@ function bundle(sources, filter, fx) {
 	return { text: lines.join("\n") + "\n", spans };
 }
 
+// The child's exit code (128 + n for signal n): on child.exited, or, since under load bun sometimes never reports a
+// child's exit, once the child shows a status (exitOf in test/loop-fixture.js, which this runner doesn't load).
+const exitOf = (p) => new Promise((resolve) => {
+	const end = (code) => { clearInterval(watch); resolve(code); };
+	const watch = setInterval(() => {
+		if (p.exitCode != null) end(p.exitCode);
+		else if (p.signalCode != null) end(128 + (constants.signals[p.signalCode] ?? 0));
+	}, 250);
+	p.exited.then(end);
+});
+
 // Runs the cases on sources ({ host, window } texts; default the checkout's), printing through `say`. Returns the exit code.
 export async function runCases({ sources = {}, filter = null, say = (l) => process.stderr.write(l + "\n") } = {}) {
 	const src = { host: sources.host ?? readFileSync(join(root, "host.luau"), "utf8"), window: sources.window ?? readFileSync(join(root, "window.luau"), "utf8") };
@@ -234,7 +245,7 @@ export async function runCases({ sources = {}, filter = null, say = (l) => proce
 		const child = Bun.spawn([luau.path, file], { cwd: dir, env: { PATH }, stdout: "pipe", stderr: "pipe" });
 		const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
 		const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
-		const code = await child.exited;
+		const code = await exitOf(child);
 		clearTimeout(timer);
 		// bundle line numbers in errors and tracebacks back to each file's own
 		const remap = (s) => s.replace(/[^\s:"]*bundle\.luau:(\d+)/g, (m, n) => { const sp = spans.find((x) => x.first <= +n && +n <= x.last); return sp ? `${sp.name}:${+n - sp.first + 1}` : m; });
@@ -244,6 +255,10 @@ export async function runCases({ sources = {}, filter = null, say = (l) => proce
 		if (code !== 0 || !summary) {
 			if (!summary) say(`error: luau exited ${code ?? "on a signal"} before the cases finished`);
 			say("(fail) the Luau cases ran to the end");
+			return 1;
+		}
+		if (summary === "luau: 0 passed, 0 failed") { // a mistyped filter must not read as a pass
+			say(`(fail) no case matched ${filter ?? "(no filter)"}`);
 			return 1;
 		}
 		return / 0 failed$/.test(summary) ? 0 : 1;

@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { dirname, join } from "node:path";
 import { pidAlive } from "../src/core.js";
 import { runCommand } from "../src/command.js";
-import { concurrent as test, onCleanup, patient, until } from "./loop-fixture.js";
+import { concurrent as test, exitOf, onCleanup, patient, until } from "./loop-fixture.js";
 
 // Scratch tests: tern-plugin-smoke.test.js ("smoke"), other.test.js ("other") and one more file per name in `more` (a
 // path under test/). Each logs "<name> start"/"<name> end" to events and "<name> <pid> <ppid>" to procs, and writes
@@ -36,7 +36,8 @@ import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 test(${JSON.stringify(name)}, async () => {
   appendFileSync("events", ${JSON.stringify(name + " start\n")});
   appendFileSync("procs", ${JSON.stringify(name)} + " " + process.pid + " " + process.ppid + "\\n");
-  ${git ? `writeFileSync(${JSON.stringify(flat + ".git")}, ["core.fsmonitor", "roundhouse.preset"].map((k) => Bun.spawnSync(["git", "config", "--get", k]).stdout.toString().trim()).join(" "));` : ""}
+  ${git ? `const { runCommand } = await import(${JSON.stringify(join(import.meta.dir, "../src/command.js"))});
+  writeFileSync(${JSON.stringify(flat + ".git")}, (await Promise.all(["core.fsmonitor", "roundhouse.preset"].map(async (k) => (await runCommand(["git", "config", "--get", k])).out))).join(" "));` : ""}
   writeFileSync(${JSON.stringify(flat + ".started")}, String(process.pid));
   ${overlap && name in base ? `const until = Date.now() + ${patient(10_000)};
   const all = () => ${JSON.stringify(peers)}.every((p) => existsSync(p + ".started"));
@@ -124,7 +125,7 @@ test("a test that failed its first try and passed its retry passes the check and
 	const { run } = await retrySuite(["flaky", "fine"]);
 	const result = await run();
 	expect(result.code).toBe(0);
-	expect(retried(result)).toEqual(["check: retried: test/retry.test.js > flaky"]);
+	expect(retried(result)).toEqual(["check: retried: 1 test", "check: retried: test/retry.test.js > flaky"]);
 	expect(result.err).toMatch(/^check: \d+\.\d s, one bun test$/m);
 });
 
@@ -180,7 +181,7 @@ test("SIGTERM to the check ends every runner and fails the check", async () => {
 	const fx = await suite({ hang: true }); // tests that sleep past the check's own --timeout: only the signal ends them
 	const p = fx.spawn(2);
 	let code;
-	p.exited.then((c) => { code = c; });
+	exitOf(p).then((c) => { code = c; });
 	await until("every runner's test to start", () => ["smoke", "other"].every(fx.started));
 	// the smoke runner, the worker running other.test.js and that worker's coordinator, the other runner
 	const pids = fx.procs().flatMap((p) => (p.name === "smoke" ? [p.pid] : [p.pid, p.ppid]));

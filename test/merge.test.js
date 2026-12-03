@@ -7,7 +7,7 @@ import { startMerge } from "../src/merge.js";
 import { fileLock } from "../src/verify.js";
 import { fakeClock } from "./loop-harness.js";
 import { git } from "./git.js";
-import { concurrent as test, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
+import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";
 import { mergeWorld } from "./merge-harness.js";
 import { bothPlatforms } from "./verify-harness.js";
 
@@ -1085,7 +1085,7 @@ test("a real queue (processes, real git): three branches waiting behind a merge 
 	const ps = names.map((n) => start(n, shas[n]));
 	await until("the three to wait for the publish lock", () => ps.every((p) => p.log.includes("Waiting up to")));
 	writeFileSync(go, "");
-	const codes = await Promise.all([x, ...ps].map((p) => p.exited));
+	const codes = await Promise.all([x, ...ps].map(exitOf));
 	await Promise.all(ps.map((p) => p.drained));
 	expect(codes).toEqual([0, 0, 0, 0]);
 	const main = await git(f.root, "rev-parse", "main");
@@ -1127,7 +1127,7 @@ test("SIGTERM to roundhouse merge (a process) during its check stops the check, 
 	const check = await h.started();
 	expect(await lockFree(h)).toBe(false);
 	a.kill("SIGTERM");
-	expect(await a.exited).toBe(130);
+	expect(await exitOf(a)).toBe(130);
 	await until("the check to be stopped", () => !h.alive(check));
 	expect(await lockFree(h)).toBe(true);
 	writeFileSync(h.go, "");
@@ -1140,7 +1140,7 @@ test("a merge killed with SIGKILL during its check (a process): the kernel frees
 	const b = h.start();
 	const check = await h.started();
 	b.kill("SIGKILL");
-	await b.exited;
+	await exitOf(b);
 	expect(await lockFree(h)).toBe(true);
 	await until("verify's guard to stop the orphaned check", () => !h.alive(check));
 	rmSync(h.pidFile);

@@ -7,6 +7,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCommand } from "../src/command.js";
 import { userConfigFile } from "../src/core.js";
 import { cli, fixture, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { cleanup, exited, concurrent as test, setKata, waitFor } from "./loop-fixture.js";
@@ -27,7 +28,7 @@ async function world(tasks, { realGit = false, ...config } = {}) {
 		fx.calls.push({ cmd: args[1], at: fx.clock.now(), cwd: opts.cwd, task: opts.env.ROUNDHOUSE_TASK, sha: opts.env.ROUNDHOUSE_MAIN_SHA, opts });
 		return fx.answers[args[1]]?.(opts) ?? ok(`ran ${args[1]}`);
 	});
-	fx.git = (cwd, ...a) => (realGit ? Bun.spawnSync(["git", ...a], { cwd, env: fx.env }).stdout.toString() : fx.model.git(a, cwd).out).trim();
+	fx.git = async (cwd, ...a) => (realGit ? (await runCommand(["git", ...a], { cwd, env: fx.env })).out : fx.model.git(a, cwd).out.trim());
 	fx.main = () => fx.git(fx.repo, "rev-parse", "main");
 	fx.wt = (name) => join(fx.repo, ".worktrees", `.task-${name}`);
 	// a record as a loop leaves it: the last run started and ended at `at`
@@ -50,8 +51,8 @@ describe("tasks", () => {
 		const [a, b] = ran(fx, "report");
 		expect(a.at - start).toBe(HOUR);
 		expect(b.at - a.at).toBe(HOUR);
-		expect(a).toMatchObject({ cwd: fx.wt("hourly"), task: "hourly", sha: fx.main() });
-		expect(fx.model.git(["rev-parse", "HEAD"], fx.wt("hourly")).out.trim()).toBe(fx.main());
+		expect(a).toMatchObject({ cwd: fx.wt("hourly"), task: "hourly", sha: await fx.main() });
+		expect(fx.model.git(["rev-parse", "HEAD"], fx.wt("hourly")).out.trim()).toBe(await fx.main());
 		expect(loop.out).toContain("task hourly: started");
 		expect(loop.out).toContain("✓ task hourly passed");
 		expect(hook(fx)).toEqual([]);
@@ -101,7 +102,7 @@ describe("tasks", () => {
 	]) test(`a headless command that ${what} fails naming the task and the change, to notify too; its worktree is put back at main`, async () => {
 		const fx = await world({ tidy: { every: 3600, command: "tidy-up" } });
 		fx.ran("tidy", fx.clock.now() - 2 * DAY);
-		const sha = fx.main();
+		const sha = await fx.main();
 		fx.answers["tidy-up"] = (opts) => { change(opts.cwd, fx); return ok(); };
 		const loop = startLoop(fx);
 		await waitFor(fx, "the failure", () => loop.out.includes("task tidy failed:"));
@@ -109,7 +110,7 @@ describe("tasks", () => {
 		expect(line).toMatch(said);
 		expect(line).toContain('A task that commits needs "worktree": true');
 		expect(hook(fx)).toEqual([line]);
-		expect(fx.main()).toBe(sha);
+		expect(await fx.main()).toBe(sha);
 		expect(fx.model.git(["rev-parse", "HEAD"], fx.wt("tidy")).out.trim()).toBe(sha);
 		expect(fx.model.git(["status", "--porcelain"], fx.wt("tidy")).out).toBe("");
 		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false, code: 0 });
@@ -193,7 +194,7 @@ describe("tasks", () => {
 		expect(skipped).toMatchObject({ code: 0, out: "task tag-release: skipped (its if exited 1)\n" });
 		const r = await cli(fx, ["task", "run", "tag-release", "--force"]);
 		expect(r).toMatchObject({ code: 0, out: "ran tag\ntask tag-release passed\n" });
-		expect(ran(fx, "tag")[0]).toMatchObject({ cwd: fx.wt("tag-release"), task: "tag-release", sha: fx.main() });
+		expect(ran(fx, "tag")[0]).toMatchObject({ cwd: fx.wt("tag-release"), task: "tag-release", sha: await fx.main() });
 		const row = (await status(fx)).tasks[0];
 		expect(row).toMatchObject({ name: "tag-release", every: 86400, last: { ok: true, skipped: false, code: 0, tail: "ran tag" } });
 		expect(row.next).toBe(row.last.started + DAY);
@@ -287,7 +288,7 @@ describe("tasks", () => {
 		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
 		exitThree(fx, Array.from({ length: 150 }, (_, n) => `line ${n + 1}`).join("\n"));
 		fx.ran("broken", fx.clock.now() - 2 * DAY);
-		const sha = fx.main();
+		const sha = await fx.main();
 		const loop = startLoop(fx);
 		await waitFor(fx, "its generator", () => existsSync(fx.f("omp-s1.argv")));
 		expect(failures(fx)).toMatchObject([{ short_id: "s1", title: "Task broken failed: it exited 3", labels: ["bug"], author: "roundhouse", metadata: { "task.failure": "broken" } }]);
@@ -363,16 +364,16 @@ describe("worktree tasks", () => {
 	const real = async (task = {}, check = CHECK) => {
 		const fx = await world({ bump: { every: 86400, worktree: true, command: "bump", ...task } }, { realGit: true, push: false, check });
 		writeFileSync(join(fx.repo, "VERSION"), "1.0.0\n");
-		fx.git(fx.repo, "add", "VERSION");
-		fx.git(fx.repo, "commit", "-qm", "version");
+		await fx.git(fx.repo, "add", "VERSION");
+		await fx.git(fx.repo, "commit", "-qm", "version");
 		return fx;
 	};
 	const checked = (fx) => (existsSync(fx.f("checks.log")) ? fx.lines("checks.log") : []);
 	const branch = (fx) => fx.git(fx.repo, "branch", "--list", "roundhouse/task-bump");
 	// the command: writes VERSION in its worktree, then commits it (or what commit() says)
-	const bumps = (fx, commit = (cwd) => fx.git(cwd, "commit", "-qam", "chore(release): 1.1.0")) => (opts) => {
+	const bumps = (fx, commit = (cwd) => fx.git(cwd, "commit", "-qam", "chore(release): 1.1.0")) => async (opts) => {
 		writeFileSync(join(opts.cwd, "VERSION"), "1.1.0\n");
-		commit(opts.cwd);
+		await commit(opts.cwd);
 		return ok();
 	};
 
@@ -380,82 +381,82 @@ describe("worktree tasks", () => {
 		const fx = await real();
 		fx.answers.bump = bumps(fx);
 		const r = await cli(fx, ["task", "run", "bump"], 60_000);
-		const sha = fx.main();
+		const sha = await fx.main();
 		expect(r.err).toBe("");
 		expect(r).toMatchObject({ code: 0, out: expect.stringContaining(`task bump passed: landed ${sha.slice(0, 8)} on main\n`) });
-		expect(fx.git(fx.repo, "show", "main:VERSION")).toBe("1.1.0");
+		expect(await fx.git(fx.repo, "show", "main:VERSION")).toBe("1.1.0");
 		expect(ran(fx, "bump")[0]).toMatchObject({ cwd: fx.wt("bump"), task: "bump" });
 		expect(checked(fx)).toEqual([sha]);
 		expect(existsSync(fx.wt("bump"))).toBe(false);
-		expect(branch(fx)).toBe("");
+		expect(await branch(fx)).toBe("");
 		expect((await cli(fx, ["history"])).out).toContain("task task:bump  closed  on main, push disabled");
 	}, 90_000);
 
 	test("with a failing check main stays where it was and the run fails naming the check; the next run starts from main and removes the kept branch", async () => {
 		const check = `${CHECK}; exit 1`;
 		const fx = await real({}, check);
-		const before = fx.main();
+		const before = await fx.main();
 		fx.answers.bump = bumps(fx);
 		const r = await cli(fx, ["task", "run", "bump"], 60_000);
 		expect(r.code).toBe(1);
 		expect(r.err).toContain(`task bump failed: the check (${check}) failed on `);
 		expect(r.err).toContain("roundhouse/task-bump and its worktree");
-		expect(fx.main()).toBe(before);
+		expect(await fx.main()).toBe(before);
 		expect(checked(fx)).toHaveLength(1);
-		expect(branch(fx)).toContain("roundhouse/task-bump");
+		expect(await branch(fx)).toContain("roundhouse/task-bump");
 		expect(existsSync(fx.wt("bump"))).toBe(true);
 		expect((await status(fx)).tasks[0].last).toMatchObject({ ok: false, code: 0 });
 		delete fx.answers.bump;
 		expect(await cli(fx, ["task", "run", "bump"], 60_000)).toMatchObject({ code: 0, out: "ran bump\ntask bump passed\n" });
 		expect(ran(fx, "bump")[1].opts.env.ROUNDHOUSE_MAIN_SHA).toBe(before);
-		expect(branch(fx)).toBe("");
+		expect(await branch(fx)).toBe("");
 		expect(existsSync(fx.wt("bump"))).toBe(false);
 	}, 90_000);
 
 	test("a command that leaves an uncommitted edit fails naming the task and the file, and publishes nothing", async () => {
 		const fx = await real();
-		const before = fx.main();
+		const before = await fx.main();
 		fx.answers.bump = bumps(fx, () => {});
 		const r = await cli(fx, ["task", "run", "bump"], 60_000);
 		expect(r.code).toBe(1);
 		expect(r.err).toContain("task bump failed: task bump left VERSION (changed) uncommitted: a task must commit what it means to keep. Nothing was published");
-		expect(fx.main()).toBe(before);
+		expect(await fx.main()).toBe(before);
 		expect(checked(fx)).toEqual([]);
 	}, 90_000);
 
 	test("a command that changes nothing passes and runs no check", async () => {
 		const fx = await real();
-		const before = fx.main();
+		const before = await fx.main();
 		expect(await cli(fx, ["task", "run", "bump"], 60_000)).toMatchObject({ code: 0, out: "ran bump\ntask bump passed\n" });
-		expect(fx.main()).toBe(before);
+		expect(await fx.main()).toBe(before);
 		expect(checked(fx)).toEqual([]);
 		expect(existsSync(fx.wt("bump"))).toBe(false);
-		expect(branch(fx)).toBe("");
+		expect(await branch(fx)).toBe("");
 	}, 90_000);
 
 	test("a command that commits a change to .roundhouse.json is refused and publishes nothing", async () => {
 		const fx = await real();
-		const before = fx.main();
-		fx.answers.bump = (opts) => {
+		const before = await fx.main();
+		fx.answers.bump = async (opts) => {
 			writeFileSync(join(opts.cwd, ".roundhouse.json"), JSON.stringify({ check: "true" }));
-			fx.git(opts.cwd, "commit", "-qam", "weaker check");
+			await fx.git(opts.cwd, "commit", "-qam", "weaker check");
 			return ok();
 		};
 		const r = await cli(fx, ["task", "run", "bump"], 60_000);
 		expect(r.code).toBe(1);
 		expect(r.err).toContain("task bump failed: its commits change .roundhouse.json, which a task's branch may not");
-		expect(fx.main()).toBe(before);
+		expect(await fx.main()).toBe(before);
 		expect(checked(fx)).toEqual([]);
 	}, 90_000);
 
 	test("without worktree true the same committing command fails as a headless one does", async () => {
 		const fx = await real({ worktree: false });
-		const before = fx.main();
+		const before = await fx.main();
 		fx.answers.bump = bumps(fx);
 		const r = await cli(fx, ["task", "run", "bump"], 60_000);
 		expect(r.code).toBe(1);
 		expect(r.err).toMatch(/task bump failed: a headless task may not change its worktree, but it changed commits [0-9a-f]{7} chore\(release\): 1\.1\.0/);
-		expect(fx.main()).toBe(before);
+		expect(await fx.main()).toBe(before);
 		expect(checked(fx)).toEqual([]);
 	}, 90_000);
 
@@ -471,7 +472,7 @@ describe("worktree tasks", () => {
 		});
 		const loop = startLoop(fx);
 		await waitFor(fx, "the landing", () => loop.out.includes("task bump passed: landed"));
-		const sha = fx.main();
+		const sha = await fx.main();
 		expect(merges).toEqual([{ args: [expect.stringMatching(/bin[/\\]roundhouse$/), "merge", "roundhouse/task-bump", "--verified", sha], task: "bump" }]);
 		expect(loop.out).toContain(`✓ task bump passed: landed ${sha.slice(0, 8)} on main`);
 		await waitFor(fx, "main checked at the landing", () => loop.out.includes(`main passes the check at ${sha.slice(0, 8)}`));

@@ -24,7 +24,7 @@ import { test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../src/core.js";
 import { git } from "./git.js";
-import { backstop, until as fixtureUntil } from "./loop-fixture.js";
+import { backstop, exitOf, patient, until as fixtureUntil } from "./loop-fixture.js";
 import { join, resolve } from "node:path";
 
 // Under /var/tmp, not tmpdir(): bun lists every folder above its script and working directory as it starts, and
@@ -63,17 +63,23 @@ const env = {
 const control = join(tmp, "ctl.sock");
 let daemon, serve;
 // Tern's daemon and serve, under a bun --no-orphans parent that passes on SIGTERM/SIGINT: if this test run is
-// killed they exit with it, shells and all, rather than run on in a temp dir that gets removed.
+// killed they exit with it, shells and all, rather than run on in a temp dir that gets removed. The parent reads its
+// child's exit off its status too, as exitOf does: bun can lose a child's exit under load.
 const ternProc = (args) => Bun.spawn([process.execPath, "--no-orphans", "-e",
-	"const p = Bun.spawn(process.argv.slice(1), { stdio: ['ignore', 'ignore', 'ignore'] }); for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => p.kill(s)); process.exit((await p.exited) ?? 1)",
+	"const p = Bun.spawn(process.argv.slice(1), { stdio: ['ignore', 'ignore', 'ignore'] }); for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => p.kill(s)); process.exit(await new Promise((r) => { p.exited.then((c) => r(c ?? 1)); setInterval(() => { if (p.exitCode != null || p.signalCode != null) r(p.exitCode ?? 1); }, 250); }))",
 	...args], { env, cwd: ws, stdout: "ignore", stderr: "ignore" });
 
+// Through Bun.spawnSync (ctl's callers are synchronous), with a deadline so a stuck command fails the test rather than
+// hold it. Under load spawnSync can return exit 0 with no output (roundhouse#3rn5): ctl's answer is never empty, so an
+// empty one is tried once more.
 const run = (argv) => {
-	const p = Bun.spawnSync(argv, { env, cwd: ws });
-	return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+	const p = Bun.spawnSync(argv, { env, cwd: ws, timeout: Math.round(patient(20_000)) });
+	return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() + (p.exitedDueToTimeout ? `\n${argv.join(" ")}: timed out` : "") };
 };
 const ctl = (...args) => {
-	const r = run(["tern", "ctl", "--control", control, ...args]);
+	const argv = ["tern", "ctl", "--control", control, ...args];
+	let r = run(argv);
+	if (r.code === 0 && !r.out) r = run(argv);
 	const reply = JSON.parse(r.out || "{}");
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
 	return reply;
@@ -254,7 +260,7 @@ const start = async () => {
 const stop = async () => {
 	clearInterval(timeKeeper);
 	try { ctl("quit"); } catch {}
-	for (const p of [serve, daemon]) if (p) { p.kill(); await p.exited; }
+	for (const p of [serve, daemon]) if (p) { p.kill(); await exitOf(p); }
 	rmSync(tmp, { recursive: true, force: true });
 };
 

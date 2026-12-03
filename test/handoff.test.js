@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import oneShot from "../omp/one-shot.js";
 import { GUARDED, parseHandoff } from "../src/core.js";
 import { git } from "./git.js";
-import { isolatedEnv } from "./loop-fixture.js";
+import { exitOf, isolatedEnv } from "./loop-fixture.js";
 
 // The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
 // serves `show` from show.json, records every other call, and applies work.status writes to show.json as kata would.
@@ -70,7 +70,7 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	const chain = new Proxy(() => chain, { get: (_t, k) => (k === "then" ? undefined : chain) }); // a schema builder: any chain
 	const exec = async (cmd, args, { cwd }) => {
 		const p = Bun.spawn([cmd, ...args], { cwd, env: isolatedEnv({ PATH: `${join(dir, "bin")}:${process.env.PATH}` }), stdout: "pipe", stderr: "pipe" });
-		const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+		const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), exitOf(p)]);
 		return { code, stdout, stderr };
 	};
 	const handlers = {};

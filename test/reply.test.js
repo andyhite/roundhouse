@@ -168,23 +168,30 @@ test("a reply is posted when the newest comment is yours but says something else
 	expect(f.issues().h1.metadata["work.attention"]).toBe("ok");
 });
 
-test("a reply finishes promptly on a newest comment of 100,000 spaces, comparing both ends trimmed by trimEnd", async () => {
-	const spaces = " ".repeat(100_000);
-	// a run of spaces before a last non-space is what /\s+$/ backtracks over from every start: quadratic
-	const f = fixture(asked("h1", [c("human", `${spaces}x`, 2)]), asked("h2", [c("human", `${spaces}same${spaces}`, 2)]));
-	let start = performance.now();
-	const r = await f.cli(["reply", "h1", "-m", `${spaces}y${spaces}`]);
-	expect(performance.now() - start).toBeLessThan(1000);
-	expect(r.code).toBe(0);
-	expect(r.out).toContain("Posted your reply on h1;");
-	expect(f.issues().h1.comments.map((x) => x.body)).toEqual([`${spaces}x`, `${spaces}y`]); // trimmed at its end only
-	// the newest comment, trimmed at its end, is this reply trimmed at its end: a retry, posted no second time
-	start = performance.now();
-	const again = await f.cli(["reply", "h2", "-m", `${spaces}same\n`]);
-	expect(performance.now() - start).toBeLessThan(1000);
-	expect(again.code).toBe(0);
-	expect(f.issues().h2.comments).toHaveLength(1);
-	expect(f.issues().h2.metadata["work.attention"]).toBe("ok");
+test("a reply finishes in linear time on a newest comment of 100,000 spaces, comparing both ends trimmed by trimEnd", async () => {
+	// a run of spaces before a last non-space is what /\s+$/ backtracks over from every start: quadratic, so 10x the
+	// spaces take 100x the time; linear, 10x at most. Timed against the same reply on 10,000 spaces, not a fixed bound.
+	const timed = async (n) => {
+		const spaces = " ".repeat(n);
+		const f = fixture(asked("h1", [c("human", `${spaces}x`, 2)]), asked("h2", [c("human", `${spaces}same${spaces}`, 2)]));
+		let start = performance.now();
+		const r = await f.cli(["reply", "h1", "-m", `${spaces}y${spaces}`]);
+		const posted = performance.now() - start;
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Posted your reply on h1;");
+		expect(f.issues().h1.comments.map((x) => x.body)).toEqual([`${spaces}x`, `${spaces}y`]); // trimmed at its end only
+		// the newest comment, trimmed at its end, is this reply trimmed at its end: a retry, posted no second time
+		start = performance.now();
+		const again = await f.cli(["reply", "h2", "-m", `${spaces}same\n`]);
+		const retried = performance.now() - start;
+		expect(again.code).toBe(0);
+		expect(f.issues().h2.comments).toHaveLength(1);
+		expect(f.issues().h2.metadata["work.attention"]).toBe("ok");
+		return [posted, retried];
+	};
+	const small = await timed(10_000), big = await timed(100_000);
+	// 30x: a third of the quadratic 100x; the 20 ms floor keeps a run whose small case took ~0 ms from failing on noise
+	for (const i of [0, 1]) expect(big[i]).toBeLessThan(30 * Math.max(small[i], 20));
 });
 
 test("a retried reply whose answer failed posts nothing again, says so, and has already asked for the clear", async () => {

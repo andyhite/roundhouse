@@ -13,7 +13,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive } from "../src/core.js";
-import { checksFile, cleanup, cli, concurrent as test, exited, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
+import { checksFile, cleanup, cli, concurrent as test, exited, exitOf, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
 import { runCommand } from "../src/command.js";
 
@@ -115,7 +115,7 @@ describe("graceful shutdown", () => {
 	test("a loop takes over a lock whose owner pid is dead, and refuses one whose owner is alive", async () => {
 		const fx = await fixture();
 		const dead = Bun.spawn(["true"]);
-		await dead.exited;
+		await exitOf(dead);
 		mkdirSync(fx.lockDir, { recursive: true });
 		writeFileSync(join(fx.lockDir, "owner.json"), JSON.stringify({ protocol: 2, pid: dead.pid, token: "old" }));
 		const loop = startLoop(fx);
@@ -166,7 +166,7 @@ describe("graceful shutdown", () => {
 		const check = Number(readFileSync(fx.f("check.pid"), "utf8"));
 		process.kill(fx.loopPid(), "SIGKILL");
 		first.kill("SIGKILL");
-		await first.exited;
+		await exitOf(first);
 		await Bun.sleep(300);
 		expect(pidAlive(check)).toBe(true); // its check outlives it
 		const loop = startLoop(fx);
@@ -190,7 +190,7 @@ test("cleanup kills the fixture's own leftover, not a process that got a recorde
 		writeFileSync(fx.f("omp-x.started"), `${reused.pid} x`);
 		writeFileSync(fx.f("check.pid"), String(own.pid));
 		await cleanup([fx]);
-		expect(await within(own.exited, 5_000, "the fixture's own process to die")).toBe(137);
+		expect(await within(exitOf(own), 5_000, "the fixture's own process to die")).toBe(137);
 		expect([pidAlive(reused.pid), pidAlive(naming.pid)]).toEqual([true, true]);
 	} finally { reused.kill("SIGKILL"); naming.kill("SIGKILL"); own.kill("SIGKILL"); }
 });
@@ -233,7 +233,7 @@ describe("files shared between processes", () => {
 		const script = `const { kataCall } = await import(${JSON.stringify(join(import.meta.dir, "fake-loop-kata.js"))}); for (let i = 0; i < 200; i++) await kataCall(["label", "add", "g1", "l" + i], process.env);`;
 		const child = Bun.spawn([process.execPath, "-e", script], { env: fx.env, stdout: "pipe", stderr: "pipe" });
 		for (let i = 0; i < 200; i++) setKata(fx, (s) => { s.issues.g1.metadata[`m${i}`] = i; });
-		expect(await child.exited).toBe(0);
+		expect(await exitOf(child)).toBe(0);
 		const g1 = fx.issue();
 		expect(g1.labels.length).toBe(200);
 		expect(Object.keys(g1.metadata).length).toBe(202); // intake.done, work.status and m0..m199
@@ -657,7 +657,7 @@ describe("reply", () => {
 		const dec = new TextDecoder();
 		const p = Bun.spawn([bun, join(fx.tool, "bin/roundhouse"), "reply", "g1"], { cwd: fx.repo, env: fx.env, terminal: { cols: 200, rows: 24, data(_, d) { out += dec.decode(d, { stream: true }); } } });
 		fx.procs.push(p);
-		expect(await within(p.exited, 10_000, "roundhouse reply g1 on a terminal")).toBe(2);
+		expect(await within(exitOf(p), 10_000, "roundhouse reply g1 on a terminal")).toBe(2);
 		await waitFor(fx, "its output", () => out.includes("usage: roundhouse reply <id> [--budget <usd>] [-m <text>]")); // the pty's output can trail the exit
 		expect(fx.count("kata.log", /^(comment|label)/)).toBe(0);
 		expect(fx.issue().metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });

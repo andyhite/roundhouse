@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tabProgram } from "../src/core.js";
+import { exitOf } from "./loop-fixture.js";
 
 const tool = join(import.meta.dir, "..");
 const dir = mkdtempSync(join(tmpdir(), "roundhouse-launch-"));
@@ -34,22 +35,22 @@ const firstLine = async (p) => {
 test("the launcher sets its file's variables, a value with spaces, quotes, = and non-ASCII intact, and exits with its child's status", async () => {
 	const p = launch("win32", { X: VALUE, PATH: `${join(tool, "bin")};${process.env.PATH}` }, "7");
 	expect(await firstLine(p)).toEqual({ x: VALUE, path: `${join(tool, "bin")};${process.env.PATH}` });
-	expect(await p.exited).toBe(7);
+	expect(await exitOf(p)).toBe(7);
 	const ok = launch("win32", { X: VALUE }, "0");
 	expect((await firstLine(ok)).x).toBe(VALUE);
-	expect(await ok.exited).toBe(0);
+	expect(await exitOf(ok)).toBe(0);
 }, 30_000);
 
 test.skipIf(process.platform === "win32")("the launcher passes a request to stop (SIGTERM) on to its child and exits with the status the child stops with (POSIX only, skipped on Windows: it has no signal to send)", async () => {
 	const p = launch("win32", { X: VALUE }, "wait");
 	expect((await firstLine(p)).x).toBe(VALUE); // the child is up, its handler set
 	p.kill("SIGTERM");
-	expect(await p.exited).toBe(3);
+	expect(await exitOf(p)).toBe(3);
 }, 30_000);
 
 test.skipIf(process.platform !== "win32")("on Windows the launcher replaces the parent's Path with the file's PATH, whatever its spelling (Windows only, skipped elsewhere: variable names are case-insensitive only there)", async () => {
 	const path = `${join(tool, "bin")};${process.env.PATH}`;
 	const p = launch("win32", { X: VALUE, PATH: path }, "5");
 	expect(await firstLine(p)).toEqual({ x: VALUE, path });
-	expect(await p.exited).toBe(5);
+	expect(await exitOf(p)).toBe(5);
 }, 30_000);

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { main, tempFolders } from "../src/project.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
-import { concurrent as test } from "./loop-fixture.js";
+import { concurrent as test, exitOf } from "./loop-fixture.js";
 
 function fixture() {
 	// /var/tmp, not /tmp: `project candidates` hides anything under /tmp (and TMPDIR, w.tmp) as a temp folder.
@@ -196,7 +196,7 @@ test("usage: setup without a check or with a blank one, a --project without a na
 	const cli = async (...args) => {
 		const p = Bun.spawn([process.execPath, join(TOOL_DIR, "bin/roundhouse"), "project", ...args], { cwd: w.base, env: { HOME: w.home, PATH: w.bin }, stdout: "pipe", stderr: "pipe" });
 		const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-		return { code: await p.exited, out, err };
+		return { code: await exitOf(p), out, err };
 	};
 	const setupUsage = { ok: false, error: "usage: roundhouse project setup <dir> --check <command> [--project <name>]" };
 	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "], ["setup", code, "--check", "true", "--project"], ["setup", code, "--check", "true", "--project", " "], ["setup", code, "--check", "true", "--nope", "x"]]) {

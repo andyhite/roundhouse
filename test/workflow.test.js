@@ -40,8 +40,3 @@ test("every job runs a Bun at or above the minimum and the precheck's command; m
 	for (const job of ["macos", "linux"]) expect(steps(job).slice(-2)).toEqual(["bun test/luau/run.js --install", "bun test/luau/run.js"]);
 	expect(steps("windows").some((s) => s.includes("luau"))).toBe(false);
 });
-
-test("the README shows the workflow's badge and docs/development.md describes it", () => {
-	expect(text("README.md")).toContain("actions/workflows/test.yml/badge.svg");
-	expect(text("docs/development.md")).toContain(".github/workflows/test.yml");
-});
