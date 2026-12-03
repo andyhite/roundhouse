@@ -39,7 +39,7 @@ import { atomicWrite, BOARD, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, owne
 import { settingsView } from "./settings.js";
 import { nextDue, taskRecord, taskWhen } from "./tasks.js";
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set (--user | --project) [--text] [--new] <key> <value> | roundhouse config unset (--user | --project) <key>";
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key>";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
 const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

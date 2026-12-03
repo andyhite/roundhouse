@@ -73,7 +73,7 @@ Without `--force` Tern refuses, because a copy is already installed. The block t
 
    ```sh
    tern plugin remove roundhouse
-   rm -f ~/.local/bin/roundhouse ~/.omp/agent/prompts/roundhouse-*.md
+   rm -f ~/.local/bin/roundhouse "${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}"/prompts/roundhouse-*.md
    ```
 
 3. In each project, as far as you want to go:
