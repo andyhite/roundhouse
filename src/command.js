@@ -19,11 +19,13 @@ export function killTree(pid, signal, { platform = process.platform, kill = (p, 
 // the output as printed (a leading space can be data: the first entry of `git status --porcelain -z`). platform:
 // process.platform's names; on Windows the command isn't detached (no groups there; it would get a console of its own).
 // grace (ms): a deadline or an abort first TERMs the tree, as a check's checks.timeout does, and KILLs it only if it is
-// still running that long after.
-export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true, platform = process.platform, grace = 0 } = {}) {
+// still running that long after. input: a string written to the command's stdin, then closed (else stdin is /dev/null);
+// a command that exits without reading it all loses the rest (EPIPE, ignored), as a shell pipe's reader would.
+export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, signal, spawn: start = spawn, trim = true, platform = process.platform, grace = 0, input } = {}) {
 	return new Promise((resolve) => {
 		let out = "", err = "", error = null, timedOut = false, killed = false, done = false, gone = 0, termed = null;
-		const p = start(cmd[0], cmd.slice(1), { cwd, env, detached: platform !== "win32" && (timeout > 0 || !!signal), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+		const p = start(cmd[0], cmd.slice(1), { cwd, env, detached: platform !== "win32" && (timeout > 0 || !!signal), windowsHide: true, stdio: [input == null ? "ignore" : "pipe", "pipe", "pipe"] });
+		if (input != null) p.stdin.on("error", () => {}).end(input);
 		p.stdout.setEncoding("utf8").on("data", (text) => { out += text; });
 		p.stderr.setEncoding("utf8").on("data", (text) => { err += text; });
 		p.on("error", (e) => { error = e; });

@@ -4012,9 +4012,11 @@ export function makeJudge(model, warn, exec, systemOne) {
 // One `omp -p` call through run (runCommand, or src/loop.js's): the judge's, the startup probe's and the loop's landing
 // request. A call past its deadline reads as the timeout (the error's timedOut set) even when omp printed a warning
 // first or caught the kill; else a failure reads as its first output line (stderr, then stdout). cwd: a temp dir, so
-// the project's agent context isn't loaded into every call. model null: omp's default.
+// the project's agent context isn't loaded into every call. model null: omp's default. The prompt goes on stdin, which
+// `omp -p` reads when it has no prompt argument: an argument is capped by the OS (128 KiB on Linux, 32,767 characters
+// for a whole Windows command line), a landing's prompt can be 400,000 characters.
 export async function ompPrint(prompt, timeoutMs, model, run = runCommand) {
-	const r = await run(["omp", "-p", "--no-session", "--no-tools", ...(model ? ["--model", model] : []), prompt], { cwd: tmpdir(), timeout: timeoutMs });
+	const r = await run(["omp", "-p", "--no-session", "--no-tools", ...(model ? ["--model", model] : [])], { cwd: tmpdir(), timeout: timeoutMs, input: prompt });
 	if (r.timedOut) throw Object.assign(new Error(`no answer within ${timeoutMs / 1000} s`), { timedOut: true });
 	if (r.code) throw new Error(`${r.err}\n${r.out}`.split("\n").map((l) => l.trim()).find(Boolean) ?? `omp exited ${r.code}`);
 	return r.out;

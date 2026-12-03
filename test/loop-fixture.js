@@ -178,7 +178,7 @@ exit 0
 `;
 // omp: `omp auth-gateway stdio` runs test/fake-gateway.js. `omp config get modelRoles --json` prints the roles in
 // FAKE_DIR/model-roles.json (an object) as omp does, and fails when there is no such file.
-// A model probe (omp -p ... "Reply with OK.") logs its --model in probe.log and fails bad/*
+// A model probe (omp -p ..., "Reply with OK." on stdin) logs its --model in probe.log and fails bad/*
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
 // prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
 // `omp worktree --help` lists add (omp-no-worktree: an omp without it); `omp worktree add … -C <source> <path> <commit>`
@@ -211,7 +211,8 @@ if [ "$1 $2 $3" = "config get modelRoles" ]; then
 fi
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done
-	if [ "$prev" = "Reply with OK." ]; then
+	IFS= read -r prompt # its first line: enough to tell a probe
+	if [ "$prompt" = "Reply with OK." ]; then
 		echo "$model" >> "$FAKE_DIR/probe.log"
 		case $model in bad/*) printf 'Model "%s" not found\\n\\nRun \`omp models find <pattern>\` to search.\\n' "$model" >&2; exit 1;; esac
 		echo OK; exit 0

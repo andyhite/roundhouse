@@ -125,7 +125,8 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 			commits: clip(log.code ? "" : log.out, 12000),
 		};
 		const prompt = landingPrompt(landed, dependents);
-		// ponytail: one request per landing, its argv kept well under ARG_MAX; batch the tied issues if this is ever hit
+		// ponytail: one request per landing, kept to 400,000 characters for the model's context (ompPrint sends it on
+		// stdin, so no OS argument limit applies); batch the tied issues if this is ever hit
 		if (prompt.length > 400_000) throw new Error(`its ${dependents.length} tied issues are too long for one model request (${prompt.length} characters)`);
 		const who = `the model ${models.evaluator ?? "omp's default"}`;
 		try { return await ompPrint(prompt, 600_000, models.evaluator, run); } catch (e) { throw new Error(e.timedOut ? `${who} gave no answer within 10 minutes` : `${who} failed: ${e.message}`); }

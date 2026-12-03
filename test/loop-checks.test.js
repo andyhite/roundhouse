@@ -967,6 +967,20 @@ describe("after a landing", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a landing whose context is 300,000 characters gets an answer: the prompt goes past the fake omp's 128 KiB argument limit on stdin", async () => {
+		const fx = await fixture();
+		const plan = "Every step of the plan. ".repeat(12_500); // 300,000 characters
+		const sha = await landing(fx, [dep("b1", { owner: "human", body: plan })], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "b1" }] }));
+		answer(fx, [{ id: "b1", verdict: "holds" }]);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked b1 · updated none`);
+		expect(asked(fx)[0].dependents[0].body).toBe(plan);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a tied issue whose plan changed has its body and acceptance entries edited and one comment saying what and why; one whose plan holds is left alone", async () => {
 		const fx = await fixture();
 		const sha = await landing(fx, [

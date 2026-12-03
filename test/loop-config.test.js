@@ -226,7 +226,7 @@ describe("routing", () => {
 		await gitIn(fx, "checkout", "-q", "main");
 		const seen = judgeServer(fx, byTitle);
 		const ran = [], run = fx.loopRun;
-		fx.loopRun = (cmd, opts) => { ran.push(cmd); return run(cmd, opts); };
+		fx.loopRun = (cmd, opts) => { ran.push([cmd, opts]); return run(cmd, opts); };
 		try {
 			const loop = startLoop(fx, ["--slots", "2"]);
 			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
@@ -239,7 +239,7 @@ describe("routing", () => {
 			expect(new Set(judged.map((r) => r.id)).size).toBe(3);
 			expect(new Set(judged.map((r) => `${r.method} ${r.body.model}`))).toEqual(new Set(["POST typesafe/jev-1.14.0"]));
 			expect(seen).toHaveLength(judged.length);
-			expect(ran.filter((c) => c[0] === "omp" && c[1] !== "-p" && c[1] !== "worktree")).toEqual([]); // never `omp token`
+			expect(ran.filter(([c]) => c[0] === "omp" && c[1] !== "-p" && c[1] !== "worktree")).toEqual([]); // never `omp token`
 			const g2 = seen.find((r) => r.state.title === "Issue two").state;
 			expect(g2).toMatchObject({ role: "evaluator", status: "review", priority: 1, rounds: 0, diff: expect.stringContaining("feature.txt | 1 +") });
 			probedOnce(fx, ["p/heavy", "p/light", "p/std"]);
@@ -247,7 +247,7 @@ describe("routing", () => {
 			expect(fx.lines("probe.log")).not.toContain(JUDGE); // the SystemOne judge answers the judge's questions
 			// each selector probed through the gateway, a line each: no `omp -p` started for one
 			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model).sort()).toEqual(["p/heavy", "p/light", "p/std"]);
-			expect(ran.filter((c) => c[0] === "omp" && c.at(-1) === "Reply with OK.")).toEqual([]);
+			expect(ran.filter(([c, opts]) => c[0] === "omp" && opts?.input === "Reply with OK.")).toEqual([]);
 			const st = (await cli(fx, ["status"])).out;
 			expect(st).toMatch(/generator g1 .*model p\/light(?!  tier)/);
 			expect(st).toMatch(/evaluator g2 .*model p\/heavy(?!  tier)/);

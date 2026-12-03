@@ -19,6 +19,12 @@ test("a deadline kills a shell and its child instead of waiting on inherited pip
 	await gone(child);
 }, 5000);
 
+test("input reaches the command's stdin whole, past an argument's 128 KiB; a command that never reads it still returns", async () => {
+	const big = "x".repeat(300_000);
+	expect((await runCommand(["wc", "-c"], { input: big, timeout: 5000 })).out).toBe("300000");
+	expect(await runCommand(["true"], { input: big, timeout: 5000 })).toMatchObject({ code: 0, timedOut: false });
+}, 10_000);
+
 test("unbounded project commands preserve output and real exit status", async () => {
 	const r = await runCommand(["sh", "-c", "sleep 0.05; printf output; printf problem >&2; exit 7"], { timeout: 0 });
 	expect(r).toEqual({ code: 7, signal: null, out: "output", err: "problem", timedOut: false });

@@ -141,6 +141,18 @@ case("the window writes agents and asked on window_start, before any timer", fun
 	same(w.kv.get("asked"), { ["7"] = "Proceed?" }, "kv asked at window_start")
 end)
 
+case("a waiting agent's 200,000-character last message starts the watcher with every argument under 128 KiB", function(w)
+	w.agents = { { pane = 7, state = "waiting_input", last_message = string.rep("é", 200000) } }
+	w.load("window")
+	w.flush()
+	eq(utf8.len(w.kv.get("asked")["7"]), 16000, "the characters kv asked keeps")
+	local watcher = hostScene(w)
+	yes(table.find(watcher.argv, "--asked"), "the watcher's --asked")
+	for i, a in watcher.argv do
+		yes(#a < 128 * 1024, `argument {i} is {#a} bytes`)
+	end
+end)
+
 case("a waiting pane's transcript is read when it starts waiting, not on every sync; leaving and re-entering reads it again", function(w)
 	local function ask(q: string): any
 		return { { tools = { { name = "ask", status = "running", target = q } } } }

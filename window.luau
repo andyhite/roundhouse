@@ -36,6 +36,9 @@ local function get(key: string): any
 	return if ok then value else nil
 end
 
+-- Each asked text is capped at ASKED_MAX characters: host.luau hands every one to `roundhouse tower --watch` in one argument,
+-- which the OS caps (128 KiB on Linux); the session's tab still shows the whole message.
+local ASKED_MAX = 16000
 -- What a waiting agent asked: its last message, and the question of an ask tool it waits in (omp's ask
 -- tool leaves last_message empty; the transcript names the open question). The transcript is read when the pane
 -- starts waiting and again only when its last_message changes; sync drops the read of a pane that stops waiting.
@@ -61,7 +64,9 @@ local function askedOf(cx: WindowCx, a: AgentBlock): string
 	if read.tool then
 		table.insert(parts, read.tool)
 	end
-	return table.concat(parts, "\n\n")
+	local text = table.concat(parts, "\n\n")
+	local cut = utf8.offset(text, ASKED_MAX + 1)
+	return if cut then string.sub(text, 1, cut - 1) else text
 end
 
 local function sync(cx: WindowCx)

@@ -86,12 +86,12 @@ function ompConfig(argv, dir) {
 	if (argv.join(" ") !== "config get modelRoles --json" || !existsSync(file)) return result(1, "", "omp config is down");
 	return result(0, `{"key":"modelRoles","value":${readFileSync(file, "utf8")},"type":"record"}`);
 }
-// omp -p: a model probe logs its --model in
+// omp -p (its prompt on stdin, as ompPrint sends it): a model probe logs its --model in
 // probe.log and fails bad/* selectors the way omp does; a landing check (LANDING_PROMPT) appends its prompt to
 // landing.prompts (one JSON string a line) and prints landing.answer if it exists, else fails with a stderr line; a judge
 // call records its --model in judge.models and prints judge.answer if it exists, else fails with a stderr line.
-async function ompPrint(argv, dir) {
-	const model = argv[argv.indexOf("--model") + 1], prompt = argv.at(-1);
+async function ompPrint(argv, prompt, dir) {
+	const model = argv[argv.indexOf("--model") + 1];
 	if (prompt === "Reply with OK.") {
 		appendFileSync(join(dir, "probe.log"), `${model}\n`);
 		if (model.startsWith("bad/")) return result(1, "", `Model "${model}" not found\n\nRun \`omp models find <pattern>\` to search.`);
@@ -403,10 +403,12 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 			case "kata": return kataCall(cmd.slice(1), env).then((r) => result(r.code, r.out, r.err));
 			case "tern": return tern(fx, cmd.slice(1));
 			case "omp":
+				// an argument over Linux's 128 KiB per-argument limit: the spawn fails, as execve's E2BIG does
+				if (cmd.some((a) => Buffer.byteLength(a) > 128 * 1024)) return result(127, "", "spawn E2BIG");
 				// probe-hold: a model probe waits (in real time, the clock stopped) until the file goes, as a slow provider's does.
-				while (cmd.at(-1) === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
+				while (opts.input === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
 				if (cmd[1] === "worktree") return ompWorktree(fx, async (a, cwd) => (realGit ? runCommand(["git", ...a], { cwd, env }) : model.git(a, cwd)), cmd.slice(2));
-				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), fx.f("."));
+				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), opts.input, fx.f("."));
 			case "ps": return result(1); // no verify of the harness has a real pid
 			case "ioreg": case "loginctl": // each watch reads one of them once (ioreg.log counts them); screen-locked: the screen is locked; lock-probe-fails: the probe exits 1
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
