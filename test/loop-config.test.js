@@ -4,7 +4,8 @@
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { NO_SHELL, SHELL_NEXT, towerView } from "../src/core.js";
+import { NO_SHELL, SHELL_NEXT } from "../src/core.js";
+import { towerView } from "../src/tower-view.js";
 import { main as doctorMain } from "../src/doctor.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { arrives, JUDGE, probedOnce, until } from "./loop-helpers.js";

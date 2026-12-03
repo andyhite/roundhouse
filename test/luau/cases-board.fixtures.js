@@ -1,6 +1,7 @@
-// The tower answers test/luau/cases-board.luau draws: real towerView output (src/core.js) for beta's issues, read as
+// The tower answers test/luau/cases-board.luau draws: real towerView output (src/tower-view.js) for beta's issues, read as
 // roundhouse tower reads them (issueTree over kata's open and closed lists and next --queue's answer, src/next.js queue).
-import { BOARD, issueTree, towerView } from "../../src/core.js";
+import { BOARD } from "../../src/core.js";
+import { issueTree, towerView } from "../../src/tower-view.js";
 import { queue } from "../../src/next.js";
 
 const NOW = 1_800_000_000_000, HOUR = 3_600_000;

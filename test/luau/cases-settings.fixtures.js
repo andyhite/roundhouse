@@ -14,7 +14,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportKeys, reportTasks } from "../../src/config.js";
-import { mergeConfig, towerView } from "../../src/core.js";
+import { mergeConfig } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 import { settingsView } from "../../src/settings.js";
 
 const NOW = 1_800_000_000_000;

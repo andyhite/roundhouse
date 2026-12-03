@@ -1,7 +1,7 @@
-// The tower answers test/luau/cases-issues.luau draws: real towerView output (src/core.js) for alpha's issues, read as
+// The tower answers test/luau/cases-issues.luau draws: real towerView output (src/tower-view.js) for alpha's issues, read as
 // roundhouse tower reads them (issueTree over kata's open and closed lists and next --queue's answer, src/next.js queue).
 import { main as issueMain } from "../../src/issue.js";
-import { issueTree, towerView } from "../../src/core.js";
+import { issueTree, towerView } from "../../src/tower-view.js";
 import { queue } from "../../src/next.js";
 
 const NOW = 1_800_000_000_000, HOUR = 3_600_000;

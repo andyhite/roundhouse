@@ -20,7 +20,7 @@
 // slash, a linked worktree for its main checkout). --outage WHY
 // (the host passes it, alone or with --project, when this command itself failed) runs nothing: it draws the kept
 // snapshot, every repo stale with WHY as the error. A running loop whose code (status hash, toolHash at its start)
-// isn't this install's gets `update`: an installed update waits for its restart (towerView's all.update). Prints towerView's JSON (src/core.js).
+// isn't this install's gets `update`: an installed update waits for its restart (towerView's all.update). Prints towerView's JSON (src/tower-view.js).
 // --watch (first) prints that answer for its inputs, then another whenever its inputs or a read repo's state change, until
 // stdin ends. Each stdin line is new inputs, { at, args } (args: the flags above after `tower`), answered at once; each
 // answer carries `at`, that of the last line read before it started (0: the argv's), so the host can tell an answer that
@@ -34,7 +34,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { createInterface } from "node:readline";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { runCommand } from "./command.js";
-import { atomicWrite, BOARD, issueTree, loadConfig, missingParents, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
+import { atomicWrite, BOARD, loadConfig, pathWithin, pidAlive, readFeed, toolHash } from "./core.js";
+import { issueTree, missingParents, statusShapeError, towerView } from "./tower-view.js";
 import { readQueue } from "./next.js";
 import { main as reply } from "./reply.js";
 import { main as status } from "./status.js";

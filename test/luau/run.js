@@ -10,7 +10,7 @@
 //   aside) must exist in
 //   the pinned SDK snapshot (test/luau/tern-0.9.33.d.luau, written by `tern plugin types` of Tern 0.9.33): a renamed
 //   SDK call fails here, named, not only in a real Tern.
-// - The tower answers the cases draw are real towerView output (src/core.js), computed here and handed in as FIXTURES:
+// - The tower answers the cases draw are real towerView output (src/tower-view.js), computed here and handed in as FIXTURES:
 //   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()` (sync or
 //   async), if it has one; a fixture name two of them define fails the run.
 // - The cases are every test/luau/cases*.luau, in name order, each given (fake, FIXTURES).
@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { towerView } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const here = import.meta.dir;
 const root = join(here, "../..");

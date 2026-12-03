@@ -1,6 +1,6 @@
-// The tower answers test/luau/cases-main-b.luau draws: real towerView output (src/core.js), as `roundhouse tower --watch`
+// The tower answers test/luau/cases-main-b.luau draws: real towerView output (src/tower-view.js), as `roundhouse tower --watch`
 // prints it. Names start with mainb-.
-import { towerView } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();

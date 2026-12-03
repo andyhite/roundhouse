@@ -1,9 +1,10 @@
-// The tower answers cases-main-a.luau draws: towerView's own output (src/core.js) for hand-built repos, the way
+// The tower answers cases-main-a.luau draws: towerView's own output (src/tower-view.js) for hand-built repos, the way
 // test/tower.test.js builds them. Paths are made up; HOME while they're built is a folder of this file's, so a path under it
 // shows with ~ and a worktree that exists is told from one that doesn't. Each toast comes from towerView itself, given
 // the `seen` of the answer before it, as the watcher chains them.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { clearSteps, towerView } from "../../src/core.js";
+import { clearSteps } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 let HOME, ZETA; // a private folder per run (fixtures()), so concurrent runs don't share one

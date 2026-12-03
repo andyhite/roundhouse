@@ -1,5 +1,5 @@
-// The tower answers test/luau/cases-host.luau draws: real towerView output (src/core.js), as `roundhouse tower --watch` prints it.
-import { towerView } from "../../src/core.js";
+// The tower answers test/luau/cases-host.luau draws: real towerView output (src/tower-view.js), as `roundhouse tower --watch` prints it.
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000;
 const status = (o = {}) => ({ running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [], ...o });

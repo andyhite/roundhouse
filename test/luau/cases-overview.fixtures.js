@@ -1,10 +1,10 @@
-// The tower answers (towerView, src/core.js) the overview cases draw: four listed projects, every answer computed.
+// The tower answers (towerView, src/tower-view.js) the overview cases draw: four listed projects, every answer computed.
 //   oalpha: running 3 slots, two sessions (a1 generator, a2 evaluator), a ready and a blocked run in the queue, a
 //           recorded check with a series, a failing main with a repair issue and a run limit
 //   obeta:  stopped, set up
 //   ogamma: running 2 slots, paused, nothing running
 //   odelta: running 1 slot, a question waiting
-import { towerView } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const good = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });

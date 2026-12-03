@@ -1,6 +1,6 @@
 --!strict
 -- The plugin's cases on the fake SDK (test/luau/fake-tern.luau), one fresh world each. FIXTURES are real
--- towerView answers (src/core.js), computed by test/luau/run.js: what `roundhouse tower --watch` prints.
+-- towerView answers (src/tower-view.js), computed by test/luau/run.js: what `roundhouse tower --watch` prints.
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local decode = fake.jsonDecode

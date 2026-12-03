@@ -1,10 +1,10 @@
-// The tower answers (towerView, src/core.js) the rail cases draw: three listed projects, every answer computed.
+// The tower answers (towerView, src/tower-view.js) the rail cases draw: three listed projects, every answer computed.
 //   ralpha: running 3 slots with a1 (generator, its agent waits for input), a2 (evaluator, working, with its tool steps:
 //           a failed test run, an edit and a test run in progress), a blocked run, one idle slot, a failing main and a
 //           run limit
 //   rbeta:  running 2 slots, nothing busy, main ok, no run limit
 //   rcarol: stopped
-import { towerView } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const good = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });

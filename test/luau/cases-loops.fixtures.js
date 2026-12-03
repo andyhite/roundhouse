@@ -1,6 +1,6 @@
-// The tower answers the loops cases (test/luau/cases-loops.luau) draw: towerView's own output (src/core.js) for the
+// The tower answers the loops cases (test/luau/cases-loops.luau) draw: towerView's own output (src/tower-view.js) for the
 // loop states a project's card, the head and the strips react to.
-import { towerView } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000;
 const repo = (name, more = {}) => ({ dir: `/r/${name}`, name, listed: true, last: null, error: null, waiting: [], ...more });

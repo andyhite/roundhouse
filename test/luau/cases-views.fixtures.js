@@ -1,6 +1,6 @@
-// The tower answers (towerView, src/core.js) the views cases draw: what `roundhouse tower --watch` prints for each scene.
+// The tower answers (towerView, src/tower-view.js) the views cases draw: what `roundhouse tower --watch` prints for each scene.
 // The inputs are the repos' reads (status, waiting, feed); every answer is computed, never written by hand.
-import { towerView } from "../../src/core.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000;
 const iso = (agoMs) => new Date(NOW - agoMs).toISOString();
