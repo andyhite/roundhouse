@@ -56,7 +56,8 @@
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
-// with work.branch <branch>; a human's run has none of these checks.
+// with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (core GUARDED, any
+// case); a human's run has none of these checks and refuses only a change to .roundhouse.json (any case).
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
 // checks.timeout, 3000 with the default 1200: the holder's whole check, including its own wait for the verification slot). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
 // 120): then its process group is stopped and the push recorded failed.
@@ -82,7 +83,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand } from "./command.js";
-import { CHECKS, committedChecks, issueStatus, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
+import { CHECKS, committedChecks, CONFIG, guardedSpecs, issueStatus, lockTool, mergeWait, publishProblem, PUSH_RETRY, readJsonSafe, sessionRunId } from "./core.js";
 import { fileLock, startVerify } from "./verify.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
@@ -328,8 +329,15 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		base = now.out;
 		const stale = (await git(root, "merge-base", "--is-ancestor", base, sha)).code !== 0;
 		if (stale && !behind) fail(`main moved past ${branch} (not an ancestor of ${sha}). ${rebase(branch)}`);
-		// Stale, the candidate's own change to it was checked before it waited; the diff from main would show main's.
-		if (!stale && (await git(root, "diff", "--quiet", base, sha, "--", ".roundhouse.json")).code) fail(`${branch} changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.`);
+		// Stale, the candidate's own change to them was checked before it waited; the diff from main would show main's.
+		// A loop's session may change no guarded path (a guardEvaluator after the evaluator launched can't see its own
+		// commits); a human's merge refuses only .roundhouse.json. Both ignore case, as a case-insensitive disk does.
+		if (stale) return;
+		const d = await git(root, "diff", "--name-only", base, sha, "--", ...(env.ROUNDHOUSE_MANAGED === "1" ? guardedSpecs() : [`:(icase)${CONFIG}`]));
+		if (d.code) fail(`cannot diff ${branch} from main.`);
+		const files = d.out.split("\n").filter(Boolean);
+		const sets = files.some((f) => f.toLowerCase() === CONFIG) ? "it sets the gate, notify and lock the loop runs" : "it sets what a loop's sessions load and follow";
+		if (files.length) fail(`${branch} changes ${files.join(", ")}; a human merges that (${sets}); main untouched.`);
 	};
 
 	const lockTimeout = env.ROUNDHOUSE_MERGE_LOCK_TIMEOUT || null;

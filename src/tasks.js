@@ -30,7 +30,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { ago, appendOnce, atomicWrite, commands, CONFIG, GUARDED, readConfig, readJson } from "./core.js";
+import { ago, appendOnce, atomicWrite, commands, CONFIG, guardedSpecs, readConfig, readJson } from "./core.js";
 import { fileLock } from "./verify.js";
 import { makeWorktrees } from "./worktrees.js";
 
@@ -164,7 +164,7 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 		if (files.length) { brief = "it left uncommitted changes"; return void (reason = `task ${name} left ${files.join(", ")} uncommitted: a task must commit what it means to keep. ${kept}`); }
 		const head = await must(["git", "rev-parse", "HEAD"], { cwd: wt });
 		if (head === sha) { await clear(wt, branch, run, must); return void (outcome = "pass"); }
-		const guarded = (await must(["git", "diff", "--name-only", `${sha}...${head}`, "--", ...GUARDED], { cwd: wt })).split("\n").filter(Boolean);
+		const guarded = (await must(["git", "diff", "--name-only", `${sha}...${head}`, "--", ...guardedSpecs()], { cwd: wt })).split("\n").filter(Boolean);
 		if (guarded.length) { brief = "its commits change guarded files"; return void (reason = `its commits change ${guarded.join(", ")}, which a task's branch may not, as a session's may not: a human changes those on main. ${kept}`); }
 		// The real command, as an evaluator's: its check, lock, train and push are merge's own. No session runs it.
 		const { ROUNDHOUSE_SESSION: _, BUN_FEATURE_FLAG_NO_ORPHANS: __, ...menv } = env;

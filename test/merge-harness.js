@@ -46,11 +46,12 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	};
 	let n = 0, pids = 7_000_000;
 
-	// A new commit on branch name (its tip's child unless parents), with config (default: its first parent's).
-	w.commit = (name, { config: next, parents } = {}) => {
+	// A new commit on branch name (its tip's child unless parents), with config (default: its first parent's) and files,
+	// the other paths it changes.
+	w.commit = (name, { config: next, parents, files = [] } = {}) => {
 		const tip = refs.get(name), sha = (++n).toString(16).padStart(7, "0").padEnd(40, "e");
 		const ps = parents ?? (tip ? [tip] : []);
-		commits.set(sha, { parents: ps, config: next === undefined ? commits.get(ps[0])?.config ?? null : text(next) });
+		commits.set(sha, { parents: ps, files, config: next === undefined ? commits.get(ps[0])?.config ?? null : text(next) });
 		refs.set(name, sha);
 		return sha;
 	};
@@ -118,7 +119,21 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		if (a[0] === "reset" && a.includes("--keep")) { refs.set(t.ref.slice("refs/heads/".length), resolve(a.at(-1), t)); return answer(0); }
 		if (s === "symbolic-ref -q HEAD") return t.ref ? answer(0, t.ref) : answer(1);
 		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, t.dirty);
-		if (a[0] === "diff" && a[1] === "--quiet" && s.endsWith(" -- .roundhouse.json")) return answer(commits.get(resolve(a[2], t)).config === commits.get(resolve(a[3], t)).config ? 0 : 1);
+		// diff --name-only <x> <y> -- <pathspec>…: the paths y's commits x lacks change (.roundhouse.json when its text
+		// differs), within a pathspec (:(icase) ignores case).
+		if (a[0] === "diff" && a[1] === "--name-only" && a[4] === "--") {
+			const x = resolve(a[2], t), y = resolve(a[3], t), paths = new Set();
+			if (commits.get(x).config !== commits.get(y).config) paths.add(".roundhouse.json");
+			for (const seen = new Set(), todo = [y]; todo.length;) {
+				const c = todo.pop();
+				if (seen.has(c) || isAncestor(c, x)) continue;
+				seen.add(c);
+				for (const f of commits.get(c).files ?? []) paths.add(f);
+				todo.push(...commits.get(c).parents);
+			}
+			const within = (p, q) => { if (q.startsWith(":(icase)")) { p = p.toLowerCase(); q = q.slice(8).toLowerCase(); } return p === q || p.startsWith(`${q}/`); };
+			return answer(0, [...paths].filter((p) => a.slice(5).some((q) => within(p, q))).sort().join("\n"));
+		}
 		if (a[0] === "show" && a[1].endsWith(":.roundhouse.json")) {
 			const c = commits.get(resolve(a[1].slice(0, -":.roundhouse.json".length), t))?.config;
 			return c == null ? answer(128, "", `fatal: path '.roundhouse.json' does not exist in '${a[1]}'`) : answer(0, c);

@@ -34,7 +34,7 @@
 // Tern restart) delivers only what came after; finalize removes it with the inbox.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, bashRefusal, GUARDED, guardedFiles, handoffPlan, handoffRefusal, kataProject, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
+import { atomicWrite, bashRefusal, guardedFiles, guardedSpecs, handoffPlan, handoffRefusal, kataProject, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
 
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
 // arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
@@ -81,7 +81,7 @@ function guard(pi) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Handoff",
-		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the issue's work.status for your role (generator: review; evaluator: approved on a pass, which roundhouse merge needs before it publishes, rejected on a fail); with a question, also work.question, the question as a comment and work.status blocked, returning there once answered. Call it after committing (an evaluator whose merge then fails calls it again, with verdict fail). Refused, with nothing written, if the issue's work.status isn't this session's (building for a generator, reviewing or approved for an evaluator), the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes AGENTS.md, .roundhouse.json or anything under .omp, the proposal is not a patch to those files alone that applies to this branch's copies, (generator) a commit on the branch that main lacks is outside the commit shape (a Conventional Commits subject, the trailer Refs: <project>#${id}), attention is needs-human without a question, or the question does not fit its shape.`,
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the issue's work.status for your role (generator: review; evaluator: approved on a pass, which roundhouse merge needs before it publishes, rejected on a fail); with a question, also work.question, the question as a comment and work.status blocked, returning there once answered. Call it after committing (an evaluator whose merge then fails calls it again, with verdict fail). Refused, with nothing written, if the issue's work.status isn't this session's (building for a generator, reviewing or approved for an evaluator), the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes a guarded path (AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex, any case), the proposal is not a patch to those files alone that applies to this branch's copies, (generator) a commit on the branch that main lacks is outside the commit shape (a Conventional Commits subject, the trailer Refs: <project>#${id}), attention is needs-human without a question, or the question does not fit its shape.`,
 		parameters: z.object({
 			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
 			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
@@ -90,7 +90,7 @@ function guard(pi) {
 			message: z.string().describe("work.attention_msg: the handoff in one line"),
 			attention: z.enum(["ok", "stuck", "needs-human"]).optional().describe("work.attention; default ok, stuck when blocker is set, needs-human when question is set (needs-human needs a question; stuck needs a blocker)"),
 			verdict: z.enum(["pass", "fail"]).optional().describe("Evaluator only: whether every acceptance criterion passed"),
-			proposal: z.string().optional().describe("A change to AGENTS.md, .roundhouse.json or paths under .omp, which no branch may make: the path to a patch (what `git diff -- <files>` prints after editing them in place; restore them with `git checkout -- <files>` before committing). It is saved outside the branch for the human to apply to main with `roundhouse approve`, once the branch is in main; it replaces this issue's earlier proposal"),
+			proposal: z.string().optional().describe("A change to a guarded path (AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or paths under .omp, .claude, .agents, .agent or .codex), which no branch may make: the path to a patch (what `git diff -- <files>` prints after editing them in place; restore them with `git checkout -- <files>` before committing). It is saved outside the branch for the human to apply to main with `roundhouse approve`, once the branch is in main; it replaces this issue's earlier proposal"),
 			question: z.object({
 				decision: z.string().describe("The decision, in one sentence a person who has not read the issue understands"),
 				options: z.array(z.object({
@@ -113,7 +113,7 @@ function guard(pi) {
 			const head = validBranch(branch) ? await git("rev-parse", "--verify", "--quiet", `${branch}^{commit}`) : null;
 			// A generator's branch with a guarded file gets no evaluator (guardEvaluator): refuse here, while it can still be fixed.
 			const guarded = role === "generator" && head
-				? guardedFiles(await git("diff", "--name-only", `main...${branch}`, "--", ...GUARDED) ?? "", await git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED) ?? "")
+				? guardedFiles(await git("diff", "--name-only", `main...${branch}`, "--", ...guardedSpecs()) ?? "", await git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...guardedSpecs()) ?? "")
 				: [];
 			// A generator's commits main lacks, each message held to the commit shape (core commitProblems): subject,
 			// whole message, and the Refs trailers as git itself parses them (the last paragraph only).

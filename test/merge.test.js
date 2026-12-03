@@ -156,6 +156,22 @@ decision("a branch that changes .roundhouse.json is refused before the lock and 
 	expect(w.refs.get("main")).toBe(before);
 });
 
+decision("managed: a branch that changes a guarded path, in any case, is refused before any check, main untouched; a human's merge of it proceeds", async () => {
+	for (const file of ["AGENTS.md", ".OMP/extensions/x.js", ".claude/skills/x/SKILL.md", "Claude.md", ".mcp.json"]) {
+		const w = quiet();
+		w.sha = w.commit("feat", { files: [file, "src/a.js"] });
+		const m = await managed(w, "evaluator", owns("approved"));
+		refused(w, m, "");
+		expect(m.stdout).toBe(`Stopping: feat changes ${file}; a human merges that (it sets what a loop's sessions load and follow); main untouched.\n`);
+		const human = await w.publish(mergeOf(w));
+		expect(human.code).toBe(0);
+		expect(w.refs.get("main")).toBe(w.sha);
+	}
+	const w = mergeWorld();
+	w.sha = w.commit("feat", { config: { check: "true" }, files: ["AGENTS.md"] }); // .roundhouse.json too: its own reason
+	expect((await managed(w, "evaluator", owns("approved"))).stdout).toBe("Stopping: feat changes .roundhouse.json, AGENTS.md; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
+});
+
 decision("a check that fails or gave up waiting for verification leaves main untouched, nothing pushed or recorded", async () => {
 	for (const code of [1, 75]) {
 		const w = mergeWorld();

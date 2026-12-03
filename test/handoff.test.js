@@ -236,6 +236,11 @@ describe("the handoff tool", () => {
 			{ change: { ".omp/extensions/x.js": "x" } },
 			{ loose: { ".omp/commands/y.md": "y" } },
 			{ ignored: { ".omp/extensions/z.js": "z" } },
+			{ change: { "CLAUDE.md": "mine\n" } },
+			{ change: { ".claude/skills/x/SKILL.md": "x\n" } },
+			{ change: { ".mcp.json": "{}\n" } },
+			{ change: { ".OMP/extensions/x.js": "x" } },
+			{ loose: { ".Agents/AGENTS.md": "y" } },
 		];
 		for (const opts of cases) {
 			const fx = await fixture({ role: "generator", ...opts });

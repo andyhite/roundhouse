@@ -50,7 +50,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `env K=V … omp` as a tab's program | `tabProgram` in `src/core.js`, used by `src/loop.js` and `src/unblock.js` | Launching a session; on Windows the tab's program is `bun src/launch.js <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
 | `:` as the PATH separator | `sessionPath` in `src/core.js` | Sessions' PATH; `;` on Windows |
 | `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself); cmd and PowerShell run `bin/roundhouse.cmd` beside it instead |
-| Paths compared as text with `/` | `pathWithin` and `guardedPath` in `src/core.js`, used by `src/supervise.js`, `src/tower.js`, `src/project.js`, `src/approve.js` | Matching projects, guarded files; on Windows either separator and any case |
+| Paths compared as text with `/` | `pathWithin` and `guardedPath` in `src/core.js`, used by `src/supervise.js`, `src/tower.js`, `src/project.js`, `src/approve.js` | Matching projects, guarded files; on Windows either separator; guarded files in any case on every platform |
 | `mode & 0o111` | `src/doctor.js` | Doctor's "lock isn't executable"; not checked on Windows, which has no execute bits |
 | XDG folders as the only defaults | `userConfigFile`, `stateDir` in `src/core.js` | User config, machine-scope state; `%APPDATA%` and `%LOCALAPPDATA%` on Windows |
 

@@ -197,6 +197,8 @@ Issues intake hasn't marked yet (`triage`) are skipped. A claim takes a `ready` 
 
 `--role` and `--run` shape a claim, so they need `--claim`; with `--queue` they, or `--claim`, are a usage error (exit 2).
 
+In a loop's session (`ROUNDHOUSE_MANAGED=1`) `--claim` claims nothing: it says why on stderr and exits 1, since the session already holds its issue. The loop's own claims are unaffected.
+
 ### `roundhouse merge`
 
 In a loop's session it publishes only for an `approved` issue: the evaluator hands off a pass first, then runs `roundhouse merge`.
@@ -211,7 +213,7 @@ Merges waiting for the lock land as a train: the next holder stacks them after i
 
 A rebased branch is moved to the commit that landed (`Published <branch> at <sha> (rebased from <old sha>; …)`); one that doesn't rebase cleanly is refused.
 
-A branch that changes `.roundhouse.json` is refused (it sets the gate, `notify` and `lock` the loop runs): a human merges that.
+A branch that changes `.roundhouse.json` (in any case) is refused (it sets the gate, `notify` and `lock` the loop runs): a human merges that. In a loop's session (`ROUNDHOUSE_MANAGED=1`) a branch that changes any [guarded path](trust.md#guarded-paths) is refused the same way, naming it.
 
 With `publish: "pr"` in `main`'s config it keeps those refusals but takes no lock and runs no check: it reads the branch's head on the remote (a head this repository lacks, such as a reviewer's fix-up, is refused: exit 1, nothing opened, the remote keeps it), pushes the branch under a lease on that head (bounded like the main push; a commit pushed in between fails the push), opens or reuses the branch's pull request into `main`, turns on auto-merge with a merge commit (`gh pr merge --auto --merge --match-head-commit <sha>`), records `push: "submitted"` with `pr: { number, url, head }` in `.git/roundhouse/published/<sha>.json`, comments it on the kata issue and prints `SUBMITTED: <sha> as pull request #N (<url>) …`, exit 0: submitted, not published, and local `main` is untouched.
 

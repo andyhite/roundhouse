@@ -319,6 +319,17 @@ test("a kata call that hits its deadline marks nextRun's result timed out, so th
   expect(await nextRun(["--only", "a"], { cwd: "/nonexistent", env: {}, run: f.run })).toMatchObject({ code: 0, out: "generator a", timedOut: false });
 });
 
+test("--claim in a loop's session (ROUNDHOUSE_MANAGED=1) claims nothing, says why on stderr and exits 1; the loop's nextRun still claims", async () => {
+  const f = fixture();
+  f.ready = [issue("a")];
+  const env = { ROUNDHOUSE_MANAGED: "1" }, out = [], err = [];
+  const code = await main({ argv: ["next", "--claim"], cwd: "/nonexistent", env, run: f.run, stdout: (t) => out.push(t), stderr: (t) => err.push(t) });
+  expect([code, out, err]).toEqual([1, [], ["roundhouse next --claim is the loop's: a loop's session (ROUNDHOUSE_MANAGED=1) already holds its issue, so it claims no other. Nothing claimed."]]);
+  expect([f.calls, f.owner.size, f.meta]).toEqual([[], 0, {}]);
+  expect(await nextRun(["--claim", "--only", "a", "--role", "generator", "--run", "t"], { cwd: "/nonexistent", env, run: f.run })).toMatchObject({ code: 0, out: "generator a" });
+  expect(f.owner.get("a")).toBe("generator");
+});
+
 // --- usage ---
 
 test("--queue with --claim, --role or --run, and --role or --run without --claim, exit 2 with usage and claim nothing", async () => {

@@ -1429,17 +1429,19 @@ describe("handoffPlan refusals", () => {
 });
 
 describe("guardedFiles", () => {
-	test("the guarded paths are AGENTS.md, .roundhouse.json and .omp", () => expect(GUARDED).toEqual([".omp", "AGENTS.md", ".roundhouse.json"]));
+	test("the guarded paths are everything omp loads from the worktree root and .roundhouse.json", () => expect(GUARDED).toEqual([".omp", "AGENTS.md", ".roundhouse.json", "CLAUDE.md", ".claude", ".agents", ".agent", ".codex", "mcp.json", ".mcp.json", "opencode.json"]));
 	test("collects committed changes and every status kind, leaves out the kata link, whatever the leading space", () => {
 		const status = [" M AGENTS.md", "?? .omp/commands/y.md", "!! .omp/extensions/z.js", "!! .omp/extensions/kata.js"].join("\n");
 		expect(guardedFiles(".roundhouse.json\nAGENTS.md\n", status.trim())).toEqual([".omp/commands/y.md", ".omp/extensions/z.js", ".roundhouse.json", "AGENTS.md"]);
 		expect(guardedFiles("", "!! .omp/extensions/kata.js\n")).toEqual([]);
 	});
-	test("a guarded path: on Windows either separator and any case, never one with a .. segment; elsewhere a backslash is part of a root file's name", () => {
-		for (const p of ["AGENTS.md", ".roundhouse.json", ".omp/x.md", ".omp\\commands\\y.md", "agents.MD", ".OMP\\x.md"]) expect([p, guardedPath(p, "win32")]).toEqual([p, true]);
+	test("a guarded path: any case on every platform, never one with a .. segment; on Windows either separator, elsewhere a backslash is part of a root file's name", () => {
+		for (const p of ["AGENTS.md", ".roundhouse.json", ".omp/x.md", ".omp\\commands\\y.md", "agents.MD", ".OMP\\x.md", "Claude.md", ".CLAUDE\\skills\\x\\SKILL.md"]) expect([p, guardedPath(p, "win32")]).toEqual([p, true]);
 		for (const p of ["src\\x.js", "src/x.js", ".omp\\..\\src\\x.js", ".omp/../src/x.js", "docs\\AGENTS.md", "C:\\Users\\me\\Code\\x\\AGENTS.md", "c:/Users/me/Code/x/sub/.omp/x"]) expect([p, guardedPath(p, "win32")]).toEqual([p, false]);
-		for (const p of ["AGENTS.md", ".omp/x.md"]) expect([p, guardedPath(p, "linux")]).toEqual([p, true]);
-		for (const p of [".omp\\x.md", "agents.md", ".omp/../src/x.js", "src/x.js"]) expect([p, guardedPath(p, "darwin")]).toEqual([p, false]);
+		for (const platform of ["linux", "darwin"]) {
+			for (const p of ["AGENTS.md", ".omp/x.md", "agents.md", ".OMP/extensions/x.js", "CLAUDE.md", ".claude/skills/x/SKILL.md", ".agents/AGENTS.md", ".agent/AGENTS.md", ".codex/config.toml", "mcp.json", ".MCP.json", "opencode.json"]) expect([p, guardedPath(p, platform)]).toEqual([p, true]);
+			for (const p of [".omp\\x.md", ".omp/../src/x.js", "src/x.js", "docs/CLAUDE.md", ".agentsx/y"]) expect([p, guardedPath(p, platform)]).toEqual([p, false]);
+		}
 	});
 });
 
@@ -1489,6 +1491,8 @@ describe("session guard", () => {
 		expect(bashRefusal("roundhouse verify", gen)).toBeNull();
 		for (const r of [gen, ev]) expect(bashRefusal("x=$(roundhouse next --claim)", r)).toContain("(c4)");
 		expect(bashRefusal("roundhouse next --only c4", gen)).toBeNull();
+		for (const c of ["bun bin/roundhouse next --claim", "node ./bin/roundhouse next --claim", "/opt/bin/bun /x/bin/roundhouse next --claim"]) expect([c, bashRefusal(c, gen)]).toEqual([c, expect.stringContaining("(c4)")]);
+		expect(bashRefusal("bun test test/next-issue.test.js", gen)).toBeNull();
 	});
 	test("compound keywords, ! , { and sudo don't hide a command", () => {
 		for (const c of ["if true; then roundhouse merge x; fi", "sudo roundhouse merge x", "! roundhouse merge x", "{ roundhouse merge x; }", "while true; do roundhouse merge x; done", "if a; then b; elif c; then roundhouse merge x; else d; fi", "if a; then b; else roundhouse merge x; fi", "until x; do roundhouse merge x; done"]) expect(bashRefusal(c, gen)).toContain("generator never runs `roundhouse merge`");

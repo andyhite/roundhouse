@@ -904,7 +904,7 @@ describe("evaluator guard", () => {
 		expect(readFileSync(ext, "utf8")).toBe("// the project's own\n");
 	}, 60_000);
 
-	for (const path of ["AGENTS.md", ".omp/commands/roundhouse-next.md", ".roundhouse.json"]) {
+	for (const path of ["AGENTS.md", ".omp/commands/roundhouse-next.md", ".roundhouse.json", ".OMP/extensions/x.js", ".claude/skills/x/SKILL.md"]) {
 		test(`a branch that changes ${path} gets no evaluator and needs you, naming it`, async () => {
 			const fx = await fixture();
 			await review(fx, { [path]: "changed\n", "src/ok.txt": "fine\n" });

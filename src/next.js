@@ -77,8 +77,10 @@ export async function readQueue(json, { today = new Date().toISOString().slice(0
 	return { open, queue: queue(ready, open, { ...opts, children, today }) };
 }
 
-// argv as after `roundhouse` (next …); returns the exit code.
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
+// argv as after `roundhouse` (next …); returns the exit code. cli: run as the command (bin/roundhouse), where a loop's
+// session (ROUNDHOUSE_MANAGED=1), which already holds its issue, may not --claim; the loop's own in-process claim
+// (nextRun) passes false.
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, cli = true }) {
 	const exclude = [], released = [];
 	let only = "", claim = false, role = "", token = "", listing = false;
 	for (let i = 1; i < argv.length; i++) {
@@ -98,6 +100,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	// --role and --run only shape a claim; --queue claims nothing, so either with it is a mistake, not a no-op.
 	if (listing && (claim || role || token)) { stderr(`--queue takes no --claim, --role or --run. ${usage}`); return 2; }
 	if (!claim && (role || token)) { stderr(`--role and --run need --claim. ${usage}`); return 2; }
+	if (claim && cli && env.ROUNDHOUSE_MANAGED === "1") { stderr("roundhouse next --claim is the loop's: a loop's session (ROUNDHOUSE_MANAGED=1) already holds its issue, so it claims no other. Nothing claimed."); return 1; }
 
 	const kata = (...a) => run(["kata", ...a], { cwd, env });
 	const json = async (...a) => {
@@ -160,7 +163,7 @@ export async function nextRun(argv, { cwd, env, run }) {
 	const out = [], err = [];
 	let timedOut = false;
 	const code = await main({
-		argv: ["next", ...argv], cwd, env,
+		argv: ["next", ...argv], cwd, env, cli: false,
 		run: async (cmd, opts) => { const r = await run(cmd, opts); if (r.timedOut) timedOut = true; return r; },
 		stdout: (t) => out.push(t), stderr: (t) => err.push(t),
 	});

@@ -10,6 +10,20 @@ An issue's text becomes a session's instructions. The prompt hands each session 
 - **What isn't filtered.** Comments and acceptance children on an admitted issue, whoever wrote them. Failed criteria are read from the acceptance children's status and the evaluator's comments on them, not from whoever commented last.
 - **`.git/roundhouse/` is trusted as yours.** Everything in it (run records, each session's inbox, cost and state files, locks, proposals, the verify key and its signed results) is believed as written, and any process running as your user, a session included, can write it: nothing in it is authenticated against that. The loop and `roundhouse verify` create it, and the machine-scope verify directory under `XDG_STATE_HOME`, with mode 0700, so other accounts on the machine can't. On Windows that mode does nothing: these folders (and the machine-scope one under `%LOCALAPPDATA%`) rely on your user profile's permissions, which keep other standard accounts out by default; a checkout outside your profile has whatever its folder's permissions allow. A cost file (`<run>.omp.json`) naming a transcript outside omp's session directory (`PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.omp/agent/sessions`) is neither read nor scanned: that session's cost is unknown.
 
+## Guarded paths
+
+What a session loads and what its merge trusts aren't a session's to change. These paths at the repo root, and everything under the folders, are guarded, in any letter case (`.OMP/x.js` checks out into `.omp` on a case-insensitive disk):
+
+| Path | What it is |
+|---|---|
+| `.omp` | omp extensions, commands and settings |
+| `AGENTS.md`, `CLAUDE.md` | Context files omp loads |
+| `.claude`, `.agents`, `.agent`, `.codex` | Context files (`.claude/CLAUDE.md`, `.agents/AGENTS.md`, `.agent/AGENTS.md`), skills and MCP servers (`.claude/.mcp.json`, `.codex/config.toml`) |
+| `mcp.json`, `.mcp.json`, `opencode.json` | MCP servers, whose stdio entries run commands |
+| `.roundhouse.json` | The check, `notify`, `lock` and the rest the loop runs |
+
+A generator's handoff is refused for a branch that changes one (or leaves an untracked or ignored file under one), the loop launches no evaluator for it, and a session's `roundhouse merge` refuses it; a human's `roundhouse merge` refuses only `.roundhouse.json`. A change one of them needs is proposed with the handoff tool's `proposal`, and `roundhouse approve` applies it to `main`.
+
 ## What leaves your machine
 
 Roundhouse has no telemetry, checks for no updates and fetches no code while it runs. What does leave:

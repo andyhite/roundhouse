@@ -394,7 +394,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 const LESS_OFTEN = helpGroup("Less often:", [
 	["unblock <id>… | --all", "open an omp tab (in the Tern session shown) whose agent walks you through the issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply"],
 	["plan <id>", "open an omp tab (in the Tern session shown) running /roundhouse-plan on a tracker ticket's mirror (an open issue labelled source); its agent files the plan's issues under it"],
-	["approve <id> [--now] | <id> --reject -m <why>", "apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why"],
+	["approve <id> [--now] | <id> --reject -m <why>", "apply a session's proposed change to the guarded files (AGENTS.md, .roundhouse.json, .omp, …) to main once its branch is in main (--now: before), or drop it and comment why"],
 	["push", "push main again when roundhouse merge's push failed or never finished, and record the publications it carried as pushed"],
 	["cleanup [--dry-run] [--remote] [--json]", "remove the worktrees and branches of closed issues that doctor lists as safe (--remote: the remote's branches in main too; --dry-run: only say what would go); exits 1 when an action failed; refuses in a loop's session"],
 	["evidence prune --older-than <N>d [--run] [--json]", "remove the evidence the loop kept as attachments from issues closed more than N days ago: unlink each file and move its Docbank document to the (recoverable) trash; without --run only list what would go (--json: as data); a file a person attached and open issues are never touched; exits 1 when a file failed; refuses in a loop's session"],
@@ -1458,28 +1458,35 @@ export function intakeOutcome(issue, judged, defaultPriority, stranger = false) 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
 // roundhouse projects get it). The link stays out of git status via the repo's info/exclude.
 export const KATA_EXT = ".omp/extensions/kata.js";
-// What the evaluator loads (omp extensions and commands, AGENTS.md) and what its merge trusts (.roundhouse.json)
-// are not the generator's to write: a branch that changes one gets no evaluator (loop.js guardEvaluator), and the
-// generator's handoff is refused for it (handoffPlan). One list for both.
-export const GUARDED = [".omp", "AGENTS.md", CONFIG];
-// p as git or a patch names it; one with a .. segment is never guarded. On Windows either separator and any case name
-// the same file (.omp\x.md is .omp/x.md); elsewhere a backslash is part of a name, so .omp\x.md is a file at the root.
+// What the evaluator loads (omp extensions and commands, context files, skills, MCP servers) and what its merge trusts
+// (.roundhouse.json) are not the generator's to write: a branch that changes one gets no evaluator (loop.js
+// guardEvaluator), the generator's handoff is refused for it (handoffPlan), and a session's merge refuses it (merge.js).
+// One list for all. omp reads context files CLAUDE.md, .claude/CLAUDE.md, .agents/AGENTS.md and .agent/AGENTS.md, skills
+// under .claude, .agents and .codex, and MCP servers from mcp.json, .mcp.json, .claude/.mcp.json, .codex/config.toml and
+// opencode.json, all from the worktree root both roles share.
+export const GUARDED = [".omp", "AGENTS.md", CONFIG, "CLAUDE.md", ".claude", ".agents", ".agent", ".codex", "mcp.json", ".mcp.json", "opencode.json"];
+// GUARDED as git pathspecs that ignore case: on a case-insensitive disk (default APFS, NTFS) .OMP/x.js checks out into .omp.
+export const guardedSpecs = () => GUARDED.map((g) => `:(icase)${g}`);
+// p as git or a patch names it; one with a .. segment is never guarded. Any case names the same file on every platform
+// (see guardedSpecs). On Windows either separator does too (.omp\x.md is .omp/x.md); elsewhere a backslash is part of a
+// name, so .omp\x.md is a file at the root.
 export const guardedPath = (p, platform = process.platform) => {
-	const parts = (platform === "win32" ? p.replaceAll("\\", "/").toLowerCase() : p).split("/");
-	return !parts.includes("..") && GUARDED.some((g) => (platform === "win32" ? g.toLowerCase() : g) === parts[0]);
+	const parts = (platform === "win32" ? p.replaceAll("\\", "/") : p).toLowerCase().split("/");
+	return !parts.includes("..") && GUARDED.some((g) => g.toLowerCase() === parts[0]);
 };
 // A session's proposed change to the guarded files (the handoff tool's proposal), kept outside its branch until the
 // human approves or rejects it (src/approve.js): { id, branch, commit (the handoff's), by (role), at, files, patch
 // (what `git diff` printed, against the branch's copies) }.
 export const proposalsDir = (common) => join(common, "roundhouse", "proposals");
-// The guarded files a branch changes: diff is `git diff --name-only main...<branch> -- <GUARDED>`, status is
-// `git status --porcelain --ignored --untracked-files=all -- <GUARDED>` in the worktree (what is not committed yet,
-// untracked or ignored). The kata link the loop makes under .omp is expected and left out.
+// The guarded files a branch changes: diff is `git diff --name-only main...<branch> -- <guardedSpecs()>`, status is
+// `git status --porcelain --ignored --untracked-files=all -- <guardedSpecs()>` in the worktree (what is not committed yet,
+// untracked or ignored). The kata link the loop makes under .omp is expected and left out, in any case: on a
+// case-insensitive disk a branch's .OMP folder holds it, and git names it .OMP/extensions/kata.js.
 export function guardedFiles(diff, status) {
 	const files = new Set(diff.split("\n").filter(Boolean));
 	for (const l of status.split("\n")) {
 		const f = l.replace(/^\s*\S+\s+/, ""); // the status code (the output may be trimmed of its leading space) and its gap
-		if (f && f !== KATA_EXT) files.add(f);
+		if (f && f.toLowerCase() !== KATA_EXT) files.add(f);
 	}
 	return [...files].sort();
 }
@@ -1836,8 +1843,10 @@ export function shellCommands(line) {
 // through `roundhouse verify --pre`, its own line; an evaluator may run it among the tests it exercises.
 export function bashRefusal(command, { role, check, precheck, id }) {
 	const cmds = shellCommands(command);
-	for (const [bin, sub, ...rest] of cmds) {
-		if (bin !== "roundhouse" && !bin.endsWith("/roundhouse")) continue;
+	for (const words of cmds) {
+		// `bun bin/roundhouse …` runs roundhouse too: the interpreter is a wrapper here.
+		const [bin, sub, ...rest] = /(^|\/)(bun|node)$/.test(words[0]) ? words.slice(1) : words;
+		if (!bin || (bin !== "roundhouse" && !bin.endsWith("/roundhouse"))) continue;
 		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
 		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, then call the handoff tool, which hands the issue over for review.";
 		if (sub === "approve") return "roundhouse: a session never runs `roundhouse approve`: applying or rejecting a proposed change is the human's. It did not run. Propose the change with the handoff tool's `proposal` instead.";
@@ -2462,7 +2471,7 @@ For each dependent, give one verdict:
 - "update": what landed changes what it should do (a command, file, API, flag or assumption it names is now different, or part of its plan is now moot). Give its whole new "body" if the body changes, and in "acceptance" each acceptance entry that changes, by its id, with its whole new "title" and/or "body". Keep everything that still holds word for word, and change only what the landed work changed.
 - "done": what landed already delivered all of its work, so nothing is left to build.
 For "update" and "done", "why" says in one or two sentences what in the landed work makes the difference.
-Never write an instruction to change AGENTS.md, .roundhouse.json or anything under .omp.
+Never write an instruction to change AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex.
 
 Answer with JSON only, one entry per dependent:
 {"dependents":[{"id":"<id>","verdict":"holds|update|done","why":"…","body":"…","acceptance":[{"id":"<entry id>","title":"…","body":"…"}]}]}`;

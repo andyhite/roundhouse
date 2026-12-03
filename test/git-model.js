@@ -361,7 +361,11 @@ export function gitModel() {
 	return m;
 }
 
-const under = (p, q) => p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
+// p within pathspec q; q may carry git's :(icase) magic, which ignores case.
+const under = (p, q) => {
+	if (q.startsWith(":(icase)")) { p = p.toLowerCase(); q = q.slice(8).toLowerCase(); }
+	return p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
+};
 // The paths whose text differs between commit files `was` and `now` (within paths, a pathspec, when given), sorted, each
 // with its lines added and removed, counted as a multiset of lines on each side.
 function changes(was, now, paths = null) {

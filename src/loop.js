@@ -66,7 +66,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, GUARDED, guardedFiles, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, guardedFiles, guardedSpecs, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, pidAlive, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
 import { holdReason, issueStatus, migrateStatuses, releasedStatus } from "./core.js";
 import { makeEvidence } from "./evidence.js";
 import { makeIntake } from "./intake.js";
@@ -978,8 +978,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 
 	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
-	// commands, AGENTS.md) and what its merge trusts (.roundhouse.json) must not be the generator's to write: a branch that
-	// changes them (GUARDED), or leaves untracked or ignored files under .omp, gets no evaluator, only a human who reads them.
+	// commands, context files, skills, MCP servers) and what its merge trusts (.roundhouse.json) must not be the
+	// generator's to write: a branch that changes them (GUARDED, any case), or leaves untracked or ignored files under
+	// them, gets no evaluator, only a human who reads them.
 	async function guardEvaluator(id) {
 		const branch = (await showIssue(id)).issue.metadata?.["work.branch"];
 		let wt;
@@ -987,8 +988,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const has = branch && !(await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code;
 		// The kata link worktree() just made is expected and ignored; any other path under .omp (one main tracks, edited here, too) is not.
 		const files = guardedFiles(
-			has ? await must(["git", "diff", "--name-only", `main...${branch}`, "--", ...GUARDED]) : "",
-			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED], { cwd: wt }));
+			has ? await must(["git", "diff", "--name-only", `main...${branch}`, "--", ...guardedSpecs()]) : "",
+			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...guardedSpecs()], { cwd: wt }));
 		if (!files.length) return true;
 		const list = files.join(", ");
 		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand, or remove them from the branch; then reply and it goes back for review.`);
