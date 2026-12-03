@@ -1276,7 +1276,7 @@ case("main-b: a feed line the watcher answers shows at once with no new tower pr
 	w.exit(watcher, 137, "roundhouse tower --watch exited 137")
 	local outage = w.callsWith("--outage")
 	eq(#outage, 1, "the kept snapshot is asked for")
-	same(args(outage[1]), { "tower", "--outage", "roundhouse tower --watch exited 137" }, "its arguments")
+	same(args(outage[1]), { "tower", "--outage", "roundhouse tower --watch exited 137", "--project", "/r/watched" }, "its arguments: the listed projects, in kv order")
 	eq(outage[1].cwd, PLUGIN, "its directory")
 	w.reply(outage[1], { status = 0, stdout = FIXTURES["mainb-watched-outage"] })
 	w.flush()
@@ -1406,4 +1406,39 @@ case("main-b: ⌥↑ on the selected second project makes it first, ⌥↑ on th
 	pick(b, "project /r/gamma")
 	alt(w, b, "down")
 	same(listedPaths(w), { "/r/alpha", "/r/beta", "/r/gamma" }, "⌥↓ on the last does nothing")
+end)
+
+case("main-b: an outage draws the cards in kv order, and ⌥↑ on a card moves the project it names", function(w)
+	local outages = {}
+	local KV = { "/r/gamma", "/r/alpha", "/r/beta" }
+	w.respond(function(call)
+		if table.find(call.argv, "--dry-run") then
+			return { status = 1, stdout = '{"error":"no preview here"}' }
+		end
+		if table.find(call.argv, "--outage") then
+			table.insert(outages, call)
+			local projects = {}
+			for i, a in call.argv do
+				if a == "--project" then
+					table.insert(projects, call.argv[i + 1])
+				end
+			end
+			-- tower --outage keeps --project's order; without it, every kept repo ranks alike, by name
+			local kv = #projects == 3 and projects[1] == KV[1] and projects[2] == KV[2] and projects[3] == KV[3]
+			return { status = 0, stdout = FIXTURES[if kv then "mainb-outage-kv" else "mainb-outage-abc"] }
+		end
+		return nil
+	end)
+	w.kv.set("projects", { { path = KV[1] }, { path = KV[2] }, { path = KV[3] } })
+	w.load("host")
+	local b = w.open(5)
+	w.flush()
+	w.exit(w.children[1], -1, "a stalled mount")
+	w.flush()
+	eq(#outages, 1, "outages asked")
+	has(b.text("main"), "stale", "the cards drawn stale")
+	same(projectRows(b), { "project /r/gamma", "project /r/alpha", "project /r/beta" }, "the outage's cards, in kv order")
+	pick(b, "project /r/beta")
+	alt(w, b, "up")
+	same(listedPaths(w), { "/r/gamma", "/r/beta", "/r/alpha" }, "kv projects: beta one place up")
 end)

@@ -2703,7 +2703,8 @@ export const tabName = (title, role, id, failed = false) => `${title || id} · $
 // A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
 // closed ones, of which those closed in the last doneDays (board.doneDays) are kept) and queue (roundhouse next --queue's answer)
 // -> rows in display order, each child right after its parent at depth + 1, to any depth; an issue whose parent isn't
-// among them (closed long ago, another project's) is top-level (depth 0). Siblings: open before closed, then the pick
+// among them (closed long ago, another project's) is top-level (depth 0), and so is one the walk never reaches (a parent
+// cycle: two issues each other's parent), each issue once. Siblings: open before closed, then the pick
 // order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
 // one), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, parent (its
 // id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed
@@ -2716,8 +2717,10 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays) {
 	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1])), why = new Map(queue.notReady.map((p) => [p.id, p.why]));
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
-	const rows = [];
+	const rows = [], reached = new Set();
 	const add = (i, depth) => {
+		if (reached.has(key(i))) return;
+		reached.add(key(i));
 		const m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", c = i.child_counts ?? { open: 0, total: 0 };
 		rows.push({ id: i.short_id, title: i.title ?? null, state: i.status, status: m["work.status"] ?? null,
 			attention: att && att !== "ok" ? { state: att, message: m["work.attention_msg"] ?? null } : null,
@@ -2728,6 +2731,7 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays) {
 		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1);
 	};
 	for (const i of kids.get(null) ?? []) add(i, 0);
+	for (const i of all.toSorted(order)) add(i, 0);
 	return rows;
 }
 

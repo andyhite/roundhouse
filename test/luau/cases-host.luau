@@ -291,7 +291,10 @@ case("an idle block starts no tower process and at most a quarter of the supervi
 	has(b.text("main"), "0/2", "the block's session count")
 	w.advance(10000 - w.now) -- the block's opening has settled
 	local from, writes, towers, spawned = supervise, #watcher.writes, #w.callsWith("tower"), #w.children
-	w.advance(60000) -- a minute
+	for _ = 1, 6 do -- a minute, the watcher answering each backstop's line
+		w.advance(10000)
+		w.say(watcher, FIXTURES["host-quiet"])
+	end
 	eq(#w.callsWith("tower") - towers, 0, "towers started in a minute")
 	eq(#w.children - spawned, 0, "watchers started in a minute")
 	eq(#watcher.writes - writes, 6, "the backstop's lines to the one watcher in a minute")
@@ -438,23 +441,33 @@ case("an answer carrying an info notice and an alert shows one toast at the aler
 	has(w.toasts[1].sub, "t5 · which product name?", "the toast's sub line")
 end)
 
-case("two open blocks run one dry run per loop and key; agents actions that change nothing ask the watcher nothing", function(w)
+case("a session start with no Slots panel open runs no dry run; open panels in two blocks run one per loop and key; agents actions that change nothing ask the watcher nothing", function(w)
 	local watcher = hostScene(w)
 	local b1, b2 = w.open(5), w.open(6)
 	w.say(watcher, FIXTURES["host-quiet"])
 	w.flush()
+	eq(#w.callsWith("--dry-run"), 0, "dry runs with no Slots panel open")
+	-- a session starts (the live key changes): still no panel open, no dry run
+	w.say(watcher, FIXTURES["host-busy"])
+	w.flush()
+	eq(#w.callsWith("--dry-run"), 0, "dry runs for a session start with no Slots panel open")
+	-- opening the panel runs it once; the second block opening it too runs none
+	b1.choose("main", "slots", "project " .. DIR)
+	w.flush()
 	local runs = w.callsWith("--dry-run")
-	eq(#runs, 1, "dry runs for two blocks")
+	eq(#runs, 1, "dry runs once the panel opens")
 	same({ table.unpack(runs[1].argv, 3) }, { "--dry-run", "--json" }, "the dry run's arguments")
 	eq(runs[1].cwd, DIR, "the dry run's directory")
 	eq(runs[1].timeout, 30000, "the dry run's timeout")
-	w.say(watcher, FIXTURES["host-quiet"])
-	eq(#w.callsWith("--dry-run"), 1, "dry runs for the same live key")
-	-- the loop's live key changes (a session starts): both blocks open, one more dry run
+	b2.choose("main", "slots", "project " .. DIR)
+	w.flush()
+	eq(#w.callsWith("--dry-run"), 1, "dry runs once the second block opens it")
 	w.say(watcher, FIXTURES["host-busy"])
+	eq(#w.callsWith("--dry-run"), 1, "dry runs for the same live key")
+	-- the loop's live key changes (the session ends): both panels open, one more dry run
+	w.say(watcher, FIXTURES["host-quiet"])
 	w.flush()
 	eq(#w.callsWith("--dry-run"), 2, "dry runs for the new key")
-
 	-- twenty `agents` actions with the agents as they were: no line of inputs
 	local quiet = #watcher.writes
 	for _ = 1, 20 do
@@ -498,6 +511,8 @@ end
 
 case("a roundhouse process that times out is reported as timed out: a control, a dry run, the Start panel's preview", function(w)
 	local b = nuXi(w)
+	eq(#w.callsWith("--dry-run"), 0, "dry runs before nu's Slots panel opens")
+	b.choose("main", "slots", "project /r/nu") -- its Slots panel shows the running loop's preview
 	local runs = w.callsWith("--dry-run")
 	eq(#runs, 1, "dry runs: nu's own preview")
 	eq(runs[1].cwd, "/r/nu", "nu's dry run's directory")
@@ -522,7 +537,6 @@ case("a roundhouse process that times out is reported as timed out: a control, a
 	w.advance(1)
 	has(card(b, "nu"), "roundhouse --pause timed out after 15 s", "nu's card after its pause's 15 s")
 	lacks(b.text("main"), "roundhouse --dry-run timed out", "nu's card before its dry run's 30 s")
-	b.choose("main", "slots", "project /r/nu") -- its Slots panel shows the running loop's preview
 	w.advance(15000)
 	local nu = card(b, "nu")
 	has(nu, "roundhouse --pause timed out after 15 s", "nu's card at 30 s")
@@ -568,4 +582,40 @@ case("a watcher that finds no bun (exit 127) starts no --outage, and starts agai
 	w.exit(w.children[5], 127)
 	has(b.text("main"), "roundhouse tower --watch exited 127", "the error with no stderr")
 	eq(outages, 1, "outages asked after the 127 with no stderr")
+end)
+
+case("a watcher silent for 3 backstop periods is killed, its exit draws the outage and the next one starts", function(w)
+	local outages = 0
+	local watcher = hostScene(w, {
+		respond = function(call)
+			if table.find(call.argv, "--outage") then
+				outages += 1
+				return { status = 0, stdout = FIXTURES["host-stale"] }
+			end
+			return nil
+		end,
+	})
+	local b = w.open(5)
+	w.say(watcher, FIXTURES["host-quiet"])
+	-- one that answers each backstop's line runs on
+	for _ = 1, 4 do
+		w.advance(10000)
+		w.say(watcher, FIXTURES["host-quiet"])
+	end
+	eq(rawget(watcher, "killed"), nil, "an answering watcher killed")
+	-- silent from here: three backstop periods aren't more than three
+	w.advance(30000)
+	eq(rawget(watcher, "killed"), nil, "the watcher killed after 3 silent backstop periods")
+	lacks(b.text("main"), "stale", "the block before the kill")
+	w.advance(10000)
+	yes(watcher.killed, "the watcher killed after 4 silent backstop periods")
+	eq(#w.children, 1, "watchers before its exit")
+	w.exit(watcher, -1)
+	w.flush()
+	eq(outages, 1, "outages asked for the killed watcher")
+	has(b.text("main"), "stale", "the block once it exits")
+	w.advance(1000)
+	eq(#w.children, 2, "watchers after the restart")
+	w.say(w.children[2], FIXTURES["host-quiet"])
+	lacks(b.text("main"), "stale", "the block once the new watcher answers")
 end)

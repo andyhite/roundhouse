@@ -144,7 +144,7 @@
 
 -- The tower watcher's periods here (see "the tower watcher" below), scaled down by the tests (test/tern-harness.js) as
 -- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers, and every AGENTS_MS when the window's kv
--- agents or asked changed (waiting is what they say); one that exits starts again
+-- agents or asked changed (waiting is what they say); one silent for 3 BACKSTOP_MS is killed. One that exits starts again
 -- RESTART_MS later, the delay doubling up to RESTART_MAX_MS while each exits before a usable answer.
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
 local BACKSTOP_MS = 10000 * SCALE
@@ -780,6 +780,7 @@ local spawnAt = 0 -- gen when it started: its answers with `at` 0 are for the in
 local restartIn = RESTART_MS -- the delay before the next start after an exit
 local restartTimer: any = nil
 local fresh = 0 -- usable answers drawn: an outage drawing that finishes after one is dropped
+local heard = 0 -- tern.now() of the watcher's last answer (or its start): the backstop kills one silent too long
 local startWatcher: () -> ()
 
 -- The watcher's inputs, as `tower` flags. The project list is what finds loops: no pane's working directory is passed.
@@ -864,6 +865,12 @@ local function failed(why: string, missing: boolean?)
 		table.insert(outageArgs, "--names")
 		table.insert(outageArgs, names)
 	end
+	-- the listed projects, in kv order: without them the outage ranks every kept repo alike, by name, and a drag or
+	-- ⌥↑/⌥↓ on a card drawn there would move a project by a place it doesn't hold in the list
+	for _, path in listed() do
+		table.insert(outageArgs, "--project")
+		table.insert(outageArgs, path)
+	end
 	local asked, _ = pcall(roundhouse, outageArgs, tern.plugin.dir, 10000, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		keep(if r.status == 0 and ok and type(data) == "table" then data else nil)
@@ -875,6 +882,7 @@ end
 
 -- One line the watcher printed: towerView's answer, drawn in every block.
 local function answer(line: string)
+	heard = tern.now()
 	local ok, data = pcall(tern.json.decode, line)
 	-- an answer without sections (null, a number, {}) or a projection that raises (a kv write) fails like an exit,
 	-- but the watcher runs on: its next answer is drawn as ever
@@ -947,7 +955,7 @@ function startWatcher()
 		end,
 	})
 	if ok then
-		watcher = child
+		watcher, heard = child, tern.now()
 	else
 		-- raised at the call (the program couldn't start, an argument list too long): no exit comes
 		local why = NO_BUN or errorLine(child) -- not its traceback
@@ -957,8 +965,14 @@ function startWatcher()
 end
 restartTimer = tern.timer(0, startWatcher)
 
+-- The backstop also notices a watcher alive but silent (a read blocked on a stalled mount, say): one with no answer for
+-- 3 backstop periods is killed, and its exit draws the outage and starts the next, as any exit does.
 local function backstop()
 	tern.timer(BACKSTOP_MS, backstop) -- first, so nothing below can end it
+	if watcher and tern.now() - heard > 3 * BACKSTOP_MS then
+		pcall(watcher.kill, watcher)
+		return
+	end
 	pollNow()
 end
 tern.timer(BACKSTOP_MS, backstop)
@@ -1504,14 +1518,25 @@ local function previewSoon(state: any, cx: BlockCx, dir: string)
 	end)
 end
 
--- Each running loop's preview (towerView's live), one per loop for every open block: its dry run at the loop's own
--- slots (the dry run reads them from its lock), rerun whenever live.key changes: a slot change, Pause or Resume, a
--- session starting or ending. publish runs it only while a block is open. An answer only replaces lives[dir] and
--- redraws the blocks: the selection, drafts and the rest of the screen stay as they are.
+-- Each running loop's preview (towerView's live), one per loop while some open block shows its Slots panel (livePanel,
+-- state.slotsOpen): its dry run at the loop's own slots (the dry run reads them from its lock), rerun whenever live.key
+-- changes: a slot change, Pause or Resume, a session starting or ending. A loop no open panel shows runs none (the dry
+-- run runs admission over kata, and may start the omp gateway); opening one runs it (see the card's "slots" action).
+-- An answer only replaces lives[dir] and redraws the blocks: the selection, drafts and the rest of the screen stay as
+-- they are.
+local function slotsShown(dir: string): boolean
+	for _, state in blocks do
+		if state.slotsOpen[dir] then
+			return true
+		end
+	end
+	return false
+end
+
 function refreshLives(data: any)
 	local shown = {}
 	for _, s in (if data then data.sections else {}) do
-		if s.live then
+		if s.live and slotsShown(s.dir) then
 			local dir, lv = s.dir, lives[s.dir] or { seq = 0 }
 			shown[dir], lives[dir] = true, lv
 			if lv.key ~= s.live.key then
@@ -4881,7 +4906,11 @@ tern.block.define("loops", {
 				enter(state, s.dir)
 				state.railFocus = false
 			elseif ev.act == "slots" then
+				if not slotsShown(s.dir) then
+					lives[s.dir] = nil -- followed by no panel until now: its preview runs afresh
+				end
 				state.slotsOpen[s.dir] = true
+				refreshLives(latest.data)
 			elseif ev.act == "rename" then
 				Names.open(state, cx, s)
 			elseif ev.act == "remove" then

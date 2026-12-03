@@ -31,6 +31,11 @@ export function fixtures() {
 	out["mainb-status"] = view([alpha(), beta(), gamma]);
 	out["mainb-status-beta2"] = view([alpha(), beta(run("b2", "Another", { start: NOW })), gamma]);
 	out["mainb-status-stale"] = view([alpha({ status: null, last: { at: NOW - 30_000, status: alphaStatus }, error: "roundhouse status failed: runs is not a directory" }), beta(run("b2", "Another", { start: NOW })), gamma]);
+	// ---- an outage: the kept snapshots drawn stale, in kv order (gamma, alpha, beta; what `tower --outage` answers with
+	// --project for each) or by name (its answer without --project)
+	const kept = (name) => repo(name, { status: null, last: { at: NOW - 30_000, status: idle() }, error: "tower down" });
+	out["mainb-outage-kv"] = view([kept("gamma"), kept("alpha"), kept("beta")], "tower down");
+	out["mainb-outage-abc"] = view([kept("alpha"), kept("beta"), kept("gamma")], "tower down");
 
 	// ---- Add project: nothing listed; then sigma and rho listed and stopped
 	out["mainb-empty"] = view([]);

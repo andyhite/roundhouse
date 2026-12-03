@@ -2201,6 +2201,13 @@ test("a stopped, set-up project's issues come as a tree with each open one's pla
 	expect(row("blk").why).toBe("blocked by bby");
 });
 
+test("two issues that parent each other both appear in the issues, once each, the first at depth 0", async () => {
+	const r = root();
+	const a = await setUp(r, "alpha", [kataIssue("aa", { parent: "bb" }), kataIssue("bb", { parent: "aa" }), kataIssue("cc")]);
+	const rows = (await tower(a.dir)).sections[0].issues;
+	expect(rows.map((i) => [i.id, i.depth])).toEqual([["cc", 0], ["aa", 0], ["bb", 1]]);
+});
+
 test("200 issues with 5 kB bodies keep the answer under 200 kB", async () => {
 	const r = root(), body = "x".repeat(5_000);
 	const a = await setUp(r, "alpha", Array.from({ length: 200 }, (_, n) => kataIssue(`i${n}`, { body })));
