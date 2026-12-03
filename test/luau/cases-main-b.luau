@@ -697,11 +697,11 @@ end)
 
 -- ---- the columns the tables declare
 
-case("main-b: Sessions' agent rows, running and recent, carry their texts whole whatever a poll brings; a selection or a row going changes none of that", function(w)
+case("main-b: Sessions' cards, running and recent, carry their texts whole whatever a poll brings; a selection or a row going changes none of that", function(w)
 	local dir = "/r/columns"
 	local b, watcher = scene(w, { dir }, "mainb-columns-p0")
 	open(b, dir)
-	-- each session is a row of fixed columns carrying its whole texts, for Tern to cut with an ellipsis as it fits
+	-- each session is a card carrying its whole texts, for Tern to cut with an ellipsis as it fits
 	answer(w, watcher, "mainb-columns-p1")
 	local rows = fake.sessionRows(b.view().main)
 	local agent = rows[1]
@@ -715,7 +715,9 @@ case("main-b: Sessions' agent rows, running and recent, carry their texts whole 
 	local finished = rows[#rows]
 	same({ finished.p.key, finished.p.name, finished.p.status, finished.p.badges[2].text }, { "done d1d", "d1", "done", "to review" }, "the finished row")
 	yes(#finished.p.model > 60 and #finished.p.task > 60, "its long model and title come whole")
-	same(finished.cols, agent.cols, "the finished row has the running row's columns")
+	same(agent.cols, { "glyph", "id", "role", "task", "model", "age" }, "the running card's head: its meta (the model and age it has) after the title")
+	same(finished.cols, { "glyph", "id", "role", "state", "task", "model" }, "the finished card's: its outcome badge as well, and nothing for the meta it has no value for")
+	same({ agent.cols2, finished.cols2 }, { { "text" }, { "text" } }, "both keep a second line")
 	-- selecting a row opens its sheet; its row going takes the sheet
 	answer(w, watcher, "mainb-columns-p3")
 	b.event({ ev = "action", act = "row", value = "run c1r" })

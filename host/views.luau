@@ -286,24 +286,27 @@ local function emptyLine(state: any, id: string): string?
 	return nil
 end
 
--- A project's Sessions: each of its rows as a session row (sessionRow, below), each free slot an idle row (a
+-- A project's Sessions: each of its rows as a session card (sessionRow, below), each free slot an idle card (a
 -- placeholder), then the project's held-back issues as one muted line (towerView's held, when any); under them a Recent
 -- head with its count and the page shown of the project's latest finished sessions (towerView's recent), each a session
--- row of the same columns, then the range pager. A click on a row selects it (`row`), a double-click shows its tab
+-- card of the same look, then the range pager. A click on a card selects it (`row`), a double-click shows its tab
 -- (`open-row`), a right-click offers towerView's menu for it (`rowmenu`, as a table row's), and the selected one draws as
--- such (styles.css, its role). A disabled row (idle slots, a merge) takes none, its tooltip towerView's. The selected
+-- such (styles.css, its role). A disabled card (idle slots, a merge) takes none, its tooltip towerView's. The selected
 -- row's session opens in the sheet; any other card stacks under the list (beside).
 local function menuLabel(name: string): string
 	local words = string.gsub(name, "%-", " ")
 	return string.upper(string.sub(words, 1, 1)) .. string.sub(words, 2)
 end
--- One row of a project's Sessions, from towerView's row r (its agent props, and cols: role and state badges and the
--- second line): line one is glyph, issue id, role, state, title (the rest of the width, cut with an ellipsis), model,
--- tool count, cost and age (counting on while it runs, frozen once it ended); line two, always there so every row is as
--- tall, starts under the title: the tool a plain working session runs (name, target and its own timer under the age),
--- else towerView's text (muted; "Working…", a state's meaning, a reason, or nothing). click is its click action. With
--- card (an Overview card's rows, click showing it on its page) it is Tern's `agent` row of r's agent props instead.
-local function sessionRow(state: any, r: any, click: string, card: boolean?): any
+-- One session of a project's Sessions as a card (a col styles.css draws as one), from towerView's row r (its agent
+-- props, and cols: role and state badges and the second line). Its head line is glyph, issue id, role, state, title (the
+-- rest of the width, cut with an ellipsis), then its meta at the right: model, tool count, cost and age (counting on
+-- while it runs, frozen once it ended). Each part is as wide as its own content, and one with nothing to show is left
+-- out; only the title grows, and the model is cut only once the title has no room left. Line two, always there so every
+-- card is as tall, starts at the card's content edge: the tool a plain working session runs (name and target, its own
+-- timer at the right), else towerView's text (muted; "Working…", a state's meaning, a reason, or nothing). click is its
+-- click action. With plain (an Overview card's rows, click showing it on its page) it is Tern's `agent` row of r's agent
+-- props instead, no card.
+local function sessionRow(state: any, r: any, click: string, plain: boolean?): any
 	local props: any = { key = r.id, role = "roundhouse.slot" }
 	if r.disabled then
 		props.title = if type(r.disabled) == "string" then r.disabled else nil
@@ -316,7 +319,7 @@ local function sessionRow(state: any, r: any, click: string, card: boolean?): an
 		props.role = if r.id == state.sel then "roundhouse.picked" else "roundhouse.row"
 	end
 	local a, c = r.agent or { name = r.id, status = "pending" }, r.cols or {}
-	if card then
+	if plain then
 		local p = table.clone(a)
 		for k, v in props do
 			p[k] = v
@@ -329,16 +332,8 @@ local function sessionRow(state: any, r: any, click: string, card: boolean?): an
 	local function str(s: any): string
 		return if type(s) == "string" then s else ""
 	end
-	-- A column: a node whose key styles.css gives a fixed width (`c-<name>`), the same in every row and on both lines, so
-	-- a part sits at the same x down the list; a blank one holds its place (Tern drops an empty node's room).
-	local function column(name: string, child: any?): any
-		if child == nil then
-			return tern.ui.node("text", { key = "c-" .. name, spans = { tern.ui.span(NBSP) } })
-		end
-		return tern.ui.node("row", { key = "c-" .. name }, { child })
-	end
 	local function cellText(name: string, spans: any, extra: any?): any
-		local p: any = { key = "c-" .. name, spans = spans, truncate = "end" }
+		local p: any = { key = name, spans = spans, truncate = "end" }
 		for k, v in extra or {} do
 			p[k] = v
 		end
@@ -351,41 +346,54 @@ local function sessionRow(state: any, r: any, click: string, card: boolean?): an
 	if a.status == "running" then
 		glyph.fx = "pulse"
 	end
-	local function badge(b: any?): any?
-		return if b then tern.ui.node("badge", { key = "b", text = b.text, tone = b.tone }) else nil
+	local function badge(name: string, b: any?): any?
+		return if b then tern.ui.node("badge", { key = name, text = b.text, tone = b.tone }) else nil
 	end
 	local timer = nil
 	if type(stats.age) == "number" and (a.status == "running" or a.status == "pending") then
-		timer = tern.ui.node("elapsed", { key = "t", age = stats.age })
+		timer = tern.ui.node("row", { key = "age" }, { tern.ui.node("elapsed", { key = "t", age = stats.age }) })
 	elseif type(stats.took or stats.age) == "number" then
-		timer = tern.ui.node("elapsed", { key = "t", stopped = stats.took or stats.age })
+		timer = tern.ui.node("row", { key = "age" }, { tern.ui.node("elapsed", { key = "t", stopped = stats.took or stats.age }) })
 	end
 	local model = if type(a.model) == "string" then a.model else nil
 	local short = if model then string.match(model, "[^/]+$") else nil
 	local cost = stats.cost
-	local head = {
+	local head: { any } = {
 		cellText("glyph", { glyph }, { aria = str(a.status) }),
 		cellText("id", { tern.ui.span(str(a.name), "strong mono") }),
-		column("role", badge(c.role)),
-		column("state", badge(c.state)),
-		cellText("task", { tern.ui.span(str(a.task)) }),
-		if short then cellText("model", { tern.ui.span(short, "muted") }, { title = if short ~= model then model else nil }) else column("model"),
-		if type(stats.tools) == "number" and stats.tools > 0 then cellText("tools", { tern.ui.span("\u{F0AD}", "icon muted"), tern.ui.span(tostring(stats.tools), "muted mono") }) else column("tools"),
-		if type(cost) == "number" and cost > 0 then cellText("cost", { tern.ui.span(if cost < 0.01 then "<$0.01" else string.format("$%.2f", cost), "mono") }) else column("cost"),
-		column("age", timer),
 	}
+	local function add(n: any?)
+		if n then
+			table.insert(head, n)
+		end
+	end
+	add(badge("role", c.role))
+	add(badge("state", c.state))
+	add(cellText("task", { tern.ui.span(str(a.task)) }))
+	if short then
+		add(cellText("model", { tern.ui.span(short, "muted") }, { title = if short ~= model then model else nil }))
+	end
+	if type(stats.tools) == "number" and stats.tools > 0 then
+		add(cellText("tools", { tern.ui.span("\u{F0AD}", "icon muted"), tern.ui.span(tostring(stats.tools), "muted mono") }))
+	end
+	if type(cost) == "number" and cost > 0 then
+		add(cellText("cost", { tern.ui.span(if cost < 0.01 then "<$0.01" else string.format("$%.2f", cost), "mono") }))
+	end
+	add(timer)
 	local line = c.line or {}
-	-- line two has every column line one has, blank but the title's and the age's, so a narrow pane cuts both alike
 	local tool = if type(line.tool) == "table" then line.tool else nil
-	local lineText = if tool then "" else str(line.text)
-	local intent = tern.ui.span(if tool and tool.intent then "  " .. tool.intent else "", "muted")
-	intent.fx = "shimmer"
-	local now = {
-		column("glyph"), column("id"), column("role"), column("state"),
-		if tool then cellText("task", { tern.ui.span(str(tool.name)), intent }) else cellText("task", { tern.ui.span(if lineText ~= "" then lineText else NBSP, "muted") }),
-		column("model"), column("tools"), column("cost"),
-		column("age", if tool and type(tool.age) == "number" then tern.ui.node("elapsed", { key = "t", age = tool.age }) else nil),
-	}
+	local now: { any }
+	if tool then
+		local intent = tern.ui.span(if tool.intent then "  " .. tool.intent else "", "muted")
+		intent.fx = "shimmer"
+		now = { cellText("text", { tern.ui.span(str(tool.name)), intent }) }
+		if type(tool.age) == "number" then
+			table.insert(now, tern.ui.node("row", { key = "age" }, { tern.ui.node("elapsed", { key = "t", age = tool.age }) }))
+		end
+	else
+		local text = str(line.text)
+		now = { cellText("text", { tern.ui.span(if text ~= "" then text else NBSP, "muted") }) }
+	end
 	return tern.ui.node("col", props, {
 		tern.ui.node("row", { key = "head", gap = "sm" }, head),
 		tern.ui.node("row", { key = "now", gap = "sm" }, now),
@@ -409,12 +417,12 @@ local function sessionsView(state: any, asking: any): any
 		table.insert(done, tern.ui.text(tern.ui.span(state.data.recent.empty, "muted")))
 	end
 	local _, p = pagesOf(state)
-	local pane = { tern.ui.node("col", { key = "agents" }, list) }
+	local pane = { tern.ui.node("col", { key = "agents", gap = "xs" }, list) }
 	if type(scoped.held) == "string" then
 		table.insert(pane, keyed(tern.ui.text(tern.ui.span(scoped.held, "muted")), "held"))
 	end
 	table.insert(pane, keyed(tern.ui.rule({ tern.ui.span("Recent "), tern.ui.span(tostring(total), "muted") }), "recent-head"))
-	table.insert(pane, tern.ui.node("col", { key = "recent" }, done))
+	table.insert(pane, tern.ui.node("col", { key = "recent", gap = "xs" }, done))
 	if total > 0 then
 		table.insert(pane, pager(p, total, state.data.recent.size, "sessions"))
 	end

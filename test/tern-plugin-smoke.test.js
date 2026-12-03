@@ -47,8 +47,8 @@ const regions = () => {
 		issuesHead: byId("main.frame.page.issues.head"), issuesList: byId("main.frame.page.issues.list"), boardCols: byId("main.frame.page.board.cols") };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
-// The Sessions page's rows (host.luau's sessionRow, running and finished), from the full tree: each a column of two
-// lines of nine cells.
+// The Sessions page's cards (host.luau's sessionRow, running and finished), from the full tree: each a column of two
+// lines, its parts side by side in each.
 const sessionRows = () => {
 	const { main } = regions(), all = [];
 	const walk = (n) => { all.push(n); (n.children ?? []).forEach(walk); };
@@ -56,31 +56,40 @@ const sessionRows = () => {
 	const hits = ctl("tree", "[data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']").nodes;
 	return hits.map((h) => all.find((n) => n.class === h.class && String(n.rect) === String(h.rect))).filter((n) => n && classed(n, "sf-col"));
 };
-// Each row wholly inside the main region, its cells side by side in it, none overlapping the next; every row's cells at
-// the same x and the rows the same height; the second line's title cell at the first's x.
-const rowFaults = () => {
+// A card's head-line parts by name: its title (the first part after the glyph, id and badges) and its model (the one
+// reading `<name>:high`).
+const cardParts = (r) => {
+	const cells = r.children?.[0]?.children ?? [];
+	return { title: cells.slice(2).find((c) => !classed(c, "sf-badge")), model: cells.find((c) => /:high$/.test(textOf(c))) };
+};
+// The width each model name takes when nothing cuts it (the ordinary width's), to tell a cut one at a narrower width.
+const naturalModel = {};
+// Each card wholly inside the main region, its parts inside it and none overlapping the next on their line; the cards
+// all the same height; the second line starting at the card's content edge, at the first line's x; the model name whole
+// whenever the card has the room (the ordinary width) and cut only once the title is down to its minimum, 64 px.
+const rowFaults = (width) => {
 	const { main } = regions(), out = [], rows = sessionRows();
 	const right = (c) => c.rect[0] + c.rect[2];
 	for (const r of rows) {
-		if (!inside(r.rect, main.rect)) out.push(`session row at ${r.rect} outside ${main.rect}`);
+		if (!inside(r.rect, main.rect)) out.push(`session card at ${r.rect} outside ${main.rect}`);
 		const [head, now] = r.children ?? [];
+		if (!head || !now) { out.push(`a card of ${r.children?.length ?? 0} lines: ${textOf(r)}`); continue; }
 		for (const line of [head, now]) {
-			const cells = line?.children ?? [];
-			if (cells.length !== 9) out.push(`a line of ${cells.length} cells in ${textOf(r)}`);
+			const cells = line.children ?? [];
 			cells.forEach((c, i) => {
-				if (!inside(c.rect, r.rect)) out.push(`${textOf(c) || c.class} at ${c.rect} outside its row ${r.rect}`);
-				if (i && right(cells[i - 1]) > c.rect[0] + 0.5) out.push(`${textOf(cells[i - 1]) || "a cell"} overlaps the next in ${textOf(r)}`);
+				if (!inside(c.rect, r.rect)) out.push(`${textOf(c) || c.class} at ${c.rect} outside its card ${r.rect}`);
+				if (i && right(cells[i - 1]) > c.rect[0] + 0.5) out.push(`${textOf(cells[i - 1]) || "a part"} overlaps the next in ${textOf(r)}`);
 			});
 		}
-		if (head && now && Math.abs(head.children[4].rect[0] - now.children[4].rect[0]) > 0.5) out.push(`${textOf(r)}: its second line starts at ${now.children[4].rect[0]}, its title at ${head.children[4].rect[0]}`);
+		if (Math.abs(head.children[0].rect[0] - now.children[0].rect[0]) > 0.5) out.push(`${textOf(r)}: its second line starts at ${now.children[0].rect[0]}, its first at ${head.children[0].rect[0]}`);
+		const { title, model } = cardParts(r);
+		if (!title || !model) { out.push(`${textOf(r)}: no title or no model part`); continue; }
+		const name = textOf(model);
+		if (width === "ordinary") naturalModel[name] = model.rect[2];
+		else if (naturalModel[name] !== undefined && model.rect[2] < naturalModel[name] - 0.5 && title.rect[2] > 64.5) out.push(`${textOf(r)}: its model is cut (${model.rect[2]} of ${naturalModel[name]} px) while its title still has ${title.rect[2]} px`);
 	}
 	const [first] = rows;
-	for (const r of rows.slice(1)) {
-		if (Math.abs(r.rect[3] - first.rect[3]) > 0.5) out.push(`${textOf(r)} is ${r.rect[3]} tall, ${textOf(first)} ${first.rect[3]}`);
-		r.children[0].children.forEach((c, i) => {
-			if (Math.abs(c.rect[0] - first.children[0].children[i].rect[0]) > 0.5) out.push(`${textOf(r)}: column ${i} at x ${c.rect[0]}, not ${first.children[0].children[i].rect[0]}`);
-		});
-	}
+	for (const r of rows.slice(1)) if (Math.abs(r.rect[3] - first.rect[3]) > 0.5) out.push(`${textOf(r)} is ${r.rect[3]} tall, ${textOf(first)} ${first.rect[3]}`);
 	return out;
 };
 // The Issues tab's elements with data-role role (host.luau's issuesView: an issue's row, its children's col, its badge's
@@ -201,9 +210,9 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	rmSync(join(g.dir, ".roundhouse.json")); // gamma isn't set up: its card offers Set up
 	owner(a, 2);
 	board(a, {});
-	running(a, { runId: "a1", id: "a1", title: "Alpha at work" });
+	running(a, { runId: "a1", id: "a1", title: "Alpha at work", model: "anthropic/claude-sonnet-5-5:high" });
 	// three finished sessions, newest first: crashed, sent back, landed
-	const finished = (id, role, title, start, end, over) => ({ runId: `${id}r`, id, role, title, start: new Date(Date.now() - start * 60_000).toISOString(), end: new Date(Date.now() - end * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: { cost: 0.5 },
+	const finished = (id, role, title, start, end, over) => ({ runId: `${id}r`, id, role, title, model: "openai-codex/gpt-6-astra:high", start: new Date(Date.now() - start * 60_000).toISOString(), end: new Date(Date.now() - end * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: { cost: 0.5 },
 		handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, ...over });
 	a.put("log.jsonl", [
 		finished("a7", "evaluator", "Landed docs fix", 90, 75, { status: "closed", landed: true, omp: { cost: 1.25 }, publish: { push: "pushed" } }),
@@ -333,7 +342,16 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				const text = textOf(regions().main);
 				for (const t of ["Alpha at work", "Recent", "Landed docs fix", "Sent back parser change", "Crashed lexer rewrite", "closed", "sent back", "failed"]) expect(text).toContain(t);
 				expect(sessionRows().length).toBe(4); // a1 and the three finished
-				seen.push(...rowFaults().map((c) => `${name}: ${c}`));
+				seen.push(...rowFaults(width).map((c) => `${name}: ${c}`));
+				// squeezed far past the narrow width, the title gives way first and the model only after it
+				if (width === "narrow") {
+					ctl("resize", "560", "800");
+					await until("the cards drawn at 560 px", () => (ctl("wait", "300"), sessionRows().length === 4 && sessionRows()[0].rect[2] < 560), 10_000);
+					shot(`${name}-squeezed`);
+					seen.push(...rowFaults("squeezed").map((c) => `${name}-squeezed: ${c}`));
+					ctl("resize", ...size);
+					await until("the cards drawn at the narrow width again", () => (ctl("wait", "300"), sessionRows().length === 4 && sessionRows()[0].rect[2] > 700), 10_000);
+				}
 			}
 			// the inbox: the question, the proposal, then the mirror, selected beside the list, each shot
 			if (view === "Needs you") {

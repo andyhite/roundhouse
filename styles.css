@@ -157,31 +157,38 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent {
 	align-self: stretch;
 }
-/* a project's Sessions (host.luau's sessionRow): two lines of columns, each column (`c-<name>`) as wide in every row
-   and on both lines, so each part sits at the same x down the list and line two starts under the title; the title
-   takes what's left. A narrow pane takes room from the state and model columns first, alike in every row. */
+/* a project's Sessions (host.luau's sessionRow): one card per session, two lines. Nothing in a card has a width
+   reserved: each part is as wide as its own content, the title (`task`) takes what's left, and in a narrow card the model
+   is the last to be cut, once the title is down to its minimum. A free slot (`roundhouse.slot`) is a muted, dashed
+   placeholder; every card has the same border so all are as tall. */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-col:is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) {
 	align-self: stretch;
-	padding: 6px 4px;
-	margin: 0 -4px;
-	border-radius: 6px;
+	padding: 6px 10px;
+	border: 1px solid var(--l1);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--fg, currentColor) 3%, transparent);
 	gap: 2px;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col:is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row {
-	align-self: stretch;
-}
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col:is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) + .sf-col:is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) {
-	box-shadow: inset 0 1px 0 var(--l1);
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role='roundhouse.slot'] {
+	border-style: dashed;
+	background: transparent;
+	opacity: 0.6;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-col:is([data-role='roundhouse.row'], [data-role='roundhouse.picked']),
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent:is([data-role='roundhouse.row'], [data-role='roundhouse.picked']) > .sf-agent-row {
 	cursor: pointer;
-	border-radius: 6px;
+	border-radius: 8px;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role='roundhouse.picked'],
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role='roundhouse.picked'] {
+	background: var(--sf-sel, color-mix(in srgb, var(--accent) 12%, transparent));
+	border-color: var(--accent);
+}
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-agent[data-role='roundhouse.picked'] > .sf-agent-row {
 	background: var(--sf-sel, color-mix(in srgb, var(--accent) 12%, transparent));
 	box-shadow: inset 2px 0 0 var(--accent);
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-col:is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row {
+	align-self: stretch;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id] {
 	flex: none;
@@ -190,28 +197,22 @@
 	white-space: nowrap;
 	font-size: 13px;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-glyph'] { width: 14px; text-align: center; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-id'] { width: 56px; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-role'] { width: 72px; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-state'] { flex: 0 1 128px; min-width: 72px; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-task'] { flex: 1 1 0; min-width: 96px; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-model'] { flex: 0 1 120px; min-width: 0; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-tools'] { width: 40px; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-cost'] { width: 52px; text-align: right; }
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id$='.c-age'] { width: 64px; justify-content: flex-end; text-align: right; }
-/* the second line: smaller, the same columns as the first */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id][data-id$='.task'] { flex: 1 1 0; min-width: 64px; }
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id][data-id$='.model'] { flex: 0 1 auto; min-width: 0; }
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id][data-id$='.age'] { justify-content: flex-end; text-align: right; }
+/* the second line: smaller; its text takes the width (cut with an ellipsis), its timer sits at the card's right */
 .sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row[data-id$='.now'] > [data-id] {
 	font-size: 12px;
 	min-height: 16px;
 }
-/* a badge in a column ends in an ellipsis rather than spilling into the next */
-.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > [data-id] > .sf-badge {
-	display: inline-block;
-	max-width: 100%;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row[data-id$='.now'] > [data-id$='.text'] {
+	flex: 1 1 0;
+	min-width: 0;
+}
+/* a badge in a card keeps its own height and never wraps */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row > .sf-badge {
 	line-height: 18px;
+	white-space: nowrap;
 }
 /* the rail (or the narrow block's dropdown) while it holds the keys (Esc from the page): its entry ringed */
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.rail-focused'] .sf-item.sel {

@@ -171,9 +171,9 @@ case("rail: a block narrower than 140 columns has the dropdown first and no rail
 	eq(find(b.view().main, "select", "jump"), nil, "no dropdown")
 end)
 
--- ---------------------------------------------------------------- Sessions as agent rows
+-- ---------------------------------------------------------------- Sessions as cards
 
-case("rail: a project's Sessions are rows of fixed columns (issue id, role and state badges, title, model, cost and age) over a second line; an idle slot is a row with no actions", function(w)
+case("rail: a project's Sessions are a card each (issue id, role and state badges, title, model, tool count, cost and age) over a second line; an idle slot is a card with no actions", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)
 	local list = find(page(b), "col", "agents")
@@ -189,6 +189,8 @@ case("rail: a project's Sessions are rows of fixed columns (issue id, role and s
 	same(badgeTexts(a2), { "evaluator" }, "a2 works: its role alone")
 	eq(a1.p.line, "waiting for an answer", "a1's second line: its state's own text, never Working…")
 	same({ a2.p.tool.name, a2.p.tool.intent, a2.p.tool.age }, { "bash", "bun test test/loop.test.js", 8000 }, "a2's second line: the tool it runs")
+	same(byName.a2.cols, { "glyph", "id", "role", "task", "model", "tools", "cost", "age" }, "a2's card: glyph, id, role badge, title, then model, tool count, cost and age, each as wide as it is")
+	same(byName.a2.cols2, { "text", "age" }, "its second line: the tool at the card's edge, its timer at the right")
 	eq(a1.p.key, "run r1", "the key is the row's id")
 	eq(a1.p.actions.click, "row=run r1", "click")
 	eq(a1.p.actions.dblclick, "open-row=run r1", "double-click")
@@ -224,6 +226,7 @@ case("rail: a session row on a project's card in the Overview shows its current 
 	local row = find(find(b.view().main, "card", "project " .. ALPHA), "agent", "run r2")
 	same({ row.p.tool.name, row.p.tool.intent, row.p.tool.age, row.p.stats.tools }, { "bash", "bun test test/loop.test.js", 8000, 7 }, "a2's tool line and its tool count")
 	eq(find(find(b.view().main, "card", "project " .. ALPHA), "agent", "run r1").p.tool, nil, "a1, with no transcript read, has no tool line")
+	eq(#fake.sessionRows(find(b.view().main, "card", "project " .. ALPHA)), 0, "the Overview's rows are Tern's agent rows, no card each")
 	b.event({ ev = "action", act = "go-row", value = "run r2" })
 	eq(shown(b), ALPHA, "its project's page")
 	local sheet = sheetOf(b)

@@ -19,9 +19,9 @@
 --   argument, or window.luau's Go to project):
 --   its name, state badge, path and freshness, its own buttons at the right, its stats strip (towerView's section page),
 --   then its tabs, each with only that project's rows (towerView's views and scoped lists): Sessions, its sessions,
---   idle slots, waits and blocked runs as rows of fixed columns over a second line (sessionRow), its held-back issues
---   as one muted line, then under a Recent head and its count the project's latest finished sessions as rows of the
---   same columns (towerView's recent: an outcome badge, how long each ran, its cost, when it ended; a range pager under
+--   idle slots, waits and blocked runs as a card each, a head line over a second line (sessionRow), its held-back issues
+--   as one muted line, then under a Recent head and its count the project's latest finished sessions as cards of the
+--   same look (towerView's recent: an outcome badge, how long each ran, its cost, when it ended; a range pager under
 --   them); Needs you, its own inbox; Issues, its head row (the filter field, the
 --   sort: Queue, Priority, Updated, Created; the status: All or one; closed issues: Hide or Last <doneDays> days, none with 0), then the
 --   project's issues as a tree, each child's node nested in its parent's (towerView's scoped issues: Queue numbers

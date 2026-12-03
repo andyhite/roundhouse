@@ -384,14 +384,15 @@ local function allWithIds(node: any, id: string, kind: string, out: { any }): { 
 end
 M.allWithIds = allWithIds
 
--- A project's Sessions rows under `node` (host.luau's sessionRow: a col of two rows of `c-<name>` cells), in tree order,
--- each read back as { id, k = "session", cols, p }: cols the first line's cell names in order, the second's in
--- cols2; p the row's own props (key, role, actions, title) plus what its cells show: status (the glyph's aria), name,
--- task, badges ({ text, tone } of the role and state columns), model (its tooltip when cut short, else its text),
--- stats (tools and cost as numbers, the timer's age or took), and its second line: tool ({ name, intent, age }) or line.
+-- A project's Sessions cards under `node` (host.luau's sessionRow: a col of a head row and a second line "now", each
+-- holding keyed cells), in tree order, each read back as { id, k = "session", cols, cols2, p }: cols the head line's cell
+-- keys in order, cols2 the second line's; p the card's own props (key, role, actions, title) plus what its cells show:
+-- status (the glyph's aria), name, task, badges ({ text, tone } of the role and state, when present), model (its tooltip
+-- when cut short, else its text; nil when absent), stats (tools and cost as numbers, the timer's age or took), and its
+-- second line: tool ({ name, intent, age }) or line.
 local function cellOf(row: any, name: string): any?
 	for _, c in row.c or {} do
-		if c.p and c.p.key == "c-" .. name then
+		if c.p and c.p.key == name then
 			return c
 		end
 	end
@@ -410,41 +411,41 @@ local function sessionRows(node: any, out: { any }?): { any }
 		return rows
 	end
 	local head = node.k == "col" and node.c and node.c[1]
-	if head and head.k == "row" and head.p and head.p.key == "head" and head.c and head.c[1] and head.c[1].p.key == "c-glyph" then
+	if head and head.k == "row" and head.p and head.p.key == "head" and head.c and head.c[1] and head.c[1].p.key == "glyph" then
 		local now = node.c[2]
 		local p: any = { key = node.p.key, role = node.p.role, actions = node.p.actions, title = node.p.title, badges = {}, stats = {} }
 		local cols, cols2 = {}, {}
 		for _, c in head.c do
-			table.insert(cols, string.sub(c.p.key, 3))
+			table.insert(cols, c.p.key)
 		end
 		for _, c in now.c do
-			table.insert(cols2, string.sub(c.p.key, 3))
+			table.insert(cols2, c.p.key)
 		end
 		p.status = cellOf(head, "glyph").p.aria
 		p.name, p.task = spansText(cellOf(head, "id")), spansText(cellOf(head, "task"))
 		for _, name in { "role", "state" } do
 			local c = cellOf(head, name)
-			if c.k == "row" then
-				table.insert(p.badges, { text = c.c[1].p.text, tone = c.c[1].p.tone })
+			if c then
+				table.insert(p.badges, { text = c.p.text, tone = c.p.tone })
 			end
 		end
 		local model = cellOf(head, "model")
-		p.model = if model.p.title then model.p.title elseif model.p.truncate then spansText(model) else nil
+		p.model = if not model then nil elseif model.p.title then model.p.title else spansText(model)
 		local tools, cost = cellOf(head, "tools"), cellOf(head, "cost")
-		p.stats.tools = if tools.p.truncate then tonumber((tools.p.spans[2] :: any).t) else nil
+		p.stats.tools = if tools then tonumber((tools.p.spans[2] :: any).t) else nil
 		local c = spansText(cost)
 		p.stats.cost = if string.sub(c, 1, 1) == "$" then tonumber(string.sub(c, 2)) elseif c == "<$0.01" then 0.001 else nil
 		local age = cellOf(head, "age")
-		if age.k == "row" then
+		if age then
 			p.stats.age, p.stats.took = age.c[1].p.age, age.c[1].p.stopped
 		end
 		local nowAge = cellOf(now, "age")
-		local nowTask = cellOf(now, "task")
-		if nowAge.k == "row" or #nowTask.p.spans == 2 then
-			local intent = (nowTask.p.spans[2] :: any).t
-			p.tool = { name = (nowTask.p.spans[1] :: any).t, intent = if intent ~= "" then string.sub(intent, 3) else nil, age = if nowAge.k == "row" then nowAge.c[1].p.age else nil }
+		local nowText = cellOf(now, "text")
+		if nowAge or #nowText.p.spans == 2 then
+			local intent = (nowText.p.spans[2] :: any).t
+			p.tool = { name = (nowText.p.spans[1] :: any).t, intent = if intent ~= "" then string.sub(intent, 3) else nil, age = if nowAge then nowAge.c[1].p.age else nil }
 		else
-			local t = spansText(nowTask)
+			local t = spansText(nowText)
 			p.line = if t == "\u{A0}" then "" else t
 		end
 		table.insert(rows, { id = node.p.key, k = "session", cols = cols, cols2 = cols2, p = p })

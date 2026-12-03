@@ -477,7 +477,7 @@ end)
 
 -- ---- alpha's Project mode: Sessions
 
-case("alpha's Project mode lists its sessions as agent rows, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are two rows", function(w)
+case("alpha's Project mode lists its sessions as cards, the ones that need you first, an idle slot as a muted placeholder saying why and a held-back issue in no row of its own; beta's two free slots are two rows", function(w)
 	local b = scene(w, OVERVIEW, "overview")
 	openProject(b, "/r/alpha")
 	eq(b.state.scope, "/r/alpha", "the mode")
@@ -511,11 +511,22 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 		{ "idle", "Waiting for a ready issue", "idle", "", "" },
 		{ "a3", "Old claim", "failed", "generator/blocked", "claim intent left by a crashed loop" },
 	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run; each with its second line")
-	-- every row, idle and blocked too, has the same columns on both lines: each part at the same x, every row as tall
+	-- every row, idle and blocked too, is a card: the head line's parts in order (glyph, id, role, state, title, then the
+	-- meta: model, tools, cost, age), none held in place when it has nothing to show, and the second line kept
+	local ORDER = { glyph = 1, id = 2, role = 3, state = 4, task = 5, model = 6, tools = 7, cost = 8, age = 9 }
 	for _, r in rows do
-		same(r.cols, { "glyph", "id", "role", "state", "task", "model", "tools", "cost", "age" }, r.id .. "'s first line")
-		same(r.cols2, r.cols, r.id .. "'s second line, under the same columns")
+		local last = 0
+		for _, name in r.cols do
+			yes(ORDER[name] ~= nil and ORDER[name] > last, `{r.id}'s head line: {name} is a part, in order`)
+			last = ORDER[name] or last
+		end
+		same({ r.cols[1], r.cols[2] }, { "glyph", "id" }, r.id .. "'s head line starts with its glyph and id")
+		yes(table.find(r.cols, "task") ~= nil, r.id .. "'s title")
+		eq(r.cols2[1], "text", r.id .. "'s second line starts at the card's own edge")
 	end
+	same(rows[2].cols, { "glyph", "id", "role", "task", "cost", "age" }, "a1's head: no state badge while it just works, no model or tool count it hasn't got, its meta at the end")
+	same(rows[3].cols, { "glyph", "id", "task" }, "the free slot has nothing but its glyph, id and title: no blank cells")
+	same(rows[3].cols2, { "text" }, "its second line is kept, empty")
 	-- the held-back issue: no row of its own and no word in a slot's row; one muted line under the slots names it
 	has(fake.text(keyed(b, "text", "held")), "1 held back: a4 waits for a1 (both touch the parser)", "the held line")
 	same({ rows[1].id, rows[2].id, rows[4].id }, { "run r2", "run r1", "run r3" }, "a row's key is its id")
@@ -752,7 +763,7 @@ case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r
 	yes(b.state.sel ~= placeholder, "a placeholder isn't selected")
 end)
 
-case("a long title stays whole in its agent row; Projects says gamma and delta are not fully read", function(w)
+case("a long title stays whole in its card; Projects says gamma and delta are not fully read", function(w)
 	local long = "Make the parser accept every config file the old loader took, including the ones with comments after values and tabs before keys"
 	local b, watcher = scene(w, OVERVIEW, "overview long")
 	openProject(b, "/r/alpha")
