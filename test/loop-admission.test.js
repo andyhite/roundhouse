@@ -1136,7 +1136,7 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	const feed = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 	const errors = () => feed().filter((e) => e.text.includes("finalizing g1:"));
 	const [first] = fx.records(); // this run's record: a later session gets its own
-	writeFileSync(fx.f("fail-show-g1"), "");
+	writeFileSync(fx.f("fail-meta-g1"), ""); // exit 1, which asking again may settle (a not-found exit blocks the run at once)
 	fx.release();
 	await waitFor(fx, "finalizing to fail", () => errors().length > 0);
 	// Ticks, each of which used to start another retry chain: signalled ones and the 60 s ones the clock reaches.
@@ -1145,11 +1145,15 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	// One schedule: the k-th failure's retry comes 5k s later, capped at 60 s, never sooner.
 	const at = errors().map((e) => Date.parse(e.time));
 	for (let k = 1; k < at.length; k++) expect(at[k] - at[k - 1]).toBeGreaterThanOrEqual(Math.min(5000 * k, 60_000));
-	rmSync(fx.f("fail-show-g1"));
+	// g1 is still building (its session's move to review failed too), so finalize releases it and the freed slot starts
+	// g1's next generator session: it runs until the end of the test.
+	writeFileSync(fx.f("linger-g1"), "");
+	rmSync(fx.f("release-g1"));
+	rmSync(fx.f("fail-meta-g1"));
 	await waitFor(fx, "g1 to be finalized", () => fx.jsonl().length === 1);
 	const settled = fx.clock.now();
 	await waitFor(fx, "past the longest retry delay and a tick", () => fx.clock.now() - settled > 61_000);
-	expect(feed().filter((e) => /^\d\d:\d\d\s+(■|✗|✓|⚑|↺|→|…) .*generator g1 /.test(e.text))).toHaveLength(1); // evaluator sessions follow it
+	expect(feed().filter((e) => /^\d\d:\d\d\s+(■|✗|✓|⚑|↺|→|…) .*generator g1 /.test(e.text))).toHaveLength(1);
 	expect(fx.records()).not.toContain(first);
 	loop.stop();
 	fx.release(); // a next session the freed slot started
