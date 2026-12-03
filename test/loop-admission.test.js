@@ -838,6 +838,28 @@ describe("launch failures", () => {
 		expect(loop.handle.state().running).toEqual([]);
 	}, 30_000);
 
+	test("a run record that can't be saved once the claim is taken gives the claim back, says why in the feed, and --stop drains", async () => {
+		const fx = await fixture();
+		const runs = runsDir(fx), real = fx.loopRun;
+		let failed = false;
+		// runs/ turns unwritable as next --claim's last kata call answers (a full disk), and writable again once the loop gives the claim back
+		fx.loopRun = async (cmd, opts) => {
+			if (basename(cmd[0]) === "kata" && cmd.includes("unassign")) chmodSync(runs, 0o755);
+			const r = await real(cmd, opts);
+			if (!failed && basename(cmd[0]) === "kata" && cmd.includes("work.attention") && cmd.includes("ok")) { failed = true; chmodSync(runs, 0o555); }
+			return r;
+		};
+		const loop = startLoop(fx);
+		try {
+			await waitFor(fx, "the claim given back", () => fx.count("kata.log", /\bunassign g1\b/) === 1);
+		} finally { chmodSync(runs, 0o755); }
+		expect(loop.out).toMatch(/g1 \(generator\): its run record couldn't be saved after claiming it \(EACCES[^)]*\); the claim is given back/);
+		expect(loop.handle.state().pending).toEqual([]);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to drain")).toBe(0);
+	}, 30_000);
+
 	test("a launching record with no tab saved (killed between tern new and the save) is blocked naming the tab at its worktree", async () => {
 		const fx = await fixture();
 		const wt = join(fx.repo, ".worktrees/g1");

@@ -232,10 +232,14 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 //   put commits on main (the loop checks main); draining(), gone(); finishIfDone().
 export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, pristine, add, linkShared, tool, flock, time, cleanups, say, alert, clock, dim, green, landed = () => {}, draining, gone, finishIfDone }) {
 	const names = Object.keys(tasks), busy = new Map(), retry = new Map(); // name -> its AbortController; name -> when to ask again
+	const last = new Map(); // name -> its last run's record in this loop: due from it when the saved one is older (a save that failed)
 	for (const n of names) if (!taskRecord(statusDir, n)) save(statusDir, n, { seen: time.now() }); // first due one every (or at) from now
 	let timer = null;
 	cleanups.push(() => { if (timer) time.clearTimeout(timer); });
-	const due = (n) => Math.max(nextDue(tasks[n], taskRecord(statusDir, n), time.now()), retry.get(n) ?? 0);
+	const due = (n) => {
+		const saved = taskRecord(statusDir, n), mine = last.get(n);
+		return Math.max(nextDue(tasks[n], mine && !(saved?.started >= mine.started) ? mine : saved, time.now()), retry.get(n) ?? 0);
+	};
 	function pass() {
 		if (gone() || draining()) return;
 		for (const n of names) if (!busy.has(n) && due(n) <= time.now()) void one(n);
@@ -249,6 +253,7 @@ export function makeTasks({ tasks, statusDir, wtDir, env, sh, run, must, kata, p
 		busy.set(name, stop);
 		try {
 			const r = await runTask(name, tasks[name], { statusDir, wtDir, env, sh, run, must, kata, pristine, add, linkShared, tool, flock, clock: time, signal: stop.signal, started: () => say(dim(`${clock()}  task ${name}: started`)) });
+			if (r.rec) last.set(name, r.rec);
 			if (gone()) return;
 			if (r.outcome === "busy") retry.set(name, time.now() + 60_000);
 			else retry.delete(name);

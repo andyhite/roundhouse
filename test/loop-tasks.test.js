@@ -5,7 +5,7 @@
 // commands and a fake clock; no process starts): a task's commands (`sh -c <command>`) are answered here through
 // fx.programs. A worktree task's publish is the real roundhouse merge on a realGit fixture (real git, a real check).
 import { afterAll, describe, expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/command.js";
 import { userConfigFile } from "../src/core.js";
@@ -80,6 +80,19 @@ describe("tasks", () => {
 		await waitFor(fx, "the catch-up run", () => ran(fx, "report").length === 1);
 		expect(ran(fx, "report")[0].at - start).toBeLessThan(60_000);
 		await fx.assertQuiet(20, "a second catch-up run", () => ran(fx, "report").length === 1);
+		await stopped(fx, loop);
+	}, 60_000);
+
+	test("a daily task whose record can't be saved runs once, not again until its next time", async () => {
+		const fx = await world({ daily: { at: new Date(Date.now() + 12 * HOUR).toTimeString().slice(0, 5), command: "nightly" } }); // its next time half a day off
+		fx.ran("daily", fx.clock.now() - 2 * DAY);
+		const dir = join(fx.repo, ".git/roundhouse/tasks");
+		fx.answers.nightly = () => { chmodSync(dir, 0o555); return ok("ran nightly"); }; // a full disk from here on: the run's record isn't saved
+		const loop = startLoop(fx);
+		try {
+			await waitFor(fx, "the catch-up run", () => ran(fx, "nightly").length === 1);
+			await fx.assertQuiet(30, "a second run", () => ran(fx, "nightly").length === 1);
+		} finally { chmodSync(dir, 0o755); }
 		await stopped(fx, loop);
 	}, 60_000);
 

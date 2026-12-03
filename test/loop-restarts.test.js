@@ -1,7 +1,8 @@
 // What the loop decides, run in-process: Restarts, drains and controls: signals, drain and detach, headless runs, controls of a running loop, recovery, lost locks and sessions across restarts.
 // Run on test/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts); the shared
 // helpers are test/loop-helpers.js's. What only a process shows is test/cli.test.js's.
-import { afterAll, describe, expect } from "bun:test";
+import { afterAll, describe, expect, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { stepLines } from "../src/core.js";
@@ -32,6 +33,27 @@ describe("signals and controls", () => {
 		expect(await exited(fx, loop, "the loop to detach after recovery")).toBe(0);
 		expect(loop.out).toContain("Detaching");
 		expect(fx.count("kata.log", /\bclaim g1\b/)).toBe(0); // it admitted nothing on its way out
+	}, 30_000);
+
+	test("an owner that can't be written (a full disk) ends the start with no loop.lock left, so the next start runs", async () => {
+		const fx = await fixture();
+		const lock = join(fx.repo, ".git/roundhouse/loop.lock"), real = fs.openSync;
+		const full = spyOn(fs, "openSync").mockImplementation((p, ...rest) => {
+			if (typeof p === "string" && p.startsWith(join(lock, "owner.json"))) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+			return real(p, ...rest);
+		});
+		let loop;
+		try {
+			loop = startLoop(fx);
+			expect(await exited(fx, loop, "the failed start")).not.toBe(0);
+		} finally { full.mockRestore(); }
+		expect(loop.err + loop.out).toContain("ENOSPC");
+		expect(existsSync(lock)).toBe(false);
+		const next = startLoop(fx);
+		await waitFor(fx, "the next start to take the lock", () => existsSync(join(lock, "owner.json")));
+		next.stop();
+		fx.release();
+		expect(await exited(fx, next, "the next loop to drain")).toBe(0);
 	}, 30_000);
 
 	test("a loop starts and runs when caffeinate is on PATH but can't start", async () => {

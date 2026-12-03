@@ -652,7 +652,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (!out) { running.delete(token); records.remove(token); return null; } // someone else got it first
 		if (out !== `${role} ${id}`) { block(rec, `roundhouse next printed "${out}" while claiming ${role} ${id}`); throw new Error(`${id}: unexpected claim output`); }
 		rec.state = "claimed";
-		records.save(rec);
+		try { records.save(rec); } catch (e) {
+			// a claim no saved record explains would sit in running forever (never launched, never released): give it back
+			alert(`${id} (${role}): its run record couldn't be saved after claiming it (${e.message}); the claim is given back`);
+			await unreserve(rec);
+			throw e;
+		}
 		const shown = await showIssue(id).catch((e) => { block(rec, `couldn't read ${id} after claiming it: ${e.message}`); throw e; });
 		if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
 			block(rec, `roundhouse next claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);

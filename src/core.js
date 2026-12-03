@@ -1542,14 +1542,18 @@ export function excludeFromGit(common, paths) {
 // holder releases. A lock whose owner is dead is replaced under a second mkdir mutex that is
 // tokenized the same way. Anything unclear (no owner file yet, a mutex left behind) refuses: it never
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
+// An owner that can't be written (a full disk) takes its fresh lock dir with it: an ownerless lock refuses every start.
 // ponytail: liveness is a pid check; a recycled pid keeps a dead loop's lock until removed by hand.
 export function acquireLock(dir, { pid = process.pid, alive = pidAlive, now = Date.now, info = {} } = {}) {
 	const token = randomBytes(8).toString("hex");
 	const write = () => { atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
-	const make = () => { mkdirSync(dir); return write(); };
+	const make = () => {
+		mkdirSync(dir);
+		try { return write(); } catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
+	};
 	try { return make(); } catch (e) { if (e.code !== "EEXIST") throw e; }
 	const owner = readJsonSafe(join(dir, "owner.json"), null);
-	if (!owner?.pid) return { ok: false, pid: null, why: "its owner isn't written yet or is unreadable" };
+	if (!owner?.pid) return { ok: false, pid: null, why: `its owner isn't written yet or is unreadable; if no loop runs, remove ${dir}` };
 	if (alive(owner.pid)) return { ok: false, pid: owner.pid };
 	const mutex = `${dir}.takeover`;
 	try { mkdirSync(mutex); } catch (e) {
