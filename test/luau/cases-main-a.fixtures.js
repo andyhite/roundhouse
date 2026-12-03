@@ -23,7 +23,7 @@ function overview(o = {}) {
 	const a1 = { runId: "r1", id: "a1", role: "generator", title: "Parse the config", state: "running", start: NOW - 12 * MIN, omp: { cost: 2.25 }, ...(o.reported ? { reported: o.reported } : {}) };
 	const alphaStatus = good({
 		slots: 3, main: o.mainOk ? { status: "ok" } : { status: "fail", repair: { issue: "fix1" } }, draining: Boolean(o.draining),
-		idle: { slots: 1, reason: null }, waits: [hold], infra: 0, done: 0,
+		idle: { slots: o.idle ?? 1, reason: o.idleReason ?? null }, waits: o.idle ? [hold, { id: "a5", title: "Review the cache", with: "a2", withTitle: "Check the parser", why: "linked in kata" }] : [hold], infra: 0, done: 0,
 		active: [a1, { runId: "r2", id: "a2", role: "evaluator", title: "Check the parser", state: "running", start: NOW - 3 * MIN, alert: "approval" }, ...(o.long ? [{ runId: "r9", id: "a9", role: "generator", title: o.long, state: "running", start: NOW }] : [])],
 		pending: [{ runId: "r3", id: "a3", role: "generator", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 12 * MIN, clear: clearSteps({ runId: "r3", id: "a3", role: "generator", session: "alpha-a3", token: "t" }, "/r/alpha/.git/roundhouse/runs/r3.json") }],
 		...(o.draining ? {} : { queue: {
@@ -166,6 +166,9 @@ export function fixtures() {
 			"main-a overview feed": overview({ mainOk: true, draining: true, feed: true }),
 			"main-a overview reported": overview({ mainOk: true, draining: true, feed: true, reported: { state: "working", since: iso(9), activity: iso(4), tool: { name: "bash", command: "bun test", since: iso(4) } } }),
 			"main-a overview stale": overview({ mainOk: true, draining: true, feed: true, stale: true, reported: { state: "working", since: iso(9), activity: iso(4), tool: { name: "bash", command: "bun test", since: iso(4) } } }),
+			// alpha with three free slots and two issues held back, then the same paused
+			"main-a overview idle held": overview({ mainOk: true, idle: 3 }),
+			"main-a overview idle paused": overview({ mainOk: true, idle: 3, idleReason: "paused" }),
 			// zeta
 			"main-a eta": eta(),
 			"main-a eta idle": eta({}, {}),

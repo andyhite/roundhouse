@@ -191,7 +191,10 @@ case("overview: a running project's card lists its running sessions as the agent
 	same({ a1.p.actions.click, a1.p.actions.dblclick }, { "go-row=run r1", "open-row=run r1" }, "a1's clicks")
 	-- the same props as its Sessions page
 	b.event({ ev = "select", id = PROJECTS, item = PROJECTS .. "." .. ALPHA })
-	local own = find(find(page(b), "col", "agents"), "agent", "run r1")
+	local own
+	for _, r in fake.sessionRows(find(page(b), "col", "agents")) do
+		own = if r.id == "run r1" then r else own
+	end
 	same({ own.p.name, own.p.task, own.p.model, own.p.stats, own.p.status, badgeTexts(own) }, { a1.p.name, a1.p.task, a1.p.model, a1.p.stats, a1.p.status, badgeTexts(a1) }, "a1 on its page")
 end)
 
@@ -293,8 +296,12 @@ case("overview: a click on a session's agent row opens its project's page with t
 	local b = scene(w)
 	b.click(find(card(b, ALPHA), "agent", "run r2").p.actions.click)
 	eq(shown(b), ALPHA, "oalpha's page")
-	eq(find(page(b), "agent", "run r2").p.role, "roundhouse.picked", "the row picked")
-	eq(find(page(b), "agent", "run r1").p.role, "roundhouse.row", "the other not")
+	local roles = {}
+	for _, r in fake.sessionRows(page(b)) do
+		roles[r.id] = r.p.role
+	end
+	eq(roles["run r2"], "roundhouse.picked", "the row picked")
+	eq(roles["run r1"], "roundhouse.row", "the other not")
 end)
 
 case("overview: a card's menu Open opens that project's page", function(w)

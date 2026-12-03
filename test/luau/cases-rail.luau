@@ -173,25 +173,34 @@ end)
 
 -- ---------------------------------------------------------------- Sessions as agent rows
 
-case("rail: a project's Sessions are agent rows (issue id, role and state badges, title, model, cost and age); an idle slot is a row with no actions", function(w)
+case("rail: a project's Sessions are rows of fixed columns (issue id, role and state badges, title, model, cost and age) over a second line; an idle slot is a row with no actions", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)
 	local list = find(page(b), "col", "agents")
 	local byName = {}
-	for _, a in list.c do
-		eq(a.k, "agent", "every row is an agent node")
+	local rows = fake.sessionRows(list)
+	eq(#rows, #list.c, "every row is a session row")
+	for _, a in rows do
 		byName[a.p.name] = a
 	end
 	local a1, a2, idle = byName.a1, byName.a2, byName.idle
 	same({ a1.p.task, a1.p.model, a1.p.stats.cost, a1.p.stats.age }, { "Parse the config", "claude-sonnet-5-5:low", 1.5, 720000 }, "a1")
 	same(badgeTexts(a1), { "generator", "needs you" }, "a1 waits on you: a state badge")
 	same(badgeTexts(a2), { "evaluator" }, "a2 works: its role alone")
+	eq(a1.p.line, "waiting for an answer", "a1's second line: its state's own text, never Working…")
+	same({ a2.p.tool.name, a2.p.tool.intent, a2.p.tool.age }, { "bash", "bun test test/loop.test.js", 8000 }, "a2's second line: the tool it runs")
 	eq(a1.p.key, "run r1", "the key is the row's id")
 	eq(a1.p.actions.click, "row=run r1", "click")
 	eq(a1.p.actions.dblclick, "open-row=run r1", "double-click")
 	eq(a1.p.role, "roundhouse.row", "unselected")
-	same({ idle.p.status, idle.p.actions }, { "idle", nil }, "the idle slot")
-	has(idle.p.title, "free slot", "its reason")
+	same({ idle.p.status, idle.p.actions, idle.p.line }, { "idle", nil, "" }, "the idle slot, its second line kept, empty")
+	has(idle.p.title, "free slot", "its tooltip")
+	-- the tooltips on the rows: one line, at most two sentences
+	for _, r in rows do
+		if r.p.title then
+			yes(not string.find(r.p.title, "\n") and #r.p.title <= 120 and select(2, string.gsub(r.p.title, "[.;] ", "")) <= 1, r.id .. "'s tooltip: " .. r.p.title)
+		end
+	end
 	eq(find(page(b), "split", "sessions"), nil, "nothing selected: no split")
 	yes(find(page(b), "col", "sessions"), "the list alone")
 	lacks(b.text("main"), "selected", "no empty-state pane")
@@ -221,7 +230,10 @@ case("rail: a session row on a project's card in the Overview shows its current 
 	yes(sheet, "a2's sheet")
 	same({ sheet.p.side, sheet.p.modal, sheet.p.head[2].t }, { "right", nil, "a2" }, "docked right, not modal, headed by the issue")
 	-- the same row on the project's page, with its tool line
-	local r2 = find(page(b), "agent", "run r2")
+	local r2
+	for _, r in fake.sessionRows(page(b)) do
+		r2 = if r.id == "run r2" then r else r2
+	end
 	same({ r2.p.tool.intent, r2.p.stats.tools, r2.p.role }, { "bun test test/loop.test.js", 7, "roundhouse.picked" }, "the row on its page: its tool and count, selected")
 end)
 
@@ -230,8 +242,12 @@ case("rail: the sheet shows the session's facts, its lifecycle at its stage and 
 	railPick(b, ALPHA)
 	b.event({ ev = "action", act = "row", value = "run r2" })
 	eq(find(page(b), "split", "sessions"), nil, "no card under the list")
-	eq(find(page(b), "agent", "run r2").p.role, "roundhouse.picked", "the row picked")
-	eq(find(page(b), "agent", "run r1").p.role, "roundhouse.row", "the other one not")
+	local roles = {}
+	for _, r in fake.sessionRows(page(b)) do
+		roles[r.id] = r.p.role
+	end
+	eq(roles["run r2"], "roundhouse.picked", "the row picked")
+	eq(roles["run r1"], "roundhouse.row", "the other one not")
 	local sheet = sheetOf(b)
 	local text = fake.text(sheet)
 	for _, t in { "working", "evaluator", "claude-sonnet-5-5:low", "Started", "12m ago", "Cost", "$1.50", "Worktree" } do

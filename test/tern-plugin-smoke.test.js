@@ -47,13 +47,39 @@ const regions = () => {
 		issuesHead: byId("main.frame.page.issues.head"), issuesList: byId("main.frame.page.issues.list"), boardCols: byId("main.frame.page.board.cols") };
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
-// The Sessions page's agent rows (the running and the finished): each wholly inside the main region, and what it carries
-// (its badges and stats) inside the row.
+// The Sessions page's rows (host.luau's sessionRow, running and finished), from the full tree: each a column of two
+// lines of nine cells.
+const sessionRows = () => {
+	const { main } = regions(), all = [];
+	const walk = (n) => { all.push(n); (n.children ?? []).forEach(walk); };
+	walk(main);
+	const hits = ctl("tree", "[data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']").nodes;
+	return hits.map((h) => all.find((n) => n.class === h.class && String(n.rect) === String(h.rect))).filter((n) => n && classed(n, "sf-col"));
+};
+// Each row wholly inside the main region, its cells side by side in it, none overlapping the next; every row's cells at
+// the same x and the rows the same height; the second line's title cell at the first's x.
 const rowFaults = () => {
-	const { main } = regions(), out = [];
-	for (const r of within(main, "sf-agent-row")) {
-		if (!inside(r.rect, main.rect)) out.push(`agent row at ${r.rect} outside ${main.rect}`);
-		for (const c of [...within(r, "sf-badge"), ...within(r, "sf-agent-stats")]) if (!inside(c.rect, r.rect)) out.push(`${c.text ?? c.class} at ${c.rect} outside its row ${r.rect}`);
+	const { main } = regions(), out = [], rows = sessionRows();
+	const right = (c) => c.rect[0] + c.rect[2];
+	for (const r of rows) {
+		if (!inside(r.rect, main.rect)) out.push(`session row at ${r.rect} outside ${main.rect}`);
+		const [head, now] = r.children ?? [];
+		for (const line of [head, now]) {
+			const cells = line?.children ?? [];
+			if (cells.length !== 9) out.push(`a line of ${cells.length} cells in ${textOf(r)}`);
+			cells.forEach((c, i) => {
+				if (!inside(c.rect, r.rect)) out.push(`${textOf(c) || c.class} at ${c.rect} outside its row ${r.rect}`);
+				if (i && right(cells[i - 1]) > c.rect[0] + 0.5) out.push(`${textOf(cells[i - 1]) || "a cell"} overlaps the next in ${textOf(r)}`);
+			});
+		}
+		if (head && now && Math.abs(head.children[4].rect[0] - now.children[4].rect[0]) > 0.5) out.push(`${textOf(r)}: its second line starts at ${now.children[4].rect[0]}, its title at ${head.children[4].rect[0]}`);
+	}
+	const [first] = rows;
+	for (const r of rows.slice(1)) {
+		if (Math.abs(r.rect[3] - first.rect[3]) > 0.5) out.push(`${textOf(r)} is ${r.rect[3]} tall, ${textOf(first)} ${first.rect[3]}`);
+		r.children[0].children.forEach((c, i) => {
+			if (Math.abs(c.rect[0] - first.children[0].children[i].rect[0]) > 0.5) out.push(`${textOf(r)}: column ${i} at x ${c.rect[0]}, not ${first.children[0].children[i].rect[0]}`);
+		});
 	}
 	return out;
 };
@@ -306,7 +332,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			if (view === "Sessions" && project) {
 				const text = textOf(regions().main);
 				for (const t of ["Alpha at work", "Recent", "Landed docs fix", "Sent back parser change", "Crashed lexer rewrite", "closed", "sent back", "failed"]) expect(text).toContain(t);
-				expect(within(regions().main, "sf-agent-row").length).toBe(4); // a1 and the three finished
+				expect(sessionRows().length).toBe(4); // a1 and the three finished
 				seen.push(...rowFaults().map((c) => `${name}: ${c}`));
 			}
 			// the inbox: the question, the proposal, then the mirror, selected beside the list, each shot
@@ -343,7 +369,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		const sheet = () => within(ctl("tree").tree, "sf-ov-card")[0] ?? null;
 		await until(`the session sheet at the ${width} width`, () => {
 			if (!sheet()) {
-				const row = within(regions().main, "sf-agent-row")[0];
+				const row = sessionRows()[0];
 				if (row) ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
 				ctl("wait", "200");
 			}

@@ -87,7 +87,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(texts(alpha)).toEqual([
 		"looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"running generator a1 First no recorded activity 5m $1.50",
-		"idle held back: Fourth waits for First (same files)", // two free slots, a row each; the held issue has none, the hold shows on the first
+		"idle free", // two free slots, a row each, alike; the held issue has none: it is the section's held line
 		"idle free",
 		"recovery generator a3 tab vanished 0m",
 	]);
@@ -96,9 +96,9 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const rowOf = (id) => alpha.rows.find((x) => x.id === id);
 	expect(alpha.rows[0].cells[0]).toEqual({ dot: "error", text: "looks stuck" });
 	expect(rowOf("run r1").cells[4]).toEqual({ text: "First", title: "First" });
-	const held = "held back: Fourth waits for First (same files)";
-	expect(rowOf(`idle ${a.dir} 1`)).toMatchObject({ disabled: `A free slot: ${held}`, cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: held, title: held }, "", "", ""] });
-	expect(rowOf(`idle ${a.dir} 2`)).toMatchObject({ disabled: "A free slot", cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: "free" }, "", "", ""] });
+	expect(alpha.held).toBe("1 held back: a4 waits for a1 (same files)");
+	for (const i of [1, 2]) expect(rowOf(`idle ${a.dir} ${i}`)).toMatchObject({ disabled: "A free slot: the loop starts a session here when it can.", cells: [{ dot: "muted", text: "idle" }, "", "", "", { text: "free" }, "", "", ""],
+		agent: { name: "idle", task: "Waiting for a ready issue", status: "idle" }, cols: { role: null, state: null, line: { text: "" } } });
 	expect(alpha.rows.some((x) => x.id.startsWith("wait "))).toBe(false); // no row for the held issue
 	expect(rowOf("run r3").cells[4]).toEqual({ text: "tab vanished", title: "tab vanished" });
 	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir} 1`, `idle ${a.dir} 2`]);
@@ -115,7 +115,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(grouped(v, v.rows)).toEqual([
 		"alpha: looks stuck evaluator a2 Second no recorded activity 2m ?",
 		"alpha: running generator a1 First no recorded activity 5m $1.50",
-		"alpha: idle held back: Fourth waits for First (same files)",
+		"alpha: idle free",
 		"alpha: idle free",
 		"alpha: recovery generator a3 tab vanished 0m",
 		"beta: running generator b1 Left over no recorded activity 0m ?",
@@ -242,26 +242,31 @@ test("several held slots and another repo's checks in machine scope: each is nam
 	]);
 });
 
-test("held-back issues have no rows: free slots they leave empty say so in the idle row, and with every slot busy they show nowhere", async () => {
+test("held-back issues have no rows and no word in a free slot's row: every free slot reads alike, and the section's held line names each hold", async () => {
 	const wait = (id, title, over = {}) => ({ id, title, with: "a1", withTitle: "First", why: "same files", ...over });
-	const idleOf = (idle, waits) => {
+	const sectionOf = (idle, waits) => {
 		const status = { running: true, slots: 3, main: { status: "ok" }, pending: [], verify: { concurrent: 1, holders: [], waiting: [] }, active: [{ runId: "r1", id: "a1", title: "First", start: 0 }], idle, waits };
 		const [section] = towerView([{ dir: "/alpha", name: "alpha", status }], 1_000).sections;
 		expect(section.rows.some((r) => r.id.startsWith("wait "))).toBe(false);
-		return section.rows.find((r) => r.id.startsWith("idle ")) ?? null;
+		return section;
 	};
-	// one hold: named whole; several: counted, the tooltip lists each
-	expect(idleOf({ slots: 1, reason: null }, [wait("a2", "Second")])).toMatchObject({ disabled: "A free slot: held back: Second waits for First (same files)", cells: [{ text: "idle" }, "", "", "", { text: "held back: Second waits for First (same files)" }, "", "", ""] });
-	const many = idleOf({ slots: 2, reason: null }, [wait("a2", "Second"), wait("a3", "Third", { why: "linked in kata" }), wait("a4", "Fourth")]);
-	expect(many.cells[4].text).toBe("3 held back");
-	expect(many.disabled).toBe("A free slot, held back:\nSecond waits for First (same files)\nThird waits for First (linked in kata)\nFourth waits for First (same files)");
-	// a loop that predates titles names the ids
-	expect(idleOf({ slots: 1, reason: null }, [{ id: "a2", with: "a1", why: "same files" }]).cells[4].text).toBe("held back: a2 waits for a1 (same files)");
-	// another reason keeps its own words; no hold and nothing ready is the loop's "nothing is ready"; neither says "held back"
-	expect(idleOf({ slots: 1, reason: "paused" }, [wait("a2", "Second")]).cells[4].text).toBe("paused");
-	expect(idleOf({ slots: 1, reason: "nothing is ready" }, []).cells[4].text).toBe("nothing is ready");
-	// every slot busy: the loop reports no idle slots, and the held issue appears in no row
-	expect(idleOf(null, [wait("a2", "Second")])).toBeNull();
+	const idleRows = (s) => s.rows.filter((r) => r.id.startsWith("idle ")).map(({ id, ...r }) => r);
+	// several holds: each named by its id in one line, no slot row saying any of it
+	const many = sectionOf({ slots: 2, reason: null }, [wait("a2", "Second"), wait("a3", "Third", { why: "linked in kata" }), wait("a4", "Fourth")]);
+	expect(many.held).toBe("3 held back: a2 waits for a1 (same files); a3 waits for a1 (linked in kata); a4 waits for a1 (same files)");
+	const [first, second] = idleRows(many);
+	expect(first).toEqual(second);
+	expect(first).toMatchObject({ disabled: "A free slot: the loop starts a session here when it can.", agent: { task: "Waiting for a ready issue" }, cells: [{ text: "idle" }, "", "", "", { text: "free" }, "", "", ""] });
+	expect(JSON.stringify(idleRows(many))).not.toContain("held back");
+	// another reason keeps its own words, in every free slot alike; the held line stays
+	const paused = sectionOf({ slots: 2, reason: "paused" }, [wait("a2", "Second")]);
+	expect(idleRows(paused).map((r) => [r.agent.task, r.cells[4].text])).toEqual([["paused", "paused"], ["paused", "paused"]]);
+	expect(paused.held).toBe("1 held back: a2 waits for a1 (same files)");
+	expect(sectionOf({ slots: 1, reason: "nothing is ready" }, []).held).toBe(null);
+	// every slot busy: the loop reports no idle slots and no slot row; the held line still names the hold
+	const busy = sectionOf(null, [wait("a2", "Second")]);
+	expect(idleRows(busy)).toEqual([]);
+	expect(busy.held).toBe("1 held back: a2 waits for a1 (same files)");
 });
 
 test("each free slot is its own muted placeholder after the busy ones, on the project's card too; a loop with none free has none", () => {
@@ -377,11 +382,11 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0 0 not verified 2"); // its Needs you counts the issues waiting on you
 	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which\nname?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"],
+		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"],
 			item: { kind: "question", filter: "questions", icon: "help", tone: "warning", label: "Issue h1", detail: "alpha · h1 · Which name?", value: "7m", issue: "h1", meta: "alpha · generator · asked 7m ago", author: "generator", body: "Which\nname?" } },
 		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "unblock-with-agent", "open-issue"],
 			item: { kind: "question", filter: "questions", icon: "help", tone: "warning", label: "Issue h2", detail: "alpha · h2 · pick a name", value: "", issue: "h2", meta: "alpha", author: null, body: null } },
-		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: expect.stringMatching(/^broken can't be read: Can't list what's waiting on you: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""],
+		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: "Nothing here can be answered until its next read succeeds.", cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""],
 			item: expect.objectContaining({ kind: "unknown", filter: null, icon: "slash-circle", label: "broken" }) },
 	]);
 	// each question's card: its question and who asked, for the reply field; unblock: its project's questions, for Walk me through all 2
@@ -521,7 +526,7 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = await tower(a.dir, gone);
-	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: expect.stringMatching(/^gone can't be read: /), cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""], item: expect.objectContaining({ kind: "unknown", filter: null }) }]);
+	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: "Nothing here can be answered until its next read succeeds.", cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""], item: expect.objectContaining({ kind: "unknown", filter: null, detail: expect.stringMatching(/^gone · .*isn't a git checkout/) }) }]);
 	expect(v.inbox.all.filters[0].count).toBe(0); // an unknown row counts nowhere
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
@@ -837,13 +842,20 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	// no run limit configured: no Run budget tile
 	expect(beta.page.stats.map((s) => s.label)).toEqual(["Slots", "Main", "Check"]);
 	expect(beta.page.stats[0]).toEqual({ label: "Slots", value: "0 / ?", sub: "loop not running" });
-	const agent = (id) => alpha.rows.find((x) => x.id === id).agent;
+	const row = (id) => alpha.rows.find((x) => x.id === id);
+	const agent = (id) => row(id).agent;
 	expect(agent("run r1")).toEqual({ name: "a1", task: "First", status: "running", badges: [{ text: "generator", tone: "info" }], model: "opus",
 		tool: { name: "edit", intent: "src/menubar.rs", age: 3000 }, stats: { cost: 1.5, age: 5 * 60_000 } });
 	// a session waiting on you: its state as a badge, a hollow glyph
 	expect(agent("run r2")).toMatchObject({ name: "a2", status: "pending", badges: [{ text: "evaluator", tone: "accent" }, { text: "needs you", tone: "warning" }] });
-	expect(agent("run r3")).toMatchObject({ name: "a3", task: "Third · tab vanished", status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "blocked", tone: "error" }] });
+	expect(agent("run r3")).toMatchObject({ name: "a3", task: "Third", status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "blocked", tone: "error" }] });
 	expect(agent(`idle ${a.dir} 1`)).toEqual({ name: "idle", task: "Waiting for a ready issue", status: "idle" });
+	// Sessions' columns: role and state badges apart, and the second line: the tool a plain working session runs, what a
+	// state means (never "Working…" on one that isn't working), a blocked run's reason, an empty line for a free slot
+	expect(row("run r1").cols).toEqual({ role: { text: "generator", tone: "info" }, state: null, line: { tool: { name: "edit", intent: "src/menubar.rs", age: 3000 } } });
+	expect(row("run r2").cols).toEqual({ role: { text: "evaluator", tone: "accent" }, state: { text: "needs you", tone: "warning" }, line: { text: "waiting for an answer" } });
+	expect(row("run r3").cols).toEqual({ role: { text: "generator", tone: "info" }, state: { text: "blocked", tone: "error" }, line: { text: "tab vanished" } });
+	expect(row(`idle ${a.dir} 1`).cols).toEqual({ role: null, state: null, line: { text: "" } });
 	// the scoped rows a project's Sessions draws keep them
 	expect(v.scoped[a.dir].rows.map((x) => x.agent.name)).toEqual(["a2", "a1", "idle", "a3"]);
 	// Esc on the page goes to the rail; the rail's keys: move, page, then the project's own loop keys
@@ -930,9 +942,11 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(v.dock[3].cells[7].dot).toBe("error");
 	// a finished row as an agent row: the outcome toned (landed success, sent back and needs-human warning, blocked and failed error), the end as a badge, the run's length as its timer
 	const agentOf = (id) => v.dock.find((row) => row.id === `done ${id}`).agent;
-	expect(agentOf("f1")).toEqual({ name: "a2", task: "Title a2", status: "done", badges: [{ text: "evaluator", tone: "accent" }, { text: "closed", tone: "success" }, { text: "30m ago" }], model: "claude-sonnet-5-5:low", stats: { cost: 1.25, took: 600_000 } });
-	expect(agentOf("g1")).toEqual({ name: "b1", task: "Title b1", status: "aborted", badges: [{ text: "generator", tone: "info" }, { text: "sent back", tone: "warning" }, { text: "10m ago" }], stats: { took: 600_000 } });
-	expect(agentOf("f3")).toMatchObject({ status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "failed", tone: "error" }, { text: "50m ago" }] });
+	expect(agentOf("f1")).toEqual({ name: "a2", task: "Title a2", status: "done", badges: [{ text: "evaluator", tone: "accent" }, { text: "closed", tone: "success" }], model: "claude-sonnet-5-5:low", stats: { cost: 1.25, took: 600_000 } });
+	expect(agentOf("g1")).toEqual({ name: "b1", task: "Title b1", status: "aborted", badges: [{ text: "generator", tone: "info" }, { text: "sent back", tone: "warning" }], stats: { took: 600_000 } });
+	expect(agentOf("f3")).toMatchObject({ status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "failed", tone: "error" }] });
+	// in Sessions' columns: the outcome as the state badge, the end on its second line
+	expect(v.dock.find((row) => row.id === "done f1").cols).toEqual({ role: { text: "evaluator", tone: "accent" }, state: { text: "closed", tone: "success" }, line: { text: "ended 30m ago" } });
 	expect(agentOf("g2").badges[1]).toEqual({ text: "blocked", tone: "error" });
 	// Recent's pages are each project's own, newest first within each
 	expect(v.sections.flatMap((s) => v.recent.pages[s.dir].flat()).map((row) => `${project(row)} ${cell(row.cells[1])}`)).toEqual(["alpha a3", "alpha a2", "alpha a4", "beta b1", "beta b2", "beta b3"]);

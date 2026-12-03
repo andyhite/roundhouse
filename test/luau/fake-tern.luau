@@ -384,6 +384,79 @@ local function allWithIds(node: any, id: string, kind: string, out: { any }): { 
 end
 M.allWithIds = allWithIds
 
+-- A project's Sessions rows under `node` (host.luau's sessionRow: a col of two rows of `c-<name>` cells), in tree order,
+-- each read back as { id, k = "session", cols, p }: cols the first line's cell names in order, the second's in
+-- cols2; p the row's own props (key, role, actions, title) plus what its cells show: status (the glyph's aria), name,
+-- task, badges ({ text, tone } of the role and state columns), model (its tooltip when cut short, else its text),
+-- stats (tools and cost as numbers, the timer's age or took), and its second line: tool ({ name, intent, age }) or line.
+local function cellOf(row: any, name: string): any?
+	for _, c in row.c or {} do
+		if c.p and c.p.key == "c-" .. name then
+			return c
+		end
+	end
+	return nil
+end
+local function spansText(n: any?): string
+	local out = {}
+	for _, s in (n and n.p.spans) or {} do
+		table.insert(out, if type(s) == "string" then s else s.t)
+	end
+	return table.concat(out)
+end
+local function sessionRows(node: any, out: { any }?): { any }
+	local rows = out or {}
+	if type(node) ~= "table" then
+		return rows
+	end
+	local head = node.k == "col" and node.c and node.c[1]
+	if head and head.k == "row" and head.p and head.p.key == "head" and head.c and head.c[1] and head.c[1].p.key == "c-glyph" then
+		local now = node.c[2]
+		local p: any = { key = node.p.key, role = node.p.role, actions = node.p.actions, title = node.p.title, badges = {}, stats = {} }
+		local cols, cols2 = {}, {}
+		for _, c in head.c do
+			table.insert(cols, string.sub(c.p.key, 3))
+		end
+		for _, c in now.c do
+			table.insert(cols2, string.sub(c.p.key, 3))
+		end
+		p.status = cellOf(head, "glyph").p.aria
+		p.name, p.task = spansText(cellOf(head, "id")), spansText(cellOf(head, "task"))
+		for _, name in { "role", "state" } do
+			local c = cellOf(head, name)
+			if c.k == "row" then
+				table.insert(p.badges, { text = c.c[1].p.text, tone = c.c[1].p.tone })
+			end
+		end
+		local model = cellOf(head, "model")
+		p.model = if model.p.title then model.p.title elseif model.p.truncate then spansText(model) else nil
+		local tools, cost = cellOf(head, "tools"), cellOf(head, "cost")
+		p.stats.tools = if tools.p.truncate then tonumber((tools.p.spans[2] :: any).t) else nil
+		local c = spansText(cost)
+		p.stats.cost = if string.sub(c, 1, 1) == "$" then tonumber(string.sub(c, 2)) elseif c == "<$0.01" then 0.001 else nil
+		local age = cellOf(head, "age")
+		if age.k == "row" then
+			p.stats.age, p.stats.took = age.c[1].p.age, age.c[1].p.stopped
+		end
+		local nowAge = cellOf(now, "age")
+		local nowTask = cellOf(now, "task")
+		if nowAge.k == "row" or #nowTask.p.spans == 2 then
+			local intent = (nowTask.p.spans[2] :: any).t
+			p.tool = { name = (nowTask.p.spans[1] :: any).t, intent = if intent ~= "" then string.sub(intent, 3) else nil, age = if nowAge.k == "row" then nowAge.c[1].p.age else nil }
+		else
+			local t = spansText(nowTask)
+			p.line = if t == "\u{A0}" then "" else t
+		end
+		table.insert(rows, { id = node.p.key, k = "session", cols = cols, cols2 = cols2, p = p })
+		return rows
+	end
+	for _, c in (if type(node.c) == "table" then node.c else {}) do
+		sessionRows(c, rows)
+	end
+	return rows
+end
+M.sessionRows = sessionRows
+
 -- ---------------------------------------------------------------- the world
 
 -- A table whose missing members raise, naming them: the fake doesn't have that SDK call.

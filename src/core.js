@@ -3159,7 +3159,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// what it shows as markdown (an issue's question, what a waiting agent said; inertMarkdown: untrusted, so no link), else null.
 	const needed = new Map();
 	const need = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null } = {}) => needed.has(key) || needed.set(key, { rank, kind, at, row: {
-		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue ? issueCell(issue.id, issue.title) : "", { text: String(reason).replace(/\s+/g, " "), title: String(reason) }, ago(now, at, { bare: true })], NEED_W),
+		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue ? issueCell(issue.id, issue.title) : "", full(String(reason).replace(/\s+/g, " ")), ago(now, at, { bare: true })], NEED_W),
 		item: { kind, filter, icon, tone, label: issue ? issue.title ?? issue.id : name, detail: [name, issue?.id, String(reason).replace(/\s+/g, " ")].filter(Boolean).join(" · "), value: ago(now, at, { bare: true }),
 			issue: issue?.id ?? null, meta, author, body: typeof body === "string" && /\S/.test(body) ? inertMarkdown(body) : null },
 	} });
@@ -3252,7 +3252,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		// partial read or a failed waiting list adds one beside what was read.
 		const unreadAll = !fresh && error ? error.split("\n")[0] : null;
 		const cant = unreadAll ?? (partialRepo ? (error ? error.split("\n")[0] : `${unread}${fresh.unreadable[0]}`) : waitingError ? `Can't list what's waiting on you: ${waitingError}` : null);
-		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, name, null, cant, NaN, { disabled: `${name} can't be read: ${cant}` });
+		if (cant) need(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, name, null, cant, NaN, { disabled: "Nothing here can be answered until its next read succeeds." });
 		const waiting = rowsOf(w);
 		// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 		const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
@@ -3457,28 +3457,30 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const merging = rowsOf(s.merging).filter((m) => m.pr?.number), inReview = (m) => String(m.state).startsWith("waiting for review");
 		const prLine = (m) => [`pull request #${m.pr.number}`, inReview(m) ? `${m.approvers?.length ? m.approvers.join(", ") : "anyone allowed to approve it"} can approve` : null, m.pr.url].filter(Boolean).join(" · ");
 		for (const m of merging) if (inReview(m)) notices.push({ key: `review ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for review`, sub: prLine(m) });
-		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it), the reason its tooltip. Issues held
-		// back by clash detection aren't slots and get no rows: when a hold is why slots are empty, the idle row's reason names it
-		// (one hold: whole; several: counted, the tooltip listing each); with every slot busy, they show nowhere here.
-		const holds = (s.waits ?? []).map((w) => `${w.title ?? w.id} waits for ${w.withTitle ?? w.with} (${w.why})`);
-		const heldBack = !s.idle?.reason && holds.length;
-		const idleReason = s.idle?.reason ?? (holds.length === 1 ? `held back: ${holds[0]}` : holds.length ? `${holds.length} held back` : null);
-		const idleTip = `A free slot${heldBack && holds.length > 1 ? `, held back:\n${holds.join("\n")}` : idleReason ? `: ${idleReason}` : ""}`;
-		// one placeholder per free slot, after the busy ones, so a loop's size and fullness read at a glance; the holds' line
-		// is on the first, the other free slots say only their own reason
-		const idleRows = Array.from({ length: s.idle?.slots > 0 ? s.idle.slots : 0 }, (_, i) => {
-			const reason = i === 0 ? idleReason : s.idle.reason ?? null;
-			return { id: `idle ${dir} ${i + 1}`, disabled: i === 0 ? idleTip : `A free slot${reason ? `: ${reason}` : ""}`, cells: [{ dot: "muted", text: "idle" }, "", "", "", full(reason ?? "free"), "", "", ""],
-				agent: { name: "idle", task: reason ?? "Waiting for a ready issue", status: "idle" } };
-		});
-		// Each row also as an `agent` node's props, which a project's Sessions draws (host.luau): its issue id, its role
-		// and, unless it is plain working, its state as badges, its title as the task, model, tool count, cost and age (the
-		// age counting on while it runs), and the tool it runs now as the second line; its state's dot gives the glyph
+		// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it). Every free slot reads the same,
+		// the loop's idle reason, else "Waiting for a ready issue": a free slot says nothing about the loop as a whole. Issues
+		// held back by clash detection aren't slots: the project's `held` line names them, once, under its Sessions rows.
+		const holds = (s.waits ?? []).map((w) => `${w.id} waits for ${w.with} (${w.why})`);
+		const heldLine = holds.length ? `${holds.length} held back: ${holds.join("; ")}` : null;
+		const idleReason = s.idle?.reason ?? null;
+		// one placeholder per free slot, after the busy ones, so a loop's size and fullness read at a glance
+		const idleRows = Array.from({ length: s.idle?.slots > 0 ? s.idle.slots : 0 }, (_, i) => ({ id: `idle ${dir} ${i + 1}`, disabled: IDLE_TIP,
+			cells: [{ dot: "muted", text: "idle" }, "", "", "", full(idleReason ?? "free"), "", "", ""],
+			agent: { name: "idle", task: idleReason ?? "Waiting for a ready issue", status: "idle" }, cols: { role: null, state: null, line: { text: "" } } }));
+		// Each row also as an `agent` node's props (an Overview card draws them, host.luau): its issue id, its role and, unless
+		// it is plain working, its state as badges, its title as the task, model, tool count, cost and age (the age counting
+		// on while it runs) and the tool it runs now; its state's dot gives the glyph. And as a project's Sessions draws it,
+		// in columns (cols): its role and state badges (null: none) and its second line (line: { tool } the tool a plain
+		// working session runs now, else { text }: "Working…" without one, what a state means, a reason, or "").
 		const AGENT_STATUS = { success: "running", error: "failed", muted: "idle" };
-		const agentRow = (st, a) => ({ name: a.name, task: a.task, status: stale || partialRepo ? "parked" : AGENT_STATUS[st.dot] ?? "pending",
-			badges: [...(a.role ? [{ text: a.role, tone: a.role === "evaluator" ? "accent" : "info" }] : []), ...(st.text === "working" || st.text === "running" ? [] : [{ text: st.text, tone: st.dot }])],
-			...(a.model ? { model: a.model } : {}), ...(a.tool ? { tool: a.tool } : {}),
-			stats: { ...(a.tools ? { tools: a.tools } : {}), ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } });
+		const plain = (st) => st.text === "working" || st.text === "running";
+		const sessionView = (st, a, line) => {
+			const roleBadge = a.role ? { text: a.role, tone: a.role === "evaluator" ? "accent" : "info" } : null, stateBadge = plain(st) ? null : { text: st.text, tone: st.dot };
+			return { agent: { name: a.name, task: a.task, status: stale || partialRepo ? "parked" : AGENT_STATUS[st.dot] ?? "pending",
+				badges: [roleBadge, stateBadge].filter(Boolean), ...(a.model ? { model: a.model } : {}), ...(a.tool ? { tool: a.tool } : {}),
+				stats: { ...(a.tools ? { tools: a.tools } : {}), ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } },
+				cols: { role: roleBadge, state: stateBadge, line: typeof line === "string" ? { text: line } : line } };
+		};
 		// the tool it runs now: its transcript's call in progress (its steps), else what its state file reports
 		const toolNow = (r) => {
 			const c = toolsOf(r, now)?.current;
@@ -3487,23 +3489,34 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			const cmd = t?.command?.split("\n")[0].trim();
 			return t?.name ? { name: t.name, ...(cmd ? { intent: cmd } : {}), ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
 		};
-		const sessionTask = (r) => (sessionWait(r) || sessionHold(r) ? `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}` : r.title ?? r.id);
+		// a session's second line: the tool a plain working one runs, "Working…" without one; else what its state means
+		// (the state badge names it): an alert's why, its check's place, the question it asks, its provider's retry or limit
+		const sessionLine = (r, st) => {
+			if (stale || partialRepo) return st.text;
+			if (plain(st)) return toolNow(r) ? { tool: toolNow(r) } : "Working…";
+			const w = sessionWait(r), h = sessionHold(r);
+			if (r.alert) return ALERT_WHY[r.alert] ?? st.text;
+			if (r.reported && (r.reported.state === "retrying" || usageLimitOf(r.reported) !== null)) return reportedText(r.reported, now);
+			if (w || h) return w ? waitText(w) : holdText(h);
+			if (agents[r.tab] === "waiting_input") return carlyCap(asked[r.tab]) || "waiting for an answer";
+			return agents[r.tab] === "idle" ? "its turn ended; nothing runs" : st.text;
+		};
 		const rows = [
 			...active.map((r) => ({ id: `run ${r.runId}`, ...(toolsOf(r, now)?.current && { tool: toolsOf(r, now).current }), cells: [
-				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: sessionTask(r), s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
-			], agent: agentRow(state(r), { name: r.id, task: sessionTask(r), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r), tools: toolsOf(r, now)?.count }) })),
+				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: `${r.title ?? r.id} · ${sessionWait(r) ? waitText(sessionWait(r)) : holdText(sessionHold(r))}`, s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
+			], ...sessionView(state(r), { name: r.id, task: r.title ?? r.id, role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r), tools: toolsOf(r, now)?.count }, sessionLine(r, state(r))) })),
 			...idleRows,
 			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.common)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""],
-				agent: agentRow({ dot: tone(h), text: "checking" }, { name: short(h), task: `${repoPrefix(h, verify.common)}${h.for} · ${holdText(h)}` }) })),
+				...sessionView({ dot: tone(h), text: "checking" }, { name: short(h), task: `${repoPrefix(h, verify.common)}${h.for}` }, holdText(h)) })),
 			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.common)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""],
-				agent: agentRow({ dot: tone(w), text: "waiting for verification" }, { name: short(w), task: `${repoPrefix(w, verify.common)}${w.for} · ${waitText(w)}` }) })),
+				...sessionView({ dot: tone(w), text: "waiting for verification" }, { name: short(w), task: `${repoPrefix(w, verify.common)}${w.for}` }, waitText(w)) })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
-			], agent: agentRow({ dot: "error", text: r.state }, { name: r.id, task: [r.title ?? r.id, r.reason ?? r.lockPending].filter(Boolean).join(" · "), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start }) })),
-			// merging: no slot and nothing to act on here (disabled), its pull request's state, who can approve and its link
-			...merging.map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: `${m.id}: ${m.state} · ${prLine(m)}`, cells: [
+			], ...sessionView({ dot: "error", text: r.state }, { name: r.id, task: r.title ?? r.id, role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start }, r.reason ?? r.lockPending ?? "") })),
+			// merging: no slot and nothing to act on here (disabled); its pull request's state, who can approve and its link
+			...merging.map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: MERGING_TIP, cells: [
 				{ dot: stale || partialRepo ? "muted" : inReview(m) ? "warning" : "info", text: String(m.state).startsWith("not followed") ? "not followed" : m.state }, "", "", m.id, full(`${m.title ?? m.id} · ${prLine(m)}`), "", Number.isFinite(m.since) ? mins(now - m.since) : "", "",
-			], agent: agentRow({ dot: inReview(m) ? "warning" : "info", text: String(m.state).startsWith("not followed") ? "not followed" : m.state }, { name: m.id, task: `${m.title ?? m.id} · ${prLine(m)}` }) })),
+			], ...sessionView({ dot: inReview(m) ? "warning" : "info", text: String(m.state).startsWith("not followed") ? "not followed" : m.state }, { name: m.id, task: m.title ?? m.id }, prLine(m)) })),
 		];
 		// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 		const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
@@ -3534,7 +3547,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync, issues, issuesError,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per local day and hour (landedByHour); null when no read says (a status from before landings)
-			buttons: buttonsOf(ctl), facts, rows, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByHour(s.landings, now) : null,
+			buttons: buttonsOf(ctl), facts, rows, held: heldLine, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByHour(s.landings, now) : null,
 			card: cardOf(stateShown, ctl, {
 				meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null,
 				main: { text: mainWord, tone: mainTone }, queue: s.running ? queued : null,
@@ -3551,17 +3564,19 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }]]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }]]] : [])], null, landedOf(r) ? "on main" : "unknown"));
 		const tone = landedOf(r) ? "success" : BADGE_TONE[outcome] ?? "muted", ran = Date.parse(r.end) - Date.parse(r.start);
-		return { id, dir: repo.dir, cells: fitRow([
+		const row = { id, dir: repo.dir, cells: fitRow([
 			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),
 			{ dot: OUTCOME_TONE[outcome] ?? "muted", text: outcome },
 			acc?.total ? `${acc.closed}/${acc.total}` : "", commit, cost(r.omp),
-		], DOCK_W),
-		// as a running row's agent (same name, role and model), its state a finished one's glyph, the outcome and how long
-		// ago it ended as badges, the run's length frozen as its timer
-		agent: { name: r.id, task: r.title ?? r.id, status: { success: "done", error: "failed" }[tone] ?? "aborted",
-			badges: [...(r.role ? [{ text: r.role, tone: r.role === "evaluator" ? "accent" : "info" }] : []), { text: outcome, tone }, ...(when ? [{ text: when }] : [])],
+		], DOCK_W) };
+		// as a running row's agent (same name, role and model), its state a finished one's glyph, the outcome a badge, the
+		// run's length frozen as its timer; in Sessions' columns its second line says when it ended
+		const roleBadge = r.role ? { text: r.role, tone: r.role === "evaluator" ? "accent" : "info" } : null;
+		return { ...row, agent: { name: r.id, task: r.title ?? r.id, status: { success: "done", error: "failed" }[tone] ?? "aborted",
+			badges: [...(roleBadge ? [roleBadge] : []), { text: outcome, tone }],
 			...(modelCell(r) ? { model: modelCell(r) } : {}),
-			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(ran >= 0 ? { took: ran } : {}) } } };
+			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(ran >= 0 ? { took: ran } : {}) } },
+			cols: { role: roleBadge, state: { text: outcome, tone }, line: { text: when ? `ended ${when}` : "" } } };
 	});
 	// The one counting rule: a number that says what needs you counts Needs you rows, each condition once (two clones'
 	// question is one row) and only where it's drawn (a stale or unreadable project has only its unknown row), leaving
@@ -3663,7 +3678,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const feed = { size: FEED_PAGE, rows: byDir((s) => own(feedRows, s.dir)), charts: byDir((s) => landedCharts(s.landed)) };
 	const recent = { size: DOCK_PAGE, empty: "No finished sessions yet", pages: byDir((s) => paged(own(dock, s.dir), DOCK_PAGE)) };
 	// each project's lists as its Project mode draws them
-	const scoped = byDir((s) => ({ rows: own(rows, s.dir), needs: own(needList, s.dir), issues: issueViews[s.dir] }));
+	const scoped = byDir((s) => ({ rows: own(rows, s.dir), needs: own(needList, s.dir), issues: issueViews[s.dir], held: s.held }));
 	// each scope's tabs, `empty` the line a table shows with no rows; a project's counts are what its Overview row says
 	const selectable = rows.filter((r) => targets[r.id]);
 	const neededRows = counted.map(({ row }) => row);
@@ -3929,6 +3944,9 @@ const INBOX_FILTERS = [["all", "All"], ["questions", "Questions"], ["proposals",
 const CARD_CHIP = { running: "running", failed: "error", error: "error" };
 // The Needs you tile's breakdown: each NEED kind's words for one and for more.
 const NEED_PLURAL = { question: ["question", "questions"], proposal: ["proposal", "proposals"], "agent asks": ["agent ask", "agent asks"], alert: ["alert", "alerts"], blocked: ["blocked run", "blocked runs"], unknown: ["unknown", "unknown"] };
+// the tooltips of a project's Sessions rows that take no click: a free slot's and a followed merge's
+const IDLE_TIP = "A free slot: the loop starts a session here when it can.";
+const MERGING_TIP = "Roundhouse follows this pull request until it merges; nothing to do here.";
 const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while", provider: "its model provider keeps failing: omp has retried it for a while" };
 // A session's state cell while the loop's watch alerts about it.
 const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };

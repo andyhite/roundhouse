@@ -205,27 +205,15 @@ local function railItems(b: any): { any }
 	return out
 end
 
--- The agent rows of a project's Sessions' running part, { id, p = the node's props }: unselectable ones (an idle slot, a
--- merge) have no actions. The Recent section's rows are recentOf's.
+-- The rows of a project's Sessions' running part (fake.sessionRows: { id, p = the row's props and what its cells show }):
+-- unselectable ones (an idle slot, a merge) have no actions. The Recent section's rows are recentOf's.
 local function agentsOf(b: any): { any }
-	local out = {}
-	walk(keyed(b, "col", "agents"), function(n)
-		if n.k == "agent" then
-			table.insert(out, { id = n.p.key, p = n.p })
-		end
-	end)
-	return out
+	return fake.sessionRows(keyed(b, "col", "agents"))
 end
 
--- The agent rows of a project's Recent section, as agentsOf's.
+-- The rows of a project's Recent section, as agentsOf's.
 local function recentOf(b: any): { any }
-	local out = {}
-	walk(keyed(b, "col", "recent"), function(n)
-		if n.k == "agent" then
-			table.insert(out, { id = n.p.key, p = n.p })
-		end
-	end)
-	return out
+	return fake.sessionRows(keyed(b, "col", "recent"))
 end
 
 -- The head's title row (tile, name, state badge, sub line: path or meta and freshness) as one text.
@@ -476,8 +464,7 @@ case("Needs you across all projects lists a2's alert and a3's blocked run, then 
 	for _, it in list.c do
 		table.insert(items, `{it.p.key} {it.p.disabled and "disabled" or ""}`)
 		if it.p.disabled then
-			local p = string.match(it.p.key, "^unknown /r/(%a+)$")
-			yes(p and string.find(it.p.title, `{p} can't be read`, 1, true) == 1, `{it.p.key}'s reason as its tooltip`)
+			eq(it.p.title, "Nothing here can be answered until its next read succeeds.", `{it.p.key}'s tooltip: what its detail doesn't say`)
 		end
 	end
 	same(items, { "run r2 ", "run r3 ", "unknown /r/delta disabled", "unknown /r/gamma disabled" }, "the items")
@@ -509,7 +496,6 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	same(labels, { "Slots", "Main", "Check" }, "the project's own stats strip, no run budget without a limit")
 	eq(#nodesOf(b, "table"), 0, "no table: the sessions are agent rows")
 	eq(#pageNodes(b, "rule"), 1, "no project rule: only Recent's head")
-	local held = "held back: Update the docs waits for Parse the config (both touch the parser)"
 	local rows = agentsOf(b)
 	local seen = {}
 	for _, r in rows do
@@ -517,22 +503,31 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 		for _, x in r.p.badges or {} do
 			table.insert(badges, x.text)
 		end
-		table.insert(seen, { r.p.name, r.p.task, r.p.status, table.concat(badges, "/") })
+		table.insert(seen, { r.p.name, r.p.task, r.p.status, table.concat(badges, "/"), r.p.line or ("tool " .. r.p.tool.name) })
 	end
 	same(seen, {
-		{ "a2", "Check the parser", "pending", "evaluator/wants approval" },
-		{ "a1", "Parse the config", "running", "generator" }, -- plain running: the glyph says it, no badge
-		{ "idle", held, "idle", "" },
-		{ "a3", "Old claim · claim intent left by a crashed loop", "failed", "generator/blocked" },
-	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run")
+		{ "a2", "Check the parser", "pending", "evaluator/wants approval", "wants approval for a tool in its tab" },
+		{ "a1", "Parse the config", "running", "generator", "Working…" }, -- plain running: the glyph says it, no badge; no tool running
+		{ "idle", "Waiting for a ready issue", "idle", "", "" },
+		{ "a3", "Old claim", "failed", "generator/blocked", "claim intent left by a crashed loop" },
+	}, "the sessions' rows: needs you first, then running, the idle slot, the blocked run; each with its second line")
+	-- every row, idle and blocked too, has the same columns on both lines: each part at the same x, every row as tall
+	for _, r in rows do
+		same(r.cols, { "glyph", "id", "role", "state", "task", "model", "tools", "cost", "age" }, r.id .. "'s first line")
+		same(r.cols2, r.cols, r.id .. "'s second line, under the same columns")
+	end
+	-- the held-back issue: no row of its own and no word in a slot's row; one muted line under the slots names it
+	has(fake.text(keyed(b, "text", "held")), "1 held back: a4 waits for a1 (both touch the parser)", "the held line")
 	same({ rows[1].id, rows[2].id, rows[4].id }, { "run r2", "run r1", "run r3" }, "a row's key is its id")
 	-- a session row is clickable (select, open its tab, a right-click menu); an idle slot is a placeholder with its reason as the tooltip
 	same({ rows[1].p.actions.click, rows[1].p.actions.dblclick, rows[1].p.actions.menu[1].id }, { "row=run r2", "open-row=run r2", "rowmenu=open-issue run r2" }, "a session row's actions")
 	eq(rows[1].p.role, "roundhouse.row", "an unselected row")
 	eq(rows[3].p.actions, nil, "the idle row takes no click")
-	eq(rows[3].p.title, "A free slot: " .. held, "the idle row's tooltip")
+	eq(rows[3].p.title, "A free slot: the loop starts a session here when it can.", "the idle row's tooltip")
 	eq(rows[1].p.title, nil, "a session row is no placeholder")
-	lacks(b.text("main"), "a4", "the held issue has no row")
+	for _, r in rows do
+		yes(r.p.name ~= "a4", "the held issue has no row")
+	end
 	lacks(b.text("main"), "Unreadable state:", "only the active view is drawn: no project card or errors")
 	eq(keyed(b, "overlay", "sheet"), nil, "no sheet until a row is selected")
 	eq(keyed(b, "split", "sessions"), nil, "no split with nothing selected")
@@ -545,11 +540,31 @@ case("alpha's Project mode lists its sessions as agent rows, the ones that need 
 	openProject(b, "/r/beta") -- Project mode of another project, from this one
 	rows = agentsOf(b)
 	eq(#rows, 2, "beta's rows: one per free slot")
-	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title, rows[1].p.actions }, { "idle", "nothing is ready", "A free slot: nothing is ready", nil }, "beta's first idle row")
-	same({ rows[2].p.name, rows[2].p.task, rows[2].p.title, rows[2].p.actions, rows[2].id }, { "idle", "nothing is ready", "A free slot: nothing is ready", nil, "idle /r/beta 2" }, "beta's second idle row")
+	same({ rows[1].p.name, rows[1].p.task, rows[1].p.title, rows[1].p.actions }, { "idle", "nothing is ready", "A free slot: the loop starts a session here when it can.", nil }, "beta's first idle row")
+	same({ rows[2].p.name, rows[2].p.task, rows[2].p.title, rows[2].p.actions, rows[2].id }, { "idle", "nothing is ready", "A free slot: the loop starts a session here when it can.", nil, "idle /r/beta 2" }, "beta's second idle row, the same")
+	eq(keyed(b, "text", "held"), nil, "nothing held back: no held line")
 	lacks(b.text("main"), "Parse the config", "none of alpha's rows")
 	same(tabs(b), { "Sessions 0", "Needs you 0", "Issues 0", "Board 0", "Feed 0" }, "beta's tabs")
 end)
+
+for _, f in { { "overview idle held", "Waiting for a ready issue" }, { "overview idle paused", "paused" } } do
+	case(`every free slot of a loop reads the same ({f[1]}); the holds are one muted line under the slots naming each, never a count in a slot`, function(w)
+		local b = scene(w, OVERVIEW, f[1])
+		openProject(b, "/r/alpha")
+		local idle = {}
+		for _, r in agentsOf(b) do
+			if r.p.name == "idle" then
+				table.insert(idle, { r.p.task, r.p.line, r.p.title, r.p.status, r.p.actions })
+			end
+		end
+		eq(#idle, 3, "a row per free slot")
+		for i, r in idle do
+			same(r, { f[2], "", "A free slot: the loop starts a session here when it can.", "idle", nil }, `free slot {i}`)
+		end
+		has(fake.text(keyed(b, "text", "held")), "2 held back: a4 waits for a1 (both touch the parser); a5 waits for a2 (linked in kata)", "the held line")
+		lacks(fake.text(keyed(b, "col", "agents")), "held back", "no slot row says held back")
+	end)
+end
 
 -- ---- Carly, and switching views
 
@@ -722,7 +737,7 @@ case("↑ and ↓ step over the sessions and past the idle placeholder, r3 → r
 		b.key(k)
 		table.insert(moves, titles[b.state.sel])
 	end
-	same(moves, { "Parse the config", "Check the parser", "Parse the config", "Old claim · claim intent left by a crashed loop", "Old claim · claim intent left by a crashed loop" }, "the selection after each key")
+	same(moves, { "Parse the config", "Check the parser", "Parse the config", "Old claim", "Old claim" }, "the selection after each key")
 	local placeholder = nil
 	for _, r in agentsOf(b) do
 		if r.p.actions == nil then
@@ -753,7 +768,7 @@ case("a long title stays whole in its agent row; Projects says gamma and delta a
 	lacks(b.text("main"), "a1: handoff written", "a feed event is no activity on an agent row")
 	for _, r in agentsOf(b) do
 		if r.p.name == "a1" then
-			eq(r.p.tool, nil, "no tool before the session reports one")
+			same({ r.p.tool, r.p.line }, { nil, "Working…" }, "no tool before the session reports one: its second line says it works")
 		end
 	end
 	b.event({ ev = "action", act = "back" })
@@ -770,7 +785,7 @@ case("a session's own reported state is drawn on its row: the tool it runs now, 
 			a1 = r.p
 		end
 	end
-	same({ a1.tool.name, a1.tool.intent, a1.tool.age, a1.status, a1.stats.age, a1.stats.cost }, { "bash", "bun test", 4 * 60_000, "running", 12 * 60_000, 2.25 }, "a1's tool, state, age and cost")
+	same({ a1.tool.name, a1.tool.intent, a1.tool.age, a1.line, a1.status, a1.stats.age, a1.stats.cost }, { "bash", "bun test", 4 * 60_000, nil, "running", 12 * 60_000, 2.25 }, "a1's tool on its second line with its own timer, its state, age and cost")
 	lacks(b.text("main"), "a1: handoff written", "the feed event never drew")
 end)
 
@@ -1142,13 +1157,13 @@ case("Sessions draws the running rows, then a Recent head with its count, then a
 		for _, x in r.p.badges do
 			table.insert(badges, `{x.text}:{x.tone}`)
 		end
-		table.insert(seen, { r.p.name, r.p.task, r.p.status, table.concat(badges, " "), r.p.stats.took, r.p.stats.cost })
+		table.insert(seen, { r.p.name, r.p.task, r.p.status, table.concat(badges, " "), r.p.stats.took, r.p.stats.cost, r.p.line })
 	end
 	same(seen, {
-		{ "d3", "Done d3", "failed", "generator:info failed:error 20m ago:nil", 600_000, 0.25 },
-		{ "d2", "Done d2", "aborted", "generator:info sent back:warning 45m ago:nil", 900_000, 0.5 },
-		{ "d1", "Done d1", "done", "evaluator:accent closed:success 1h30m ago:nil", 600_000, 1.5 },
-	}, "each finished row: its glyph, role, outcome badge toned and age; its run time and cost")
+		{ "d3", "Done d3", "failed", "generator:info failed:error", 600_000, 0.25, "ended 20m ago" },
+		{ "d2", "Done d2", "aborted", "generator:info sent back:warning", 900_000, 0.5, "ended 45m ago" },
+		{ "d1", "Done d1", "done", "evaluator:accent closed:success", 600_000, 1.5, "ended 1h30m ago" },
+	}, "each finished row: its glyph, role, outcome badge toned; its run time and cost; when it ended on its second line")
 	eq(recentOf(b)[1].p.actions.click, "row=done d3", "a recent row selects like a running one's")
 	eq(recentOf(b)[1].p.role, "roundhouse.row", "drawn as a row")
 	eq(keyed(b, "pager", "pager").p.total, 3, "the pager stays under the section")

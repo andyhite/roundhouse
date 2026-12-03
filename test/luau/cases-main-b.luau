@@ -509,8 +509,10 @@ case("main-b: a check waiting for the verification lock shows in the block with 
 	local sessions = main(b)
 	eq(count(sessions, "waiting for verification"), 2, "two waits in the Sessions rows")
 	has(sessions, "runs the check · 4 min", "the holder's row")
-	has(sessions, "Publish omicron · waits for the check, 1st in line · 12 min · " .. held, "the merge's session row")
-	has(sessions, "o2 · waits for the check, 2nd in line · 18 min · " .. held, "the third check's row")
+	-- each row's title on its first line, its place in line on its second
+	has(sessions, "Publish omicron", "the merge's session row")
+	has(sessions, "waits for the check, 1st in line · 12 min · " .. held, "the merge's session row's second line")
+	has(sessions, "waits for the check, 2nd in line · 18 min · " .. held, "the third check's row")
 	has(sessions, "o1", "the merge's session row")
 	-- the project card's Check fact keeps the durations, with the holder
 	b.event({ ev = "action", act = "back" })
@@ -534,7 +536,8 @@ case("main-b: in machine scope a waiting check names every held slot in the bloc
 	local b = scene(w, { dir }, "mainb-verify-machine")
 	open(b, dir)
 	has(main(b), "waits for the check, 1st in line · 0 min · 2 of 2 slots held: psi t7 (0 min), check by hand (0 min)", "the session's wait")
-	has(main(b), "psi t7 · runs the check · 0 min", "another repo's holder, by its repo")
+	has(main(b), "psi t7", "another repo's holder, by its repo")
+	has(main(b), "runs the check · 0 min", "its second line")
 	b.event({ ev = "action", act = "back" })
 	has(main(b), "psi t7 0 min, check by hand 0 min · 1 waiting, longest 0 min", "the card naming both holders")
 end)
@@ -698,9 +701,10 @@ case("main-b: Sessions' agent rows, running and recent, carry their texts whole 
 	local dir = "/r/columns"
 	local b, watcher = scene(w, { dir }, "mainb-columns-p0")
 	open(b, dir)
-	-- Sessions has no columns: each session is an agent row carrying its whole texts, for the row to cut as it fits
+	-- each session is a row of fixed columns carrying its whole texts, for Tern to cut with an ellipsis as it fits
 	answer(w, watcher, "mainb-columns-p1")
-	local agent = nodes(b.view().main, "agent")[1]
+	local rows = fake.sessionRows(b.view().main)
+	local agent = rows[1]
 	eq(agent.p.key, "run c1r", "the row's key is its id")
 	eq(agent.p.name, "c1", "the issue id")
 	eq(agent.p.status, "running", "the status")
@@ -708,19 +712,19 @@ case("main-b: Sessions' agent rows, running and recent, carry their texts whole 
 	yes(#agent.p.model > 60 and #agent.p.task > 60, "the long model and title come whole")
 	eq(agent.p.actions.click, "row=run c1r", "a click selects it")
 	-- the finished session's row under Recent: its title and model whole as well, the outcome a badge
-	local agents = nodes(b.view().main, "agent")
-	local finished = agents[#agents]
+	local finished = rows[#rows]
 	same({ finished.p.key, finished.p.name, finished.p.status, finished.p.badges[2].text }, { "done d1d", "d1", "done", "to review" }, "the finished row")
 	yes(#finished.p.model > 60 and #finished.p.task > 60, "its long model and title come whole")
+	same(finished.cols, agent.cols, "the finished row has the running row's columns")
 	-- selecting a row opens its sheet; its row going takes the sheet
 	answer(w, watcher, "mainb-columns-p3")
 	b.event({ ev = "action", act = "row", value = "run c1r" })
 	yes(find(b.view().layer, "overlay", "sheet"), "c1's sheet")
-	eq(nodes(b.view().main, "agent")[1].p.role, "roundhouse.picked", "the selected row says so")
+	eq(fake.sessionRows(b.view().main)[1].p.role, "roundhouse.picked", "the selected row says so")
 	answer(w, watcher, "mainb-columns-gone")
 	eq(b.view().layer, nil, "c1 ended: its sheet with it")
 	eq(find(b.view().main, "split", "sessions"), nil, "the list alone")
-	eq(nodes(b.view().main, "agent")[1].p.key, "done d1d", "the finished session's row remains")
+	eq(fake.sessionRows(b.view().main)[1].p.key, "done d1d", "the finished session's row remains")
 end)
 
 -- ---- Project mode
@@ -887,7 +891,7 @@ case("main-b: the Overview's Needs you is one inbox, its items in project order 
 	yes(not string.find(sessions, "gb%d"), "no grb row")
 	before(sessions, "ga1 work", "ga2 work", "gra's sessions, the alerting one first")
 	eq(#nodes(b.view().main, "table"), 0, "Sessions draws agent rows, not a table")
-	eq(#nodes(b.view().main, "agent"), 4, "an agent row per session, then one per finished session")
+	eq(#fake.sessionRows(b.view().main), 4, "a row per session, then one per finished session")
 	same(rules(), { "Recent " }, "one heading: Recent's")
 	has(sessions, "ga3 finished", "gra's Recent")
 	has(sessions, "ga4 finished", "gra's Recent")
