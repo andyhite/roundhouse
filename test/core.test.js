@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
-import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyState } from "../src/core.js";
+import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, lockState, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, towerView, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "../src/core.js";
 import { BOARD, checkTimes, dur, inhibitorCommand, issueTree, issueView, selection, toastOf } from "../src/core.js";
 import { concurrent as test, exitOf, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git, gitEnv } from "./git.js";
@@ -2358,7 +2358,26 @@ describe("verification slots", () => {
 		expect([v.scope, v.concurrent, v.repo]).toEqual(["machine", 3, "r"]);
 		expect(v.waiting.map((w) => [w.for, w.position, w.elapsedMs])).toEqual([["m", 1, 0], ["guarded", 2, 1_430], ["b", 3, 1_400], ["a", 4, 1_400]]);
 		expect(v.holders.map((h) => [h.for, h.slot, h.elapsedMs])).toEqual([["h0", 0, 500], ["h2", 2, 1_500]]);
-		expect(verifyState(join(dir, "missing"))).toEqual({ scope: "repo", concurrent: 1, repo: null, holders: [], waiting: [] });
+		expect(verifyState(join(dir, "missing"))).toEqual({ scope: "repo", concurrent: 1, repo: null, common: null, holders: [], waiting: [] });
+	});
+	test("machine scope: two repos named app with different git common dirs don't read each other's records; the name still shows", () => {
+		const now = 1_000_000, mine = "/home/a/app/.git", theirs = "/home/b/app/.git";
+		// the other app's main check holds the only slot while this app's main is recorded failing
+		const status = { running: true, slots: 1, main: { status: "fail" }, pending: [], active: [],
+			verify: { scope: "machine", concurrent: 1, repo: "app", common: mine, holders: [{ pid: 7, for: "main check", issue: null, repo: "app", common: theirs, slot: 0, since: now - 60_000 }], waiting: [] } };
+		const [section] = towerView([{ dir: "/home/a/app", name: "app", status }], now).sections;
+		expect(section.facts.find(([k]) => k === "Main")?.[1].map((t) => t.t).join("")).toBe("main failing");
+		expect(section.rows.filter((r) => r.id.startsWith("verify ")).map((r) => r.cells[4][0].t)).toEqual(["app main check · runs the check · 1 min"]);
+		expect(verifyHolder({ pid: 7, for: "main check", repo: "app", common: theirs }, mine)).toBe("app main check (pid 7)");
+		expect(verifyHolder({ pid: 8, for: "main check", repo: "app", common: mine }, mine)).toBe("main check (pid 8)");
+	});
+	test("lockState on macOS: only ioreg output naming IOConsoleUsers is read; empty or other output, or a failed probe, is unknown", () => {
+		const users = (extra = "") => `  "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes${extra}})`;
+		expect(lockState("darwin", { code: 0, out: "" })).toBeNull();
+		expect(lockState("darwin", { code: 0, out: "+-o Root  <class IORegistryEntry>" })).toBeNull();
+		expect(lockState("darwin", { code: 1, out: users() })).toBeNull();
+		expect(lockState("darwin", { code: 0, out: users() })).toBe("unlocked");
+		expect(lockState("darwin", { code: 0, out: users(',"CGSSessionScreenIsLocked"=Yes') })).toBe("locked");
 	});
 	test("verifyHeld names the holders of the slots a waiter can take", () => {
 		const name = (h) => h.for, held = (concurrent, holders) => verifyHeld({ concurrent, holders }, name);

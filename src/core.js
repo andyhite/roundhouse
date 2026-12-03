@@ -189,8 +189,9 @@ export function toolFindings({ version, path }, which = Bun.which) {
 // check, precheck and notify run with (findShell), required. doctor reports them (platformFindings) and the loop's startup acts on them.
 const OS_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 // Path text compared the way platform's file system names it: on Windows either separator and any case (C:\x and c:/x
-// are one folder). pathWithin: path is dir itself or inside it.
+// are one folder). samePath: one path; pathWithin: path is dir itself or inside it.
 const pathKey = (p, platform) => (platform === "win32" ? p.replaceAll("\\", "/").toLowerCase() : p).replace(/\/+$/, "");
+export const samePath = (a, b, platform = process.platform) => typeof a === "string" && typeof b === "string" && pathKey(a, platform) === pathKey(b, platform);
 export function pathWithin(path, dir, platform = process.platform) {
 	if (typeof path !== "string" || typeof dir !== "string") return false;
 	const p = pathKey(path, platform), d = pathKey(dir, platform);
@@ -272,7 +273,8 @@ export const lockProbe = (platform, env) => platform === "linux"
 	: ["ioreg", "-n", "Root", "-d1"];
 export function lockState(platform, { code, out }) {
 	if (code !== 0) return null;
-	if (platform !== "linux") return /"CGSSessionScreenIsLocked"=Yes/.test(out) ? "locked" : "unlocked";
+	// ioreg names the console users' sessions under IOConsoleUsers; output without it (empty too) says nothing usable
+	if (platform !== "linux") return !out.includes("IOConsoleUsers") ? null : /"CGSSessionScreenIsLocked"=Yes/.test(out) ? "locked" : "unlocked";
 	if (/^Remote=yes$/m.test(out)) return null;
 	const hint = /^LockedHint=(yes|no)$/m.exec(out)?.[1];
 	return hint ? (hint === "yes" ? "locked" : "unlocked") : null;
@@ -567,7 +569,8 @@ export const verifyDir = (common, checks, env = process.env, platform = process.
 	: join(common, "roundhouse/verify");
 // The precheck's line (`roundhouse verify --pre`): its own slot, tickets and holder, always the repo's own.
 export const precheckDir = (common) => join(common, "roundhouse/verify/pre");
-// A repo's name in the slots' records: its main checkout's folder.
+// A repo's name in the slots' records, for display only: its main checkout's folder (two clones can share it). A record
+// says whose it is by its common field, the repo's git common dir.
 export const repoName = (common) => basename(dirname(common));
 // The queue's ranks, lowest first: a merge's check (landing is what finishes work) and a main check while main is
 // recorded failing (the ticket says so: repair; admission is narrowed to the repair issue until it passes, so every
@@ -586,10 +589,10 @@ const queueRank = (w, now) => {
 export const TICKET_BEAT = 10_000, TICKET_STALE = 60_000;
 export const staleTicket = (r, now) => Number.isFinite(r?.seen) && now - r.seen > TICKET_STALE;
 // The verification slots as `roundhouse verify` (src/verify.js) leaves them in dir (verifyDir):
-// { scope, concurrent, repo, holders: who runs a check now, one per held slot, waiting: the queue }, each
-// { pid, for, session, issue, repo, since, cwd, elapsedMs } (holders also slot), and only live processes: a killed
-// one's files stay behind, but the kernel already released its lock. repo is the reader's, which tells its own
-// records from another repo's in machine scope. A hold is holder.<slot>.json. A wait is a ticket,
+// { scope, concurrent, repo, common, holders: who runs a check now, one per held slot, waiting: the queue }, each
+// { pid, for, session, issue, repo, common, since, cwd, elapsedMs } (holders also slot), and only live processes: a killed
+// one's files stay behind, but the kernel already released its lock. common is the reader's git common dir, which tells
+// its own records from another repo's in machine scope (repo, its folder's name, only names one). A hold is holder.<slot>.json. A wait is a ticket,
 // wait-<arrival ms>-<pid>.json: the queue is the live tickets in queueRank order, arrival order (pid breaks a tie) within each rank, each with
 // its 1-based position. A holder is never in the queue, so a running check is never overtaken. A holder also
 // names its guard, which keeps the lock while the command of a killed verify still runs: it counts as live while either does.
@@ -597,7 +600,7 @@ export const staleTicket = (r, now) => Number.isFinite(r?.seen) && now - r.seen 
 // ponytail: a holder's liveness is kill(pid, 0) alone, so a reused pid shows a stale holder record (it never wedges
 // the line: the first in line asks the kernel whatever the holder files say); record process start times if that misleads.
 // alive(pid) is that liveness test: pidAlive, or the stand-in of a test whose verifies run in its own process.
-export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, alive = pidAlive } = {}, now = Date.now()) {
+export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, common = null, alive = pidAlive } = {}, now = Date.now()) {
 	const live = (r) => (r && Number.isInteger(r.pid) && (alive(r.pid) || (Number.isInteger(r.guard) && alive(r.guard))) ? { ...r, elapsedMs: Math.max(0, now - r.since) } : null);
 	let names = [];
 	try { names = readdirSync(dir); } catch {}
@@ -609,10 +612,10 @@ export function verifyState(dir, { concurrent = 1, scope = "repo", repo = null, 
 	const holders = names.map((n) => /^holder\.(\d+)\.json$/.exec(n)).filter(Boolean)
 		.map((m) => { const h = live(readJsonSafe(join(dir, m[0]), null)); return h && { ...h, slot: Number(m[1]) }; }).filter(Boolean)
 		.sort((a, b) => a.slot - b.slot);
-	return { scope, concurrent, repo, holders, waiting };
+	return { scope, concurrent, repo, common, holders, waiting };
 }
-// Another repo's record says whose it is; the reader's own needs no prefix.
-export const repoPrefix = (r, here) => (r.repo && r.repo !== here ? `${r.repo} ` : "");
+// Another repo's record (by its git common dir: here is the reader's) says whose it is by name; the reader's own needs no prefix.
+export const repoPrefix = (r, here) => (r.repo && r.common !== here ? `${r.repo} ` : "");
 // Who holds a slot, for the waiters' messages and status.
 export const verifyHolder = (h, here) => `${repoPrefix(h, here)}${h.for} (pid ${h.pid})`;
 // Who holds the slots a waiter of v can take, each named by name: "held by X" for one slot, "k of N slots held: X, Y" for more.
@@ -799,9 +802,11 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		else c[k] = k in user ? overlay(k, user[k], v) : v;
 		from[k] = k in user && v !== null && isObject(user[k]) && isObject(v) && c[k] !== v ? "both" : "project";
 	}
-	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !s.startsWith("/"));
-	// A .. entry would link or ignore something outside the repo.
-	const escaping = (k) => { const e = c[k].find((s) => s.split("/").includes("..")); return e !== undefined && `${k} entry ${JSON.stringify(e)} must not contain a .. segment`; };
+	// Absolute on either platform (win32's reading covers /x too: \x, C:\x, C:/x; C:x is drive-relative): the same config is
+	// read by clones on any OS.
+	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !win32.isAbsolute(s) && !/^[A-Za-z]:/.test(s));
+	// A .. entry, under either separator, would link or ignore something outside the repo.
+	const escaping = (k) => { const e = c[k].find((s) => s.split(/[\\/]/).includes("..")); return e !== undefined && `${k} entry ${JSON.stringify(e)} must not contain a .. segment`; };
 	const bad = [
 		["check", (typeof c.check !== "string" || !c.check.trim()) && "check must be a command"],
 		["precheck", c.precheck !== undefined && (typeof c.precheck !== "string" || !c.precheck.trim()) && "precheck must be a command (or left out)"],
@@ -3291,8 +3296,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const verify = s.verify ?? { concurrent: 1, holders: [], waiting: [] }, holders = verify.holders;
 		const elapsed = (r) => Math.max(0, now - r.since);
 		const tone = (r) => elapsed(r) > CHECK_WARNING ? "warning" : "info";
-		const own = (r) => !repoPrefix(r, verify.repo);
-		const short = (r) => `${repoPrefix(r, verify.repo)}${r.issue ?? r.for}`;
+		const own = (r) => !repoPrefix(r, verify.common);
+		const short = (r) => `${repoPrefix(r, verify.common)}${r.issue ?? r.for}`;
 		const held = verifyHeld(verify, (h) => `${short(h)} (${verifyTime(h, now)})`);
 		const holdText = (h) => `runs the check · ${verifyTime(h, now)}`;
 		const waitText = (w) => `waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`;
@@ -3425,10 +3430,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 				state(r), role(r.role), modelCell(r), r.id, sessionWait(r) || sessionHold(r) ? [{ t: sessionTask(r), s: tone(sessionWait(r) ?? sessionHold(r)) }] : full(r.title ?? r.id), activity(r), mins(now - r.start), cost(r.omp),
 			], agent: agentRow(state(r), { name: r.id, task: sessionTask(r), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r), tools: toolsOf(r, now)?.count }) })),
 			...idleRows,
-			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""],
-				agent: agentRow({ dot: tone(h), text: "checking" }, { name: short(h), task: `${repoPrefix(h, verify.repo)}${h.for} · ${holdText(h)}` }) })),
-			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""],
-				agent: agentRow({ dot: tone(w), text: "waiting for verification" }, { name: short(w), task: `${repoPrefix(w, verify.repo)}${w.for} · ${waitText(w)}` }) })),
+			...otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(h), text: "checking" }, "", "", own(h) ? h.issue ?? "" : "", [{ t: `${repoPrefix(h, verify.common)}${h.for} · ${holdText(h)}`, s: tone(h) }], "", verifyTime(h, now), ""],
+				agent: agentRow({ dot: tone(h), text: "checking" }, { name: short(h), task: `${repoPrefix(h, verify.common)}${h.for} · ${holdText(h)}` }) })),
+			...otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, cells: [{ dot: stale || partialRepo ? "muted" : tone(w), text: "waiting for verification" }, "", "", own(w) ? w.issue ?? "" : "", [{ t: `${repoPrefix(w, verify.common)}${w.for} · ${waitText(w)}`, s: tone(w) }], "", verifyTime(w, now), ""],
+				agent: agentRow({ dot: tone(w), text: "waiting for verification" }, { name: short(w), task: `${repoPrefix(w, verify.common)}${w.for} · ${waitText(w)}` }) })),
 			...s.pending.map((r) => ({ id: `run ${r.runId}`, cells: [
 				{ dot: stale || partialRepo ? "muted" : "error", text: r.state }, role(r.role), modelCell(r), r.id, full(r.reason ?? r.lockPending ?? ""), "", r.start ? mins(now - r.start) : "", "",
 			], agent: agentRow({ dot: "error", text: r.state }, { name: r.id, task: [r.title ?? r.id, r.reason ?? r.lockPending].filter(Boolean).join(" · "), role: r.role, model: modelCell(r), cost: r.omp?.cost, start: r.start }) })),

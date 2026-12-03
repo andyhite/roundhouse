@@ -337,6 +337,20 @@ concurrent("doctor's keep-awake finding follows the config's keepAwake: system n
 	expect((await doctor(w, undefined, { platform: "darwin" })).find("platform", /^keep-awake/)[0]).toMatchObject({ status: "ok", text: 'keep-awake: keepAwake is "off": the loop starts no inhibitor and sessions keep nothing awake.', data: { level: "off", inhibitor: null } });
 });
 
+concurrent("doctor's tool finding: on Windows the PATH's roundhouse.cmd in this copy's bin, in another case or separator, is this copy; elsewhere a different spelling is a different copy", async () => {
+	const { w } = healthy();
+	// the tool's bin\roundhouse.cmd is what PATH's roundhouse reaches (a link here: which finds no .cmd off Windows)
+	const tool = join(w.base, "Tool");
+	mkdirSync(join(tool, "bin"), { recursive: true });
+	writeFileSync(join(tool, "bin/roundhouse.cmd"), "@echo off\r\n");
+	chmodSync(join(tool, "bin/roundhouse.cmd"), 0o755);
+	symlinkSync(join(tool, "bin/roundhouse.cmd"), join(w.bin, "roundhouse"));
+	const spelled = tool.toLowerCase().replaceAll("/", "\\");
+	const copy = async (platform) => (await doctor(w, undefined, { platform, tool: spelled })).find("tool", /^roundhouse on PATH/)[0].text;
+	expect(await copy("win32")).toBe(`roundhouse on PATH: ${join(w.bin, "roundhouse")}`);
+	expect(await copy("darwin")).toContain("(a different copy from this one)");
+});
+
 concurrent("doctor on Linux: locks on with flock; keep-awake through systemd-inhibit, a note while it's missing; screen-lock detection off without loginctl, unavailable without a login session, on with both; the exit is 0", async () => {
 	const { w } = healthy();
 	rmSync(join(w.bin, "lockf"));

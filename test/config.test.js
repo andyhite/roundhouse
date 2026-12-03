@@ -308,6 +308,18 @@ describe("roundhouse config", () => {
 		expect(JSON.parse(read(join(fx.repo, ".roundhouse.json"))).route).toEqual({ tiers: { light: "b", standard: "c", heavy: "d" }, roles: "light" });
 	});
 
+	test("shared: an entry absolute on either platform or with a .. segment under either separator is refused, on Windows too", async () => {
+		const fx = await fixture({}, { realGit: true });
+		const before = read(join(fx.repo, ".roundhouse.json"));
+		for (const [entry, why] of [["..\\x", 'shared entry "..\\\\x" must not contain a .. segment'], ["a\\..\\..\\x", "must not contain a .. segment"], ["C:\\x", "shared must be a list of relative paths"], ["C:/x", "shared must be a list of relative paths"], ["\\x", "shared must be a list of relative paths"], ["/x", "shared must be a list of relative paths"]]) {
+			const r = await cli(fx, ["config", "set", "--project", "shared", JSON.stringify([entry])], undefined, undefined, "win32");
+			expect([entry, r.code, r.err]).toEqual([entry, 1, expect.stringContaining(why)]);
+		}
+		expect(read(join(fx.repo, ".roundhouse.json"))).toBe(before);
+		const ok = await cli(fx, ["config", "set", "--project", "shared", JSON.stringify([".env", "a\\b..c"])], undefined, undefined, "win32");
+		expect([ok.code, ok.err]).toEqual([0, ""]);
+	});
+
 	test("source.command and source.every are settings: project-only, every 60 or more; config --json and view list them", async () => {
 		const fx = await fixture({}, { realGit: true });
 		let r = await cli(fx, ["config", "set", "--user", "--text", "source.command", "x"]);

@@ -51,10 +51,10 @@ export function fixtures() {
 	out["mainb-verify-started"] = omicron({ concurrent: 1, holders: [{ ...merge, slot: 0, since: NOW }], waiting: [] });
 	const chiSession = "c1-0f0e0d0c-1111-2222-3333-444455556666";
 	out["mainb-verify-machine"] = view([repo("chi", { status: status({ active: [run("c1", "Build chi", { session: chiSession })],
-		verify: { scope: "machine", concurrent: 2, repo: "chi", holders: [
-			{ pid: 1, for: "t7", issue: "t7", repo: "psi", slot: 0, since: NOW },
-			{ pid: 2, for: "check by hand", issue: null, repo: "chi", slot: 1, since: NOW },
-		], waiting: [{ pid: 3, for: "c1", issue: "c1", session: chiSession, repo: "chi", since: NOW, position: 1 }] } }) })]);
+		verify: { scope: "machine", concurrent: 2, repo: "chi", common: "/chi/.git", holders: [
+			{ pid: 1, for: "t7", issue: "t7", repo: "psi", common: "/psi/.git", slot: 0, since: NOW },
+			{ pid: 2, for: "check by hand", issue: null, repo: "chi", common: "/chi/.git", slot: 1, since: NOW },
+		], waiting: [{ pid: 3, for: "c1", issue: "c1", session: chiSession, repo: "chi", common: "/chi/.git", since: NOW, position: 1 }] } }) })]);
 
 	// ---- twenty-four listed projects, the first running a loop with one session
 	const many = Array.from({ length: 24 }, (_, i) => {

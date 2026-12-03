@@ -38,7 +38,7 @@
 // free slot with fileLock, every 200 ms) and, having got one, lets it go again if a merge got ahead meanwhile
 // and no other slot is left for it. A free slot with nobody ahead is taken silently. A wait says its place in line
 // and who holds its slots (another repo's named by its repo) on stderr (again when its place changes) and in
-// feed.jsonl; while it holds slot k, holder.<k>.json ({pid, guard, for, session, issue, repo, slot, since, cwd}).
+// feed.jsonl; while it holds slot k, holder.<k>.json ({pid, guard, for, session, issue, repo, common, slot, since, cwd}).
 // status --json reports the live ones, the waits in line order with their positions, through verifyState in
 // src/core.js, and the Roundhouse block shows them. The hold ends as the check exits: the holder file goes and the
 // slot is released before the result is recorded. --for names it (default: the issue of $ROUNDHOUSE_SESSION,
@@ -345,7 +345,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const merge = fromMain || /^merge /.test(label);
 	// While main is recorded failing (checks.json has a repair issue) the loop's main check is what reopens admission: its ticket says so, read once.
 	const repair = label === MAIN_CHECK && !!readJsonSafe(join(common, "roundhouse/checks.json"), null)?.repair?.issue;
-	const me = (since, extra) => JSON.stringify({ pid, for: label, session, issue, repo, since, cwd, ...(merge ? { merge } : {}), ...(repair ? { repair } : {}), ...extra });
+	const me = (since, extra) => JSON.stringify({ pid, for: label, session, issue, repo, common, since, cwd, ...(merge ? { merge } : {}), ...(repair ? { repair } : {}), ...extra });
 	const feed = (level, text) => { try { appendFeed(join(common, "roundhouse/feed.jsonl"), { time: new Date(clock.now()).toISOString(), level, issue, text }); } catch {} };
 	const dropHolder = () => { try { if (holderFile && readJson(holderFile)?.pid === pid) rmSync(holderFile, { force: true }); } catch {} };
 	// What the process's exit releases: its ticket, its holder file, and (the kernel's part) a slot it still holds.
@@ -375,10 +375,10 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	const ticket = () => { beat = clock.now(); atomicWrite(waitFile, me(since, { seen: beat, ...(bumps.size ? { bumped: bumps.size } : {}) })); };
 	ticket();
 	const deadline = since + Number(timeout) * 1000;
-	const state = () => verifyState(slotDir, { ...checks, repo, alive }, clock.now());
+	const state = () => verifyState(slotDir, { ...checks, repo, common, alive }, clock.now());
 	const position = (s = state()) => s.waiting.find((w) => w.pid === pid)?.position;
 	const free = (s) => Array.from({ length: checks.concurrent }, (_, k) => k).filter((k) => !s.holders.some((h) => h.slot === k));
-	const held = () => verifyHeld(state(), (h) => verifyHolder(h, repo));
+	const held = () => verifyHeld(state(), (h) => verifyHolder(h, common));
 	let got = null;
 	// Asks for a slot while its turn: 0 once one is ours and we may still keep it, null to keep waiting. The first in line
 	// asks whatever the holder files say (a stale one never wedges the line); the ones behind only while the holder

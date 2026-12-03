@@ -2853,12 +2853,14 @@ local function stopSession(state: any, cx: BlockCx)
 end
 
 -- Opens a file or folder with the OS's own opener (cx:open takes a file and shows an error for a folder: the opener shows a
--- folder in its file manager); a failure toasts why under title.
+-- folder in its file manager); a failure toasts why under title. Every opener is an argv, no shell: cmd's start would
+-- re-parse &, |, ^ and %VAR% in the path. explorer exits 1 even when it opened the path, so on Windows only a failed
+-- spawn is a failure.
 function Issues.opener(cx: BlockCx, path: string, title: string)
 	local os = tern.runtime.os
-	local argv = if os == "macos" then { "open", path } elseif os == "windows" then { "cmd", "/c", "start", "", path } else { "xdg-open", path }
+	local argv = if os == "macos" then { "open", path } elseif os == "windows" then { "explorer", path } else { "xdg-open", path }
 	local ok, err = pcall(tern.process.run, argv, { env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
-		if r.status ~= 0 then
+		if r.status ~= 0 and os ~= "windows" then
 			cx:toast("error", title, failureText(r, argv[1], 15000))
 		end
 	end)

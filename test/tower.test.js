@@ -228,10 +228,10 @@ test("check holders, waits and heading show their own ages, warn only over 15 mi
 test("several held slots and another repo's checks in machine scope: each is named, another repo's by its repo", async () => {
 	const now = 2_000_000, minute = 60_000;
 	const status = { running: true, slots: 1, main: { status: "ok" }, pending: [], active: [{ runId: "r1", id: "a1", title: "First", session: "a1-run", start: 0 }],
-		verify: { scope: "machine", concurrent: 2, repo: "alpha", holders: [
-			{ pid: 1, for: "ab12", issue: "ab12", repo: "webapp", slot: 0, since: now - 4 * minute },
-			{ pid: 2, for: "main check", issue: null, repo: "api", slot: 1, since: now - 2 * minute },
-		], waiting: [{ pid: 3, for: "a1", issue: "a1", session: "a1-run", repo: "alpha", since: now - minute, position: 1 }] } };
+		verify: { scope: "machine", concurrent: 2, repo: "alpha", common: "/alpha/.git", holders: [
+			{ pid: 1, for: "ab12", issue: "ab12", repo: "webapp", common: "/webapp/.git", slot: 0, since: now - 4 * minute },
+			{ pid: 2, for: "main check", issue: null, repo: "api", common: "/api/.git", slot: 1, since: now - 2 * minute },
+		], waiting: [{ pid: 3, for: "a1", issue: "a1", session: "a1-run", repo: "alpha", common: "/alpha/.git", since: now - minute, position: 1 }] } };
 	const [section] = towerView([{ dir: "/alpha", name: "alpha", status }], now).sections;
 	expect(cell(section.rows[0].cells[4])).toContain("First · waits for the check, 1st in line · 1 min · 2 of 2 slots held: webapp ab12 (4 min), api main check (2 min)");
 	expect(facts(section)).toContain("Check: webapp ab12 4 min, api main check 2 min · 1 waiting, longest 1 min");
@@ -2246,4 +2246,12 @@ test("--names shows a project under its display name: its section, row, status-l
 	expect(o.sections.map((s) => s.name)).toEqual(["Renamed"]);
 	const folder = JSON.parse((await towerRaw(["--outage", "down", "--project", a.dir], data)).out);
 	expect(folder.sections.map((s) => s.name)).toEqual(["alpha"]);
+});
+
+test("on Windows a section built from git's C:/a/b is the C:\\a\\b project resolve stores, so the host's == finds it", async () => {
+	const out = [];
+	const run = async (cmd) => (cmd[0] === "git" && cmd.includes("--git-common-dir") ? { code: 0, out: "C:/a/b/.git", err: "" } : { code: 1, out: "", err: `no ${cmd[0]} here` });
+	const code = await towerMain({ argv: ["tower", "--project", "C:\\a\\b"], env: { ROUNDHOUSE_NOW: String(NOW) }, run, alive, platform: "win32", stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
+	expect(code).toBe(0);
+	expect(JSON.parse(out.join("")).sections.map((s) => [s.dir, s.name])).toEqual([["C:\\a\\b", "b"]]);
 });

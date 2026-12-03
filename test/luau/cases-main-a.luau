@@ -1108,20 +1108,20 @@ case("Sessions' Recent section lists the finished sessions newest first as agent
 	same(toastTexts(w), { "success: Opened z0 in kata's web UI" }, "its toast")
 end)
 
-case("Evidence runs each OS's folder opener and toasts when it fails", function(w)
+case("Evidence runs each OS's folder opener as an argv (Windows: explorer, whose exit 1 is no failure) and toasts when it fails", function(w)
 	w.respond(function(call)
-		return if call.argv[1] == "xdg-open" then { status = 3, stderr = "no handler" } else { status = 0 }
+		return if call.argv[1] == "xdg-open" then { status = 3, stderr = "no handler" } elseif call.argv[1] == "explorer" then { status = 1 } else { status = 0 }
 	end)
 	local b = zeta(w)
 	b.event({ ev = "action", act = "row", value = "done f1" })
 	local folder = ZETA .. "/.worktrees/z0/.evidence/z0"
-	for _, case in { { "macos", { "open", folder } }, { "windows", { "cmd", "/c", "start", "", folder } }, { "linux", { "xdg-open", folder } } } do
+	for _, case in { { "macos", { "open", folder } }, { "windows", { "explorer", folder } }, { "linux", { "xdg-open", folder } } } do
 		w.os = case[1]
 		b.key("e", "e")
 		same(w.calls[#w.calls].argv, case[2], case[1])
+		w.flush()
 	end
-	w.flush()
-	eq(#w.toasts, 1, "only the failed opener toasted")
+	eq(#w.toasts, 1, "only the failed opener toasted: xdg-open's, not explorer's exit 1")
 	yes(string.find(w.toasts[1].text, "Can't open z0's evidence folder", 1, true), "its toast")
 end)
 

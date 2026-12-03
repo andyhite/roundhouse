@@ -414,7 +414,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 				appendFileSync(fx.f("ioreg.log"), "ioreg\n");
 				if (existsSync(fx.f("lock-probe-fails"))) return result(1, "", "probe failed");
 				if (basename(cmd[0]) === "loginctl") return result(0, `Remote=no\nLockedHint=${existsSync(fx.f("screen-locked")) ? "yes" : "no"}`);
-				return result(0, existsSync(fx.f("screen-locked")) ? '"CGSSessionScreenIsLocked"=Yes' : "");
+				return result(0, `  "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes${existsSync(fx.f("screen-locked")) ? ',"CGSSessionScreenIsLocked"=Yes' : ""}})`);
 			default: return answer(127, "", unknown(cmd.join(" ")).message);
 		}
 	})()));

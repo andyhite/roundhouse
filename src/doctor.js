@@ -16,7 +16,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, kataNotFound, loadConfig, loadRecords, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, kataNotFound, loadConfig, loadRecords, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -321,8 +321,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const onPath = which("roundhouse");
 		let real = null;
 		try { real = onPath && realpathSync(onPath); } catch {}
+		// one copy whatever the spelling: on Windows the launcher PATH finds is bin\roundhouse.cmd, in any case or separator
+		const same = ["roundhouse", ...(platform === "win32" ? ["roundhouse.cmd"] : [])].some((n) => samePath(real, join(tool, "bin", n), platform));
 		if (!onPath) add("tool", "unknown", "roundhouse isn't on PATH in this shell; the loop's sessions get its bin/ anyway.", null, { onPath: null });
-		else add("tool", "ok", `roundhouse on PATH: ${onPath}${real === join(tool, "bin/roundhouse") ? "" : ` → ${real ?? "nowhere"} (a different copy from this one)`}`, null, { onPath, real });
+		else add("tool", "ok", `roundhouse on PATH: ${onPath}${same ? "" : ` → ${real ?? "nowhere"} (a different copy from this one)`}`, null, { onPath, real });
 		add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");
 	});
 

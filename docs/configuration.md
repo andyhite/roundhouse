@@ -47,7 +47,7 @@ Verify reads the version committed at HEAD. A blank or non-string value is a con
 
 ### `shared`
 
-Globs are matched at each launch, so a match created after the loop started is linked into the next worktree. Relative, without a `..` segment (refused at startup).
+Globs are matched at each launch, so a match created after the loop started is linked into the next worktree. Relative on every platform (no `/x`, `\x`, `C:\x` or `C:/x`), without a `..` segment under either separator (`../x` and `..\x` alike): anything else is refused at startup.
 
 A missing path is left for whoever creates it; until then its links dangle (on Windows, where a link's kind must be known, it is linked at the first launch after it exists).
 

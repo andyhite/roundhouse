@@ -155,7 +155,7 @@ async function status(exec, json, env, alive) {
 		merging: live(board?.merging),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
 		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)
-		verify: verifyState(verifyDir(common.out, checkConfig, env), { ...checkConfig, repo: repoName(common.out), alive }),
+		verify: verifyState(verifyDir(common.out, checkConfig, env), { ...checkConfig, repo: repoName(common.out), common: common.out, alive }),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,
@@ -183,7 +183,7 @@ async function status(exec, json, env, alive) {
 		times: checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
-	const now = Date.now(), v = state.verify, here = v.repo;
+	const now = Date.now(), v = state.verify, here = v.common;
 	const held = verifyHeld(v, (h) => `${verifyHolder(h, here)} (${verifyTime(h, now)})`);
 	const lines = [
 		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,

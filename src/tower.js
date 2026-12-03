@@ -30,7 +30,7 @@
 // answer raises no toast: what it draws is old.
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
 import { createInterface } from "node:readline";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { runCommand } from "./command.js";
 import { atomicWrite, BOARD, issueTree, loadConfig, pathWithin, pidAlive, readFeed, statusShapeError, toolHash, towerView } from "./core.js";
 import { readQueue } from "./next.js";
@@ -103,7 +103,7 @@ export async function main(deps) {
 
 // One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the git common
 // dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass.
-async function answer({ env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error }, args, at, carried) {
+async function answer({ env = process.env, run = runCommand, alive = pidAlive, now = Date.now, stdout = console.log, stderr = console.error, platform = process.platform }, args, at, carried) {
 	const installed = (() => { try { return toolHash(join(import.meta.dir, "..")); } catch { return null; } })(); // mid-install (a file vanished): no notice this read
 	const file = env.TERN_PLUGIN_DATA ? join(env.TERN_PLUGIN_DATA, "tower.json") : null;
 	const started = now(); // an entry's `at`: what this run reads is the state as of its start
@@ -130,8 +130,10 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			atomicWrite(file, JSON.stringify({ repos: cur, forgot }));
 		} catch {}
 	};
-	// One spelling per dir: symlinks resolved (/var for /private/var), trailing slash gone. A dir that isn't there keeps its path as given.
-	const norm = (p) => { try { return realpathSync(p); } catch { return resolve(p ?? ""); } };
+	// One spelling per dir, the one project resolve stores (realpathSync): symlinks resolved (/var for /private/var), trailing
+	// slash gone, and on Windows git's C:/… as C:\…. A dir that isn't there keeps its path as given, resolved by the platform's rules.
+	const paths = platform === "win32" ? win32 : posix;
+	const norm = (p) => { try { return realpathSync(p); } catch { return paths.resolve(p ?? ""); } };
 	// --forget: a removed project's snapshot entry, so an outage doesn't bring it back
 	const listed = new Set(), keep = new Set(), wanted = new Set(), forget = new Set();
 	const dirFlags = new Map([["--project", listed], ["--keep", keep], ["--wanted", wanted], ["--forget", forget]]);
@@ -247,7 +249,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 	const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]) => {
 		const cwd = cwds[0];
 		// a bare or separate-git-dir repo's common dir isn't `<checkout>/.git`: its main worktree is the first one git lists
-		const dir = basename(common) === ".git" ? dirname(common) : ((await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) })).out.match(/^worktree (.+)$/m)?.[1] ?? dirname(common)), name = basename(dir);
+		const dir = norm(basename(common) === ".git" ? dirname(common) : ((await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) })).out.match(/^worktree (.+)$/m)?.[1] ?? dirname(common))), name = paths.basename(dir);
 		// Set up's suggestions: the check (scripts/check when there is one) and the kata project, .kata.toml's when it binds
 		// one (bound: Set up keeps it), else the name roundhouse init would give it.
 		const kataName = () => { try { return Bun.TOML.parse(readFileSync(join(dir, ".kata.toml"), "utf8")).project?.name ?? null; } catch { return null; } };
