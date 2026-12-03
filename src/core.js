@@ -397,6 +397,7 @@ const LESS_OFTEN = helpGroup("Less often:", [
 	["approve <id> [--now] | <id> --reject -m <why>", "apply a session's proposed change to AGENTS.md, .roundhouse.json or .omp to main once its branch is in main (--now: before), or drop it and comment why"],
 	["push", "push main again when roundhouse merge's push failed or never finished, and record the publications it carried as pushed"],
 	["cleanup [--dry-run] [--remote] [--json]", "remove the worktrees and branches of closed issues that doctor lists as safe (--remote: the remote's branches in main too; --dry-run: only say what would go); exits 1 when an action failed; refuses in a loop's session"],
+	["evidence prune --older-than <N>d [--run] [--json]", "remove the evidence the loop kept as attachments from issues closed more than N days ago: unlink each file and move its Docbank document to the (recoverable) trash; without --run only list what would go (--json: as data); a file a person attached and open issues are never touched; exits 1 when a file failed; refuses in a loop's session"],
 	["costs [--since <N>d | <YYYY-MM-DD>] [--by day|role|tier|model|issue] [--json | --csv]", "read-only: what finished sessions cost per day (default), role, tier, model or issue over the last 7 days (default) or since a date, from the log; a cost omp never reported counts in its own column, never as $0"],
 	["--version", "the version of this roundhouse (plugin.toml's, as doctor reports it)"],
 	["help | --help | -h", "this text"],

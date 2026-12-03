@@ -10,9 +10,9 @@ import { dirname, join } from "node:path";
 
 const tool = dirname(dirname(realpathSync(import.meta.path))); // through the ~/.local/bin symlink
 const cmd = process.argv[2];
-// next, status, history, checks, costs, tower, issue, waiting, reply, unblock, plan, sync, task, approve, config, init, project, supervise, doctor, cleanup, push and --dry-run export main({ argv })
+// next, status, history, checks, costs, tower, issue, waiting, reply, unblock, plan, sync, task, approve, config, init, project, supervise, doctor, cleanup, evidence, push and --dry-run export main({ argv })
 // (they run in-process in the tests): their code is the exit code.
-const inProcess = { next: "src/next.js", status: "src/status.js", history: "src/status.js", checks: "src/status.js", costs: "src/costs.js", tower: "src/tower.js", issue: "src/issue.js", waiting: "src/reply.js", reply: "src/reply.js", unblock: "src/unblock.js", plan: "src/plan.js", sync: "src/sources.js", task: "src/tasks.js", approve: "src/approve.js", config: "src/config.js", init: "src/init.js", project: "src/project.js", supervise: "src/supervise.js", doctor: "src/doctor.js", cleanup: "src/cleanup.js", push: "src/push.js" }[cmd];
+const inProcess = { next: "src/next.js", status: "src/status.js", history: "src/status.js", checks: "src/status.js", costs: "src/costs.js", tower: "src/tower.js", issue: "src/issue.js", waiting: "src/reply.js", reply: "src/reply.js", unblock: "src/unblock.js", plan: "src/plan.js", sync: "src/sources.js", task: "src/tasks.js", approve: "src/approve.js", config: "src/config.js", init: "src/init.js", project: "src/project.js", supervise: "src/supervise.js", doctor: "src/doctor.js", cleanup: "src/cleanup.js", evidence: "src/evidence-prune.js", push: "src/push.js" }[cmd];
 // --dry-run belongs to the bare command: beside a subcommand it is a usage error (after -m it is a reply's text; cleanup has its own).
 if (cmd && cmd !== "cleanup" && !cmd.startsWith("-") && process.argv.slice(3).some((a, i, v) => a === "--dry-run" && v[i - 1] !== "-m")) { console.error(`roundhouse: --dry-run takes no command.\n${(await import(join(tool, "src/core.js"))).usage}`); process.exit(2); }
 if (inProcess || process.argv.includes("--dry-run")) process.exit(await (await import(join(tool, inProcess ?? "src/dry-run.js"))).main({ argv: process.argv.slice(2) }));

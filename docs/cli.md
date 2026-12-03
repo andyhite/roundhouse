@@ -19,6 +19,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse costs [--since <N>d \| <YYYY-MM-DD>] [--by day\|role\|tier\|model\|issue] [--json \| --csv]` | Read-only: what finished sessions cost, from `.git/roundhouse/log.jsonl` alone. [Details](#roundhouse-costs). |
 | `roundhouse doctor [--json]` | Read-only report on whether this repo is ready for the loop and what needs you, failures first, each with one manual next step. Exits 1 when something needs fixing. See [What `doctor` checks](#what-doctor-checks). |
 | `roundhouse cleanup [--dry-run] [--remote] [--json]` | Remove what closed issues and [worktree tasks](tasks.md#worktree-tasks-commit-on-a-branch) left behind that `doctor` lists as safe (the same findings): worktrees whose folder is gone or whose HEAD is in `main` with nothing uncommitted, then local branches that are in `main`. [Details](#roundhouse-cleanup). |
+| `roundhouse evidence prune --older-than <N>d [--run] [--json]` | Remove the evidence the loop kept as kata attachments from issues closed more than `N` days ago: each file is unlinked and its Docbank document moved to Docbank's trash. Without `--run` it only lists what it would remove. [Details](#roundhouse-evidence-prune). |
 | `roundhouse waiting` | JSON list of the issues waiting on you (open issues whose `work.attention` is `needs-human` or `stuck`, whatever their status), each with its latest question, and of the issues with a proposed change to approve. [Details](#roundhouse-waiting). |
 | `roundhouse reply <id> [--budget <usd>] [-m <text>]` | Reply to an issue waiting on you (`work.attention` `needs-human` or `stuck`; reads stdin without `-m`; on a terminal, without `-m` it prints its usage; refused for an issue that isn't waiting). A `blocked` issue goes back to the status it was blocked from (`work.status_before`) with `work.attention` `ok`; the output ends `back to <status>`. Any other waiting issue keeps its status and gets `work.attention` `ok`. `--budget <usd>` also sets that issue's own cost limit (see [Budget](configuration.md#budget)) and needs no `-m`. Run it inside the project's repo: outside it, nothing is posted. On a tracker ticket's mirror (label `source`) it posts the reply and sets `work.attention` `ok`, nothing else: the mirror stays open and is never queued, and `--budget` is refused (exit 2). On a child asked by `roundhouse sync` whether to keep building it once its ticket left your filter, the reply `Drop it` closes it as wontfix instead of queuing it ([Tracker sources](sources.md#what-a-sync-does)). |
 | `roundhouse unblock <id>… \| --all` | Open an omp tab running `/roundhouse-unblock` on those waiting issues (`--all`: every one waiting on your reply, oldest first); its agent walks you through them and posts your answers. [Details](#roundhouse-unblock). |
@@ -91,6 +92,16 @@ One line per action with its outcome; a failed action doesn't stop the rest, and
 `--dry-run` prints what would be done and changes nothing; `--json` prints one object (`ok`, `dryRun`, `actions`, `skipped`, `leftAlone`).
 
 Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`), exit 1, changing nothing.
+
+### `roundhouse evidence prune`
+
+Run in the project's repo. Acts on the closed issues that closed longer ago than `--older-than` (a number and `d` for days, also `h` or `w`), and on the attachment ids the loop recorded on each in its meta key `evidence.attachments` ([Evidence](loop.md#evidence)) and nothing else: a file a person attached stays, and an open issue is never touched. For each recorded id it moves the file's Docbank document to Docbank's trash (`docbank document remove`), unlinks the attachment from the issue (`kata docbank attachments rm`), and drops the id from the issue's record (the key is unset once it is empty). The trash comes first because the attachment is what names the document.
+
+Without `--run` it changes nothing: it lists the issues, the files and their total size. `--json` prints the same as data (`ok`, `run`, `olderThan`, `cutoff`, `issues` with each issue's `files` and their `outcome`, `files`, `bytes`, `failed`, `reclaim`).
+
+It stops at Docbank's trash, which is recoverable (`docbank trash list`, `docbank document restore`). The output names the commands that reclaim the space for good, `docbank trash empty`, `docbank vault gc --run` and `docbank storage repack`; roundhouse never runs them.
+
+A failure on one file is reported and the rest carry on; the exit is 1 when any failed, else 0 (a failed read of the closed issues also exits 1, changing nothing). A file that failed keeps its id in the record, so running it again finishes what the first run left. Exit 2 for a usage error. Refuses in a loop's session (`ROUNDHOUSE_MANAGED=1`), exit 1, changing nothing.
 
 ### `roundhouse waiting`
 

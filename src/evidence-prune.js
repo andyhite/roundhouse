@@ -1,0 +1,106 @@
+// roundhouse evidence prune --older-than <N>d [--run] [--json]: removes the evidence the loop kept (src/evidence.js) from
+// issues that closed longer ago than that. Only the attachment ids in an issue's meta key evidence.attachments are
+// touched, so a file a person attached stays, and only closed issues are read. For each id, in this order:
+//   1. docbank document versions show <the reference's docbank_version>  -> the Docbank document it is a version of,
+//   2. docbank document remove id:<node>                                -> its trash, which is recoverable,
+//   3. kata docbank attachments rm <issue> <id>                         -> the reference is unlinked,
+// and then the issue's record loses the ids that went (the key is unset once it is empty). The trash comes before the
+// unlink because the reference is the only thing that names the document: a step that fails leaves it in place, and the
+// next run starts over from the same state (a document already in the trash counts as done). Nothing here empties the
+// trash or reclaims space: the output names the Docbank commands that do, and they are the human's.
+// Without --run it only reads and prints what it would remove. A failure on one attachment is reported and the rest carry
+// on; the exit code is 1 when any failed.
+// main(deps) as src/cleanup.js's: argv as after `roundhouse`, commands through run; returns the exit code (0 done, 1 a
+// refusal or a failed read or attachment, 2 usage).
+import { runCommand } from "./command.js";
+
+export const META_KEY = "evidence.attachments";
+const UNITS = { h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+const RECLAIM = ["docbank trash empty", "docbank vault gc --run", "docbank storage repack"];
+
+const usage = `usage: roundhouse evidence prune --older-than <N>d [--run] [--json]
+  Remove the evidence the loop kept as attachments (the ids in an issue's evidence.attachments) from closed issues that
+  closed more than <N> days ago (also <N>h and <N>w): each file is unlinked from its issue and its Docbank document is
+  moved to Docbank's trash, which is recoverable. Files a person attached and open issues are never touched. Without
+  --run it changes nothing and prints what it would remove (--json: as data). Exits 1 when any file failed; run it again
+  to finish what a failed run left. Space is reclaimed only by what the output names (docbank trash empty, docbank vault
+  gc --run, docbank storage repack), which roundhouse never runs.`;
+
+const bytes = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
+const tryJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
+const said = (r) => (r.err || r.out || `status ${r.code}`).trim().slice(-300);
+
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, now = () => Date.now(), stdout = console.log, stderr = console.error }) {
+	const args = argv.slice(2);
+	if (argv[1] !== "prune" || args.includes("--help") || args.includes("-h")) { (argv[1] === "prune" ? stdout : stderr)(usage); return argv[1] === "prune" ? 0 : 2; }
+	let older = null, doRun = false, json = false;
+	for (let k = 0; k < args.length; k++) {
+		if (args[k] === "--run") doRun = true;
+		else if (args[k] === "--json") json = true;
+		else if (args[k] === "--older-than" && older === null) older = args[++k] ?? "";
+		else { stderr(usage); return 2; }
+	}
+	const m = /^([1-9]\d*)([hdw])$/.exec(older ?? "");
+	if (!m) { stderr(older === null ? usage : `--older-than takes a number and h, d or w (90d), not ${JSON.stringify(older)}.\n${usage}`); return 2; }
+	if (env.ROUNDHOUSE_MANAGED === "1") { stderr("roundhouse evidence prune is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed."); return 1; }
+
+	const cutoff = now() - Number(m[1]) * UNITS[m[2]];
+	const exec = (cmd) => run(cmd, { cwd, env, timeout: 60_000 });
+	const listed = await exec(["kata", "list", "--status", "closed", "--meta", META_KEY, "--limit", "0", "--json"]);
+	const issues = listed.code ? null : tryJson(listed.out)?.issues;
+	if (!Array.isArray(issues)) { stderr(`couldn't list the closed issues: ${said(listed)}. Nothing changed.`); return 1; }
+
+	const report = [];
+	for (const issue of issues) {
+		const closed = Date.parse(issue.closed_at);
+		if (issue.status !== "closed" || !(closed < cutoff)) continue;
+		const had = issue.metadata?.[META_KEY], ids = typeof had === "string" ? tryJson(had) : had;
+		if (!Array.isArray(ids) || !ids.length) continue;
+		const files = ids.map((id) => {
+			const ref = issue.metadata[id] ?? issue.metadata[`attachment.${id}`];
+			return { id, name: ref?.name ?? null, size: Number(ref?.size) || 0, version: ref?.docbank_version ?? null, outcome: doRun ? "pending" : "would" };
+		});
+		report.push({ issue: issue.short_id, closedAt: issue.closed_at, files, record: ids });
+	}
+
+	if (doRun) for (const r of report) {
+		for (const f of r.files) {
+			const fail = (why) => { f.outcome = "failed"; f.error = why; };
+			let node = null; // null: no document to trash (its reference is gone, or the document is)
+			if (f.version) {
+				const v = await exec(["docbank", "document", "versions", "show", f.version, "--json"]);
+				if (!v.code) node = tryJson(v.out)?.node_id ?? null;
+				else if (!/not_found/.test(v.err + v.out)) { fail(`docbank document versions show ${f.version}: ${said(v)}`); continue; }
+				if (!v.code && node === null) { fail(`docbank document versions show ${f.version}: no node_id in its answer`); continue; }
+			}
+			if (node !== null) {
+				const t = await exec(["docbank", "document", "remove", `id:${node}`, "--json"]);
+				if (t.code && !/trashed/.test(t.err + t.out)) { fail(`docbank document remove id:${node}: ${said(t)}`); continue; }
+			}
+			if (f.version) {
+				const u = await exec(["kata", "docbank", "attachments", "rm", r.issue, f.id]);
+				if (u.code) { fail(`kata docbank attachments rm ${r.issue} ${f.id}: ${said(u)}`); continue; }
+			}
+			f.outcome = "done";
+		}
+		const left = r.record.filter((id) => r.files.find((f) => f.id === id).outcome === "failed");
+		if (left.length === r.record.length) continue;
+		const set = left.length ? await exec(["kata", "meta", "set", r.issue, META_KEY, JSON.stringify(left), "--json-value"]) : await exec(["kata", "meta", "unset", r.issue, META_KEY]);
+		if (set.code) for (const f of r.files) if (f.outcome === "done") { f.outcome = "failed"; f.error = `pruned, but the record of ${r.issue} couldn't be updated (run it again): ${said(set)}`; }
+	}
+
+	const all = report.flatMap((r) => r.files), failed = all.filter((f) => f.outcome === "failed");
+	const total = all.reduce((n, f) => n + f.size, 0);
+	if (json) {
+		stdout(JSON.stringify({ ok: !failed.length, run: doRun, olderThan: older, cutoff: new Date(cutoff).toISOString(), issues: report.map(({ issue, closedAt, files }) => ({ issue, closedAt, files: files.map(({ id, name, size, outcome, error }) => ({ id, name, size, outcome, ...(error ? { error } : {}) })) })), files: all.length, bytes: total, failed: failed.length, reclaim: RECLAIM }, null, 2));
+		return failed.length ? 1 : 0;
+	}
+	if (!all.length) stdout(`No kept evidence on issues closed more than ${older} ago.`);
+	else {
+		stdout(`${doRun ? "" : "would remove "}${all.length} file${all.length === 1 ? "" : "s"} (${bytes(total)}) of ${report.length} issue${report.length === 1 ? "" : "s"} closed more than ${older} ago${doRun ? ":" : " (pass --run to do it):"}`);
+		for (const r of report) for (const f of r.files) stdout(`  ${r.issue}  ${f.name ?? f.id}  ${bytes(f.size)}${f.outcome === "done" ? "  removed" : f.outcome === "failed" ? `  FAILED: ${f.error}` : ""}`);
+	}
+	if (all.length) stdout(`${doRun ? "The files are in" : "They would go to"} Docbank's trash, which is recoverable (docbank trash list, docbank document restore). To reclaim the space for good, run, as you choose: ${RECLAIM.join(", ")}. roundhouse never runs them.`);
+	if (failed.length) stderr(`${failed.length} file${failed.length === 1 ? "" : "s"} failed; run it again to finish them.`);
+	return failed.length ? 1 : 0;
+}
