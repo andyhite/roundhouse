@@ -20,6 +20,14 @@
 // A route.* leaf write that leaves the route incomplete (core routeProblem: every tier) is refused with the
 //   one-step write's shape, since no leaf can be first.
 // set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
+// set --new <key> <value>: refused when the key is set already (for tasks.<name>, when a task or draft of that name exists).
+// Tasks (project-only): every task main's file holds, and every draft, has a row per leaf (TASK_SCHEMA:
+//   tasks.<name>.every … .issue.labels), and the project report's `tasks` says of each { name, task (as the file or draft
+//   holds it), draft, line (its last run and next due, as status words them), running (a run holds it now), wait (ms a
+//   Run now may take) }. A write to a task main lacks is a draft (.git/roundhouse/task-drafts.json, this clone's) while
+//   the task lacks a trigger or an action, so it can be built a leaf at a time; any other problem is refused, as two
+//   triggers or two actions are. The write that completes it commits it to main and drops the draft. unset tasks.<name>
+//   removes the task, or its draft. A write to a task main holds must leave it valid.
 // main(deps) as src/reply.js's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
 // refused or failed, 2 usage).
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -29,8 +37,9 @@ import { commitToMain, mainWorktree } from "./approve.js";
 import { runCommand } from "./command.js";
 import { atomicWrite, BOARD, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "./core.js";
 import { settingsView } from "./settings.js";
+import { nextDue, taskRecord, taskWhen } from "./tasks.js";
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set (--user | --project) [--text] <key> <value> | roundhouse config unset (--user | --project) <key>";
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [<dir>...] | roundhouse config set (--user | --project) [--text] [--new] <key> <value> | roundhouse config unset (--user | --project) <key>";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
 const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -78,6 +87,27 @@ export const SCHEMA = [
 	{ key: "source.every", label: "Sync interval", type: "integer", min: 60, default: 300, doc: "Seconds between a running loop's syncs of the tracker, 60 or more." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
+// A task's leaves (core tasksProblem), each row's key tasks.<name>.<leaf>. optional: a blank field unsets it.
+export const TASK_SCHEMA = [
+	{ leaf: "every", label: "Every", type: "integer", min: 60, default: null, doc: "Seconds between runs, 60 or more (the trigger, or Daily at)." },
+	{ leaf: "at", label: "Daily at", type: "string", default: null, doc: 'Local time it runs once a day, "HH:MM" (the trigger, or Every).' },
+	{ leaf: "if", label: "Only if", type: "string", optional: true, default: null, doc: "Command (sh -c) that must exit 0 for a run to go ahead; otherwise the run is skipped." },
+	{ leaf: "command", label: "Command", type: "string", default: null, doc: "Command (sh -c) the task runs (the action, or an issue)." },
+	{ leaf: "worktree", label: "Worktree", type: "boolean", optional: true, default: false, doc: "Run on a branch of its own whose commits roundhouse merge publishes; off: headless at main." },
+	{ leaf: "timeout", label: "Timeout", type: "number", optional: true, exclusiveMin: 0, default: 600, doc: "Seconds the command may run before it is stopped." },
+	{ leaf: "issue.title", label: "Issue title", type: "string", default: null, doc: "Title of the issue it files for an agent (the action, or a command)." },
+	{ leaf: "issue.body", label: "Issue body", type: "string", optional: true, default: null, doc: "The issue's body." },
+	{ leaf: "issue.priority", label: "Issue priority", type: "integer", optional: true, min: 0, max: 4, default: null, doc: "0 to 4; unset, intake gives it one." },
+	{ leaf: "issue.labels", label: "Issue labels", type: "string[]", optional: true, default: [], doc: "Labels the issue gets." },
+].map((s) => ({ ...s, user: false }));
+// A key's schema: SCHEMA's, or a task leaf's with its key; undefined for neither.
+export function schemaOf(key) {
+	const m = /^tasks\.([^.]+)\.(.+)$/.exec(key), t = m && TASK_SCHEMA.find((s) => s.leaf === m[2]);
+	return t ? { ...t, key, task: m[1] } : SCHEMA.find((s) => s.key === key);
+}
+const draftsFile = (common) => join(common, "roundhouse", "task-drafts.json");
+const readDrafts = (common) => { const d = readJsonSafe(draftsFile(common), {}); return isObject(d) ? d : {}; };
+
 // A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.
 const expand = (prefix, v) => typeof v !== "string" ? v : prefix === "model" ? { default: v } : prefix === "route.roles" ? { generator: v, evaluator: v } : v;
 // The value at path, undefined when unset; null when an ancestor is null (a project null is the built-in default).
@@ -118,11 +148,13 @@ export function edited(obj, path, value) {
 }
 
 // The value a settings field's text stands for, by the key's schema: a list is comma-separated, a number parsed, a
-// blank nullable value null; anything else as typed, for the loop's validation to judge.
+// blank nullable value null, a blank optional task leaf undefined (unset); anything else as typed, for the loop's
+// validation to judge.
 export function fromText(key, text) {
-	const s = SCHEMA.find((x) => x.key === key);
+	const s = schemaOf(key);
 	if (!s) fail(`${key} is not a setting. Nothing changed.`);
 	const t = text.trim(), nullable = s.type.endsWith("|null") || (s.type === "enum" && s.default === null);
+	if (t === "" && s.optional) return undefined;
 	if (t === "" && nullable) return null;
 	if (s.type === "string[]") return t.split(",").map((x) => x.trim()).filter(Boolean);
 	if (s.type === "boolean") return t === "true" ? true : t === "false" ? false : fail(`${key} must be true or false. Nothing changed.`);
@@ -144,11 +176,31 @@ async function where({ cwd, env, run, alive }) {
 	return { userFile, readFile, user, common, root, projectFile, running, merge };
 }
 
-// A report's keys: each SCHEMA key (only the user's for the user scope) with what each file sets and the merged value.
-export function reportKeys(user, project, config, userScope) {
-	return SCHEMA.filter((s) => !userScope || s.user).map((s) => {
+// A report's keys: each SCHEMA key (only the user's for the user scope) with what each file sets and the merged value;
+// for a project, then each task's leaves (TASK_SCHEMA): main's file's tasks, then the drafts main lacks (draft: true).
+export function reportKeys(user, project, config, userScope, drafts = {}) {
+	const keys = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
 		const path = s.key.split("."), v = leaf(config, path);
 		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
+	});
+	if (userScope) return keys;
+	for (const { name, task, draft } of tasksOf(project, drafts)) for (const s of TASK_SCHEMA) {
+		const v = leaf(task, s.leaf.split("."));
+		keys.push({ ...s, key: `tasks.${name}.${s.leaf}`, task: name, ...(draft && { draft }), projectValue: v, value: v ?? leaf(config.tasks?.[name], s.leaf.split(".")) ?? s.default, source: v === undefined ? "default" : "project" });
+	}
+	return keys;
+}
+// The project file's tasks, then the drafts it lacks: [{ name, task, draft }].
+const tasksOf = (project, drafts) => {
+	const main = isObject(project?.tasks) ? project.tasks : {};
+	return [...Object.entries(main).map(([name, task]) => ({ name, task, draft: false })), ...Object.entries(drafts).filter(([n]) => !(n in main)).map(([name, task]) => ({ name, task, draft: true }))];
+};
+// The project report's tasks (see the header): records from statusDir (.git/roundhouse), now in ms, alive(pid).
+export function reportTasks(project, drafts, config, statusDir, now, alive = pidAlive) {
+	return tasksOf(project, drafts).map(({ name, task, draft }) => {
+		const t = (!draft && config.tasks?.[name]) || task, rec = taskRecord(statusDir, name);
+		const line = draft ? null : taskWhen({ last: rec?.started == null ? null : rec, next: nextDue(t, rec, now) }, now);
+		return { name, task, draft, line, running: Boolean(rec?.running && alive(rec.running.pid)), wait: ((Number(t.timeout) || 600) + (t.worktree ? config.checks.timeout : 0) + 60) * 1000 };
 	});
 }
 
@@ -159,8 +211,10 @@ async function report(deps, userScope) {
 	const project = userScope ? null : readFile(projectFile, null);
 	if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`, 1, "unset");
 	const { config, sources } = merge(project, user);
-	const keys = reportKeys(user, project, config, userScope);
-	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys };
+	const drafts = userScope ? {} : readDrafts(common);
+	const keys = reportKeys(user, project, config, userScope, drafts);
+	const tasks = userScope ? undefined : reportTasks(project, drafts, config, join(common, "roundhouse"), Number(deps.env.ROUNDHOUSE_NOW) || Date.now(), deps.alive);
+	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys, tasks };
 }
 
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
@@ -171,12 +225,18 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	};
 	let tmp = null;
 	try {
-		const [, verb, ...args] = argv;
+		const [, verb, ...given] = argv;
 		const write = verb === "set" || verb === "unset";
-		const text = write && args[1] === "--text";
-		const rest = text ? [args[0], ...args.slice(2)] : args;
+		// A project-only key (tasks.<name>… or a schema key the user config doesn't take) may leave out --project.
+		const at = given.find((a) => !a.startsWith("--"));
+		const args = write && !["--user", "--project"].includes(given[0]) && at && (at.startsWith("tasks.") || schemaOf(at)?.user === false) ? ["--project", ...given] : given;
+		const flags = [];
+		let i = 1;
+		while (write && ["--text", "--new"].includes(args[i])) flags.push(args[i++]);
+		const text = flags.includes("--text"), fresh = flags.includes("--new");
+		const rest = write ? [args[0], ...args.slice(i)] : args;
 		if (write) {
-			if (rest.length !== (verb === "set" ? 3 : 2) || (text && verb !== "set") || !["--user", "--project"].includes(rest[0]) || !rest[1] || rest[1].split(".").some((k) => !k)) fail(usage, 2);
+			if (rest.length !== (verb === "set" ? 3 : 2) || (flags.length && verb !== "set") || !["--user", "--project"].includes(rest[0]) || !rest[1] || rest[1].split(".").some((k) => !k)) fail(usage, 2);
 		} else if (verb !== "view" && !argv.slice(1).every((a) => a === "--user" || a === "--json")) fail(usage, 2);
 		if (write && env.ROUNDHOUSE_MANAGED === "1") fail("roundhouse config set and unset are the human's: they refuse in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
 
@@ -213,12 +273,16 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		};
 		let value;
 		if (verb === "set" && text) value = fromText(key, raw);
-		else if (verb === "set") try { value = JSON.parse(raw); } catch {
+		else if (verb === "set") try {
+			value = JSON.parse(raw);
+			// a string key's bare word is that text, even one that reads as JSON (command true)
+			if (schemaOf(key)?.type === "string" && typeof value !== "string") value = raw;
+		} catch {
 			// A bare word for a text or choice key is that text (model.judge x); anything else must be JSON.
-			if (/^(string|enum)(\|null)?$/.test(SCHEMA.find((s) => s.key === key)?.type)) value = raw;
+			if (/^(string|enum)(\|null)?$/.test(schemaOf(key)?.type)) value = raw;
 			else fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2);
 		}
-		const said = verb === "set" ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
+		const said = value !== undefined ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
 
 		if (scope === "--user") {
 			if (verb === "unset" && leaf(user, path) === undefined) { stdout(`${key} isn't set in ${userFile}. Nothing changed.`); return 0; }
@@ -236,8 +300,33 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		let base;
 		try { base = shown.code ? null : JSON.parse(shown.out); } catch (e) { fail(`main's committed ${CONFIG} isn't valid JSON: ${e.message}. Nothing changed.`); }
 		if (base === null) fail(`main has no committed ${CONFIG}: run roundhouse init and commit it. Nothing changed.`);
-		if (verb === "unset" && leaf(base, path) === undefined) { stdout(`${key} isn't set in main's ${CONFIG}. Nothing changed.`); return 0; }
-		const next = edited(base, path, value);
+		// a task main lacks: built in its draft until it has a trigger and an action (see the header)
+		const name = path[0] === "tasks" && path.length > 1 ? path[1] : null;
+		const drafts = name ? readDrafts(common) : {}, inMain = name !== null && isObject(base.tasks) && name in base.tasks;
+		if (fresh && (name ? inMain || name in drafts : leaf(base, path) !== undefined)) fail(`${name ? `tasks.${name}: a task named ${name} exists already` : `${key} is set already`}. Nothing changed.`);
+		const keepDrafts = (d) => { mkdirSync(dirname(draftsFile(common)), { recursive: true, mode: 0o700 }); atomicWrite(draftsFile(common), `${JSON.stringify(d, null, 2)}\n`); };
+		let task;
+		if (name && !inMain && (name in drafts || verb === "set")) {
+			task = path.length === 2 ? value : edited(isObject(drafts[name]) ? drafts[name] : {}, path.slice(2), value);
+			if (task === undefined || (isObject(task) && !Object.keys(task).length)) {
+				const { [name]: _, ...left } = drafts;
+				keepDrafts(left);
+				stdout(`${key}: the draft task ${name} is removed. Main is unchanged.`);
+				return 0;
+			}
+			const needs = isObject(task) ? [!("every" in task || "at" in task) && "a trigger (every or at)", !("command" in task || "issue" in task) && "an action (command or issue)"].filter(Boolean) : [];
+			if (needs.length) {
+				// any problem but the missing parts is refused: checked with stand-ins for them
+				merge(edited(base, ["tasks", name], { ...(!("every" in task || "at" in task) && { every: 60 }), ...(!("command" in task || "issue" in task) && { command: "true" }), ...task }), user);
+				let why = "";
+				try { mergeConfig(edited(base, ["tasks", name], task), user, { projectFile: CONFIG, userFile }); } catch (e) { why = ` (${e.message})`; }
+				keepDrafts({ ...drafts, [name]: task });
+				stdout(`${key}: ${said}, kept as a draft in ${draftsFile(common)}${why}. Main gets tasks.${name} once it has ${needs.join(" and ")}.`);
+				return 0;
+			}
+		}
+		if (value === undefined && leaf(base, path) === undefined) { stdout(`${key} isn't set in main's ${CONFIG}. Nothing changed.`); return 0; }
+		const next = edited(base, task !== undefined ? ["tasks", name] : path, task !== undefined ? task : value);
 		merge(next, user);
 		const mainWt = await mainWorktree(must);
 		if (mainWt && (await must(["git", "status", "--porcelain", "--", CONFIG], { cwd: mainWt })).trim())
@@ -251,6 +340,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			await must(["git", "update-index", "--add", "--cacheinfo", `100644,${blob},${CONFIG}`], index);
 		} });
 		if (moved.code) fail(`couldn't move main to the new commit (${moved.err || moved.out}). Main is untouched; run it again.`);
+		if (name && name in drafts) { const { [name]: _, ...left } = drafts; keepDrafts(left); }
 		stdout(`${CONFIG}: ${said}, committed to main as ${commit.slice(0, 12)}. Not pushed: the next roundhouse merge pushes main. It applies at the next loop start.${restart}`);
 		return 0;
 	} catch (e) {

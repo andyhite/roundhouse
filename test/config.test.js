@@ -195,7 +195,7 @@ describe("roundhouse config", () => {
 		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
 		const at = (k) => rows[`${k}@${fx.repo}`];
 		// every key but those a lone leaf can't write while there's no route (route.roles.*, route.subagents), and Turn on routing
-		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k)), "route-on"].sort());
+		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).filter((id) => !/^task/.test(id)).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k)), "route-on"].sort());
 		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
 		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
@@ -244,7 +244,7 @@ describe("roundhouse config", () => {
 		const keys = SCHEMA.map((s) => ({ ...s, value: s.key === "route.tiers.light" ? "l" : s.default }));
 		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys } }]);
 		for (const s of v.sections) for (const row of s.rows) expect({ id: row.id, label: row.label }).not.toEqual({ id: row.id, label: row.id.split("@")[0] });
-		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action");
+		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action" && !/^task/.test(r.id));
 		expect(rows.map((r) => r.label).sort()).toEqual(SCHEMA.filter((s) => !/^model\.(default|generator|evaluator)$/.test(s.key)).map((s) => s.label).sort());
 		// unrouted, the role models are back
 		const plain = settingsView({ keys: [] }, [{ dir: "/r/a", name: "a", report: { running: false, keys: SCHEMA.map((s) => ({ ...s, value: s.default })) } }]).sections.flatMap((s) => s.rows);
@@ -368,6 +368,60 @@ describe("roundhouse config --project: one commit on main", () => {
 		const { config: st } = await status(fx);
 		expect(st.effective.route).toBeNull();
 		expect(st.sources.route).toBe("project");
+		expect(await git(fx, "status", "--porcelain")).toBe("");
+	});
+
+	test("tasks: each task's leaves are rows; a new task is a draft until it has a trigger and an action, then one commit; unset removes it; an invalid task is refused", async () => {
+		const tasks = { nightly: { at: "02:00", command: "make nightly", worktree: true }, triage: { every: 3600, issue: { title: "Triage", labels: ["chore"] } } };
+		const fx = await fixture({ tasks }, { realGit: true });
+		let keys = await config(fx);
+		const leaves = ["every", "at", "if", "command", "worktree", "timeout", "issue.title", "issue.body", "issue.priority", "issue.labels"];
+		for (const n of ["nightly", "triage"]) for (const l of leaves) expect(keys[`tasks.${n}.${l}`]).toMatchObject({ task: n, user: false });
+		expect(keys["tasks.nightly.at"]).toMatchObject({ type: "string", projectValue: "02:00", value: "02:00", source: "project" });
+		expect(keys["tasks.nightly.worktree"]).toMatchObject({ type: "boolean", projectValue: true, value: true });
+		expect(keys["tasks.nightly.timeout"]).toMatchObject({ value: 600, source: "default" });
+		expect(keys["tasks.triage.every"]).toMatchObject({ type: "integer", min: 60, value: 3600 });
+		expect(keys["tasks.triage.issue.title"]).toMatchObject({ value: "Triage", source: "project" });
+		expect(keys["tasks.triage.issue.labels"]).toMatchObject({ type: "string[]", value: ["chore"] });
+		expect(keys["tasks.triage.command"].projectValue).toBeUndefined();
+
+		const before = await git(fx, "rev-parse", "main");
+		let r = await cli(fx, ["config", "set", "tasks.new.at", "09:00"]);
+		expect([r.code, r.out]).toEqual([0, expect.stringContaining("kept as a draft")]);
+		expect(r.out).toContain("tasks.new needs exactly one action: command or issue");
+		expect(await git(fx, "rev-parse", "main")).toBe(before);
+		keys = await config(fx);
+		expect(keys["tasks.new.at"]).toMatchObject({ draft: true, projectValue: "09:00" });
+		r = await cli(fx, ["config", "set", "tasks.new.command", "true"]);
+		expect(r.code).toBe(0);
+		expect(project(fx).tasks.new).toEqual({ at: "09:00", command: "true" });
+		expect((await config(fx))["tasks.new.at"].draft).toBeUndefined();
+		expect((await status(fx)).config.effective.tasks.new).toEqual({ at: "09:00", command: "true", timeout: 600 });
+
+		// a taken name, two triggers, two actions, a bad name: refused, main and the drafts unchanged
+		const now = await git(fx, "rev-parse", "main");
+		for (const [args, why] of [
+			[["set", "--project", "--new", "tasks.new", '{"at":"10:00"}'], "a task named new exists already"],
+			[["set", "tasks.new.every", "120"], "tasks.new needs exactly one trigger, every or at"],
+			[["set", "tasks.new.issue", '{"title":"x"}'], "tasks.new has both command and issue"],
+			[["set", "tasks.other", '{"at":"09:00","every":60}'], "tasks.other needs exactly one trigger, every or at"],
+			[["set", "tasks.Bad.at", "09:00"], "a task's name must be lowercase letters, digits and -"],
+			[["set", "tasks.other.at", "25:00"], 'tasks.other.at "25:00" must be "HH:MM"'],
+		]) {
+			r = await cli(fx, ["config", ...args]);
+			expect([args, r.code, r.err]).toEqual([args, 1, expect.stringContaining(why)]);
+		}
+		expect(await git(fx, "rev-parse", "main")).toBe(now);
+		expect((await config(fx))["tasks.other.at"]).toBeUndefined();
+
+		r = await cli(fx, ["config", "unset", "tasks.new"]);
+		expect(r.code).toBe(0);
+		expect(Object.keys(project(fx).tasks)).toEqual(["nightly", "triage"]);
+		// a draft goes with unset too
+		await cli(fx, ["config", "set", "tasks.half.every", "300"]);
+		expect((await config(fx))["tasks.half.every"]).toMatchObject({ draft: true, projectValue: 300 });
+		expect((await cli(fx, ["config", "unset", "tasks.half"])).out).toContain("the draft task half is removed");
+		expect((await config(fx))["tasks.half.every"]).toBeUndefined();
 		expect(await git(fx, "status", "--porcelain")).toBe("");
 	});
 });

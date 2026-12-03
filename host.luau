@@ -4022,6 +4022,12 @@ end
 -- warning and the row keeps the file's value. A page with no route shows the route's three leaves as `draft` rows,
 -- whose text stays in st.drafts until Turn on routing writes them as one `route` (disabled, naming what's empty, until
 -- all three hold something); Turn off routing unsets the route, or sets it null where the row's `off` says so.
+-- A project's Tasks (settingsView's task rows): Add task, once the New task draft holds a name, runs `config set
+-- --project --new tasks.<name> <row.add>` and then edits the new task's command; a choice with `swaps` writes the whole
+-- task (`config set --project <row.key> <swaps[value]>`, one write; nothing for an option without one), then edits
+-- `then[value]`; Run now runs `roundhouse task run <name>` in the project (as Sync now runs sync: one at a time per row,
+-- reading Running… and disabled until it answers, the rows read again then, a failure toasted); Remove shows its
+-- `confirm` row until a second press unsets `row.key` (Esc, or another page, keeps the task).
 -- A text row edits in the key handler (editing.draft at editing.cursor; ↵ commits, Esc
 -- cancels); with no row editing, typing goes to the search, which keeps the rows whose label or hint holds it, across
 -- pages. Close and a press on the backdrop (both its plain `close`; an edit or open menu closes first) and Esc with no
@@ -4053,7 +4059,7 @@ end
 
 local function openSettings(state: any, cx: BlockCx)
 	if not state.settings then
-		state.settings = { page = "global", query = "", warn = {}, drafts = {} }
+		state.settings = { page = "global", query = "", warn = {}, drafts = {}, taskRuns = {} }
 	end
 	readSettings(state, cx)
 	cx:render()
@@ -4111,6 +4117,15 @@ local function settingsNode(state: any): any
 			if (q == "" and s.page == st.page) or (q ~= "" and string.find(string.lower(`{r.label} {r.hint or ""}`), q, 1, true)) then
 				local row = table.clone(r)
 				row.warning = st.warn[r.id]
+				if st.confirm == r.id and r.confirm then
+					row.label, row.hint = r.confirm.label, r.confirm.hint
+					row.control = table.clone(r.control)
+					row.control.label = r.confirm.button
+				elseif st.taskRuns[r.id] then
+					row.control = table.clone(r.control)
+					row.control.label = "Running…"
+					row.disabled = "Running…"
+				end
 				if r.draft then
 					row.control = table.clone(r.control)
 					row.control.value = st.drafts[r.id] or ""
@@ -4152,7 +4167,7 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 	elseif ev.ev == "action" and ev.act == "close" then
 		st.editing = nil -- an open menu's button again, or a click outside it
 	elseif ev.ev == "action" and ev.act == "page" and type(ev.value) == "string" then
-		st.page, st.query, st.editing = ev.value, "", nil
+		st.page, st.query, st.editing, st.confirm = ev.value, "", nil, nil
 	elseif ev.ev == "action" and ev.act == "restart" and type(ev.value) == "string" then
 		press(state, cx, string.match(ev.value, "@(.+)$") or "", "restart")
 	elseif ev.ev == "action" and ev.act == "restart-all" then
@@ -4179,6 +4194,47 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 				end
 			end)
 		end
+	elseif ev.ev == "action" and ev.act == "task-add" and type(ev.value) == "string" then
+		-- Add task, once its name draft holds something: the task its row writes, then its command edits
+		local r, page = settingsRow(st, ev.value), string.match(ev.value, "@(.+)$")
+		local name = r and r.needs and st.drafts[r.needs[1]]
+		if r and name then
+			name = trim(name)
+			settingsSet(state, cx, ev.value, nil, { "config", "set", "--new", `tasks.{name}`, r.add }, function()
+				st.drafts[r.needs[1]] = nil
+				st.editing = { row = `tasks.{name}.{r["then"]}@{page}`, draft = "", cursor = 0 }
+			end)
+		end
+	elseif ev.ev == "action" and ev.act == "task-remove" and type(ev.value) == "string" then
+		local r = settingsRow(st, ev.value)
+		if r and st.confirm ~= ev.value then
+			st.confirm = ev.value
+		elseif r then
+			st.confirm = nil
+			settingsSet(state, cx, ev.value, nil, { "config", "unset", r.key })
+		end
+	elseif ev.ev == "action" and ev.act == "task-run" and type(ev.value) == "string" then
+		local r, page, id = settingsRow(st, ev.value), string.match(ev.value, "@(.+)$"), ev.value
+		if r and page and not r.disabled and not st.taskRuns[id] then
+			local function settle()
+				st.taskRuns[id] = nil
+				if blocks[cx] and state.settings == st then
+					readSettings(state, cx)
+					cx:render()
+				end
+			end
+			st.taskRuns[id] = true
+			local ok, err = pcall(roundhouse, { "task", "run", r.task }, page, r.wait, function(res: any)
+				if res.status ~= 0 and blocks[cx] then
+					cx:toast("error", `Task {r.task} failed`, failureText(res, "roundhouse task run", r.wait))
+				end
+				settle()
+			end)
+			if not ok then
+				cx:toast("error", `Task {r.task} failed`, tostring(err))
+				settle()
+			end
+		end
 	elseif ev.ev == "activate" and type(ev.item) == "string" then
 		-- a text field: its draft, the caret at its end; a popup choice: its menu
 		local r = settingsRow(st, ev.item)
@@ -4190,8 +4246,22 @@ local function settingsEvent(state: any, ev: UiEvent, cx: BlockCx)
 		end
 	elseif ev.ev == "change" and type(ev.item) == "string" then
 		st.editing = nil
-		-- Reset sends null; a choice's Not set "", which unsets too (the loop reads its default)
-		settingsSet(state, cx, ev.item, if ev.value == nil or ev.value == "" then nil else tostring(ev.value))
+		local r = settingsRow(st, ev.item)
+		if r and r.swaps then
+			-- a task's Trigger or Action: the whole task in one write, then the row it names edits
+			local json = r.swaps[tostring(ev.value)]
+			local after = r["then"] and r["then"][tostring(ev.value)]
+			if json then
+				settingsSet(state, cx, ev.item, nil, { "config", "set", r.key, json }, function()
+					if after then
+						st.editing = { row = after, draft = "", cursor = 0 }
+					end
+				end)
+			end
+		else
+			-- Reset sends null; a choice's Not set "", which unsets too (the loop reads its default)
+			settingsSet(state, cx, ev.item, if ev.value == nil or ev.value == "" then nil else tostring(ev.value))
+		end
 	else
 		return
 	end
@@ -4206,6 +4276,8 @@ local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
 	if key.name == "escape" then
 		if e then
 			st.editing = nil
+		elseif st.confirm then
+			st.confirm = nil
 		elseif st.query ~= "" then
 			st.query = ""
 		else

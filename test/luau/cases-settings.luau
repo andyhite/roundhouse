@@ -14,7 +14,8 @@ local SETTINGS = "layer.prefs"
 
 -- The host half with the three projects listed, a block open in pane 5 and the tower drawn. `config view` answers
 -- FIXTURES[first] throughout when given, else FIXTURES.settings until a write succeeds, then FIXTURES.settingsAfter;
--- `config set`/`unset` answer refuse(call)'s reply, else success; anything else (a preview, a loop control) succeeds.
+-- `config set`/`unset` answer refuse(call)'s reply, else success; `task run` waits for the case's reply (w.reply), the
+-- next read then FIXTURES.settingsAfter; anything else (a preview, a loop control) succeeds.
 local function scene(w: any, refuse: ((any) -> any?)?, first: string?): any
 	local wrote = false
 	w.respond(function(call)
@@ -22,6 +23,9 @@ local function scene(w: any, refuse: ((any) -> any?)?, first: string?): any
 			return { status = 1, stdout = '{"error":"no preview here"}' }
 		elseif table.find(call.argv, "view") then
 			return { stdout = if first then FIXTURES[first] elseif wrote then FIXTURES.settingsAfter else FIXTURES.settings }
+		elseif call.argv[3] == "task" then
+			wrote = true
+			return nil
 		elseif table.find(call.argv, "config") then
 			local no = refuse and refuse(call)
 			if no then
@@ -451,4 +455,163 @@ case("settings: with a route, Not set for the subagent tier sends an unset, role
 	b.event({ ev = "action", id = SETTINGS, act = "route-off", value = `route-off@{BETA}` })
 	w.flush()
 	eq(args(configCalls(w, "unset")[2]), "config unset --project route", "it removes the route")
+end)
+
+-- A project's Tasks (settingsView's task rows, FIXTURES.settings: ralpha's nightly command task and triage issue task).
+local function section(b: any, title: string): { string }
+	local out = {}
+	for _, s in (prefs(b) :: any).p.sections do
+		if s.title == title then
+			for _, r in s.rows do
+				table.insert(out, (string.gsub(r.id, "@.*$", "")))
+			end
+		end
+	end
+	return out
+end
+
+case("settings: a project's Tasks section draws New task and Add task, then a group per task headed by its name: a command task's and an issue task's rows; Global and a project not set up have none", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	same(section(b, "Tasks"), { "task-name", "task-add" }, "the section: a name and Add task")
+	same(section(b, "nightly"), { "task-run.nightly", "tasks.nightly.trigger", "tasks.nightly.at", "tasks.nightly.if", "tasks.nightly.action", "tasks.nightly.command", "tasks.nightly.worktree", "tasks.nightly.timeout", "task-remove.nightly" }, "a command task, daily at")
+	same(section(b, "triage"), { "task-run.triage", "tasks.triage.trigger", "tasks.triage.every", "tasks.triage.if", "tasks.triage.action", "tasks.triage.issue.title", "tasks.triage.issue.body", "tasks.triage.issue.priority", "tasks.triage.issue.labels", "task-remove.triage" }, "an issue task, every N seconds")
+	local r = rows(b)
+	local function at(id: string): any
+		return r[`{id}@{ALPHA}`]
+	end
+	same({ at("tasks.nightly.trigger").control.k, at("tasks.nightly.trigger").control.value, at("tasks.nightly.trigger").control.options[2].label }, { "choice", "at", "Daily at" }, "the trigger select")
+	same({ at("tasks.nightly.at").control.k, at("tasks.nightly.at").control.value }, { "text", "02:00" }, "beside it the HH:MM field")
+	same({ at("tasks.triage.every").control.k, at("tasks.triage.every").control.value, at("tasks.triage.every").control.min }, { "number", 3600, 60 }, "or the seconds stepper")
+	same({ at("tasks.nightly.if").control.k, at("tasks.nightly.if").control.mono }, { "text", true }, "if: monospace text")
+	same({ at("tasks.nightly.action").control.value, at("tasks.triage.action").control.value }, { "command", "issue" }, "the action select")
+	same({ at("tasks.nightly.command").control.value, at("tasks.nightly.command").control.mono, at("tasks.nightly.worktree").control.k, at("tasks.nightly.worktree").control.on, at("tasks.nightly.timeout").control.k, at("tasks.nightly.timeout").control.value }, { "make nightly", true, "switch", true, "number", 600 }, "command: a mono field, the Worktree toggle and the Timeout stepper")
+	same({ at("tasks.triage.issue.title").control.value, at("tasks.triage.issue.body").control.k, at("tasks.triage.issue.priority").control.k, at("tasks.triage.issue.priority").control.max, at("tasks.triage.issue.labels").control.value }, { "Triage the inbox", "text", "number", 4, "chore" }, "issue: title, body, the priority stepper, comma-separated labels")
+	has(at("task-run.nightly").label, "never run; next ", "the head: last run and next due, as status words them")
+	same({ at("task-run.nightly").control.label, at("task-run.nightly").disabled }, { "Run now", nil }, "Run now")
+	has(at("task-name").hint, "Running loops read settings when they start", "the section says when changes apply")
+	page(b, "global")
+	same({ section(b, "Tasks"), section(b, "nightly") }, { {}, {} }, "Global: no Tasks")
+	local carol
+	for _, pg in (prefs(b) :: any).p.pages do
+		if pg.id == CAROL then
+			carol = pg
+		end
+	end
+	eq(carol.disabled, "Set up first", "a project not set up: its page, Tasks with it, disabled")
+	for id in rows(b) do
+		yes(not string.find(id, CAROL, 1, true), `{id}: nothing of rcarol's drawn`)
+	end
+end)
+
+case("settings: switching a task's Action to Issue is one write of the whole task, command, worktree and timeout gone and issue.title set, then its title edits; Trigger swaps every and at the same way", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	b.event({ ev = "change", id = SETTINGS, item = `tasks.nightly.action@{ALPHA}`, value = "issue" })
+	w.flush()
+	local sets = configCalls(w, "set")
+	eq(#sets, 1, "one write")
+	eq(args(sets[1]), 'config set --project tasks.nightly {"at":"02:00","issue":{"title":"Task nightly"}}', "the whole task: no command, worktree or timeout; an issue title")
+	eq(sets[1].cwd, ALPHA, "in ralpha's repo")
+	same((prefs(b) :: any).p.editing, { row = `tasks.nightly.issue.title@{ALPHA}`, draft = "", cursor = 0 }, "the title field edits next")
+	b.key("escape")
+	b.event({ ev = "change", id = SETTINGS, item = `tasks.triage.trigger@{ALPHA}`, value = "at" })
+	w.flush()
+	eq(args(configCalls(w, "set")[2]), 'config set --project tasks.triage {"issue":{"title":"Triage the inbox","labels":["chore"]},"at":"09:00"}', "every out, at 09:00 in, in one write")
+	b.event({ ev = "change", id = SETTINGS, item = `tasks.triage.trigger@{ALPHA}`, value = "every" })
+	w.flush()
+	eq(#configCalls(w, "set"), 2, "the option it shows already writes nothing")
+	-- a leaf writes as any row does
+	b.event({ ev = "change", id = SETTINGS, item = `tasks.nightly.worktree@{ALPHA}`, value = false })
+	w.flush()
+	eq(args(configCalls(w, "set")[3]), "config set --project --text tasks.nightly.worktree false", "the Worktree toggle")
+end)
+
+case("settings: Add task with a taken name shows the refusal on its row; a free one writes it daily at 09:00 and edits its command", function(w)
+	local taken = "tasks.nightly: a task named nightly exists already. Nothing changed."
+	local b = scene(w, function(call)
+		return if table.find(call.argv, "tasks.nightly") then { status = 1, stderr = taken } else nil
+	end)
+	open(b, w)
+	page(b, ALPHA)
+	local add = `task-add@{ALPHA}`
+	eq(rows(b)[add].disabled, "Fill in New task first.", "disabled until it has a name")
+	fill(b, `task-name@{ALPHA}`, "nightly")
+	eq(#configCalls(w, "set"), 0, "the name alone writes nothing")
+	b.event({ ev = "action", id = SETTINGS, act = "task-add", value = add })
+	w.flush()
+	eq(args(configCalls(w, "set")[1]), 'config set --project --new tasks.nightly {"at":"09:00"}', "--new: refused when the name is taken")
+	same({ rows(b)[add].warning, (prefs(b) :: any).p.editing, rows(b)[`task-name@{ALPHA}`].control.value }, { taken, nil, "nightly" }, "the refusal on Add task, nothing edits, the name kept")
+	b.event({ ev = "activate", id = SETTINGS, item = `task-name@{ALPHA}` })
+	for _ = 1, 7 do
+		b.key("backspace")
+	end
+	typed(b, "lint")
+	b.key("enter")
+	b.event({ ev = "action", id = SETTINGS, act = "task-add", value = add })
+	w.flush()
+	eq(args(configCalls(w, "set")[2]), 'config set --project --new tasks.lint {"at":"09:00"}', "the free name")
+	same({ rows(b)[add].warning, (prefs(b) :: any).p.editing }, { nil, { row = `tasks.lint.command@{ALPHA}`, draft = "", cursor = 0 } }, "its command field edits")
+	typed(b, "make lint")
+	b.key("enter")
+	w.flush()
+	eq(args(configCalls(w, "set")[3]), "config set --project --text tasks.lint.command make lint", "↵ writes the command, completing it")
+end)
+
+case("settings: Remove asks once, then removes the task; Esc keeps it", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	local id = `task-remove.triage@{ALPHA}`
+	b.event({ ev = "action", id = SETTINGS, act = "task-remove", value = id })
+	w.flush()
+	same({ rows(b)[id].label, rows(b)[id].control.label, #configCalls(w, "unset") }, { "Remove triage?", "Remove", 0 }, "it asks, nothing removed")
+	b.key("escape")
+	same({ rows(b)[id].label, prefs(b) ~= nil }, { "Remove task", true }, "Esc keeps it, the settings stay")
+	b.event({ ev = "action", id = SETTINGS, act = "task-remove", value = id })
+	b.event({ ev = "action", id = SETTINGS, act = "task-remove", value = id })
+	w.flush()
+	local unsets = configCalls(w, "unset")
+	same({ #unsets, args(unsets[1]), unsets[1].cwd }, { 1, "config unset --project tasks.triage", ALPHA }, "the second press removes it")
+end)
+
+case("settings: Run now runs roundhouse task run in the project, reads Running… until it answers, then the head shows the new last run; a failure toasts its error", function(w)
+	local b = scene(w)
+	open(b, w)
+	page(b, ALPHA)
+	local id = `task-run.nightly@{ALPHA}`
+	b.event({ ev = "action", id = SETTINGS, act = "task-run", value = id })
+	w.flush()
+	local calls = w.callsWith("task")
+	eq(#calls, 1, "one run")
+	same({ args(calls[1]), calls[1].cwd }, { "task run nightly", ALPHA }, "roundhouse task run nightly, in ralpha")
+	same({ rows(b)[id].control.label, rows(b)[id].disabled }, { "Running…", "Running…" }, "Running…, disabled")
+	b.event({ ev = "action", id = SETTINGS, act = "task-run", value = id })
+	eq(#w.callsWith("task"), 1, "a second press runs nothing more")
+	local views = #configCalls(w, "view")
+	w.reply(calls[1], { status = 0, stdout = "task nightly passed" })
+	w.flush()
+	eq(#configCalls(w, "view"), views + 1, "the rows read again")
+	same({ rows(b)[id].control.label, rows(b)[id].disabled }, { "Run now", nil }, "Run now again")
+	has(rows(b)[id].label, "passed 4m ago", "the head shows the new last run")
+	eq(#w.toasts, 0, "a pass toasts nothing")
+	b.event({ ev = "action", id = SETTINGS, act = "task-run", value = id })
+	w.flush()
+	w.reply(w.callsWith("task")[2], { status = 1, stderr = "task nightly failed: it exited 2" })
+	w.flush()
+	same({ w.toasts[1].level, w.toasts[1].text, w.toasts[1].sub }, { "error", "Task nightly failed", "task nightly failed: it exited 2" }, "a failure toasts its error")
+end)
+
+case("settings: a task the loop is running already has Run now disabled", function(w)
+	local b = scene(w, nil, "settingsBusy")
+	open(b, w)
+	page(b, ALPHA)
+	local id = `task-run.nightly@{ALPHA}`
+	eq(rows(b)[id].disabled, "Running now: the loop's run, or another roundhouse task run.", "disabled while a run holds it")
+	b.event({ ev = "action", id = SETTINGS, act = "task-run", value = id })
+	w.flush()
+	eq(#w.callsWith("task"), 0, "nothing runs")
+	eq(rows(b)[`task-run.triage@{ALPHA}`].disabled, nil, "another task's stays enabled")
 end)

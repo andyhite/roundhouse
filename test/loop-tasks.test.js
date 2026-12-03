@@ -198,9 +198,13 @@ describe("tasks", () => {
 		expect(row).toMatchObject({ name: "tag-release", every: 86400, last: { ok: true, skipped: false, code: 0, tail: "ran tag" } });
 		expect(row.next).toBe(row.last.started + DAY);
 		expect((await cli(fx, ["status"])).out).toMatch(/^Tasks: tag-release \(every 86400 s\)  passed (\d+s ago|just now); next /m);
-		fx.answers.tag = () => ({ code: 3, out: "", err: "", signal: null, timedOut: false });
+		// while it runs its record names the run (the settings' Run now is disabled meanwhile); its end drops that
+		let during = null;
+		fx.answers.tag = () => { during = JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8")); return { code: 3, out: "", err: "", signal: null, timedOut: false }; };
 		expect(await cli(fx, ["task", "run", "tag-release", "--force"])).toMatchObject({ code: 1, err: "task tag-release failed: it exited 3\n" });
+		expect(during).toMatchObject({ running: { pid: process.pid }, ok: true });
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8"))).toMatchObject({ ok: false, code: 3 });
+		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8")).running).toBeUndefined();
 	}, 60_000);
 
 	// A task that files an issue: its issues (task.name meta) and the generator the loop launches on them.

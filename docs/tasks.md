@@ -131,6 +131,7 @@ A failed run of a command task files an issue for an agent to find the cause: a 
 - The feed: `task <name>: started`, then `✓ task <name> passed`, `task <name>: skipped (its if exited 1)`, or `task <name> failed: <reason>`. A failure is also an alert and goes to [`notify`](configuration.md#roundhousejson), and files or comments on its [issue](#when-a-task-fails).
 - `roundhouse status`: one `Tasks:` line per task, with its last run and when it's next due. `--json` has them as `tasks` ([CLI](cli.md#roundhouse-status)).
 - Each task's last run is kept in `.git/roundhouse/tasks/<name>.json`: when it started and ended, `ok`, the exit code or reason, and the output's last lines ([Files](files.md)).
+- The block's [settings](block.md#settings), on the project's page: a Tasks section with a group per task, each with its last run, next due and **Run now**, and **Add task**. `roundhouse config` edits a task a leaf at a time (`tasks.<name>.at`), a new one kept as a draft until it has a trigger and an action ([CLI](cli.md#roundhouse-config)).
 
 ## Running one now
 

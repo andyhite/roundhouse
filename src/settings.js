@@ -21,6 +21,13 @@
 // and a choice's Not set as unset. A row is named by its schema label; its hint is the doc line with the keypath after
 // it, so the search (on label and hint) finds a row by either. A choice's options carry the schema's optionLabels; the
 // value stays raw.
+// Tasks (a project's page only: they are project-only): a Tasks section with a New task draft row and Add task (act
+// task-add, its `needs` the name row; `add` the task it writes, `then` the leaf the block edits next), then a section
+// per task (main's, then this clone's drafts), titled by its name: its head (act task-run: Run now, `task` its name,
+// `wait` the ms it may take; disabled for a draft, or while a run of it holds it), Trigger and Action choices whose
+// `swaps` are the one write each other option makes (`key` tasks.<name>, `swaps[value]` the whole task as JSON; `then`
+// the row the block edits after it), the trigger's stepper or HH:MM field, Only if, the action's rows, and Remove (act
+// task-remove, `key` what it unsets, `confirm` the row it shows once pressed, until a second press removes it).
 
 const SECTIONS = [
 	["models", "Models", (k) => k.startsWith("model.")],
@@ -79,6 +86,58 @@ function rows(page, keys, row, off) {
 	}).filter((s) => s.rows.length);
 }
 
+// A project page's Tasks section and a section per task (see the header). keys: the report's (its task leaves among
+// them); tasks: the report's tasks.
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function taskSections(dir, keys, tasks) {
+	const name = `task-name@${dir}`;
+	const out = [{ id: `tasks@${dir}`, title: "Tasks", page: dir, rows: [
+		{ id: name, label: "New task", hint: `Its name: lowercase letters, digits and -. ${RESTART} (tasks too); Run now runs a task as the file has it now.`, draft: true, control: { k: "text", value: "", mono: true, placeholder: "Name" } },
+		{ id: `task-add@${dir}`, label: "Add task", hint: "Adds it daily at 09:00, running the command you type next (kept in this clone until it is in).", needs: [name], add: JSON.stringify({ at: "09:00" }), then: "command", control: { k: "action", act: "task-add", label: "Add task" } },
+	] }];
+	const priority = keys.find((x) => x.key === "intake.defaultPriority")?.value ?? 2;
+	for (const t of tasks ?? []) {
+		const n = t.name, task = isObject(t.task) ? t.task : {}, key = `tasks.${n}`, issue = isObject(task.issue) ? task.issue : {};
+		const k = (l) => keys.find((x) => x.key === `${key}.${l}`);
+		const id = (l) => `${key}.${l}@${dir}`;
+		const field = (l, control) => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
+		// the whole task with drop's keys gone and add's set: a choice's one write
+		const swap = (drop, add) => JSON.stringify({ ...Object.fromEntries(Object.entries(task).filter(([x]) => !drop.includes(x))), ...add });
+		const trigger = "every" in task ? "every" : "at", action = "issue" in task ? "issue" : "command";
+		const needs = [!("every" in task || "at" in task) && "a trigger", !("command" in task || "issue" in task) && "an action"].filter(Boolean);
+		const rows = [
+			{ id: `task-run.${n}@${dir}`, label: t.draft ? "Draft: not in the file yet" : t.line, task: n, wait: t.wait,
+				hint: t.draft ? `Kept in this clone until it has ${needs.join(" and ") || "what it lacks"}; then it is written to main.` : "Its last run and when it is next due. Run now runs it as the file has it, loop running or not.",
+				...(t.draft ? { disabled: "A draft can't run yet." } : t.running && { disabled: "Running now: the loop's run, or another roundhouse task run." }),
+				control: { k: "action", act: "task-run", label: "Run now" } },
+			{ id: id("trigger"), label: "Trigger", hint: `Every N seconds, or once a day at a local time (${key}.every or ${key}.at).`, key,
+				swaps: trigger === "every" ? { at: swap(["every"], { at: "09:00" }) } : { every: swap(["at"], { every: 3600 }) },
+				control: { k: "choice", style: "segmented", value: trigger, options: [{ value: "every", label: "Every" }, { value: "at", label: "Daily at" }] } },
+			trigger === "every" ? field("every", { k: "number", value: task.every, min: 60, step: 60, unit: "s" }) : field("at", { k: "text", value: text(task.at), mono: true, placeholder: "HH:MM" }),
+			field("if", { k: "text", value: text(task.if), mono: true, placeholder: "Always runs" }),
+			{ id: id("action"), label: "Action", hint: `Run a command, or file an issue for an agent (${key}.command or ${key}.issue).`, key,
+				swaps: action === "command" ? { issue: swap(["command", "worktree", "timeout"], { issue: { title: `Task ${n}` } }) } : { command: swap(["issue"], t.draft ? {} : { command: "true" }) },
+				then: action === "command" ? { issue: id("issue.title") } : { command: id("command") },
+				control: { k: "choice", style: "segmented", value: action, options: [{ value: "command", label: "Command" }, { value: "issue", label: "Issue" }] } },
+			...(action === "command" ? [
+				field("command", { k: "text", value: text(task.command), mono: true, placeholder: "Not set" }),
+				field("worktree", { k: "switch", on: task.worktree === true }),
+				field("timeout", { k: "number", value: task.timeout ?? 600, min: 60, step: 60, unit: "s" }),
+			] : [
+				field("issue.title", { k: "text", value: text(issue.title), placeholder: "Not set" }),
+				field("issue.body", { k: "text", value: text(issue.body), placeholder: "None" }),
+				field("issue.priority", { k: "number", value: issue.priority ?? priority, min: 0, max: 4 }),
+				field("issue.labels", { k: "text", value: text(issue.labels), placeholder: "None (comma-separated)" }),
+			]),
+			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse.json.`, key,
+				confirm: { label: `Remove ${n}?`, hint: "Press Remove again to remove it; Esc keeps it.", button: "Remove" },
+				control: { k: "action", act: "task-remove", label: "Remove…" } },
+		];
+		out.push({ id: `task.${n}@${dir}`, title: n, page: dir, rows });
+	}
+	return out;
+}
+
 export function settingsView(user, projects) {
 	const running = projects.filter((p) => p.report?.running);
 	const pages = [{ id: "global", label: "Global", icon: "globe", changed: user.keys.filter((k) => k.userValue !== undefined).length }];
@@ -99,7 +158,7 @@ export function settingsView(user, projects) {
 			continue;
 		}
 		const keys = p.report.keys;
-		pages.push({ id: p.dir, label: p.name, group: "Projects", icon: "folder", changed: keys.filter((k) => k.projectValue !== undefined).length });
+		pages.push({ id: p.dir, label: p.name, group: "Projects", icon: "folder", changed: keys.filter((k) => k.projectValue !== undefined && !k.task).length });
 		if (p.report.running) {
 			leads[p.dir] = `${RESTART}. This project's loop is running.`;
 			sections.push({ id: `applying@${p.dir}`, title: "Applying", page: p.dir, rows: [{ id: `restart@${p.dir}`, label: "Restart loop", hint: RESTART, control: { k: "action", act: "restart", label: "Restart" } }] });
@@ -111,6 +170,7 @@ export function settingsView(user, projects) {
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
 			control: control(k, k.projectValue, fallback(keys, k, k.user && k.userValue !== undefined ? k.userValue : k.default)),
 		}), userRoute ? "null" : "unset"));
+		sections.push(...taskSections(p.dir, keys, p.report.tasks));
 	}
 	return { pages, leads, sections };
 }

@@ -15,7 +15,8 @@
 // task's next run starts, which removes them.
 // One run at a time per task, loop or `roundhouse task run`: each takes tasks/<name>.lock (verify's fileLock) first.
 // Each task's record is tasks/<name>.json in .git/roundhouse: { seen (when a loop first saw it), started, ended, ok,
-// skipped, code, reason, tail }. A task is due at the first occurrence after its last run's start that isn't inside that
+// skipped, code, reason, tail }, and while a run holds its lock running: { pid, since }. A task is due at the first
+// occurrence after its last run's start that isn't inside that
 // run (an occurrence while it ran is skipped); never run, at the first after `seen`. So a loop started after missed
 // occurrences runs it once, however many it missed. An issue task (action `issue`) files that issue as roundhouse with metadata task.name instead of running
 // a command, after its `if` (when set) passes, and files no other while an open issue with that task.name exists (the
@@ -89,6 +90,8 @@ export async function runTask(name, task, { force = false, statusDir, wtDir, env
 	if (lock.code === 75) return { outcome: "busy" };
 	const start = clock.now(), output = [], prior = taskRecord(statusDir, name), seen = prior?.seen;
 	let outcome = "fail", reason = null, brief = null, code = null, issue = null, landed = null, submitted = null, mainSha = null;
+	// while it runs, its record says by whom (the settings' Run now is disabled meanwhile); the record at its end drops it
+	try { save(statusDir, name, { ...prior, running: { pid: process.pid, since: start } }); } catch {}
 	started();
 	const attempt = async () => {
 		if (lock.code !== 0) throw new Error(`couldn't take its lock: ${lock.error ?? `exit ${lock.code}`}`);
@@ -272,10 +275,14 @@ export function taskRows(tasks, statusDir, now) {
 }
 // One row as status's Tasks line.
 export function taskLine(row, now) {
+	return `Tasks: ${row.name} (${row.every ? `every ${row.every} s` : `at ${row.at}`})  ${taskWhen(row, now)}`;
+}
+// Its last run and when it is next due, as that line says them (the settings' task head too).
+export function taskWhen(row, now) {
 	const when = (t) => { const d = new Date(t), hm = d.toTimeString().slice(0, 5); return new Date(now).toDateString() === d.toDateString() ? hm : `${d.toISOString().slice(0, 10)} ${hm}`; };
 	const l = row.last, since = l && (ago(now, l.ended, { secs: true }) || "just now");
 	const last = !l ? "never run" : l.skipped ? `skipped ${since} (${l.reason})` : l.ok ? `passed ${since}` : `failed ${since}: ${l.reason}`;
-	return `Tasks: ${row.name} (${row.every ? `every ${row.every} s` : `at ${row.at}`})  ${last}; next ${row.next <= now ? "now" : when(row.next)}`;
+	return `${last}; next ${row.next <= now ? "now" : when(row.next)}`;
 }
 
 // roundhouse task run <name> [--force]: argv as after `roundhouse`; flock and clock as runTask's.

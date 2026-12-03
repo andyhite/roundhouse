@@ -168,8 +168,9 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		{ time: ago(26 * 60), level: "info", issue: null, text: "roundhouse loop  2 slots · tabs in Tern session Roundhouse" },
 	].reverse().map((e) => JSON.stringify(e)).join("\n") + "\n");
 	for (const [n, min] of [[1, 2], [2, 26 * 60], [3, 9 * 24 * 60]]) a.put(`published/${String(n).padStart(40, "0")}.json`, { sha: String(n).padStart(40, "0"), branch: `roundhouse/a${n}`, at: ago(min), remote: "origin", push: "pushed" });
-	// its source: configured (committed), its last pass two minutes ago
-	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", source: { command: "true" } }));
+	// its source: configured (committed), its last pass two minutes ago; and two tasks, for the settings' Tasks section
+	const tasks = { nightly: { at: "02:00", command: "make nightly", worktree: true }, triage: { every: 3600, issue: { title: "Triage the inbox", labels: ["chore"] } } };
+	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", source: { command: "true" }, tasks }));
 	run(["git", "-C", a.dir, "commit", "-qam", "source"]);
 	a.put("checks.json", { results: { [run(["git", "-C", a.dir, "rev-parse", "HEAD"]).out.trim()]: { status: "fail", at: 1 } } });
 	a.put("source.json", { at: Date.now() - 2 * 60_000, ok: true, error: null, mirrors: 1, since: null });
@@ -415,14 +416,35 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		if (width === "ordinary") expect(behind()).toBe(was);
 		else expect(jump()).not.toBeNull();
 		const pane = within(ctl("tree").tree, "tn-pane").find((n) => classed(n, "on"));
-		if (!inside(win.rect, pane.rect)) seen.push(`${width}-settings: the window at ${win.rect} outside the pane ${pane.rect}`);
-		for (const cls of ["btn", "icon-btn", "nav-row", "pf-sw", "pf-step", "pf-pick", "pf-in", "pf-reset"]) {
-			for (const b of within(win, cls)) {
-				const mid = b.rect[1] + b.rect[3] / 2;
-				if (b.rect[3] > 0 && mid > win.rect[1] && mid < win.rect[1] + win.rect[3] && (b.rect[0] < win.rect[0] - 0.5 || b.rect[0] + b.rect[2] > win.rect[0] + win.rect[2] + 0.5)) {
-					seen.push(`${width}-settings: ${cls} ${textOf(b) || b.title || ""} at ${b.rect} outside the window ${win.rect}`);
+		// every control of the window that shows is whole inside it, and it inside the pane
+		const prefsFaults = (what) => {
+			const w = prefs();
+			if (!inside(w.rect, pane.rect)) seen.push(`${what}: the window at ${w.rect} outside the pane ${pane.rect}`);
+			for (const cls of ["btn", "icon-btn", "nav-row", "pf-sw", "pf-step", "pf-pick", "pf-seg", "pf-in", "pf-reset"]) {
+				for (const b of within(w, cls)) {
+					const mid = b.rect[1] + b.rect[3] / 2;
+					if (b.rect[3] > 0 && mid > w.rect[1] && mid < w.rect[1] + w.rect[3] && (b.rect[0] < w.rect[0] - 0.5 || b.rect[0] + b.rect[2] > w.rect[0] + w.rect[2] + 0.5)) {
+						seen.push(`${what}: ${cls} ${textOf(b) || b.title || ""} at ${b.rect} outside the window ${w.rect}`);
+					}
 				}
 			}
+		};
+		prefsFaults(`${width}-settings`);
+		// alpha's page, scrolled to its Tasks section (New task, Add task, nightly's group: its head's Run now, the trigger,
+		// the command rows), then to triage's group (an issue task's rows, Remove): a shot each, its heading and its first
+		// button in view, no control clipped
+		ctl("click", `.nav-row[data-v='${a.dir}']`);
+		await until(`alpha's Tasks at the ${width} width`, () => ["Add task", "nightly", "triage", "Run now", "Issue title"].every((t) => textOf(prefs() ?? {}).includes(t)), 10_000);
+		for (const [title, name] of [["Tasks", "tasks"], ["triage", "triage"]]) {
+			const sec = () => within(prefs(), "pf-sec").find((s) => (within(s, "pf-sec-t")[0]?.text ?? "") === title);
+			const doc = within(prefs(), "pf-scroll")[0];
+			ctl("move", String(doc.rect[0] + doc.rect[2] / 2), String(doc.rect[1] + doc.rect[3] / 2));
+			ctl("wheel", "0", String(Math.round(sec().rect[1] - doc.rect[1] - 24)));
+			ctl("wait", "400");
+			shot(`${width}-settings-${name}`);
+			const head = within(sec(), "pf-sec-t")[0], first = within(sec(), "btn")[0] ?? within(sec(), "pf-in")[0];
+			for (const n of [head, first]) if (!n || !inside(n.rect, doc.rect)) seen.push(`${width}-settings-${name}: ${n ? textOf(n) || n.class : "a control"} of ${title} at ${n?.rect} isn't in view in ${doc.rect}`);
+			prefsFaults(`${width}-settings-${name}`);
 		}
 		if (width === "ordinary") {
 			const main = regions().main;
