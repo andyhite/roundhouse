@@ -1,0 +1,893 @@
+--!strict
+-- Selection, send and controls: the selected row, project and target, the primary button, sending a reply, answer or
+-- proposal decision, a loop's controls and the all-actions with their confirm modal, the rows each view steps through,
+-- mode and view changes, and what a row's keys run.
+local H = require("./base")
+local PATH = H.PATH
+local trim = H.trim
+local failureText = H.failureText
+local errorLine = H.errorLine
+local roundhouse = H.roundhouse
+local u16 = H.u16
+local Issues = H.Issues
+local blocks = H.blocks
+local kept = H.kept
+local keyed = H.keyed
+local setEntry = H.setEntry
+local moveProject = H.moveProject
+local keepRunning = H.keepRunning
+local section = H.section
+local choice = H.choice
+local ask = H.ask
+local dropAsk = H.dropAsk
+local slotsOf = H.slotsOf
+local start = H.start
+
+-- The selected project's section (a row of the Projects view), else nil.
+local function picked(state: any): any
+	for _, x in (if state.data then state.data.sections else {}) do
+		if x.row.id == state.sel then
+			return x
+		end
+	end
+	return nil
+end
+
+-- ⌥↑/⌥↓ in the Overview's Projects view: the selected project one place up or down. True for any project row there,
+-- moved or not (the first one's ⌥↑ does nothing, and isn't a plain ↑).
+local function nudge(state: any, by: number): boolean
+	local s = picked(state)
+	if state.view ~= "projects" or state.scope ~= "all" or not s then
+		return false
+	end
+	for i, x in state.data.sections do
+		if x == s then
+			moveProject(state, s.dir, i - 1 + by)
+			break
+		end
+	end
+	return true
+end
+
+-- The selected row's own primary button (towerView's select.primary: Send, Start, Retry or Set up), else nil, and nil while
+-- a sent reply or answer hides its row until a later poll.
+local function rowPrimary(state: any): string?
+	local sel = state.sel
+	return if sel and state.data and not state.hidden[sel] then state.data.select.primary[sel] else nil
+end
+
+-- The target of the selected session row while its answer field shows: its agent waits for input (its Send is its
+-- primary), or there's a draft or a failed answer to keep. Nil otherwise, and while a sent answer awaits the next poll.
+local function answering(state: any): any
+	local key = state.sel
+	local t = key and string.sub(key, 1, 4) == "run " and state.data and state.data.targets[key]
+	if not t or type(t.pane) ~= "number" or state.hidden[key] then
+		return nil
+	end
+	return if rowPrimary(state) == "send" or (state.drafts[key] or "") ~= "" or state.failed[key] then t else nil
+end
+
+-- Whether a row id is an issue waiting on you ("ask <repo dir>#<issue id>"): by its prefix, since a project's dir
+-- (in every other row's id) may itself hold a "#".
+local function isQuestion(key: string?): boolean
+	return key ~= nil and string.sub(key, 1, 4) == "ask "
+end
+
+-- The session the sheet shows: the selected row's in a project's Sessions (running or recent), when towerView gives it a lifecycle
+-- (a session's detail); nil anywhere else (Needs you keeps its card).
+local function sheetTarget(state: any): any
+	if state.view ~= "sessions" then
+		return nil
+	end
+	local t = state.sel and state.data and state.data.targets[state.sel]
+	return if t and t.detail and t.detail.lifecycle then t else nil
+end
+
+-- What the one primary button is: "dialog" (an open overlay's own), "confirm", "send" (the selected reply or
+-- answer field's), "sheet" (the session sheet's Open tab, while its session has a tab) or "start=<dir>" (the Start panel opened or stepped last); nil
+-- leaves it to the selected project's card (towerView's buttons). An overlay (a confirm modal too) covers everything under it; the
+-- rest is rowPrimary's.
+local function primary(state: any): string?
+	if state.dialog then
+		return "dialog"
+	elseif state.confirm then
+		return "confirm"
+	elseif rowPrimary(state) == "send" or answering(state) then
+		return "send"
+	elseif (sheetTarget(state) or {}).pane ~= nil then
+		return "sheet"
+	elseif state.startDir and state.starts[state.startDir] then
+		return "start=" .. state.startDir
+	end
+	return nil
+end
+
+-- Send, inside a reply or answer editor.
+local function sendButton(state: any, key: string, empty: string): any
+	return {
+		act = "send=" .. key,
+		text = "Send",
+		variant = if primary(state) == "send" then "primary" else "default",
+		keys = { "⌘", "↵" },
+		busy = state.sending[key] ~= nil,
+		disabled = if trim(state.drafts[key] or "") == "" then empty else nil,
+	}
+end
+
+-- A reply, answer or decision went out (sent, below order): its row hides until a later poll.
+local sent: (state: any, key: string) -> ()
+
+-- key: "run <run id>", the session's row id. The window answers with an `answered` action (the block's event);
+-- with no answer in 10 s (no window has this plugin) the field says so and Send works again.
+local function answerSend(state: any, cx: BlockCx, key: string)
+	local t = state.data and state.data.targets[key]
+	local text = trim(state.drafts[key] or "")
+	if not t or type(t.pane) ~= "number" or text == "" or state.sending[key] then
+		return
+	end
+	state.sending[key], state.failed[key] = H.gen, nil
+	local at = H.gen
+	ask(cx, "answer", { key = key, pane = t.pane, text = text })
+	tern.timer(10000, function()
+		if state.sending[key] == at and blocks[cx] then
+			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the roundhouse plugin loaded there?"
+			dropAsk(state, key)
+			cx:render()
+		end
+	end)
+end
+
+-- The window took the ask (or failed it): main.ask goes, so a stale roundhouse://answer link finds nothing.
+local function answered(state: any, cx: BlockCx, key: string, err: string?)
+	state.sending[key] = nil
+	dropAsk(state, key)
+	if err then
+		state.failed[key] = err
+	else
+		state.drafts[key], state.cursors[key], state.failed[key] = nil, nil, nil
+		sent(state, key)
+	end
+	cx:render()
+end
+
+local function answerField(state: any, t: any): { any }
+	local key = state.sel
+	local draft = state.drafts[key] or ""
+	local said = type(t.asked) == "string" and string.find(t.asked, "%S")
+	local nodes = {
+		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if type(t.asked) == "string" then "  its agent asks" else "  its agent isn't waiting now", "muted") }),
+		-- an agent's and a comment's text are untrusted: drawn as text, never markdown, so a link in them is no link
+		if said then tern.ui.text(t.asked)
+			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
+			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
+		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8, buttons = { sendButton(state, key, "Type an answer first") } }),
+	}
+	if state.failed[key] then
+		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
+	end
+	return nodes
+end
+
+-- What a reply to the issue waiting on you sends: the draft (a structured question's Something else… answer too), else
+-- the answer of the option picked in its `questions` (state.picks; picking one clears the draft), else "".
+local function replyText(state: any, t: any, key: string): string
+	local d = state.drafts[key] or ""
+	if trim(d) ~= "" then
+		return d
+	end
+	local o = t and t.ask and state.picks[key] and t.ask.options[state.picks[key]]
+	return if o then o.answer else ""
+end
+
+-- key: "ask <repo dir>#<issue id>", the waiting row's id (its reply is replyText's), or a session's "run <run id>" (answerSend).
+local function send(state: any, cx: BlockCx, key: string)
+	if string.sub(key, 1, 4) == "run " then
+		return answerSend(state, cx, key)
+	end
+	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
+	-- a proposal's row has no reply to send (its Approve and Reject are decide's), unless an issue also asks something
+	local at = state.data and state.data.targets[key]
+	if at and at.proposal and not at.question then
+		return
+	end
+	local text = replyText(state, at, key)
+	if not dir or not id or not state.data or trim(text) == "" or state.sending[key] then
+		return
+	end
+	state.sending[key], state.failed[key] = true, nil
+	roundhouse({ "reply", id, "-m", text }, dir, 30000, function(r)
+		state.sending[key] = nil
+		H.pollNow()
+		if r.status == 0 then
+			state.drafts[key], state.cursors[key], state.picks[key] = nil, nil, nil
+			sent(state, key)
+		else
+			state.failed[key] = failureText(r, "roundhouse reply", 30000)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+-- Approve (reject false) or Reject (the draft is the reason) of the proposed change an issue waits on, `roundhouse approve`
+-- in its repo. An error shows under the item and keeps it (and the draft); a success toasts the command's message and
+-- hides the item as a sent reply does. key: the waiting row's id.
+local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
+	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
+	local reason = trim(state.drafts[key] or "")
+	if not dir or not id or not state.data or state.sending[key] or (reject and reason == "") then
+		return
+	end
+	state.sending[key], state.failed[key] = true, nil
+	roundhouse(if reject then { "approve", id, "--reject", "-m", reason } else { "approve", id }, dir, 60000, function(r)
+		state.sending[key] = nil
+		H.pollNow()
+		if r.status == 0 then
+			state.drafts[key], state.cursors[key] = nil, nil
+			sent(state, key)
+			if blocks[cx] and trim(r.stdout) ~= "" then
+				cx:toast("success", trim(r.stdout))
+			end
+		else
+			state.failed[key] = if not r.timed_out and r.stderr == "" and r.stdout ~= "" then trim(r.stdout) else failureText(r, "roundhouse approve", 60000)
+		end
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+-- Runs a control of the loop in dir; one at a time per loop. Restart, once its `--stop --now` detached the loop, keeps
+-- the project running with that loop's slots and session (keepRunning): the supervisor waits for it to go, then
+-- starts the next, which adopts its running sessions. fromAll: one project's part of an all-action, whose failure the
+-- head lists too, by project.
+local function control(state: any, cx: BlockCx, dir: string, act: string, fromAll: boolean?)
+	local c = choice(section(state, dir), act)
+	if not c or state.running[dir] then
+		return
+	end
+	state.confirm, state.running[dir], state.ctlFailed[dir] = nil, act, nil
+	roundhouse(c.args, dir, 15000, function(r)
+		state.running[dir] = nil
+		if r.status == 0 then
+			if act == "stop" or act == "stop-now" then
+				kept[dir] = kept[dir] or false
+				setEntry(dir, { run = false }) -- asked to stop: not started again
+			elseif act == "restart" and c.restart then
+				keepRunning(dir, c.restart.slots, c.restart.session, c.restart.pid)
+			end
+		else
+			state.ctlFailed[dir] = failureText(r, `roundhouse {table.concat(c.args, " ")}`, 15000)
+			if fromAll and state.all then
+				state.all.failed[dir] = state.ctlFailed[dir]
+			end
+		end
+		H.pollNow()
+		if blocks[cx] then
+			cx:render()
+		end
+	end)
+end
+
+-- A click on a control: Stop opens its confirm modal with its first choice (Stop now) on ↵; the others run.
+local function press(state: any, cx: BlockCx, dir: string, act: string)
+	local s = section(state, dir)
+	for _, c in (if s then s.controls else {}) do
+		if c.act == act then
+			if c.confirm then
+				state.confirm = { dir = dir, act = c.confirm.choices[1].act }
+				cx:render()
+			else
+				control(state, cx, dir, act)
+			end
+		end
+	end
+end
+
+-- The head's all-actions (towerView's all, act one of start, restart, update, stop-all, or a Stop all choice: stop or
+-- stop-now): Start all keeps each stopped project running at its kept slots; Restart all and the update notice's Restart
+-- run each listed loop's Restart; Stop all (stop-all) opens its confirm modal, whose choice runs that Stop on each loop it lists.
+-- Each project gets its own action, so one that fails leaves the others acted on; state.all lists the failures by
+-- project in the head until the next all-action or Dismiss. Before the first answer (a palette command that opened the
+-- block), it waits for it (pendingAll, publish).
+function H.allAction(state: any, cx: BlockCx, act: string)
+	local all = state.data and state.data.all
+	if not all then
+		state.pendingAll = act
+		return
+	end
+	if act == "stop-all" then
+		if #all.stop.dirs > 0 then
+			state.confirm = { all = true, act = all.stop.confirm.choices[1].act }
+		end
+		cx:render()
+		return
+	end
+	local a = if act == "update" then all.update elseif act == "stop" or act == "stop-now" then all.stop else all[act]
+	if not a or (a == all.stop and not (state.confirm and state.confirm.all)) then
+		return -- a Stop all choice runs only from its open modal
+	end
+	local dirs = a.dirs
+	if a.confirm then
+		dirs = {}
+		for _, x in a.confirm.choices do
+			if x.act == act then
+				dirs = x.dirs
+			end
+		end
+	end
+	state.confirm = nil
+	state.all = { label = a.label, failed = {} }
+	for _, dir in dirs do
+		if act == "start" then
+			local ok, why = pcall(keepRunning, dir, slotsOf(dir))
+			state.starts[dir] = nil
+			if not ok then
+				state.all.failed[dir] = errorLine(why)
+			end
+		else
+			control(state, cx, dir, if act == "update" then "restart" else act, true)
+		end
+	end
+	H.pollNow()
+	cx:render()
+end
+
+-- The open confirmation, a modal in the block's layer: Stop's (or Stop all's) question, how many sessions run, what
+-- each choice does, then Cancel and the choices (the default, Stop now, the primary on ↵); the session sheet's Stop
+-- session asks the same way, its one choice closing that session's tab. Esc, Cancel or a press on its backdrop
+-- (`actions.outside`, as on the Add project overlay) closes it, running nothing.
+local function confirmModal(head: string, icon: string, lead: string?, choices: { any }, cancel: string, default: string, click: (string) -> string): any
+	local body = {}
+	if lead then
+		table.insert(body, keyed(tern.ui.text(tern.ui.span(lead)), "lead"))
+	end
+	local foot, last = { tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = cancel } }) }, nil
+	for _, x in choices do
+		table.insert(body, keyed(tern.ui.text({ tern.ui.span(x.label .. "  ", "strong"), tern.ui.span(x.what, "muted") }), "what " .. x.act))
+		local on = x.act == default
+		local b = tern.ui.button(x.label, {
+			key = x.act,
+			variant = if on then "primary" else "default",
+			keys = if on then { "enter" } else nil,
+			actions = { click = click(x.act) },
+		})
+		if on then last = b else table.insert(foot, b) end
+	end
+	-- the default (primary) button last, in the corner
+	if last then
+		table.insert(foot, last)
+	end
+	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, foot))
+	return tern.ui.node("overlay", { key = "confirm", icon = icon, head = head, size = "sm", modal = true, tone = "error", foot = "layer.confirm.foot", actions = { outside = cancel } }, body)
+end
+local function confirmOverlay(state: any): any?
+	local want = state.confirm
+	local session = want and want.session and state.data and state.data.targets[want.session]
+	if session then
+		return confirmModal(`Stop {session.id}'s session?`, "terminal", nil, {
+			{ act = "stop-session-ok", label = "Stop session", what = "Closes its tab, ending its agent; the loop records the run as tab closed, as when you close the tab yourself." },
+		}, "cancel=session", "stop-session-ok", function(act: string): string return act end)
+	end
+	local stopAll = want and want.all and state.data and state.data.all.stop.confirm
+	if stopAll then
+		return confirmModal(stopAll.head, "warn", stopAll.lead, stopAll.choices, "cancel=all", want.act, function(act: string): string return "all=" .. act end)
+	end
+	local s = want and want.dir and section(state, want.dir)
+	for _, c in (if s then s.controls else {}) do
+		if c.confirm and choice(s, want.act) then
+			return confirmModal(c.confirm.head, "warn", c.confirm.lead, c.confirm.choices, "cancel=" .. s.dir, want.act, function(act: string): string return `confirm={act} {s.dir}` end)
+		end
+	end
+	return nil
+end
+
+-- The loop p, s and ⇧S act on (towerView's select.loops and only): the selected row's own project's, and nothing
+-- when that project has no running loop; with no selection, or one no list shows, the only running loop in the Overview,
+-- and in Project mode its project's.
+local function selectedLoop(state: any): string?
+	local select = state.data and state.data.select
+	if not select then
+		return nil
+	end
+	local dir = select.loops[state.sel or ""]
+	if dir == nil and state.scope ~= "all" then
+		dir = select.loops["project " .. state.scope]
+	end
+	if dir == nil then
+		return select.only
+	end
+	return dir or nil
+end
+
+-- The mode a block shows is state.scope (towerView's scopes): "all", the Overview (its Projects and one Needs you across
+-- every project), or a project's dir, its Project mode (that project's Sessions with its Recent section, Needs you, Issues and Feed, its
+-- lists towerView's scoped, recent and feed pages for it: no row of another project's). Each scope keeps its own views.
+
+-- The Needs you rows to draw: the scope's (towerView's needs, or the project's), less the ones a sent reply or answer
+-- hides until a later poll.
+local function needRows(state: any): { any }
+	local rows = {}
+	for _, r in (if state.scope == "all" then state.data.needs else state.data.scoped[state.scope].needs) do
+		if not state.hidden[r.id] then
+			table.insert(rows, r)
+		end
+	end
+	return rows
+end
+
+-- The inbox's rows: needRows the active filter (state.inbox) shows, by towerView's row item filter; All shows every one.
+local function inboxRows(state: any): { any }
+	local f, rows = state.inbox or "all", {}
+	for _, r in needRows(state) do
+		if f == "all" or r.item.filter == f then
+			table.insert(rows, r)
+		end
+	end
+	return rows
+end
+
+-- The scope's tabs (towerView's views), in tab order.
+local function viewsOf(state: any): { any }
+	return state.data.views[state.scope] or state.data.views.all
+end
+
+-- The Feed's filter text, lower case, while it has any (state.filter is nil unless the field is open in the Feed).
+local function needle(state: any): string?
+	local t = state.filter and state.filter.text
+	return if t and t ~= "" then string.lower(t) else nil
+end
+
+-- The active view's pages in the scope (towerView's select.pages: each page the row ids ↑/↓ step through, as drawn; a
+-- project's Sessions has one per page of its Recent section), and the page shown: the view's own, clamped into them.
+local function pagesOf(state: any): ({ { string } }, number)
+	local pages = state.data.select.pages[state.scope][state.view]
+	return pages, math.clamp(state.pages[state.view] or 1, 1, #pages)
+end
+
+-- The project's Recent section under its Sessions (towerView's recent): the rows of the page shown, and how many finished
+-- sessions it holds in all.
+local function recentRows(state: any): ({ any }, number)
+	local _, p = pagesOf(state)
+	local pages, n = state.data.recent.pages[state.scope], 0
+	for _, pg in pages do
+		n += #pg
+	end
+	return pages[p], n
+end
+
+-- Whether row id is one of the Recent rows shown, the only place ←/→ page.
+local function inRecent(state: any, id: string?): boolean
+	if id == nil or state.view ~= "sessions" or state.scope == "all" then
+		return false
+	end
+	for _, r in (recentRows(state)) do
+		if r.id == id then
+			return true
+		end
+	end
+	return false
+end
+
+-- The Feed's entries in the scope that the level filter (state.level: all, warn or landed) and the text filter keep,
+-- newest first (towerView's feed rows).
+local function feedRows(state: any): { any }
+	local level, n, out = state.level or "all", needle(state), {}
+	for _, r in state.data.feed.rows[state.scope] or {} do
+		if (level == "all" or (level == "warn" and r.warn) or (level == "landed" and r.landed)) and (not n or string.find(r.find, n, 1, true)) then
+			table.insert(out, r)
+		end
+	end
+	return out
+end
+
+-- How many of the Feed's pages show (state.pages.feed: one, then one more per Show more or →), clamped to n entries'.
+local function feedLoaded(state: any, n: number): number
+	return math.clamp(state.pages.feed or 1, 1, math.max(1, math.ceil(n / state.data.feed.size)))
+end
+
+-- The row ids ↑/↓ step through on the page shown; in Needs you the inbox's rows (inboxRows: filtered, less the ones a
+-- sent reply or answer hides) that aren't disabled.
+local function order(state: any): { string }
+	local ids = {}
+	if not state.data then
+		return ids
+	end
+	if state.view == "board" then
+		for _, c in Issues.columns(state) do
+			for _, x in c.cards do
+				table.insert(ids, x.row.id)
+			end
+		end
+		return ids
+	elseif state.view == "issues" then
+		for _, x in Issues.rows(state) do
+			table.insert(ids, x.row.id)
+		end
+		return ids
+	elseif state.view == "needs" then
+		for _, r in inboxRows(state) do
+			if not r.disabled then
+				table.insert(ids, r.id)
+			end
+		end
+		return ids
+	end
+	local pages, p = pagesOf(state)
+	for _, id in pages[p] do
+		table.insert(ids, id)
+	end
+	return ids
+end
+
+-- A selected row the active view doesn't show (another page, another view or scope) is dropped, its card with it, so
+-- ↑/↓ start from the first or last row shown.
+local function dropHidden(state: any)
+	if state.sel and not table.find(order(state), state.sel) then
+		state.sel = nil
+	end
+end
+
+-- A sent reply, answer or decision's row hides until a poll started after it answers; selected in Needs you, the next
+-- row (else the one before) is selected in its place, so the inbox moves on to what's left.
+sent = function(state: any, key: string)
+	local ids = if state.sel == key and state.view == "needs" then order(state) else {}
+	local i = table.find(ids, key)
+	state.hidden[key] = H.gen
+	if state.sel == key then
+		state.sel = if i then ids[i + 1] or ids[i - 1] else nil
+	end
+end
+
+-- Keeps the scope and view drawable against the data: a project that's gone (removed) goes back to the Overview, and a
+-- view its scope doesn't have to the scope's first.
+function H.settle(state: any)
+	if not state.data then
+		return
+	end
+	if not state.data.views[state.scope] then
+		state.scope, state.sel = "all", nil
+	end
+	for _, v in viewsOf(state) do
+		if v.id == state.view then
+			return
+		end
+	end
+	state.view, state.sel, state.filter = viewsOf(state)[1].id, nil, nil
+end
+
+-- Each scope's views keep their own selection: switching puts the one left aside and takes up the one the view had, if
+-- its row is still there.
+local function switch(state: any, to: string)
+	local known = false
+	for _, v in (if state.data then viewsOf(state) else {}) do
+		known = known or v.id == to
+	end
+	if to == state.view or not known then
+		return
+	end
+	state.picked[state.scope .. " " .. state.view] = state.sel
+	if state.filter then
+		state.pages[state.view] = 1 -- the page number was the filter's
+	end
+	state.view, state.filter = to, nil
+	local back = state.picked[state.scope .. " " .. to]
+	state.sel = if back and state.data.ids[back] then back else nil
+	dropHidden(state)
+end
+
+-- A project's page for dir (its rail entry, ↵ or a double-click on its Overview row, the block's project argument, the
+-- palette's Go to project): its Sessions first, Recent and Feed on their first page. Nothing for a dir no scope names.
+local function enter(state: any, dir: string): boolean
+	if not (state.data and state.data.views[dir]) or state.scope == dir then
+		return false
+	end
+	state.picked[state.scope .. " " .. state.view] = state.sel
+	state.scope, state.view, state.sel, state.confirm, state.filter = dir, "sessions", nil, nil, nil
+	state.pages.sessions, state.pages.feed, state.level = 1, 1, nil
+	return true
+end
+
+-- Back to the Overview (the rail's Overview or Needs you, window.luau's Open overview), nothing selected: a card's ring
+-- is the keyboard's cursor, so only ↑/↓ put it there.
+local function leave(state: any): boolean
+	if state.scope == "all" then
+		return false
+	end
+	state.scope, state.view, state.confirm, state.filter, state.sel = "all", "projects", nil, nil, nil
+	return true
+end
+
+-- The view tree's ids the events name: the page beside the rail (main.frame, a split: the rail and the page; in a narrow
+-- block the page alone, the dropdown JUMP above it), its tabs, and the rail's two lists, whose items' ids are theirs,
+-- a dot and the entry's id.
+local PAGE = "main.frame.page"
+local TABS = PAGE .. ".nav"
+local JUMP = "main.jump"
+local PLACES = "main.frame.rail.places"
+local PROJECT_LIST = "main.frame.rail.projects"
+-- A block narrower than this many columns has no room for the rail beside a readable page: the dropdown stands in for it.
+local RAIL_COLS = 140
+-- The Overview's project cards (projectsView), each keyed by its row id, and the head's Start all / Stop all menu (the
+-- split beside Restart all).
+local CARDS = PAGE .. ".projects.list.cards"
+local ALL_MENU = PAGE .. ".head.actions.all.more"
+-- The section whose Overview card, or that card's "…" menu, is node id, else nil.
+local function cardOf(state: any, id: string): any
+	for _, s in (if state.data then state.data.sections else {}) do
+		local card = CARDS .. "." .. s.row.id
+		if id == card or id == `{card}.end.loop-menu {s.dir}` then
+			return s
+		end
+	end
+	return nil
+end
+
+-- The rail entry (towerView's rail id) whose page shows: the project's dir, else Needs you or the Overview.
+local function here(state: any): string
+	if state.scope ~= "all" then
+		return state.scope
+	end
+	return if state.view == "needs" then "needs" else "overview"
+end
+
+-- Shows rail entry id's page: the Overview's Projects or Needs you, or a project's page. False when it shows already
+-- or no entry has that id.
+local function go(state: any, id: string): boolean
+	if id == "overview" or id == "needs" then
+		if here(state) == id then
+			return false
+		end
+		leave(state)
+		switch(state, if id == "needs" then "needs" else "projects")
+		return true
+	end
+	return enter(state, id)
+end
+
+-- ↑/↓ while the rail holds the keys: the entry before or after the one shown, and its page.
+local function railStep(state: any, by: number): boolean
+	local entries = state.data and state.data.rail
+	if not entries then
+		return false
+	end
+	local at = 1
+	for i, e in entries do
+		if e.id == here(state) then
+			at = i
+		end
+	end
+	local to = entries[math.clamp(at + by, 1, #entries)]
+	go(state, to.id)
+	return true
+end
+
+-- The project a path is in (a pane's working directory: the palette's Go to project, the block's project argument): the
+-- section with the deepest of its dirs (towerView's: the main checkout and its worktrees) at or above it, else nil.
+local function projectOf(state: any, path: string): string?
+	local best, len = nil, 0
+	for _, s in (if state.data then state.data.sections else {}) do
+		for _, d in s.dirs or { s.dir } do
+			if #d > len and (path == d or string.sub(path, 1, #d + 1) == d .. "/") then
+				best, len = s.dir, #d
+			end
+		end
+	end
+	return best
+end
+
+-- Opens Project mode for the project path is in; a path in no listed project says so and stays where it is. Before the
+-- first answer it waits for it (pendingProject, publish).
+function H.openProject(state: any, cx: BlockCx, path: string)
+	if not state.data then
+		state.pendingProject = path
+		return
+	end
+	local dir = projectOf(state, path)
+	if dir then
+		enter(state, dir)
+	else
+		cx:toast("info", "No Roundhouse project here", path)
+	end
+	cx:render()
+end
+
+-- What the row actions (↵, e, i and the right-click menu's) act on: towerView's target for the selection, or for an
+-- Issues row its issue in the scope's project (its evidence folder, when it has one; the tab of a session running on it).
+local function target(state: any): any
+	local t = state.sel and state.data and state.data.targets[state.sel]
+	if t then
+		return t
+	end
+	local r = Issues.row(state, state.sel)
+	local s = r and Issues.session(state, r.issue)
+	return r and { dir = state.scope, id = r.issue, pane = s and s.pane, hasEvidence = r.evidence ~= nil, evidence = r.evidence and r.evidence.path, evidenceShown = r.evidence and r.evidence.shown }
+end
+
+local function reveal(state: any, cx: BlockCx): boolean
+	local t = target(state)
+	if not (t and t.pane) then
+		return false
+	end
+	cx:open(`roundhouse://focus/{t.pane}`)
+	return true
+end
+
+-- Stop session's modal, confirmed: `tern close <pane>` closes the session's tab, as the loop closes its own tabs; the loop
+-- then records the run as tab closed, as it does when you close the tab yourself. A failure toasts why.
+local function stopSession(state: any, cx: BlockCx)
+	local want = state.confirm
+	local t = want and want.session and state.data and state.data.targets[want.session]
+	state.confirm = nil
+	if not (t and t.pane) then
+		return
+	end
+	local ok, err = pcall(tern.process.run, { "tern", "close", tostring(t.pane) }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any)
+		if r.status == 0 then
+			cx:toast("success", `Stopped {t.id}'s session`)
+			H.pollNow()
+		else
+			cx:toast("error", `Can't stop {t.id}'s session`, failureText(r, "tern close", 15000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't stop {t.id}'s session`, tostring(err))
+	end
+end
+
+local function evidence(state: any, cx: BlockCx): boolean
+	local t = target(state)
+	if not t then
+		return false
+	end
+	if t.hasEvidence then
+		Issues.opener(cx, t.evidence, `Can't open {t.id}'s evidence folder`)
+	else
+		cx:toast("info", `{t.id} has no evidence folder`, t.evidenceShown)
+	end
+	return true
+end
+
+-- i or Open issue: `kata ui <id>` in its repo's main checkout opens the issue in kata's web UI; a failure says why.
+local function openIssue(state: any, cx: BlockCx): boolean
+	local t = target(state)
+	if not t then
+		return false
+	end
+	local ok, err = pcall(tern.process.run, { "kata", "ui", t.id }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any)
+		if r.status == 0 then
+			cx:toast("success", `Opened {t.id} in kata's web UI`)
+		else
+			cx:toast("error", `Can't open {t.id}`, failureText(r, "kata ui", 30000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't open {t.id}`, tostring(err))
+	end
+	return true
+end
+
+-- Unblock with agent ("unblock"; "unblock-all" = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the
+-- question's project opens an omp tab that walks you through it (src/unblock.js); only on a question there is to reply
+-- to (towerView's target `unblock`: that project's count of them). Plan with agent ("plan"): `roundhouse plan <id>` in a
+-- tracker ticket's mirror's project (towerView's target `plan`) opens an omp tab that plans it into issues (src/plan.js).
+-- Either prints { block }: the block then shows that tab, and a failure says why.
+local function agent(state: any, cx: BlockCx, kind: string): boolean
+	local t = target(state)
+	if not (t and (if kind == "plan" then t.plan else t.unblock)) then
+		return false
+	end
+	local all = kind == "unblock-all"
+	local args = if kind == "plan" then { "plan", t.id } else { "unblock", if all then "--all" else t.id }
+	local what = if all then `{t.unblock} issues waiting on you` else t.id
+	local ok, err = pcall(roundhouse, args, t.dir, 30000, function(r: any)
+		local okJson, v = pcall(tern.json.decode, r.stdout or "")
+		if r.status == 0 and okJson and type(v) == "table" and v.block ~= nil then
+			cx:open(`roundhouse://focus/{v.block}`)
+			cx:toast("success", `Opened an agent for {what}`)
+		else
+			cx:toast("error", `Can't open an agent for {what}`, failureText(r, "roundhouse " .. args[1], 30000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't open an agent for {what}`, tostring(err))
+	end
+	return true
+end
+
+-- ↵ on a project's row in the Overview opens its Project mode, but presses Start loop while its card's Start panel is
+-- open and that button is the primary. Nothing while another button is primary (a confirm modal, a field's Send).
+local function pressProject(state: any, cx: BlockCx): boolean
+	local s = state.view == "projects" and picked(state)
+	if not s then
+		return false
+	end
+	local p = primary(state)
+	if p == "start=" .. s.dir and rowPrimary(state) == "start" then
+		start(state, cx, s.dir)
+	elseif p == nil then
+		enter(state, s.dir)
+	else
+		return false
+	end
+	return true
+end
+
+-- What a row key does on the selection: ↵ (enter) shows its tab, e its evidence, i opens the issue, p
+-- pauses or resumes, s opens Stop's modal with Stop now on ↵, when Stop offers it.
+-- The keys and the rows' right-click menus (towerView's `row=<key>` items) both run it.
+local function rowKey(state: any, cx: BlockCx, k: string): boolean
+	if k == "enter" then
+		return reveal(state, cx) or pressProject(state, cx)
+	elseif k == "e" then
+		return evidence(state, cx)
+	elseif k == "i" then
+		return openIssue(state, cx)
+	elseif k == "unblock" or k == "plan" then -- the right-click menu's Unblock or Plan with agent (no key of their own)
+		return agent(state, cx, k)
+	elseif k ~= "p" and k ~= "s" then
+		return false
+	end
+	local dir = selectedLoop(state)
+	local s = dir and section(state, dir)
+	if not s then
+		return false
+	end
+	if k == "p" then
+		press(state, cx, s.dir, if s.controls[1].act == "resume" then "resume" else "pause")
+		return true
+	end
+	if not choice(s, "stop-now") then
+		return false
+	end
+	state.confirm = { dir = s.dir, act = "stop-now" }
+	return true
+end
+
+H.picked = picked
+H.nudge = nudge
+H.answering = answering
+H.isQuestion = isQuestion
+H.sheetTarget = sheetTarget
+H.primary = primary
+H.answered = answered
+H.answerField = answerField
+H.replyText = replyText
+H.send = send
+H.decide = decide
+H.control = control
+H.press = press
+H.confirmOverlay = confirmOverlay
+H.inboxRows = inboxRows
+H.viewsOf = viewsOf
+H.needle = needle
+H.pagesOf = pagesOf
+H.recentRows = recentRows
+H.inRecent = inRecent
+H.feedRows = feedRows
+H.feedLoaded = feedLoaded
+H.order = order
+H.dropHidden = dropHidden
+H.switch = switch
+H.enter = enter
+H.leave = leave
+H.PAGE = PAGE
+H.TABS = TABS
+H.JUMP = JUMP
+H.PLACES = PLACES
+H.PROJECT_LIST = PROJECT_LIST
+H.RAIL_COLS = RAIL_COLS
+H.CARDS = CARDS
+H.ALL_MENU = ALL_MENU
+H.cardOf = cardOf
+H.here = here
+H.go = go
+H.railStep = railStep
+H.target = target
+H.reveal = reveal
+H.stopSession = stopSession
+H.evidence = evidence
+H.openIssue = openIssue
+H.agent = agent
+H.rowKey = rowKey

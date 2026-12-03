@@ -1593,7 +1593,7 @@ export function releaseLock(dir, token) {
 // One digest of the tool's own files (names and contents): a loop records the one it started with (owner.json
 // hash), and `roundhouse tower` tells an installed update from it. Only what the loop runs counts: dotfiles (Finder's
 // .DS_Store, vim's .x.swp) and editor leftovers (x.swp, x~) are skipped, so they never read as an update. The Tern
-// plugin's files (host.luau, window.luau, plugin.toml, styles.css) aren't hashed: Tern reloads the plugin itself and
+// plugin's files (host.luau and host/, window.luau, plugin.toml, styles.css) aren't hashed: Tern reloads the plugin itself and
 // the loop doesn't run them, so a plugin-only update needs no Stop and Start and shows no update notice.
 const TOOL_DIRS = ["bin", "src", "omp", "prompts"];
 const EDITOR_LEFTOVER = /(\.sw[a-p]|~)$/;
