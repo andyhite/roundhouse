@@ -912,10 +912,10 @@ local function opened(w: any): { string }
 	return out
 end
 
--- kata's `ui` runs answered with status 0 (the web UI opened).
+-- kata's `ui` runs answered with status 0 and the issue's URL, as `kata ui <id> --json` prints it.
 local function kataOpens(w: any)
 	w.respond(function(call)
-		return if call.argv[1] == "kata" and call.argv[2] == "ui" then { status = 0 } else nil
+		return if table.find(call.argv, "ui") then { status = 0, stdout = `\{"kata_api_version":1,"url":"http://127.0.0.1:1/kata?issue={call.argv[6]}"}` } else nil
 	end)
 end
 
@@ -1025,7 +1025,7 @@ case("↵, Open tab and a double-click on a running session show its tab: the bl
 	eq(bar(b), "↵ show its tab e evidence i open issue " .. LOOP_KEYS, "the bar for a running session")
 end)
 
-case("e on a session with no evidence folder says so, its folder with ~; Evidence does the same; i and Open issue run kata ui <id> in zeta's checkout and toast once it opened", function(w)
+case("e on a session with no evidence folder says so, its folder with ~; Evidence does the same; i and Open issue run kata ui <id> --json in zeta's checkout with no-op browser openers, then open roundhouse://browse/<its URL>", function(w)
 	kataOpens(w)
 	local b = zeta(w)
 	b.event({ ev = "select", item = "run z1" })
@@ -1038,12 +1038,27 @@ case("e on a session with no evidence folder says so, its folder with ~; Evidenc
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
 	eq(#runs, 1, "kata ui runs once")
-	same(runs[1].argv, { "kata", "ui", "z1" }, "kata's command")
+	same({ runs[1].argv[1], runs[1].argv[2] }, { "sh", "-c" }, "through sh")
+	same({ table.unpack(runs[1].argv, 4) }, { "kata", "ui", "z1" }, "kata's command")
+	has(runs[1].argv[3], 'PATH="$d:$PATH" "$0" "$@" --json', "run with --json and no-op browser openers first on its PATH")
 	eq(runs[1].cwd, ZETA, "its directory: zeta's checkout")
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "its PATH: the host's")
 	eq(runs[1].timeout, 30000, "its deadline")
 	w.flush()
-	eq(toastTexts(w)[3], "success: Opened z1 in kata's web UI", "the toast once kata ran")
+	same(opened(w), { "roundhouse://browse/http://127.0.0.1:1/kata?issue=z1" }, "the block opens kata's URL through the window")
+	eq(#w.toasts, 2, "no toast once it opened")
+end)
+
+case("Open issue: a failed kata ui toasts why and opens nothing", function(w)
+	local b = zeta(w)
+	w.respond(function(call)
+		return if table.find(call.argv, "ui") then { status = 4, stderr = "issue not found" } else nil
+	end)
+	b.event({ ev = "select", item = "run z1" })
+	b.key("i", "i")
+	w.flush()
+	eq(#opened(w), 0, "nothing opened")
+	same(toastTexts(w), { "error: Can't open z1 | issue not found" }, "the toast, with kata's error")
 end)
 
 case("Open issue runs kata by name, and finds it through the plugin's PATH: tern's folders first, then the daemon's", function(w)
@@ -1057,7 +1072,7 @@ case("Open issue runs kata by name, and finds it through the plugin's PATH: tern
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
 	eq(#runs, 1, "kata ui runs once")
-	eq(runs[1].argv[1], "kata", "a bare name, left to the PATH")
+	eq(runs[1].argv[4], "kata", "a bare name, left to the PATH")
 	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where kata lives")
 end)
 
@@ -1128,10 +1143,10 @@ case("Sessions' Recent section lists the finished sessions newest first as agent
 	eq(#w.toasts, 0, "no toast once it opened")
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
-	same({ #runs, runs[1].argv[3], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
+	same({ #runs, runs[1].argv[6], runs[1].cwd }, { 1, "z0", ZETA }, "Open issue runs kata ui z0 in zeta's checkout")
 	eq(runs[1].env.PATH, "/usr/bin:/bin", "kata ui's PATH: the host's")
 	w.flush()
-	same(toastTexts(w), { "success: Opened z0 in kata's web UI" }, "its toast")
+	same(opened(w), { "roundhouse://browse/http://127.0.0.1:1/kata?issue=z0" }, "it opens z0's URL")
 end)
 
 case("Evidence runs each OS's folder opener as an argv (Windows: explorer, whose exit 1 is no failure) and toasts when it fails", function(w)
@@ -1794,6 +1809,20 @@ case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show 
 	w.link({ url = link, pane = 5 }, w.cx)
 	same(toastTexts(w), { "error: That session's tab is gone" }, "a tab that's gone")
 	eq(w.link({ url = "https://example.com", pane = 5 }, w.cx), nil, "any other link is left alone")
+end)
+
+case("the window claims roundhouse://browse/<url>: it opens the URL in a browser block beside the block's pane; a failed open says why", function(w)
+	etaScene(w, false)
+	w.load("window")
+	local url = "http://127.0.0.1:1/kata?scope=S&issue=I"
+	same(w.link({ url = "roundhouse://browse/" .. url, pane = 5 }, w.cx), { handled = true }, "the window claims it")
+	same(w.browsers[1].op, { op = "open", owner = 5, url = url, how = "beside" }, "a browser block beside the block, on the whole URL")
+	w.browsers[1].cb({ ok = { block = 30, url = url } }, nil, w.cx)
+	eq(#w.toasts, 0, "no toast once it opened")
+	w.link({ url = "roundhouse://browse/" .. url, pane = 5 }, w.cx)
+	w.browsers[2].cb({ error = { kind = "failed", message = "no window" } }, nil, w.cx)
+	same(toastTexts(w), { "error: Can't open kata's web UI | no window" }, "a failed open says why")
+	eq(w.link({ url = "roundhouse://browse/file:///etc/passwd", pane = 5 }, w.cx), nil, "only an http(s) URL")
 end)
 
 -- ---- Needs you: what waits on you, and replies sent from its card

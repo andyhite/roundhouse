@@ -749,15 +749,23 @@ local function evidence(state: any, cx: BlockCx): boolean
 	return true
 end
 
--- i or Open issue: `kata ui <id>` in its repo's main checkout opens the issue in kata's web UI; a failure says why.
+-- `kata ui <id> --json` prints its web UI's URL for the issue; kata has no switch to skip opening the system browser, so it
+-- runs with no-op `open`/`xdg-open` first on its PATH. Opening a browser block is window-only, so the block opens
+-- roundhouse://browse/<url>, which window.luau claims.
+local KATA_URL = [[d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT
+for b in open xdg-open; do printf '#!/bin/sh\n' >"$d/$b"; chmod +x "$d/$b"; done
+PATH="$d:$PATH" "$0" "$@" --json]]
+
+-- i or Open issue: the issue in kata's web UI, in a Tern browser block beside this one; a failure says why.
 local function openIssue(state: any, cx: BlockCx): boolean
 	local t = target(state)
 	if not t then
 		return false
 	end
-	local ok, err = pcall(tern.process.run, { "kata", "ui", t.id }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any)
-		if r.status == 0 then
-			cx:toast("success", `Opened {t.id} in kata's web UI`)
+	local ok, err = pcall(tern.process.run, { "sh", "-c", KATA_URL, "kata", "ui", t.id }, { cwd = t.dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any)
+		local okJson, v = pcall(tern.json.decode, r.stdout or "")
+		if r.status == 0 and okJson and type(v) == "table" and type(v.url) == "string" then
+			cx:open(`roundhouse://browse/{v.url}`)
 		else
 			cx:toast("error", `Can't open {t.id}`, failureText(r, "kata ui", 30000))
 		end

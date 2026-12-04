@@ -500,6 +500,7 @@ function M.world(sources: { [string]: (any, any) -> () })
 		asks = {}, -- every cx.agents:ask the window made, { pane, text }
 		interrupts = {} :: { number }, -- every cx.agents:interrupt
 		prompts = {}, -- every cx:prompt, { opts, cb }
+		browsers = {}, -- every cx.browser:call, { op, cb }
 		newBlocks = {}, -- every cx:new_block, { kind, args, how }
 		blocks = {}, -- the open blocks by pane
 		tabOf = {} :: { [number]: number }, -- cx.session:tab_of: pane -> tab
@@ -795,6 +796,13 @@ function M.world(sources: { [string]: (any, any) -> () })
 				w.focused = pane
 			end,
 		}, "cx.layout"),
+		browser = strict({
+			call = function(_self: any, op: any)
+				local rec = { op = op }
+				table.insert(w.browsers, rec)
+				return { next = function(_, cb: any) rec.cb = cb end }
+			end,
+		}, "cx.browser"),
 		new_block = function(_self: any, kind: string, args: { string }?, how: string?): number?
 			table.insert(w.newBlocks, { kind = kind, args = args, how = how })
 			return 100 + #w.newBlocks

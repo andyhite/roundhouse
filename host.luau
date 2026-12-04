@@ -83,8 +83,9 @@
 -- A Needs you row's card shows, under its head, its Show tab, Evidence and Open issue buttons (every card has its action
 -- row there), then its facts. ↵, Open tab, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
--- Evidence opens the issue's .evidence/<id>/ in its worktree, `i` or Open issue runs `kata ui <id>` in the repo's main checkout
--- (kata's web UI on that issue). Needs you's items and Feed rows name each issue by its title, its id after it.
+-- Evidence opens the issue's .evidence/<id>/ in its worktree, `i` or Open issue opens kata's web UI on that issue (the URL
+-- `kata ui <id> --json` gives, in the repo's main checkout) in a Tern browser block beside the block, through
+-- roundhouse://browse/<url>, which window.luau claims. Needs you's items and Feed rows name each issue by its title, its id after it.
 -- A right-click on a row offers towerView's menu for it (the actions that can run
 -- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
 --

@@ -19,6 +19,8 @@
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
 --   - roundhouse://answer/<seq>: sends the answer in the block's hidden main.ask node to the agent waiting
 --     in that session's pane, and tells the block `answered` with the error, if any.
+--   - roundhouse://browse/<url>: opens <url> (kata's web UI on an issue) in a browser block beside the block (browser
+--     automation is window-only).
 --   main.ask is read off the block's surface, not kv: kv is per machine, and a remote host's block runs on
 --   another one than this window. It's taken only when its seq is the link's.
 --   Add project and Set up ask inside the block (an overlay in its layer): no route here.
@@ -401,6 +403,16 @@ tern.route.link(function(req, cx)
 	local seq = string.match(req.url, "^roundhouse://answer/(%d+)$")
 	if seq then
 		claimAnswer(req, cx, tonumber(seq), 20)
+		return { handled = true }
+	end
+	local url = string.match(req.url, "^roundhouse://browse/(https?://.+)$")
+	if url then
+		cx.browser:call({ op = "open", owner = req.pane, url = url, how = "beside" }):next(function(r: any, err: any, cx2: any)
+			local why = err or (r and r.error and r.error.message)
+			if why then
+				cx2:toast("error", "Can't open kata's web UI", tostring(why))
+			end
+		end)
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

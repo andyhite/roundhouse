@@ -29,7 +29,7 @@ local function scene(w: any, fixture: string): (any, any)
 		elseif call.argv[3] == "issue" then
 			return { status = 0, stdout = `\{"id":"{call.argv[4]}","title":"read"}` }
 		end
-		return if call.argv[1] == "kata" and call.argv[2] == "ui" then { status = 0 } else nil
+		return if table.find(call.argv, "ui") then { status = 0, stdout = '{"url":"http://127.0.0.1:1/kata"}' } else nil
 	end)
 	w.kv.set("projects", { { path = DIR } })
 	w.load("host")
@@ -216,8 +216,8 @@ case("board: i and the right-click menu's Open issue open the selected card's is
 	b.key("i", "i")
 	local opened = {}
 	for _, c in w.calls do
-		if c.argv[1] == "kata" and c.argv[2] == "ui" then
-			table.insert(opened, `{c.argv[3]} {c.cwd}`)
+		if c.argv[4] == "kata" and c.argv[5] == "ui" then
+			table.insert(opened, `{c.argv[6]} {c.cwd}`)
 		end
 	end
 	same(opened, { `app {DIR}`, `rev {DIR}` }, "kata ui <id> in beta, from the menu, then i")

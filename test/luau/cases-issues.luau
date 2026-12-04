@@ -31,7 +31,7 @@ local function scene(w: any, fixture: string, manual: boolean?): (any, any)
 		elseif call.argv[3] == "issue" then
 			return if manual then nil else { status = 0, stdout = FIXTURES["issue-" .. call.argv[4]] or `\{"id":"{call.argv[4]}"}` }
 		end
-		return if call.argv[1] == "kata" and call.argv[2] == "ui" then { status = 0 } else nil
+		return if table.find(call.argv, "ui") then { status = 0, stdout = '{"url":"http://127.0.0.1:1/kata"}' } else nil
 	end)
 	w.kv.set("projects", { { path = DIR } })
 	w.load("host")
@@ -211,7 +211,7 @@ case("issues: a click on a row selects it and the issue sheet shows; its right-c
 	same({ #menu, menu[1].label }, { 1, "Open issue" }, "a row's right-click menu")
 	b.click(menu[1].id)
 	local runs = w.callsWith("ui")
-	same({ #runs, runs[1].argv[3], runs[1].cwd, b.state.sel }, { 1, "low", DIR, `issue {DIR} low` }, "Open issue on low selects it and opens it in kata's web UI")
+	same({ #runs, runs[1].argv[6], runs[1].cwd, b.state.sel }, { 1, "low", DIR, `issue {DIR} low` }, "Open issue on low selects it and opens it in kata's web UI")
 end)
 
 -- The `reveal` ops sent since `from` frames, as the node ids they name.
@@ -395,7 +395,7 @@ case("issues: / opens the filter, matching title or id; i opens the issue in kat
 	select(b, "rev")
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
-	same({ #runs, runs[1].argv[3], runs[1].cwd }, { 1, "rev", DIR }, "i runs kata ui rev in alpha")
+	same({ #runs, runs[1].argv[6], runs[1].cwd }, { 1, "rev", DIR }, "i runs kata ui rev in alpha")
 	lacks(fake.text(b.view().dock), "close / open", "a leaf's key hints")
 	select(b, "par")
 	has(fake.text(b.view().dock), "close / open", "a parent's key hints: ←→")
