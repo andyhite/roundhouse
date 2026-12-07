@@ -333,11 +333,11 @@ local function candidates(w: any, n: number): any
 	return calls[n]
 end
 
-local function resolve(w: any, n: number, path: string): any
-	local calls = w.callsWith("resolve")
-	eq(#calls, n, "resolve runs")
-	same(args(calls[n]), { "project", "resolve", path }, "resolve's arguments")
-	eq(calls[n].cwd, PLUGIN, "resolve's directory")
+local function added(w: any, n: number, path: string): any
+	local calls = w.callsWith("add")
+	eq(#calls, n, "add runs")
+	same(args(calls[n]), { "project", "add", path }, "add's arguments")
+	eq(calls[n].cwd, PLUGIN, "add's directory")
 	return calls[n]
 end
 
@@ -346,7 +346,7 @@ local ITEMS = encode({ items = {
 	{ path = "/r/sigma", name = "sigma", group = "kata projects", detail = "sigma · /r/sigma" },
 }, error = fake.jsonDecode("null") })
 
-case("main-b: Add project offers the CLI's candidates, filters them, adds the first with ↵ and lists it; typed paths go through resolve", function(w)
+case("main-b: Add project offers the CLI's candidates, filters them, adds the first with ↵ and lists it; typed paths go through project add", function(w)
 	local b, watcher = scene(w, {}, "mainb-empty")
 	has(main(b), "No projects yet", "the empty state")
 	b.press("main", "add")
@@ -365,7 +365,7 @@ case("main-b: Add project offers the CLI's candidates, filters them, adds the fi
 	has(layer, "Other folder…", "the filtered rows")
 	b.key("enter")
 	eq(b.view().layer, nil, "choosing closes the overlay")
-	w.reply(resolve(w, 1, "/r/sigma"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
+	w.reply(added(w, 1, "/r/sigma"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
 	w.flush()
 	same(w.kv.get("projects"), { { path = "/r/sigma" } }, "sigma listed")
 	same(lastToast(w), { level = "success", text = "Added sigma", sub = "/r/sigma" }, "the toast")
@@ -385,10 +385,10 @@ case("main-b: Add project offers the CLI's candidates, filters them, adds the fi
 	typeText(b, "/r/rho")
 	b.key("enter")
 	eq(b.view().layer, nil, "adding closes the overlay")
-	w.reply(resolve(w, 2, "/r/rho"), { status = 0, stdout = '{"path":"/r/rho","name":"rho"}' })
+	w.reply(added(w, 2, "/r/rho"), { status = 0, stdout = '{"path":"/r/rho","name":"rho","kata":"bound kata project rho: commit .kata.toml and .gitignore","warning":null}' })
 	w.flush()
 	same(w.kv.get("projects"), { { path = "/r/sigma" }, { path = "/r/rho" } }, "rho listed after sigma")
-	same(lastToast(w), { level = "success", text = "Added rho", sub = "/r/rho" }, "the toast")
+	same(lastToast(w), { level = "success", text = "Added rho", sub = "/r/rho · bound kata project rho: commit .kata.toml and .gitignore" }, "the toast says kata was bound")
 	answer(w, watcher, "mainb-added")
 	for _, t in { "rho", "sigma", "stopped" } do
 		has(main(b), t, "the added projects")
@@ -406,7 +406,7 @@ case("main-b: Add project offers the CLI's candidates, filters them, adds the fi
 	has(b.text("layer"), "Full path of the project's checkout", "the path field")
 	b.key("escape")
 	eq(b.view().layer, nil, "Esc closes the overlay")
-	eq(#w.callsWith("resolve"), 2, "nothing added")
+	eq(#w.callsWith("add"), 2, "nothing added")
 
 	-- after a restart (the plugin loads afresh; kv stays) the projects are asked of the new watcher; omega isn't one
 	local nb, nw = reload(w, b)
@@ -434,7 +434,7 @@ case("main-b: a typed path that's listed already says so, one the CLI refuses sa
 	b.key("enter")
 	typeText(b, "/r/sigma/src")
 	b.key("enter")
-	w.reply(resolve(w, 1, "/r/sigma/src"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
+	w.reply(added(w, 1, "/r/sigma/src"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
 	w.flush()
 	same(lastToast(w), { level = "info", text = "sigma is listed already" }, "a listed project")
 	same(w.kv.get("projects"), { { path = "/r/sigma" }, { path = "/r/rho" } }, "nothing added twice")
@@ -447,10 +447,29 @@ case("main-b: a typed path that's listed already says so, one the CLI refuses sa
 	b.key("enter")
 	typeText(b, "/r/nowhere")
 	b.key("enter")
-	w.reply(resolve(w, 2, "/r/nowhere"), { status = 1, stdout = '{"error":"/r/nowhere is not a git checkout"}' })
+	w.reply(added(w, 2, "/r/nowhere"), { status = 1, stdout = '{"error":"/r/nowhere is not a git checkout"}' })
 	w.flush()
 	same(lastToast(w), { level = "error", text = "Can't add that project", sub = "/r/nowhere is not a git checkout" }, "the refusal")
 	eq(#w.kv.get("projects"), 2, "nothing added")
+end)
+
+case("main-b: a typed path whose kata isn't set up is still listed, the toast saying why", function(w)
+	local b = scene(w, { "/r/sigma", "/r/rho" }, "mainb-added")
+	b.press("main", "add-project")
+	w.reply(candidates(w, 1), { status = 0, stdout = ITEMS })
+	w.flush()
+	b.key("down")
+	b.key("down")
+	b.key("down")
+	b.key("enter")
+	typeText(b, "/r/api")
+	b.key("enter")
+	local call = added(w, 1, "/r/api")
+	eq(call.timeout, 60000, "add's timeout: kata init can take a while")
+	w.reply(call, { status = 0, stdout = '{"path":"/r/api","name":"api","kata":null,"warning":"kata already has a project named api. Set up asks for another name."}' })
+	w.flush()
+	same(w.kv.get("projects"), { { path = "/r/sigma" }, { path = "/r/rho" }, { path = "/r/api" } }, "api listed")
+	same(lastToast(w), { level = "info", text = "Added api; kata isn't set up", sub = "kata already has a project named api. Set up asks for another name." }, "the warning")
 end)
 
 -- ---- a project's display name
@@ -478,7 +497,7 @@ case("main-b: Add project takes an optional name, and the name survives a reload
 	b.key("tab")
 	typeText(b, "Roundhouse app")
 	b.key("enter")
-	w.reply(resolve(w, 1, "/r/sigma"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
+	w.reply(added(w, 1, "/r/sigma"), { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
 	w.flush()
 	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Roundhouse app" } }, "sigma listed under its name")
 	same(lastToast(w), { level = "success", text = "Added Roundhouse app", sub = "/r/sigma" }, "the toast names it")
@@ -488,7 +507,7 @@ case("main-b: Add project takes an optional name, and the name survives a reload
 	w.reply(w.calls[#w.calls], { status = 0, stdout = encode({ items = { { path = "/r/omega", name = "omega", group = "kata projects", detail = "omega · /r/omega" } } }) })
 	w.flush()
 	b.key("enter")
-	w.reply(resolve(w, 2, "/r/omega"), { status = 0, stdout = '{"path":"/r/omega","name":"omega"}' })
+	w.reply(added(w, 2, "/r/omega"), { status = 0, stdout = '{"path":"/r/omega","name":"omega"}' })
 	w.flush()
 	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Roundhouse app" }, { path = "/r/omega" } }, "omega listed with no name")
 	same(lastToast(w), { level = "success", text = "Added omega", sub = "/r/omega" }, "the toast names the folder")
@@ -1097,7 +1116,7 @@ case("main-b: a press on the backdrop of the Add project overlay (its list, then
 	has(b.text("layer"), "Full path of the project's checkout", "the path field")
 	b.outside()
 	eq(b.view().layer, nil, "a press on the backdrop closes the path field")
-	eq(#w.callsWith("resolve"), 0, "nothing added")
+	eq(#w.callsWith("add"), 0, "nothing added")
 
 	pick(b, "project /r/lambda")
 	b.press("main", "setup")
@@ -1233,7 +1252,7 @@ case("main-b: the Add project overlay's field moves its caret with ←/→ and e
 	reads("~/srv/XYab/", 11, "End")
 	b.key("escape")
 	eq(b.view().layer, nil, "Esc closes the overlay")
-	eq(#w.callsWith("resolve"), 0, "adding nothing")
+	eq(#w.callsWith("add"), 0, "adding nothing")
 end)
 
 -- ---- the watcher while the block is idle

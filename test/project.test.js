@@ -95,17 +95,54 @@ test("candidates: a project kata knows only by its remote is the main checkout b
 	]);
 });
 
-test("resolve: a typed path, ~ or a worktree names its repo's main checkout; anything else says why", async () => {
+test("add: a typed path, ~ or a worktree names its repo's main checkout; anything else says why", async () => {
 	const { w, repo, project } = fixture();
 	const D = repo(join(w.home, "delta")), delta = D.dir;
 	D.worktree(join(delta, ".worktrees/y"), "y");
 	mkdirSync(join(delta, "src"));
-	for (const typed of [delta, " ~/delta ", join(delta, "src"), join(delta, ".worktrees/y")]) expect(await project("resolve", typed)).toEqual({ code: 0, json: { path: delta, name: "delta" } });
+	for (const typed of [delta, " ~/delta ", join(delta, "src"), join(delta, ".worktrees/y")]) expect(await project("add", typed)).toMatchObject({ code: 0, json: { path: delta, name: "delta", warning: null } });
 	mkdirSync(join(w.base, "plain"));
-	const no = async (typed, why) => { const r = await project("resolve", typed); expect(r.code).toBe(1); expect(r.json.error).toContain(why); };
+	const no = async (typed, why) => { const r = await project("add", typed); expect(r.code).toBe(1); expect(r.json.error).toContain(why); };
 	await no(join(w.base, "plain"), "isn't in a git repository");
 	await no(join(w.base, "nowhere"), "doesn't exist");
 	await no("delta", "full path");
+});
+
+test("add: binds a repo with no .kata.toml to its folder's name in its main checkout, creates a missing project .kata.toml names, keeps a known one", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-strict"), "");
+	const projects = () => JSON.parse(readFileSync(join(home, "fake-kata-projects.json"), "utf8"));
+	const R = repo(join(code, "Rho")), rho = R.dir;
+	R.worktree(join(rho, ".worktrees/y"), "y");
+	expect(await project("add", join(rho, ".worktrees/y"))).toEqual({ code: 0, json: { path: rho, name: "Rho", kata: "bound kata project rho: commit .kata.toml and .gitignore", warning: null } });
+	expect(Bun.TOML.parse(readFileSync(join(rho, ".kata.toml"), "utf8")).project.name).toBe("rho");
+	expect(existsSync(join(rho, ".worktrees/y/.kata.toml"))).toBe(false);
+	expect(projects().rho).toEqual([rho]);
+	// added again: bound, and kata has it, so nothing to do
+	expect(await project("add", rho)).toEqual({ code: 0, json: { path: rho, name: "Rho", kata: null, warning: null } });
+
+	const clone = repo(join(code, "clone")).dir;
+	writeFileSync(join(clone, ".kata.toml"), '[project]\nname = "upstream"\n');
+	expect(await project("add", clone)).toEqual({ code: 0, json: { path: clone, name: "clone", kata: "created kata project upstream", warning: null } });
+	expect(projects().upstream).toEqual([]);
+	expect(Bun.TOML.parse(readFileSync(join(clone, ".kata.toml"), "utf8")).project.name).toBe("upstream"); // its binding kept
+	expect(existsSync(join(clone, ".roundhouse.json"))).toBe(false); // kata only: the check is Set up's
+});
+
+test("add: a name another checkout uses, or kata init failing, still adds the repo, with a warning and nothing written", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ api: ["/elsewhere/api"] }));
+	const api = repo(join(code, "api")).dir;
+	let r = await project("add", api);
+	expect(r).toMatchObject({ code: 0, json: { path: api, name: "api", kata: null } });
+	expect(r.json.warning).toBe("kata already has a project named api, used by /elsewhere/api. Sharing a name shares one issue queue. Set up asks for another name.");
+	expect(existsSync(join(api, ".kata.toml"))).toBe(false);
+
+	const zeta = repo(join(code, "zeta")).dir;
+	writeFileSync(join(home, "fail-kata-init"), "");
+	r = await project("add", zeta);
+	expect(r).toMatchObject({ code: 0, json: { path: zeta, name: "zeta", kata: null, warning: "kata init failed: kata: init refused: no daemon" } });
+	expect(existsSync(join(zeta, ".kata.toml"))).toBe(false);
 });
 
 test("setup: runs roundhouse init with the check in the checkout and lists the files it wrote; init's failure is the error", async () => {
@@ -204,5 +241,5 @@ test("usage: setup without a check or with a blank one, a --project without a na
 		expect([args, r.code, JSON.parse(r.out), r.err]).toEqual([args, 2, setupUsage, ""]);
 	}
 	const r = await cli("bogus");
-	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command> [--project <name>]\n"]);
+	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | setup <dir> --check <command> [--project <name>]\n"]);
 });

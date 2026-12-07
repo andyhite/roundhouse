@@ -135,7 +135,7 @@ async function answer({ env = process.env, run = runCommand, alive = pidAlive, n
 			atomicWrite(file, JSON.stringify({ repos: cur, forgot }));
 		} catch {}
 	};
-	// One spelling per dir, the one project resolve stores (realpathSync): symlinks resolved (/var for /private/var), trailing
+	// One spelling per dir, the one project add stores (realpathSync): symlinks resolved (/var for /private/var), trailing
 	// slash gone, and on Windows git's C:/… as C:\…. A dir that isn't there keeps its path as given, resolved by the platform's rules.
 	const paths = platform === "win32" ? win32 : posix;
 	const norm = (p) => { try { return realpathSync(p); } catch { return paths.resolve(p ?? ""); } };

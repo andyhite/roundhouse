@@ -100,9 +100,10 @@ local function addProject(state: any, cx: BlockCx)
 	end)
 end
 
--- path: picked or typed; its repo's main checkout is what's listed. label: its display name, "" for the folder's.
+-- path: picked or typed; its repo's main checkout is what's listed, `project add` binding it to kata first if it isn't.
+-- label: its display name, "" for the folder's.
 local function add(state: any, cx: BlockCx, path: string, label: string)
-	project({ "resolve", path }, 10000, function(data, err)
+	project({ "add", path }, 60000, function(data, err)
 		if err or not data then
 			cx:toast("error", "Can't add that project", err)
 			return
@@ -126,7 +127,12 @@ local function add(state: any, cx: BlockCx, path: string, label: string)
 			return
 		end
 		H.pollNow()
-		cx:toast("success", `Added {if label ~= "" then label else data.name}`, data.path)
+		local shown = if label ~= "" then label else data.name
+		if type(data.warning) == "string" then
+			cx:toast("info", `Added {shown}; kata isn't set up`, data.warning)
+		else
+			cx:toast("success", `Added {shown}`, if type(data.kata) == "string" then `{data.path} · {data.kata}` else data.path)
+		end
 	end)
 end
 

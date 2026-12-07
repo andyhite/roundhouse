@@ -8,8 +8,11 @@
 //   checkouts beside any folder it or the block knows (one level under their parents) with a remote of
 //   that name. Listed repos are left out, each repo is offered once. `error` says why kata's projects,
 //   or any one project's `show`, couldn't be read (the rest are still offered).
-// - resolve PATH: JSON { path, name } for the main checkout of the repo PATH sits in (~ expands);
-//   exit 1 with why not.
+// - add PATH: JSON { path, name, kata, warning } for the main checkout of the repo PATH sits in (~ expands), made ready
+//   for kata first: with no .kata.toml, kata init binds it to the folder's name in lower case (as init would; a name
+//   another checkout uses is left for Set up to ask another for); a .kata.toml naming a project this machine's kata lacks
+//   (a fresh clone) gets it created. kata says what was done (null: nothing needed), warning why kata isn't ready (the
+//   repo is still added: Set up binds it). Exit 1 with why when PATH is no repo's checkout.
 // - setup DIR --check CMD [--project NAME]: runs `roundhouse init --check CMD [--project NAME]` (in-process) in DIR and
 //   prints JSON { ok, wrote, notes, warnings, next, output, error, field }: wrote lists the files init added or changed in the
 //   checkout (git status before and after), notes the defaults init's report says it chose (budget, push), warnings and next
@@ -20,8 +23,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "./command.js";
-import { homePath, pathWithin, remoteId } from "./core.js";
-import { main as init, NAME_TAKEN } from "./init.js";
+import { homePath, kataNotFound, pathWithin, remoteId } from "./core.js";
+import { bindKata, main as init, NAME_TAKEN } from "./init.js";
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 // The temp folders the picker skips (scratch checkouts, not projects): the OS's, as env names it, and /tmp off Windows.
@@ -108,14 +111,31 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		return out({ items, error });
 	}
-	if (sub === "resolve") {
+	if (sub === "add") {
 		const typed = (args[0] ?? "").trim().replace(/^~(?=\/|$)/, home);
 		if (!isAbsolute(typed)) return out({ error: `Type the full path of the project's checkout, not "${args[0] ?? ""}".` }, 1);
 		if (!existsSync(typed)) return out({ error: `${typed} doesn't exist.` }, 1);
 		const c = await checkout(typed);
 		if (!c) return out({ error: `${typed} isn't in a git repository with a checkout.` }, 1);
-		const path = real(c.main);
-		return out({ path, name: basename(path) });
+		const path = real(c.main), timeout = ms(20_000);
+		let kata = null, warning = null;
+		const toml = join(path, ".kata.toml");
+		if (!existsSync(toml)) {
+			const name = basename(path).toLowerCase();
+			const why = await bindKata({ run, here: path, main: path, env, project: name, timeout });
+			if (!why) kata = `bound kata project ${name}: commit .kata.toml and .gitignore`;
+			else warning = why.startsWith(NAME_TAKEN) ? `${why} Set up asks for another name.` : why;
+		} else {
+			let name;
+			try { name = Bun.TOML.parse(readFileSync(toml, "utf8")).project?.name; } catch (e) { warning = `can't read .kata.toml: ${e.message}`; }
+			const shown = name && await run(["kata", "projects", "show", name, "--json"], { cwd: path, env, timeout });
+			if (shown && kataNotFound(shown)) {
+				const r = await run(["kata", "projects", "create", name], { cwd: path, env, timeout });
+				if (r.code) warning = `kata projects create ${name} failed: ${r.err || r.out}`;
+				else kata = `created kata project ${name}`;
+			} else if (shown?.code) warning = `kata projects show ${name} failed: ${shown.err || shown.out}`;
+		}
+		return out({ path, name: basename(path), kata, warning });
 	}
 	if (sub === "setup") {
 		const [dir, flag, check, pflag, name] = args;
@@ -150,6 +170,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
 		return out({ ok: !code, wrote, notes, ...(code ? { warnings: [], next: [] } : steps), output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
 	}
-	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | resolve <path> | setup <dir> --check <command> [--project <name>]");
+	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | setup <dir> --check <command> [--project <name>]");
 	return 2;
 }

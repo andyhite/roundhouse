@@ -94,22 +94,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (existsSync(join(here, ".kata.toml"))) done.push("kept .kata.toml");
 		else {
 			const project = opts.project ?? basename(main).toLowerCase();
-			// kata init on a name kata has joins that project: refuse it when other checkouts use it (its aliases: a folder,
-			// or a git remote for a repo with one), unless one of them is this repo. A project nobody is bound to is free.
-			const known = await show(project);
-			if (!known.code) {
-				let aliases;
-				try { aliases = JSON.parse(known.out).aliases ?? []; } catch { fail(`kata projects show ${project} returned unreadable JSON.`); }
-				const remotes = (await run(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: here, env })).out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean).map(remoteId);
-				const users = aliases.map((a) => {
-					const id = a.alias_identity ?? "", path = /^local:\/\/(\/.*)$/.exec(id)?.[1];
-					return path ? { name: path, mine: [here, main].some((d) => real(d) === real(path)) } : { name: id, mine: remotes.includes(remoteId(id)) };
-				});
-				if (users.length && !users.some((u) => u.mine))
-					fail(`${NAME_TAKEN} ${project}, used by ${users.map((u) => u.name).join(", ")}. Sharing a name shares one issue queue. Run again with --project <another name>.`);
-			} else if (!kataNotFound(known)) fail(`kata projects show ${project} failed: ${known.err || known.out}`);
-			const r = await run(["kata", "init", "--project", project], { cwd: here, env });
-			if (r.code) fail(`kata init failed: ${r.err || r.out}`);
+			const why = await bindKata({ run, here, main, env, project });
+			if (why) fail(why.startsWith(NAME_TAKEN) ? `${why} Run again with --project <another name>.` : why);
 			wrote.push(".kata.toml (kata init)");
 			done.push(`bound kata project ${project} (.kata.toml)`);
 		}
@@ -163,4 +149,25 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (e === FAILED) return code;
 		throw e;
 	}
+}
+
+// Binds the checkout `here` (of the repo whose main checkout is `main`) to kata project `project` with kata init. kata init
+// on a name kata has joins that project: refused when other checkouts use it (its aliases: a folder, or a git remote for a
+// repo with one), unless one of them is this repo. A project nobody is bound to is free. Returns null, or why not (starting
+// NAME_TAKEN for a taken name); writes nothing when it refuses. `timeout` bounds each kata call (none: no deadline).
+export async function bindKata({ run, here, main, env, project, timeout }) {
+	const known = await run(["kata", "projects", "show", project, "--json"], { cwd: here, env, timeout });
+	if (!known.code) {
+		let aliases;
+		try { aliases = JSON.parse(known.out).aliases ?? []; } catch { return `kata projects show ${project} returned unreadable JSON.`; }
+		const remotes = (await run(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: here, env, timeout })).out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean).map(remoteId);
+		const users = aliases.map((a) => {
+			const id = a.alias_identity ?? "", path = /^local:\/\/(\/.*)$/.exec(id)?.[1];
+			return path ? { name: path, mine: [here, main].some((d) => real(d) === real(path)) } : { name: id, mine: remotes.includes(remoteId(id)) };
+		});
+		if (users.length && !users.some((u) => u.mine))
+			return `${NAME_TAKEN} ${project}, used by ${users.map((u) => u.name).join(", ")}. Sharing a name shares one issue queue.`;
+	} else if (!kataNotFound(known)) return `kata projects show ${project} failed: ${known.err || known.out}`;
+	const r = await run(["kata", "init", "--project", project], { cwd: here, env, timeout });
+	return r.code ? `kata init failed: ${r.err || r.out}` : null;
 }

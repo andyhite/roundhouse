@@ -60,7 +60,7 @@
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
 -- whether or not their loop runs. Add project opens an overlay in the block's layer: a filter over
 -- `roundhouse project candidates`, grouped, with Other folder… last, which swaps the filter for a path
--- field; Add on a loop it doesn't list adds that repo, and either goes through `project resolve`. Set up
+-- field; Add on a loop it doesn't list adds that repo, and either goes through `project add` (which binds kata first). Set up
 -- opens one with the check and the kata Project (towerView's suggestions filled in; Project read-only when .kata.toml
 -- binds one, Tab moves between them) and runs `project setup` (roundhouse init, --project the Project), then lists what
 -- it wrote and says to commit it; init's refusal of a name another checkout uses opens the overlay again with the

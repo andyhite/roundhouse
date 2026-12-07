@@ -43,6 +43,7 @@ const FLAGS = {
 	"meta unset": { "--if-match": true, "--if-value": true, "--json-value": false },
 	"projects list": {},
 	"projects show": {},
+	"projects create": {},
 	init: { "--agent-hooks": true, "--contract-only": false, "--reassign": false, "--replace": false, "--with-agent-hooks": true, "--with-agents": false, "--with-codex-hooks": false, "--with-hooks": false },
 	"docbank attachments add": { "--reuse-existing": false },
 	"docbank attachments link": { "--reuse-existing": false },
@@ -332,6 +333,9 @@ export async function kataCall(argv, env) {
 // - fail-label-rm, beside fake-kata.json: `label rm` fails (exit 1).
 // - $HOME/fake-kata-projects.json: `projects list|show` list its { name: [aliases] }, a path
 //   as a local:// alias, anything else (github.com/o/r) a git one; without it there are no projects.
+// - $HOME/fake-kata-strict: `projects show` of a name fake-kata-projects.json lacks is kata's not_found (exit 4), and
+//   `init --project <name>` and `projects create <name>` add it there (init with the folder as its alias); without it
+//   every name is shown, with no aliases. `projects create` of a name it has fails (exit 1).
 // - $HOME/kata-init-gitignore: `init --project <name>`, which writes .kata.toml, also appends .kata/ to .gitignore.
 // - $HOME/fail-kata-init: `init` fails (exit 1) and writes nothing.
 // - $HOME/fake-kata-docbank: the daemon has a Docbank: `docbank attachments link` (doctor's probe, of a path that isn't there)
@@ -377,19 +381,32 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 			if (c.code) return done(c.code, c.err);
 			issue.status = "closed"; issue.closed_reason = c.reason; save(); break;
 		}
-		case "projects list": case "projects show": {
+		case "projects list": case "projects show": case "projects create": {
 			const file = join(home, "fake-kata-projects.json");
 			const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 			const project = (name) => ({ uid: `uid-${name}`, name, metadata: {}, active: true });
 			if (cmd === "projects list") out({ projects: Object.keys(known).map(project) });
+			else if (cmd === "projects create") {
+				if (pos[0] in known) return done(1, `kata: project ${pos[0]} already exists`);
+				writeFileSync(file, JSON.stringify({ ...known, [pos[0]]: [] }));
+				out({ project: project(pos[0]) });
+			} else if (existsSync(join(home, "fake-kata-strict")) && !(pos[0] in known))
+				return done(4, `${JSON.stringify({ error: { kind: "not_found", code: "project_not_found", message: `project ${pos[0]} not found`, exit_code: 4 } })}\n`);
 			else out({ project: project(pos[0]), aliases: (known[pos[0]] ?? []).map((p) => p.startsWith("/") ? { alias_identity: `local://${p}`, alias_kind: "local" } : { alias_identity: p, alias_kind: "git" }) });
 			break;
 		}
-		case "init":
+		case "init": {
 			if (existsSync(join(home, "fail-kata-init"))) return done(1, "kata: init refused: no daemon");
-			writeFileSync(join(cwd, ".kata.toml"), `[project]\nname = ${JSON.stringify(opt("--project"))}\n`);
+			const name = opt("--project");
+			writeFileSync(join(cwd, ".kata.toml"), `[project]\nname = ${JSON.stringify(name)}\n`);
 			if (existsSync(join(home, "kata-init-gitignore"))) appendFileSync(join(cwd, ".gitignore"), ".kata/\n");
+			const file = join(home, "fake-kata-projects.json");
+			if (existsSync(join(home, "fake-kata-strict"))) {
+				const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+				writeFileSync(file, JSON.stringify({ ...known, [name]: [...(known[name] ?? []), cwd] }));
+			}
 			break;
+		}
 		case "ui": stdout += `web UI: http://kata.invalid/issues/${pos[0]}\n`; break;
 		// as kata answers it: the issue's attachment.<id> references, as an object keyed by attachment id
 		case "docbank attachments ls": out({ attachments: Object.fromEntries(Object.entries(issue.metadata ?? {}).filter(([k]) => k.startsWith("attachment.")).map(([k, v]) => [k.slice(11), v])) }); break;
