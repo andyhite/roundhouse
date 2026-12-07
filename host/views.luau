@@ -498,7 +498,7 @@ local function inboxDetail(state: any, row: any): any
 		table.insert(nodes, tern.ui.node("questions", { key = "ask", submit = "Reply", answers = { ask = answer }, items = {
 			{ id = "ask", prompt = q.decision, description = `Recommended: {q.recommended}. {q.why}`, choices = choices, other = { placeholder = "Something else…" }, required = true },
 		} }, {
-			tern.ui.node("input", { key = "ask.other", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = "Something else…" }),
+			tern.ui.node("input", { key = "ask.other", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = "Something else…", icon = "pencil" }),
 		}))
 		if type(q.context) == "string" and q.context ~= "" then
 			table.insert(nodes, tern.ui.text(tern.ui.span(q.context, "muted")))

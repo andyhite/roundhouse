@@ -541,7 +541,7 @@ function Issues.labels(state: any, r: any, d: any, v: any): any
 	local nodes = {}
 	if d.add and not shut then
 		local typed = trim(d.add.text)
-		table.insert(row, tern.ui.node("input", { key = "issue-label", text = d.add.text, cursor = d.add.carets.text or u16(d.add.text), placeholder = "Add label", min = { w = "16ch" } }))
+		table.insert(row, tern.ui.node("input", { key = "issue-label", text = d.add.text, cursor = d.add.carets.text or u16(d.add.text), placeholder = "Add label", icon = "tag", min = { w = "16ch" } }))
 		table.insert(row, tern.ui.button("Add", { key = "label-go", size = "sm", busy = d.labelBusy == true,
 			disabled = if d.labelBusy then "Adding…" elseif typed == "" and not d.add.hi then "Type a label first" else nil, actions = { click = "label-add-typed" } }))
 		table.insert(row, tern.ui.button("", { key = "label-x", icon = "x", size = "sm", variant = "quiet", title = "Close", actions = { click = "label-close" } }))
