@@ -21,7 +21,8 @@ local function answer(w: any, watcher: any, fixture: string)
 	w.flush()
 end
 
--- The host half with alpha listed, a block open on alpha's Issues tab and `fixture` answered: (block, watcher). A
+-- The host half with alpha listed, a block open on alpha's Issues tab under the Priority sort (the tree; Queue, the
+-- default, is the flat pick list its own case covers) and `fixture` answered: (block, watcher). A
 -- selected issue's `roundhouse issue <id> --json` is answered with its fixture (issue-<id>, else a bare one), unless
 -- `manual`: then the case answers it.
 local function scene(w: any, fixture: string, manual: boolean?): (any, any)
@@ -41,6 +42,7 @@ local function scene(w: any, fixture: string, manual: boolean?): (any, any)
 	answer(w, watcher, fixture)
 	b.event({ ev = "action", act = "open", value = DIR })
 	b.event({ ev = "select", id = "main.frame.page.nav", item = "issues" })
+	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" })
 	return b, watcher
 end
 
@@ -65,9 +67,9 @@ local function spans(v: any): string
 end
 
 -- The Issues tree's rows as drawn, in order: { id, depth, parent (the id of the issue whose node holds its node, nil at
--- the top), n (the pick number), title, note, status (the badge's text), waits (its marker node), muted (its id's
--- style says so), row (the row node), chev (its chevron button) }. Every issue's node is a col keyed by its id holding
--- its row and, while it has children shown, a `kids` col of their nodes.
+-- the top), title, note, status (the badge's text), muted (its title's style says so), row (the row node), chev (its
+-- chevron button), cell (its parts by key) }. Every issue's node is a col keyed by its id holding its row and, while it
+-- has children shown, a `kids` col of their nodes.
 local function rows(b: any): { any }
 	local list = find(b.view().main, "scroll", "list")
 	yes(list, "the Issues list")
@@ -87,9 +89,9 @@ local function rows(b: any): { any }
 				cell[c.p.key] = c
 			end
 			local badge = cell.status.c and cell.status.c[1]
-			table.insert(out, { id = n.p.key, depth = depth, parent = parent, n = if cell.n then spans(cell.n.p.spans) else "",
+			table.insert(out, { id = n.p.key, depth = depth, parent = parent,
 				title = spans(cell.title.p.spans), note = if cell.note then spans(cell.note.p.spans) else "", status = if badge then badge.p.text else "",
-				waits = cell.waits, idCell = cell.id, muted = string.find(cell.title.p.spans[1].s or "", "muted", 1, true) ~= nil, row = row, chev = cell.chev })
+				idCell = cell.id, muted = string.find(cell.title.p.spans[1].s or "", "muted", 1, true) ~= nil, row = row, chev = cell.chev, cell = cell })
 			if n.c[2] then
 				eq(n.c[2].p.key, "kids", "its children's col second")
 				walk(n.c[2].c, depth + 1, n.p.key)
@@ -143,7 +145,7 @@ case("issues: the tab replaces Queue, counts the open issues and nests each chil
 		table.insert(tabs, spans(it.label))
 	end
 	same(tabs, { "Sessions 0", "Needs you 0", "Issues 8", "Board 8", "Feed 0" }, "the project's tabs: Issues, no Queue")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "the Queue sort: the closed child hidden")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "epic", "rev", "low" }, "the Priority sort: the closed child hidden")
 	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
 	local par, kid1, kid2, gk = row(b, "par"), row(b, "kid1"), row(b, "kid2"), row(b, "gk")
 	same({ par.parent, kid1.parent, kid2.parent, gk.parent }, { nil, par.id, par.id, kid1.id }, "both children inside the parent's node, the grandchild inside the first child's")
@@ -154,9 +156,13 @@ case("issues: the tab replaces Queue, counts the open issues and nests each chil
 	end
 	eq(#fake.allWithIds(b.view().main, "main", "table", {}), 0, "no table")
 	same({ par.chev.p.icon, par.chev.p.role, par.chev.p.actions.click }, { "chev-r", "roundhouse.chev-open", `fold={par.id}` }, "a parent's chevron: an icon button, turned open")
-	same({ gk.chev.p.role, gk.chev.p.disabled }, { "roundhouse.chev-none", true }, "a leaf keeps the chevron's place, hidden and inert")
-	same({ row(b, "blk").status, row(b, "top").status }, { "blocked by top", "ready" }, "the blocked issue's badge names its blocker")
-	same({ spans(gk.waits.p.spans), gk.waits.p.spans[1].s }, { "● waits on you", "warning" }, "the waiting-on-you marker, in the warning tone")
+	same({ row(b, "blk").chev.p.role, row(b, "blk").chev.p.disabled }, { "roundhouse.chev-none", true }, "a leaf beside a parent keeps the chevron's place, hidden and inert")
+	eq(gk.chev, nil, "a leaf with no parent among its siblings has no chevron's place: it starts at its level's edge")
+	local blk, top = row(b, "blk"), row(b, "top")
+	same({ blk.status, find(blk.row, "badge", "badge").p.title, top.status }, { "blocked", "blocked by top", "ready" }, "the blocked issue's badge says blocked, its blocker in the tooltip")
+	lacks(b.text("main"), "waits on you", "no waits-on-you marker: Needs you lists those")
+	same({ spans(top.cell.prio.p.spans), top.cell.prio.p.spans[1].s, spans(row(b, "epic").cell.prio.p.spans), row(b, "epic").cell.prio.p.spans[1].s }, { "P0", "strong error", "P3", "muted" }, "the priority column, colored by urgency")
+	yes(string.match(spans(top.cell.age.p.spans), "^%d+[mhd] ago$"), "the age column: how long ago it was updated, in one unit")
 	local function keys(r: any): { string }
 		local out = {}
 		for _, c in r.row.c do
@@ -164,8 +170,8 @@ case("issues: the tab replaces Queue, counts the open issues and nests each chil
 		end
 		return out
 	end
-	same(keys(gk), { "n", "chev", "title", "waits", "status", "id" }, "a row's parts in order: the marker after the title")
-	same(keys(row(b, "blk")), { "n", "chev", "title", "note", "status", "id" }, "the note after the title")
+	same(keys(gk), { "id", "title", "owner", "age", "prio", "status" }, "a row's parts in order: the id chip, the title, then the owner, age, priority and status columns")
+	same(keys(blk), { "chev", "id", "title", "owner", "age", "prio", "status" }, "a leaf beside a parent: its chevron's place, then the id chip")
 	same({ par.title, par.row.c[3].p.title, par.row.c[3].p.truncate }, { "Parent work", "Parent work", "end" }, "the title cut at its end, the whole title its tooltip")
 	lacks(b.text("main"), "1/2", "no children count on the row")
 end)
@@ -174,29 +180,29 @@ case("issues: a click on a parent's chevron hides its descendants and leaves the
 	local b, watcher = scene(w, "issues-tree")
 	select(b, "top")
 	b.click(row(b, "par").chev.p.actions.click)
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "par's child and grandchild hidden")
+	same(ids(b), { "top", "blk", "par", "epic", "rev", "low" }, "par's child and grandchild hidden")
 	eq(b.state.sel, `issue {DIR} top`, "the selection left where it was")
 	same({ row(b, "par").chev.p.role, row(b, "par").chev.p.title }, { "roundhouse.chev", "Open" }, "the chevron turned back")
 	w.advance(10000) -- the backstop asks again
 	answer(w, watcher, "issues-tree")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "still hidden after the next answer")
+	same(ids(b), { "top", "blk", "par", "epic", "rev", "low" }, "still hidden after the next answer")
 	b.click(row(b, "par").chev.p.actions.click)
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "a second click opens it")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "epic", "rev", "low" }, "a second click opens it")
 	eq(b.state.sel, `issue {DIR} top`, "the selection still where it was")
 	select(b, "par")
 	eq(b.key("left"), true, "← taken on a parent")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "← hides them")
+	same(ids(b), { "top", "blk", "par", "epic", "rev", "low" }, "← hides them")
 	eq(row(b, "par").chev.p.role, "roundhouse.chev", "the closed chevron")
 	w.advance(10000)
 	answer(w, watcher, "issues-tree")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par" }, "still hidden after the next answer")
+	same(ids(b), { "top", "blk", "par", "epic", "rev", "low" }, "still hidden after the next answer")
 	eq(b.state.sel, `issue {DIR} par`, "the selection kept")
 	b.key("right")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "→ opens it again")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "epic", "rev", "low" }, "→ opens it again")
 	select(b, "top")
 	eq(b.key("left"), false, "← on a leaf does nothing")
 	b.click(row(b, "epic").row.p.actions.dblclick)
-	same(ids(b), { "top", "epic", "low", "blk", "par", "kid1", "gk" }, "a double-click closes a parent")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "epic", "low" }, "a double-click closes a parent")
 end)
 
 case("issues: a click on a row selects it and the issue sheet shows; its right-click menu offers Open issue", function(w)
@@ -231,8 +237,9 @@ local function at(issue: string): string
 	return `issue {DIR} {issue}`
 end
 
-case("issues: as the block narrows a row keeps its chevron, title and badge: the id drops first, then the muted note; the indent shrinks and the tree is marked narrow", function(w)
+case("issues: as the block narrows a row keeps its chevron, title, priority and badge: the owner and age go first, then the id, then the muted note; the indent shrinks and the tree is marked narrow", function(w)
 	local b = scene(w, "issues-tree")
+	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
 	local function parts(issue: string): { string }
 		local out = {}
 		for _, c in row(b, issue).row.c do
@@ -240,27 +247,27 @@ case("issues: as the block narrows a row keeps its chevron, title and badge: the
 		end
 		return out
 	end
-	same(parts("blk"), { "n", "chev", "title", "note", "status", "id" }, "an ordinary block: every part")
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue", "ordinary indent")
-	b.cx.cols = 76
-	same(parts("blk"), { "n", "chev", "title", "note", "status" }, "narrower: the id goes first")
+	same(parts("kid2"), { "chev", "id", "title", "note", "owner", "age", "prio", "status" }, "an ordinary block: every part")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree", "ordinary indent")
+	b.cx.cols = 80
+	same(parts("kid2"), { "chev", "id", "title", "note", "prio", "status" }, "narrower: the owner and age go first")
+	b.cx.cols = 70
+	same(parts("kid2"), { "chev", "title", "note", "prio", "status" }, "narrower still: then the id")
 	b.cx.cols = 60
-	same(parts("blk"), { "n", "chev", "title", "status" }, "narrower still: the note goes too, the chevron, title and badge stay")
+	same(parts("kid2"), { "chev", "title", "prio", "status" }, "narrowest: the note goes too, the chevron, title, priority and badge stay")
 	local gk = row(b, "gk")
-	same({ gk.title, gk.status, gk.chev.p.role, gk.idCell, gk.row.c[4].p.key, spans(gk.waits.p.spans), gk.waits.p.title }, { "Grandchild", "blocked", "roundhouse.chev-none", nil, "waits", "●", "waits on you" }, "a leaf: its badge, no id; the waits marker only its dot")
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue roundhouse.narrow", "a narrow list's smaller indent")
-	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" })
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.narrow", "no pick column under Priority")
+	same({ gk.title, gk.status, gk.idCell, gk.row.c[2].p.key }, { "Grandchild", "blocked", nil, "prio" }, "a leaf: its badge, no id")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.narrow", "a narrow list's smaller indent")
 end)
 
 case("issues: a block wide enough for the sheet beside the list pads the tree clear of it, and a row's parts drop for the room left", function(w)
 	local b = scene(w, "issues-tree")
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue", "no sheet: no padding")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree", "no sheet: no padding")
 	select(b, "top")
 	b.view()
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue roundhouse.narrow roundhouse.sheeted", "the sheet docked: padded, and its room too little for the ids")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.narrow roundhouse.sheeted", "the sheet docked: padded, and its room too little for the ids")
 	b.cx.cols = 260
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.queue roundhouse.sheeted", "a very wide block keeps them with the sheet")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.sheeted", "a very wide block keeps them with the sheet")
 	same(#rows(b) > 0 and row(b, "top").idCell ~= nil, true, "the id shows")
 end)
 
@@ -272,10 +279,11 @@ case("issues: ↓ onto a row sends one reveal for that row; a click on a row sen
 	same(reveals(w, from), {}, "a click on a row: no reveal")
 	b.key("down")
 	b.view()
-	same(reveals(w, from), { TREE .. at("epic") .. ".row" }, "↓ onto Epic: one reveal for its row")
+	same(reveals(w, from), { TREE .. at("blk") .. ".row" }, "↓ onto Blocked work: one reveal for its row")
+	b.key("down")
 	b.key("down")
 	b.view()
-	same(reveals(w, from), { TREE .. at("epic") .. ".row", TREE .. at("epic") .. ".kids." .. at("rev") .. ".row" }, "↓ onto Review me: its row under its parent's kids")
+	same(reveals(w, from), { TREE .. at("blk") .. ".row", TREE .. at("par") .. ".kids." .. at("kid1") .. ".row" }, "↓↓ onto Child one (drawn once): its row under its parent's kids")
 	from = #w.frames
 	w.advance(10000)
 	answer(w, watcher, "issues-tree-touched")
@@ -285,7 +293,7 @@ case("issues: ↓ onto a row sends one reveal for that row; a click on a row sen
 	b.view()
 	same(reveals(w, from), {}, "a click on a row in view")
 	w.advance(10000)
-	answer(w, watcher, "issues-tree-nolow")
+	answer(w, watcher, "issues-tree-notop")
 	b.view()
 	same(reveals(w, from), { TREE .. at("par") .. ".kids." .. at("kid1") .. ".row" }, "a poll that moves it: one reveal, nested under its parent")
 	from = #w.frames
@@ -294,35 +302,43 @@ case("issues: ↓ onto a row sends one reveal for that row; a click on a row sen
 	same(reveals(w, from), {}, "folding the selected parent with the selection in place sends none")
 end)
 
-case("issues: the Queue sort numbers the picks as next --queue orders them, mutes the rest with why; Priority shows no numbers and reorders the top-level rows", function(w)
+case("issues: Queue, the default sort, lists only the loop's picks, flat, in next --queue's order: no ancestors, no chevrons, no numbers; with none it says so", function(w)
 	local b = scene(w, "issues-tree")
+	b.event({ ev = "select", id = HEAD .. ".sort", item = "queue" })
 	local picks = decode(FIXTURES["issues-picks"])
-	local numbered = {}
+	yes(#picks > 1, "the fixture has picks to order")
+	same(ids(b), picks, "the picks, in next --queue's order, nothing else")
 	for _, r in rows(b) do
-		if r.n ~= "" then
-			numbered[tonumber(r.n) :: number] = string.match(r.id, "(%S+)$")
-		end
+		same({ r.depth, r.parent, r.chev, r.muted }, { 0, nil, nil, false }, `{r.id}: top level, no chevron, not muted`)
 	end
-	same(numbered, picks, "the numbered rows: next --queue's picks in its order")
-	eq(row(b, "top").row.c[1].p.key, "n", "the pick number before the chevron")
-	local blk = row(b, "blk")
-	same({ blk.n, blk.muted, blk.note }, { "", true, "blocked by top" }, "a not-ready issue: no number, muted, its reason after its title")
-	eq(row(b, "top").muted, false, "a pick isn't muted")
+	local keys = {}
+	for _, c in row(b, "rev").row.c do
+		table.insert(keys, c.p.key)
+	end
+	same(keys, { "id", "title", "owner", "age", "prio", "status" }, "a child pick (Review me, under Epic) alone: its id, title and columns")
+	select(b, "rev")
+	eq(b.key("left"), false, "← folds nothing in the flat list")
+	b.event({ ev = "change", id = HEAD .. ".status", value = "blocked" })
+	eq(emptyLine(b), "No blocked issues", "a status no pick has")
+	b.event({ ev = "change", id = HEAD .. ".status", value = "all" })
 	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" })
 	local top = {}
 	for _, r in rows(b) do
 		if r.depth == 0 then
 			table.insert(top, (string.match(r.id, "(%S+)$")))
 		end
-		eq(r.n, "", "no number outside Queue")
 	end
-	same(top, { "top", "blk", "par", "epic", "low" }, "Priority: the top-level rows by priority")
-	same({ row(b, "blk").muted, row(b, "blk").note }, { false, "" }, "no not-ready muting or why outside Queue")
+	same(top, { "top", "blk", "par", "epic", "low" }, "Priority: the tree again, the top-level rows by priority")
+end)
+
+case("issues: Queue with nothing the loop would pick says Nothing queued to pick up", function(w)
+	local b = scene(w, "issues-nopicks")
+	b.event({ ev = "select", id = HEAD .. ".sort", item = "queue" })
+	eq(emptyLine(b), "Nothing queued to pick up", "the empty line")
 end)
 
 case("issues: the status control on one status shows a matching grandchild with its parent and grandparent as muted context rows", function(w)
 	local b = scene(w, "issues-tree")
-	b.event({ ev = "select", id = HEAD .. ".sort", item = "priority" }) -- Queue would mute the unpicked grandchild too
 	b.event({ ev = "change", id = HEAD .. ".status", value = "blocked" })
 	same(ids(b), { "par", "kid1", "gk" }, "the blocked grandchild and its ancestors")
 	same({ row(b, "par").muted, row(b, "kid1").muted, row(b, "gk").muted }, { true, true, false }, "the ancestors muted for context")
@@ -341,7 +357,7 @@ case("issues: Last 3 days shows a closed issue muted with its close reason; Hide
 	local kid2 = row(b, "kid2")
 	yes(kid2, "the closed child under Last 3 days")
 	same({ kid2.muted, kid2.status, kid2.note }, { true, "closed", "closed: done" }, "muted, its badge closed, its close reason")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk", "kid2" }, "under its parent, after its open sibling")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "kid2", "epic", "rev", "low" }, "under its parent, after its open sibling")
 	b.event({ ev = "select", id = HEAD .. ".closed", item = "hide" })
 	eq(row(b, "kid2"), nil, "Hide removes it")
 end)
@@ -372,10 +388,10 @@ case("issues: ↑/↓ move the selection through the rows shown; the next answer
 	eq(b.state.sel, `issue {DIR} top`, "↓ selects the first")
 	b.key("down")
 	b.key("down")
-	eq(b.state.sel, `issue {DIR} rev`, "↓↓ the third")
+	eq(b.state.sel, `issue {DIR} par`, "↓↓ the third")
 	b.key("up")
-	eq(b.state.sel, `issue {DIR} epic`, "↑ the one before")
-	eq(row(b, "epic").row.p.role, "roundhouse.issue-picked", "drawn selected")
+	eq(b.state.sel, `issue {DIR} blk`, "↑ the one before")
+	eq(row(b, "blk").row.p.role, "roundhouse.issue-picked", "drawn selected")
 	select(b, "low")
 	w.advance(10000)
 	answer(w, watcher, "issues-tree-nolow")
@@ -391,7 +407,7 @@ case("issues: / opens the filter, matching title or id; i opens the issue in kat
 	end
 	same(ids(b), { "par", "kid1", "gk" }, "Grandchild with its ancestors")
 	b.key("escape")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "Esc clears it")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "epic", "rev", "low" }, "Esc clears it")
 	select(b, "rev")
 	b.key("i", "i")
 	local runs = w.callsWith("ui")
@@ -500,7 +516,7 @@ case("issue sheet: clicking a child row selects that child in the list, opening 
 	w.flush()
 	b.event({ ev = "select", id = "layer.sheet.rel", item = `issue {DIR} gk` })
 	eq(b.state.sel, `issue {DIR} gk`, "gk selected")
-	same(ids(b), { "top", "epic", "rev", "low", "blk", "par", "kid1", "gk" }, "par opened again: gk in the list")
+	same(ids(b), { "top", "blk", "par", "kid1", "gk", "epic", "rev", "low" }, "par opened again: gk in the list")
 	b.view()
 	local runs = reads(w)
 	same({ #runs, runs[2].argv[4] }, { 2, "gk" }, "gk's detail read")

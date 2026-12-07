@@ -97,8 +97,8 @@ const rowFaults = (width) => {
 const byRole = (role) => ctl("tree", `[data-role~='${role}']`).nodes ?? [];
 const issueRows = () => [...byRole("roundhouse.issue"), ...byRole("roundhouse.issue-picked")].sort((x, y) => x.rect[1] - y.rect[1]);
 // The Issues tab: its head row's controls (the filter field, the sort, the status, Hide / Last 3 days) and its tree's
-// rows, each wholly inside the main region with its status badge and id inside it; the badges and the ids at one x and
-// width at every depth; each open parent's guide (its children's col, whose left border styles.css draws) starting at
+// rows, each wholly inside the main region with its status badge and id chip inside it; the badges at one x and
+// width at every depth (the id chip sits after the chevron, so it follows the indent); each open parent's guide (its children's col, whose left border styles.css draws) starting at
 // its row and running to its last child's row, deeper ones indented further.
 const issueFaults = () => {
 	const { main, issuesHead, issuesList } = regions(), out = [];
@@ -111,14 +111,12 @@ const issueFaults = () => {
 		// the chevron, the badge and the id whole inside their row: none clipped
 		for (const c of [...within(r, "sf-button"), ...within(r, "sf-badge")]) if (!inside(c.rect, r.rect)) out.push(`${textOf(c) || c.class} at ${c.rect} outside its row ${textOf(r)} at ${r.rect}`);
 	}
-	// every row has its badge; the ids are all drawn or, in a block too narrow for them, none; each at one x and width at every depth
-	const ids = byRole("roundhouse.id").length;
+	// every row has its badge, at one x and width at every depth; the ids are all drawn or, in a block too narrow for them, none
+	const ids = cells("roundhouse.id").length;
 	if (ids !== 0 && ids !== rows.length) out.push(`${ids} ids for ${rows.length} rows`);
-	for (const role of ["roundhouse.status", "roundhouse.id"]) {
-		const cs = byRole(role);
-		if (role === "roundhouse.status" && (cells(role).length !== rows.length || cs.length !== rows.length)) out.push(`${cs.length} ${role} cells for ${rows.length} rows, ${cells(role).length} inside one`);
-		for (const c of cs) if (Math.abs(c.rect[0] - cs[0].rect[0]) > 0.5 || Math.abs(c.rect[2] - cs[0].rect[2]) > 0.5) out.push(`${role} ${textOf(c)} at ${c.rect}, not lined up with ${cs[0].rect}`);
-	}
+	const cs = byRole("roundhouse.status");
+	if (cells("roundhouse.status").length !== rows.length || cs.length !== rows.length) out.push(`${cs.length} roundhouse.status cells for ${rows.length} rows, ${cells("roundhouse.status").length} inside one`);
+	for (const c of cs) if (Math.abs(c.rect[0] - cs[0].rect[0]) > 0.5 || Math.abs(c.rect[2] - cs[0].rect[2]) > 0.5) out.push(`roundhouse.status ${textOf(c)} at ${c.rect}, not lined up with ${cs[0].rect}`);
 	const kids = byRole("roundhouse.kids");
 	if (kids.length < 2) out.push(`${kids.length} open parents' guides drawn`);
 	for (const k of kids) {
@@ -294,9 +292,15 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			seen.push(...clipped().map((c) => `${name}: ${c}`), ...barFaults().map((c) => `${name} bar: ${c}`));
 			// alpha's Sessions: its running session, then under a Recent head its three finished ones, the outcomes as badges, each
 			// row whole inside the block (the shot shows both sections)
-			// alpha's Issues: the parent, its child and grandchild nested, its head row's controls and rows whole in the block;
-			// a click on the parent's chevron closes it and selects nothing (no sheet opens), a second opens it again
+			// alpha's Issues: Queue (the default) lists the loop's picks flat; under Priority the parent, its child and
+			// grandchild nested, its head row's controls and rows whole in the block; a click on the parent's chevron closes
+			// it and selects nothing (no sheet opens), a second opens it again
 			if (view === "Issues") {
+				const tab = within(regions().issuesHead, "sf-tab").find((t) => textOf(t) === "Priority");
+				expect(tab).toBeTruthy();
+				ctl("click", String(tab.rect[0] + tab.rect[2] / 2), String(tab.rect[1] + tab.rect[3] / 2));
+				await until(`the Priority sort's tree at the ${width} width`, () => (ctl("wait", "200"), issueRows().length >= 5), 5_000);
+				shot(`${name}-tree`);
 				const text = textOf(regions().main);
 				for (const t of ["Rework the parser", "Split the lexer out", "Name the token kinds", "Queue", "Last 3 days"]) expect(text).toContain(t);
 				seen.push(...issueFaults().map((c) => `${name}: ${c}`));

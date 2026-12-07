@@ -238,7 +238,10 @@
 	align-self: stretch;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) {
-	padding: 1px 6px 1px 2px;
+	/* every row the same height, with or without its chevron button */
+	box-sizing: border-box;
+	min-height: 30px;
+	padding: 3px 6px 3px 2px;
 	border-radius: 6px;
 	cursor: pointer;
 }
@@ -251,23 +254,16 @@
 }
 /* a parent's children: indented under its chevron, one guide line down the length of them, so a deeper parent's guide
    runs beside its own and every open level's joins from its parent's row to its last child. The tree's role is a list of
-   marks (host.luau's Issues.fit): under Queue the pick number comes first, so the guide moves past it to stay under the
-   chevron; a narrow list takes a smaller indent per level; from the third level down a level adds almost none, so a deep
-   title keeps its room. */
+   marks (host.luau's Issues.fit): a narrow list takes a smaller indent per level; from the third level down a level adds
+   almost none, so a deep title keeps its room. */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role~='roundhouse.kids'] {
 	margin-left: 13px;
 	padding-left: 8px;
 	border-left: 1px solid var(--l3);
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.queue'] .sf-col[data-role~='roundhouse.kids'] {
-	margin-left: calc(3ch + 19px);
-}
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.narrow'] .sf-col[data-role~='roundhouse.kids'] {
 	margin-left: 6px;
 	padding-left: 4px;
-}
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.narrow'][data-role~='roundhouse.queue'] .sf-col[data-role~='roundhouse.kids'] {
-	margin-left: calc(3ch + 12px);
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.tree'] .sf-col[data-role~='roundhouse.kids'][data-role~='roundhouse.deep'] {
 	margin-left: 0;
@@ -279,7 +275,7 @@
 	padding-right: 480px;
 }
 /* the chevron: an icon button pointing right while its parent is closed, turned down while it's open; a leaf's keeps
-   its place, unseen and inert, so titles line up */
+   its place, unseen and inert, when a sibling has one, so their ids line up */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-button:is([data-role='roundhouse.chev'], [data-role='roundhouse.chev-open'], [data-role='roundhouse.chev-none']) {
 	flex: none;
 }
@@ -292,16 +288,36 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-button[data-role='roundhouse.chev-none'] {
 	visibility: hidden;
 }
-/* the pick number, the status badge and the id at fixed widths, so they line up at every depth: the badge and id
-   at the row's end, the badge cut with an ellipsis when its text is longer */
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.pick'] {
+/* a row's left side reads as one line: the id chip, the title (as wide as its text, cut with an ellipsis when the row is
+   short of room), then its note right beside it. The right-hand columns (owner, age, priority, status) at fixed widths,
+   the first pushed to the row's end (roundhouse.lead), so they line up at every depth: owner cut with an ellipsis, age
+   right-aligned, the status badge right-aligned so the badges end at one x, cut with an ellipsis when longer */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.title'] {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.lead'] {
+	margin-left: auto;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.owner'] {
+	flex: none;
+	width: 12ch;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.age'] {
+	flex: none;
+	width: 8ch;
+	text-align: end;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.age'] + [data-role~='roundhouse.prio'] {
+	margin-left: 1ch;
+}
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.prio'] {
 	flex: none;
 	width: 3ch;
-	text-align: end;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-row[data-role='roundhouse.status'] {
 	flex: none;
-	width: 18ch;
+	width: 11ch;
 	justify-content: flex-end;
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-row[data-role='roundhouse.status'] > .sf-badge {
@@ -311,9 +327,13 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.id'] {
+/* the id chip: outlined, no fill, so the title reads first */
+.sf-main[data-surface='plugin.roundhouse.loops'] .sf-badge[data-role='roundhouse.id'] {
 	flex: none;
-	width: 6ch;
+	min-width: 7ch;
+	justify-content: center;
+	background: transparent;
+	box-shadow: inset 0 0 0 1px var(--l1);
 }
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) > [data-id$='.note'] {
 	flex: 0 1 auto;

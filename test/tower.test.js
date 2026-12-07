@@ -2222,14 +2222,14 @@ test("a stopped, set-up project's issues come as a tree with each open one's pla
 	expect(row("gk")).toMatchObject({ parent: "kid1", status: "blocked", attention: { state: "needs-human", message: "which name?" } });
 	expect(row("par").attention).toBeNull();
 	expect(rows.some((i) => "body" in i || "comments" in i)).toBe(false);
-	// each open row's place or reason is what `roundhouse next --queue` prints for the same kata
+	// each open row's place is what `roundhouse next --queue` prints for the same kata
 	const q = JSON.parse((await current.getStore().w.main(nextMain, ["next", "--queue"], { cwd: a.dir })).out);
 	for (const i of rows.filter((i) => i.state === "open")) {
 		const at = q.ready.findIndex((p) => p.id === i.id);
-		expect([i.id, i.queue, i.why]).toEqual([i.id, at < 0 ? null : at + 1, at < 0 ? q.notReady.find((p) => p.id === i.id)?.why ?? null : null]);
+		expect([i.id, i.queue]).toEqual([i.id, at < 0 ? null : at + 1]);
 	}
 	expect(row("bby").queue).toBe(1);
-	expect(row("blk").why).toBe("blocked by bby");
+	expect(row("blk").queue).toBeNull();
 });
 
 test("two issues that parent each other both appear in the issues, once each, the first at depth 0", async () => {

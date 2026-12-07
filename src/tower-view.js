@@ -99,13 +99,13 @@ function problem(prefix, msg, dir, path = null) {
 // order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
 // one), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, parent (its
 // id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed
-// ({ at, reason } for a closed issue, else null), queue (an open issue's place in the picks, 1 the next) and why (an
-// open issue the loop wouldn't pick: --queue's reason), both null otherwise }. Never a body or a comment.
+// ({ at, reason } for a closed issue, else null) and queue (an open issue's place in the picks, 1 the next, else null) }.
+// Never a body or a comment.
 export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, context = []) {
 	const { all: listed, ctx } = treeIssues(open, closed, now, doneDays, context);
 	const aside = new Set(ctx), all = [...listed, ...ctx];
 	const key = issueKey, has = new Set(all.map(key));
-	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1])), why = new Map(queue.notReady.map((p) => [p.id, p.why]));
+	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1]));
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
 	const rows = [], reached = new Set();
@@ -118,7 +118,7 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, c
 			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
 			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, reason: i.closed_reason ?? null },
-			queue: isOpen ? pos.get(i.short_id) ?? null : null, why: isOpen && !pos.has(i.short_id) ? why.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}) });
+			queue: isOpen ? pos.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}) });
 		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1);
 	};
 	for (const i of kids.get(null) ?? []) add(i, 0);
@@ -149,20 +149,19 @@ function treeIssues(open, closed, now, doneDays, context) {
 // The parents issueTree(open, closed, …, context) would draw as context rows but has no issue for: kata's parent refs.
 export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, context = []) => treeIssues(open, closed, now, doneDays, context).missing;
 
-// A project's Issues and Board tabs (towerView's scoped issues), from issueTree's rows (null: none read), the read's error and
-// evidence(id) ({ path, shown } of the issue's evidence folder, null without one): { error, statuses (the status
+// A project's Issues and Board tabs (towerView's scoped issues), from issueTree's rows (null: none read), the read's error,
+// evidence(id) ({ path, shown } of the issue's evidence folder, null without one) and now: { error, statuses (the status
 // control's choices past All), rows, orders, board }, kept small: an answer carries every project's. rows, in issueTree's
 // order: { id ("issue <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent
 // at the top), depth, kids (how many rows are its children), context (true for an ancestor issueTree added only for
 // the issues under it: never a card, never counted, never a match of the block's filters), closed (true for a closed one), status (work.status),
-// n (its place in the loop's picks), why (an open issue the loop wouldn't pick: why), title, waits (true while it
-// waits on a person), note (a closed one's `closed: <reason>`), badge (the status cell: `blocked by <ids>` in error
-// while an open issue blocks it, its work.status as the tooltip; closed muted; else its status), owner, priority
-// (P0-P4), children (closed/total on a parent), evidence, updated (updated_at: the issue sheet reads it again when it
-// changes), menu (its right-click actions) }; absent fields are
-// empty. orders: { queue, priority, updated, created: every row's place, each child under its parent, siblings open
-// first, then by: queue the best pick in their subtree (none last), priority (none last), updated and created newest
-// first; ties keep issueTree's order }. board (the project's config: { columns: [{ title, statuses }], doneDays }, BOARD
+// title, note (a closed one's `closed: <reason>`), badge (the status cell: `blocked` in error, `blocked by <ids>` its
+// tooltip, while an open issue blocks it; closed muted; else its status), owner, priority
+// (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent), evidence, updated
+// (updated_at: the issue sheet reads it again when it changes), menu (its right-click actions) }; absent fields are
+// empty. orders: { queue (the loop's picks alone, in pick order: the Issues tab's flat Queue list), priority, updated,
+// created: every row's place, each child under its parent, siblings open first, then by priority (none last), updated
+// and created newest first; ties keep issueTree's order }. board (the project's config: { columns: [{ title, statuses }], doneDays }, BOARD
 // without one): the Board tab's columns in its order, each { id (its first status; Done's is "done"), label (its title),
 // cards }, then Done unless doneDays is 0: every open issue whose work.status is in the column a card, ordered by its place
 // in the loop's picks (none last), then priority (none last), then oldest first; Done the closed ones, newest closed first.
@@ -170,27 +169,31 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // work.status in no column. A card: { at (its row's place in rows), warn (attention's message, else its state, while it is
 // needs-human or stuck), blocked (`blocked by <ids>` while an open issue blocks it) }. An issue labelled acceptance is no card.
 const STATUS_TONE = { triage: "muted", ready: "info", building: "accent", review: "info", reviewing: "accent", rejected: "warning", approved: "success", blocked: "warning" };
-export function issueView(dir, issues, error, evidence = () => null, board = BOARD) {
+// How long ago t (an ISO time) was, in one unit: minutes under an hour, hours under two days, else days; "" for a
+// time that isn't one or lies after now.
+const age = (now, t) => {
+	const m = Math.floor((now - Date.parse(t)) / 60_000);
+	return !(m >= 0) ? "" : m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+};
+export function issueView(dir, issues, error, evidence = () => null, board = BOARD, now = Date.now()) {
 	const list = issues ?? [], stack = [];
 	const rows = list.map((i, n) => {
 		const closed = i.state === "closed", total = i.children.open + i.children.closed, ev = evidence(i.id);
 		stack.length = i.depth;
 		const up = stack[i.depth - 1];
 		stack.push(n + 1);
-		const badge = i.blockedBy.length ? { text: `blocked by ${i.blockedBy.join(", ")}`, tone: "error", ...(i.status ? { title: i.status } : {}) }
+		const badge = i.blockedBy.length ? { text: "blocked", tone: "error", title: `blocked by ${i.blockedBy.join(", ")}` }
 			: closed ? { text: "closed", tone: "muted" } : i.status ? { text: i.status, tone: STATUS_TONE[i.status] ?? "muted" } : null;
+		const since = i.updated ? age(now, i.updated) : "";
 		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}), ...(closed ? { closed, note: i.closed?.reason ? `closed: ${i.closed.reason}` : "closed" } : {}),
-			...(i.status ? { status: i.status } : {}), ...(i.queue != null ? { n: i.queue } : {}), ...(i.why ? { why: i.why } : {}), title: i.title ?? i.id,
-			...(i.attention?.state === "needs-human" ? { waits: true } : {}), ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
-			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
+			...(i.status ? { status: i.status } : {}), title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
+			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(since ? { age: since } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
 			...(ev ? { evidence: ev } : {}), ...(i.updated ? { updated: i.updated } : {}), menu: [...(ev ? ["open-evidence"] : []), "open-issue"] };
 	});
 	const byParent = Map.groupBy(rows.map((r, n) => ({ r, at: n + 1, i: list[n] })), (x) => x.r.up ?? 0);
 	for (const [up, kids] of byParent) if (up) rows[up - 1].kids = kids.length;
-	const best = new Map();
-	const bestOf = (x) => best.get(x.at) ?? (best.set(x.at, Math.min(x.r.n ?? 1e9, ...(byParent.get(x.at) ?? []).map(bestOf))), best.get(x.at));
 	const newest = (k) => (a, b) => (b.i[k] ?? "").localeCompare(a.i[k] ?? "");
-	const by = { queue: (a, b) => bestOf(a) - bestOf(b), priority: (a, b) => (a.i.priority ?? 1e9) - (b.i.priority ?? 1e9), updated: newest("updated"), created: newest("created") };
+	const by = { priority: (a, b) => (a.i.priority ?? 1e9) - (b.i.priority ?? 1e9), updated: newest("updated"), created: newest("created") };
 	const orders = Object.fromEntries(Object.entries(by).map(([k, cmp]) => {
 		const out = [];
 		const walk = (up) => {
@@ -202,6 +205,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 		walk(0);
 		return [k, out];
 	}));
+	orders.queue = list.map((i, n) => ({ q: i.queue, at: n + 1 })).filter((x) => x.q != null).sort((a, b) => a.q - b.q).map((x) => x.at);
 	const colOf = new Map(board.columns.flatMap((c, n) => c.statuses.map((s) => [s, n])));
 	const kept = list.map((i, n) => ({ i, at: n + 1 })).filter(({ i }) => !i.context && !i.labels.includes("acceptance") && (i.state === "closed" || i.status));
 	const hidden = kept.filter(({ i }) => i.state !== "closed" && !colOf.has(i.status)).length;
@@ -521,7 +525,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		issueViews[repo.dir] = issueView(repo.dir, issues, error, (id) => {
 			const path = evidenceAt(repo, id);
 			return repo.evidence?.(id) ? { path, shown: homePath(path) } : null;
-		}, repo.board);
+		}, repo.board, now);
 	};
 	// A session's tool steps for its detail (status's `steps`, from ompSteps): the running call's age counts on from now.
 	// null when the read has none (no transcript yet, or an unreadable one): the fields are then left out, not emptied.

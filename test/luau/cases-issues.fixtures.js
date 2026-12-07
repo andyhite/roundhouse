@@ -66,10 +66,14 @@ export async function fixtures() {
 	const all = [par, kid1, gk, top, blk, epic, rev, low], first = read(all);
 	return {
 		"issues-tree": view(alpha({ issues: first.issues, issuesError: null })),
-		// next --queue's picks for it, in order: what the Queue sort numbers
+		// next --queue's picks for it, in order: what the Queue sort lists
 		"issues-picks": JSON.stringify(first.q.ready.map((p) => p.id)),
 		// the next answer, Low task gone (closed long ago, out of the list)
 		"issues-tree-nolow": view(alpha({ issues: read(all.filter((i) => i !== low)).issues, issuesError: null })),
+		// the next answer, Top task gone: every row after it moves up one
+		"issues-tree-notop": view(alpha({ issues: read(all.filter((i) => i !== top)).issues, issuesError: null })),
+		// open issues the loop would pick none of: Grandchild waits on you, its ancestors have it open under them
+		"issues-nopicks": view(alpha({ issues: read([par, kid1, gk]).issues, issuesError: null })),
 		// the next answer, Child one updated since (a comment on it), nothing else changed
 		"issues-tree-touched": view(alpha({ issues: read(all.map((i) => (i === kid1 ? { ...kid1, updated_at: iso(-HOUR) } : i))).issues, issuesError: null })),
 		"issues-empty": view(alpha({ issues: [], issuesError: null })),
