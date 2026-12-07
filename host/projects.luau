@@ -410,11 +410,11 @@ local function dialogOverlay(d: any): any
 		primary = tern.ui.button("Set up", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.text) == "" then "Type a check command first" else nil, actions = { click = "ask-ok" } })
 	elseif d.path then
 		field("Full path of the project's checkout", "folder", nil, "path")
-		field("Name (optional: the folder's by default)", nil, "label", "label")
+		field("Name (optional: the folder's by default)", "tag", "label", "label")
 		primary = tern.ui.button("Add", { key = "ok", variant = "primary", keys = { "↵" }, disabled = if trim(d.path) == "" then "Type a path first" else nil, actions = { click = "ask-ok" } })
 	else
 		field("Filter projects", "search", nil, "query")
-		field("Name (optional: the folder's by default)", nil, "label", "label")
+		field("Name (optional: the folder's by default)", "tag", "label", "label")
 		if d.error then
 			table.insert(body, keyed(tern.ui.text({ tern.ui.span("kata's projects aren't listed: ", "error"), tern.ui.span(d.error, "error") }), "error"))
 		end
