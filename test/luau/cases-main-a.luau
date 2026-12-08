@@ -1606,12 +1606,12 @@ end)
 
 -- ---- what the block tells Tern (cx:status)
 
-case("the block reports to Tern: a question waiting on you as blocked until it's answered, a failing main as an error naming the project", function(w)
+case("the block reports to Tern: a question waiting on you as nothing, a failing main as an error naming the project", function(w)
 	local b, watcher = scene(w, { "/r/phi" }, "phi asked")
 	local function last(): any
 		return w.statuses[#w.statuses]
 	end
-	same({ last().pane, last().state, last().opts.msg, last().opts.kind }, { 5, "blocked", "1 issue waits on your reply", "question" }, "the question reported")
+	eq(last() and last().state, nil, "a question reports no status")
 	w.say(watcher, fx("phi answered"))
 	eq(last().state, nil, "answered: cleared")
 	w.say(watcher, fx("phi failing"))

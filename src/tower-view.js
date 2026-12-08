@@ -397,9 +397,9 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   under any of dirs: loop, main, who needs you, then `updated just now` (muted; `partly read`, warning, for a
 //   partial status), or while stale the muted loop and `stale · updated <age> ago` (warning).
 // - blockStatus: what the block reports to Tern (cx:status; host.luau passes it on and clears it when null): { state: "error",
-//   msg } naming each project whose loop exited at startup or whose main fails its check, else { state: "blocked", kind:
-//   "question", msg } counting the issues waiting on your reply, else null. Never `working`; agents waiting for input
-//   are Tern's own to report.
+//   msg } naming each project whose loop exited at startup or whose main fails its check (the issues waiting on your
+//   reply counted after them), else null. Never `blocked`: Tern pushes "An agent needs you" to a paired phone for a blocked
+//   block, every time it opens, and no agent waits. Never `working`; agents waiting for input are Tern's own to report.
 // - carly: what window.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
 //   listed projects, cut to CARLY_MAX characters. loops (the `loops` export): per listed project { project, dir,
 //   state (running, paused, draining, stopped, failed, starting, not set up, unknown, error), busy, slots, needsYou:
@@ -949,12 +949,12 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.map((f) => f.why).join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
 		{ label: "Spent today", value: spent.text, sub: spentSub },
 	] : null;
-	// what the block tells Tern (host.luau's cx:status): an error before a question, nothing while neither holds. Never
-	// `working`: Tern asks before closing a working or blocked pane, and the headless loops outlive the block.
+	// what the block tells Tern (host.luau's cx:status): an error, nothing otherwise. Never `blocked` (Tern reads it as an
+	// agent needing you and pushes that to a paired phone) and never `working` (Tern asks before closing a working or
+	// blocked pane, and the headless loops outlive the block). Issues waiting on your reply are the block's Needs you.
 	const broken = [...startFailed.map((n) => `${n}: the loop exited at startup`), ...failing.map((f) => `${f.name}: main fails its check`)];
 	const waits = questions ? `${count(questions, "issue")} wait${questions === 1 ? "s" : ""} on your reply` : null;
-	const blockStatus = broken.length ? { state: "error", msg: [...broken, waits].filter(Boolean).join(" · ") }
-		: waits ? { state: "blocked", kind: "question", msg: waits } : null;
+	const blockStatus = broken.length ? { state: "error", msg: [...broken, waits].filter(Boolean).join(" · ") } : null;
 	// The head's all-actions (Start all, Stop all, Restart all) and the update notice: each acts on every listed project
 	// it applies to (dirs), and the block runs that project's own action for each (Start loop at its kept slots, the Stop
 	// choice picked, Restart), one at a time per project, so one that fails leaves the others acted on. none: why the
