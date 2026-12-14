@@ -536,7 +536,7 @@ test("roundhouse bogus names the unknown command and exits 2; roundhouse --versi
 	expect(doctor).toMatch(/^\d+\.\d+\.\d+/);
 	const v = await cli(fx, ["--version"]);
 	expect([v.code, v.out.trim(), v.err]).toEqual([0, doctor, ""]);
-	expect(fx.count("tern.log", /./)).toBe(0);
+	expect(fx.lines("tern.log").filter((l) => l !== "tern --version")).toEqual([]); // doctor asks tern its version, nothing else
 }, 30_000);
 
 // process: bin/roundhouse refuses --dry-run beside a subcommand (exit 2, usage) instead of running dry-run or the subcommand
