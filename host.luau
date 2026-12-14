@@ -145,12 +145,14 @@
 -- Start panel's button is the primary).
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
 -- one being sent) and their cursors, its mode, view and selected row. Its first poll drops a selection or project that's gone.
+-- A Tern restart runs a loop session's omp again on its own session (reopen: the `--session-id` it started with dropped).
 --
 -- The host half is the modules under host/, required here in order: each one's header says what it holds. base comes
 -- first (what they share, and how); block last (the block itself, over the rest).
 require("./host/base")
 require("./host/supervisor")
 require("./host/watcher")
+require("./host/reopen")
 require("./host/projects")
 require("./host/start")
 require("./host/selection")

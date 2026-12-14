@@ -127,7 +127,7 @@ async function status(exec, json, env, alive) {
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), owner = stateJson(ownerFile);
 	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner);
-	const sessions = records.sort((a, b) => a.start - b.start).map((r) => { const steps = r.ompFile ? ompSteps(r.ompFile, ompSessionsDir(env)) : null; return { ...r, omp: runUsage(r, ompSessionsDir(env)), reported: readReported(r.stateFile), ...(steps && { steps }) }; });
+	const sessions = records.sort((a, b) => a.start - b.start).map((r) => { const steps = ompSteps(r, ompSessionsDir(env)); return { ...r, omp: runUsage(r, ompSessionsDir(env)), reported: readReported(r.stateFile), ...(steps && { steps }) }; });
 	const ref = await exec(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
 	const checks = stateJson(join(dir, "checks.json"), {}) ?? {};

@@ -138,6 +138,9 @@ function tabEnv(command) {
 // fixture's fake omp: records itself, waits (at most 60 s of the clock) for release-<id>, hands the issue to review
 // (a generator: work.status review) and exits 0 (evaluate-<id> sends it down the send-back path instead: see below). linger-<id>: it waits for release-<id> without that bound, a minute of the clock at a time. cost-<id>: its
 // transcript costs that many USD. exit-<id>: it exits with that file's code at once, leaving the issue.
+// Its sidecar names the --session-id it was started with, as omp's does (s-<id> without one); no-sidecar-<id>: it writes
+// none, sidecar-id-<id>: it names that file's id instead (another omp's). omp-<id>.record: the run's record as it was
+// on disk when the agent started.
 // ask-<id>: first it asks you that file's text, as prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
 // above 0 it reports waiting_input (omp/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
 // ask.timeout seconds of the clock for answer-<id>. Answered, it saves the answer in omp-<id>.answer and goes on as above;
@@ -150,12 +153,14 @@ async function agent(fx, block, cwd, command) {
 	writeFileSync(join(dir, `omp-${id}.env`), `${cwd} ${env.ROUNDHOUSE_MANAGED} ${env.ROUNDHOUSE_SESSION} ${join(env.PATH.split(/[:;]/)[0], "roundhouse")}\n`);
 	writeFileSync(join(dir, `omp-${id}.argv`), argv.map((a) => `${a}\n`).join(""));
 	if (argv.includes("--config")) writeFileSync(join(dir, `omp-${id}.overlay`), readFileSync(argv[argv.indexOf("--config") + 1])); // the run's, which finalize removes
+	writeFileSync(join(dir, `omp-${id}.record`), readFileSync(env.ROUNDHOUSE_OMP.replace(/\.omp\.json$/, ".json"))); // <run>.omp.json's record, <run>.json
 	let t = join(dir, "no-transcript.jsonl");
 	if (existsSync(join(dir, `cost-${id}`))) {
 		t = join(dir, `t-${id}-${randomUUID()}.jsonl`);
 		writeFileSync(t, `{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":${readFileSync(join(dir, `cost-${id}`), "utf8").trim()}}}}}\n`);
 	}
-	writeFileSync(env.ROUNDHOUSE_OMP, JSON.stringify({ id: `s-${id}`, file: t }));
+	const sid = existsSync(join(dir, `sidecar-id-${id}`)) ? readFileSync(join(dir, `sidecar-id-${id}`), "utf8").trim() : argv.includes("--session-id") ? argv[argv.indexOf("--session-id") + 1] : `s-${id}`;
+	if (!existsSync(join(dir, `no-sidecar-${id}`))) writeFileSync(env.ROUNDHOUSE_OMP, JSON.stringify({ id: sid, file: t }));
 	// A closed tab ends its program (as tern's close does): once closed-<block> exists, or the fixture is gone, the agent
 	// does nothing more, so it never moves the issue, writes exited-<block> or sends pane_exited for a tab nobody has.
 	const open = () => existsSync(dir) && !existsSync(join(dir, `closed-${block}`));

@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, tellAnswer, toolHash, usage } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompSteps, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, tellAnswer, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, lockState, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "../src/core.js";
 import { towerView } from "../src/tower-view.js";
 import { BOARD, checkTimes, dur, inhibitorCommand } from "../src/core.js";
@@ -1847,10 +1847,10 @@ describe("omp usage", () => {
 		writeFileSync(join(d, "s", "A.jsonl"), said(2));
 		writeFileSync(join(d, "s", "Sub", "B.jsonl"), said(0.01));
 		writeFileSync(stats, JSON.stringify({ id: "abc", file }));
-		expect(ompUsage(stats, d)).toEqual({ session: "abc", cost: 3.76, turns: 2 });
+		expect(ompUsage({ ompFile: stats }, d)).toEqual({ session: "abc", cost: 3.76, turns: 2 });
 		writeFileSync(stats, JSON.stringify({ id: "abc", file: join(d, "gone.jsonl") }));
-		expect(ompUsage(stats, d)).toEqual({ session: "abc" });
-		expect(ompUsage(join(d, "missing.json"), d)).toBeNull();
+		expect(ompUsage({ ompFile: stats }, d)).toEqual({ session: "abc" });
+		expect(ompUsage({ ompFile: join(d, "missing.json") }, d)).toBeNull();
 	});
 	test("a sidecar naming a file outside omp's session directory is neither read nor scanned: its cost is unknown", () => {
 		const d = tmp(), sessions = join(d, "sessions"), stats = join(d, "omp.json");
@@ -1863,13 +1863,42 @@ describe("omp usage", () => {
 		try {
 			for (const file of ["/", "..", `${sessions}/..`, `${sessions}/../out.jsonl`, join(d, "out.jsonl"), `${sessions}x/a.jsonl`]) {
 				writeFileSync(stats, JSON.stringify({ id: "abc", file }));
-				expect(ompUsage(stats, sessions)).toEqual({ session: "abc" });
+				expect(ompUsage({ ompFile: stats }, sessions)).toEqual({ session: "abc" });
+				expect(ompUsage({ ompFile: stats, ompSession: "abc" }, sessions)).toEqual({ session: "abc" }); // the run's own id: still not read
 			}
 			expect(glob).not.toHaveBeenCalled();
 		} finally { glob.mockRestore(); }
 		writeFileSync(join(sessions, "s.jsonl"), said(1));
 		writeFileSync(stats, JSON.stringify({ id: "abc", file: join(sessions, "s.jsonl") }));
-		expect(ompUsage(stats, sessions)).toEqual({ session: "abc", cost: 1, turns: 1 }); // inside it, read as before
+		expect(ompUsage({ ompFile: stats }, sessions)).toEqual({ session: "abc", cost: 1, turns: 1 }); // inside it, read as before
+	});
+	// The run's id (rec.ompSession, given to omp as --session-id) is known before the sidecar: a run reports it with no
+	// sidecar yet, and a sidecar another omp wrote (another id) is ignored, so neither its id nor its cost is the run's.
+	// A record from before ompSession takes the sidecar's id.
+	test("a run's own session id stands without a sidecar; a sidecar naming another session is ignored; an old record takes the sidecar's", () => {
+		const d = tmp(), file = join(d, "s.jsonl"), id = "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e";
+		const rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json"), ompSession: id };
+		const call = (i, at) => JSON.stringify({ type: "message", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: i, name: "bash", arguments: { command: "ls" } }], usage: { cost: { total: 1.25 } } } });
+		writeFileSync(file, call("c1", "2026-01-01T00:00:00Z"));
+		// no sidecar yet, a state file already counting
+		writeFileSync(rec.stateFile, JSON.stringify({ state: "working", cost: 1.25 }));
+		for (const usage of [ompUsage(rec, d), runUsage(rec, d)]) expect(usage).toEqual({ session: id });
+		expect(ompSteps(rec, d)).toBeNull();
+		// another omp's sidecar
+		writeFileSync(rec.ompFile, JSON.stringify({ id: "11111111-2222-3333-4444-555555555555", file }));
+		for (const usage of [ompUsage(rec, d), runUsage(rec, d)]) expect(usage).toEqual({ session: id });
+		expect(ompSteps(rec, d)).toBeNull();
+		// its own
+		writeFileSync(rec.ompFile, JSON.stringify({ id, file }));
+		expect(ompUsage(rec, d)).toEqual({ session: id, cost: 1.25, turns: 1 });
+		expect(runUsage(rec, d)).toEqual({ session: id, cost: 1.25 });
+		expect(ompSteps(rec, d)).toMatchObject({ count: 1, current: { name: "bash", target: "ls" } });
+		// an old record: any sidecar is its own, none is no session
+		const old = { ompFile: join(d, "old.json"), stateFile: join(d, "none.json") };
+		expect([ompUsage(old, d), runUsage(old, d), ompSteps(old, d)]).toEqual([null, null, null]);
+		writeFileSync(old.ompFile, JSON.stringify({ id: "s-old", file }));
+		expect(ompUsage(old, d)).toEqual({ session: "s-old", cost: 1.25, turns: 1 });
+		expect(ompSteps(old, d)).toMatchObject({ count: 1 });
 	});
 	test("omp's session directory: PI_CODING_AGENT_SESSION_DIR, else PI_CODING_AGENT_DIR's sessions, else ~/.omp/agent/sessions", () => {
 		expect(ompSessionsDir({ HOME: "/h" })).toBe("/h/.omp/agent/sessions");
@@ -1917,7 +1946,7 @@ describe("omp usage", () => {
 		say(sub, 2);
 		say(main, 1.5);
 		expect(runUsage(rec)).toEqual({ session: "abc", cost: 3.97 });
-		expect(runUsage(rec).cost).toBe(ompUsage(rec.ompFile, d).cost);
+		expect(runUsage(rec).cost).toBe(ompUsage(rec, d).cost);
 	});
 });
 

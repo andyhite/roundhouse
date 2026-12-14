@@ -697,7 +697,8 @@ describe("restart", () => {
 		rmSync(fx.f("hold-show-g1"));
 		expect(await exited(fx, second, "the second loop to finalize and exit")).toBe(0);
 
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0, omp: { session: "s-g1" } }]); // the omp sidecar sat in runs/ across the restart
+		expect(rec.ompSession).toMatch(/^[0-9a-f-]{36}$/);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", runId: rec.runId, exit: 0, omp: { session: rec.ompSession } }]); // the omp sidecar sat in runs/ across the restart
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
@@ -781,14 +782,18 @@ describe("claiming", () => {
 		}
 	}, 90_000);
 
-	test("a launching record whose tab is gone is blocked, visible in the record, and leaves the claim untouched", async () => {
+	// The loop died after saving the record (its omp session id with it) and before the tab: the id stays on the blocked
+	// record, which status names.
+	test("a launching record whose tab is gone is blocked, visible in the record with its omp session id, and leaves the claim untouched", async () => {
 		const fx = await fixture();
+		const sid = "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e";
 		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
 		mkdirSync(runsDir(fx), { recursive: true });
-		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { started: true } })));
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { started: true }, ompSession: sid })));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the block alert", () => loop.out.includes("is blocked"));
-		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked" });
+		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "blocked", ompSession: sid });
+		expect((await cli(fx, ["status"])).out).toContain(`omp ${sid}`);
 		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.status": "building", "work.run": "t1" } });
 		expect(fx.count("kata.log", /\bunassign\b|\bmeta set g1 work\.status\b/)).toBe(0);
 	}, 30_000);
@@ -807,7 +812,8 @@ describe("startup recovery", () => {
 		for (const n of ["x1", "x2", "x3"]) writeFileSync(join(runsDir(fx), `${n}.json`), "{}");
 		const [finName, laterName, heldName] = readdirSync(runsDir(fx)).sort(); // the order the loop will meet them in (loadRecords sorts)
 		const [fin, later, held] = [finName, laterName, heldName].map((n) => n.replace(".json", ""));
-		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true } });
+		// g1's record names its omp session (no sidecar is left); g3's is an older loop's, with none
+		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true }, ...(id === "g1" && { ompSession: "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e" }) });
 		writeFileSync(join(runsDir(fx), finName), JSON.stringify(finalizing(fin, "g1", "Issue one", "tok1")));
 		writeFileSync(join(runsDir(fx), laterName), JSON.stringify(finalizing(later, "g3", "Issue three", "tok3")));
 		writeFileSync(join(runsDir(fx), heldName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", wt: join(fx.repo, ".worktrees/g2") })));
@@ -815,11 +821,13 @@ describe("startup recovery", () => {
 		writeFileSync(fx.f("hold-show-g3"), ""); // and so does the second finalizing record, until the first is in
 		const loop = startLoop(fx, ["--slots", "2"]);
 		await waitFor(fx, "the finalizing record to finish", () => fx.jsonl().some((r) => r.runId === fin));
+		expect(fx.jsonl().find((r) => r.runId === fin).omp).toEqual({ session: "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e" });
 		// The first record's admission ran as it finished, before the test could see it: the second record finishing
 		// brings a whole admission after this mark, still during recovery.
 		const m = fx.mark();
 		rmSync(fx.f("hold-show-g3"));
 		await waitFor(fx, "the second finalizing record to finish", () => fx.jsonl().some((r) => r.runId === later));
+		expect(fx.jsonl().find((r) => r.runId === later).omp).toBeNull();
 		await fx.rounds("admit", 1, m); // a whole admission after the finalized record, refused while recovery runs
 		expect(fx.count("kata.log", /^ready\b/)).toBe(0); // nothing was picked
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);

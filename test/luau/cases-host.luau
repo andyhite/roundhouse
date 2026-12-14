@@ -660,3 +660,21 @@ case("a watcher silent for 3 backstop periods is killed, its exit draws the outa
 	w.say(w.children[2], FIXTURES["host-quiet"])
 	lacks(b.text("main"), "stale", "the block once the new watcher answers")
 end)
+
+case("reopen drops a loop omp's --session-id only when Tern restores that session, and leaves every other command", function(w)
+	w.load("host")
+	local reopen = w.handlers.reopen[1]
+	local id = "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e"
+	local cmd = `omp --model m --config /r/.git/roundhouse/runs/a.config.yml -e /p/omp/one-shot.js -e /p/omp/verify.js --session-id {id}`
+	local kept = "omp --model m --config /r/.git/roundhouse/runs/a.config.yml -e /p/omp/one-shot.js -e /p/omp/verify.js"
+	local own = `/h/.omp/agent/sessions/--r--/2026-12-14T10-00-00-000Z_{id}.jsonl`
+	local ev = function(command: string, session: string, agent: string?): any
+		return { pane = 3, cwd = "/r", shell = "/bin/zsh", agent = agent or "omp", session = session, how = "restore", command = command }
+	end
+	eq(reopen(ev(cmd, own)), kept, "its own session")
+	eq(reopen(ev(`omp --session-id={id} --model m`, own)), "omp --model m", "the = form, mid-command")
+	eq(reopen(ev(`omp '--session-id' '{id}'`, own)), "omp", "a quoted pair")
+	eq(reopen(ev(cmd, "/h/.omp/agent/sessions/--r--/2026-12-14T10-00-00-000Z_11111111-2222-3333-4444-555555555555.jsonl")), nil, "another session: omp refuses it")
+	eq(reopen(ev(kept, own)), nil, "no --session-id")
+	eq(reopen(ev(cmd, `claude:{id}`, "acp")), nil, "a tern acp chat")
+end)

@@ -84,7 +84,8 @@ process.exit(r.code);
 // unknown block, or one relaunched while it waited, prints no JSON and exits 1, as tern's does. close ends the
 // program. `relaunch <block>` is the fixture's own (tern has none): a Tern restart as it meets a running block, which
 // runs its omp again in the same block as tern 0.9.40 does: omp's own arguments, without the `env …`
-// before them or the prompt after, then `--restore` and a session file; it ends the events stream. events writes, from the same files, a
+// before them or the prompt after, then `--restore` and a session file (named after the omp's --session-id, which it drops
+// as the plugin's reopen filter, host/reopen.luau, does for that session); it ends the events stream. events writes, from the same files, a
 // pane_closed line for each closed-<block> and a window's client_connected or client_left as no-window goes or
 // comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
 const fakeTern = `#!/bin/sh
@@ -169,9 +170,10 @@ close)
 relaunch)
 	b=$2; echo $(( $(cat "$FAKE_DIR/gen-$b" 2>/dev/null || echo 0) + 1 )) > "$FAKE_DIR/gen-$b"
 	kill "$(cat "$FAKE_DIR/pid-$b")" 2>/dev/null; rm -f "$FAKE_DIR/exited-$b"
-	# from omp on, each word but the last (the prompt): prev holds a word until the next one comes
-	set --; seen= prev=; while IFS= read -r a; do [ -n "$prev" ] && set -- "$@" "$prev"; prev=; { [ -n "$seen" ] || [ "$a" = omp ]; } && { seen=1; prev=$a; }; done < "$FAKE_DIR/cmd-$b"
-	start "$b" "$(cat "$FAKE_DIR/tabs/$b")" "$@" --restore "$FAKE_DIR/session-$b.jsonl"
+	# from omp on, each word but the last (the prompt): prev holds a word until the next one comes; --session-id and its
+	# value are dropped, the value naming the session file (the plugin's reopen filter)
+	set --; seen= prev= sid= skip=; while IFS= read -r a; do [ -n "$prev" ] && set -- "$@" "$prev"; prev=; [ -n "$skip" ] && { sid=$a; skip=; continue; }; [ -n "$seen" ] && [ "$a" = --session-id ] && { skip=1; continue; }; { [ -n "$seen" ] || [ "$a" = omp ]; } && { seen=1; prev=$a; }; done < "$FAKE_DIR/cmd-$b"
+	start "$b" "$(cat "$FAKE_DIR/tabs/$b")" "$@" --restore "$FAKE_DIR/session-$b\${sid:+_$sid}.jsonl"
 	: > "$FAKE_DIR/restart-tern" ;;
 esac
 exit 0
@@ -222,9 +224,12 @@ if [ "$1" = -p ]; then
 	echo "fake judge is down" >&2
 	exit 1
 fi
+# --session-id: its session's id, written to the sidecar as omp does (else s-<id>); beside --restore omp refuses it (omp 19.x).
 # As Tern restarted it (--restore, no env): the env omp/one-shot.js reads back as it loads (restoredEnv), here through
-# test/fake-omp-env.js, since this omp loads no extension; its issue is then the env's, the last argument being its session.
-case " $* " in *" --restore "*) eval "$(${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-omp-env.js"))} "$@")"; last=$ROUNDHOUSE_ISSUE ;; *) for a; do last=$a; done ;; esac
+# test/fake-omp-env.js, since this omp loads no extension; its issue is then the env's, the last argument being its
+# session, whose file name ends in _<its id>.jsonl.
+sid=; prev=; for a; do [ "$prev" = --session-id ] && sid=$a; prev=$a; done
+case " $* " in *" --restore "*) [ -n "$sid" ] && { echo "--session-id cannot be combined with --continue, --resume, or --restore" >&2; exit 1; }; eval "$(${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-omp-env.js"))} "$@")"; last=$ROUNDHOUSE_ISSUE; for a; do sid=$a; done; sid=\${sid##*_}; sid=\${sid%.jsonl} ;; *) for a; do last=$a; done ;; esac
 # /roundhouse-next <role> <id> [project [rejected]]; restored, last is the issue itself
 id=$(printf '%s\\n' "$last" | awk '{ print (NF > 1 ? $3 : $1) }')
 role=$KATA_AUTHOR
@@ -238,7 +243,7 @@ if [ -e "$FAKE_DIR/cost-$id" ]; then
 	t="$FAKE_DIR/t-$id-$$.jsonl"
 	printf '{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":%s}}}}\\n' "$(cat "$FAKE_DIR/cost-$id")" > "$t"
 fi
-printf '{"id":"s-%s","file":"%s"}' "$id" "$t" > "$ROUNDHOUSE_OMP"
+printf '{"id":"%s","file":"%s"}' "\${sid:-s-$id}" "$t" > "$ROUNDHOUSE_OMP"
 [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"
 i=0
 while [ ! -e "$FAKE_DIR/release-$id" ] && [ -d "$FAKE_DIR" ] && [ $i -lt 600 ]; do [ -e "$FAKE_DIR/exit-$id" ] && exit "$(cat "$FAKE_DIR/exit-$id")"; sleep 0.1; i=$((i + 1)); done

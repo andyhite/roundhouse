@@ -789,8 +789,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
 		// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
 		const project = kataProject(root), sentBack = role === "generator" && shown.issue.metadata?.["work.status_before"] === "rejected";
+		// The run's omp session id, fresh for every launch and on the record before omp can run (rec.ompSession): status and
+		// log.jsonl name it before (or without) the sidecar, and only a sidecar with this id counts (core ompUsage). A Tern
+		// restart keeps omp's arguments, and omp refuses --session-id beside --restore: the plugin's reopen filter
+		// (host/reopen.luau) drops it when the session Tern restores is this one.
+		rec.ompSession = randomUUID();
 		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
+			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;

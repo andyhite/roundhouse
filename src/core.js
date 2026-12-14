@@ -2368,7 +2368,7 @@ export async function finalize(ctx, rec) {
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: rec.ompFile ? ompUsage(rec.ompFile, ctx.sessions) : null };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: ompUsage(rec, ctx.sessions) };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);
@@ -2380,16 +2380,24 @@ export async function finalize(ctx, rec) {
 }
 
 // ── omp usage ───────────────────────────────────────────────────────────────────────────────
-// omp/one-shot.js writes {id, file} for the run's omp session. cost (USD) includes its subagents,
+// The loop starts each run's omp with `--session-id <rec.ompSession>` (a UUID saved before the spawn), so the run's
+// session id is known before omp reports anything. omp/one-shot.js then writes {id, file} of its session to the run's
+// sidecar (rec.ompFile); a sidecar counts only when its id is the run's (one from another omp is ignored: an unknown
+// cost). A record from before ompSession takes the sidecar's id, as it always did. cost (USD) includes its subagents,
 // whose transcripts live under <file minus .jsonl>/; turns are the main agent's. A transcript that
 // can't be read leaves only the session id: an unknown cost, never a low one. Any session writes the sidecar,
 // so a file outside omp's session directory (ompSessionsDir) isn't read or scanned: an unknown cost too.
 // omp's agent folder (user-level prompts, sessions): $PI_CODING_AGENT_DIR when absolute (omp ignores a relative one), else ~/.omp/agent.
 export const ompAgentDir = (env = process.env) => isAbsolute(env.PI_CODING_AGENT_DIR ?? "") ? env.PI_CODING_AGENT_DIR : join(env.HOME || homedir(), ".omp/agent");
 export const ompSessionsDir = (env = process.env) => resolve(env.PI_CODING_AGENT_SESSION_DIR || join(ompAgentDir(env), "sessions"));
-export function ompUsage(statsFile, sessions = ompSessionsDir()) {
-	const s = readJsonSafe(statsFile, null);
-	if (!s?.id) return null;
+function ompSidecar(rec) {
+	const s = rec.ompFile ? readJsonSafe(rec.ompFile, null) : null;
+	return s?.id && (!rec.ompSession || s.id === rec.ompSession) ? s : null;
+}
+const knownSession = (rec) => (rec.ompSession ? { session: rec.ompSession } : null);
+export function ompUsage(rec, sessions = ompSessionsDir()) {
+	const s = ompSidecar(rec);
+	if (!s) return knownSession(rec);
 	const file = resolve(String(s.file));
 	if (!file.endsWith(".jsonl") || !file.startsWith(sessions + sep)) return { session: s.id };
 	const dir = file.replace(/\.jsonl$/, "");
@@ -2415,18 +2423,17 @@ export function ompUsage(statsFile, sessions = ompSessionsDir()) {
 // a missing or torn file) falls back to its transcripts. Finalize still measures with ompUsage, so log.jsonl
 // holds the transcripts' figure.
 export function runUsage(rec, sessions) {
-	if (!rec.ompFile) return null;
+	const s = ompSidecar(rec);
+	if (!s) return knownSession(rec);
 	const cost = readReported(rec.stateFile)?.cost;
-	if (typeof cost !== "number") return ompUsage(rec.ompFile, sessions);
-	const s = readJsonSafe(rec.ompFile, null);
-	return s?.id ? { session: s.id, cost: Math.round(cost * 100) / 100 } : null;
+	return typeof cost === "number" ? { session: s.id, cost: Math.round(cost * 100) / 100 } : ompUsage(rec, sessions);
 }
 
 // A run's tool steps, read from its omp transcript (the main agent's: a subagent's calls are in its own file under
 // <file minus .jsonl>/): { count, current, recent }. count: every tool call made; current: the call with no result yet
 // ({ name, target, at (epoch ms) }, the newest), else null; recent: the last STEPS finished calls, newest first, each
 // { name, target, ok, note (why it failed: "exit 101", "2 failed", else the result's first line; null when ok), ms }.
-// null when there is no transcript to read (no sidecar yet, a file outside omp's session directory, missing or
+// null when there is no transcript to read (no sidecar yet or not the run's, a file outside omp's session directory, missing or
 // unreadable): none, never an empty list that reads as "did nothing". A transcript with no call yet is count 0.
 // ponytail: reads the whole file each poll (only lines that mention a tool are parsed); an offset cache if transcripts get big.
 export const STEPS = 5;
@@ -2441,9 +2448,9 @@ const stepNote = (m) => {
 	const n = /(\d+)\s+fail(?:ed|ures?)?\b/i.exec(text);
 	return n ? `${n[1]} failed` : text.split("\n").find((l) => l.trim())?.trim().slice(0, 60) ?? "failed";
 };
-export function ompSteps(statsFile, sessions = ompSessionsDir()) {
-	const s = readJsonSafe(statsFile, null);
-	if (!s?.id) return null;
+export function ompSteps(rec, sessions = ompSessionsDir()) {
+	const s = ompSidecar(rec);
+	if (!s) return null;
 	const file = resolve(String(s.file));
 	if (!file.endsWith(".jsonl") || !file.startsWith(sessions + sep)) return null;
 	let text;

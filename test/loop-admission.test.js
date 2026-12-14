@@ -380,6 +380,38 @@ describe("worker model", () => {
 		expect(out).not.toContain("omp default");
 	}, 60_000);
 
+	test("each launch passes omp a fresh lowercase UUID as --session-id, on its record before omp starts; status and history name it with no sidecar, and a sidecar naming another session counts for nothing", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // g2 doesn't wait for g1
+		writeFileSync(fx.f("no-sidecar-g1"), ""); // g1's omp hasn't written its sidecar (and never does)
+		writeFileSync(fx.f("cost-g2"), "2.5");
+		writeFileSync(fx.f("sidecar-id-g2"), "11111111-2222-3333-4444-555555555555"); // g2's sidecar is another omp's
+		const loop = startLoop(fx, ["--slots", "2"]);
+		await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+		const sessionOf = (id) => { const argv = fx.lines(`omp-${id}.argv`); return argv[argv.indexOf("--session-id") + 1]; };
+		const ids = { g1: sessionOf("g1"), g2: sessionOf("g2") };
+		for (const [id, sid] of Object.entries(ids)) {
+			expect(sid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+			expect(JSON.parse(readFileSync(fx.f(`omp-${id}.record`), "utf8"))).toMatchObject({ id, ompSession: sid, launch: { started: true } });
+		}
+		expect(ids.g1).not.toBe(ids.g2);
+		const active = (await status(fx)).active;
+		for (const id of ["g1", "g2"]) expect(active.find((r) => r.id === id).omp).toEqual({ session: ids[id] });
+		const shown = (await cli(fx, ["status"])).out;
+		for (const sid of Object.values(ids)) expect(shown).toContain(`omp ${sid}`);
+		fx.release();
+		fx.release("g2");
+		await waitFor(fx, "both generators to finish", () => ["g1", "g2"].every((id) => fx.jsonl().some((r) => r.id === id)));
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		const logged = fx.jsonl();
+		for (const id of ["g1", "g2"]) expect(logged.find((r) => r.id === id && r.role === "generator").omp).toEqual({ session: ids[id] }); // g2: no cost, not the other omp's
+		expect(new Set(logged.map((r) => r.omp.session)).size).toBe(logged.length); // an evaluator after them: an id of its own
+		const history = (await cli(fx, ["history"])).out;
+		for (const sid of Object.values(ids)) expect(history).toContain(`omp ${sid}`);
+	}, 60_000);
+
 	test("when omp's roles can't be read the session still launches, recorded with its role and no model, shown as @default", async () => {
 		const fx = await fixture({}); // no model-roles.json: the fake omp's `config get` fails
 		const loop = startLoop(fx);

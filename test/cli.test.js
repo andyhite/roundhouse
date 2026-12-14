@@ -579,13 +579,20 @@ test.skipIf(process.platform === "win32")("a value with spaces, quotes, = and no
 
 // ── a session across restarts of Tern ───────────────────────────────────────────────────────
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
-// arguments and --restore, without the env or the prompt. The loop adopts it: the session goes on there,
-// managed again (the env omp/one-shot.js reads back), the loop starts no other omp, and the run's status is what that omp
+// arguments and --restore, without the env or the prompt; the --session-id the loop started it with is dropped (the
+// plugin's reopen filter: omp refuses it beside --restore) and names the session restored. The loop adopts it: the session goes on there,
+// managed again (the env omp/one-shot.js reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
 // exits with. (A restarted loop adopting a session's tab is in-process: test/loop-*.test.js.)
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH
-	// The relaunched omp's own arguments, as Tern runs them: the first omp's from `omp` on, its prompt dropped, then --restore.
-	const relaunched = (fx, argv) => expect(fx.lines("omp-g1.argv")).toEqual([...argv.slice(0, -1), "--restore", fx.f("session-101.jsonl")]);
+	const sessionOf = (argv) => argv[argv.indexOf("--session-id") + 1];
+	// The relaunched omp's own arguments, as Tern runs them: the first omp's from `omp` on, its prompt and --session-id
+	// dropped, then --restore and that session's file.
+	const relaunched = (fx, argv) => {
+		const sid = sessionOf(argv), at = argv.indexOf("--session-id");
+		expect(sid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		expect(fx.lines("omp-g1.argv")).toEqual([...argv.slice(0, at), ...argv.slice(at + 2, -1), "--restore", fx.f(`session-101_${sid}.jsonl`)]);
+	};
 	const relaunch = async (fx) => expect((await runCommand(["tern", "relaunch", "101"], { env: fx.env })).code).toBe(0);
 	// The loop's nth `tern wait` on g1's tab, logged once that wait has found the tab's program (the fake tern's
 	// generation): a kill or relaunch before the first would leave that loop no wait on the old omp at all.
@@ -601,9 +608,9 @@ describe("a session across restarts", () => {
 		return { env, argv };
 	}
 	const pickedUp = (fx, loop) => waitFor(fx, "the next loop to pick g1 up", () => loop.out.includes("picked up from the last run"));
-	// g1's run, finalized once with that status: launched once, its claim released, no record left.
-	function finalizedWith(fx, exit) {
-		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit }]);
+	// g1's run, finalized once with that status and the first omp's session id: launched once, its claim released, no record left.
+	function finalizedWith(fx, exit, first) {
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit, omp: { session: sessionOf(first.argv) } }]);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.records()).toEqual([]);
@@ -624,7 +631,7 @@ describe("a session across restarts", () => {
 		await pickedUp(fx, loop);
 		writeFileSync(fx.f("exit-g1"), "5");
 		expect(await exited(fx, loop, "the loop to finalize g1 and drain")).toBe(0);
-		finalizedWith(fx, 5);
+		finalizedWith(fx, 5, first);
 	}, 60_000);
 
 	// process: a real `tern relaunch` kills the old omp process under a running real loop, whose `tern wait` child ends with it and is asked again
@@ -643,7 +650,7 @@ describe("a session across restarts", () => {
 		expect(fx.jsonl()).toEqual([]);
 		writeFileSync(fx.f("exit-g1"), "5");
 		expect(await exited(fx, loop, "the loop to finalize g1 and drain")).toBe(0);
-		finalizedWith(fx, 5);
+		finalizedWith(fx, 5, first);
 	}, 60_000);
 });
 
