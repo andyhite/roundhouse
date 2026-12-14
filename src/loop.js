@@ -760,12 +760,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
 		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
 		// omp/one-shot.js's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
-		// would drop it. bash.reapBackground: omp ends the `&` jobs the session's bash tool started when the session ends
-		// (omp's default, set here so a user's own config can't turn it off for a managed session). JSON is YAML, which
+		// would drop it. No bash setting: omp 19.4.10 removed bash.reapBackground, and what an interactive omp (as the tab
+		// runs it) does with the bash tool's background jobs at its end is its own (docs/files.md). JSON is YAML, which
 		// --config overlays are. The overlay is the run's own, so its path names the run.
 		const askTimeout = config.ask.timeoutSeconds;
 		rec.configFile = join(records.dir, `${rec.runId}.config.yml`);
-		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, bash: { reapBackground: true }, power: { sleepPrevention: config.keepAwake } }));
+		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: config.keepAwake } }));
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
 		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
