@@ -7,16 +7,50 @@
 --   session's issue id and title, its project, role and state) and Projects (each one's name, busy/slots · state and its
 --   needs-you count), each list's left-out rows as "N more in the dashboard". An item with a tab has a second button
 --   that opens its dashboard selection instead. No summary: an empty state; no project listed: another.
--- - Keys: every row is a button (Tab, ↵ and Space as ever); ↑/↓, Home and End move between rows.
+-- - Keys: every row is a button (Tab, ↵ and Space as ever); ↑/↓, Home and End move between rows. A row's actions also
+--   have keys of their own, labelled (ui.shortcut), so the command palette and Keyboard settings list them, with their
+--   keys, only while focus is in that row: t Show tab on a row whose item has a tab, d Show in the dashboard on every row.
+--   Either, chosen or pressed, sends what the row's own buttons send; outside the rows nothing is claimed.
 local kit = tern.kit
 
 local view = kit.view()
 local rows: { string } = {} -- the rows' keys in the order drawn, for ↑/↓
 local at: string? = nil -- the focused row's key
+local CATEGORY = "Roundhouse"
+-- Each row's labelled keys, { [row key]: { [chord]: { action, label } } }: as this pass wants them, and as last claimed.
+local wanted: { [string]: { [string]: { string } } } = {}
+local claimed: { [string]: { [string]: { string } } } = {}
 
--- A row: a button that sends `open <target>`; its first line `head` parts, its second `sub` (muted).
+-- Claims the row's keys as wanted, releases those it no longer has; a row gone took its claims with it.
+local function claim(ui: PaneUI)
+	for key, keys in wanted do
+		local had = claimed[key] or {}
+		for chord, k in keys do
+			local h = had[chord]
+			if not h or h[1] ~= k[1] or h[2] ~= k[2] then
+				ui.shortcut(key, chord, k[1], { label = k[2], category = CATEGORY })
+			end
+		end
+		for chord in had do
+			if not keys[chord] then
+				ui.shortcut(key, chord, "")
+			end
+		end
+	end
+	claimed, wanted = wanted, {}
+end
+
+-- A row: a button that sends `open <target>`; its first line `head` parts, its second `sub` (muted). dash: the item's
+-- id when it has a tab (its row's button shows the tab, a second one its dashboard selection).
 local function row(list: any, key: string, target: string, head: { { any } }, sub: string, dash: string?)
-	local r = kit.el(list, key, "div", { class = "rhs-row" })
+	local r = kit.el(list, key, "div", { class = "rhs-row", on = {
+		shortcut = function(ui: PaneUI, ev: PaneEvent)
+			ui.send(ev.key, "open", ev.value)
+		end,
+	} })
+	wanted[r.key] = if dash
+		then { t = { target, "Show tab" }, d = { "dash " .. dash, "Show in the dashboard" } }
+		else { d = { target, "Show in the dashboard" } }
 	local b = kit.el(r, "go", "button", {
 		class = "rhs-go",
 		type = "button",
@@ -157,6 +191,7 @@ local function render(ui: PaneUI, model: any)
 	view.render(ui, "", nil, function(root)
 		draw(root, model)
 	end)
+	claim(ui)
 	if at and not table.find(rows, at) then
 		at = nil -- its row is gone: ↑/↓ start again from the ends
 	end
@@ -170,5 +205,6 @@ return {
 	end,
 	unmount = function(_ui: PaneUI)
 		view.reset()
+		claimed = {}
 	end,
 }

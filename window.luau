@@ -7,6 +7,8 @@
 --   `tower`'s waiting entries with input "ask") and Next waiting agent
 --   (ctrl+alt+shift+n), the latter listed while any loop session's agent waits for input (an approval or dialog too),
 --   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one after the focused pane in kv `tower`'s waiting), cycling through the waiting ones;
+--   and, only while the focused pane is a Roundhouse block whose selection they act on, Show tab, Evidence, Open issue
+--   and Retry: that block's own buttons' actions (see ACTIONS below);
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
@@ -346,6 +348,50 @@ tern.command({
 		end)
 	end,
 })
+
+-- The focused Roundhouse block's selection actions (host/selection.luau's ACTIONS: the same ids and labels): each listed
+-- in the palette and Keyboard settings only while the focused pane is a roundhouse.loops block whose selection it acts on
+-- (kv `actions`, which each block writes as it draws), and run there as its button's event (the block checks it again).
+-- No default chord: in the block their keys (↵, e, i, r) are its own, so a palette choice and a key press each run it
+-- once, and nothing is claimed outside it; a chord bound in Keyboard settings runs the command.
+local ACTIONS = {
+	{ id = "show-tab", label = "Show tab" },
+	{ id = "open-evidence", label = "Evidence" },
+	{ id = "open-issue", label = "Open issue" },
+	{ id = "retry", label = "Retry" },
+}
+
+-- The focused pane, when it's a Roundhouse block, and the actions it says act on its selection now.
+local function focusedActions(cx: WindowCx): (number?, { string })
+	local f = cx.session:focused()
+	local p = f and cx.session:pane(f)
+	if not (f and p and p.block == "roundhouse.loops") then
+		return nil, {}
+	end
+	local all = get("actions")
+	local ids = if type(all) == "table" then all[tostring(f)] else nil
+	return f, if type(ids) == "table" then ids else {}
+end
+
+for _, a in ACTIONS do
+	tern.command({
+		id = a.id,
+		title = "Roundhouse: " .. a.label,
+		icon = "repeat",
+		available = function(cx: WindowCx): boolean
+			local _, ids = focusedActions(cx)
+			return table.find(ids, a.id) ~= nil
+		end,
+		run = function(cx)
+			local pane, ids = focusedActions(cx)
+			if pane and table.find(ids, a.id) then
+				pcall(cx.session.event, cx.session, pane, { ev = "action", act = "palette", value = a.id })
+			else
+				cx:toast("info", `{a.label} isn't available here`, "It acts on the selection of a focused Roundhouse block")
+			end
+		end,
+	})
+end
 
 tern.route.link(function(req, cx)
 	local url = string.match(req.url, "^roundhouse://browse/(https?://.+)$")

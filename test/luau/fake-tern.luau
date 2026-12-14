@@ -732,6 +732,7 @@ function M.world(sources: any)
 		files = {} :: { [string]: string }, -- tern.fs.read / write: path -> its text
 		fileReads = {} :: { string }, -- every tern.fs.read's path
 		fsReadOnly = false, -- tern.fs.write raises while true
+		paneInfo = {} :: { [number]: any }, -- cx.session:pane of a pane no block of this plugin is open in (an open one's: its block)
 		noBlock = false, -- cx:new_block finds no plugin that defines the kind (returns nil)
 	}
 	local queue: { any } = {}
@@ -890,7 +891,10 @@ function M.world(sources: any)
 	-- ev, value?) a bound event as Tern delivers it (the program's `event`, whose ui.send reaches the mount's `event`;
 	-- without one, the event itself), m.click(key) the click, m.focus(key) focus moving there (a bound `focus` event),
 	-- m.press(chord) a key pressed where focus is: the nearest node at or above it that claims the chord (ui.shortcut)
-	-- hears it as a `shortcut`, false when none does. A ui.focus the program asks for moves m.focused once its hook
+	-- hears it as a `shortcut`, false when none does. m.palette() is what the command palette and Keyboard settings list
+	-- from the instance now: each labelled chord at or above focus that no inner node claims, { label, category, chord },
+	-- by label (none without focus here); m.choose(label) chooses one there, sending what its chord's press sends.
+	-- A ui.focus the program asks for moves m.focused once its hook
 	-- returns. w.dismiss(id) is Escape: the instance ends and `closed` hears "dismissed". A PaneUI member the fake
 	-- lacks raises, naming it. The entry's own `tern` holds only `kit` (makeKit).
 	local SLOTS = { "sidebar.panel", "statusbar.widget", "statusbar.popover", "overlay.modal", "context.menu", "inline.lens" }
@@ -917,7 +921,7 @@ function M.world(sources: any)
 		if w.mounts[id] then -- a mount again replaces the instance
 			endInstance(w.mounts[id])
 		end
-		local nodes: { [string]: any } = { [""] = { key = "", keys = {}, children = {} } }
+		local nodes: { [string]: any } = { [""] = { key = "", keys = {}, labels = {}, children = {} } }
 		local m: any = { id = id, spec = spec, slot = spec.slot, entry = name, model = spec.model, sent = {} }
 		local inEvent = false
 		local function at(key: string): any
@@ -937,7 +941,7 @@ function M.world(sources: any)
 			el = function(key: string, parent: string, tag: string)
 				local p = at(parent)
 				M.yes(nodes[key] == nil, `PaneUI.el: {key} exists`)
-				local n = { key = key, parent = parent, tag = tag, text = "", classes = "", attrs = {}, binds = {}, keys = {}, children = {} }
+				local n = { key = key, parent = parent, tag = tag, text = "", classes = "", attrs = {}, binds = {}, keys = {}, labels = {}, children = {} }
 				nodes[key] = n
 				table.insert(p.children, n)
 			end,
@@ -972,8 +976,14 @@ function M.world(sources: any)
 			icon = function(key: string, name: string)
 				at(key).icon = name
 			end,
-			shortcut = function(key: string, chord: string, action: string?, _opts: any?)
-				at(key).keys[chord] = if action == "" then nil else action
+			shortcut = function(key: string, chord: string, action: string?, opts: any?)
+				M.yes(chord ~= "tab" and chord ~= "shift+tab", "PaneUI.shortcut: Tab is never claimable")
+				local label, category = opts and opts.label, opts and opts.category
+				M.yes(label == nil or (type(label) == "string" and #label <= 128), "PaneUI.shortcut: a label is at most 128 bytes")
+				M.yes(category == nil or (type(category) == "string" and #category <= 64), "PaneUI.shortcut: a category is at most 64 bytes")
+				local n = at(key)
+				n.keys[chord] = if action == "" or action == nil then nil else action
+				n.labels[chord] = if n.keys[chord] and label then { label = label, category = category } else nil
 			end,
 			focus = function(key: string)
 				at(key)
@@ -1046,6 +1056,35 @@ function M.world(sources: any)
 				n = nodes[n.parent]
 			end
 			return false
+		end
+		function m.palette(): { any }
+			local out, seen = {}, {}
+			local n = m.focused and nodes[m.focused]
+			while n do
+				for chord in n.keys do
+					if not seen[chord] then
+						seen[chord] = true
+						local l = n.labels[chord]
+						if l then
+							table.insert(out, { label = l.label, category = l.category or "", chord = chord, node = n.key })
+						end
+					end
+				end
+				n = nodes[n.parent]
+			end
+			table.sort(out, function(a, b)
+				return a.label < b.label
+			end)
+			return out
+		end
+		function m.choose(label: string)
+			for _, p in m.palette() do
+				if p.label == label then
+					deliver(p.node, "shortcut", nodes[p.node].keys[p.chord])
+					return
+				end
+			end
+			error(`the palette lists no {label} here`)
 		end
 		m.program = load(strict({ kit = M.kit() }, "tern (UI entry)"))
 		w.mounts[id] = m
@@ -1151,6 +1190,12 @@ function M.world(sources: any)
 			end,
 			event = function(_self: any, pane: number, ev: any)
 				table.insert(w.events, { pane = pane, ev = ev })
+			end,
+			pane = function(_self: any, pane: number): any?
+				if table.find(w.panes, pane) then
+					return { pane = pane, block = "roundhouse.loops" }
+				end
+				return w.paneInfo[pane]
 			end,
 			focused = function(_self: any): number?
 				return w.focused

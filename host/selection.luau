@@ -959,6 +959,86 @@ local function rowKey(state: any, cx: BlockCx, k: string): boolean
 	return true
 end
 
+-- The selection's actions the command palette and Keyboard settings list: window.luau's commands of the same ids (the
+-- row menus' names, towerView's menuKeys) and labels. Each is its button's label, keys and click event, so a button, its
+-- key and a palette choice run one dispatch; `can` is when it acts on the block as it stands now. None does while an
+-- overlay (settings, Add project, Set up) or a confirm modal holds the keys: the palette keeps that modal scope.
+local ACTIONS: { any } = {
+	{ id = "show-tab", label = "Show tab", keys = { "enter" }, act = "reveal", can = function(state: any): boolean
+		local t = target(state)
+		return t ~= nil and t.pane ~= nil
+	end },
+	{ id = "open-evidence", label = "Evidence", keys = { "e" }, act = "evidence", can = function(state: any): boolean
+		local t = target(state)
+		return t ~= nil and t.hasEvidence == true
+	end },
+	{ id = "open-issue", label = "Open issue", keys = { "i" }, act = "issue", can = function(state: any): boolean
+		return target(state) ~= nil
+	end },
+	{ id = "retry", label = "Retry", keys = { "r" }, act = "retry", can = function(state: any): boolean
+		return state.error ~= nil
+	end },
+}
+local function actionOf(id: any): any
+	for _, a in ACTIONS do
+		if a.id == id then
+			return a
+		end
+	end
+	return nil
+end
+
+-- The ids of the actions that act on the block now, in ACTIONS' order.
+local function actionsOf(state: any): { string }
+	local ids = {}
+	if state.settings or state.dialog or state.confirm then
+		return ids
+	end
+	for _, a in ACTIONS do
+		if a.can(state) then
+			table.insert(ids, a.id)
+		end
+	end
+	return ids
+end
+
+-- The palette's action id, while it still acts on the block (a stale one, the selection moved or a modal opened since
+-- the palette listed it, gives nil).
+local function paletteAction(state: any, id: any): any
+	return if table.find(actionsOf(state), id) then actionOf(id) else nil
+end
+
+-- Action id's button: its label, keys and click event, with props (key, size, variant, …).
+local function actionButton(id: string, props: { [string]: any }): any
+	local a = actionOf(id)
+	local p = table.clone(props)
+	p.keys, p.actions = a.keys, { click = a.act }
+	return tern.ui.button(a.label, p)
+end
+
+-- tern.kv ACTIONS_KV, { [pane]: ids }: what each open block's actionsOf is, for window.luau's commands' `available`.
+-- Each block writes its own entry as it draws, only when it changed; a closed block's goes (dropActions).
+local ACTIONS_KV = "actions"
+local sharedActions: { [string]: string } = {}
+local function writeActions(pane: string, ids: { string }?)
+	local text = if ids then table.concat(ids, " ") else nil
+	if sharedActions[pane] == text then
+		return
+	end
+	local ok, map = pcall(tern.kv.get, ACTIONS_KV)
+	local all = if ok and type(map) == "table" then map else {}
+	all[pane] = if ids and #ids > 0 then ids else nil
+	if pcall(tern.kv.set, ACTIONS_KV, all) then -- one that fails is tried again on the next draw
+		sharedActions[pane] = text
+	end
+end
+local function shareActions(state: any, cx: BlockCx)
+	writeActions(tostring(cx.pane), actionsOf(state))
+end
+local function dropActions(pane: number)
+	writeActions(tostring(pane), nil)
+end
+
 H.picked = picked
 H.nudge = nudge
 H.answering = answering
@@ -1007,3 +1087,8 @@ H.evidence = evidence
 H.openIssue = openIssue
 H.agent = agent
 H.rowKey = rowKey
+H.actionsOf = actionsOf
+H.paletteAction = paletteAction
+H.actionButton = actionButton
+H.shareActions = shareActions
+H.dropActions = dropActions

@@ -127,6 +127,8 @@ It shows, with the dashboard closed or open:
 
 Each list shows its first 20 rows and says how many more the dashboard has. A click (or ↵ or Space) on a session, or on an agent waiting in its tab, shows that tab, switching Tern session if needed; the button at its right opens the dashboard on it instead. A question, a proposal or a blocked run opens the dashboard's Needs you with that item selected, and a project opens its page; with no dashboard open, one opens. **Dashboard** opens its Overview. ↑ and ↓ move between rows, Home and End to the first and last.
 
+While focus is in a row, its own keys also work, and the command palette and Keyboard settings list them under Roundhouse: `t` **Show tab** on a row whose item has a tab (as a click on it), `d` **Show in the dashboard** on every row (as the button at its right; on an item without a tab or a project, as a click). Choosing one there does exactly what its key does. Outside the rows they claim nothing and aren't listed.
+
 The sidebar starts no process and polls nothing of its own: the roundhouse plugin writes a summary of what its one `roundhouse tower --watch` reports (`sidebar.json` in its plugin data folder) on every refresh and every 10 s, and each window reads that one file every 2 s. A summary that stops being written (Tern quit, roundhouse unloaded) stays drawn, badged `not updated for <age>`; with none (roundhouse isn't installed, or hasn't started yet) it says it isn't connected. A click on something the summary no longer lists says so and opens nothing. The file is read on the window's own machine, so the sidebar shows the loops of a Tern running there.
 
 ## Settings
@@ -165,6 +167,7 @@ Typing with no field open searches: the rows whose name or description holds it,
 | Roundhouse: Stop all | | Stop all's modal (Stop now, Let them finish, Cancel), in the block |
 | Roundhouse: Restart all | | Restart all, in the block |
 | Roundhouse: Toggle sidebar | | Show or hide [the sidebar](#the-sidebar) (its own package) |
+| Roundhouse: Show tab, Evidence, Open issue, Retry | | The focused Roundhouse block's own button of that name, on its selection (Retry: its error card's). Each is listed only while a Roundhouse block is the focused pane and the action acts there (Show tab: the selection has a tab; Evidence: an evidence folder; Retry: a failed refresh shows), and none while its settings, an overlay or a confirm modal is open; a choice made just as that changed does nothing and says so. They have no key of their own: in the block their keys (↵, `e`, `i`, `r`) are its own, so a palette choice and a key press each run the action once. Bind one in Keyboard settings to run it from anywhere in the block |
 
 A window has one Roundhouse block. Every command above that names the block shows the open one (switching Tern session if needed) and acts there, or opens one when none is shown, which acts once its first answer is in. Closing it stops no loop: the plugin's host runs them, whatever blocks are open.
 

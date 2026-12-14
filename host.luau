@@ -91,6 +91,9 @@
 -- roundhouse://browse/<url>, which window.luau claims. Needs you's items and Feed rows name each issue by its title, its id after it.
 -- A right-click on a row offers towerView's menu for it (the actions that can run
 -- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
+-- Show tab, Evidence, Open issue and Retry are palette commands too (window.luau): each block writes which act on it now
+-- to tern.kv `actions` as it draws (selection.luau's ACTIONS, which its buttons draw from), and a command sends the
+-- block `palette` with the id, run as that button's event only while it still acts there.
 --
 -- Selecting an issue waiting on you in Needs you shows, beside the list, the session's message and a reply field, focused.
 -- Keys typed while one is selected edit its draft at its caret, which a click places; typing over Tern's own selection

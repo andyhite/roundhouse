@@ -720,12 +720,12 @@ function Issues.sheet(state: any): ({ any }?, any)
 	end
 	local buttons = {}
 	if Issues.session(state, r.issue) then
-		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", keys = { "enter" }, actions = { click = "reveal" } }))
+		table.insert(buttons, H.actionButton("show-tab", { key = "reveal" }))
 	end
 	if r.evidence then
-		table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", variant = "quiet", keys = { "e" }, actions = { click = "evidence" } }))
+		table.insert(buttons, H.actionButton("open-evidence", { key = "evidence", variant = "quiet" }))
 	end
-	table.insert(buttons, tern.ui.button("Open issue", { key = "issue", keys = { "i" }, actions = { click = "issue" } }))
+	table.insert(buttons, H.actionButton("open-issue", { key = "issue" }))
 	return body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, buttons)
 end
 

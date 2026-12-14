@@ -172,6 +172,7 @@ local function publish(at: number)
 			cx:render()
 		else
 			blocks[cx] = nil
+			H.dropActions(cx.pane) -- the window's commands no longer act on it
 		end
 	end
 end

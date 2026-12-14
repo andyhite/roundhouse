@@ -304,7 +304,7 @@ tern.block.define("loops", {
 		if state.error then
 			local key = if any then "error" else state.view
 			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops") }, {
-				tern.ui.button("Retry", { key = "end", keys = { "r" }, actions = { click = "retry" } }),
+				H.actionButton("retry", { key = "end" }),
 				tern.ui.code(state.error),
 			}, { key = key, tone = "error", ["end"] = `{PAGE}.{key}.end` }))
 		end
@@ -422,9 +422,20 @@ tern.block.define("loops", {
 		end
 		state.wantFocus = nil
 		local bar = statusBar(state)
+		H.shareActions(state, cx)
 		return { main = main, dock = if bar then tern.ui.col({ bar }) else nil, layer = layer }
 	end,
 	event = function(state: any, ev: UiEvent, cx: BlockCx)
+		if ev.ev == "action" and ev.act == "palette" then
+			-- a palette command (window.luau's, or a chord bound to it in Keyboard settings): the event its button sends,
+			-- while it still acts on the block; a stale one (the selection moved, a modal opened since) runs nothing
+			local a = H.paletteAction(state, ev.value)
+			if not a then
+				cx:toast("info", "That action isn't available here now")
+				return
+			end
+			ev = { ev = "action", act = a.act } :: any
+		end
 		if state.settings then
 			settingsEvent(state, ev, cx)
 		elseif ev.ev == "action" and ev.act == "settings" then

@@ -224,10 +224,10 @@ local function detailCard(state: any, asking: any): any
 	-- the action row under the head, as in every card: Show tab, then Evidence and Open issue
 	local buttons = {}
 	if t.pane then
-		table.insert(buttons, tern.ui.button("Show tab", { key = "reveal", size = "sm", keys = { "enter" }, actions = { click = "reveal" } }))
+		table.insert(buttons, H.actionButton("show-tab", { key = "reveal", size = "sm" }))
 	end
-	table.insert(buttons, tern.ui.button("Evidence", { key = "evidence", size = "sm", keys = { "e" }, actions = { click = "evidence" } }))
-	table.insert(buttons, tern.ui.button("Open issue", { key = "issue", size = "sm", keys = { "i" }, actions = { click = "issue" } }))
+	table.insert(buttons, H.actionButton("open-evidence", { key = "evidence", size = "sm" }))
+	table.insert(buttons, H.actionButton("open-issue", { key = "issue", size = "sm" }))
 	local body = { tern.ui.node("row", { key = "actions", gap = "sm" }, buttons) }
 	if t.unblock then -- an issue waiting on your reply: an agent to walk you through it, or all of its project's (a row of
 		-- their own: the inspector's 56 columns don't hold them beside the others)
@@ -329,7 +329,7 @@ local function sessionSheet(state: any, asking: any): any
 	end
 	historyNodes(d, body)
 	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {
-		tern.ui.button("Evidence", { key = "evidence", variant = "quiet", keys = { "e" }, actions = { click = "evidence" } }),
+		H.actionButton("open-evidence", { key = "evidence", variant = "quiet" }),
 		tern.ui.button("Stop session", { key = "stop-session", icon = "stop", variant = "danger", disabled = if live then nil else "Its tab isn't open", actions = { click = "stop-session" } }),
 		tern.ui.button("Open tab", { key = "reveal", variant = if primary(state) == "sheet" then "primary" else "default", keys = { "enter" },
 			disabled = if live then nil else "Its tab isn't open", actions = { click = "reveal" } }),
