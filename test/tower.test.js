@@ -1051,7 +1051,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		["State", [{ t: "running", s: "success" }], "head"], ["Role", [{ t: "generator" }], "head"], ["Model", [{ t: "claude-opus-5-5:high", s: "code" }], "head"], ["Project", [{ t: "alpha" }], "head"], ["Started", [{ t: "3m ago", s: "mono" }], "tile"],
 		["Cost", [{ t: "unknown", s: "muted" }], "tile"], ["Worktree", [{ t: join(a.dir, ".worktrees/a1"), s: "path" }], "kv"],
 		["Issue spend", [{ t: "$0.00 completed, unknown (1 cost unknown) active" }], "kv"],
-	] });
+	], live: [] }); // a running session whose omp hasn't reported its context or subagents: neither part
 	expect(agent).toEqual({ name: "a1", task: "Running", status: "running", badges: [{ text: "generator", tone: "info" }] });
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
 	expect(stats.age).toBeLessThan(4 * 60_000);
