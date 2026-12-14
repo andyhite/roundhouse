@@ -2882,20 +2882,27 @@ export function clashReason({ linked, mineFiles, theirFiles, score = null, thres
 // Yes/no questions about some text, as a probability each: { id: question } → { id: p }, or null when it
 // fails or answers out of shape. With systemOne ({ gateway, judge }: model.judge with judgeType systemone, through makeGateway) they go as one
 // SystemOne request of noul questions, which answer the probability natively; otherwise the judge model
-// (@smol unless configured) is asked through omp -p for a JSON object of them.
+// (@smol unless configured) is asked through omp -p --output-schema for a strict JSON object of them: exec(prompt, ms, model, schema).
+// Either way the answer is checked here too: exactly the question ids, each a finite number in 0..1.
 // onExec(error | null) hears whether the call itself failed, so a broken judge isn't silent; a request over maxRequest
-// is such a failure (it is never sent), and for SystemOne an answer missing a question or out of 0..1 is too, since its shape is fixed.
+// is such a failure (it is never sent), and so is an answer missing a question, extra, or out of 0..1, whatever its source.
 const tooLarge = (size, max) => new Error(`request too large (${size} > ${max})`);
+const questionSchema = (ids) => ({ type: "object", properties: Object.fromEntries(ids.map((k) => [k, { type: "number", minimum: 0, maximum: 1 }])), required: ids, additionalProperties: false });
+function checkAnswers(answers, ids, how) {
+	const ok = answers && typeof answers === "object" && !Array.isArray(answers) && Object.keys(answers).length === ids.length
+		&& ids.every((k) => Number.isFinite(answers[k]) && answers[k] >= 0 && answers[k] <= 1);
+	if (!ok) throw new Error(`answered out of shape: ${how}`);
+	return Object.fromEntries(ids.map((k) => [k, answers[k]]));
+}
 export async function askModel(state, questions, { model = "@smol", exec = ompPrint, systemOne: s1, timeoutMs = 60_000, maxRequest = 100_000, onExec = () => {} } = {}) {
-	const inRange = (answers) => Object.keys(questions).every((k) => typeof answers?.[k] === "number" && answers[k] >= 0 && answers[k] <= 1);
+	const ids = Object.keys(questions);
 	if (s1) {
 		const body = { state, questions: Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, { type: "noul", instructions: q }])) };
 		const size = JSON.stringify(body).length; // Jev takes about 33k tokens
 		if (size > maxRequest) return onExec(tooLarge(size, maxRequest)), null;
 		try {
 			const got = await systemOne(s1.gateway, s1.judge, body, { timeoutMs });
-			const answers = Object.fromEntries(Object.keys(questions).map((k) => [k, got?.[k]?.noul]));
-			if (!inRange(answers)) throw new Error(`answered out of shape: each of ${Object.keys(questions).join(", ")} needs answers.<id>.noul in 0..1`);
+			const answers = checkAnswers(Object.fromEntries(ids.map((k) => [k, got?.[k]?.noul])), ids, `each of ${ids.join(", ")} needs answers.<id>.noul in 0..1`);
 			onExec(null);
 			return answers;
 		} catch (e) {
@@ -2907,41 +2914,53 @@ export async function askModel(state, questions, { model = "@smol", exec = ompPr
 		+ "Reply with only a JSON object mapping each question id to its number.\n\n"
 		+ `QUESTIONS:\n${JSON.stringify(questions, null, 1)}\n\nSTATE:\n${JSON.stringify(state, null, 1)}`;
 	if (prompt.length > maxRequest) return onExec(tooLarge(prompt.length, maxRequest)), null;
-	let out;
 	try {
-		out = await exec(prompt, timeoutMs, model);
+		let out;
+		try { out = JSON.parse(await exec(prompt, timeoutMs, model, questionSchema(ids))); } catch (e) { throw e instanceof SyntaxError ? new Error(`answered out of shape: not a JSON object (${e.message})`) : e; }
+		const answers = checkAnswers(out, ids, `needs exactly ${ids.join(", ")}, each a number in 0..1`);
+		onExec(null);
+		return answers;
 	} catch (e) {
 		onExec(e);
-		return null;
-	}
-	onExec(null);
-	try {
-		const answers = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
-		return inRange(answers) ? answers : null;
-	} catch {
 		return null;
 	}
 }
 // The loop's judge: askModel with the model (or the SystemOne judge, through systemOne) fixed, warning once when
 // it starts failing and again only after a call has succeeded in between, not on every call of an outage.
+// An omp without --output-schema (the error's noSchema, ompPrint) is told once, and from then on this judge asks it
+// unstructured: the first JSON object in what it prints, checked as strictly as a structured answer.
 export function makeJudge(model, warn, exec, systemOne) {
-	let failing = false;
+	let failing = false, structured = true;
 	const onExec = (e) => {
 		if (e && !failing) warn(`The judge model ${systemOne?.judge ?? model} failed (${e.message}); plain rules decide until it answers.`);
 		failing = !!e;
 	};
-	return (state, questions) => askModel(state, questions, { model, exec, systemOne, onExec });
+	const ask = async (prompt, ms, m, schema) => {
+		if (structured) try { return await exec(prompt, ms, m, schema); } catch (e) {
+			if (!e.noSchema) throw e;
+			structured = false;
+			warn(`${e.message}; the judge's answers are read from free text until omp is upgraded.`);
+		}
+		const out = await exec(prompt, ms, m);
+		return out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1);
+	};
+	return (state, questions) => askModel(state, questions, { model, exec: ask, systemOne, onExec });
 }
 // One `omp -p` call through run (runCommand, or src/loop.js's): the judge's, the startup probe's and the loop's landing
 // request. A call past its deadline reads as the timeout (the error's timedOut set) even when omp printed a warning
 // first or caught the kill; else a failure reads as its first output line (stderr, then stdout). cwd: a temp dir, so
 // the project's agent context isn't loaded into every call. model null: omp's default. The prompt goes on stdin, which
 // `omp -p` reads when it has no prompt argument: an argument is capped by the OS (128 KiB on Linux, 32,767 characters
-// for a whole Windows command line), a landing's prompt can be 400,000 characters.
-export async function ompPrint(prompt, timeoutMs, model, run = runCommand) {
-	const r = await run(["omp", "-p", "--no-session", "--no-tools", ...(model ? ["--model", model] : [])], { cwd: tmpdir(), timeout: timeoutMs, input: prompt });
+// for a whole Windows command line), a landing's prompt can be 400,000 characters. schema (a JSON Schema object): omp
+// ends the run with data matching it, printed alone on stdout (exit 4: it didn't); an omp too old for --output-schema
+// (19.5.1) fails with the noSchema flag set, so the caller can say so.
+export async function ompPrint(prompt, timeoutMs, model, run = runCommand, schema = null) {
+	const r = await run(["omp", "-p", "--no-session", "--no-tools", ...(model ? ["--model", model] : []), ...(schema ? ["--output-schema", JSON.stringify(schema)] : [])], { cwd: tmpdir(), timeout: timeoutMs, input: prompt });
 	if (r.timedOut) throw Object.assign(new Error(`no answer within ${timeoutMs / 1000} s`), { timedOut: true });
-	if (r.code) throw new Error(`${r.err}\n${r.out}`.split("\n").map((l) => l.trim()).find(Boolean) ?? `omp exited ${r.code}`);
+	const first = `${r.err}\n${r.out}`.split("\n").map((l) => l.trim()).find(Boolean);
+	if (schema && r.code && /unknown flag: --output-schema/.test(`${r.err}\n${r.out}`)) throw Object.assign(new Error("this omp has no --output-schema (it needs omp 19.5.1 or newer)"), { noSchema: true });
+	if (r.code === 4 && schema) throw new Error("omp's answer broke the schema (exit 4)");
+	if (r.code) throw new Error(first ?? `omp exited ${r.code}`);
 	return r.out;
 }
 

@@ -345,6 +345,8 @@ describe("worker model", () => {
 		expect(argv[argv.indexOf("--model") + 1]).toBe("gen/A");
 		await waitFor(fx, "the clash check's judge call", () => fx.lines("judge.models").length > 0);
 		expect(new Set(fx.lines("judge.models"))).toEqual(new Set(["cfg/judge"]));
+		// the call asks omp for a strict object of the clash question's id
+		expect(new Set(fx.lines("judge.schemas"))).toEqual(new Set([JSON.stringify({ type: "object", properties: { overlap: { type: "number", minimum: 0, maximum: 1 } }, required: ["overlap"], additionalProperties: false })]));
 		await waitFor(fx, "the judge failure warning", () => loop.out.includes("The judge model cfg/judge failed (fake judge is down)"));
 		probedOnce(fx, ["cfg/judge", "eval/B", "gen/A"]);
 		expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model gen\/A/);

@@ -103,6 +103,7 @@ async function ompPrint(argv, prompt, dir) {
 		return existsSync(join(dir, "landing.answer")) ? result(0, readFileSync(join(dir, "landing.answer"), "utf8")) : result(1, "", "fake model is down");
 	}
 	appendFileSync(join(dir, "judge.models"), `${model}\n`);
+	appendFileSync(join(dir, "judge.schemas"), `${argv[argv.indexOf("--output-schema") + 1]}\n`); // "undefined" when the call carried none
 	return existsSync(join(dir, "judge.answer")) ? result(0, readFileSync(join(dir, "judge.answer"), "utf8")) : result(1, "", "fake judge is down");
 }
 

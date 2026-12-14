@@ -413,7 +413,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`,
 			// A model not listed, or no login, is no passing trouble: only a start whose every probe failed on one is retried.
 			{ retryable: !failed.some((f) => f.notListed) && !whys.some(ompSignedOut) && whys.filter(Boolean).every(probeTransient) });
-		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model) => ompPrint(prompt, timeoutMs, model, run), s1);
+		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model, schema) => ompPrint(prompt, timeoutMs, model, run, schema), s1);
 	}
 	startupDone();
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's

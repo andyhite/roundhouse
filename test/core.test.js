@@ -1658,14 +1658,87 @@ describe("main checks by SHA", () => {
 describe("askModel", () => {
 	const q = { a: "?" };
 	const says = (out) => ({ exec: async () => out });
-	test("valid answers pass, even around other output; errors, bad shapes, out-of-range and oversized requests are null", async () => {
-		expect(await askModel({}, q, says('Working...\n{"a": 0.5}\n'))).toEqual({ a: 0.5 });
-		expect(await askModel({}, q, says("not json"))).toBeNull();
-		expect(await askModel({}, q, says('{"a": 1.5}'))).toBeNull();
-		expect(await askModel({}, q, says('{"a": "0.9"}'))).toBeNull();
-		expect(await askModel({}, q, says("{}"))).toBeNull();
+	test("valid answers pass, 0 and 1 included; errors, bad shapes, out-of-range and oversized requests are null", async () => {
+		expect(await askModel({}, q, says('{"a": 0.5}\n'))).toEqual({ a: 0.5 });
+		expect(await askModel({}, q, says('{"a": 0}'))).toEqual({ a: 0 });
+		expect(await askModel({}, q, says('{"a": 1}'))).toEqual({ a: 1 });
+		expect(await askModel({}, q, says('Working...\n{"a": 0.5}\n'))).toBeNull(); // structured output is the object alone
+		for (const bad of ["not json", '{"a": 1.5}', '{"a": -0.1}', '{"a": "0.9"}', '{"a": null}', "{}", '{"a": 0.5, "b": 0.5}', "[0.5]", "null", "0.5", ""])
+			expect(await askModel({}, q, says(bad))).toBeNull();
 		expect(await askModel({ big: "x".repeat(200) }, q, { ...says('{"a": 0.5}'), maxRequest: 100 })).toBeNull();
 		expect(await askModel({}, q, { exec: async () => { throw new Error("omp failed"); } })).toBeNull();
+	});
+	test("omp gets a strict object schema of the question ids: each a number 0..1, all required, no extras; several questions answer together", async () => {
+		const seen = [];
+		const qs = { a: "Is it a?", b: "Is it b?", c: "Is it c?" };
+		const exec = async (_p, _ms, _m, schema) => { seen.push(schema); return '{"a": 0, "b": 1, "c": 0.25}'; };
+		expect(await askModel({}, qs, { exec })).toEqual({ a: 0, b: 1, c: 0.25 });
+		const number = { type: "number", minimum: 0, maximum: 1 };
+		expect(seen).toEqual([{ type: "object", properties: { a: number, b: number, c: number }, required: ["a", "b", "c"], additionalProperties: false }]);
+		for (const bad of ['{"a": 0, "b": 1}', '{"a": 0, "b": 1, "c": 2}', '{"a": 0, "b": 1, "c": 0.5, "d": 0}', '{"a": 0, "b": 1, "c": "0.5"}'])
+			expect(await askModel({}, qs, says(bad))).toBeNull();
+	});
+	test("omp's schema arguments: --output-schema carries the schema; the prompt stays on stdin; exit 4 is a named schema failure; no schema, no flag", async () => {
+		const calls = [];
+		const run = (result) => async (argv, o) => { calls.push({ argv, input: o.input }); return result; };
+		const schema = { type: "object" };
+		expect(await ompPrint("p", 1000, "m/x", run({ code: 0, out: "{}", err: "" }), schema)).toBe("{}");
+		expect(calls[0]).toEqual({ argv: ["omp", "-p", "--no-session", "--no-tools", "--model", "m/x", "--output-schema", '{"type":"object"}'], input: "p" });
+		await ompPrint("p", 1000, "m/x", run({ code: 0, out: "OK", err: "" }));
+		expect(calls[1].argv).not.toContain("--output-schema");
+		await expect(ompPrint("p", 1000, "m/x", run({ code: 4, out: "", err: "Working...\nyield data violates the schema\n" }), schema)).rejects.toThrow("omp's answer broke the schema (exit 4)");
+		await expect(ompPrint("p", 1000, "m/x", run({ code: 2, out: "", err: "Error: unknown flag: --output-schema\nRun `omp --help` for available flags.\n" }), schema)).rejects.toMatchObject({ noSchema: true });
+		await expect(ompPrint("p", 1000, "m/x", run({ code: 2, out: "", err: "Error: unknown flag: --output-schema\n" }))).rejects.not.toMatchObject({ noSchema: true });
+	});
+	test("every failure of a structured judge warns once; the next valid answer ends the outage, so the following failure warns again; none is retried unrestricted", async () => {
+		const replies = [];
+		let calls = 0;
+		const exec = async () => { calls++; const r = replies.shift(); if (r instanceof Error) throw r; return r; };
+		const warned = [];
+		const judge = makeJudge("x/judge", (l) => warned.push(l), exec);
+		const failures = [
+			[new Error("omp's answer broke the schema (exit 4)"), "omp's answer broke the schema (exit 4)"],
+			[Object.assign(new Error("no answer within 60 s"), { timedOut: true }), "no answer within 60 s"],
+			["garbage", "not a JSON object"],
+			['{"a": 2}', "answered out of shape"],
+			["{}", "answered out of shape"],
+		];
+		for (const [reply, why] of failures) {
+			replies.push(reply, reply, '{"a": 0}'); // a second failure of the outage, then recovery
+			const before = warned.length;
+			expect(await judge({}, q)).toBeNull();
+			expect(await judge({}, q)).toBeNull();
+			expect(warned.length - before).toBe(1);
+			expect(warned.at(-1)).toContain(why);
+			expect(await judge({}, q)).toEqual({ a: 0 }); // recovered: the next outage warns again
+		}
+		expect(calls).toBe(failures.length * 3);
+		expect(warned).toHaveLength(failures.length);
+	});
+	test("an omp without --output-schema is said once and then asked unstructured, with the same strict checks; a failed call there is still a failure", async () => {
+		const schemas = [];
+		let out = '{"a": 0.5}';
+		const exec = async (_p, _ms, _m, schema) => {
+			schemas.push(schema);
+			if (schema) throw Object.assign(new Error("this omp has no --output-schema (it needs omp 19.5.1 or newer)"), { noSchema: true });
+			return out;
+		};
+		const warned = [];
+		const judge = makeJudge("x/judge", (l) => warned.push(l), exec);
+		expect(await judge({}, q)).toEqual({ a: 0.5 }); // found it out, asked again, same call
+		expect(await judge({}, q)).toEqual({ a: 0.5 });
+		expect(schemas.map(Boolean)).toEqual([true, false, false]); // later calls don't try the flag again
+		expect(warned).toEqual(["this omp has no --output-schema (it needs omp 19.5.1 or newer); the judge's answers are read from free text until omp is upgraded."]);
+		out = 'Working...\n{"a": 0}\ndone';
+		expect(await judge({}, q)).toEqual({ a: 0 });
+		for (const bad of ["no object here", '{"a": 3}', "{}"]) {
+			out = bad;
+			expect(await judge({}, q)).toBeNull();
+		}
+		expect(warned).toHaveLength(2);
+		expect(warned[1]).toContain("failed (answered out of shape");
+		out = '{"a": 1}';
+		expect(await judge({}, q)).toEqual({ a: 1 });
 	});
 	test("a request over maxRequest is never sent and reaches onExec with its size and the limit; one under it reports success", async () => {
 		const seen = [], sent = [];
