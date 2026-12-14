@@ -165,6 +165,11 @@ local function publish(at: number)
 					state.pendingIssue = nil
 					H.showIssue(state, cx, want.path, want.id)
 				end
+				if state.pendingCtl then -- opened with a control (the sidebar package's)
+					local c = state.pendingCtl
+					state.pendingCtl = nil
+					H.ctlAction(state, cx, c.act, c.dir)
+				end
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)
 					shown = nil

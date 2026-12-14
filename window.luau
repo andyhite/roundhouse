@@ -18,7 +18,9 @@
 --   the Roundhouse blocks in the window's session told (an `agents` action), so the watcher answers at once;
 -- - no toast when an agent starts waiting for input or fails: Tern's own banners and Needs you inbox report
 --   both (Tern 0.9.16's notification banners; notify_needs_attention also posts a system notification);
--- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`;
+-- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`, left off while the
+--   roundhouse-sidebar package's status bar indicator is mounted (its heartbeat file, fresh: the indicator shows the same
+--   loops, and a status bar never shows them twice);
 -- - Carly's context line and her `loops` export, both towerView's `carly` as host.luau left it in kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
@@ -32,11 +34,17 @@
 
 local TICK_MS = 2000
 -- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
-local SYNC_MS = 10000 * (tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1)
+local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
+local SYNC_MS = 10000 * SCALE
 local wrote: string? = nil -- the agents and asked texts this window last wrote
 -- A waiting pane's transcript read, kept while it waits: { [pane]: { message = its last_message then, tool = the open ask's question } }
 local reads: { [string]: { message: any, tool: string? } } = {}
-local drawn: string? = nil -- the loops the status line was last redrawn for
+local drawn: string? = nil -- the loops (and whether the indicator is on) the status line was last redrawn for
+-- The sidebar package's heartbeat (sidebar/window.luau writes the time into its own data folder while its indicator is
+-- mounted): fresh while it's at most three of its 10 s beats old.
+local BEAT_FILE = (string.match(tern.plugin.data, "^(.*)[/\\][^/\\]+[/\\]?$") or ".") .. "/roundhouse-sidebar/indicator"
+local BEAT_FRESH_S = 35 * SCALE
+local indicator = false
 
 local function get(key: string): any
 	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
@@ -103,14 +111,20 @@ local function sync(cx: WindowCx)
 	end
 end
 
--- Every 2 s: a redraw of the status line when the loops changed since the last (formatters' answers are cached
--- per input until then); kv `tower` changes with no event.
+-- Every 2 s: a redraw of the status line when the loops changed since the last, or the indicator came or went (formatters'
+-- answers are cached per input until then); kv `tower` changes with no event, and the heartbeat is a file.
+local function indicatorOn(): boolean
+	local ok, text = pcall(tern.fs.read, BEAT_FILE, 32)
+	local at = if ok then tonumber(text) else nil
+	return at ~= nil and at > 0 and os.time() - at <= BEAT_FRESH_S
+end
 local function tick()
 	tern.timer(TICK_MS, tick) -- first, so nothing below can end the ticking
 	local tower = get("tower") or {}
-	local text = tern.json.encode(tower.status or {})
+	local on = indicatorOn()
+	local text = tern.json.encode({ tower.status or {}, on })
 	if text ~= drawn then
-		drawn = text
+		drawn, indicator = text, on
 		tern.chrome.refresh()
 	end
 end
@@ -142,7 +156,7 @@ end)
 -- The deepest match wins, so a repo inside another's folder shows its own loop.
 tern.chrome.status(function(pane: StatusPaneInfo)
 	local cwd, best, len = pane.cwd, nil, 0
-	if not cwd then
+	if not cwd or indicator then
 		return nil
 	end
 	for _, loop in (get("tower") or {}).status or {} do

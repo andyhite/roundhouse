@@ -358,6 +358,27 @@ local function press(state: any, cx: BlockCx, dir: string, act: string)
 	end
 end
 
+-- A control pressed from outside the page (the sidebar package's Pause, Resume or Stop on a project, or a `ctl` event):
+-- press as a click on it, so its eligibility is the section's now and Stop asks in its own modal. A control the loop no
+-- longer offers says so and does nothing. Before the first answer it waits for it (pendingCtl, publish).
+function H.ctlAction(state: any, cx: BlockCx, act: string, dir: string)
+	if not state.data then
+		state.pendingCtl = { act = act, dir = dir }
+		return
+	end
+	local s = section(state, dir)
+	local offered = false
+	for _, c in (if s then s.controls else {}) do
+		offered = offered or c.act == act
+	end
+	if offered then
+		press(state, cx, dir, act)
+	else
+		cx:toast("info", "That loop no longer offers it", act)
+	end
+	cx:render()
+end
+
 -- The head's all-actions (towerView's all, act one of start, restart, update, stop-all, or a Stop all choice: stop or
 -- stop-now): Start all keeps each stopped project running at its kept slots; Restart all and the update notice's Restart
 -- run each listed loop's Restart; Stop all (stop-all) opens its confirm modal, whose choice runs that Stop on each loop it lists.

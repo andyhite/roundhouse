@@ -1142,7 +1142,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// the sidebar package's summary (sidebarOf): every list and text bounded, so the file host.luau writes stays small
 	const reasons = new Map([...needed.values()].map((n) => [n.row.id, n.reason]));
 	const sidebar = sidebarOf({ head, totals: { loops, busy, slots, needs: needN }, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
-		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length })),
+		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls.filter((c) => SIDEBAR_CONTROLS.includes(c.act)).map((c) => ({ act: c.act, label: c.label })) })),
 		sessions: sideSessions, needs: needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null })) });
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
 		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, find };
@@ -1176,12 +1176,14 @@ export function findOf(projects) {
 
 // What the roundhouse-sidebar package (sidebar/) draws, from the one file host.luau writes on each answer: head { updated,
 // stale, error } (towerView's head), totals { loops, busy, slots, needs }, projects [{ dir, name (its scope label), detail
-// (its rail's busy/slots · state), tone, needs }], sessions (each running session with a tab: { id (its Sessions row's id),
+// (its rail's busy/slots · state), tone, needs, controls ([{ act, label }]: its loop's pause or resume and stop, as the dashboard
+// offers them now; Restart isn't one)], sessions (each running session with a tab: { id (its Sessions row's id),
 // dir, project, issue, title, role, state, tone, pane }) and needs (the counted Needs you rows in their order: { id (its
 // row's id), dir, project, kind, tone, issue, title, why, pane (its session's tab, else null) }). An id is what the
 // dashboard's `item` action selects. Each list keeps its first SIDEBAR_ROWS (more: how many each leaves out) and each text
 // its first SIDEBAR_TEXT characters: issue titles and an agent's words have no bound of their own.
 export const SIDEBAR_ROWS = 20;
+const SIDEBAR_CONTROLS = ["pause", "resume", "stop"];
 const SIDEBAR_TEXT = 120;
 const sideCap = (s) => (typeof s !== "string" ? s ?? null : s.length > SIDEBAR_TEXT ? `${s.slice(0, SIDEBAR_TEXT - 1)}…` : s);
 function sidebarOf({ head, totals, label, projects, sessions, needs }) {

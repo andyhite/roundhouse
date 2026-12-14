@@ -380,3 +380,291 @@ case("an open dashboard told an item selects it; one it no longer lists says so 
 	same({ b.state.scope, b.state.view, b.state.sel }, { ALPHA, "sessions", "run r2" }, "an unknown item changes nothing")
 	eq(w.toasts[#w.toasts].text, "That item is no longer listed", "the toast")
 end)
+
+-- ---- the status bar: the indicator and its popover
+
+local IND, POP = "roundhouse-indicator", "roundhouse-popover"
+-- the heartbeat file the indicator's window half keeps, in the sidebar package's data folder
+local BEAT = "/state/plugin-data/roundhouse-sidebar/indicator"
+
+-- The mount's project control buttons (class rhs-ctl) in tree order: { key, text }.
+local function ctls(m: any): { any }
+	local out = {}
+	local function walk(n: any)
+		if n.classes == "rhs-ctl" then
+			table.insert(out, { key = n.key, text = n.text })
+		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(m.node(""))
+	return out
+end
+
+local function texts(list: { any }): { string }
+	local out = {}
+	for _, r in list do
+		table.insert(out, r.text)
+	end
+	return out
+end
+
+-- A scene with only the indicator on (the sidebar off) and pane 3 focused; (the indicator's mount).
+local function barScene(w: any, fixture: string?): any
+	w.focused, w.tabOf[3] = 3, 1
+	scene(w, fixture, { shown = false })
+	return w.mounts[IND]
+end
+
+case("the indicator is one status bar button: busy/slots and a badge of how many need you, toned by what it knows", function(w)
+	local panel = scene(w, "side")
+	local ind = w.mounts[IND]
+	yes(panel, "the sidebar too")
+	eq(ind.slot, "statusbar.widget", "its slot")
+	eq(ind.entry, "indicator", "its entry")
+	eq(ind.text(), "2/2 2", "busy/slots, then the needs-you badge")
+	eq(ind.node("ind").attrs["data-tone"], "ok", "a live summary")
+	write(w, "side-many")
+	w.advance(2000)
+	eq(ind.text(), "idle 25", "no loop running, 25 waiting")
+	eq(ind.node("ind").attrs["data-tone"], "muted", "idle")
+	write(w, "side-down")
+	w.advance(2000)
+	eq(ind.text(), "2/2", "the outage's last rows, nothing needing you")
+	eq(ind.node("ind").attrs["data-tone"], "warning", "the tower's own outage")
+	write(w, "side-empty")
+	w.advance(2000)
+	eq(ind.text(), "no projects", "nothing listed")
+	write(w, "side")
+	w.advance(2000 + 38000)
+	eq(ind.text(), "stale 2", "a summary nobody writes any more")
+	eq(ind.node("ind").attrs["data-tone"], "warning", "stale")
+end, SIDEBAR)
+
+case("with no file the indicator says Roundhouse isn't connected, and is live once the file is written", function(w)
+	local ind = barScene(w, nil)
+	eq(ind.text(), "not connected", "no file")
+	eq(ind.node("ind").attrs["data-tone"], "muted", "muted")
+	write(w, "side")
+	w.advance(2000)
+	eq(ind.text(), "2/2 2", "written")
+end, SIDEBAR)
+
+case("a press opens the overview in the status bar's popover from the sidebar's rows and each project's own controls, starting nothing", function(w)
+	local ind = barScene(w, "side")
+	local started, children = #w.calls, #w.children
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	yes(pop, "the popover is mounted")
+	eq(pop.slot, "statusbar.popover", "its slot")
+	eq(pop.model.popover, true, "drawn as a popover")
+	eq(pop.entry, "overview", "the sidebar's program, as its own entry")
+	same(texts(rows(pop)), {
+		"agent asks a1 Parse the config alpha · Proceed with the rename?",
+		"question q1 Name the parser beta · Which name for q1?",
+		"asks you a1 Parse the config alpha · generator",
+		"working a2 Check the parser alpha · generator",
+		"alpha 1 2/2 · running",
+		"beta 1 0/? · stopped",
+	}, "the sidebar's rows")
+	same(texts(ctls(pop)), { "Pause", "Stop" }, "alpha's loop controls (beta's stopped loop has none)")
+	eq(#w.calls, started, "no process run by opening it")
+	eq(#w.children, children, "no watcher started")
+	eq(#w.newBlocks, 0, "no dashboard opened")
+	eq(w.mounts.roundhouse, nil, "the sidebar panel isn't mounted by it")
+end, SIDEBAR)
+
+case("Escape or a press outside gives focus back to the pane that had it; the indicator pressed again does the same", function(w)
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	w.focused = nil -- focus moved into the popover
+	w.dismiss(POP)
+	eq(w.focused, 3, "focus back after Escape")
+	eq(w.mounts[POP], nil, "closed")
+	ind.click("ind")
+	w.focused = nil
+	ind.click("ind")
+	eq(w.mounts[POP], nil, "closed by the indicator")
+	eq(w.focused, 3, "focus back")
+	-- the pane's tab is gone: nothing to focus
+	ind.click("ind")
+	w.focused, w.tabOf[3] = nil, nil
+	w.dismiss(POP)
+	eq(w.focused, nil, "a gone pane is left alone")
+end, SIDEBAR)
+
+case("the open popover is refreshed in place on the one read, not remounted", function(w)
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	local reads = #w.fileReads
+	w.advance(2000)
+	eq(#w.fileReads - reads, 1, "one read per 2 s with a popover open")
+	eq(pop.updates, nil, "nothing changed, nothing sent")
+	write(w, "side-many")
+	w.advance(2000)
+	yes(w.mounts[POP] == pop, "the same instance")
+	eq(pop.updates, 1, "updated once")
+	has(pop.text(), "25 need you", "the new summary")
+	write(w, "side-empty")
+	w.advance(2000)
+	has(pop.text(), "No projects yet", "no projects")
+	eq(#ctls(pop), 0, "no controls")
+	w.kv.set("indicator", false)
+	w.advance(2000)
+	eq(w.mounts[POP], nil, "the popover goes with its indicator")
+	eq(w.mounts[IND], nil, "the indicator off")
+end, SIDEBAR)
+
+case("a project's Pause and Stop are handed to the dashboard, which presses them: it's shown, or opened with the control, and the popover ends", function(w)
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	pop.click(ctls(pop)[1].key)
+	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "ctl", "pause", ALPHA }, how = "beside" }, "no dashboard open: one opens with the control")
+	eq(w.mounts[POP], nil, "the popover ended")
+	eq(w.focused, 3, "focus not moved by closing it")
+	ind.click("ind")
+	pop = w.mounts[POP]
+	w.panes, w.tabOf[5] = { 5 }, 1
+	pop.click(ctls(pop)[2].key)
+	eq(#w.newBlocks, 1, "no second dashboard")
+	eq(w.focused, 5, "the dashboard shown")
+	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "ctl", value = "stop " .. ALPHA } }, "it's told Stop, whose modal is its own")
+end, SIDEBAR)
+
+case("a control, project or item the summary no longer lists says so, opens nothing and leaves the popover redrawn", function(w)
+	w.tabOf[7] = 3
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	local pause = ctls(pop)[1].key
+	write(w, "side-empty") -- written since the last read
+	pop.click(pause)
+	eq(w.toasts[1].text, "That loop no longer offers it", "the toast")
+	eq(#w.newBlocks, 0, "no dashboard opened")
+	yes(w.mounts[POP], "the popover stays")
+	has(pop.text(), "No projects yet", "redrawn at once")
+	write(w, "side")
+	w.advance(2000)
+	local item = row(pop, "agent asks a1")
+	write(w, "side-empty")
+	pop.click(item)
+	eq(w.toasts[2].text, "That item is no longer listed", "an item that went too")
+	eq(w.focused, 3, "no tab shown")
+end, SIDEBAR)
+
+case("in the popover a session whose tab went opens its dashboard selection, and a tab that's there is shown", function(w)
+	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "loops", current = false, tabs = { 3 } } }
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	pop.click(row(pop, "agent asks a1")) -- pane 7's tab is gone
+	same(w.newBlocks[1].args, { "item", "run r1" }, "the dashboard opened on it")
+	eq(w.mounts[POP], nil, "ended")
+	w.tabOf[7] = 3
+	ind.click("ind")
+	pop = w.mounts[POP]
+	pop.click(row(pop, "agent asks a1"))
+	eq(w.focused, 7, "its tab shown")
+	yes(w.sessionList[2].current, "in its Tern session")
+	eq(#w.newBlocks, 1, "no dashboard")
+end, SIDEBAR)
+
+case("Toggle status bar indicator takes the button away in every window's next read, and brings it back", function(w)
+	local ind = barScene(w, "side")
+	yes(ind, "on by default")
+	w.commands["toggle-indicator"].run(w.cx)
+	eq(w.mounts[IND], nil, "off")
+	eq(w.kv.get("indicator"), false, "kv indicator for every window")
+	w.advance(10000)
+	eq(w.mounts[IND], nil, "stays off")
+	w.kv.set("indicator", true)
+	w.advance(2000)
+	yes(w.mounts[IND], "on again on the next read")
+	-- a mount that fails stays off in this window until the next toggle
+	local m = w.mounts[IND]
+	w.mounts[IND] = nil
+	m.spec.closed("failed", "boom", w.cx)
+	w.advance(4000)
+	eq(w.mounts[IND], nil, "no remount on the reads")
+	w.commands["toggle-indicator"].run(w.cx)
+	w.commands["toggle-indicator"].run(w.cx)
+	yes(w.mounts[IND], "mounted again by the toggles")
+end, SIDEBAR)
+
+case("a mounted indicator keeps a heartbeat file for roundhouse's status line, and clears it when it goes", function(w)
+	barScene(w, "side")
+	eq(tonumber(w.files[BEAT]), fake.EPOCH, "written as it mounts")
+	w.advance(8000)
+	eq(tonumber(w.files[BEAT]), fake.EPOCH, "not rewritten within its 10 s")
+	w.advance(2000)
+	eq(tonumber(w.files[BEAT]), fake.EPOCH + 10, "written again")
+	w.commands["toggle-indicator"].run(w.cx)
+	eq(w.files[BEAT], "0", "cleared when the indicator goes")
+	w.fsReadOnly = true -- a write that fails costs nothing
+	w.commands["toggle-indicator"].run(w.cx)
+	yes(w.mounts[IND], "still mounted")
+end, SIDEBAR)
+
+case("roundhouse's status-line segment steps aside while the indicator beats and is back once it stops", function(w)
+	local data = decode(FIXTURES.side)
+	w.kv.set("tower", { sessions = data.sessions, status = data.status, carly = data.carly })
+	w.load("window")
+	w.flush()
+	yes(w.status({ pane = 3, cwd = ALPHA }), "the segment with no indicator")
+	w.files[BEAT] = tostring(fake.EPOCH + w.now // 1000)
+	w.advance(2000)
+	eq(w.status({ pane = 3, cwd = ALPHA }), nil, "none while the indicator shows the loops")
+	w.files[BEAT] = tostring(fake.EPOCH + w.now // 1000)
+	w.advance(30000)
+	eq(w.status({ pane = 3, cwd = ALPHA }), nil, "still none while the beat is fresh (35 s)")
+	w.advance(10000)
+	yes(w.status({ pane = 3, cwd = ALPHA }), "back once the beat stops")
+	w.files[BEAT] = "0"
+	w.advance(2000)
+	yes(w.status({ pane = 3, cwd = ALPHA }), "back when the indicator says it's gone")
+end)
+
+case("the dashboard presses the control it's told: Pause runs, Stop asks in its own modal, one its loop doesn't offer says so", function(w)
+	local _, b = hostScene(w, "side", true)
+	b.event({ ev = "action", act = "ctl", value = "pause " .. ALPHA })
+	local runs = w.callsWith("--pause")
+	eq(#runs, 1, "Pause ran")
+	eq(runs[1].cwd, ALPHA, "in the project")
+	w.reply(runs[1], { status = 0 })
+	b.event({ ev = "action", act = "ctl", value = "stop " .. ALPHA })
+	same(b.state.confirm, { dir = ALPHA, act = "stop-now" }, "Stop's modal open on its default")
+	eq(#w.callsWith("--stop"), 0, "Stop runs nothing until a choice")
+	b.event({ ev = "action", act = "ctl", value = "resume " .. ALPHA })
+	eq(w.toasts[#w.toasts].text, "That loop no longer offers it", "a loop that isn't paused offers no Resume")
+	b.event({ ev = "action", act = "ctl", value = "pause /r/none" })
+	eq(w.toasts[#w.toasts].text, "That loop no longer offers it", "a project that isn't listed")
+end)
+
+case("the dashboard opened with a control presses it once its answer is in", function(w)
+	w.kv.set("projects", { { path = ALPHA }, { path = "/r/beta" } })
+	w.respond(function(call)
+		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
+	end)
+	w.load("host")
+	local b = w.open(5, { "ctl", "stop", ALPHA })
+	w.flush()
+	eq(b.state.confirm, nil, "nothing before the answer")
+	w.say(w.children[1], FIXTURES.side)
+	same(b.state.confirm, { dir = ALPHA, act = "stop-now" }, "Stop's modal open")
+end)
+
+case("Roundhouse: Quick overview opens and closes the overview from the palette, and is listed only while the indicator is on", function(w)
+	barScene(w, "side")
+	yes(w.commands.quick.available(), "listed with the indicator on")
+	w.commands.quick.run(w.cx)
+	yes(w.mounts[POP], "opened")
+	w.focused = nil
+	w.commands.quick.run(w.cx)
+	eq(w.mounts[POP], nil, "closed by the second")
+	eq(w.focused, 3, "focus back on the pane that had it")
+	w.kv.set("indicator", false)
+	eq(w.commands.quick.available(), false, "not listed with the indicator off")
+end, SIDEBAR)

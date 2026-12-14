@@ -761,7 +761,7 @@ test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, st
 	expect(list.problems).toEqual([]);
 	const p = list.plugins.find((x) => x.id === "roundhouse-sidebar");
 	expect([p.status, p.window, p.blocks]).toEqual(["ready", true, []]);
-	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["sidebar", []]]);
+	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["indicator", []], ["overview", []], ["sidebar", []]]);
 	const a = await project("sidealpha");
 	owner(a, 2);
 	board(a, {});
@@ -804,3 +804,60 @@ test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, st
 	command("toggle");
 	await until("Toggle sidebar unmounted it", () => sidebar() === null, 10_000);
 }, 90_000);
+
+// The status bar indicator and its overview (sidebar/, the `indicator` entry in statusbar.widget and `overview` in
+// statusbar.popover; test/luau/cases-sidebar.luau runs them on the fake SDK) in a real Tern: the indicator shows the
+// running loop's busy/slots and the question waiting on you, a click opens the overview with its rows and each project's
+// Pause and Stop whole inside the window at an ordinary and a narrow width (a shot each), Escape and a click outside
+// dismiss it, and Stop in it hands the dashboard the control: it opens, and its own modal asks (nothing stops).
+test("the status bar indicator shows the loops, opens an overview that draws whole at an ordinary and a narrow width, dismisses on Escape and outside, and hands Stop to the dashboard's own modal", async () => {
+	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
+	const a = await project("baralpha");
+	owner(a, 2);
+	board(a, {});
+	running(a, { runId: "b1", id: "b1", title: "Bar at work on a title far too long for the overview to show whole", tab: "999" });
+	const at = new Date().toISOString();
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { bq: { short_id: "bq", title: "Name the bar", status: "open", labels: [], created_at: at,
+		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, comments: [{ author: "generator", body: "Decision: left or right?", created_at: at }] } } }));
+	setProjects(a.dir);
+	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	ctl("plugins", "fixtures");
+	const mount = (ui) => ctl("tree", `[data-plugin='roundhouse-sidebar'][data-ui='${ui}']`).nodes[0] ?? null;
+	await until("the indicator shows the running loop and the question", () => mount("indicator")?.text === "1/21", 20_000, { why: () => `; the indicator: ${JSON.stringify(mount("indicator"))}` });
+	expect(mount("overview")).toBeNull(); // merely having the indicator opens nothing
+	const seen = [];
+	for (const [width, size] of [["ordinary", WIDTHS.ordinary], ["narrow", WIDTHS.narrow]]) {
+		ctl("resize", ...size);
+		ctl("wait", "300");
+		ctl("click", "[data-ui='indicator'] .rhs-ind");
+		await until(`the overview opened at the ${width} width`, () => (mount("overview")?.text ?? "").includes("Name the bar"), 10_000, { why: () => `; the overview: ${JSON.stringify(mount("overview"))}` });
+		const box = mount("overview"), view = [0, 0, Number(size[0]), Number(size[1])];
+		if (!inside(box.rect, view)) seen.push(`${width}: the overview at ${box.rect} outside the window ${view}`);
+		const rows = ctl("tree", "[data-ui='overview'] .rhs-go").nodes, buttons = ctl("tree", "[data-ui='overview'] .rhs-ctl").nodes;
+		if (rows.length < 3) seen.push(`${width}: ${rows.length} rows`);
+		if (buttons.map((b) => b.text).join() !== "Pause,Stop") seen.push(`${width}: controls ${buttons.map((b) => b.text)}`);
+		for (const b of [...rows, ...buttons, ...ctl("tree", "[data-ui='overview'] .rhs-line > *").nodes]) if (!inside(b.rect, box.rect)) seen.push(`${width}: ${b.text} at ${b.rect} outside the overview ${box.rect}`);
+		shot(`statusbar-${width}`);
+		ctl("a11y", "focus", ".rhs-go"); // Tern dismisses a popover on Escape while focus is in it (a mount doesn't take it)
+		ctl("key", "Escape");
+		await until(`Escape dismissed the overview at the ${width} width`, () => mount("overview") === null, 10_000);
+		await until("focus went back to the terminal", () => String(ctl("state").focused_element).startsWith("textarea"), 5_000);
+	}
+	expect(seen).toEqual([]);
+	ctl("resize", ...WIDTHS.ordinary);
+	ctl("wait", "300");
+	ctl("click", "[data-ui='indicator'] .rhs-ind");
+	await until("the overview opened again", () => mount("overview") !== null, 10_000);
+	ctl("click", "900", "300");
+	await until("a click outside dismissed it", () => mount("overview") === null, 10_000);
+	ctl("click", "[data-ui='indicator'] .rhs-ind");
+	await until("the overview opened once more", () => mount("overview") !== null, 10_000);
+	ctl("click", "[data-ui='overview'] .rhs-section:last-child .rhs-ctl:last-child");
+	const modal = () => within(ctl("tree").tree, "sf-ov-card").find((c) => within(c, "sf-btn-label").some((n) => n.text === "Let them finish")) ?? null;
+	await until("Stop opened the dashboard's own modal", () => modal(), 20_000, { retry: true });
+	expect(mount("overview")).toBeNull();
+	ctl("key", "Escape"); // Cancel: nothing stops
+	await until("the modal gone", () => !modal(), 5_000);
+	expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // the loop's still there
+}, 120_000);

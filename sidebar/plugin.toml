@@ -1,8 +1,10 @@
 # The Roundhouse sidebar: a second package in the roundhouse repo (install it as github.com/andyhite/roundhouse/sidebar),
 # because under Tern 0.9.55 a package with any [ui.<name>] entry moves every one of its blocks onto a UI entry, and
-# roundhouse's own `loops` block is a view. It has a window half and one UI entry, no host half and no blocks: it draws
-# the summary roundhouse's host half writes, and opens roundhouse's `loops` block for anything more. It declares no
-# capabilities. The manifest keys are the schema's (an unknown one fails the whole manifest).
+# roundhouse's own `loops` block is a view. It has a window half and three UI entries, no host half and no blocks: it draws
+# the summary roundhouse's host half writes (`sidebar`, in the sidebar; `overview`, the same program in the status bar's
+# popover, an entry of its own so the sheet can place that mount; `indicator`, the status bar's button), and opens
+# roundhouse's `loops` block for anything more. It declares no capabilities. The manifest keys are the schema's (an
+# unknown one fails the whole manifest).
 schema = 1
 id = "roundhouse-sidebar"
 name = "Roundhouse sidebar"
@@ -15,4 +17,10 @@ window = "window.luau"
 styles = ["panel.css"]
 
 [ui.sidebar]
+entry = "panel.luau"
+
+[ui.indicator]
+entry = "indicator.luau"
+
+[ui.overview]
 entry = "panel.luau"

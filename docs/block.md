@@ -114,7 +114,7 @@ A plugin reload or Tern restart keeps the block's unsent drafts with their curso
 
 The plugin also adds the following, which work whether or not the block is open:
 
-- a status-line segment, such as `myapp 3/8 busy`, in panes inside a loop's repo or worktrees
+- a status-line segment, such as `myapp 3/8 busy`, in panes inside a loop's repo or worktrees (left off while [the status bar indicator](#the-status-bar-indicator) shows the same loops)
 - a toast when work reaches `main` (with its push outcome), a push fails, an issue needs you (named by its title: a question, a proposal or a hold such as a budget, toasted each time it starts waiting, whether or not a session tab is open), a loop fails to start (named by its project, its error's first line under it), the loop raises an alert (a blocked run, a failing `main`, a budget drain or repeated infrastructure failures among them; the issue's title under it when the alert doesn't say it), or an installed update waits for a running loop's restart; news that arrives together shares one toast, at the level of its most severe part. A session's agent asking a question or waiting for a tool's approval in its tab is Tern's to announce (its needs-you card and system notification), so no toast repeats it; an approval alert whose session Tern doesn't list as waiting (its tab is gone) is still toasted. The feed, the counts, Needs you and the `notify` hook keep every one
 - Carly's context, a line such as `2 loops running; 1 needs you: myapp a2`, and her `loops` export: each listed project's loop state, busy and slots, and what needs you (a question or reason cut to its first 200 characters)
 - the palette commands and keys below
@@ -135,6 +135,16 @@ Each list shows its first 20 rows and says how many more the dashboard has. A cl
 While focus is in a row, its own keys also work, and the command palette and Keyboard settings list them under Roundhouse: `t` **Show tab** on a row whose item has a tab (as a click on it), `d` **Show in the dashboard** on every row (as the button at its right; on an item without a tab or a project, as a click). Choosing one there does exactly what its key does. Outside the rows they claim nothing and aren't listed.
 
 The sidebar starts no process and polls nothing of its own: the roundhouse plugin writes a summary of what its one `roundhouse tower --watch` reports (`sidebar.json` in its plugin data folder) on every refresh and every 10 s, and each window reads that one file every 2 s. A summary that stops being written (Tern quit, roundhouse unloaded) stays drawn, badged `not updated for <age>`; with none (roundhouse isn't installed, or hasn't started yet) it says it isn't connected. A click on something the summary no longer lists says so and opens nothing. The file is read on the window's own machine, so the sidebar shows the loops of a Tern running there.
+
+## The status bar indicator
+
+The same package puts one button in Tern's status bar: the repeat icon, the busy/slots across the running loops (`2/2`) and, while anything needs you, an amber badge with how many. It reads `idle` when no loop runs, `no projects` with none listed, `stale` when the summary has stopped being written, and `not connected` when roundhouse hasn't reported. It's on once the package is installed; **Roundhouse: Toggle status bar indicator** takes it away and brings it back, for every window on the machine.
+
+A click on it (or **Roundhouse: Quick overview**) opens a small overview above the status bar: the sidebar's content, **Needs you**, **Sessions** and **Projects** with the same rows and the same clicks (a session's tab, the dashboard on an item or a project, **Dashboard** for the Overview), and on each running project's row its loop's own **Pause** (or **Resume**) and **Stop**. These are the dashboard's own controls: the click shows the dashboard (opening it if none is open) and presses the control there, so the loop has to still offer it, and Stop asks in its own modal (Stop now, Let them finish, Cancel) before anything stops. Nothing in the overview confirms or stops a loop itself, and opening it only draws.
+
+A click outside it, or on the indicator again, closes it and puts focus back on the pane that had it; so does Escape while focus is inside it (Tern leaves focus where it was when the overview opens, so a click or assistive-technology focus in it comes first); a click on a row closes it as its target takes focus. While it's open it follows the summary in place, as the sidebar does, on the same one read every 2 s: no extra watcher, process or poll. A row, project or control the summary no longer lists (a session that ended, a project removed) says so in a toast and opens nothing.
+
+While the indicator is shown, the [status-line segment](#the-block) of a pane in a loop's repo is left out, so the status bar never shows the same loops twice; it returns when the indicator is toggled off, the package is removed, or Tern stops running it (the package keeps a heartbeat file in its data folder, which the segment checks every 2 s).
 
 ## Settings
 
@@ -174,6 +184,8 @@ Typing with no field open searches: the rows whose name or description holds it,
 | Roundhouse: Restart all | | Restart all, in the block |
 | Roundhouse: Toggle sidebar | | Show or hide [the sidebar](#the-sidebar) (its own package) |
 | Roundhouse: Show tab, Evidence, Open issue, Retry | | The focused Roundhouse block's own button of that name, on its selection (Retry: the Retry of the failed read on show, as `r` picks it). Each is listed only while a Roundhouse block is the focused pane and the action acts there (Show tab: the selection has a tab; Evidence: an evidence folder; Retry: a failed read shows its Retry), and none while its settings, an overlay or a confirm modal is open; a choice made just as that changed does nothing and says so. The `?` card lists the same actions with the same labels and under the same conditions, ahead of the other keys. They have no key of their own: in the block their keys (↵, `e`, `i`, `r`) are its own, so a palette choice and a key press each run the action once. Bind one in Keyboard settings to run it from anywhere in the block |
+| Roundhouse: Toggle status bar indicator | | Show or hide [the status bar indicator](#the-status-bar-indicator) and its overview (the same package) |
+| Roundhouse: Quick overview | | Open (or close) the indicator's overview from the palette; listed while the indicator is on (the same package) |
 
 A window has one Roundhouse block. Every command above that names the block shows the open one (switching Tern session if needed) and acts there, or opens one when none is shown, which acts once its first answer is in. Closing it stops no loop: the plugin's host runs them, whatever blocks are open.
 

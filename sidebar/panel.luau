@@ -1,6 +1,9 @@
 --!strict
 -- The `sidebar` UI entry: what window.luau's model says, drawn with tern.kit's view. It reads nothing and runs nothing:
 -- a press is sent to the window half as { ev = "open", value = "<kind> <value>" } (window.luau says what each opens).
+-- It's the sidebar panel's content and, with model.popover, the status bar indicator's popover (window.luau mounts it in
+-- statusbar.popover): the same rows, and each project's own Pause or Resume and Stop buttons (the loop controls its summary
+-- lists), which only ask the dashboard to press them. A popover keeps no focus of its own to give: Tern leaves it where it was.
 -- - Its head: Roundhouse, a badge for a summary that's stale (with its age) or missing, the totals (loops running,
 --   busy/slots, how many need you), the tower's own freshness when it isn't "updated just now", and Dashboard.
 -- - Then, with a summary: Needs you (each item's kind, issue id and title, its project and why), Sessions (each running
@@ -42,7 +45,7 @@ end
 
 -- A row: a button that sends `open <target>`; its first line `head` parts, its second `sub` (muted). dash: the item's
 -- id when it has a tab (its row's button shows the tab, a second one its dashboard selection).
-local function row(list: any, key: string, target: string, head: { { any } }, sub: string, dash: string?)
+local function row(list: any, key: string, target: string, head: { { any } }, sub: string, dash: string?, controls: { any }?, dir: string?)
 	local r = kit.el(list, key, "div", { class = "rhs-row", on = {
 		shortcut = function(ui: PaneUI, ev: PaneEvent)
 			ui.send(ev.key, "open", ev.value)
@@ -86,6 +89,18 @@ local function row(list: any, key: string, target: string, head: { { any } }, su
 			},
 		}, "repeat")
 	end
+	for _, c in controls or {} do
+		kit.button(r, c.act, {
+			class = "rhs-ctl",
+			title = `{c.label} {sub}`,
+			["aria-label"] = `{c.label} {head[1][1]}`,
+			on = {
+				click = function(ui: PaneUI, ev: PaneEvent)
+					ui.send(ev.key, "open", `ctl {c.act} {dir}`)
+				end,
+			},
+		}, nil, c.label)
+	end
 end
 
 -- A section: its title and count, its rows, then how many it leaves out.
@@ -114,9 +129,10 @@ local function plural(n: number, one: string, many: string?): string
 	return `{n} {if n == 1 then one else many or one .. "s"}`
 end
 
-local function draw(root: any, model: any)
+local function draw(root0: any, model: any)
 	table.clear(rows)
 	local s = model.sidebar
+	local root = if model.popover then kit.el(root0, "pop", "div", { class = "rhs-pop", tabindex = "-1", role = "dialog", ["aria-label"] = "Roundhouse overview" }) else root0
 	local head = kit.el(root, "head", "div", { class = "rhs-head" })
 	local top = kit.el(head, "top", "div", { class = "rhs-top" })
 	kit.el(top, "name", "span", { class = "rhs-name", text = "Roundhouse" })
@@ -182,7 +198,7 @@ local function draw(root: any, model: any)
 			if p.needs > 0 then
 				table.insert(head, { tostring(p.needs), "badge", "warning" })
 			end
-			row(list, p.dir, "project " .. p.dir, head, p.detail)
+			row(list, p.dir, "project " .. p.dir, head, p.detail, nil, if model.popover then p.controls else nil, p.dir)
 		end
 	end)
 end

@@ -46,7 +46,8 @@ tern plugin install github.com/andyhite/roundhouse
 # the roundhouse command, for your own shells (~/.local/bin must be on your PATH)
 mkdir -p ~/.local/bin && ln -sf "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
 
-# optional: the Roundhouse sidebar, beside the side tabs (Roundhouse: Toggle sidebar)
+# optional: the Roundhouse sidebar, beside the side tabs (Roundhouse: Toggle sidebar), and a status bar indicator that
+# opens a quick overview (Roundhouse: Toggle status bar indicator)
 tern plugin install github.com/andyhite/roundhouse/sidebar
 ```
 

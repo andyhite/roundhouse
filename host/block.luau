@@ -198,6 +198,11 @@ tern.block.define("loops", {
 		if not saved and type(args) == "table" and args[1] == "issue" and type(args[2]) == "string" then
 			state.pendingIssue = { path = args[2], id = if type(args[3]) == "string" then args[3] else nil }
 		end
+		-- a control argument ({ "ctl", act, dir }: the sidebar package's Pause, Resume or Stop on a project's loop): pressed
+		-- once an answer is in (publish), when its loop still offers it
+		if not saved and type(args) == "table" and args[1] == "ctl" and type(args[2]) == "string" and type(args[3]) == "string" then
+			state.pendingCtl = { act = args[2], dir = args[3] }
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
@@ -739,7 +744,7 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and ev.act == "ctl" and type(ev.value) == "string" then
 			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
 			if act and dir then
-				press(state, cx, dir, act)
+				H.ctlAction(state, cx, act, dir)
 			end
 		elseif ev.ev == "action" and ev.act == "confirm" and type(ev.value) == "string" then
 			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
