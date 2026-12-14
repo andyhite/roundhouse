@@ -21,7 +21,7 @@
 --   (w.prompts, like w.picks) and session:surface of an open block (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
 -- so a call this fake doesn't cover fails the case instead of passing as nil. The members match the pinned SDK
--- snapshot (test/luau/tern-0.9.33.d.luau); run.js checks the plugin's own tern.* calls against it.
+-- snapshot (test/luau/tern-0.9.55.d.luau); run.js checks the plugin's own tern.* calls against it.
 
 local M = {}
 
@@ -469,7 +469,9 @@ local function strict(t: any, name: string): any
 	})
 end
 
-function M.world(sources: { [string]: (any, any) -> () })
+-- sources: { host?, window? (each fn(tern, os), the half's file), ui? ({ [entry name]: fn() -> its program }), id?,
+-- name? (the package's; roundhouse's when absent) }.
+function M.world(sources: any)
 	local w: any = {
 		now = 0,
 		env = { HOME = "/home/u", PATH = "/usr/bin:/bin" } :: { [string]: string? },
@@ -656,6 +658,155 @@ function M.world(sources: { [string]: (any, any) -> () })
 		end
 		return p
 	end
+
+	-- ---- window mounts (tern.ui.mount / update / unmount) of the package's [ui.<name>] entries, each instance the
+	-- entry's program on a fake PaneUI: a keyed tree of { key, tag, text, classes, attrs, binds, children } under the
+	-- root "". w.mounts[id] is a live mount: m.text() its texts in tree order, m.node(key) one node, m.event(key, ev,
+	-- value?) a bound event as Tern delivers it (the program's `event`, whose ui.send reaches the mount's `event`;
+	-- without one, the event itself), m.click(key) the click. w.dismiss(id) is Escape: the instance ends and `closed`
+	-- hears "dismissed". A PaneUI member the fake lacks raises, naming it.
+	local SLOTS = { "sidebar.panel", "statusbar.widget", "statusbar.popover", "overlay.modal", "context.menu", "inline.lens" }
+	w.mounts = {}
+	local function endInstance(m: any)
+		if m.program.unmount then
+			m.program.unmount(m.ui)
+		end
+		w.mounts[m.id] = nil
+	end
+	local function uiMount(id: string, spec: any)
+		if context ~= "window" then
+			error("tern.ui.mount: window only", 2)
+		end
+		M.yes(string.match(id, "^[%w_%-]+$"), `tern.ui.mount: bad id {id}`)
+		if not table.find(SLOTS, spec.slot) then
+			error(`tern.ui.mount: slot {tostring(spec.slot)} is not a window slot`, 2)
+		end
+		local name = spec.ui or "main"
+		local load = (sources.ui or {})[name]
+		if not load then
+			error(`tern.ui.mount: the package has no UI entry {name}`, 2)
+		end
+		if w.mounts[id] then -- a mount again replaces the instance
+			endInstance(w.mounts[id])
+		end
+		local nodes: { [string]: any } = { [""] = { key = "", children = {} } }
+		local m: any = { id = id, spec = spec, slot = spec.slot, entry = name, model = spec.model, sent = {} }
+		local inEvent = false
+		local function at(key: string): any
+			local n = nodes[key]
+			if not n then
+				error(`PaneUI: no node {key}`, 3)
+			end
+			return n
+		end
+		local function drop(n: any)
+			for _, c in n.children do
+				drop(c)
+			end
+			nodes[n.key] = nil
+		end
+		m.ui = strict({
+			el = function(key: string, parent: string, tag: string)
+				local p = at(parent)
+				M.yes(nodes[key] == nil, `PaneUI.el: {key} exists`)
+				local n = { key = key, parent = parent, tag = tag, text = "", classes = "", attrs = {}, binds = {}, children = {} }
+				nodes[key] = n
+				table.insert(p.children, n)
+			end,
+			text = function(key: string, value: string)
+				at(key).text = value
+			end,
+			classes = function(key: string, classes: string)
+				at(key).classes = classes
+			end,
+			attr = function(key: string, name: string, value: string)
+				at(key).attrs[name] = value
+			end,
+			bind = function(key: string, ev: string)
+				at(key).binds[ev] = true
+			end,
+			remove = function(key: string)
+				local n = at(key)
+				local p = nodes[n.parent]
+				table.remove(p.children, table.find(p.children, n) :: number)
+				drop(n)
+			end,
+			send = function(key: string, name: string, value: string)
+				M.yes(inEvent, "PaneUI.send outside the entry's event hook")
+				table.insert(m.sent, { key = key, ev = name, value = value })
+				if spec.event then
+					withCx(spec.event)({ key = key, ev = name, value = value })
+				end
+			end,
+		}, "PaneUI")
+		function m.node(key: string): any?
+			return nodes[key]
+		end
+		function m.text(): string
+			local out = {}
+			local function walk(n: any)
+				if n.text and n.text ~= "" then
+					table.insert(out, n.text)
+				end
+				for _, c in n.children do
+					walk(c)
+				end
+			end
+			walk(nodes[""])
+			return table.concat(out, " ")
+		end
+		function m.event(key: string, ev: string, value: string?)
+			M.yes(w.mounts[id] == m, `mount {id} is gone`)
+			M.yes(nodes[key] and nodes[key].binds[ev], `{key} has no {ev} binding`)
+			local event = { key = key, ev = ev, value = value or "", target = key, shift = false, alt = false, primary = false, secondary = false, clicks = if ev == "click" then 1 else 0, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 }
+			if m.program.event then
+				inEvent = true
+				local ok, err = pcall(m.program.event, m.ui, event)
+				inEvent = false
+				if not ok then
+					error(err, 0)
+				end
+			elseif spec.event then
+				withCx(spec.event)(event)
+			end
+		end
+		function m.click(key: string)
+			m.event(key, "click")
+		end
+		m.program = load()
+		w.mounts[id] = m
+		m.program.mount(m.ui, spec.model)
+	end
+	local function uiUpdate(id: string, model: any)
+		if context ~= "window" then
+			error("tern.ui.update: window only", 2)
+		end
+		local m = w.mounts[id]
+		if not m then
+			error(`tern.ui.update: no mount {id}`, 2)
+		end
+		m.model = model
+		M.yes(m.program.update, `fake: UI entry {m.entry} has no update`)
+		m.program.update(m.ui, model)
+	end
+	local function uiUnmount(id: string): boolean
+		if context ~= "window" then
+			error("tern.ui.unmount: window only", 2)
+		end
+		local m = w.mounts[id]
+		if m then
+			endInstance(m)
+		end
+		return m ~= nil
+	end
+	function w.dismiss(id: string)
+		local m = w.mounts[id]
+		M.yes(m, `no mount {id}`)
+		endInstance(m)
+		if m.spec.closed then
+			withCx(m.spec.closed)("dismissed", nil)
+		end
+	end
 	local ui = strict({
 		span = function(t: string, s: string?)
 			return { t = t, s = s }
@@ -695,6 +846,9 @@ function M.world(sources: { [string]: (any, any) -> () })
 			return node("el", with(props, { tag = tag }), children)
 		end,
 		node = node,
+		mount = uiMount,
+		update = uiUpdate,
+		unmount = uiUnmount,
 	}, "tern.ui")
 
 	-- ---- the window's cx (window context's timers, events and callbacks get it)
@@ -824,7 +978,7 @@ function M.world(sources: { [string]: (any, any) -> () })
 
 	local tern = strict({
 		context = "host",
-		plugin = strict({ id = "roundhouse", name = "Roundhouse", dir = "/plugin", data = "/plugin-data" }, "tern.plugin"),
+		plugin = strict({ id = sources.id or "roundhouse", name = sources.name or "Roundhouse", dir = "/plugin", data = "/plugin-data" }, "tern.plugin"),
 		getenv = function(name: string): string?
 			return w.env[name]
 		end,
@@ -1093,9 +1247,11 @@ end
 
 -- ---------------------------------------------------------------- the runner
 
-local cases: { { name: string, run: (any) -> () } } = {}
-function M.case(name: string, run: (any) -> ())
-	table.insert(cases, { name = name, run = run })
+local cases: { { name: string, run: (any) -> (), package: string? } } = {}
+-- A case runs in a world of roundhouse's halves, or with `package`, of that test package's (sources.packages[package],
+-- a package under test/luau/ that run.js bundles: its id, window half and UI entries).
+function M.case(name: string, run: (any) -> (), package: string?)
+	table.insert(cases, { name = name, run = run, package = package })
 end
 
 -- Runs every case (or those whose name contains filter) in a fresh world each, printing `(pass) name` or
@@ -1106,7 +1262,7 @@ function M.run(sources: any, filter: string?): number
 		if not filter or string.find(c.name, filter, 1, true) then
 			local trace = ""
 			local ok, err = xpcall(function()
-				local w = M.world(sources)
+				local w = M.world(if c.package then assert(sources.packages[c.package], `no test package {c.package}`) else sources)
 				c.run(w)
 				w.finish()
 			end, function(e)

@@ -18,7 +18,7 @@
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockLocation, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, toolFindings, userConfigFile } from "./core.js";
+import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockLocation, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, ternVersion, toolFindings, userConfigFile } from "./core.js";
 import { runCommand } from "./command.js";
 import { linkTool, ownCopy } from "./links.js";
 
@@ -58,7 +58,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const done = [], warnings = [], next = [];
 
 		const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
-		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which);
+		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which, await ternVersion(run, which, env));
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
 		if (!lockTool(which, platform)) fail(noLockTool(platform).join(". "));
 		warnings.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));

@@ -761,11 +761,13 @@ local function projectsView(state: any): any
 	})
 end
 
--- The tabs strip: the scope's views with their counts (towerView's views).
+-- The tabs strip: the scope's views with their counts (towerView's views). Each label is plain text: Tern 0.9.55 appends
+-- a tab's span label again on every redraw instead of replacing it ("Sessions 1Sessions 1"), so the count can't be a
+-- muted span until it draws them right.
 local function nav(state: any): any
 	local items = {}
 	for _, v in viewsOf(state) do
-		table.insert(items, { id = v.id, label = { tern.ui.span(v.label .. " "), tern.ui.span(tostring(v.count), "muted") } })
+		table.insert(items, { id = v.id, label = `{v.label} {v.count}` })
 	end
 	return tern.ui.node("tabs", { key = "nav", active = state.view, items = items })
 end

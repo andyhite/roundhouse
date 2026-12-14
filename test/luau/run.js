@@ -1,15 +1,17 @@
 #!/usr/bin/env bun
-// The Luau plugin cases: the real host.luau (with the host modules it requires, host/*.luau) and window.luau, unchanged,
-// on a fake Tern SDK (test/luau/fake-tern.luau) under a standalone `luau`, with no Tern process (test/luau/cases.luau
+// The Luau plugin cases: the real host.luau (with the host modules it requires, host/*.luau), window.luau and the
+// manifest's [ui.<name>] entries, unchanged, on a fake Tern SDK (test/luau/fake-tern.luau) under a standalone `luau`,
+// with no Tern process (test/luau/cases.luau
 // holds the cases). `bun test/check.js` runs it as a group of its own; by hand: `bun test/luau/run.js [filter]` (cases
 // whose name contains filter).
 // - luau is the pinned 0.743 release, in a cache outside the repo ($XDG_CACHE_HOME or ~/.cache, roundhouse-check/);
 //   `bun test/luau/run.js --install` fetches it once, checking the download's and the binary's sha256. A missing or
 //   different binary fails the run with that command: it never skips.
-// - Before any case runs, every tern.* member host.luau, each host module and window.luau use (comments and strings
-//   aside) must exist in
-//   the pinned SDK snapshot (test/luau/tern-0.9.33.d.luau, written by `tern plugin types` of Tern 0.9.33): a renamed
-//   SDK call fails here, named, not only in a real Tern.
+// - Before any case runs, every tern.* member host.luau, each host module, window.luau, the UI entries and the test
+//   packages' files use (comments and strings aside) must exist in the pinned SDK snapshot (SNAPSHOT below, written by
+//   `tern plugin types` of that Tern into a temp folder): a renamed SDK call fails here, named, not only in a real Tern.
+// - Test packages (testPackages(): test/luau/<dir>/plugin.toml, as ui-probe/) are bundled beside the plugin, each a world
+//   of its own for the cases that name it (fake.case's third argument).
 // - The tower answers the cases draw are real towerView output (src/tower-view.js), computed here and handed in as FIXTURES:
 //   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()` (sync or
 //   async), if it has one; a fixture name two of them define fails the run.
@@ -24,7 +26,10 @@ import { towerView } from "../../src/tower-view.js";
 
 const here = import.meta.dir;
 const root = join(here, "../..");
-const SNAPSHOT = join(here, "tern-0.9.33.d.luau");
+// The pinned SDK: `tern plugin types <tmp>` of Tern 0.9.55, its tern.d.luau copied here unchanged. Moving to a newer
+// Tern's SDK replaces the file and this name.
+export const SNAPSHOT_NAME = "test/luau/tern-0.9.55.d.luau";
+const SNAPSHOT = join(root, SNAPSHOT_NAME);
 const LUAU = {
 	version: "0.743",
 	// sha256 of the release asset as GitHub serves it, and of the luau binary inside (the Luau CLI has no --version)
@@ -130,8 +135,10 @@ export function sdkTree(text = readFileSync(SNAPSHOT, "utf8")) {
 			const value = m[2].trim();
 			if (value === "{") tree[m[1]] = block(i, indent + 1);
 			else {
-				const named = /^(\w+)\??,?$/.exec(value);
-				tree[m[1]] = named && types[named[1]] !== undefined ? () => block(types[named[1]], 1) : true;
+				// a named type (`Context,`), or one joined with an inline table (`ui: UiMounts & {`): both trees' members
+				const named = /^(\w+)\??,?$/.exec(value), joined = /^(\w+) & \{$/.exec(value);
+				if (joined && types[joined[1]] !== undefined) tree[m[1]] = { ...block(types[joined[1]], 1), ...block(i, indent + 1) };
+				else tree[m[1]] = named && types[named[1]] !== undefined ? () => block(types[named[1]], 1) : true;
 			}
 		}
 		return tree;
@@ -189,10 +196,31 @@ async function allFixtures() {
 	return all;
 }
 
-// The plugin's Luau files, { path from the repo root: text }: host.luau, the host modules it requires (host/*.luau) and
-// window.luau.
+// A package's [ui.<name>] entries, { name: path from the repo root }, from its plugin.toml in dir (from the repo root).
+const manifest = (dir) => Bun.TOML.parse(readFileSync(join(root, dir, "plugin.toml"), "utf8"));
+const uiEntries = (dir, m = manifest(dir)) => Object.fromEntries(Object.entries(m.ui ?? {}).map(([name, e]) => [name, join(dir, e.entry)]));
+
+// The plugin's Luau files, { path from the repo root: text }: host.luau, the host modules it requires (host/*.luau),
+// window.luau and its UI entries' files.
 export function pluginSources() {
-	const files = ["host.luau", ...readdirSync(join(root, "host")).filter((f) => f.endsWith(".luau")).sort().map((f) => `host/${f}`), "window.luau"];
+	const files = ["host.luau", ...readdirSync(join(root, "host")).filter((f) => f.endsWith(".luau")).sort().map((f) => `host/${f}`), "window.luau", ...Object.values(uiEntries(""))];
+	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
+}
+
+// The test packages: each folder under test/luau/ holding a plugin.toml (ui-probe/), a package the cases run with no
+// roundhouse in it (fake.case's `package`, its id): [{ id, name, window: path or null, ui: { name: path } }], paths
+// from the repo root. They have no host half.
+export function testPackages() {
+	return readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).sort((a, b) => a.name.localeCompare(b.name)).map((d) => {
+		const dir = `test/luau/${d.name}`, m = manifest(dir);
+		if (m.host ?? m.service) throw new Error(`${dir}/plugin.toml: a test package has no host half`);
+		return { id: m.id, name: m.name, window: m.window ? join(dir, m.window) : null, ui: uiEntries(dir, m) };
+	});
+}
+
+// The test packages' Luau files, { path from the repo root: text }.
+export function testPackageSources() {
+	const files = testPackages().flatMap((p) => [...(p.window ? [p.window] : []), ...Object.values(p.ui)]);
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
@@ -228,12 +256,25 @@ function bundle(sources, filter, fx) {
 		spans.push({ first, last: lines.length, name });
 		lines.push(close);
 	};
-	lines.push("SOURCES.host = function(tern, os)", REQUIRE);
+	lines.push("SOURCES.host = function(tern, os)", ...REQUIRE.split("\n")); // one line each, so the spans' numbers hold
 	for (const [name, text] of Object.entries(sources)) {
 		if (name.startsWith("host/")) add(name, `MODULES[${luauString(name.replace(/\.luau$/, ""))}] = function(require)`, text, "end");
 	}
 	add("host.luau", "local require = requireFrom(\"\")", sources["host.luau"], "end");
 	add("window.luau", "SOURCES.window = function(tern, os)", sources["window.luau"], "end");
+	// a UI entry's file returns its program; the fake runs it anew for each instance
+	const addUi = (target, entries) => {
+		lines.push(`${target} = {}`);
+		for (const [name, path] of Object.entries(entries)) add(path, `${target}[${luauString(name)}] = function()`, sources[path], "end");
+	};
+	addUi("SOURCES.ui", uiEntries(""));
+	lines.push("SOURCES.packages = {}");
+	for (const p of testPackages()) {
+		const target = `SOURCES.packages[${luauString(p.id)}]`;
+		lines.push(`${target} = { id = ${luauString(p.id)}, name = ${luauString(p.name)} }`);
+		if (p.window) add(p.window, `${target}.window = function(tern, os)`, sources[p.window], "end");
+		addUi(`${target}.ui`, p.ui);
+	}
 	add("test/luau/fake-tern.luau", "local fake = (function()", readFileSync(join(here, "fake-tern.luau"), "utf8"), "end)()");
 	lines.push(`local FIXTURES = { ${Object.entries(fx).map(([k, v]) => `[${luauString(k)}] = ${luauString(v)}`).join(", ")} }`);
 	for (const f of caseFiles()) add(f.name, "do local function cases(...)", readFileSync(f.path, "utf8"), "end cases(fake, FIXTURES) end");
@@ -255,10 +296,10 @@ const exitOf = (p) => new Promise((resolve) => {
 // Runs the cases on the plugin's sources (pluginSources(), any of them replaced by sources' texts by path), printing
 // through `say`. Returns the exit code.
 export async function runCases({ sources = {}, filter = null, say = (l) => process.stderr.write(l + "\n") } = {}) {
-	const src = { ...pluginSources(), ...sources };
+	const src = { ...pluginSources(), ...testPackageSources(), ...sources };
 	const missing = missingCalls(src);
 	if (missing.length) {
-		for (const m of missing) say(`error: ${m} is not in the pinned SDK snapshot test/luau/tern-0.9.33.d.luau`);
+		for (const m of missing) say(`error: ${m} is not in the pinned SDK snapshot ${SNAPSHOT_NAME}`);
 		say("(fail) the plugin's tern.* calls exist in the pinned SDK");
 		return 1;
 	}

@@ -35,7 +35,7 @@ Run **Roundhouse: Open overview** from Tern's command palette, or press ⌃⌥�
   | Screen-lock detection (optional, [`holdWhenLocked`](configuration.md#holdwhenlocked)) | `ioreg`, which macOS ships | `loginctl`, in a login session | unavailable |
 
   Without an optional tool the loop runs and that feature is off; what stays unavailable on each OS: [cross-platform.md](cross-platform.md#unavailable-on-linux).
-- [Tern](https://stencil.so/tern) 0.9.40 or newer. Tern is in closed beta: request access there. ([docs.stencil.so/tern](https://docs.stencil.so/tern/) is its manual.)
+- [Tern](https://stencil.so/tern) 0.9.55 or newer, in every Tern that shows the block (a remote host's too). `roundhouse doctor` and Set up name an older one. Tern is in closed beta: request access there. ([docs.stencil.so/tern](https://docs.stencil.so/tern/) is its manual.)
 - [Bun](https://bun.sh) 1.4.3 or newer (older releases have a [subprocess-wait bug](https://github.com/oven-sh/bun/issues/34069))
 - [kata](https://katatracker.com), the issue tracker; its site has the install command for each OS. Its daemon starts by itself.
 - [omp](https://github.com/can1357/oh-my-pi) with `omp worktree add` (unless `"clone": false`), signed in to a model provider: `omp login`. The loop tests each model it will use when it starts, the judge's `@smol` among them, and refuses to start when one doesn't answer. To test by hand: `omp -p --no-session --model @smol 'Reply with OK.'`

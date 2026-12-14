@@ -170,9 +170,22 @@ export const MIN_BUN = "1.4.3";
 export const bunProblem = ({ version, path }) => Bun.semver.order(version, MIN_BUN) < 0
 	? { text: `bun ${version} at ${path} is older than ${MIN_BUN}, the oldest roundhouse runs on (older releases have a subprocess-wait bug).`, next: `Upgrade Bun to ${MIN_BUN} or newer (bun upgrade).` }
 	: null;
-// The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH.
-// Only bun reports a version: running tern or omp could start a daemon or a session.
-export function toolFindings({ version, path }, which = Bun.which) {
+// The oldest Tern the plugin runs on: the SDK its Luau cases pin (test/luau/run.js's SNAPSHOT_NAME), which named UI
+// entries ([ui.<name>]) and the block's tab labels need. Doctor and init check it; Tern itself never compares versions.
+export const MIN_TERN = "0.9.55";
+// The tern finding from `tern --version`'s answer r ({ code, out, err }; "tern 0.9.55 (201d3ca)") for the tern at path:
+// ok, a fail when it is older than MIN_TERN, unknown when it names no version.
+export function ternFinding(r, path) {
+	const version = r.code === 0 ? /^tern (\d+\.\d+\.\d+)\b/.exec(r.out.trim())?.[1] ?? null : null;
+	const data = { name: "tern", path, version };
+	if (!version) return { area: "tools", status: "unknown", text: `tern at ${path} didn't say its version (tern --version: ${(r.err || r.out).trim() || `exit ${r.code}`}); the Roundhouse block needs Tern ${MIN_TERN} or newer.`, next: null, data };
+	if (Bun.semver.order(version, MIN_TERN) < 0) return { area: "tools", status: "fail", text: `tern ${version} at ${path} is older than ${MIN_TERN}, the oldest the Roundhouse block runs on: its pages draw wrong or don't load.`, next: `Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`, data };
+	return { area: "tools", status: "ok", text: `tern ${version} at ${path}`, next: null, data };
+}
+// The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH, tern with its
+// version when its `tern --version` answer is given (tern: that answer, or null). `tern --version` prints the build's
+// version without reaching a daemon; omp's isn't asked, since running omp could start a session.
+export function toolFindings({ version, path }, which = Bun.which, tern = null) {
 	const old = bunProblem({ version, path });
 	const out = [old
 		? { area: "tools", status: "fail", ...old, data: { name: "bun", path, version } }
@@ -180,11 +193,13 @@ export function toolFindings({ version, path }, which = Bun.which) {
 	for (const name of TOOLS) {
 		const at = which(name);
 		out.push(at
-			? { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
+			? name === "tern" && tern ? ternFinding(tern, at) : { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
 			: { area: "tools", status: "fail", text: `${name} isn't on PATH: the loop needs it.`, next: `Install ${name}, or put it on PATH.`, data: { name, path: null, version: null } });
 	}
 	return out;
 }
+// `tern --version` through run, when tern is on PATH (which), for toolFindings: its answer, or null.
+export const ternVersion = (run, which, env) => (which("tern") ? run(["tern", "--version"], { env, timeout: 10_000 }) : null);
 
 // ── platform ────────────────────────────────────────────────────────────────────────────────
 // The OS-dependent features, for a platform (process.platform's names, passed in so tests cover every OS) and a PATH

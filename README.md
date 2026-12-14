@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="Tern 0.9.40 or newer" src="https://img.shields.io/badge/Tern-%E2%89%A5%200.9.40-2f6f62">
+  <img alt="Tern 0.9.55 or newer" src="https://img.shields.io/badge/Tern-%E2%89%A5%200.9.55-2f6f62">
   <img alt="Bun 1.4.3 or newer" src="https://img.shields.io/badge/Bun-%E2%89%A5%201.4.3-f472b6">
   <img alt="macOS or Linux; Windows experimental" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey">
   <a href="https://github.com/andyhite/roundhouse/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/andyhite/roundhouse/actions/workflows/test.yml/badge.svg"></a>
@@ -33,7 +33,7 @@ Roundhouse works through a project's issues unattended. The issues live in [kata
 You need:
 
 - **macOS or Linux.** Windows is experimental: no loop has run end to end there yet ([what works](docs/cross-platform.md)).
-- **[Tern](https://stencil.so/tern) 0.9.40+.** Tern is in closed beta: request access there.
+- **[Tern](https://stencil.so/tern) 0.9.55+.** Tern is in closed beta: request access there.
 - **[Bun](https://bun.sh) 1.4.3+** and git.
 - **[kata](https://katatracker.com)**, the issue tracker the loop reads its work from.
 - **[omp](https://github.com/can1357/oh-my-pi)**, the coding agent each session runs, signed in to a model provider: run `omp login`, then check that `omp -p 'Reply with OK.'` answers.

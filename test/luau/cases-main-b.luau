@@ -127,7 +127,7 @@ local function tabCount(b: any, id: string): string
 	yes(tabs, "no tabs strip")
 	for _, it in tabs.p.items do
 		if it.id == id then
-			return (string.gsub(it.label[1].t, "%s+$", "")) .. " " .. it.label[2].t
+			return it.label
 		end
 	end
 	return `no tab {id}`

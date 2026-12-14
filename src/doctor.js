@@ -4,8 +4,8 @@
 // that is off or unavailable here: never a failure). The human form prints the
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
-// runs the project's check or lock or tern, and never fetches or pushes. Its outside
-// calls are read-only: git, `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
+// runs the project's check or lock or tern's daemon, and never fetches or pushes. Its outside
+// calls are read-only: git, `tern --version` (the Tern floor, MIN_TERN in src/core.js; it reaches no daemon), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
 // and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
 // omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
@@ -16,7 +16,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, ternVersion, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -40,7 +40,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 	let here = null, root = null, common = null, config = null, sources = null, hasMain = false;
 
-	await check("tools", () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath }, which)));
+	await check("tools", async () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath }, which, await ternVersion(run, which, env))));
 
 	await check("repo", async () => {
 		const r = await git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");

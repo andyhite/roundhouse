@@ -592,3 +592,34 @@ test("Set up's overlay draws its check and Project fields and its buttons whole 
 	}
 	expect(seen).toEqual([]);
 }, 60_000);
+
+// A named UI entry (`[ui.<name>]`) in a real Tern, on the test package test/luau/ui-probe (test/luau/cases-ui-probe.luau
+// runs it on the fake SDK): it installs with no problems, its entry's styles scoped to its mounts, and in serve its
+// window entry mounts the entry, a click on its button updates it in place, Hide unmounts it and Escape dismisses it.
+test("a named UI entry installs, mounts, updates on its event, unmounts and dismisses in a real Tern", async () => {
+	expect(run(["tern", "plugin", "install", join(plugin, "test/luau/ui-probe")]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "ui-probe"]));
+	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
+	expect(list.problems).toEqual([]);
+	const p = list.plugins.find((x) => x.id === "ui-probe");
+	expect([p.status, p.window, p.blocks]).toEqual(["ready", true, []]);
+	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["probe", []]]);
+	expect(p.ui_entries[0].styles).toContain('@scope (.plugin-mount[data-plugin="ui-probe"][data-ui="probe"])');
+	ctl("plugins", "fixtures");
+	onEnd(() => ctl("plugins", "run", "plugin.ui-probe.hide"));
+	const mount = () => ctl("tree", "[data-plugin='ui-probe'][data-ui='probe']").nodes[0]?.text ?? null;
+	const command = (id) => ctl("plugins", "run", `plugin.ui-probe.${id}`);
+	command("show");
+	await until("the probe mounted at count 0", () => mount() === "count 0Bump", 10_000);
+	ctl("click", "[data-ui='probe'] button");
+	await until("Bump updated its count", () => mount() === "count 1Bump", 10_000);
+	shot("ui-probe");
+	command("hide");
+	await until("Hide unmounted it", () => mount() === null, 10_000);
+	command("show");
+	await until("Show mounted it again at the kept count", () => mount() === "count 1Bump", 10_000);
+	ctl("key", "Escape");
+	await until("Escape dismissed it", () => mount() === null, 10_000);
+	command("show");
+	await until("closed started the count again", () => mount() === "count 0Bump", 10_000);
+}, 60_000);

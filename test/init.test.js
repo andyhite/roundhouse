@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../src/core.js";
+import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../src/core.js";
 import { main as doctorMain } from "../src/doctor.js";
 import { main as initMain } from "../src/init.js";
 import { writeCopy } from "../src/links.js";
@@ -116,6 +116,15 @@ test("without kata on PATH it exits 1 and writes nothing", async () => {
 	expect(r.code).toBe(1);
 	expect(r.out).toBe("kata isn't on PATH: install it first. Nothing changed.\n");
 	expect(readdirSync(f.repo)).toEqual([".git"]);
+});
+
+test("a Tern older than the floor is a warning with its update step; init still writes its files", async () => {
+	const f = await fixture({ commit: true });
+	f.w.ternVersion = "0.9.40";
+	const o = await f.init("--check", "true");
+	expect(o.code).toBe(0);
+	expect(o.out).toContain(`Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`);
+	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(true);
 });
 
 test("an unreadable .kata.toml exits 1 before anything is written, with or without --project, and a fixed one reruns", async () => {

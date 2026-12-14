@@ -12,7 +12,8 @@
 // - The `tern daemon` on the temp socket takes `tern plugin install`, and `tern plugin list` asks it.
 // - `tern serve` (the headless window) always runs an ephemeral in-process session: it attaches to no
 //   daemon and loads no installed plugin. It loads the same copy through the `plugins fixtures`
-//   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it.
+//   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it (and ui-probe to its
+//   test package test/luau/ui-probe, the smallest named UI entry).
 //
 // Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
 // loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
@@ -172,10 +173,12 @@ const shown = () => nodes(MAIN).map((n) => n.text).filter(Boolean).join("\n");
 // The first button labelled label in a plugin block (its label node), or null.
 const button = (label) => nodes(MAIN).find((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label) ?? null;
 // A project page's tabs (Sessions, Needs you, Issues and Feed; the Overview has none), not a segmented strip's
-// (the inbox's filter): the active one's label, and showView clicks one until it is active.
-const tabs = () => focusedNodes().filter((n) => classed(n, "sf-tabs") && !classed(n, "seg")).flatMap((t) => (t.children ?? []).filter((c) => classed(c, "sf-tab")));
-const tabOf = (label) => tabs().find((n) => n.text?.trim() === label) ?? null;
-const activeView = () => tabs().find((n) => /\bon\b/.test(n.class))?.text?.trim() ?? null;
+// (the inbox's filter): the active one's name, and showView clicks one until it is active. A tab's label is its name and
+// count ("Sessions 1"); since Tern 0.9.55 it is the tab's kit-tab-label child's text.
+const tabs = () => focusedNodes().filter((n) => classed(n, "sf-tabs") && !classed(n, "seg")).flatMap((t) => within(t, "sf-tab"));
+const tabName = (n) => (within(n, "kit-tab-label")[0]?.text ?? n.text)?.trim().replace(/ \d+$/, "") ?? null;
+const tabOf = (label) => tabs().find((n) => tabName(n) === label) ?? null;
+const activeView = () => { const on = tabs().find((n) => /\bon\b/.test(n.class)); return on ? tabName(on) : null; };
 // The way between pages: the rail's entries (Overview, Needs you, each project) in a wide block, the dropdown at its
 // top in a narrow one. railItems: the rail's entries' item nodes: the items in the frame's first pane while it has two
 // (the rail beside the page), none while the page is its only pane (the dropdown stands in for the rail).
@@ -250,6 +253,8 @@ const start = async () => {
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // bin/roundhouse is run directly
 	}
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
+	// the test package with a named UI entry (test/luau/ui-probe), from the same copy
+	symlinkSync(join(plugin, "test/luau/ui-probe"), join(tmp, "ws/crates/plugins/fixtures/ui-probe"));
 	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
 	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
 	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);

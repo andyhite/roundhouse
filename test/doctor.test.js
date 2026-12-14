@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_BUN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings, userConfigFile } from "../src/core.js";
+import { LOCK_TOOL_NEXT, MIN_BUN, MIN_TERN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings, userConfigFile } from "../src/core.js";
 import { main } from "../src/doctor.js";
 import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
@@ -58,10 +58,10 @@ function snapshot(root) {
 	return out;
 }
 
-// What doctor may run: git, the read-only `kata projects show` and `kata list --status closed`, `kata list --status all --limit 1` and the
+// What doctor may run: git, `tern --version` (the Tern floor), the read-only `kata projects show` and `kata list --status closed`, `kata list --status all --limit 1` and the
 // attachment-less probe `kata docbank attachments link <issue> <a path that isn't there>` (whether kata has a Docbank), omp's
 // `config get modelRoles` and `worktree --help`, and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
-const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || ["list --status closed --limit 0 --json", "list --status all --limit 1 --json"].includes(cmd.slice(1).join(" ")) || (cmd.slice(1, 4).join(" ") === "docbank attachments link" && cmd[5].endsWith("no-such-file")))) || ["omp config get modelRoles --json", "omp worktree --help"].includes(cmd.join(" "))
+const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || ["list --status closed --limit 0 --json", "list --status all --limit 1 --json"].includes(cmd.slice(1).join(" ")) || (cmd.slice(1, 4).join(" ") === "docbank attachments link" && cmd[5].endsWith("no-such-file")))) || ["omp config get modelRoles --json", "omp worktree --help", "tern --version"].includes(cmd.join(" "))
 	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && (cmd.length === 3 || cmd[2] === "graphql"))));
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list. deps: main's
@@ -459,6 +459,22 @@ concurrent("a Bun older than the README's minimum is a failing tools finding nam
 	expect(old.text).toContain(MIN_BUN);
 	expect(old.next).toContain(MIN_BUN);
 	for (const version of [MIN_BUN, "1.10.0"]) expect(toolFindings({ version, path: "/x/bun" }, () => "/bin/x")[0].status).toBe("ok");
+});
+
+concurrent("a Tern older than the floor is a failing tools finding with its update step; one with no version is unknown, not ok", async () => {
+	const { w } = healthy();
+	const tern = join(w.bin, "tern");
+	expect((await doctor(w)).find("tools", /^tern /)).toEqual([{ area: "tools", status: "ok", text: `tern ${MIN_TERN} at ${tern}`, next: null, data: { name: "tern", path: tern, version: MIN_TERN } }]);
+	w.ternVersion = "0.9.54";
+	const old = await doctor(w);
+	expect(old.code).toBe(1);
+	expect(old.find("tools", /^tern /)).toEqual([{ area: "tools", status: "fail", text: `tern 0.9.54 at ${tern} is older than ${MIN_TERN}, the oldest the Roundhouse block runs on: its pages draw wrong or don't load.`, next: `Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`, data: { name: "tern", path: tern, version: "0.9.54" } }]);
+	w.ternVersion = "0.10.0";
+	expect((await doctor(w)).find("tools", /^tern /)[0].status).toBe("ok");
+	w.ternVersion = null;
+	const unknown = await doctor(w);
+	expect(unknown.code).toBe(0);
+	expect(unknown.find("tools", /^tern at /)).toEqual([expect.objectContaining({ status: "unknown", text: `tern at ${tern} didn't say its version (tern --version: tern: unknown flag); the Roundhouse block needs Tern ${MIN_TERN} or newer.` })]);
 });
 
 // Each case breaks one prerequisite on a fresh healthy() project, committed (a dirty main is its own finding). Doctor then

@@ -422,7 +422,7 @@ local function tabCount(b: any, id: string): string?
 	yes(nav, "no tabs")
 	for _, it in nav.p.items do
 		if it.id == id then
-			return it.label[2].t
+			return string.match(it.label, "(%d+)$")
 		end
 	end
 	return nil

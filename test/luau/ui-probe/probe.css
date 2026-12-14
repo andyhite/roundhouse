@@ -1,0 +1,4 @@
+/* Confined to the probe entry's mounts. */
+.probe-count {
+	font-weight: 600;
+}
