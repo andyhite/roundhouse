@@ -82,8 +82,11 @@ poll, a window formatter) goes in the `test/luau/cases-<area>.luau` file for its
 `cases*.luau`), its tower answer real `towerView` output (`fixtures()` in the file's sibling `<name>.fixtures.js`, or in
 `test/luau/run.js`). Run them with `bun test/luau/run.js [filter]`; the pinned `luau` comes once from
 `bun test/luau/run.js --install` (a cache outside the repo, sha256-checked), and a missing one fails them. Every `tern.*`
-call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.33.d.luau`; a fake member the plugin
-reaches and `fake-tern.luau` lacks raises, named: add it there, as the SDK documents it.
+call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.55.d.luau` (Tern 0.9.55 is the plugin's
+floor); a fake member the plugin reaches and `fake-tern.luau` lacks raises, named: add it there, as the SDK documents it.
+A named UI entry (`[ui.<name>]`) is exercised on the test package `test/luau/ui-probe` (`cases-ui-probe.luau` on the fake,
+the smoke test in a real Tern): a package with any UI entry makes every block mount one, so the `loops` block (`view`)
+can't sit beside one until it moves.
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
 plugin the user's own sessions run on. The smoke test (its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`) is the one
