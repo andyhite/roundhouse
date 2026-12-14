@@ -5,6 +5,7 @@
 //   rbeta:  running 2 slots, nothing busy, main ok, no run limit
 //   rcarol: stopped
 import { towerView } from "../../src/tower-view.js";
+import { contextOf, subagentsOf } from "../../src/session-details.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const good = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });
@@ -24,7 +25,23 @@ const alpha = () => repo("ralpha", good({
 const beta = () => repo("rbeta", good({ slots: 2, idle: { slots: 2, reason: "nothing is ready" }, times: check }));
 const carol = () => repo("rcarol", good({ running: false, slots: null, main: {} }));
 
-const view = (agents) => JSON.stringify(towerView([alpha(), beta(), carol()], NOW, agents, { 11: "" }));
+const view = (agents, a = alpha()) => JSON.stringify(towerView([a, beta(), carol()], NOW, agents, { 11: "" }));
+
+// ralpha with what each running session's omp publishes (src/session-details.js on omp's own shapes): a2 its context
+// (the window a fifth used, its skills at 0) and two subagents, one with omp's estimate, one finished already; a1's omp
+// can't say either (null)
+const live = () => {
+	const a = alpha(), [a1, a2] = a.status.active;
+	a1.reported = { ...a1.reported, context: null, subagents: null };
+	a2.reported = { state: "working", since: new Date(NOW - MIN).toISOString(), activity: new Date(NOW - 5000).toISOString(), tool: null,
+		context: contextOf({ contextWindow: 200_000, usedTokens: 42_000, freeTokens: 138_000, autoCompactBufferTokens: 20_000, categories: [
+			{ id: "systemPrompt", label: "System prompt", tokens: 9_200 }, { id: "skills", label: "Skills", tokens: 0 }, { id: "messages", label: "Messages", tokens: 32_800 }] }),
+		subagents: subagentsOf({ running: [
+			{ id: "j1", type: "task", status: "running", agentId: "ParserTests", startTime: NOW - 3 * MIN, completionPercent: 40 },
+			{ id: "j2", type: "task", status: "running", agentId: "DocsPass", startTime: NOW - MIN },
+		] }, 1) };
+	return a;
+};
 
 // towerView's answer as it would be with its "Cost" fact label renamed in src/ (to "Spend"): the sheet places facts by
 // their slot, so the renamed one stays a tile
@@ -41,5 +58,7 @@ export function fixtures() {
 		rail,
 		// the same, its Cost label renamed
 		"rail-cost-renamed": renamed(rail),
+		// a2's omp reports its context and subagents; a1's can't
+		"rail-live": view({ 11: "waiting_input", 12: "working" }, live()),
 	};
 }

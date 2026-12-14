@@ -17,7 +17,7 @@ function omp(dir, { sub = false } = {}) {
 	try {
 		oneShot({ on: (n, fn) => (handlers[n] ??= []).push(fn), sendUserMessage: (text, opts) => sent.push({ text, opts }), exec: async () => ({ code: 1, stdout: "" }) });
 	} finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
-	const ctx = { agent: { kind: sub ? "sub" : "main" }, setInterval: (fn) => { poll = fn; }, sessionManager: { getSessionId: () => "s", getSessionFile: () => "f" }, isIdle: () => false, hasPendingMessages: () => false, shutdown() {} };
+	const ctx = { agent: { kind: sub ? "sub" : "main" }, setInterval: (fn) => { poll = fn; }, setTimeout: () => 0, clearTimer() {}, sessionManager: { getSessionId: () => "s", getSessionFile: () => "f" }, isIdle: () => false, hasPendingMessages: () => false, shutdown() {} };
 	const emit = (name, event) => { for (const h of handlers[name] ?? []) h(event, ctx); };
 	emit("session_start", {});
 	return {

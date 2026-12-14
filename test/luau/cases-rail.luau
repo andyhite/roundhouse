@@ -304,6 +304,55 @@ case("rail: Cost renamed in src/ (the fixture's label) stays the second tile wit
 	same(find(sheetOf(b), "stats", "stats").p.items[2].value, { { t = "$1.50", s = "mono" } }, "the renamed tile's value")
 end)
 
+-- The sheet's live part `title` (detail.live): its kv as "label value" lines, and its trace's lines if any.
+local function livePart(b: any, title: string): ({ string }?, { string })
+	local kv = find(sheetOf(b), "kv", "live " .. title)
+	if not kv then
+		return nil, {}
+	end
+	local rows, lines = {}, {}
+	for _, row in kv.p.items do
+		local text = {}
+		for _, s in row[2] do
+			table.insert(text, `{s.t}{if s.s == "muted" then " (muted)" else ""}`)
+		end
+		table.insert(rows, `{row[1]} {table.concat(text)}`)
+	end
+	local trace = find(sheetOf(b), "trace", "lines " .. title)
+	for _, l in if trace then trace.p.lines else {} do
+		table.insert(lines, `{l.icon} {l.title} {l.target} {l.status} {l.age} {l.detail}`)
+	end
+	return rows, lines
+end
+
+case("rail: a running session's sheet shows its context (zero as 0) and its running subagents with omp's estimates marked as such; a session whose omp can't say reads unavailable", function(w)
+	local b = scene(w, "rail-live")
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	local context = livePart(b, "Context")
+	same(context, { "Used 42k of 200k (21%)", "Free 138k", "Compaction reserve 20k", "System prompt 9.2k", "Skills 0", "Messages 33k" }, "a2's context, its skills at 0")
+	local agents, lines = livePart(b, "Subagents")
+	same(agents, { "Running 2", "Finished 1" }, "a2's subagent counts")
+	same(lines, {
+		"app-omp ParserTests running running 180000 ~40% done (estimate)",
+		"app-omp DocsPass running running 60000 no estimate",
+	}, "each running subagent, its estimate marked, none claimed where omp has none")
+	has(fake.text(sheetOf(b)), "Lifecycle", "under the lifecycle as before")
+	b.key("up")
+	eq(b.state.sel, "run r1", "a1")
+	same(livePart(b, "Context"), { "Context unavailable (muted)" }, "a1's omp can't say its context")
+	local a1agents, a1lines = livePart(b, "Subagents")
+	same({ a1agents, a1lines }, { { "Subagents unavailable (muted)" }, {} }, "nor its subagents")
+end)
+
+case("rail: a running session whose omp has reported neither (an older extension, no read yet) shows no context or subagents part", function(w)
+	local b = scene(w)
+	railPick(b, ALPHA)
+	b.event({ ev = "action", act = "row", value = "run r2" })
+	eq(livePart(b, "Context"), nil, "no context part")
+	eq(find(sheetOf(b), "rule", "rule Subagents"), nil, "nor a subagents part")
+end)
+
 case("rail: with the sheet open ↑↓ move to the next session and the sheet follows; Esc closes it, and so does its close button", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)

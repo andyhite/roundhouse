@@ -373,7 +373,8 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   agent (an `agent` node's props, stats { cost, age }, for a session; null otherwise), and for a session sub (spans: the
 //   sheet's line under its title: meta, its state toned, its model when known) and tone (its state's, null when it has none),
 //   history: the issue's history in its own project (issueHistory: Handoff, Attempts as table rows, Acceptance,
-//   Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now) }.
+//   Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now; and for a running
+//   session live: its context and subagents (liveOf: [{ title, facts, lines? }], [] until its omp has said) }.
 // - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
@@ -567,8 +568,31 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		...tools.recent.toReversed().map((s, i) => ({ id: `s${i}`, icon: stepLook(s.name).icon, title: stepLook(s.name).done, target: s.target, status: s.ok ? "done" : "error", took: s.ms, ...(s.note ? { detail: s.note } : {}) })),
 		...(tools.current ? [{ id: "now", icon: stepLook(tools.current.name).icon, title: stepLook(tools.current.name).now, target: tools.current.target, status: "running", age: tools.current.ran }] : []),
 	];
+	// A running session's context and subagents for its sheet (detail.live; its state file's, src/session-details.js),
+	// each part { title, facts: [[label, spans]], lines?: trace lines }: "unavailable" when its omp can't say, never 0; an
+	// estimate is marked so; a finished subagent leaves the lines and counts as finished. [] while the state file holds
+	// neither (no read has answered yet, an older omp/one-shot.js).
+	const tokens = (n) => (n < 1_000 ? String(n) : `${(n / 1_000).toFixed(n < 10_000 ? 1 : 0)}k`);
+	const cantSay = [{ t: "unavailable", s: "muted" }];
+	const tokenCell = (n) => (Number.isFinite(n) ? [{ t: tokens(n), s: "mono" }] : cantSay);
+	const liveOf = (rep) => {
+		if (!rep || !("context" in rep || "subagents" in rep)) return [];
+		const c = rep.context, s = rep.subagents;
+		return [
+			{ title: "Context", facts: c ? [
+				["Used", [{ t: `${tokens(c.used)} of ${tokens(c.window)}${c.window > 0 ? ` (${Math.round((100 * c.used) / c.window)}%)` : ""}`, s: "mono" }]],
+				["Free", tokenCell(c.free)], ["Compaction reserve", tokenCell(c.reserve)],
+				...(Array.isArray(c.categories) ? c.categories : []).map((k) => [k.label, tokenCell(k.tokens)]),
+			] : [["Context", cantSay]] },
+			s ? { title: "Subagents", facts: [["Running", [{ t: String(s.running), s: "mono" }]], ["Finished", [{ t: String(s.finished), s: "mono" }]]],
+				lines: (Array.isArray(s.jobs) ? s.jobs : []).map((j) => ({ id: `agent ${j.id}`, icon: "app-omp", title: j.name, target: j.state, status: "running",
+					...(Number.isFinite(Date.parse(j.since)) && { age: Math.max(0, now - Date.parse(j.since)) }),
+					detail: Number.isFinite(j.completion) ? `~${j.completion}% done (estimate)` : "no estimate" })) }
+				: { title: "Subagents", facts: [["Subagents", cantSay]] },
+		];
+	};
 	// a session's detail; facts: its state or outcome, then the rest of what its kind knows, each [label, spans, slot]
-	const detailOf = (repo, r, facts, agent = null, stage = "unknown") => {
+	const detailOf = (repo, r, facts, agent = null, stage = "unknown", running = false) => {
 		const s = repo.status ?? repo.last?.status, b = s?.budget?.issues?.[r.id], tools = toolsOf(r, now), model = modelCell(r);
 		const meta = `${repo.name} · ${r.role}`, state = facts[0][2] === "head" ? facts[0][1][0] : null;
 		const sub = [{ t: meta, s: "muted" }, ...(state ? [{ t: " · ", s: "muted" }, state] : []), ...(model ? [{ t: ` · ${model}`, s: "muted" }] : [])];
@@ -576,7 +600,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			facts[0], ["Role", [{ t: r.role ?? "unknown" }], "head"], ["Model", model ? [{ t: model, s: "code" }] : unknown, "head"], ["Project", [{ t: repo.name }], "head"], ...facts.slice(1),
 			["Cost", typeof r.omp?.cost === "number" ? [{ t: cost(r.omp), s: "mono" }] : unknown, "tile"], ["Worktree", r.end ? endedWorktree(r.wt) : r.wt ? [{ t: homePath(r.wt), s: "path" }] : unknown, "kv"],
 			...(b ? [["Issue spend", [{ t: b.spentText }], "kv"], ...(b.limit == null ? [] : [["Issue limit", [{ t: b.limitText, s: BUDGET_TONE[b.state] }], "kv"]])] : []),
-		], agent, stage, lifecycle: lifecycleOf(stage), ...(tools && { tools, trace: traceOf(tools) }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
+		], agent, stage, lifecycle: lifecycleOf(stage), ...(tools && { tools, trace: traceOf(tools) }), ...(running && { live: liveOf(r.reported) }), history: issueHistory(s?.issues?.[r.id] ?? [], agent ? { ...r, outcome: facts[0][1] } : null, now) };
 	};
 	const sections = repos.map((repo) => {
 		const { dir, name, dirs = [dir], status: freshRead, last = null, error: readError, waiting: w = null, waitingError = null, listed = false, setup = null, wanted = false, feed = [], update = false, issues = null, issuesError = null } = repo;
@@ -818,7 +842,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			if (sessionWait(r) || sessionHold(r)) return r.role === "generator" ? "precheck" : "merging";
 			return r.role === "generator" ? "generator working" : "evaluator reviewing";
 		};
-		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null, detailOf(repo, r, [stateFact(state(r)), started(r)], agentOf(r, true), stage(r)));
+		for (const r of s.active) target(`run ${r.runId}`, repo, r, r.tab ? Number(r.tab) : null, detailOf(repo, r, [stateFact(state(r)), started(r)], agentOf(r, true), stage(r), true));
 		for (const r of s.pending) target(`run ${r.runId}`, repo, r, null, detailOf(repo, r, [stateFact({ dot: stale || partialRepo ? "muted" : "error", text: r.state }), started(r)], agentOf(r, false)));
 		for (const r of s.recent ?? []) {
 			finished.push({ repo, r });

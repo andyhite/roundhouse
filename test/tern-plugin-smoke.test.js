@@ -212,7 +212,11 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 	rmSync(join(g.dir, ".roundhouse.json")); // gamma isn't set up: its card offers Set up
 	owner(a, 2);
 	board(a, {});
-	running(a, { runId: "a1", id: "a1", title: "Alpha at work", model: "anthropic/claude-sonnet-5-5:high" });
+	running(a, { runId: "a1", id: "a1", title: "Alpha at work", model: "anthropic/claude-sonnet-5-5:high", stateFile: a.state("runs/a1.state.json") });
+	// what its omp reports (omp/one-shot.js): working, with its context and two subagents, so its sheet draws both parts
+	a.put("runs/a1.state.json", { state: "working", since: new Date().toISOString(), activity: new Date().toISOString(), tool: null, cost: 0.4,
+		context: { window: 200_000, used: 84_200, free: 95_800, reserve: 20_000, categories: [{ id: "systemPrompt", label: "System prompt", tokens: 9_200 }, { id: "systemTools", label: "System tools", tokens: 14_000 }, { id: "skills", label: "Skills", tokens: 0 }, { id: "messages", label: "Messages", tokens: 61_000 }] },
+		subagents: { running: 2, finished: 1, jobs: [{ id: "j1", name: "ParserTests", state: "running", since: new Date(Date.now() - 180_000).toISOString(), completion: 40 }, { id: "j2", name: "DocsPass", state: "running", since: new Date(Date.now() - 60_000).toISOString() }] } });
 	// three finished sessions, newest first: crashed, sent back, landed
 	const finished = (id, role, title, start, end, over) => ({ runId: `${id}r`, id, role, title, model: "openai-codex/gpt-6-astra:high", start: new Date(Date.now() - start * 60_000).toISOString(), end: new Date(Date.now() - end * 60_000).toISOString(), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: { cost: 0.5 },
 		handoff: { reported: null, commit: "c".repeat(40), acceptance: { closed: 0, total: 0 } }, ...over });

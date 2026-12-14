@@ -83,6 +83,19 @@ test("status reports the run's and each issue's budget: completed apart from act
 	expect((await f.cli("status")).out).toContain("  run: no loop running");
 });
 
+test("status --json carries a running session's context and subagents as its omp reported them, null kept as unavailable", async () => {
+	const f = fixture();
+	const context = { window: 200_000, used: 42_000, free: 138_000, reserve: 20_000, categories: [{ id: "messages", label: "Messages", tokens: 0 }] };
+	const subagents = { running: 1, finished: 2, jobs: [{ id: "j1", name: "ParserTests", state: "running", completion: 40 }] };
+	f.put("runs/a.json", { runId: "a", id: "g1", role: "generator", state: "running", start: 1, stateFile: join(f.state, "runs/a.state.json") });
+	f.put("runs/a.state.json", { state: "working", since: "x", activity: "x", tool: null, context, subagents });
+	f.put("runs/b.json", { runId: "b", id: "g2", role: "generator", state: "running", start: 1, stateFile: join(f.state, "runs/b.state.json") });
+	f.put("runs/b.state.json", { state: "working", since: "x", activity: "x", tool: null, context: null, subagents: null });
+	const active = Object.fromEntries(JSON.parse((await f.cli("status", "--json")).out).active.map((r) => [r.id, r.reported]));
+	expect(active.g1).toMatchObject({ context, subagents });
+	expect(active.g2).toMatchObject({ context: null, subagents: null });
+});
+
 test("history returns newest outcomes first and validates its limit", async () => {
 	const f = fixture();
 	mkdirSync(f.state);

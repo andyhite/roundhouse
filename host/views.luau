@@ -269,7 +269,8 @@ end
 -- clicks and ↑/↓ move the selection, the sheet following. Its head: the issue id and title, a close button (Esc does the
 -- same). Its body: towerView's facts, what the watch alerts about it, a blocked run's clear steps, a waiting agent's
 -- answer field, its lifecycle as a checklist (detail.lifecycle), its recent tool steps as a trace (detail.trace: none
--- without a readable transcript), then its issue's history. Its footer: Evidence (e), Stop session (danger: asks in
+-- without a readable transcript), a running session's context and subagents (detail.live: a rule and a kv each, its
+-- running subagents as a trace), then its issue's history. Its footer: Evidence (e), Stop session (danger: asks in
 -- a confirm modal, then closes its tab) and Open tab (↵, primary), the last two only while it has a tab.
 local function sessionSheet(state: any, asking: any): any
 	local t = sheetTarget(state)
@@ -318,6 +319,13 @@ local function sessionSheet(state: any, asking: any): any
 	table.insert(body, tern.ui.node("checklist", { key = "lifecycle", phases = { { id = "lifecycle", title = "Lifecycle", items = d.lifecycle } } }))
 	if d.trace and #d.trace > 0 then
 		table.insert(body, tern.ui.node("trace", { key = "steps", lines = d.trace }))
+	end
+	for _, part in d.live or {} do
+		table.insert(body, keyed(tern.ui.rule(part.title), "rule " .. part.title))
+		table.insert(body, keyed(tern.ui.kv(part.facts), "live " .. part.title))
+		if part.lines and #part.lines > 0 then
+			table.insert(body, tern.ui.node("trace", { key = "lines " .. part.title, lines = part.lines }))
+		end
 	end
 	historyNodes(d, body)
 	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {

@@ -39,9 +39,12 @@
 // an interrupt, never an approval. Each gets one receipt line {id, ok, why?} in <inbox>.answers, which `roundhouse answer`
 // waits for. A relaunched omp has no running tools, so an answer from before it is refused.
 // The state file also carries `ask: { id (the tool call id), since }` while the main agent's ask tool runs, else no ask.
+// And, once the first read answers, the main session's context and subagents (src/session-details.js): refreshed on
+// any agent's activity, throttled, at once after a compaction; written without moving state, since or activity.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite, bashRefusal, guardedFiles, guardedSpecs, handoffPlan, handoffRefusal, kataProject, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
+import { makeSessionDetails } from "../src/session-details.js";
 
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
 // arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
@@ -206,6 +209,8 @@ export function compactionContext(id, role, show) {
 
 // Tool approvals pending in this omp process, by approvalId: every pi instance (main and subagents) feeds it
 const pendingApprovals = new Set();
+// The main session's live details (makeSessionDetails), which every pi instance's activity refreshes
+let details = null;
 export default function oneShot(pi) {
 	Object.assign(process.env, restoredEnv(process.argv, process.env)); // before anything here reads it
 	if (process.env.ROUNDHOUSE_MANAGED === "1") guard(pi);
@@ -305,16 +310,31 @@ export default function oneShot(pi) {
 		let cost = 0; // subagents add to it in the file between the main agent's events
 		try { cost = JSON.parse(readFileSync(file, "utf8")).cost ?? 0; } catch {}
 		const ask = openAsk();
-		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(ask && { ask }), ...(retry && { retry }), ...(usageLimit && { usageLimit }), ...(fallback && { fallback }) });
+		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(ask && { ask }), ...(retry && { retry }), ...(usageLimit && { usageLimit }), ...(fallback && { fallback }), ...details?.current() });
 	};
 	rewrite = () => report();
 	// A subagent runs its own copy of this extension, so its events only move the main session's activity and
 	// cost in the file (sync read and write: nothing else runs between them); the main agent's set its state.
 	const on = (name, fn = () => {}) => pi.on(name, (event, ctx) => {
 		const paid = name === "message_end" && event.message?.role === "assistant" ? event.message.usage?.cost?.total ?? 0 : 0;
+		details?.poke();
 		if (ctx.agent?.kind !== "sub") { fn(event, ctx); return report(paid); }
 		try { const s = JSON.parse(readFileSync(file, "utf8")); write({ ...s, activity: now(), cost: (s.cost ?? 0) + paid }); } catch {} // no main state yet: nothing to move
 	});
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.agent?.kind === "sub") return;
+		details?.stop(); // a new main session in this process: the last one's reads are over
+		details = makeSessionDetails({
+			breakdown: typeof ctx.getContextBreakdown === "function" ? () => ctx.getContextBreakdown() : null,
+			jobs: typeof ctx.getAsyncJobSnapshot === "function" ? () => ctx.getAsyncJobSnapshot() : null,
+			write: (d) => { try { write({ ...JSON.parse(readFileSync(file, "utf8")), ...d }); } catch {} }, // no main state yet: report() carries them
+			timers: { set: (fn, ms) => ctx.setTimeout(fn, ms), clear: (t) => ctx.clearTimer(t) },
+			now: Date.now,
+		});
+		details.poke();
+	});
+	for (const name of ["session_compact", "auto_compaction_end"]) pi.on(name, (_event, ctx) => { if (ctx.agent?.kind !== "sub") details?.compacted(); });
+	pi.on("session_shutdown", (_event, ctx) => { if (ctx.agent?.kind !== "sub") { details?.stop(); details = null; } });
 	const current = (ctx) => { const m = ctx.models?.current?.(); return m ? `${m.provider}/${m.id}` : null; };
 	on("agent_start", () => { base = "working"; });
 	on("agent_end", () => { base = "idle"; tools.clear(); approvals = 0; });
