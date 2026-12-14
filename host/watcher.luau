@@ -29,6 +29,17 @@ local seen: any = nil
 -- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
+-- The roundhouse-sidebar package's one input (sidebar/window.luau reads it, one reader per window): towerView's bounded
+-- `sidebar` and `at`, the os.time() it was written, as sidebar.json in this plugin's data folder (`<state>/plugin-data/
+-- roundhouse/`, beside the sidebar's own). Every answer and outage writes it, and the backstop again unchanged (beat), so
+-- a sidebar tells a host half that stopped answering (its `at` too old) from one with nothing new.
+local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
+local sidebar: any = nil
+local function beat()
+	if sidebar then
+		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
+	end
+end
 local function writeTower(data: any)
 	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly }
 	local text = tern.json.encode(tower)
@@ -36,6 +47,8 @@ local function writeTower(data: any)
 	if not ok or tern.json.encode(held) ~= text then
 		tern.kv.set("tower", tower)
 	end
+	sidebar = data.sidebar
+	beat()
 end
 
 
@@ -136,6 +149,11 @@ local function publish(at: number)
 					local path = state.pendingProject
 					state.pendingProject = nil
 					H.openProject(state, cx, path)
+				end
+				if state.pendingItem then -- opened with an item (the sidebar package's)
+					local id = state.pendingItem
+					state.pendingItem = nil
+					H.openItem(state, cx, id)
 				end
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)
@@ -374,6 +392,7 @@ restartTimer = tern.timer(0, startWatcher)
 -- 3 backstop periods is killed, and its exit draws the outage and starts the next, as any exit does.
 local function backstop()
 	tern.timer(BACKSTOP_MS, backstop) -- first, so nothing below can end it
+	beat()
 	if watcher and tern.now() - heard > 3 * BACKSTOP_MS then
 		pcall(watcher.kill, watcher)
 		return

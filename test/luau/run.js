@@ -10,8 +10,8 @@
 // - Before any case runs, every tern.* member host.luau, each host module, window.luau, the UI entries and the test
 //   packages' files use (comments and strings aside) must exist in the pinned SDK snapshot (SNAPSHOT below, written by
 //   `tern plugin types` of that Tern into a temp folder): a renamed SDK call fails here, named, not only in a real Tern.
-// - Test packages (testPackages(): test/luau/<dir>/plugin.toml, as ui-probe/) are bundled beside the plugin, each a world
-//   of its own for the cases that name it (fake.case's third argument).
+// - The other packages (testPackages(): the repo's sidebar/ and test/luau/<dir>/plugin.toml, as ui-probe/) are bundled
+//   beside the plugin, each a world of its own for the cases that name it (fake.case's third argument).
 // - The tower answers the cases draw are real towerView output (src/tower-view.js), computed here and handed in as FIXTURES:
 //   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()` (sync or
 //   async), if it has one; a fixture name two of them define fails the run.
@@ -208,13 +208,14 @@ export function pluginSources() {
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
-// The test packages: each folder under test/luau/ holding a plugin.toml (ui-probe/), a package the cases run with no
-// roundhouse in it (fake.case's `package`, its id): [{ id, name, window: path or null, ui: { name: path } }], paths
-// from the repo root. They have no host half.
+// The packages the cases run with no roundhouse in it (fake.case's `package`, its id): the repo's second package, sidebar/
+// (the roundhouse sidebar), and each folder under test/luau/ holding a plugin.toml (ui-probe/): [{ id, name, window: path
+// or null, ui: { name: path } }], paths from the repo root. They have no host half.
 export function testPackages() {
-	return readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).sort((a, b) => a.name.localeCompare(b.name)).map((d) => {
-		const dir = `test/luau/${d.name}`, m = manifest(dir);
-		if (m.host ?? m.service) throw new Error(`${dir}/plugin.toml: a test package has no host half`);
+	const dirs = ["sidebar", ...readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).map((d) => `test/luau/${d.name}`).sort()];
+	return dirs.map((dir) => {
+		const m = manifest(dir);
+		if (m.host ?? m.service) throw new Error(`${dir}/plugin.toml: a package the cases run has no host half`);
 		return { id: m.id, name: m.name, window: m.window ? join(dir, m.window) : null, ui: uiEntries(dir, m) };
 	});
 }
@@ -263,10 +264,10 @@ function bundle(sources, filter, fx) {
 	}
 	add("host.luau", "local require = requireFrom(\"\")", sources["host.luau"], "end");
 	add("window.luau", "SOURCES.window = function(tern, os)", sources["window.luau"], "end");
-	// a UI entry's file returns its program; the fake runs it anew for each instance
+	// a UI entry's file returns its program; the fake runs it anew for each instance, with the entry's own `tern` (its kit)
 	const addUi = (target, entries) => {
 		lines.push(`${target} = {}`);
-		for (const [name, path] of Object.entries(entries)) add(path, `${target}[${luauString(name)}] = function()`, sources[path], "end");
+		for (const [name, path] of Object.entries(entries)) add(path, `${target}[${luauString(name)}] = function(tern)`, sources[path], "end");
 	};
 	addUi("SOURCES.ui", uiEntries(""));
 	lines.push("SOURCES.packages = {}");

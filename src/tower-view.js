@@ -415,6 +415,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   state (running, paused, draining, stopped, failed, starting, not set up, unknown, error), busy, slots, needsYou:
 //   [{ kind: session | issue, issue, title, why (a session's: asks a question, wants approval, waiting in its tab, or its alert's), question (what it asked: only for a live ask, else null), role?, pane? }] }. why and
 //   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
+// - sidebar: the bounded summary the roundhouse-sidebar package draws (sidebarOf, below), which host.luau writes to a file.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
 const carlyCap = (s) => (!s ? null : s.length > CARLY_TEXT ? `${s.slice(0, CARLY_TEXT - 1)}…` : s);
@@ -504,7 +505,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const partial = [], unavailable = [];
 	const failing = [], startFailed = [];
 	let questions = 0;
-	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [];
+	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [], sideSessions = [];
 	const ranToday = { running: [], finished: [] }; // the listed projects' sessions, for spentToday
 	// the Needs you view: one { rank, at, row } per condition key, the first kept, so a condition shows once. A row's
 	// `item` is the inbox list's entry (host.luau): its kind and the filter that shows it (none: All only), icon, tone,
@@ -512,7 +513,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// the selected item's head: issue (its id), meta (project · who · when) and author (who wrote what it shows), and body:
 	// what it shows as markdown (an issue's question, what a waiting agent said; inertMarkdown: untrusted, so no link), else null.
 	const needed = new Map();
-	const need = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null } = {}) => needed.has(key) || needed.set(key, { rank, kind, at, row: {
+	const need = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null } = {}) => needed.has(key) || needed.set(key, { rank, kind, at, reason: String(reason).replace(/\s+/g, " "), row: {
 		id, dir, ...(disabled ? { disabled } : {}), cells: fitRow([{ dot, text: kind }, issue ? issueCell(issue.id, issue.title) : "", full(String(reason).replace(/\s+/g, " ")), ago(now, at, { bare: true })], NEED_W),
 		item: { kind, filter, icon, tone, label: issue ? issue.title ?? issue.id : name, detail: [name, issue?.id, String(reason).replace(/\s+/g, " ")].filter(Boolean).join(" · "), value: ago(now, at, { bare: true }),
 			issue: issue?.id ?? null, meta, author, body: typeof body === "string" && /\S/.test(body) ? inertMarkdown(body) : null },
@@ -802,6 +803,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		for (const r of active) if (r.tab) {
 			sessions[r.tab] = { project: name, issue: r.id, role: r.role, title: r.title ?? r.id };
 			if (inputs.has(r)) wait[r.tab] = { input: inputs.get(r), run: r.runId, ask: inputs.get(r) === "ask" ? r.reported.ask.id : null, dir };
+			sideSessions.push({ id: `run ${r.runId}`, dir, issue: r.id, title: r.title ?? r.id, role: r.role ?? null, state: state(r).text, tone: state(r).dot, pane: Number(r.tab) });
 		}
 		// a session's card: its facts, and its agent with cost and age, the age counting on while it runs
 		const started = (r) => ["Started", r.start ? [{ t: ago(now, r.start, { secs: true }), s: "mono" }] : unknown, "tile"];
@@ -1097,8 +1099,31 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// Next waiting agent picks from it in this order. Tern's pane ids run to 1e13 and more: nothing here is sized by one.
 	const waiting = Object.entries(sessions).filter(([pane]) => agents[pane] === "waiting_input")
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, ...(wait[pane] ?? { input: "unknown", run: null, ask: null, dir: null }), asked: wait[pane]?.input === "ask" ? asked[pane] ?? "" : "" })).sort((a, b) => a.pane - b.pane);
+	// the sidebar package's summary (sidebarOf): every list and text bounded, so the file host.luau writes stays small
+	const reasons = new Map([...needed.values()].map((n) => [n.row.id, n.reason]));
+	const sidebar = sidebarOf({ head, totals: { loops, busy, slots, needs: needN }, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
+		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length })),
+		sessions: sideSessions, needs: needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null })) });
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly } };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar };
+}
+
+// What the roundhouse-sidebar package (sidebar/) draws, from the one file host.luau writes on each answer: head { updated,
+// stale, error } (towerView's head), totals { loops, busy, slots, needs }, projects [{ dir, name (its scope label), detail
+// (its rail's busy/slots · state), tone, needs }], sessions (each running session with a tab: { id (its Sessions row's id),
+// dir, project, issue, title, role, state, tone, pane }) and needs (the counted Needs you rows in their order: { id (its
+// row's id), dir, project, kind, tone, issue, title, why, pane (its session's tab, else null) }). An id is what the
+// dashboard's `item` action selects. Each list keeps its first SIDEBAR_ROWS (more: how many each leaves out) and each text
+// its first SIDEBAR_TEXT characters: issue titles and an agent's words have no bound of their own.
+export const SIDEBAR_ROWS = 20;
+const SIDEBAR_TEXT = 120;
+const sideCap = (s) => (typeof s !== "string" ? s ?? null : s.length > SIDEBAR_TEXT ? `${s.slice(0, SIDEBAR_TEXT - 1)}…` : s);
+function sidebarOf({ head, totals, label, projects, sessions, needs }) {
+	const capRow = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, k === "id" || k === "dir" ? v : sideCap(v)]));
+	const list = (rows) => rows.slice(0, SIDEBAR_ROWS).map(capRow);
+	const withProject = (r) => ({ ...r, project: label(r.dir) });
+	return { head: { updated: head.updated, stale: head.stale, error: sideCap(head.error ?? null) }, totals, projects: list(projects), sessions: list(sessions.map(withProject)), needs: list(needs.map(withProject)),
+		more: { projects: Math.max(0, projects.length - SIDEBAR_ROWS), sessions: Math.max(0, sessions.length - SIDEBAR_ROWS), needs: Math.max(0, needs.length - SIDEBAR_ROWS) } };
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

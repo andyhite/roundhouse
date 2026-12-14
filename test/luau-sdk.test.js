@@ -16,7 +16,7 @@ const failsNamed = async (name, text, call) => {
 test("a tern.* call missing from the SDK snapshot in any plugin or test package file fails the Luau run, named", async () => {
 	const files = { ...pluginSources(), ...testPackageSources() };
 	expect(Object.keys(files).filter((f) => f.startsWith("host/")).length).toBeGreaterThan(1);
-	expect(Object.keys(files)).toContain("test/luau/ui-probe/window.luau");
+	expect(Object.keys(files)).toEqual(expect.arrayContaining(["test/luau/ui-probe/window.luau", "sidebar/window.luau", "sidebar/panel.luau"]));
 	for (const [name, text] of Object.entries(files)) await failsNamed(name, text, "tern.nosuch.call");
 });
 

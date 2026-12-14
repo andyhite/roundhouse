@@ -751,6 +751,39 @@ function H.openProject(state: any, cx: BlockCx, path: string)
 	cx:render()
 end
 
+-- Selects item id, an id the sidebar package names (towerView's sidebar: a Needs you row's, else a running session's
+-- Sessions row): Needs you with that row selected, else its project's Sessions with it selected. Before the first answer
+-- it waits for it (pendingItem, publish); one the answer no longer lists says so and leaves the page as it was.
+function H.openItem(state: any, cx: BlockCx, id: string)
+	if not state.data then
+		state.pendingItem = id
+		return
+	end
+	local found = false
+	for _, r in state.data.needs do
+		if r.id == id and not r.disabled then
+			go(state, "needs")
+			found = true
+			break
+		end
+	end
+	for _, r in (if found then {} else state.data.rows) do
+		if r.id == id and not r.disabled and state.data.views[r.dir] then
+			if not enter(state, r.dir) then
+				switch(state, "sessions")
+			end
+			found = true
+			break
+		end
+	end
+	if found then
+		state.sel, state.railFocus = id, false
+	else
+		cx:toast("info", "That item is no longer listed", id)
+	end
+	cx:render()
+end
+
 -- What the row actions (↵, e, i and the right-click menu's) act on: towerView's target for the selection, or for an
 -- Issues row its issue in the scope's project (its evidence folder, when it has one; the tab of a session running on it).
 local function target(state: any): any

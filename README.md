@@ -45,6 +45,9 @@ tern plugin install github.com/andyhite/roundhouse
 
 # the roundhouse command, for your own shells (~/.local/bin must be on your PATH)
 mkdir -p ~/.local/bin && ln -sf "$(tern plugin dir)/roundhouse/bin/roundhouse" ~/.local/bin/roundhouse
+
+# optional: the Roundhouse sidebar, beside the side tabs (Roundhouse: Toggle sidebar)
+tern plugin install github.com/andyhite/roundhouse/sidebar
 ```
 
 To update, run `tern plugin install --force github.com/andyhite/roundhouse`, then press **Restart** on the block's Update notice. Removing it: [docs/setup.md](docs/setup.md#uninstall).
@@ -81,7 +84,7 @@ An issue that is `blocked` waits for your `roundhouse reply`, then goes back in 
 
 ## The block
 
-The **Roundhouse** block shows every loop on this machine: the Overview (above), the Needs you inbox, and a page per project. Loops keep running with it closed.
+The **Roundhouse** block shows every loop on this machine: the Overview (above), the Needs you inbox, and a page per project. Loops keep running with it closed. The optional sidebar keeps what runs and what needs you in view from any tab: [The sidebar](docs/block.md#the-sidebar).
 
 | Answer an agent's question | Approve a proposed change |
 |---|---|

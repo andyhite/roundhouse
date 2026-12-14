@@ -12,8 +12,8 @@
 // - The `tern daemon` on the temp socket takes `tern plugin install`, and `tern plugin list` asks it.
 // - `tern serve` (the headless window) always runs an ephemeral in-process session: it attaches to no
 //   daemon and loads no installed plugin. It loads the same copy through the `plugins fixtures`
-//   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it (and ui-probe to its
-//   test package test/luau/ui-probe, the smallest named UI entry).
+//   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it (ui-probe to its
+//   test package test/luau/ui-probe, the smallest named UI entry, and roundhouse-sidebar to its sidebar/ package).
 //
 // Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
 // loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
@@ -253,8 +253,9 @@ const start = async () => {
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // bin/roundhouse is run directly
 	}
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
-	// the test package with a named UI entry (test/luau/ui-probe), from the same copy
+	// the test package with a named UI entry (test/luau/ui-probe), and the repo's second package, the sidebar, from the same copy
 	symlinkSync(join(plugin, "test/luau/ui-probe"), join(tmp, "ws/crates/plugins/fixtures/ui-probe"));
+	symlinkSync(join(plugin, "sidebar"), join(tmp, "ws/crates/plugins/fixtures/roundhouse-sidebar"));
 	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
 	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
 	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);

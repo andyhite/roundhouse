@@ -169,6 +169,11 @@ tern.block.define("loops", {
 		if not saved and type(args) == "table" and args[1] == "project" and type(args[2]) == "string" then
 			state.pendingProject = args[2]
 		end
+		-- the sidebar package's item ({ "item", id }: a Needs you row's or a session's id, towerView's sidebar): selected once
+		-- an answer is in (publish)
+		if not saved and type(args) == "table" and args[1] == "item" and type(args[2]) == "string" then
+			state.pendingItem = args[2]
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
@@ -678,6 +683,8 @@ tern.block.define("loops", {
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "project" and type(ev.value) == "string" then
 			H.openProject(state, cx, ev.value) -- window.luau's Go to project, in a block open already
+		elseif ev.ev == "action" and ev.act == "item" and type(ev.value) == "string" then
+			H.openItem(state, cx, ev.value) -- the sidebar package's item, in a block open already
 		elseif ev.ev == "action" and ev.act == "add" then
 			addProject(state, cx) -- window.luau's Add project…, in a block open already
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then

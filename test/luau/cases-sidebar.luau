@@ -1,0 +1,382 @@
+--!strict
+-- The roundhouse sidebar (sidebar/, package roundhouse-sidebar) on the fake SDK: its window half mounting its `sidebar`
+-- entry in sidebar.panel and drawing the summary roundhouse's host half writes (sidebar.json), the presses it acts on,
+-- its states (stale, missing, empty), its one reader per window and its keys; and roundhouse's side: the host half
+-- writing that file from the watcher's answers, and the dashboard's `item` argument and action. FIXTURES `side*` are
+-- real towerView answers (cases-sidebar.fixtures.js).
+local fake, FIXTURES = ...
+local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
+local decode, encode = fake.jsonDecode, fake.jsonEncode
+
+local SIDEBAR = "roundhouse-sidebar"
+-- roundhouse's data folder, the sidebar's sibling, as the fake names them (/state/plugin-data/<id>)
+local FILE = "/state/plugin-data/roundhouse/sidebar.json"
+local ALPHA = "/r/alpha"
+
+-- The file as roundhouse's host half writes it: fixture's sidebar, written `ago` seconds before now.
+local function write(w: any, fixture: string, ago: number?)
+	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000 - (ago or 0), sidebar = decode(FIXTURES[fixture]).sidebar })
+end
+
+-- The sidebar's window half loaded with the file written from `fixture` (none: no file) and the sidebar on (kv shown).
+local function scene(w: any, fixture: string?, opts: any?): any
+	local o = opts or {}
+	if fixture then
+		write(w, fixture)
+	end
+	w.kv.set("shown", o.shown ~= false)
+	w.load("window")
+	w.flush()
+	return w.mounts.roundhouse
+end
+
+-- The mount's row buttons (class rhs-go) in tree order: { key, text }, its text its lines joined.
+local function rows(m: any): { any }
+	local out = {}
+	local function text(n: any): string
+		local parts = {}
+		local function walk(x: any)
+			if x.text ~= "" then
+				table.insert(parts, x.text)
+			end
+			for _, c in x.children do
+				walk(c)
+			end
+		end
+		walk(n)
+		return table.concat(parts, " ")
+	end
+	local function walk(n: any)
+		if n.classes == "rhs-go" then
+			table.insert(out, { key = n.key, text = text(n) })
+		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(m.node(""))
+	return out
+end
+
+-- The key of the row whose text holds `want`.
+local function row(m: any, want: string): string
+	for _, r in rows(m) do
+		if string.find(r.text, want, 1, true) then
+			return r.key
+		end
+	end
+	error(`no row holds {want}`)
+end
+
+-- The dashboard button beside the row whose text holds `want`.
+local function dash(m: any, want: string): string
+	local key = row(m, want)
+	return string.sub(key, 1, #key - #"go") .. "dash"
+end
+
+-- ---- what it shows
+
+case("the sidebar shows each project's state and busy/slots, the running sessions and Needs you, each named by issue and project", function(w)
+	local m = scene(w, "side")
+	yes(m, "the sidebar is mounted")
+	eq(m.slot, "sidebar.panel", "its slot")
+	eq(m.entry, "sidebar", "its entry")
+	local text = m.text()
+	has(text, "1 loop running · 2/2 busy · 2 need you", "the totals")
+	local list = {}
+	for _, r in rows(m) do
+		table.insert(list, r.text)
+	end
+	same(list, {
+		"agent asks a1 Parse the config alpha · Proceed with the rename?",
+		"question q1 Name the parser beta · Which name for q1?",
+		"asks you a1 Parse the config alpha · generator",
+		"working a2 Check the parser alpha · generator",
+		"alpha 1 2/2 · running",
+		"beta 1 0/? · stopped",
+	}, "Needs you, Sessions and Projects, in order")
+	for _, t in { "Needs you", "Sessions", "Projects", "Dashboard" } do
+		has(text, t, "the sidebar")
+	end
+	lacks(text, "not updated", "a live summary's head")
+	lacks(text, "more in the dashboard", "lists that fit")
+end, SIDEBAR)
+
+case("a list longer than the summary keeps says how many more the dashboard has", function(w)
+	local m = scene(w, "side-many")
+	local needs = 0
+	for _, r in rows(m) do
+		needs += if string.find(r.text, "^question") then 1 else 0
+	end
+	eq(needs, 20, "Needs you rows drawn")
+	has(m.text(), "5 more in the dashboard", "the left-out count")
+	has(m.text(), "25 need you", "the totals count them all")
+end, SIDEBAR)
+
+case("no file says Roundhouse isn't connected; no project listed says so; the tower's own outage shows in its head", function(w)
+	local m = scene(w, nil)
+	has(m.text(), "not connected", "the badge with no file")
+	has(m.text(), "Roundhouse isn't connected", "the empty state with no file")
+	eq(#rows(m), 0, "rows with no file")
+	write(w, "side-empty")
+	w.advance(2000)
+	lacks(m.text(), "isn't connected", "once a summary is there")
+	has(m.text(), "No projects yet", "the empty state with none listed")
+	write(w, "side-down")
+	w.advance(2000)
+	has(m.text(), "roundhouse tower --watch exited 1", "the outage's error in the head")
+	eq(#rows(m), 3, "the outage's last rows still drawn: its two sessions and alpha")
+end, SIDEBAR)
+
+case("a summary the host half stopped writing shows how old it is after 35 s, and is live again once it writes", function(w)
+	local m = scene(w, "side")
+	w.advance(34000)
+	lacks(m.text(), "not updated", "at 34 s")
+	w.advance(4000)
+	has(m.text(), "not updated for 38 s", "at 38 s")
+	eq(#rows(m), 6, "its rows still drawn")
+	w.advance(60000)
+	has(m.text(), "not updated for 1 min", "a minute and more")
+	write(w, "side")
+	w.advance(2000)
+	lacks(m.text(), "not updated", "written again")
+end, SIDEBAR)
+
+case("an unreadable or oversized file reads as missing", function(w)
+	w.files[FILE] = "{ torn"
+	local m = scene(w, nil)
+	has(m.text(), "not connected", "a torn file")
+	w.files[FILE] = encode({ at = fake.EPOCH, sidebar = decode(FIXTURES.side).sidebar, pad = string.rep("x", 300 * 1024) })
+	w.advance(2000)
+	has(m.text(), "not connected", "a file past 256 KiB")
+end, SIDEBAR)
+
+-- ---- one reader, one mount
+
+case("each window reads the file once per 2 s whatever is mounted, and updates the mount only when what it draws changed", function(w)
+	local m = scene(w, "side")
+	local reads = #w.fileReads
+	w.advance(10000)
+	eq(#w.fileReads - reads, 5, "reads in 10 s")
+	eq(m.updates, nil, "updates while nothing changed")
+	write(w, "side-many")
+	w.advance(2000)
+	eq(m.updates, 1, "updates once it changed")
+	for _, p in w.fileReads do
+		eq(p, FILE, "the one file read")
+	end
+end, SIDEBAR)
+
+case("Toggle sidebar hides and shows it in this window and every window's next read; toggling again and again keeps one mount and one reader", function(w)
+	local m = scene(w, "side")
+	w.commands.toggle.run(w.cx)
+	eq(w.mounts.roundhouse, nil, "hidden")
+	eq(w.kv.get("shown"), false, "kv shown off for every window")
+	for _ = 1, 3 do
+		w.commands.toggle.run(w.cx)
+		w.commands.toggle.run(w.cx)
+	end
+	w.commands.toggle.run(w.cx)
+	yes(w.mounts.roundhouse and w.mounts.roundhouse ~= m, "shown again, a new instance")
+	local reads = #w.fileReads
+	w.advance(10000)
+	eq(#w.fileReads - reads, 5, "reads in 10 s after the toggles: one timer")
+	-- another window turns it off: this one follows on its next read, then on again
+	w.kv.set("shown", false)
+	w.advance(2000)
+	eq(w.mounts.roundhouse, nil, "unmounted on the next read")
+	w.kv.set("shown", true)
+	w.advance(2000)
+	yes(w.mounts.roundhouse, "mounted again on the next read")
+end, SIDEBAR)
+
+case("a window that opens or a reload mounts it while it's on, and not while it's off", function(w)
+	scene(w, "side", { shown = false })
+	eq(w.mounts.roundhouse, nil, "off: no mount")
+	w.advance(4000)
+	eq(w.mounts.roundhouse, nil, "off: none on the reads")
+	w.kv.set("shown", true)
+	w.fire("window_start")
+	yes(w.mounts.roundhouse, "a window opening with it on")
+end, SIDEBAR)
+
+case("a mount that fails leaves the sidebar off in that window until the next toggle", function(w)
+	local m = scene(w, "side")
+	w.mounts.roundhouse = nil
+	m.spec.closed("failed", "boom", w.cx)
+	w.advance(4000)
+	eq(w.mounts.roundhouse, nil, "no remount on the reads")
+	w.commands.toggle.run(w.cx)
+	w.commands.toggle.run(w.cx)
+	yes(w.mounts.roundhouse, "mounted again by the toggle")
+end, SIDEBAR)
+
+-- ---- what a press does
+
+case("a waiting agent's row shows its tab, switching Tern session; its dashboard button opens its selection in the dashboard", function(w)
+	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "loops", current = false, tabs = { 3 } } }
+	w.tabOf[7] = 3
+	local m = scene(w, "side")
+	m.click(row(m, "agent asks a1"))
+	eq(w.focused, 7, "the agent's pane focused")
+	yes(w.sessionList[2].current, "its Tern session shown")
+	eq(#w.newBlocks, 0, "no dashboard opened")
+	-- no dashboard open: one opens with the item as its argument
+	m.click(dash(m, "agent asks a1"))
+	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "item", "run r1" }, how = "beside" }, "the dashboard opened on the item")
+	-- one open: it's shown and told
+	w.panes, w.tabOf[5] = { 5 }, 1
+	m.click(dash(m, "working a2"))
+	eq(#w.newBlocks, 1, "no second dashboard")
+	eq(w.focused, 5, "the dashboard shown")
+	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "item", value = "run r2" } }, "the dashboard told the item")
+end, SIDEBAR)
+
+case("a question opens the dashboard on it, open or not; a project opens its page; Dashboard opens the Overview", function(w)
+	local m = scene(w, "side")
+	m.click(row(m, "question q1"))
+	same(w.newBlocks[1].args, { "item", "ask /r/beta#q1" }, "a closed dashboard opened on the question")
+	m.click(row(m, "beta 1"))
+	same(w.newBlocks[2].args, { "project", "/r/beta" }, "a closed dashboard opened on the project")
+	w.panes, w.tabOf[5] = { 5 }, 1
+	m.click(row(m, "question q1"))
+	same(w.events[#w.events].ev, { ev = "action", act = "item", value = "ask /r/beta#q1" }, "an open dashboard told the question")
+	m.click(row(m, "alpha 1"))
+	same(w.events[#w.events].ev, { ev = "action", act = "project", value = ALPHA }, "an open dashboard told the project")
+	m.click("head/top/dashboard")
+	same(w.events[#w.events].ev, { ev = "action", act = "back" }, "Dashboard: the Overview")
+	eq(#w.newBlocks, 2, "no dashboard opened while one is open")
+end, SIDEBAR)
+
+case("a session whose tab is gone opens its dashboard selection; with no roundhouse loaded that says so", function(w)
+	local m = scene(w, "side")
+	m.click(row(m, "working a2")) -- w.tabOf has no pane 8
+	same(w.newBlocks[1].args, { "item", "run r2" }, "the dashboard opened on the session")
+	w.noBlock = true
+	m.click(row(m, "working a2"))
+	eq(w.toasts[#w.toasts].text, "Roundhouse is not loaded on this host", "the toast")
+end, SIDEBAR)
+
+case("a press on an item the summary no longer lists says so, opens nothing and redraws", function(w)
+	w.tabOf[7] = 3
+	local m = scene(w, "side")
+	local stale = row(m, "agent asks a1")
+	write(w, "side-empty") -- written since the last read: the rows on screen are gone
+	m.click(stale)
+	eq(w.focused, nil, "no tab shown")
+	eq(#w.newBlocks, 0, "no dashboard opened")
+	eq(w.toasts[1].text, "That item is no longer listed", "the toast")
+	has(m.text(), "No projects yet", "redrawn at once")
+end, SIDEBAR)
+
+-- ---- keys
+
+case("↓ and ↑ move focus from row to row across the lists, Home and End to the first and last; nothing claims them outside the rows", function(w)
+	local m = scene(w, "side")
+	local list = rows(m)
+	eq(m.press("down"), false, "↓ with focus outside the sidebar")
+	m.focus(list[1].key)
+	m.press("down")
+	eq(m.focused, list[2].key, "↓ from the first")
+	m.press("down")
+	eq(m.focused, list[3].key, "↓ again, into Sessions")
+	m.press("up")
+	eq(m.focused, list[2].key, "↑")
+	m.press("end")
+	eq(m.focused, list[#list].key, "End")
+	m.press("down")
+	eq(m.focused, list[#list].key, "↓ at the last stays")
+	m.press("home")
+	eq(m.focused, list[1].key, "Home")
+	m.press("up")
+	eq(m.focused, list[1].key, "↑ at the first stays")
+	eq(m.press("down"), true, "a claimed key")
+	yes(m.node(list[2].key).binds.click, "a row is a button its click opens (↵ and Space press it)")
+end, SIDEBAR)
+
+case("a redraw keeps a row's node and its place; a row gone takes its focus with it", function(w)
+	local m = scene(w, "side")
+	local key = row(m, "working a2")
+	local node = m.node(key)
+	m.focus(key)
+	write(w, "side-down")
+	w.advance(2000)
+	yes(m.node(key) == node, "the session row's node kept through the update")
+	write(w, "side-empty")
+	w.advance(2000)
+	eq(m.node(key), nil, "the row removed")
+	eq(m.press("down"), false, "↓ with its row gone")
+end, SIDEBAR)
+
+-- ---- roundhouse's side: the file and the dashboard's item
+
+-- roundhouse's host half with alpha and beta listed, its watcher's first answer `fixture`, and a block open in pane 5
+-- when `open`: (watcher, block).
+local function hostScene(w: any, fixture: string, open: boolean?): (any, any)
+	w.respond(function(call)
+		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
+	end)
+	w.kv.set("projects", { { path = ALPHA }, { path = "/r/beta" } })
+	w.load("host")
+	local b = if open then w.open(5) else nil
+	w.flush()
+	local watcher = w.children[1]
+	w.say(watcher, FIXTURES[fixture])
+	return watcher, b
+end
+
+case("the host half writes the sidebar summary on each answer and the outage, and again on each 10 s backstop", function(w)
+	local watcher = hostScene(w, "side")
+	local doc = decode(w.files[FILE])
+	same(doc.sidebar, decode(FIXTURES.side).sidebar, "the answer's sidebar")
+	eq(doc.at, fake.EPOCH, "written now")
+	w.advance(10000)
+	eq(decode(w.files[FILE]).at, fake.EPOCH + 10, "written again by the backstop")
+	w.say(watcher, FIXTURES["side-many"])
+	same(decode(w.files[FILE]).sidebar, decode(FIXTURES["side-many"]).sidebar, "the next answer's")
+	-- a write that fails costs nothing else: the answer is still drawn
+	w.fsReadOnly = true
+	w.say(watcher, FIXTURES["side-empty"])
+	eq(decode(w.files[FILE]).sidebar.totals.needs, 25, "the old file stays")
+end)
+
+case("what the host half writes is what the sidebar draws", function(w)
+	hostScene(w, "side")
+	local file = w.files[FILE]
+	local side = fake.world(fake.sources.packages[SIDEBAR])
+	side.files[FILE] = file
+	side.kv.set("shown", true)
+	side.load("window")
+	side.flush()
+	has(side.mounts.roundhouse.text(), "agent asks a1 Parse the config", "the sidebar")
+end)
+
+case("the dashboard opened with an item selects it once the answer is in: a waiting agent in Needs you, a session in its project's Sessions", function(w)
+	w.kv.set("projects", { { path = ALPHA }, { path = "/r/beta" } })
+	w.respond(function(call)
+		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
+	end)
+	w.load("host")
+	local b = w.open(5, { "item", "run r1" })
+	local c = w.open(6, { "item", "run r2" })
+	w.flush()
+	w.say(w.children[1], FIXTURES.side)
+	eq(b.state.scope, "all", "r1's scope")
+	eq(b.state.view, "needs", "r1's view: Needs you")
+	eq(b.state.sel, "run r1", "r1 selected")
+	eq(c.state.scope, ALPHA, "r2's scope: its project")
+	eq(c.state.view, "sessions", "r2's view")
+	eq(c.state.sel, "run r2", "r2 selected")
+end)
+
+case("an open dashboard told an item selects it; one it no longer lists says so and stays where it was", function(w)
+	local _, b = hostScene(w, "side", true)
+	b.event({ ev = "action", act = "item", value = "ask /r/beta#q1" })
+	eq(b.state.view, "needs", "the question's view")
+	eq(b.state.sel, "ask /r/beta#q1", "the question selected")
+	b.event({ ev = "action", act = "item", value = "run r2" })
+	same({ b.state.scope, b.state.view, b.state.sel }, { ALPHA, "sessions", "run r2" }, "the session in its project's Sessions")
+	b.event({ ev = "action", act = "item", value = "run gone" })
+	same({ b.state.scope, b.state.view, b.state.sel }, { ALPHA, "sessions", "run r2" }, "an unknown item changes nothing")
+	eq(w.toasts[#w.toasts].text, "That item is no longer listed", "the toast")
+end)

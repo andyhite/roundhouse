@@ -111,6 +111,21 @@ The plugin also adds the following, which work whether or not the block is open:
 - Carly's context, a line such as `2 loops running; 1 needs you: myapp a2`, and her `loops` export: each listed project's loop state, busy and slots, and what needs you (a question or reason cut to its first 200 characters)
 - the palette commands and keys below
 
+## The sidebar
+
+The Roundhouse sidebar is a second package in the same repository, installed on its own: `tern plugin install github.com/andyhite/roundhouse/sidebar` (it needs the roundhouse plugin installed too). **Roundhouse: Toggle sidebar** shows or hides it, for every window on the machine, and it stays shown across tabs and Tern sessions. It sits in Tern's sidebar under the side tabs, so it shows while tabs run down the side (**Toggle tab orientation**, ⇧⌘S).
+
+It shows, with the dashboard closed or open:
+
+- how many loops run, the busy/slots across them and how many things need you
+- **Needs you**: each item's kind (`question`, `agent asks`, `approval`, …), its issue id and title, its project and why
+- **Sessions**: each running session's state, issue id and title, its project and role
+- **Projects**: each listed project's name, busy/slots and loop state, and how many of its items need you
+
+Each list shows its first 20 rows and says how many more the dashboard has. A click (or ↵ or Space) on a session, or on an agent waiting in its tab, shows that tab, switching Tern session if needed; the button at its right opens the dashboard on it instead. A question, a proposal or a blocked run opens the dashboard's Needs you with that item selected, and a project opens its page; with no dashboard open, one opens. **Dashboard** opens its Overview. ↑ and ↓ move between rows, Home and End to the first and last.
+
+The sidebar starts no process and polls nothing of its own: the roundhouse plugin writes a summary of what its one `roundhouse tower --watch` reports (`sidebar.json` in its plugin data folder) on every refresh and every 10 s, and each window reads that one file every 2 s. A summary that stops being written (Tern quit, roundhouse unloaded) stays drawn, badged `not updated for <age>`; with none (roundhouse isn't installed, or hasn't started yet) it says it isn't connected. A click on something the summary no longer lists says so and opens nothing. The file is read on the window's own machine, so the sidebar shows the loops of a Tern running there.
+
 ## Settings
 
 **Settings** (the rail's entry, the dropdown's, or the palette's **Roundhouse: Settings**) opens a settings window over the block, in Tern's own Preferences look, for the [user config](configuration.md#user-config) and each listed project's [`.roundhouse.json`](configuration.md). The rail, the page and the status bar stay drawn behind it, dimmed, and keep updating; while it is open, keys and clicks reach only the settings, and the page behind is as it was when it closes. Its nav lists **Global** (the user config: every key it takes, so all but the project-only `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod`, `source` and `tasks`), then a Projects group with a page per listed project; each counts how many settings its file sets. A project's page starts with its **Name**: the block's own name for it (empty: the folder's), kept in the plugin's project list rather than its file. In a narrow block the window takes the block's width and its nav becomes a row of icons. A project that isn't set up shows its page disabled, saying "Set up first"; one whose config can't be read shows why.
@@ -146,6 +161,7 @@ Typing with no field open searches: the rows whose name or description holds it,
 | Roundhouse: Start all | | Start all, in the block |
 | Roundhouse: Stop all | | Stop all's modal (Stop now, Let them finish, Cancel), in the block |
 | Roundhouse: Restart all | | Restart all, in the block |
+| Roundhouse: Toggle sidebar | | Show or hide [the sidebar](#the-sidebar) (its own package) |
 
 A window has one Roundhouse block. Every command above that names the block shows the open one (switching Tern session if needed) and acts there, or opens one when none is shown, which acts once its first answer is in. Closing it stops no loop: the plugin's host runs them, whatever blocks are open.
 

@@ -47,6 +47,8 @@
 --   sessions whose agent waits, in pane order, which Next waiting agent picks from: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
 --   (towerView's context line and loops export for Carly), set only when kv holds something else.
+-- - sidebar.json in this plugin's data folder: towerView's bounded `sidebar` summary, with when it was written, on every
+--   answer and outage and again each backstop, for the roundhouse-sidebar package (sidebar/; host/watcher.luau).
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
 -- What to show, in what order, what each row's actions act on, which row ↑/↓ and the loop keys reach, which button is
 -- primary and what deserves a toast are decided there (towerView's select and toast), where `bun test` covers it. A

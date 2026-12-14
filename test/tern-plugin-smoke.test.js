@@ -677,3 +677,60 @@ test("a named UI entry installs, mounts, updates on its event, unmounts and dism
 	command("show");
 	await until("closed started the count again", () => mount() === "count 0Bump", 10_000);
 }, 60_000);
+
+// The roundhouse sidebar (sidebar/, package roundhouse-sidebar; test/luau/cases-sidebar.luau runs it on the fake SDK) in a
+// real Tern: it installs with no problems, one UI entry and no capabilities; in serve, beside roundhouse (whose host half
+// writes the summary it draws), with side tabs (the sidebar holds them and the panel under them), Toggle sidebar mounts it
+// with the running session and the question waiting on you, a new tab leaves it there, its rows sit whole inside it (a
+// title too long for it cut) at an ordinary and a narrow window width (a shot each), a click on the question opens the
+// dashboard, closed until then, on Needs you with the question selected, and Toggle sidebar unmounts it.
+test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, stays across a tab change, draws whole at an ordinary and a narrow width and opens the dashboard on an item", async () => {
+	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
+	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
+	expect(list.problems).toEqual([]);
+	const p = list.plugins.find((x) => x.id === "roundhouse-sidebar");
+	expect([p.status, p.window, p.blocks]).toEqual(["ready", true, []]);
+	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["sidebar", []]]);
+	const a = await project("sidealpha");
+	owner(a, 2);
+	board(a, {});
+	running(a, { runId: "s1", id: "s1", title: "Sidebar at work on a title far too long for the sidebar to show whole", tab: "999" });
+	const at = new Date().toISOString();
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { sq: { short_id: "sq", title: "Name the sidebar", status: "open", labels: [], created_at: at,
+		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, comments: [{ author: "generator", body: "Decision: left or right?", created_at: at }] } } }));
+	setProjects(a.dir);
+	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	ctl("plugins", "fixtures");
+	if (ctl("state").tab_orientation !== "vertical") {
+		ctl("plugins", "run", "toggle_tab_orientation");
+		onEnd(() => ctl("plugins", "run", "toggle_tab_orientation"));
+	}
+	const sidebar = () => ctl("tree", "[data-plugin='roundhouse-sidebar'][data-ui='sidebar']").nodes[0] ?? null;
+	const command = (id) => ctl("plugins", "run", `plugin.roundhouse-sidebar.${id}`);
+	command("toggle");
+	onEnd(() => { if (sidebar()) command("toggle"); });
+	await until("the sidebar mounted with the session and the question", () => {
+		const t = sidebar()?.text ?? "";
+		return t.includes("Sidebar at work") && t.includes("Name the sidebar");
+	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}` });
+	const tabs = ctl("state").tabs.length;
+	ctl("plugins", "run", "new_tab");
+	await until("a new tab", () => ctl("state").tabs.length === tabs + 1, 5_000);
+	expect(sidebar().text).toContain("Sidebar at work");
+	const seen = [];
+	for (const [width, size] of [["ordinary", WIDTHS.ordinary], ["narrow", WIDTHS.narrow]]) {
+		ctl("resize", ...size);
+		ctl("wait", "300");
+		const box = sidebar(), rows = ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes;
+		if (rows.length < 3) seen.push(`${width}: ${rows.length} rows`);
+		for (const b of [...rows, ...ctl("tree", "[data-ui='sidebar'] .rhs-line > *").nodes]) if (!inside(b.rect, box.rect)) seen.push(`${width}: ${b.text} at ${b.rect} outside the sidebar ${box.rect}`);
+		shot(`sidebar-${width}`);
+	}
+	expect(seen).toEqual([]);
+	ctl("click", "[data-ui='sidebar'] .rhs-section:first-child .rhs-go");
+	await until("the dashboard opened on the question", () => place() === "Needs you" && regions().answer !== null, 20_000, { retry: true });
+	expect(textOf(regions().main)).toContain("left or right?");
+	command("toggle");
+	await until("Toggle sidebar unmounted it", () => sidebar() === null, 10_000);
+}, 90_000);

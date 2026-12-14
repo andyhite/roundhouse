@@ -1,0 +1,18 @@
+# The Roundhouse sidebar: a second package in the roundhouse repo (install it as github.com/andyhite/roundhouse/sidebar),
+# because under Tern 0.9.55 a package with any [ui.<name>] entry moves every one of its blocks onto a UI entry, and
+# roundhouse's own `loops` block is a view. It has a window half and one UI entry, no host half and no blocks: it draws
+# the summary roundhouse's host half writes, and opens roundhouse's `loops` block for anything more. It declares no
+# capabilities. The manifest keys are the schema's (an unknown one fails the whole manifest).
+schema = 1
+id = "roundhouse-sidebar"
+name = "Roundhouse sidebar"
+version = "0.1.0"
+description = "Roundhouse's loops, sessions and what needs you, in Tern's sidebar."
+icon = "repeat"
+window = "window.luau"
+# package-wide, scoped in the sheet to this package's mounts: a [ui.<name>] entry's own `styles` don't reach `tern
+# serve`'s fixture packages, where the smoke test draws it
+styles = ["panel.css"]
+
+[ui.sidebar]
+entry = "panel.luau"

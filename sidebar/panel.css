@@ -1,0 +1,134 @@
+/* The sidebar entry's look (panel.luau's classes), a package-wide sheet (plugin.toml's `styles`, which Tern installs in
+   every window, `tern serve`'s fixtures too) confined here to this package's mounts. Narrow sidebars cut each line with
+   an ellipsis rather than wrapping a row to many lines; the head wraps. */
+.plugin-mount[data-plugin="roundhouse-sidebar"] {
+.rhs-head {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 8px 10px 6px;
+}
+.rhs-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.rhs-name {
+	font-weight: 600;
+	margin-right: auto;
+}
+.rhs-totals,
+.rhs-updated,
+.rhs-sub,
+.rhs-more,
+.rhs-count {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+}
+.rhs-updated[data-tone="warning"] {
+	color: var(--sf-c-warning, currentColor);
+}
+/* a kind's or state's badge in its tone (towerView's tones) */
+.badge[data-tone] {
+	color: var(--rhs-tone);
+	background: color-mix(in srgb, var(--rhs-tone) 14%, transparent);
+}
+.badge[data-tone="success"] {
+	--rhs-tone: var(--sf-c-success, currentColor);
+}
+.badge:is([data-tone="warning"], [data-tone="pending"]) {
+	--rhs-tone: var(--sf-c-warning, currentColor);
+}
+.badge[data-tone="error"] {
+	--rhs-tone: var(--sf-c-error, currentColor);
+}
+.badge[data-tone="info"] {
+	--rhs-tone: var(--sf-c-info, currentColor);
+}
+.badge[data-tone="accent"] {
+	--rhs-tone: var(--sf-c-accent, currentColor);
+}
+.badge[data-tone="muted"] {
+	--rhs-tone: var(--sf-c-muted, currentColor);
+}
+.rhs-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 0 4px 8px;
+	min-width: 0;
+}
+.rhs-section-head {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	padding: 0 6px 2px;
+}
+.rhs-title {
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.rhs-list {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.rhs-row {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	border-radius: 6px;
+}
+.rhs-row:hover,
+.rhs-row:focus-within {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.rhs-go {
+	all: unset;
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	padding: 4px 6px;
+	cursor: pointer;
+	border-radius: 6px;
+}
+.rhs-go:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhs-line {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.rhs-line > *,
+.rhs-sub {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhs-line > .badge {
+	flex: none;
+}
+.rhs-label {
+	min-width: 0;
+	flex: 1;
+}
+.rhs-id {
+	flex: none;
+	font-family: var(--mono, ui-monospace, monospace);
+	font-size: 12px;
+}
+.rhs-dash {
+	flex: none;
+	margin-right: 4px;
+}
+.rhs-more {
+	padding: 2px 6px 0;
+}
+}

@@ -27,6 +27,7 @@ local M = {}
 
 -- 2027-01-15T08:00:00Z, the epoch of os.time at virtual 0.
 local EPOCH = 1800000000
+M.EPOCH = EPOCH
 
 -- ---------------------------------------------------------------- JSON (as the SDK: sorted keys, null dropped)
 
@@ -469,6 +470,228 @@ local function strict(t: any, name: string): any
 	})
 end
 
+-- ---------------------------------------------------------------- tern.kit (a UI entry's)
+-- The kit's keyed view and the helpers the sidebar entry draws with, on the same rules as Tern 0.9.55's kit: a node's key
+-- is its parent's, "/" and its part (`/` and `%` escaped, a part past 48 bytes cut to its first 32, "~" and a hash, a key
+-- past 128 bytes an error, a key declared twice in a pass an error); a pass declares the whole tree and sends only what
+-- changed (ui.el for a new node, ui.text / classes / attr / unset / icon / bind / shortcut for what differs), puts
+-- children in the declared order (ui.insert) and removes what it left out (ui.remove at the topmost); props are class,
+-- text, icon, on (handlers by event, bound on first use; shortcut is never bound) and keys (chord -> action), every other
+-- named prop an attribute (true "true", false or nil unset, a number its text). view.event calls the handler the node's
+-- `on` names, as handler(ui, ev, node). A prop or member the fake lacks raises, naming it.
+local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true }
+local KIT_UNSUPPORTED = { svg = true, value = true, debounce = true, drag = true, motion = true, swipe = true, layer = true, anchor = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, split = true, slider = true }
+local KIT_UNBOUND = { shortcut = true, swipe = true, menu = true, confirm = true, follow = true, resize = true, hit = true, hover = true, step = true, change = true }
+local function kitPart(k: any): string
+	if type(k) == "number" then
+		assert(k == math.floor(k), "UI key must be an integer or a string")
+		k = tostring(k)
+	end
+	assert(type(k) == "string" and k ~= "", "UI key must be a non-empty string or an integer")
+	k = string.gsub(k, "[/%%]", { ["/"] = "%2F", ["%"] = "%25" })
+	if #k > 48 then
+		local h = 2166136261
+		for i = 1, #k do
+			h = (bit32.bxor(h, string.byte(k, i)) * 16777619) % 4294967296
+		end
+		k = string.sub(k, 1, 32) .. "~" .. string.format("%08x", h)
+	end
+	return k
+end
+function M.kit(): any
+	local kit: any = {}
+	function kit.view(): any
+		local v: any = {}
+		local nodes: { [string]: any } = {}
+		local root: any = nil
+		local pass, ui = 0, nil
+		local function apply(n: any, p: any)
+			local k = n.key
+			for name, x in p do
+				if KIT_UNSUPPORTED[name] then
+					error(`fake kit has no prop {name}`, 3)
+				elseif not KIT_PROPS[name] then
+					local value = if x == true then "true" elseif x == false then nil elseif type(x) == "number" then tostring(x) else x
+					assert(value == nil or type(value) == "string", `attribute {name} takes a string`)
+					if value == nil and n.attrs[name] ~= nil then
+						ui.unset(k, name)
+					elseif value ~= nil and n.attrs[name] ~= value then
+						ui.attr(k, name, value)
+					end
+					n.attrs[name] = value
+				end
+			end
+			for name in table.clone(n.attrs) do
+				if p[name] == nil then
+					n.attrs[name] = nil
+					ui.unset(k, name)
+				end
+			end
+			if p.class ~= n.class then
+				n.class = p.class
+				ui.classes(k, p.class or "")
+			end
+			local t = if type(p.text) == "number" then tostring(p.text) else p.text
+			if t ~= n.text then
+				n.text = t
+				ui.text(k, t or "")
+			end
+			if p.icon ~= nil and p.icon ~= n.icon then
+				n.icon = p.icon
+				ui.icon(k, p.icon)
+			end
+			for ev in p.on or {} do
+				if not n.binds[ev] and not KIT_UNBOUND[ev] then
+					n.binds[ev] = true
+					ui.bind(k, ev)
+				end
+			end
+			n.on = p.on
+			local had = n.keys or {}
+			for chord, action in p.keys or {} do
+				if had[chord] ~= action then
+					ui.shortcut(k, chord, action)
+				end
+			end
+			for chord in had do
+				if not (p.keys and p.keys[chord]) then
+					ui.shortcut(k, chord, "")
+				end
+			end
+			n.keys = p.keys
+		end
+		function v.declare(parent: any, key: any, tag: string, props: any?): any
+			assert(ui, "UI nodes are declared inside a render pass")
+			assert(parent.v == v and parent.pass == pass, `UI parent {parent.key} is not declared in this pass`)
+			local k = parent.prefix .. kitPart(key)
+			assert(#k <= 128, `UI key exceeds 128 bytes: {k}`)
+			local n = nodes[k]
+			assert(not (n and n.pass == pass), `duplicate UI key {k}`)
+			if n and n.tag ~= tag then
+				ui.remove(k)
+				for other in table.clone(nodes) do
+					if other == k or string.sub(other, 1, #k + 1) == k .. "/" then
+						nodes[other] = nil
+					end
+				end
+				n = nil
+			end
+			if not n then
+				ui.el(k, parent.key, tag)
+				n = { v = v, key = k, prefix = k .. "/", tag = tag, parent = parent.key, attrs = {}, binds = {}, kids = {} }
+				nodes[k] = n
+			elseif n.parent ~= parent.key then
+				ui.insert(k, parent.key, nil)
+				n.parent = parent.key
+			end
+			n.pass, n.next = pass, {}
+			table.insert(parent.next, k)
+			apply(n, props or {})
+			return n
+		end
+		function v.render(u: any, host: string, props: any?, body: (any, ...any) -> (), ...: any)
+			assert(host == "" and props == nil, "fake kit renders only the instance root")
+			root = root or { v = v, key = "", prefix = "", kids = {} }
+			pass += 1
+			ui = u
+			root.pass, root.next = pass, {}
+			body(root, ...)
+			-- what the pass left out goes, each at its topmost node; then each parent's children in the declared order
+			for k, n in table.clone(nodes) do
+				if n.pass ~= pass then
+					local up = nodes[n.parent]
+					if n.parent == "" or (up and up.pass == pass) then
+						ui.remove(k)
+					end
+				end
+			end
+			for k, n in table.clone(nodes) do
+				if n.pass ~= pass then
+					nodes[k] = nil
+				end
+			end
+			local function order(n: any)
+				local was = {}
+				for _, k in n.kids do
+					if nodes[k] and nodes[k].parent == n.key then
+						table.insert(was, k)
+					end
+				end
+				if table.concat(was, "\0") ~= table.concat(n.next, "\0") then
+					for _, k in n.next do
+						ui.insert(k, n.key, nil)
+					end
+				end
+				n.kids, n.next = n.next, nil
+			end
+			order(root)
+			for _, n in nodes do
+				order(n)
+			end
+			ui = nil
+		end
+		function v.event(u: any, ev: any): boolean
+			local n = nodes[ev.key] or (if ev.key == "" then root else nil)
+			local f = n and n.on and n.on[ev.ev]
+			if not f then
+				return false
+			end
+			f(u, ev, n)
+			return true
+		end
+		function v.reset()
+			table.clear(nodes)
+			root, ui = nil, nil
+		end
+		return strict(v, "kit view")
+	end
+	function kit.el(parent: any, key: any, tag: string, props: any?): any
+		return parent.v.declare(parent, key, tag, props)
+	end
+	function kit.on(node: any, ev: string, handler: any)
+		local on = table.clone(node.on or {})
+		local was = on[ev]
+		on[ev] = if was then function(u, e, n) was(u, e, n) handler(u, e, n) end else handler
+		node.on = on
+	end
+	function kit.glyph(parent: any, key: any, name: string, class: string?): any
+		return kit.el(parent, key, "span", { class = class or "ico", ["aria-hidden"] = "true", icon = name })
+	end
+	function kit.button(parent: any, key: any, props: any, icon: string?, caption: string?): any
+		if props.type == nil then
+			props.type = "button"
+		end
+		if caption ~= nil and icon == nil then
+			props.text, caption = caption, nil
+		end
+		local b = kit.el(parent, key, "button", props)
+		if icon then
+			kit.glyph(b, "i", icon)
+		end
+		if caption ~= nil then
+			kit.el(b, "l", "span", { class = "lbl", text = caption })
+		end
+		return b
+	end
+	function kit.badge(parent: any, key: any, label: string, tone: string?): any
+		local badge = kit.el(parent, key, "span", { class = "badge", ["data-tone"] = tone })
+		kit.el(badge, "label", "span", { text = label })
+		return badge
+	end
+	function kit.empty(parent: any, key: any, props: any, title: string, body: string, icon: string?): any
+		props.class = props.class or "kit-empty standard"
+		props.role = props.role or "status"
+		local box = kit.el(parent, key, "div", props)
+		if icon then
+			kit.glyph(kit.el(box, "ring", "span", {}), "i", icon)
+		end
+		kit.el(box, "t", "div", { class = "kit-empty-title", text = title })
+		kit.el(box, "b", "div", { class = "kit-empty-body", text = body })
+		return kit.el(box, "a", "div", { class = "kit-empty-actions" })
+	end
+	return strict(kit, "tern.kit")
+end
+
 -- sources: { host?, window? (each fn(tern, os), the half's file), ui? ({ [entry name]: fn() -> its program }), id?,
 -- name? (the package's; roundhouse's when absent) }.
 function M.world(sources: any)
@@ -506,6 +729,10 @@ function M.world(sources: any)
 		tabOf = {} :: { [number]: number }, -- cx.session:tab_of: pane -> tab
 		focused = nil :: number?, -- cx.session:focused; cx.layout:focus sets it
 		sessionList = { { id = 1, name = "Default", current = true, tabs = {} } } :: { any }, -- cx.session:sessions; cx.sessions:switch moves current
+		files = {} :: { [string]: string }, -- tern.fs.read / write: path -> its text
+		fileReads = {} :: { string }, -- every tern.fs.read's path
+		fsReadOnly = false, -- tern.fs.write raises while true
+		noBlock = false, -- cx:new_block finds no plugin that defines the kind (returns nil)
 	}
 	local queue: { any } = {}
 	local seq = 0
@@ -658,11 +885,14 @@ function M.world(sources: any)
 	end
 
 	-- ---- window mounts (tern.ui.mount / update / unmount) of the package's [ui.<name>] entries, each instance the
-	-- entry's program on a fake PaneUI: a keyed tree of { key, tag, text, classes, attrs, binds, children } under the
-	-- root "". w.mounts[id] is a live mount: m.text() its texts in tree order, m.node(key) one node, m.event(key, ev,
-	-- value?) a bound event as Tern delivers it (the program's `event`, whose ui.send reaches the mount's `event`;
-	-- without one, the event itself), m.click(key) the click. w.dismiss(id) is Escape: the instance ends and `closed`
-	-- hears "dismissed". A PaneUI member the fake lacks raises, naming it.
+	-- entry's program on a fake PaneUI: a keyed tree of { key, tag, text, classes, attrs, binds, icon, keys, children }
+	-- under the root "". w.mounts[id] is a live mount: m.text() its texts in tree order, m.node(key) one node, m.event(key,
+	-- ev, value?) a bound event as Tern delivers it (the program's `event`, whose ui.send reaches the mount's `event`;
+	-- without one, the event itself), m.click(key) the click, m.focus(key) focus moving there (a bound `focus` event),
+	-- m.press(chord) a key pressed where focus is: the nearest node at or above it that claims the chord (ui.shortcut)
+	-- hears it as a `shortcut`, false when none does. A ui.focus the program asks for moves m.focused once its hook
+	-- returns. w.dismiss(id) is Escape: the instance ends and `closed` hears "dismissed". A PaneUI member the fake
+	-- lacks raises, naming it. The entry's own `tern` holds only `kit` (makeKit).
 	local SLOTS = { "sidebar.panel", "statusbar.widget", "statusbar.popover", "overlay.modal", "context.menu", "inline.lens" }
 	w.mounts = {}
 	local function endInstance(m: any)
@@ -687,7 +917,7 @@ function M.world(sources: any)
 		if w.mounts[id] then -- a mount again replaces the instance
 			endInstance(w.mounts[id])
 		end
-		local nodes: { [string]: any } = { [""] = { key = "", children = {} } }
+		local nodes: { [string]: any } = { [""] = { key = "", keys = {}, children = {} } }
 		local m: any = { id = id, spec = spec, slot = spec.slot, entry = name, model = spec.model, sent = {} }
 		local inEvent = false
 		local function at(key: string): any
@@ -707,7 +937,7 @@ function M.world(sources: any)
 			el = function(key: string, parent: string, tag: string)
 				local p = at(parent)
 				M.yes(nodes[key] == nil, `PaneUI.el: {key} exists`)
-				local n = { key = key, parent = parent, tag = tag, text = "", classes = "", attrs = {}, binds = {}, children = {} }
+				local n = { key = key, parent = parent, tag = tag, text = "", classes = "", attrs = {}, binds = {}, keys = {}, children = {} }
 				nodes[key] = n
 				table.insert(p.children, n)
 			end,
@@ -728,6 +958,26 @@ function M.world(sources: any)
 				local p = nodes[n.parent]
 				table.remove(p.children, table.find(p.children, n) :: number)
 				drop(n)
+			end,
+			insert = function(key: string, parent: string, before: string?)
+				local n, p = at(key), at(parent)
+				local was = nodes[n.parent]
+				table.remove(was.children, table.find(was.children, n) :: number)
+				n.parent = parent
+				table.insert(p.children, if before then table.find(p.children, at(before)) :: number else #p.children + 1, n)
+			end,
+			unset = function(key: string, name: string)
+				at(key).attrs[name] = nil
+			end,
+			icon = function(key: string, name: string)
+				at(key).icon = name
+			end,
+			shortcut = function(key: string, chord: string, action: string?, _opts: any?)
+				at(key).keys[chord] = if action == "" then nil else action
+			end,
+			focus = function(key: string)
+				at(key)
+				m.focusTo = key
 			end,
 			send = function(key: string, name: string, value: string)
 				M.yes(inEvent, "PaneUI.send outside the entry's event hook")
@@ -753,9 +1003,7 @@ function M.world(sources: any)
 			walk(nodes[""])
 			return table.concat(out, " ")
 		end
-		function m.event(key: string, ev: string, value: string?)
-			M.yes(w.mounts[id] == m, `mount {id} is gone`)
-			M.yes(nodes[key] and nodes[key].binds[ev], `{key} has no {ev} binding`)
+		local function deliver(key: string, ev: string, value: string?)
 			local event = { key = key, ev = ev, value = value or "", target = key, shift = false, alt = false, primary = false, secondary = false, clicks = if ev == "click" then 1 else 0, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 }
 			if m.program.event then
 				inEvent = true
@@ -767,11 +1015,39 @@ function M.world(sources: any)
 			elseif spec.event then
 				withCx(spec.event)(event)
 			end
+			local to = m.focusTo
+			m.focusTo = nil
+			if to and nodes[to] and w.mounts[id] == m then
+				m.focus(to)
+			end
+		end
+		function m.event(key: string, ev: string, value: string?)
+			M.yes(w.mounts[id] == m, `mount {id} is gone`)
+			M.yes(nodes[key] and nodes[key].binds[ev], `{key} has no {ev} binding`)
+			deliver(key, ev, value)
 		end
 		function m.click(key: string)
 			m.event(key, "click")
 		end
-		m.program = load()
+		function m.focus(key: string)
+			M.yes(nodes[key], `no node {key} to focus`)
+			m.focused = key
+			if nodes[key].binds.focus then
+				deliver(key, "focus")
+			end
+		end
+		function m.press(chord: string): boolean
+			local n = m.focused and nodes[m.focused]
+			while n do
+				if n.keys[chord] then
+					deliver(n.key, "shortcut", n.keys[chord])
+					return true
+				end
+				n = nodes[n.parent]
+			end
+			return false
+		end
+		m.program = load(strict({ kit = M.kit() }, "tern (UI entry)"))
 		w.mounts[id] = m
 		m.program.mount(m.ui, spec.model)
 	end
@@ -784,6 +1060,7 @@ function M.world(sources: any)
 			error(`tern.ui.update: no mount {id}`, 2)
 		end
 		m.model = model
+		m.updates = (m.updates or 0) + 1 -- each tern.ui.update it got
 		M.yes(m.program.update, `fake: UI entry {m.entry} has no update`)
 		m.program.update(m.ui, model)
 	end
@@ -951,7 +1228,7 @@ function M.world(sources: any)
 		}, "cx.browser"),
 		new_block = function(_self: any, kind: string, args: { string }?, how: string?): number?
 			table.insert(w.newBlocks, { kind = kind, args = args, how = how })
-			return 100 + #w.newBlocks
+			return if w.noBlock then nil else 100 + #w.newBlocks
 		end,
 		prompt = function(_self: any, opts: any)
 			local rec = { opts = opts }
@@ -970,7 +1247,7 @@ function M.world(sources: any)
 
 	local tern = strict({
 		context = "host",
-		plugin = strict({ id = sources.id or "roundhouse", name = sources.name or "Roundhouse", dir = "/plugin", data = "/plugin-data" }, "tern.plugin"),
+		plugin = strict({ id = sources.id or "roundhouse", name = sources.name or "Roundhouse", dir = "/plugin", data = "/state/plugin-data/" .. (sources.id or "roundhouse") }, "tern.plugin"),
 		getenv = function(name: string): string?
 			return w.env[name]
 		end,
@@ -1033,6 +1310,25 @@ function M.world(sources: any)
 			end,
 			mkdir = function(path: string)
 				table.insert(w.dirs, path)
+			end,
+			-- w.files holds what tern.fs.write wrote (and what a case puts there); a path it lacks raises, as a missing
+			-- file does, and so does one past max_bytes
+			read = function(path: string, maxBytes: number?): string
+				table.insert(w.fileReads, path)
+				local text = w.files[path]
+				if text == nil then
+					error(`No such file or directory (os error 2): {path}`, 2)
+				end
+				if maxBytes and #text > maxBytes then
+					error(`{path} is larger than {maxBytes} bytes`, 2)
+				end
+				return text
+			end,
+			write = function(path: string, text: string)
+				if w.fsReadOnly then
+					error("Permission denied (os error 13)", 2)
+				end
+				w.files[path] = text
 			end,
 		}, "tern.fs"),
 		runtime = setmetatable({}, { -- read at each call: a case sets w.os before it loads the host
@@ -1249,6 +1545,7 @@ end
 -- Runs every case (or those whose name contains filter) in a fresh world each, printing `(pass) name` or
 -- `error: why` + its traceback + `(fail) name`, then `luau: N passed, M failed`; returns the failures.
 function M.run(sources: any, filter: string?): number
+	M.sources = sources -- a case that runs two packages' worlds (fake.world(fake.sources.packages[id]))
 	local passed, failed = 0, 0
 	for _, c in cases do
 		if not filter or string.find(c.name, filter, 1, true) then
