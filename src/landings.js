@@ -3,14 +3,15 @@
 // (landings.json), running (its run records' map), models, time, the commands (run, kata, kataDo, escalate,
 // showIssue), the feed (say, clock, clip, red), round, finishIfDone, and initializing(), draining() and gone() as
 // getters. It returns checkLandings and landing() (a pass in flight, which the drain waits for).
-import { guardedNamed, issueStatus, landingPrompt, ompPrint, readLanding, tell } from "./core.js";
+import { guardedNamed, issueStatus, LANDING_SCHEMA, landingPrompt, ompPrint, readLanding, tell } from "./core.js";
 
 export function makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing, draining, gone }) {
 	// ── after a landing ─────────────────────────────────────────────────────────────────────────
 	// Each landing queued in landings.json (finalize's landing step, settlePublished's close) has the open issues tied to
 	// it (tiedTo) checked once against what it delivered: one omp -p request on the evaluator's model (omp's default when
 	// none is set) answers, per tied issue, holds, update (its new body or acceptance entries) or done (landingPrompt and
-	// readLanding in core.js). An update is applied with kata edit and explained in one comment; holds changes nothing.
+	// readLanding in core.js), each with why; the whole answer is checked before anything is written, so an answer out of
+	// shape fails the landing with no issue touched. An update is applied with kata edit and explained in one comment; holds changes nothing.
 	// An issue a session is generating or evaluating now isn't edited under it: the note goes to that session's inbox
 	// (tell) and onto the issue as a comment. A done issue is never closed: it asks you (blocked). An answer that
 	// names a guarded path its issue's text didn't (guardedNamed) is neither applied nor passed on. It runs beside
@@ -129,7 +130,9 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		// stdin, so no OS argument limit applies); batch the tied issues if this is ever hit
 		if (prompt.length > 400_000) throw new Error(`its ${dependents.length} tied issues are too long for one model request (${prompt.length} characters)`);
 		const who = `the model ${models.evaluator ?? "omp's default"}`;
-		try { return await ompPrint(prompt, 600_000, models.evaluator, run); } catch (e) { throw new Error(e.timedOut ? `${who} gave no answer within 10 minutes` : `${who} failed: ${e.message}`); }
+		// Structured (LANDING_SCHEMA); an omp too old for --output-schema is asked plainly, its answer read as strictly.
+		const ask = (schema) => ompPrint(prompt, 600_000, models.evaluator, run, schema);
+		try { return await ask(LANDING_SCHEMA).catch((e) => (e.noSchema ? ask(null) : Promise.reject(e))); } catch (e) { throw new Error(e.timedOut ? `${who} gave no answer within 10 minutes` : `${who} failed: ${e.message}`); }
 	}
 	return { checkLandings, landing: () => landing };
 }

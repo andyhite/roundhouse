@@ -4,7 +4,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { verifyState } from "../src/core.js";
+import { LANDING_SCHEMA, verifyState } from "../src/core.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { feed, toasts, until } from "./loop-helpers.js";
@@ -930,7 +930,10 @@ describe("after a landing", () => {
 		writeFileSync(fx.f("evaluate-g1"), "close");
 		return sha;
 	};
-	const answer = (fx, dependents) => writeFileSync(fx.f("landing.answer"), JSON.stringify({ dependents }));
+	// each with a why unless the test gives its own (or none: why undefined)
+	const answer = (fx, dependents) => writeFileSync(fx.f("landing.answer"), JSON.stringify({ dependents: dependents.map((d) => ({ why: "Nothing it names changed.", ...d })) }));
+	// a write the landing check makes to a tied issue or its entry (admission's own meta set … ready isn't one)
+	const touched = (fx, ids = "d[1-3]|da") => fx.count("kata.log", new RegExp(`^(edit|comment) (${ids})\\b|^meta set (${ids}) work\\.(attention|status blocked)`));
 	// What each landing request gave the model: its <data> part.
 	const asked = (fx) => fx.lines("landing.prompts").map((l) => { const p = JSON.parse(l); return JSON.parse(p.slice(p.indexOf("<data>\n") + 7, p.indexOf("</data>"))); });
 	const kataIssue = (fx, id) => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues[id];
@@ -966,6 +969,7 @@ describe("after a landing", () => {
 		expect(fx.issue().status).toBe("closed");
 		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked ${tied.join(", ")} · updated none`);
 		expect(asked(fx)).toHaveLength(1);
+		expect(fx.lines("landing.schemas")).toEqual([JSON.stringify(LANDING_SCHEMA)]); // structured, the same schema whatever is tied
 		expect(asked(fx)[0].landed).toMatchObject({ id: "g1", commit: sha, body: "Rename the check to bun test/check.js." });
 		expect(asked(fx)[0].landed.commits).toMatch(/^[0-9a-f]{7} roundhouse#g1: rename the check\nEverywhere it is named\.\n\n\n check\.txt \| 1 \+\n 1 file changed, 1 insertion\(\+\)$/);
 		expect(asked(fx)[0].dependents.map((d) => d.id)).toEqual(tied);
@@ -1120,6 +1124,56 @@ describe("after a landing", () => {
 		await fx.rounds("landings");
 		expect(asked(fx)).toHaveLength(1);
 		expect(fx.count("kata.log", /^comment d1\b/)).toBe(1);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	// Each landing below ties d1 (an entry da), d2 and d3, none being worked on: whatever the answer would have done to them, an
+	// answer out of shape or no answer writes nothing to any of them, and the feed names the landing and why.
+	const tiedThree = (fx) => landing(fx, [dep("d1"), dep("da", { parent: "d1", labels: ["acceptance"], title: "bun test passes", body: "Run bun test." }), dep("d2"), dep("d3")],
+		(s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "d1" }], related: ["d2", "d3"] }));
+	const mixed = [
+		{ id: "d1", verdict: "update", why: "g1 changed the check.", body: "Run bun test/check.js.", acceptance: [{ id: "da", title: "bun test/check.js passes" }] },
+		{ id: "d2", verdict: "done", why: "g1 did it all." },
+	];
+	for (const [name, setup, why] of [
+		["a partial batch (d3 has no verdict)", (fx) => answer(fx, mixed), "the model's answer has no verdict for d3"],
+		["an answer naming an issue that isn't tied", (fx) => answer(fx, [...mixed, { id: "d3", verdict: "holds" }, { id: "zz", verdict: "holds" }]), `the model's answer names "zz", which isn't a tied issue`],
+		["an answer giving d2 twice", (fx) => answer(fx, [...mixed, { id: "d3", verdict: "holds" }, { id: "d2", verdict: "holds" }]), "the model's answer gives d2 more than once"],
+		["an update with no why", (fx) => answer(fx, [mixed[0], mixed[1], { id: "d3", verdict: "update", why: " ", body: "New." }]), "the model's answer says update for d3 without why"],
+		["an edit of another issue's entry", (fx) => answer(fx, [mixed[0], mixed[1], { id: "d3", verdict: "update", acceptance: [{ id: "da", body: "x" }] }]), "the model's answer edits da, which isn't an acceptance entry of d3"],
+		["malformed output", (fx) => writeFileSync(fx.f("landing.answer"), "Sorry, I can't."), "the model's answer has no JSON"],
+		["omp's schema failure (exit 4)", (fx) => { answer(fx, [...mixed, { id: "d3", verdict: "holds" }]); writeFileSync(fx.f("landing-breaks-schema"), ""); }, "the model omp's default failed: omp's answer broke the schema (exit 4)"],
+		["a timeout", (fx) => { answer(fx, [...mixed, { id: "d3", verdict: "holds" }]); writeFileSync(fx.f("landing-timeout"), ""); }, "the model omp's default gave no answer within 10 minutes"],
+	]) test(`${name}: no tied issue is written to and the feed says why`, async () => {
+		const fx = await fixture();
+		const sha = await tiedThree(fx);
+		setup(fx);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the failure in the feed", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}, but checking the issues tied to it failed: ${why}. It isn't tried again: read d1, d2, d3 against what landed yourself.`);
+		expect(touched(fx)).toBe(0);
+		for (const id of ["d1", "d2", "d3"]) expect(kataIssue(fx, id)).toMatchObject({ status: "open", body: `The plan for ${id}.` });
+		expect(kataIssue(fx, "da")).toMatchObject({ title: "bun test passes", body: "Run bun test." });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("mixed verdicts apply together; an omp without --output-schema is asked again plainly and its answer read as strictly", async () => {
+		const fx = await fixture();
+		const sha = await tiedThree(fx);
+		writeFileSync(fx.f("omp-no-schema"), "");
+		answer(fx, [...mixed, { id: "d3", verdict: "update", why: "Same text.", body: "The plan for d3." }]); // a no-op update holds
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1, d2, d3 · updated d1 · asks you whether d2 is done`);
+		expect(fx.lines("landing.schemas")).toEqual([JSON.stringify(LANDING_SCHEMA), "null"]);
+		expect(kataIssue(fx, "d1").body).toBe("Run bun test/check.js.");
+		expect(kataIssue(fx, "da")).toMatchObject({ title: "bun test/check.js passes", body: "Run bun test." });
+		expect(kataIssue(fx, "d2").metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
+		expect([touched(fx, "d1"), touched(fx, "da"), touched(fx, "d2") > 0, touched(fx, "d3")]).toEqual([2, 1, true, 0]); // what touched() counts in the failures above
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);

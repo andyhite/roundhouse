@@ -91,7 +91,9 @@ function ompConfig(argv, dir) {
 }
 // omp -p (its prompt on stdin, as ompPrint sends it): a model probe logs its --model in
 // probe.log and fails bad/* selectors the way omp does; a landing check (LANDING_PROMPT) appends its prompt to
-// landing.prompts (one JSON string a line) and prints landing.answer if it exists, else fails with a stderr line; a judge
+// landing.prompts (one JSON string a line) and its --output-schema to landing.schemas ("null": none), and prints
+// landing.answer if it exists, else fails with a stderr line (landing-timeout: it runs past its deadline; landing-breaks-schema:
+// a structured call exits 4, as omp does when its answer breaks the schema; omp-no-schema: omp rejects --output-schema); a judge
 // call records its --model in judge.models and prints judge.answer if it exists, else fails with a stderr line.
 async function ompPrint(argv, prompt, dir) {
 	const model = argv[argv.indexOf("--model") + 1];
@@ -101,8 +103,13 @@ async function ompPrint(argv, prompt, dir) {
 		return result(0, "OK");
 	}
 	if (prompt.startsWith(LANDING_PROMPT)) {
+		const schema = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : null;
 		appendFileSync(join(dir, "landing.prompts"), `${JSON.stringify(prompt)}\n`);
+		appendFileSync(join(dir, "landing.schemas"), `${schema}\n`);
+		if (schema && existsSync(join(dir, "omp-no-schema"))) return result(2, "", "Error: unknown flag: --output-schema");
 		while (existsSync(join(dir, "landing-hold"))) await Bun.sleep(5); // in real time, the clock stopped: a slow model
+		if (existsSync(join(dir, "landing-timeout"))) return { ...result(1, "", "killed"), timedOut: true };
+		if (schema && existsSync(join(dir, "landing-breaks-schema"))) return result(4, "", "yield data violates the schema");
 		return existsSync(join(dir, "landing.answer")) ? result(0, readFileSync(join(dir, "landing.answer"), "utf8")) : result(1, "", "fake model is down");
 	}
 	appendFileSync(join(dir, "judge.models"), `${model}\n`);
