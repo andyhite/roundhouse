@@ -12,7 +12,7 @@
 // shared but `base` (repo scope keeps its state in each repo; a world brings its own XDG_STATE_HOME).
 // The two verify-tool tests patch process.env, so they take turns (alone).
 import { expect } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, pidAlive, readTimes, SHELL_NEXT, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
 import { fileLock, startVerify } from "../src/verify.js";
@@ -940,19 +940,24 @@ const until = (what, ok, ms) => poll(what, ok, ms, { retry: true });
 // A verify whose check (bodyCheck) logs enter/exit around a wait for the test's go-<name> file. detached: its own
 // process group, so a test can kill just the verify process (pid) or the whole group (-pid). done: its exit code, its
 // stderr read whole into err; bounded, so a verify that never ends (or an exit bun never reports) fails naming it.
+// Its stderr is a file under .git (outside the checkout verify signs), not a pipe: when bun loses a child's exit
+// (exitOf) it never sees that pipe close either, and a pipe closes only once the check's own children let go of it.
 // Lazy: a test that never awaits it (its command outlives the verify) leaves no deadline running.
+let errs = 0;
 function verify(r, name, { env = {}, args = ["--for", name], body } = {}) {
 	const cmd = body ?? `echo enter-${name} >> order.log; until [ -e go-${name} ]; do sleep 0.02; done; echo exit-${name} >> order.log`;
-	const p = Bun.spawn([bin, "verify", ...args], { cwd: r.dir, env: { ...base, VERIFY_BODY: cmd, ...env }, stdout: "pipe", stderr: "pipe", detached: true });
+	const errFile = join(r.dir, ".git", `verify-${name}-${++errs}.err`), fd = openSync(errFile, "w");
+	let p;
+	try { p = Bun.spawn([bin, "verify", ...args], { cwd: r.dir, env: { ...base, VERIFY_BODY: cmd, ...env }, stdout: "ignore", stderr: fd, detached: true }); }
+	finally { closeSync(fd); }
 	r.procs.push(p);
-	const err = new Response(p.stderr).text();
 	let done;
 	const res = {
 		p, err: "",
 		get done() {
 			return (done ??= (async () => {
 				const code = await within(exitOf(p), 30_000, `verify ${name} to exit`);
-				res.err = await within(err, 10_000, `verify ${name}'s stderr to close`);
+				res.err = readFileSync(errFile, "utf8");
 				return code;
 			})());
 		},
@@ -1075,7 +1080,7 @@ test("a verify process killed alone doesn't free the lock while its command live
 	await until("a to hold", () => r.order().includes("enter-a"));
 	const cmdPid = Number(readFileSync(join(r.dir, "a.pid"), "utf8"));
 	a.p.kill("SIGKILL"); // the verify process only, not its command or guard
-	await within(exitOf(a.p), 30_000, "a's verify to die"); // not a.done: its command still writes to that stderr
+	expect(await a.done).toBe(137);
 	await until("the guard to stop a's command", () => r.order().includes("term-a"));
 	expect(pidAlive(cmdPid)).toBe(true);
 	const b = verify(r, "b", { body: "echo enter-b >> order.log" });
