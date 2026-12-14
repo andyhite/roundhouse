@@ -359,9 +359,14 @@ local function pageHead(key: string, icon: string, tone: string?, title: string,
 	if beside then
 		table.insert(line1, beside)
 	end
+	-- the sub line is cut in the middle when the head is short of room (a long path): its tooltip holds all of it
+	local whole = {}
+	for _, s in sub do
+		table.insert(whole, if type(s) == "table" then s.t else s)
+	end
 	local text = tern.ui.node("col", { key = "text", gap = "xs", shrink = 1, min = { w = "0ch" } }, {
 		tern.ui.node("row", { key = "line1", gap = "sm", align = "center" }, line1),
-		tern.ui.node("text", { key = "sub", spans = sub, truncate = "middle" }),
+		tern.ui.node("text", { key = "sub", spans = sub, truncate = "middle", title = table.concat(whole) }),
 	})
 	local tile = tern.ui.el("div", { key = "tile", class = "rh-tile", tone = tone or "accent" }, { tern.ui.node("icon", { key = "icon", name = icon }) })
 	return tern.ui.node("row", { key = key, justify = "between", align = "start", gap = "md" }, {

@@ -81,6 +81,20 @@ case("Stop's Stop now runs roundhouse --stop --now in the project", function(w)
 	stopRan(w, b, watcher, { "--stop", "--now" })
 end)
 
+case("Stop's modal and the selected card stay through a resize across the rail's width, and Let them finish then still runs", function(w)
+	local b, watcher = hostScene(w, "running")
+	openStop(w, b)
+	local sel = b.state.sel
+	for _, cols in { 100, 220, 120 } do
+		b.cx.cols = cols
+		has(b.text("layer"), "Let them finish", `the modal at {cols} columns`)
+		eq(b.state.sel, sel, `the selection at {cols} columns`)
+	end
+	eq(#w.callsWith("--stop"), 0, "nothing ran on the resizes")
+	b.press("layer", "stop")
+	stopRan(w, b, watcher, { "--stop" })
+end)
+
 -- ---- a poll: the watcher's backstop on the virtual clock
 
 case("the watcher gets its inputs again every 10 s, the backstop", function(w)

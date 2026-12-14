@@ -374,9 +374,10 @@ local function sessionRow(state: any, r: any, click: string, plain: boolean?): a
 	end
 	add(badge("role", c.role))
 	add(badge("state", c.state))
-	add(cellText("task", { tern.ui.span(str(a.task)) }))
+	-- the title and the model each name themselves in full on hover, however much of them a narrow card cuts
+	add(cellText("task", { tern.ui.span(str(a.task)) }, { title = if str(a.task) ~= "" then a.task else nil }))
 	if short then
-		add(cellText("model", { tern.ui.span(short, "muted") }, { title = if short ~= model then model else nil }))
+		add(cellText("model", { tern.ui.span(short, "muted") }, { title = model }))
 	end
 	if type(stats.tools) == "number" and stats.tools > 0 then
 		add(cellText("tools", { tern.ui.span("\u{F0AD}", "icon muted"), tern.ui.span(tostring(stats.tools), "muted mono") }))

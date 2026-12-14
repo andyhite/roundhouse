@@ -402,6 +402,13 @@ tern.block.define("loops", {
 		end
 		-- while an overlay holds the focus, forget it so the field takes it back when the overlay closes
 		state.focused = if held then nil else want
+		-- a resize across RAIL_COLS moves the issue sheet between the layer and the page, so the comment (or Add label)
+		-- field being typed in gets a new id: it takes the focus back there, its draft kept in state.drafts
+		local typed = if state.typing then (if state.typing.kind == "comment" then state.cfield else state.lfield) else nil
+		if typed and state.typedField and typed ~= state.typedField and not held then
+			cx:frame({ { "focus", typed } })
+		end
+		state.typedField = typed
 		-- Add label's field takes the focus once drawn
 		local wanted = if state.wantFocus == "label" then state.lfield else nil
 		if wanted then
@@ -454,6 +461,7 @@ tern.block.define("loops", {
 			if ev.id == state.cfield or ev.id == state.lfield then
 				if state.sel and Issues.picked(state) then
 					state.typing, state.railFocus = { kind = if ev.id == state.cfield then "comment" else "label", sel = state.sel }, false
+					state.typedField = ev.id
 				end
 			else
 				state.typing = nil

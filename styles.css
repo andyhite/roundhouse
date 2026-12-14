@@ -214,6 +214,17 @@
 	line-height: 18px;
 	white-space: nowrap;
 }
+/* the Sessions view is the container its cards reflow by (its own width, not the block's): in a narrow one a card's
+   head line wraps, the title taking a line of its own under the glyph, id and badges, and the model, tools, cost and
+   timer the next, so neither the title nor a long model name is cut to nothing; every card wraps alike, so all stay as
+   tall, and the parts keep their order (and Tab's) */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-id='main.frame.page.sessions'] {
+	container: rh-sessions / inline-size;
+}
+@container rh-sessions (width < 480px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row[data-id$='.head'] { flex-wrap: wrap; row-gap: 2px; }
+	.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role='roundhouse.row'], [data-role='roundhouse.picked'], [data-role='roundhouse.slot']) > .sf-row[data-id$='.head'] > [data-id][data-id$='.task'] { flex: 1 0 100%; }
+}
 /* the rail (or the narrow block's dropdown) while it holds the keys (Esc from the page): its entry ringed */
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-role='roundhouse.rail-focused'] .sf-item.sel {
 	box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
@@ -253,25 +264,20 @@
 	box-shadow: inset 2px 0 0 var(--accent);
 }
 /* a parent's children: indented under its chevron, one guide line down the length of them, so a deeper parent's guide
-   runs beside its own and every open level's joins from its parent's row to its last child. The tree's role is a list of
-   marks (host.luau's Issues.fit): a narrow list takes a smaller indent per level; from the third level down a level adds
-   almost none, so a deep title keeps its room. */
+   runs beside its own and every open level's joins from its parent's row to its last child. From the third level down
+   a level adds almost none, so a deep title keeps its room; a narrow list (below) takes a smaller indent per level. */
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-col[data-role~='roundhouse.kids'] {
 	margin-left: 13px;
 	padding-left: 8px;
 	border-left: 1px solid var(--l3);
 }
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.narrow'] .sf-col[data-role~='roundhouse.kids'] {
-	margin-left: 6px;
-	padding-left: 4px;
-}
 .sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.tree'] .sf-col[data-role~='roundhouse.kids'][data-role~='roundhouse.deep'] {
 	margin-left: 0;
 	padding-left: 4px;
 }
-/* while the issue sheet (480 px, its `md`) docks over the list's right side, the tree stops short of it, so no badge or id
-   sits under the sheet */
-.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.tree'][data-role~='roundhouse.sheeted'] {
+/* while the issue sheet (480 px, its `md`) docks over the list's right side, the tree and the head row above it stop
+   short of it, so no badge or id sits under the sheet and the head's controls wrap rather than slide under it */
+.sf-main[data-surface='plugin.roundhouse.loops'] :is([data-role~='roundhouse.tree'], [data-id='main.frame.page.issues.head'])[data-role~='roundhouse.sheeted'] {
 	padding-right: 480px;
 }
 /* the chevron: an icon button pointing right while its parent is closed, turned down while it's open; a leaf's keeps
@@ -338,4 +344,34 @@
 .sf-main[data-surface='plugin.roundhouse.loops'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) > [data-id$='.note'] {
 	flex: 0 1 auto;
 	max-width: 40%;
+}
+/* The tree is the container its rows' parts drop by: its own width (the page's, whatever the rail's divider and the
+   window leave it, less the sheet's padding), not the block's. The chevron, id, title, priority and status badge always
+   stay, the title kept at about 24ch; the owner and age go first, then the note. Each width makes room for the indent of
+   the deepest level drawn (the tree's dN mark, host.luau's Issues.marks): 22 px a level. */
+.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.tree'] {
+	container: rh-tree / inline-size;
+}
+@container rh-tree (width < 670px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d0'] :is([data-role~='roundhouse.owner'], [data-role~='roundhouse.age']) { display: none; }
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d0'] [data-role~='roundhouse.prio'] { margin-left: auto; }
+}
+@container rh-tree (width < 692px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d1'] :is([data-role~='roundhouse.owner'], [data-role~='roundhouse.age']) { display: none; }
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d1'] [data-role~='roundhouse.prio'] { margin-left: auto; }
+}
+@container rh-tree (width < 715px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d2'] :is([data-role~='roundhouse.owner'], [data-role~='roundhouse.age']) { display: none; }
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d2'] [data-role~='roundhouse.prio'] { margin-left: auto; }
+}
+@container rh-tree (width < 500px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d0'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) > [data-id$='.note'] { display: none; }
+}
+@container rh-tree (width < 522px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d1'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) > [data-id$='.note'] { display: none; }
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d1'] .sf-col[data-role~='roundhouse.kids'] { margin-left: 6px; padding-left: 4px; }
+}
+@container rh-tree (width < 544px) {
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d2'] .sf-row:is([data-role='roundhouse.issue'], [data-role='roundhouse.issue-picked']) > [data-id$='.note'] { display: none; }
+	.sf-main[data-surface='plugin.roundhouse.loops'] [data-role~='roundhouse.d2'] .sf-col[data-role~='roundhouse.kids']:not([data-role~='roundhouse.deep']) { margin-left: 6px; padding-left: 4px; }
 }

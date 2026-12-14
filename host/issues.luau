@@ -740,28 +740,17 @@ end
 -- each a fixed-width column (styles.css). Muted: a closed
 -- issue and an ancestor shown only for context. A click on a row selects it (`row`), a double-click folds it
 -- (`open-row`), a right-click offers its menu (`rowmenu`). A failed issue read is an error card with Retry in the list's place.
--- At a narrow width the owner and age drop, then the id, then the note (Issues.fit); the selected row is revealed once per place (see the view's reveal).
-Issues.SHEET_COLS = 64 -- the docked issue sheet's 480 px (`md`), in the columns of an ordinary cell: styles.css pads the tree by its px
+-- A row's parts drop by the list's own width (styles.css's @container rules on the tree, from its depth mark): the owner
+-- and age go first, then the muted note; the chevron, id, title, priority and status badge always stay. The selected
+-- row is revealed once per place (see the view's reveal).
 Issues.DEEP = 3 -- from this depth the tree's indent stops growing (styles.css)
 Issues.PRIORITY_TONE = { P0 = "strong error", P1 = "warning", P2 = "info" } -- the priority column's colors; P3, P4 muted
 
--- What a row keeps at this width: { meta, id, note (a row's parts that drop: the owner and age columns first, then the
--- id, then the muted note), narrow (the indent per level shrinks), sheeted (the docked sheet covers the list's right
--- side, so styles.css pads the tree clear of it) }. The chevron, title, priority and status badge always stay, and the
--- title keeps a readable width (TITLE) before a part drops: the list's room (the block less the rail, less the sheet
--- while it docks) must hold them, the deepest drawn level's indent (INDENT per level) and the parts kept.
-function Issues.fit(state: any, deepest: number): any
-	local cols = state.cols or RAIL_COLS
-	local wide = cols >= RAIL_COLS
-	local sheeted = wide and Issues.picked(state) ~= nil
-	local room = if wide then cols - math.max(math.floor(cols * 0.2), 22) else cols
-	if sheeted then
-		room -= Issues.SHEET_COLS
-	end
-	local TITLE, CHEV, PRI, BADGE, META, ID, NOTE, INDENT = 24, 3, 3, 11, 22, 6, 12, 3
-	local base = CHEV + TITLE + PRI + BADGE + 4 + math.min(deepest, Issues.DEEP) * INDENT
-	local id = room >= base + NOTE + ID + 2
-	return { meta = room >= base + NOTE + ID + META + 3, id = id, note = room >= base + NOTE + 1, narrow = not id, sheeted = sheeted }
+-- The tree's and its head row's marks (styles.css): the deepest drawn level (d0 to d2, the indent the rows' parts make
+-- room for) and sheeted (the docked sheet covers the list's right side, so both stop short of it).
+function Issues.marks(state: any, deepest: number): (string, boolean)
+	local sheeted = (state.cols or RAIL_COLS) >= RAIL_COLS and Issues.picked(state) ~= nil
+	return `roundhouse.d{math.min(deepest, 2)}` .. (if sheeted then " roundhouse.sheeted" else ""), sheeted
 end
 
 -- Row r's node path under the tree: its ancestors' ids (parents first) each followed by "kids", then its own id and "row", as
@@ -792,7 +781,7 @@ function Issues.spot(state: any, shown: { any }): string?
 	return nil
 end
 
-function Issues.node(state: any, x: any, kids: { any }, flat: boolean, fit: any, depth: number, gutter: boolean): any
+function Issues.node(state: any, x: any, kids: { any }, flat: boolean, depth: number, gutter: boolean): any
 	local r, u = x.row, Issues.ui(state)
 	local tone = if x.context or r.closed then "muted" else nil
 	local cells = {}
@@ -803,20 +792,17 @@ function Issues.node(state: any, x: any, kids: { any }, flat: boolean, fit: any,
 	elseif gutter then
 		table.insert(cells, tern.ui.button("", { key = "chev", icon = "chev-r", variant = "quiet", size = "sm", disabled = true, role = "roundhouse.chev-none" }))
 	end
-	if fit.id then
-		table.insert(cells, tern.ui.node("badge", { key = "id", role = "roundhouse.id", text = r.issue, tone = "muted" }))
-	end
+	table.insert(cells, tern.ui.node("badge", { key = "id", role = "roundhouse.id", text = r.issue, tone = "muted" }))
 	table.insert(cells, tern.ui.node("text", { key = "title", role = "roundhouse.title", truncate = "end", title = r.title, spans = { tern.ui.span(r.title, tone) } }))
 	local note = r.note
-	if note and fit.note then
+	if note then
 		table.insert(cells, tern.ui.node("text", { key = "note", truncate = "end", title = note, spans = { tern.ui.span(note, "muted") } }))
 	end
-	-- the right-hand columns at fixed widths (styles.css), the first of them pushed to the row's end (roundhouse.lead)
-	if fit.meta then
-		table.insert(cells, tern.ui.node("text", { key = "owner", role = "roundhouse.owner roundhouse.lead", truncate = "end", title = r.owner, spans = { tern.ui.span(r.owner or "", "muted") } }))
-		table.insert(cells, tern.ui.node("text", { key = "age", role = "roundhouse.age", wrap = "none", title = if r.age then `updated {r.age} ago` else nil, spans = { tern.ui.span(if r.age then `{r.age} ago` else "", "muted") } }))
-	end
-	table.insert(cells, tern.ui.node("text", { key = "prio", role = if fit.meta then "roundhouse.prio" else "roundhouse.prio roundhouse.lead", wrap = "none",
+	-- the right-hand columns at fixed widths (styles.css), the first of them pushed to the row's end (roundhouse.lead);
+	-- the owner and age hide in a narrow list, the priority then taking the lead
+	table.insert(cells, tern.ui.node("text", { key = "owner", role = "roundhouse.owner roundhouse.lead", truncate = "end", title = r.owner, spans = { tern.ui.span(r.owner or "", "muted") } }))
+	table.insert(cells, tern.ui.node("text", { key = "age", role = "roundhouse.age", wrap = "none", title = if r.age then `updated {r.age} ago` else nil, spans = { tern.ui.span(if r.age then `{r.age} ago` else "", "muted") } }))
+	table.insert(cells, tern.ui.node("text", { key = "prio", role = "roundhouse.prio", wrap = "none",
 		spans = { tern.ui.span(r.priority or "", Issues.PRIORITY_TONE[r.priority] or "muted") } }))
 	table.insert(cells, tern.ui.node("row", { key = "status", role = "roundhouse.status" },
 		if r.badge then { tern.ui.node("badge", { key = "badge", text = r.badge.text, tone = r.badge.tone, title = r.badge.title }) } else {}))
@@ -861,14 +847,16 @@ local function issuesView(state: any): any
 		depth[x.at] = if up then depth[up] + 1 else 0
 		deepest = math.max(deepest, depth[x.at])
 	end
-	local fit = Issues.fit(state, deepest)
+	local marks, sheeted = Issues.marks(state, deepest)
+	-- the head row stops short of the docked sheet too, so its controls wrap rather than slide under it
+	head.p.role = if sheeted then "roundhouse.sheeted" else nil
 	local function build(list: { any }): { any }
 		local out, gutter = {}, false
 		for _, x in list do
 			gutter = gutter or (x.row.kids > 0 and not flat)
 		end
 		for _, x in list do
-			table.insert(out, Issues.node(state, x, build(kids[x.at]), flat, fit, depth[x.at], gutter))
+			table.insert(out, Issues.node(state, x, build(kids[x.at]), flat, depth[x.at], gutter))
 		end
 		return out
 	end
@@ -877,8 +865,8 @@ local function issuesView(state: any): any
 		local empty = if #v.rows == 0 or needle(state) then emptyLine(state, "issues") elseif u.status ~= "all" then `No {u.status} issues` elseif flat then "Nothing queued to pick up" else "No open issues"
 		tree = { tern.ui.node("text", { key = "empty", spans = { tern.ui.span(empty or "", "muted") } }) }
 	end
-	-- the tree's role is a list of marks (styles.css): a narrow list's smaller indent, the sheet's padding
-	local role = "roundhouse.tree" .. (if fit.narrow then " roundhouse.narrow" else "") .. (if fit.sheeted then " roundhouse.sheeted" else "")
+	-- the tree's role is a list of marks (styles.css): the container its rows' parts drop by, its depth, the sheet's padding
+	local role = "roundhouse.tree " .. marks
 	return tern.ui.node("col", { key = "issues", gap = "sm" }, {
 		head,
 		tern.ui.node("scroll", { key = "list" }, { tern.ui.node("col", { key = "tree", role = role }, tree) }),

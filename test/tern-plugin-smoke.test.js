@@ -1,8 +1,9 @@
 // What only a real Tern shows of the plugin, in the full check's one Tern (test/tern-harness.js: one `tern daemon`, one
 // `tern serve`): the installed copy loads and finds its tool, and the block draws each of its pages, shot at an
-// ordinary and a narrow width, reached through the rail (ordinary) or the dropdown that stands in for it (narrow), with
-// no head-row, rail or confirm-modal control clipped (a head row too wide for its block once pushed Add project off
-// its right edge, where no click reaches it). What a view shows and what a control runs are the Luau cases'
+// ordinary, an intermediate and a narrow width, reached through the rail (ordinary, intermediate) or the dropdown that
+// stands in for it (narrow), with no head-row, rail or confirm-modal control clipped (a head row too wide for its block
+// once pushed Add project off its right edge, where no click reaches it), and what the views' own widths reflow
+// (styles.css's @container rules) whole. What a view shows and what a control runs are the Luau cases'
 // (test/luau/cases-*.luau). Its tests run in order and share one window.
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
@@ -64,9 +65,10 @@ const cardParts = (r) => {
 };
 // The width each model name takes when nothing cuts it (the ordinary width's), to tell a cut one at a narrower width.
 const naturalModel = {};
-// Each card wholly inside the main region, its parts inside it and none overlapping the next on their line; the cards
-// all the same height; the second line starting at the card's content edge, at the first line's x; the model name whole
-// whenever the card has the room (the ordinary width) and cut only once the title is down to its minimum, 64 px.
+// Each card wholly inside the main region, its parts inside it and none overlapping the next on its line (a narrow
+// Sessions view wraps a card's head line: its title on a line of its own, its model, cost and timer on the next); the
+// cards all the same height; the second line starting at the card's content edge, at the first line's x; the model
+// name whole whenever the card has the room (the ordinary width) and cut only once the title is down to its minimum, 64 px.
 const rowFaults = (width) => {
 	const { main } = regions(), out = [], rows = sessionRows();
 	const right = (c) => c.rect[0] + c.rect[2];
@@ -78,7 +80,8 @@ const rowFaults = (width) => {
 			const cells = line.children ?? [];
 			cells.forEach((c, i) => {
 				if (!inside(c.rect, r.rect)) out.push(`${textOf(c) || c.class} at ${c.rect} outside its card ${r.rect}`);
-				if (i && right(cells[i - 1]) > c.rect[0] + 0.5) out.push(`${textOf(cells[i - 1]) || "a part"} overlaps the next in ${textOf(r)}`);
+				const prev = cells[i - 1], sameLine = prev && Math.abs(prev.rect[1] - c.rect[1]) < c.rect[3] / 2;
+				if (sameLine && right(prev) > c.rect[0] + 0.5) out.push(`${textOf(prev) || "a part"} overlaps the next in ${textOf(r)}`);
 			});
 		}
 		if (Math.abs(head.children[0].rect[0] - now.children[0].rect[0]) > 0.5) out.push(`${textOf(r)}: its second line starts at ${now.children[0].rect[0]}, its first at ${head.children[0].rect[0]}`);
@@ -191,8 +194,9 @@ const barFaults = (full = null) => {
 const buttons = (where) => within(regions()[where], "sf-btn-label").map((n) => n.text);
 // Every text under node n, joined.
 const textOf = (n) => [n.text, ...(n.children ?? []).map(textOf)].filter(Boolean).join(" ");
-// The window's sizes: the block has its tab to itself, so it takes the window's whole width.
-const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
+// The window's sizes: the block has its tab to itself, so it takes the window's whole width. The rail shows at the
+// ordinary and the intermediate one (where a docked sheet leaves the list a narrow strip), the dropdown at the narrow one.
+const WIDTHS = { ordinary: ["1280", "800"], intermediate: ["1150", "800"], narrow: ["860", "800"] };
 
 // One project with a loop running a session and its main failing (its Overview card toned error, the Main tile naming
 // it), and one stopped (its card folded to its head with Start), so the head row holds Restart all (its menu Start all
@@ -203,7 +207,7 @@ const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 // you's pages, a shot more with the question, the proposal and the mirror selected beside the list; then the session sheet
 // (its buttons whole inside it) and Stop's confirm modal over the block, the same. Every clipped control, at every width
 // and view, is named once at the end, so a control clipped only in a narrow block fails it as one clipped at both.
-test("the block draws each page at an ordinary and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-modal control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
+test("the block draws each page at an ordinary, an intermediate and a narrow width, through the rail or its dropdown, with no head-row, rail or confirm-modal control clipped and its status bar fitted, dropping its lowest-priority segs first", async () => {
 	const a = await project("alpha"), g = await project("gamma");
 	rmSync(join(g.dir, ".roundhouse.json")); // gamma isn't set up: its card offers Set up
 	owner(a, 2);
@@ -264,14 +268,15 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 	const seen = [];
 	for (const [width, size] of Object.entries(WIDTHS)) {
 		ctl("resize", ...size);
-		// the block draws again at the new size (cx.cols): the rail at the ordinary width, the dropdown at the narrow one
-		await until(`the ${width} layout`, () => (railItems().length > 0) === (width === "ordinary") && (jump() !== null) === (width === "narrow"), 10_000);
+		// the block draws again at the new size (cx.cols): the rail at the ordinary and intermediate widths, the dropdown at the narrow one
+		const wide = width !== "narrow";
+		await until(`the ${width} layout`, () => (railItems().length > 0) === wide && (jump() !== null) === !wide, 10_000);
 		for (const [view, project] of [["Projects"], ["Needs you"], ["Sessions", "alpha"], ["Needs you", "alpha"], ["Issues", "alpha"], ["Board", "alpha"], ["Feed", "alpha"]]) {
 			await showView(view, project);
 			if (project) expect([place(), activeView()]).toEqual([project, view]);
 			else expect([place(), activeView()]).toEqual([view === "Projects" ? "Overview" : view, null]); // the Overview's pages have no tabs
 			// the rail beside the page in an ordinary block; in a narrow one the dropdown at the top in its place
-			expect([railItems().length > 0, jump() !== null]).toEqual(width === "ordinary" ? [true, false] : [false, true]);
+			expect([railItems().length > 0, jump() !== null]).toEqual(wide ? [true, false] : [false, true]);
 			// a layout that holds across two reads 300 ms apart: the view drawn after the resize or a poll
 			let last = null;
 			await until(`${view} drawn at the ${width} width`, () => {
@@ -347,12 +352,21 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 				for (const t of ["Alpha at work", "Recent", "Landed docs fix", "Sent back parser change", "Crashed lexer rewrite", "closed", "sent back", "failed"]) expect(text).toContain(t);
 				expect(sessionRows().length).toBe(4); // a1 and the three finished
 				seen.push(...rowFaults(width).map((c) => `${name}: ${c}`));
-				// squeezed far past the narrow width, the title gives way first and the model only after it
+				// squeezed far past the narrow width, the title gives way first and the model only after it; squeezed further
+				// (a Sessions view under 480 px), each card's head line wraps alike: its title on a line of its own, its model,
+				// cost and timer whole on the next
 				if (width === "narrow") {
-					ctl("resize", "560", "800");
-					await until("the cards drawn at 560 px", () => (ctl("wait", "300"), sessionRows().length === 4 && sessionRows()[0].rect[2] < 560), 10_000);
-					shot(`${name}-squeezed`);
-					seen.push(...rowFaults("squeezed").map((c) => `${name}-squeezed: ${c}`));
+					for (const [px, what] of [["560", "squeezed"], ["440", "wrapped"]]) {
+						ctl("resize", px, "800");
+						await until(`the cards drawn at ${px} px`, () => (ctl("wait", "300"), sessionRows().length === 4 && sessionRows()[0].rect[2] < Number(px)), 10_000);
+						shot(`${name}-${what}`);
+						seen.push(...rowFaults(what).map((c) => `${name}-${what}: ${c}`));
+						if (what === "wrapped") for (const r of sessionRows()) {
+							const { title, model } = cardParts(r), [glyph] = r.children[0].children;
+							if (!title || !model || !(title.rect[1] > glyph.rect[1] + 0.5 && model.rect[1] > title.rect[1] + 0.5)) seen.push(`${name}-wrapped: ${textOf(r)}: its title and model not each on a line under the one before`);
+							else if (model.rect[2] < naturalModel[textOf(model)] - 0.5) seen.push(`${name}-wrapped: ${textOf(r)}: its model is cut (${model.rect[2]} of ${naturalModel[textOf(model)]} px)`);
+						}
+					}
 					ctl("resize", ...size);
 					await until("the cards drawn at the narrow width again", () => (ctl("wait", "300"), sessionRows().length === 4 && sessionRows()[0].rect[2] > 700), 10_000);
 				}
@@ -413,7 +427,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		// docked at the right in an ordinary block, in the page's place under Back in a narrow one; every button and the
 		// relations' rows whole inside it, its body and comment drawn; Esc closes it
 		await showView("Issues", "alpha");
-		const issueBox = () => (width === "ordinary" ? within(ctl("tree").tree, "sf-ov-card")[0] : regions().main) ?? null;
+		const issueBox = () => (wide ? within(ctl("tree").tree, "sf-ov-card")[0] : regions().main) ?? null;
 		await until(`the issue sheet at the ${width} width`, () => {
 			const box = issueBox(), text = box ? textOf(box) : "";
 			if (text.includes("Plan: move") && text.includes("Open issue")) return true;
@@ -435,11 +449,50 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 			if (!inside(n.rect, issueCard.rect)) seen.push(`${width}-issue-sheet: ${label?.text ?? textOf(n) ?? n.title ?? "?"} at ${n.rect} outside the sheet ${issueCard.rect}`);
 			else if (label && !inside(label.rect, n.rect)) seen.push(`${width}-issue-sheet: ${label.text}'s label at ${label.rect} outside its button at ${n.rect}`);
 		}
-		expect(within(issueCard, "sf-btn-label").map((n) => n.text).filter((t) => t === "Open issue" || t === "Back")).toEqual(width === "ordinary" ? ["Open issue"] : ["Back", "Open issue"]);
-		// the docked sheet (an ordinary block): no badge or id under it, whatever the list's rows hold
-		if (width === "ordinary") for (const c of [...byRole("roundhouse.status"), ...byRole("roundhouse.id")]) if (c.rect[0] + c.rect[2] > issueCard.rect[0] + 0.5) seen.push(`${width}-issue-sheet: ${textOf(c) || c.class} at ${c.rect} under the sheet ${issueCard.rect}`);
-		ctl("key", "Escape");
-		await until("the issue sheet closed", () => !textOf(issueBox() ?? {}).includes("Plan: move"), 5_000);
+		expect(within(issueCard, "sf-btn-label").map((n) => n.text).filter((t) => t === "Open issue" || t === "Back")).toEqual(wide ? ["Open issue"] : ["Back", "Open issue"]);
+		// the docked sheet (a wide block): no badge or id under it, whatever the list's rows hold; the head row's controls
+		// wrapped clear of it; every row's id and badge drawn, the badges lined up (the list's own width drops the rest)
+		if (wide) {
+			for (const c of [...byRole("roundhouse.status"), ...byRole("roundhouse.id")]) if (c.rect[0] + c.rect[2] > issueCard.rect[0] + 0.5) seen.push(`${width}-issue-sheet: ${textOf(c) || c.class} at ${c.rect} under the sheet ${issueCard.rect}`);
+			const { issuesHead } = regions();
+			for (const c of [...(issuesHead?.children ?? []), ...within(issuesHead, "sf-tab")]) if (c.rect[0] + c.rect[2] > issueCard.rect[0] + 0.5) seen.push(`${width}-issue-sheet: Issues control ${textOf(c) || c.class} at ${c.rect} under the sheet ${issueCard.rect}`);
+			const rows = issueRows(), cs = byRole("roundhouse.status");
+			if (byRole("roundhouse.id").length !== rows.length) seen.push(`${width}-issue-sheet: ${byRole("roundhouse.id").length} ids for ${rows.length} rows`);
+			for (const c of cs) if (Math.abs(c.rect[0] + c.rect[2] - (cs[0].rect[0] + cs[0].rect[2])) > 0.5) seen.push(`${width}-issue-sheet: badge ${textOf(c)} at ${c.rect}, not lined up with ${cs[0].rect}`);
+		}
+		// resized with the sheet open, its row selected and a draft typed in its comment field: the sheet moves between
+		// the layer and the page's place, the row stays selected, and the draft and the field's focus go with it
+		if (width === "ordinary") {
+			const comment = () => ctl("tree", "[data-id$='issue-comment']").nodes?.[0] ?? null;
+			// the field sits under the sheet's footer until the sheet's body scrolls it up
+			ctl("move", String(issueCard.rect[0] + issueCard.rect[2] / 2), String(issueCard.rect[1] + issueCard.rect[3] / 2));
+			ctl("wheel", "0", "600");
+			ctl("wait", "300");
+			const c = comment();
+			ctl("click", String(c.rect[0] + 20), String(c.rect[1] + c.rect[3] / 2));
+			ctl("wait", "200");
+			ctl("type", '"half a thought"');
+			await until("the draft typed", () => (ctl("wait", "200"), JSON.stringify(comment()).includes("half a thought")), 5_000);
+			for (const [to, docked] of [[WIDTHS.narrow, false], [WIDTHS.ordinary, true]]) {
+				ctl("resize", ...to);
+				await until(`the sheet ${docked ? "docked" : "in the page's place"} with its draft`, () => {
+					ctl("wait", "300");
+					const f = comment(), card = within(ctl("tree").tree, "sf-ov-card")[0];
+					return f && Boolean(card && inside(f.rect, card.rect)) === docked && JSON.stringify(f).includes("half a thought") && classed(f, "focused");
+				}, 10_000);
+			}
+			shot(`${width}-issue-sheet-resized`);
+			ctl("type", '" kept"');
+			await until("typing goes on in the field after the resizes", () => (ctl("wait", "200"), JSON.stringify(comment()).includes("half a thought kept")), 5_000);
+			expect(byRole("roundhouse.issue-picked").length).toBe(1);
+		}
+		// Esc leaves a typed-in comment field first, then closes the sheet
+		await until("the issue sheet closed", () => {
+			if (!textOf(issueBox() ?? {}).includes("Plan: move")) return true;
+			ctl("key", "Escape");
+			ctl("wait", "300");
+			return false;
+		}, 5_000);
 		// Stop's confirm modal over the block, from the Overview (`s` on its one running loop): every button whole inside
 		// its card, Stop now its one primary; Esc closes it
 		await showView("Projects");
@@ -479,6 +532,7 @@ test("the block draws each page at an ordinary and a narrow width, through the r
 		for (const t of within(form, "sf-text")) if (!inside(t.rect, form.rect)) seen.push(`${width}-setup: text ${t.text ?? ""} at ${t.rect} outside the overlay ${form.rect}`);
 		ctl("key", "Escape");
 		await until("Set up's overlay gone", () => !setupCard(), 5_000);
+		if (width === "intermediate") continue; // the settings are Tern's own window: the ordinary and narrow widths cover it
 		// the settings, Tern's modal Settings window over the block (a prefs node in its layer): the rail's Settings
 		// (ordinary), the palette's Roundhouse: Settings (narrow, at 720 px, where the window takes nearly the block's width
 		// and turns its nav into an icon strip). The rail (or the dropdown), the page's head and the bar stay drawn behind

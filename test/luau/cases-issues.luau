@@ -237,7 +237,7 @@ local function at(issue: string): string
 	return `issue {DIR} {issue}`
 end
 
-case("issues: as the block narrows a row keeps its chevron, title, priority and badge: the owner and age go first, then the id, then the muted note; the indent shrinks and the tree is marked narrow", function(w)
+case("issues: a row draws every part at any block width, styles.css dropping them by the list's own width; the tree is that container, marked with its deepest level drawn", function(w)
 	local b = scene(w, "issues-tree")
 	b.event({ ev = "select", id = HEAD .. ".closed", item = "recent" })
 	local function parts(issue: string): { string }
@@ -247,28 +247,37 @@ case("issues: as the block narrows a row keeps its chevron, title, priority and 
 		end
 		return out
 	end
-	same(parts("kid2"), { "chev", "id", "title", "note", "owner", "age", "prio", "status" }, "an ordinary block: every part")
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree", "ordinary indent")
-	b.cx.cols = 80
-	same(parts("kid2"), { "chev", "id", "title", "note", "prio", "status" }, "narrower: the owner and age go first")
-	b.cx.cols = 70
-	same(parts("kid2"), { "chev", "title", "note", "prio", "status" }, "narrower still: then the id")
-	b.cx.cols = 60
-	same(parts("kid2"), { "chev", "title", "prio", "status" }, "narrowest: the note goes too, the chevron, title, priority and badge stay")
+	local ALL = { "chev", "id", "title", "note", "owner", "age", "prio", "status" }
+	same(parts("kid2"), ALL, "an ordinary block: every part")
+	same({ row(b, "kid2").row.c[5].p.role, row(b, "kid2").row.c[7].p.role }, { "roundhouse.owner roundhouse.lead", "roundhouse.prio" }, "the owner leads the right-hand columns")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.d2", "the tree's container, two levels deep")
+	for _, cols in { 80, 60 } do
+		b.cx.cols = cols
+		same(parts("kid2"), ALL, `{cols} columns: still every part`)
+		eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.d2", `{cols} columns: the same marks`)
+	end
 	local gk = row(b, "gk")
-	same({ gk.title, gk.status, gk.idCell, gk.row.c[2].p.key }, { "Grandchild", "blocked", nil, "prio" }, "a leaf: its badge, no id")
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.narrow", "a narrow list's smaller indent")
+	same({ gk.title, gk.status, gk.idCell ~= nil }, { "Grandchild", "blocked", true }, "a leaf: its badge and its id")
+	b.click(row(b, "par").chev.p.actions.click)
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.d1", "the grandchild's line folded: one level less")
 end)
 
-case("issues: a block wide enough for the sheet beside the list pads the tree clear of it, and a row's parts drop for the room left", function(w)
+case("issues: a block wide enough for the sheet beside the list marks the tree and its head row sheeted, so both stop short of it; a narrow block, whose sheet takes the page's place, doesn't", function(w)
 	local b = scene(w, "issues-tree")
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree", "no sheet: no padding")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.d2", "no sheet: no padding")
+	local function issuesHead(): any
+		return find(find(b.view().main, "col", "issues"), "row", "head")
+	end
+	eq(issuesHead().p.role, nil, "no sheet: the head row unmarked")
 	select(b, "top")
 	b.view()
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.narrow roundhouse.sheeted", "the sheet docked: padded, and its room too little for the ids")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.d2 roundhouse.sheeted", "the sheet docked: the tree padded")
+	eq(issuesHead().p.role, "roundhouse.sheeted", "and its head row")
+	same(row(b, "top").idCell ~= nil, true, "the id still drawn")
+	b.cx.cols = 100
+	eq(find(b.view().main, "col", "tree"), nil, "a narrow block: the sheet in the list's place")
 	b.cx.cols = 260
-	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.sheeted", "a very wide block keeps them with the sheet")
-	same(#rows(b) > 0 and row(b, "top").idCell ~= nil, true, "the id shows")
+	eq(find(b.view().main, "col", "tree").p.role, "roundhouse.tree roundhouse.d2 roundhouse.sheeted", "wide again: docked beside the list")
 end)
 
 case("issues: ↓ onto a row sends one reveal for that row; a click on a row sends none; a poll that leaves the selection where it was sends none, one that moves it sends one", function(w)
@@ -751,6 +760,37 @@ case("issue sheet: a failed post keeps the draft and shows the command's error; 
 	eq(commentField(b).p.buttons[1].disabled, nil, "Comment works again")
 	has(fake.text(find(b.view().layer, "text", "comment-error")), "can't reach the kata daemon", "the error under the field")
 	eq(#reads(w), 1, "no read again after a failure")
+end)
+
+case("issue sheet: a resize across the rail's width moves the sheet between the layer and the page with the selection, the comment draft and its focus kept", function(w)
+	local b = sheet(w, "kid1")
+	b.event({ ev = "focus", id = b.state.cfield })
+	type_(b, "half a thought")
+	local layerField = b.state.cfield
+	has(layerField, "layer.", "docked: the field is in the layer")
+	local from = #w.frames
+	local function focuses(): { string }
+		local out = {}
+		for i = from + 1, #w.frames do
+			for _, op in w.frames[i].ops do
+				if op[1] == "focus" then
+					table.insert(out, op[2])
+				end
+			end
+		end
+		return out
+	end
+	b.cx.cols = 100
+	local view = b.view()
+	local field = find(view.main, "editor", "issue-comment")
+	yes(field, "narrow: the field in the page's place")
+	same({ b.state.sel, field.p.text, b.state.typing and b.state.typing.kind }, { at("kid1"), "half a thought", "comment" }, "the selection, the draft and the typing kept")
+	same(focuses(), { b.state.cfield }, "the moved field takes the focus")
+	has(b.state.cfield, "main.", "its new place")
+	type_(b, "!")
+	b.cx.cols = 200
+	same({ commentField(b).p.text, b.state.cfield }, { "half a thought!", layerField }, "wide again: the draft, typed on, back in the layer")
+	same(focuses(), { "main.frame.page.issue.pane.list.issue-comment", layerField }, "focus followed it back")
 end)
 
 case("issue sheet: removing a chip runs one label removal, adding one runs one label add; neither changes the chips until kata's answer", function(w)
