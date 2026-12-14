@@ -15,7 +15,7 @@ const check = { full: { last20: { runs: 10, median: 120_000, wait: 45_000 }, slo
 const alpha = () => repo("oalpha", good({
 	slots: 3, main: { status: "fail", repair: { issue: "fix1" } }, times: check, idle: { slots: 1, reason: null },
 	queue: { ready: [{ id: "a4", title: "Next one", role: "generator", priority: 1 }], notReady: [] },
-	active: [run("r1", "a1", "generator", "Parse the config", "11"), run("r2", "a2", "evaluator", "Check the parser", "12")],
+	active: [run("r1", "a1", "generator", "Parse the config", "11", { reported: { state: "waiting_input", since: new Date(NOW - MIN).toISOString(), ask: { id: "call-1", since: new Date(NOW - MIN).toISOString() } } }), run("r2", "a2", "evaluator", "Check the parser", "12")],
 	pending: [{ runId: "r3", id: "a3", role: "generator", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 9 * MIN }],
 	budget: { run: { limit: 5, state: "ok", text: "$1.00 of $5.00", spentText: "$1.00", completed: { usd: 1 }, active: { usd: 0 } }, issues: {} },
 }));

@@ -14,7 +14,7 @@ const check = { full: { last20: { runs: 10, median: 120_000, wait: 45_000 }, slo
 
 const alpha = () => repo("ralpha", good({
 	slots: 3, main: { status: "fail", repair: { issue: "fix1" } }, times: check, idle: { slots: 1, reason: null },
-	active: [run("r1", "a1", "generator", "Parse the config", "11"), run("r2", "a2", "evaluator", "Check the parser", "12", { steps: {
+	active: [run("r1", "a1", "generator", "Parse the config", "11", { reported: { state: "waiting_input", since: new Date(NOW - MIN).toISOString(), ask: { id: "call-1", since: new Date(NOW - MIN).toISOString() } } }), run("r2", "a2", "evaluator", "Check the parser", "12", { steps: {
 		count: 7, current: { name: "bash", target: "bun test test/loop.test.js", at: NOW - 8000 },
 		recent: [{ name: "edit", target: "src/loop.js", ok: true, note: null, ms: 900 }, { name: "bash", target: "bun test test/loop.test.js", ok: false, note: "2 failed", ms: 41_000 }],
 	} })],

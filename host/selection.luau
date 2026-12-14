@@ -18,8 +18,6 @@ local moveProject = H.moveProject
 local keepRunning = H.keepRunning
 local section = H.section
 local choice = H.choice
-local ask = H.ask
-local dropAsk = H.dropAsk
 local slotsOf = H.slotsOf
 local start = H.start
 
@@ -56,8 +54,9 @@ local function rowPrimary(state: any): string?
 	return if sel and state.data and not state.hidden[sel] then state.data.select.primary[sel] else nil
 end
 
--- The target of the selected session row while its answer field shows: its agent waits for input (its Send is its
--- primary), or there's a draft or a failed answer to keep. Nil otherwise, and while a sent answer awaits the next poll.
+-- The target of the selected session row while its answer field shows: its agent asks (towerView's input.kind "ask":
+-- Send is its primary), or there's a draft or a failed answer to keep. Nil otherwise, and while a sent answer awaits the
+-- next poll. An approval or a dialog (any other kind) has no field: answerNote says what to do instead.
 local function answering(state: any): any
 	local key = state.sel
 	local t = key and string.sub(key, 1, 4) == "run " and state.data and state.data.targets[key]
@@ -102,65 +101,124 @@ local function primary(state: any): string?
 	return nil
 end
 
--- Send, inside a reply or answer editor.
-local function sendButton(state: any, key: string, empty: string): any
+-- Send, inside a reply or answer editor. off: why it can't go whatever the draft holds.
+local function sendButton(state: any, key: string, empty: string, off: string?): any
 	return {
 		act = "send=" .. key,
 		text = "Send",
 		variant = if primary(state) == "send" then "primary" else "default",
 		keys = { "⌘", "↵" },
 		busy = state.sending[key] ~= nil,
-		disabled = if trim(state.drafts[key] or "") == "" then empty else nil,
+		disabled = off or (if trim(state.drafts[key] or "") == "" then empty else nil),
 	}
 end
 
 -- A reply, answer or decision went out (sent, below order): its row hides until a later poll.
 local sent: (state: any, key: string) -> ()
 
--- key: "run <run id>", the session's row id. The window answers with an `answered` action (the block's event);
--- with no answer in 10 s (no window has this plugin) the field says so and Send works again.
+-- The draft of session row key was just edited: its first character binds it to the question on screen (askAt, which answerOff
+-- checks), an emptied draft frees it. Bound where it's typed, not where it's drawn, so an answer arriving between a
+-- keystroke and the next frame can't move it to a question the typist never saw.
+local function bindAsk(state: any, key: string)
+	local t = state.data and state.data.targets[key]
+	if string.sub(key, 1, 4) ~= "run " or (state.drafts[key] or "") == "" then
+		state.askAt[key] = nil
+	elseif t and type(t.input) == "table" and t.input.kind == "ask" then
+		state.askAt[key] = state.askAt[key] or t.input.ask
+	end
+end
+
+-- Why the answer to session t (row key) can't be sent now, else nil: only a live omp question takes one, and only the one
+-- its draft was started on (state.askAt, bound as it's typed), never another that replaced it meanwhile.
+local function answerOff(state: any, key: string, t: any): string?
+	local i = t.input
+	if type(i) ~= "table" or i.kind ~= "ask" then
+		return "Its agent isn't asking a question now"
+	end
+	local bound = state.askAt[key]
+	if bound and bound ~= i.ask then
+		return "Its agent asks something else now: clear the draft to answer that"
+	end
+	return nil
+end
+
+-- `roundhouse answer <run> --ask <ask> -m <text>` in dir: the one command an answer to a live omp question goes by (the
+-- CLI checks again that the run still asks that question, and its omp delivers it without interrupting anything).
+local function answerRun(a: any, done: (any) -> ())
+	roundhouse({ "answer", a.run, "--ask", a.ask, "-m", a.text }, a.dir, 20000, done)
+end
+
+-- key: "run <run id>", the session's row id.
 local function answerSend(state: any, cx: BlockCx, key: string)
 	local t = state.data and state.data.targets[key]
 	local text = trim(state.drafts[key] or "")
-	if not t or type(t.pane) ~= "number" or text == "" or state.sending[key] then
+	if not t or type(t.dir) ~= "string" or text == "" or state.sending[key] or answerOff(state, key, t) then
 		return
 	end
-	state.sending[key], state.failed[key] = H.gen, nil
-	local at = H.gen
-	ask(cx, "answer", { key = key, pane = t.pane, text = text })
-	tern.timer(10000, function()
-		if state.sending[key] == at and blocks[cx] then
-			state.sending[key], state.failed[key] = nil, "No Tern window answered: is the roundhouse plugin loaded there?"
-			dropAsk(state, key)
+	state.sending[key], state.failed[key] = true, nil
+	answerRun({ dir = t.dir, run = t.input.run, ask = t.input.ask, text = text }, function(r)
+		state.sending[key] = nil
+		H.pollNow()
+		if r.status == 0 then
+			state.drafts[key], state.cursors[key], state.askAt[key] = nil, nil, nil
+			sent(state, key)
+		else
+			state.failed[key] = failureText(r, "roundhouse answer", 20000)
+		end
+		if blocks[cx] then
 			cx:render()
 		end
 	end)
 end
 
--- The window took the ask (or failed it): main.ask goes, so a stale roundhouse://answer link finds nothing.
-local function answered(state: any, cx: BlockCx, key: string, err: string?)
-	state.sending[key] = nil
-	dropAsk(state, key)
-	if err then
-		state.failed[key] = err
-	else
-		state.drafts[key], state.cursors[key], state.failed[key] = nil, nil, nil
-		sent(state, key)
+-- A palette answer (window.luau's Answer waiting agent…, value: JSON { dir, run, ask, issue, text }): the same command,
+-- its outcome toasted on this block. Nothing else of the block changes.
+function H.answerLive(cx: BlockCx, value: string)
+	local ok, a = pcall(tern.json.decode, value)
+	if not ok or type(a) ~= "table" or type(a.dir) ~= "string" or type(a.run) ~= "string" or type(a.ask) ~= "string" or type(a.issue) ~= "string" or type(a.text) ~= "string" or trim(a.text) == "" then
+		return
 	end
-	cx:render()
+	local function told(r: any)
+		H.pollNow()
+		if not blocks[cx] then
+			return
+		elseif r.status == 0 then
+			cx:toast("success", `Answered {a.issue}'s agent`)
+		else
+			cx:toast("error", `{a.issue}'s agent didn't get the answer`, failureText(r, "roundhouse answer", 20000))
+		end
+	end
+	local ran, err = pcall(answerRun, { dir = a.dir, run = a.run, ask = a.ask, text = trim(a.text) }, told)
+	if not ran then
+		cx:toast("error", `{a.issue}'s agent didn't get the answer`, tostring(err))
+	end
 end
 
+-- What a session's card says instead of an answer field while its agent waits for something Roundhouse can't answer
+-- (towerView's input.kind approval or unknown: Show tab is the way), else nil.
+local function answerNote(t: any): string?
+	local k = type(t.input) == "table" and t.input.kind
+	if k == "approval" then
+		return "Its agent wants approval for a tool: answer it in its tab."
+	elseif k == "unknown" then
+		return "Its agent is waiting in its tab for something Roundhouse can't answer: open it."
+	end
+	return nil
+end
+
+-- Draws the answer field.
 local function answerField(state: any, t: any): { any }
 	local key = state.sel
 	local draft = state.drafts[key] or ""
-	local said = type(t.asked) == "string" and string.find(t.asked, "%S")
+	local asks = type(t.input) == "table" and t.input.kind == "ask"
+	local said = asks and type(t.asked) == "string" and string.find(t.asked, "%S")
 	local nodes = {
-		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if type(t.asked) == "string" then "  its agent asks" else "  its agent isn't waiting now", "muted") }),
+		tern.ui.text({ tern.ui.span(t.id, "code"), tern.ui.span(if asks then "  its agent asks" else "  its agent isn't asking now", "muted") }),
 		-- an agent's and a comment's text are untrusted: drawn as text, never markdown, so a link in them is no link
 		if said then tern.ui.text(t.asked)
-			elseif type(t.asked) == "string" then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
-			else tern.ui.text(tern.ui.span("Send tries again; its tab has the whole conversation.", "muted")),
-		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8, buttons = { sendButton(state, key, "Type an answer first") } }),
+			elseif asks then tern.ui.text(tern.ui.span("It said nothing before waiting: its tab has the whole conversation.", "muted"))
+			else tern.ui.text(tern.ui.span("Your draft is kept; its tab has the whole conversation.", "muted")),
+		tern.ui.node("editor", { key = "answer", text = draft, cursor = state.cursors[key] or u16(draft), placeholder = `Answer {t.id}'s agent`, maxLines = 8, buttons = { sendButton(state, key, "Type an answer first", answerOff(state, key, t)) } }),
 	}
 	if state.failed[key] then
 		table.insert(nodes, tern.ui.text(tern.ui.span(state.failed[key], "error")))
@@ -859,7 +917,8 @@ H.answering = answering
 H.isQuestion = isQuestion
 H.sheetTarget = sheetTarget
 H.primary = primary
-H.answered = answered
+H.answerNote = answerNote
+H.bindAsk = bindAsk
 H.answerField = answerField
 H.replyText = replyText
 H.send = send

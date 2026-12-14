@@ -185,7 +185,7 @@ case("rail: a project's Sessions are a card each (issue id, role and state badge
 	end
 	local a1, a2, idle = byName.a1, byName.a2, byName.idle
 	same({ a1.p.task, a1.p.model, a1.p.stats.cost, a1.p.stats.age }, { "Parse the config", "claude-sonnet-5-5:low", 1.5, 720000 }, "a1")
-	same(badgeTexts(a1), { "generator", "needs you" }, "a1 waits on you: a state badge")
+	same(badgeTexts(a1), { "generator", "asks you" }, "a1 asks you: a state badge")
 	same(badgeTexts(a2), { "evaluator" }, "a2 works: its role alone")
 	eq(a1.p.line, "waiting for an answer", "a1's second line: its state's own text, never Working…")
 	same({ a2.p.tool.name, a2.p.tool.intent, a2.p.tool.age }, { "bash", "bun test test/loop.test.js", 8000 }, "a2's second line: the tool it runs")

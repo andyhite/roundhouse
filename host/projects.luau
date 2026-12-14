@@ -30,24 +30,6 @@ local function project(args: { string }, timeout: number, done: (any, string?) -
 	end)
 end
 
--- Asks the window: what (a table) becomes the hidden node main.ask, which roundhouse://<kind>/<seq> claims. Not kv:
--- each machine has its own, and the window runs on another one than this block when it shows a remote host. seq
--- names this ask, so the window never takes an older one still on screen. Only `answer` needs this. It stays only
--- until that answer is settled (dropAsk): a link opened again later finds no node to deliver.
-local asks = 0
-local function ask(cx: BlockCx, kind: string, what: any)
-	asks += 1
-	what.kind, what.seq = kind, asks
-	blocks[cx].ask, blocks[cx].askFor = tern.json.encode(what), what.key
-	cx:render() -- on screen before the window is told to read it
-	cx:open(`roundhouse://{kind}/{asks}`)
-end
-local function dropAsk(state: any, key: string)
-	if state.askFor == key then
-		state.ask, state.askFor = nil, nil
-	end
-end
-
 -- The overlay's text fields: its one (Set up's check), and Set up's kata project under it; the caret shows in the one
 -- that is the surface's focus.
 local FIELD = "layer.ask.field"
@@ -434,8 +416,6 @@ local function dialogOverlay(d: any): any
 	return tern.ui.node("overlay", { key = "ask", head = head, icon = icon, anchor = "top", size = "md", modal = true, foot = "layer.ask.foot", actions = { outside = "ask-cancel" } }, body)
 end
 
-H.ask = ask
-H.dropAsk = dropAsk
 H.FIELD = FIELD
 H.PROJECT_FIELD = PROJECT_FIELD
 H.openSetup = openSetup

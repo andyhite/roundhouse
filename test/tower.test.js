@@ -321,8 +321,9 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r4: "approval" } });
-	const run = (id, tab, start) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now - start * 60_000, tab });
+	const run = (id, tab, start) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now - start * 60_000, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
 	run("r1", "11", 4); run("r2", "12", 3); run("r3", "13", 2); run("r4", "14", 1);
+	a.put("runs/r3.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-7", since: new Date(now).toISOString() } }); // a live omp ask
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
 	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "evaluator", title: "Left over", state: "running", start: now, tab: "21" });
 	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
@@ -332,7 +333,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	let v = await view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
 	expect(texts(v.sections[0]).map((t) => t.split(" ").slice(0, -2).join(" "))).toEqual([
-		"needs you generator ar3 Tr3 no recorded activity", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
+		"asks you generator ar3 Tr3 waiting for an answer", "wants approval generator ar4 Tr4 no recorded activity", "running generator ar1 Tr1 no recorded activity", "working generator ar2 Tr2 no recorded activity",
 	]);
 	expect(projectRow(v.sections[0])).toBe("alpha running 4 0 ok 2");
 	expect(v.sections[0].row.cells.slice(1, 5).map(unpad)).toEqual([{ dot: "success", text: "running" }, "4", "0", [{ t: "ok", s: "success" }]]);
@@ -342,11 +343,14 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
 	expect(v.sessions["21"]).toEqual({ project: "beta", issue: "b1", role: "evaluator", title: "Left over" });
 	// what a waiting agent asked goes to its row's target ("" when it said nothing); others have none
-	expect([v.targets["run r3"].asked, v.targets["run r4"].asked, v.targets["run r2"].asked, v.targets["run r1"].asked]).toEqual(["Pick one", "", null, null]);
+	expect([v.targets["run r3"].asked, v.targets["run r4"].asked, v.targets["run r2"].asked, v.targets["run r1"].asked]).toEqual(["Pick one", null, null, null]);
+	expect(v.targets["run r3"].input).toEqual({ kind: "ask", run: "r3", ask: "call-7" });
+	expect(v.targets["run r4"].input).toEqual({ kind: "unknown", run: "r4", ask: null }); // an alert's agent also waits, its state says nothing of what for
+	expect(v.targets["run r2"].input).toBeNull();
 	const segments = [
 		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.roundhouse.loops" },
 		{ text: "main ✓ ok", tone: "success" },
-		{ text: "2 need you", tone: "warning" },
+		{ text: "2 need you: 1 question, 1 approval", tone: "warning" },
 		{ text: "updated just now", tone: "muted" },
 	];
 	expect(v.status).toEqual([{ dirs: expect.any(Array), segments }]); // beta runs no loop: nothing
@@ -359,7 +363,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	v = await view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
 	expect(v.targets["run r3"].asked).toBe(null);
 	expect(v.title).toBe("Roundhouse · 4/4 busy · 1 needs you");
-	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you", tone: "warning" });
+	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you: 1 approval", tone: "warning" });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	expect((await view({ 13: "garbage" })).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
 });
@@ -485,7 +489,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	// alpha and its clone share a kata project: the same question twice
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
 	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: ago(9) });
-	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: ago(20), tab: "5" });
+	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: ago(20), tab: "5", stateFile: join(c.dir, ".git/roundhouse/runs/r2.state.json") });
 	c.put("loop.lock/board.json", board({ r2: "approval" }));
 	const rowText = (v) => grouped(v, v.needs);
 
@@ -510,12 +514,30 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	// the cards: the blocked run's clear steps, the alert's text
 	expect(v.targets["run r1"].clear.steps.length).toBeGreaterThan(0);
 	expect(v.targets["run r2"]).toMatchObject({ alert: "wants approval for a tool in its tab", pane: 5 });
-	// the agent asking instead of alerting is an agent asks row with what it asked
 	c.put("loop.lock/board.json", board({}));
-	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" }));
+	const agent5 = ["--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" })];
+	// its omp reports no ask (an older omp, a dialog): the agent waits for something unknown, never offered a reply
+	v = await tower(a.dir, b.dir, c.dir, clone.dir, ...agent5);
+	expect(v.needs[2].item).toMatchObject({ kind: "waiting", filter: null, icon: "app-window", body: null });
+	expect(rowText(v)[2]).toBe("gamma: waiting Checking  c1 waiting in its tab: open it to see what for 20m");
+	expect(v.needs[2].menu).toEqual(["show-tab", "open-issue"]);
+	expect(v.targets["run r2"]).toMatchObject({ asked: null, input: { kind: "unknown", run: "r2", ask: null } });
+	// a pending tool approval
+	c.put("runs/r2.state.json", { state: "waiting_approval", since: new Date(ago(20)).toISOString(), activity: new Date(ago(20)).toISOString() });
+	v = await tower(a.dir, b.dir, c.dir, clone.dir, ...agent5);
+	expect(v.needs[2].item).toMatchObject({ kind: "approval", filter: "approvals", icon: "shield-alert", body: null });
+	expect(rowText(v)[2]).toBe("gamma: approval Checking  c1 wants approval for a tool in its tab 20m");
+	expect(v.targets["run r2"]).toMatchObject({ asked: null, input: { kind: "approval", run: "r2", ask: null } });
+	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 1", "proposals 0", "approvals 1"]);
+	// the agent asking instead of alerting is an agent asks row with what it asked
+	c.put("runs/r2.state.json", { state: "waiting_input", since: new Date(ago(20)).toISOString(), activity: new Date(ago(20)).toISOString(), ask: { id: "call-1", since: new Date(ago(20)).toISOString() } });
+	v = await tower(a.dir, b.dir, c.dir, clone.dir, ...agent5);
 	expect(rowText(v)[2]).toBe("gamma: agent asks Checking  c1 Merge now? 20m");
 	expect(v.needs[2].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
 	expect(v.needs[2].item).toMatchObject({ kind: "agent asks", filter: "questions", icon: "message", author: "c1 evaluator", meta: "gamma · evaluator · waiting 20m", body: "Merge now?" });
+	expect(v.targets["run r2"]).toMatchObject({ asked: "Merge now?", input: { kind: "ask", run: "r2", ask: "call-1" } });
+	expect(v.needs[2].menu).toEqual(["reply", "show-tab", "open-issue"]);
+	expect(v.select.primary["run r2"]).toBe("send");
 	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 2", "proposals 0", "approvals 0"]);
 
 	// resolved: the question answered (attention ok), the blocked run cleared, the agent back at work
@@ -586,7 +608,7 @@ test("one rule: the title, the Needs you tab and the stats count the Needs you r
 	expect(v.stats[1].sub).toBe("1 alert · 1 blocked run");
 	// the stats fixture: an agent asking and a blocked run in alpha, a question in beta, an unreadable gamma (its row uncounted)
 	v = towerView([
-		listed("alpha", goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7" }],
+		listed("alpha", goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7", reported: { state: "waiting_input", ask: { id: "call-1" } } }],
 			pending: [{ runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now }] })),
 		listed("beta", goodStatus({ slots: 2 }), { waiting: [{ id: "h1", title: "Name it", question: { author: "generator", at: new Date(now).toISOString(), body: "Which name?" } }] }),
 		listed("gamma", null, { error: "status timed out" }),
@@ -726,7 +748,8 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7" });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7", stateFile: join(a.dir, ".git/roundhouse/runs/r1.state.json") });
+	a.put("runs/r1.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-1", since: new Date(now).toISOString() } });
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	a.put("checks.json", { results: { [a.sha]: { status: "fail", at: 1 } } });
 	b.put("checks.json", { results: { [b.sha]: { status: "ok", at: 1 } } });
@@ -866,7 +889,7 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	// Sessions' columns: role and state badges apart, and the second line: the tool a plain working session runs, what a
 	// state means (never "Working…" on one that isn't working), a blocked run's reason, an empty line for a free slot
 	expect(row("run r1").cols).toEqual({ role: { text: "generator", tone: "info" }, state: null, line: { tool: { name: "edit", intent: "src/menubar.rs", age: 3000 } } });
-	expect(row("run r2").cols).toEqual({ role: { text: "evaluator", tone: "accent" }, state: { text: "needs you", tone: "warning" }, line: { text: "waiting for an answer" } });
+	expect(row("run r2").cols).toEqual({ role: { text: "evaluator", tone: "accent" }, state: { text: "needs you", tone: "warning" }, line: { text: "waiting in its tab: open it to see what for" } }); // no ask reported: unknown, never offered a reply
 	expect(row("run r3").cols).toEqual({ role: { text: "generator", tone: "info" }, state: { text: "blocked", tone: "error" }, line: { text: "tab vanished" } });
 	expect(row(`idle ${a.dir} 1`).cols).toEqual({ role: null, state: null, line: { text: "" } });
 	// the scoped rows a project's Sessions draws keep them
@@ -883,8 +906,9 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), k = await repo(r, "kept");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r3: "approval" } });
-	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab });
+	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
 	run("r1", "7"); run("r2", "8"); run("r3", "9");
+	a.put("runs/r1.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-1", since: new Date(now).toISOString() } });
 	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 	b.put("checks.json", {});
 	k.put("checks.json", {}); // a stopped loop the block isn't listing: not Carly's
@@ -895,7 +919,7 @@ test("carly: the context names running loops and what needs you in at most 400 c
 	expect(v.carly.context).toBe("1 loop running; 3 need you: alpha ar1, alpha ar3, beta h1");
 	expect(v.carly.loops).toEqual([
 		{ project: "alpha", dir: a.dir, state: "running", busy: 3, slots: 3, needsYou: [
-			{ kind: "session", issue: "ar1", title: "Tr1", role: "generator", pane: 7, why: "waiting for input", question: "Pick one" },
+			{ kind: "session", issue: "ar1", title: "Tr1", role: "generator", pane: 7, why: "asks a question", question: "Pick one" },
 			{ kind: "session", issue: "ar3", title: "Tr3", role: "generator", pane: 9, why: "wants approval", question: null },
 		] },
 		{ project: "beta", dir: b.dir, state: "stopped", busy: 0, slots: null, needsYou: [
@@ -970,7 +994,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(facts(v.sections[1])).not.toContain("Unpushed");
 	// each row's card: its facts and, for a session, its agent with the age that counts on while it runs
 	const { detail: d1, ...t1 } = v.targets["run r1"];
-	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".worktrees/a1/.evidence/a1"), evidenceShown: join(a.dir, ".worktrees/a1/.evidence/a1"), hasEvidence: false, asked: null, alert: null, reason: null, clear: null, question: null });
+	expect(t1).toEqual({ dir: a.dir, id: "a1", pane: 42, evidence: join(a.dir, ".worktrees/a1/.evidence/a1"), evidenceShown: join(a.dir, ".worktrees/a1/.evidence/a1"), hasEvidence: false, asked: null, input: null, alert: null, reason: null, clear: null, question: null });
 	const { agent: { stats, ...agent }, history: _running, lifecycle, ...card } = d1;
 	expect(lifecycle.map((s) => `${s.id} ${s.status}`)).toEqual(["claimed done", "generator active", "precheck pending", "evaluator pending", "main pending"]);
 	// each fact carries where the session sheet shows it: the head (state, role, model, project), a tile or the kv
@@ -984,7 +1008,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	expect(stats.age).toBeGreaterThanOrEqual(3 * 60_000);
 	expect(stats.age).toBeLessThan(4 * 60_000);
 	const { detail: df1, ...tf1 } = v.targets["done f1"];
-	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".worktrees/a2/.evidence/a2"), evidenceShown: join(a.dir, ".worktrees/a2/.evidence/a2"), hasEvidence: true, asked: null, alert: null, reason: null, clear: null, question: null });
+	expect(tf1).toEqual({ dir: a.dir, id: "a2", pane: null, evidence: join(a.dir, ".worktrees/a2/.evidence/a2"), evidenceShown: join(a.dir, ".worktrees/a2/.evidence/a2"), hasEvidence: true, asked: null, input: null, alert: null, reason: null, clear: null, question: null });
 	const { history: _finished, lifecycle: finishedLife, ...df1Card } = df1;
 	expect(finishedLife.every((s) => s.status === "done")).toBe(true); // on main: every step done
 	// a finished session's head has no state: its outcome is a kv fact, as its end, criteria and commit
@@ -1333,7 +1357,7 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	board(a, { alerts: { r2: "approval" } });
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Tabbed", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
-	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Alerting", state: "running", start: now, tab: "43" });
+	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Alerting", state: "running", start: now, tab: "43", stateFile: join(a.dir, ".git/roundhouse/runs/r2.state.json") });
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	mkdirSync(join(a.dir, ".worktrees/a1/.evidence/a1"), { recursive: true });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
@@ -1358,7 +1382,12 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	// open-issue runs `kata ui <id>` in the issue's repo: its target names both
 	expect([v.targets["run r3"].dir, v.targets["run r3"].id, v.targets[`ask ${b.dir}#q1`].dir, v.targets[`ask ${b.dir}#q1`].id]).toEqual([a.dir, "a3", b.dir, "q1"]);
 	v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
+	expect(menu(v.needs, "run r2")).toEqual(["show-tab", "open-issue"]); // waiting, but its omp reports no ask: unknown
+	board(a, {});
+	a.put("runs/r2.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-9", since: new Date(now).toISOString() } });
+	v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
 	expect(menu(v.needs, "run r2")).toEqual(["reply", "show-tab", "open-issue"]);
+	board(a, { alerts: { r2: "approval" } });
 
 	// a paused loop resumes; a draining one offers neither p nor s; with no loop running, neither runs
 	board(a, { paused: true });
@@ -2312,4 +2341,42 @@ test("on Windows a section built from git's C:/a/b is the C:\\a\\b project resol
 	const code = await towerMain({ argv: ["tower", "--project", "C:\\a\\b"], env: { ROUNDHOUSE_NOW: String(NOW) }, run, alive, platform: "win32", stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
 	expect(code).toBe(0);
 	expect(JSON.parse(out.join("")).sections.map((s) => [s.dir, s.name])).toEqual([["C:\\a\\b", "b"]]);
+});
+
+// What a waiting_input agent waits for comes from the omp's reported state on a fresh, whole read, never from the last message:
+// ask (free text answers it), approval and unknown (Show tab only).
+test("a waiting agent's input kind: ask only on a fresh read reporting an ask id; approval; everything else unknown", () => {
+	const now = NOW, iso = new Date(now).toISOString();
+	const run = (n, reported) => ({ runId: `r${n}`, id: `a${n}`, role: "generator", title: `T${n}`, state: "running", start: now, tab: String(n), ...(reported && { reported: { since: iso, activity: iso, ...reported } }) });
+	const active = [run(1, { state: "waiting_input", ask: { id: "call-1", since: iso } }), run(2, { state: "waiting_approval" }), run(3, { state: "waiting_input" }), run(4), run(5, { state: "working" })];
+	const agents = { 1: "waiting_input", 2: "waiting_input", 3: "waiting_input", 4: "waiting_input", 5: "waiting_input" };
+	const asked = { 1: "Pick one", 2: "stale words", 3: "dialog text", 4: "x", 5: "y" };
+	const repo = (over = {}) => ({ dir: "/x/alpha", name: "alpha", listed: true, status: goodStatus({ slots: 5, active }), last: null, error: null, waiting: [], ...over });
+	let v = towerView([repo()], now, agents, asked);
+	const t = (n) => v.targets[`run r${n}`];
+	expect([1, 2, 3, 4, 5].map((n) => t(n).input)).toEqual([
+		{ kind: "ask", run: "r1", ask: "call-1" }, { kind: "approval", run: "r2", ask: null }, { kind: "unknown", run: "r3", ask: null }, { kind: "unknown", run: "r4", ask: null }, { kind: "unknown", run: "r5", ask: null },
+	]);
+	expect([1, 2, 3, 4, 5].map((n) => t(n).asked)).toEqual(["Pick one", null, null, null, null]); // another kind's words are never offered as a question
+	expect(v.select.primary).toEqual({ "run r1": "send" });
+	expect(v.needs.map((r) => [r.id, r.item.kind, r.item.filter, r.item.body !== null])).toEqual([
+		["run r1", "agent asks", "questions", true], ["run r2", "approval", "approvals", false], ["run r3", "waiting", null, false], ["run r4", "waiting", null, false], ["run r5", "waiting", null, false],
+	]);
+	expect(v.needs.map((r) => r.menu.includes("reply"))).toEqual([true, false, false, false, false]);
+	expect(v.stats[1].sub).toBe("1 agent ask · 1 approval · 3 waiting");
+	expect(v.status[0].segments[2].text).toBe("5 need you: 1 question, 1 approval, 3 other");
+	expect(v.sections[0].rows.map((r) => r.cells[0].text).toSorted()).toEqual(["asks you", "needs you", "needs you", "needs you", "wants approval"]);
+	expect(v.waiting).toEqual([1, 2, 3, 4, 5].map((n) => ({ pane: n, project: "alpha", issue: `a${n}`, role: "generator", title: `T${n}`, input: ["ask", "approval", "unknown", "unknown", "unknown"][n - 1], run: `r${n}`, ask: n === 1 ? "call-1" : null, dir: "/x/alpha", asked: n === 1 ? "Pick one" : "" })));
+	expect(v.carly.loops[0].needsYou.map((x) => [x.why, x.question])).toEqual([["asks a question", "Pick one"], ["wants approval", null], ["waiting in its tab", null], ["waiting in its tab", null], ["waiting in its tab", null]]);
+	// a stale or partial read of the same session is unknown whatever it last reported: the question may be gone
+	v = towerView([repo({ status: null, last: { at: now - 60_000, status: goodStatus({ slots: 5, active }) }, error: "timed out" })], now, agents, asked);
+	expect(t(1)).toMatchObject({ input: { kind: "unknown", ask: null }, asked: null });
+	expect(v.waiting[0]).toMatchObject({ input: "unknown", ask: null, asked: "" });
+	expect(v.select.primary).toEqual({});
+	v = towerView([repo({ status: goodStatus({ slots: 5, active, unreadable: ["/x/bad.json"] }) })], now, agents, asked);
+	expect(t(1)).toMatchObject({ input: { kind: "unknown" }, asked: null });
+	// a session whose agent isn't waiting has no input
+	v = towerView([repo()], now, { 1: "working" }, asked);
+	expect(t(1).input).toBeNull();
+	expect(v.waiting).toEqual([]);
 });

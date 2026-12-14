@@ -3,9 +3,10 @@
 -- - palette commands, all going to the window's one Roundhouse block (the host's `loops`; shown, switching Tern session
 --   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
 --   for Add project; Settings opens its settings over it; Go to project opens the focused pane's project's page; Start all, Stop all and Restart all
---   run the block's head action; Answer waiting agent… and Next waiting agent
---   (ctrl+alt+shift+n), listed only while a loop session's agent waits for input (kv `tower`'s waiting, towerView's),
---   answer it from a pick and prompt, or show its tab (the one after the focused pane in kv `tower`'s waiting), cycling through the waiting ones;
+--   run the block's head action; Answer waiting agent… (listed only while a loop session's agent asks an omp question: kv
+--   `tower`'s waiting entries with input "ask") and Next waiting agent
+--   (ctrl+alt+shift+n), the latter listed while any loop session's agent waits for input (an approval or dialog too),
+--   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one after the focused pane in kv `tower`'s waiting), cycling through the waiting ones;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
@@ -17,12 +18,10 @@
 -- - Carly's context line and her `loops` export, both towerView's `carly` as host.luau left it in kv `tower`;
 -- - the routes the block opens for what only the window can do (host.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
---   - roundhouse://answer/<seq>: sends the answer in the block's hidden main.ask node to the agent waiting
---     in that session's pane, and tells the block `answered` with the error, if any.
 --   - roundhouse://browse/<url>: opens <url> (kata's web UI on an issue) in a browser block beside the block (browser
 --     automation is window-only).
---   main.ask is read off the block's surface, not kv: kv is per machine, and a remote host's block runs on
---   another one than this window. It's taken only when its seq is the link's.
+--   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
+--   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project and Set up ask inside the block (an overlay in its layer): no route here.
 
 local TICK_MS = 2000
@@ -43,7 +42,8 @@ end
 local ASKED_MAX = 16000
 -- What a waiting agent asked: its last message, and the question of an ask tool it waits in (omp's ask
 -- tool leaves last_message empty; the transcript names the open question). The transcript is read when the pane
--- starts waiting and again only when its last_message changes; sync drops the read of a pane that stops waiting.
+-- starts waiting, when its last_message changes, and on every agent_state event naming the pane (a new question can leave
+-- last_message as it was); sync drops the read of a pane that stops waiting.
 local function askedOf(cx: WindowCx, a: AgentBlock): string
 	local pane = tostring(a.pane)
 	local read = reads[pane]
@@ -124,7 +124,8 @@ tern.on("window_start", function(cx: WindowCx)
 end)
 
 -- Only kv `agents` follows agents here; Tern itself announces one waiting or failing (see the header).
-tern.on("agent_state", function(_ev: AgentStateEvent, cx: WindowCx)
+tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
+	reads[tostring(ev.pane)] = nil
 	sync(cx)
 end)
 
@@ -293,44 +294,44 @@ tern.command({
 	end,
 })
 
--- Sends a.text to the agent in pane a.pane while it waits for input. omp's ask tool keeps a prompt queued
--- until its question closes, so once Tern takes the answer the open question is interrupted and the answer
--- goes in as the agent's next message. An agent that isn't waiting is left alone: its turn isn't cut.
-local function answerAgent(cx: WindowCx, a: any): string?
-	local state = "exited"
-	for _, ag in cx.agents:list() do
-		if ag.pane == a.pane then
-			state = ag.state
+-- The waiting sessions whose agent asks an omp question (towerView's input "ask"): the only ones a free-text answer
+-- goes to.
+local function asking(): { any }
+	local list = {}
+	for _, w in waiting() do
+		if w.input == "ask" then
+			table.insert(list, w)
 		end
 	end
-	if state == "exited" then
-		return "The agent has exited, so it can't take the answer."
-	elseif state ~= "waiting_input" then
-		return `The agent isn't waiting for an answer now (it's {string.gsub(state, "_", " ")}).`
+	return list
+end
+
+-- Gives the block of this session (the first roundhouse.loops pane, no focus change) the answer to run; none: opens one
+-- with it. The block runs `roundhouse answer` and toasts the outcome.
+local function answerVia(cx: WindowCx, value: string)
+	for _, p in cx.session:panes() do
+		if p.block == "roundhouse.loops" then
+			pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "answer-live", value = value })
+			return
+		end
 	end
-	local function why(err: any): string
-		-- Tern's error without the Luau prefix and traceback: "agent already has a pending prompt"
-		local s = string.gsub(string.match(tostring(err), "^[^\n]*") or "", "^runtime error: ", "")
-		return (string.gsub(s, "^.-:%d+: ", ""))
+	if not cx:new_block("roundhouse.loops", { "answer", value }, "beside") then
+		cx:toast("error", "The roundhouse plugin is not loaded on this host")
 	end
-	local ok, err = pcall(cx.agents.ask, cx.agents, a.pane, a.text)
-	if not ok then
-		return `The agent can't take the answer: {why(err)}.`
-	end
-	ok, err = pcall(cx.agents.interrupt, cx.agents, a.pane)
-	return if ok then nil else `The answer is queued, but the agent's question didn't close: {why(err)}.`
 end
 
 tern.command({
 	id = "answer",
 	title = "Roundhouse: Answer waiting agent…",
 	icon = "repeat",
-	available = anyWaiting,
+	available = function()
+		return #asking() > 0
+	end,
 	run = function(cx)
 		local items: { PickItem } = {}
-		for _, w in waiting() do
+		for _, w in asking() do
 			local q = string.gsub(w.asked, "%s+", " ")
-			table.insert(items, { label = `{w.issue} ({w.role})`, detail = if string.find(q, "%S") then q else w.title, group = w.project, pane = w.pane, issue = w.issue })
+			table.insert(items, { label = `{w.issue} ({w.role})`, detail = if string.find(q, "%S") then q else w.title, group = w.project, pane = w.pane, issue = w.issue, run = w.run, ask = w.ask, dir = w.dir })
 		end
 		cx:pick({ items = items, placeholder = "Answer waiting agent…", icon = "repeat", action = "answer" }):next(function(item, _, cx2)
 			if not item or not cx2 then
@@ -340,71 +341,13 @@ tern.command({
 				if not cx3 or not text or not string.find(text, "%S") then
 					return
 				end
-				local err = answerAgent(cx3, { pane = item.pane, text = text })
-				if err then
-					cx3:toast("error", `{item.issue}'s agent didn't get the answer`, err)
-				else
-					cx3:toast("success", `Answered {item.issue}'s agent`)
-				end
+				answerVia(cx3, tern.json.encode({ dir = item.dir, run = item.run, ask = item.ask, issue = item.issue, text = text }))
 			end)
 		end)
 	end,
 })
 
-local function findNode(node: any, id: string): any?
-	if type(node) ~= "table" then
-		return nil
-	elseif node.id == id then
-		return node
-	end
-	for _, child in if type(node.c) == "table" then node.c else {} do
-		local hit = findNode(child, id)
-		if hit then
-			return hit
-		end
-	end
-	return nil
-end
-
--- What the block in pane asked for: its hidden main.ask node, decoded; nil when it has none.
-local function askOf(cx: WindowCx, pane: number): any?
-	local ok, tree = pcall(cx.session.surface, cx.session, pane, { root = "main.ask", max_chars = 64000 })
-	local node = ok and type(tree) == "table" and findNode(tree.main, "main.ask")
-	local text = node and type(node.p) == "table" and node.p.text
-	local decoded, a = pcall(tern.json.decode, if type(text) == "string" then text else "")
-	return if decoded then a else nil
-end
-
--- seq is the ask the link names. The block renders it before opening the link, but over a remote host the link
--- can arrive first: look again for up to 2 s before saying no block asked.
-local function claimAnswer(req: any, cx: WindowCx, seq: number?, tries: number)
-	local a = askOf(cx, req.pane)
-	if type(a) ~= "table" or a.kind ~= "answer" or a.seq ~= seq then
-		if tries > 0 then
-			tern.timer(100, function(cx2)
-				if cx2 then
-					claimAnswer(req, cx2, seq, tries - 1)
-				end
-			end)
-		else
-			cx:toast("error", "That request came from no Roundhouse block")
-		end
-		return
-	end
-	local err = answerAgent(cx, a)
-	-- The block that asked may be gone by now (closed, or its session replaced): nothing takes the
-	-- answer then, and a raise here would toast "timer failed" from Tern.
-	pcall(function()
-		cx.session:event(req.pane, { ev = "action", act = "answered", value = tern.json.encode({ key = a.key, error = err }) })
-	end)
-end
-
 tern.route.link(function(req, cx)
-	local seq = string.match(req.url, "^roundhouse://answer/(%d+)$")
-	if seq then
-		claimAnswer(req, cx, tonumber(seq), 20)
-		return { handled = true }
-	end
 	local url = string.match(req.url, "^roundhouse://browse/(https?://.+)$")
 	if url then
 		cx.browser:call({ op = "open", owner = req.pane, url = url, how = "beside" }):next(function(r: any, err: any, cx2: any)

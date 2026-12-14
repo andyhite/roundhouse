@@ -16,7 +16,7 @@
 --   w.spawnFails make tern.kv.set and tern.process.spawn raise.
 --   w.os is what tern.runtime.os reports (default "macos"); bun is found in every folder `w.paths` lists (tern.fs.exists of
 --   <folder>/bun, or <folder>\bun.exe) unless w.noBun.
---   Window cx also has the agents' ask / interrupt (w.asks, w.interrupts) and transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
+--   Window cx also has the agents' transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
 --   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx:new_block (w.newBlocks), cx:prompt
 --   (w.prompts, like w.picks) and session:surface of an open block (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
@@ -499,8 +499,6 @@ function M.world(sources: any)
 		os = "macos", -- tern.runtime.os: "macos", "linux" or "windows"
 		noBun = false, -- true: no folder holds bun (every other path in `paths` exists as listed)
 		kvReadOnly = false, -- tern.kv.set raises while true (a case's own w.kv.set still works)
-		asks = {}, -- every cx.agents:ask the window made, { pane, text }
-		interrupts = {} :: { number }, -- every cx.agents:interrupt
 		prompts = {}, -- every cx:prompt, { opts, cb }
 		browsers = {}, -- every cx.browser:call, { op, cb }
 		newBlocks = {}, -- every cx:new_block, { kind, args, how }
@@ -864,12 +862,6 @@ function M.world(sources: any)
 			transcript = function(_self: any, pane: number, _opts: any)
 				table.insert(w.transcriptCalls, pane)
 				return w.transcripts[pane] or {}
-			end,
-			ask = function(_self: any, pane: number, text: string)
-				table.insert(w.asks, { pane = pane, text = text })
-			end,
-			interrupt = function(_self: any, pane: number)
-				table.insert(w.interrupts, pane)
 			end,
 		}, "cx.agents"),
 		session = strict({

@@ -32,7 +32,14 @@
 // idle, and a queued message would keep the idle shutdown below from ever ending the session. The offset read so far is
 // kept in <inbox>.offset, written before the lines are sent, so a relaunched omp of the same run (its tab reopened after a
 // Tern restart) delivers only what came after; finalize removes it with the inbox.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+// A person's answer to a live question (an inbox line {answer: {id, ask, text, until}}, core tellAnswer, `roundhouse answer`)
+// is delivered only if, when it is read, its deadline hasn't passed, this process hasn't delivered to that ask already, no
+// tool approval is pending in this omp (the main agent's or a subagent's), and the main agent's oldest running `ask` tool call is
+// that ask: then as a "steer" message, which omp takes as the answer (it closes the open ask without aborting the turn); never
+// an interrupt, never an approval. Each gets one receipt line {id, ok, why?} in <inbox>.answers, which `roundhouse answer`
+// waits for. A relaunched omp has no running tools, so an answer from before it is refused.
+// The state file also carries `ask: { id (the tool call id), since }` while the main agent's ask tool runs, else no ask.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite, bashRefusal, guardedFiles, guardedSpecs, handoffPlan, handoffRefusal, kataProject, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../src/core.js";
 
@@ -197,6 +204,8 @@ export function compactionContext(id, role, show) {
 	];
 }
 
+// Tool approvals pending in this omp process, by approvalId: every pi instance (main and subagents) feeds it
+const pendingApprovals = new Set();
 export default function oneShot(pi) {
 	Object.assign(process.env, restoredEnv(process.argv, process.env)); // before anything here reads it
 	if (process.env.ROUNDHOUSE_MANAGED === "1") guard(pi);
@@ -217,6 +226,11 @@ export default function oneShot(pi) {
 	});
 	const subagentModel = process.env.ROUNDHOUSE_SUBAGENT_MODEL;
 	if (subagentModel) pi.on("before_subagent_spawn", () => ({ model: subagentModel, note: "roundhouse route.subagents" }));
+	pi.on("tool_approval_requested", (e) => { pendingApprovals.add(e?.approvalId); });
+	pi.on("tool_approval_resolved", (e) => { pendingApprovals.delete(e?.approvalId); });
+	const tools = new Map(); // the main agent's running tools by call id, oldest first (the state below keeps it)
+	const openAsk = () => { for (const [id, t] of tools) if (t.name === "ask") return { id, since: t.since }; return null; };
+	const delivered = new Set(); // ask ids this process already delivered an answer to
 	const inbox = process.env.ROUNDHOUSE_INBOX;
 	if (inbox) pi.on("session_start", (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return; // a subagent's copy shares the env: only the main session reads it
@@ -230,6 +244,15 @@ export default function oneShot(pi) {
 			atomicWrite(kept, String(got.offset));
 			offset = got.offset;
 			for (const text of got.texts) pi.sendUserMessage(text, { attribution: "agent" });
+			for (const a of got.answers) {
+				const open = openAsk();
+				let why = !(Date.now() <= Date.parse(a.until)) ? "it came after its deadline" : delivered.has(a.ask) ? "that question was already answered"
+					: pendingApprovals.size ? "the agent is waiting for an approval, not a question" : !open ? "it isn't asking anything now" : open.id !== a.ask ? "its question changed" : null;
+				if (!why) {
+					try { pi.sendUserMessage(a.text, { deliverAs: "steer" }); delivered.add(a.ask); } catch { why = "omp wouldn't take it"; }
+				}
+				try { appendFileSync(`${inbox}.answers`, `${JSON.stringify(why ? { id: a.id, ok: false, why } : { id: a.id, ok: true })}\n`); } catch {}
+			}
 		}, 1_000);
 	});
 	let timer, retrying = false, usageLimit = null, looking = false;
@@ -244,7 +267,7 @@ export default function oneShot(pi) {
 			else pause(ctx);
 		}, 10_000);
 	};
-	pi.on("agent_end", (_event, ctx) => pause(ctx));
+	pi.on("agent_end", (_event, ctx) => { if (ctx.agent?.kind !== "sub") pendingApprovals.clear(); pause(ctx); }); // no approval outlives the main agent's turn
 	// What `omp usage --json` says of the provider's limits is how an error stop is told to be a usage limit, and when it
 	// resets (core.js usageResetAt); no reset known, it's an ordinary stop and ends as it always did. Called for every
 	// error stop of the main agent, a failed attempt of omp's own retry included, one lookup at a time.
@@ -270,7 +293,6 @@ export default function oneShot(pi) {
 	const file = process.env.ROUNDHOUSE_STATE;
 	if (!file) return;
 	const now = () => new Date().toISOString();
-	const tools = new Map(); // the main agent's running tools by call id, oldest first
 	let base = "working", approvals = 0, state = null, since = now(), retry = null, fallback = null;
 	const write = (s) => {
 		writeFileSync(`${file}.tmp`, JSON.stringify(s));
@@ -278,11 +300,12 @@ export default function oneShot(pi) {
 	};
 	// retrying until omp's auto_retry_end: the failing request is the main agent's whatever it was doing
 	const report = (paid = 0) => {
-		const s = approvals ? "waiting_approval" : [...tools.values()].some((t) => t.name === "ask") ? "waiting_input" : retry ? "retrying" : usageLimit ? "usage_limit" : base;
+		const s = approvals ? "waiting_approval" : openAsk() ? "waiting_input" : retry ? "retrying" : usageLimit ? "usage_limit" : base;
 		if (s !== state) { state = s; since = now(); }
 		let cost = 0; // subagents add to it in the file between the main agent's events
 		try { cost = JSON.parse(readFileSync(file, "utf8")).cost ?? 0; } catch {}
-		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(retry && { retry }), ...(usageLimit && { usageLimit }), ...(fallback && { fallback }) });
+		const ask = openAsk();
+		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(ask && { ask }), ...(retry && { retry }), ...(usageLimit && { usageLimit }), ...(fallback && { fallback }) });
 	};
 	rewrite = () => report();
 	// A subagent runs its own copy of this extension, so its events only move the main session's activity and

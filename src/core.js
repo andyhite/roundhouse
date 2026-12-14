@@ -418,6 +418,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object)"],
 	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
 	["reply <id> [--budget <usd>] [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was"],
+	["answer <run id> --ask <ask id> [-m <text>]", "answer a running session's live omp question (from stdin without -m); sent only while its agent still asks that very question, never over an approval or dialog, and it never interrupts"],
 	["history [--sent-back] [--limit N] [--json]", "read-only: finished sessions from the log (--sent-back: only the evaluations sent back, with the rate)"],
 	["checks [--json]", "read-only: how long this project's checks take (from roundhouse verify's record): per kind, runs, average and median run time, average wait in line and pass rate over the last 7 days, the last 20 runs and the 20 before, and whether the last 20 are slower"],
 	["config [--user] [--json]", "every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)"],
@@ -2374,7 +2375,7 @@ export async function finalize(ctx, rec) {
 	});
 	rec.state = "done";
 	ctx.records.remove(rec.runId);
-	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile, rec.inboxFile && `${rec.inboxFile}.offset`, rec.configFile, rec.configFile && runEnvFile(rec.configFile)]) if (f) rmSync(f, { force: true });
+	for (const f of [rec.statusFile, rec.ompFile, rec.stateFile, rec.inboxFile, rec.inboxFile && `${rec.inboxFile}.offset`, rec.inboxFile && `${rec.inboxFile}.answers`, rec.configFile, rec.configFile && runEnvFile(rec.configFile)]) if (f) rmSync(f, { force: true });
 	return rec;
 }
 
@@ -2487,25 +2488,38 @@ export const ago = (now, t, { secs = false, bare = false } = {}) => {
 // ── a session's inbox ───────────────────────────────────────────────────────────────────────
 // The loop's messages to a running session: one JSON line {at, text} each in the run's inboxFile, which launch creates
 // empty (ROUNDHOUSE_INBOX) and finalize removes, with the <inboxFile>.offset omp/one-shot.js keeps of what it delivered
-// (readInbox), so each line reaches the agent once even across a relaunched omp.
+// (readInbox), so each line reaches the agent once even across a relaunched omp. A person's answer to a live question is a
+// line {at, answer: {id, ask, text, until}} (tellAnswer; roundhouse answer): omp/one-shot.js delivers it only while that
+// question is still open and answers in <inboxFile>.answers, one receipt line {id, ok, why?} per answer (finalize removes it too).
 // Best effort, never awaited: false when the file is gone (the run was finalized, or an older loop started it, with no
 // inbox) or the write fails. It never creates the file, so a message to an ended run leaves nothing behind.
 export function tell(file, text, at = Date.now()) {
-	if (!file || !existsSync(file)) return false;
-	try { appendFileSync(file, `${JSON.stringify({ at: new Date(at).toISOString(), text })}\n`); return true; } catch { return false; }
+	return appendLine(file, { at: new Date(at).toISOString(), text });
 }
-// The messages after byte offset in an inbox, and the offset past them: only complete lines (a line still being
+export function tellAnswer(file, answer, at = Date.now()) {
+	return appendLine(file, { at: new Date(at).toISOString(), answer });
+}
+function appendLine(file, line) {
+	if (!file || !existsSync(file)) return false;
+	try { appendFileSync(file, `${JSON.stringify(line)}\n`); return true; } catch { return false; }
+}
+// The messages and answers after byte offset in an inbox, and the offset past them: only complete lines (a line still being
 // written is read next time), so a reader that keeps the offset delivers each once. A missing file has none.
+// texts: [string]; answers: [{ id, ask, text, until }] (all four strings), each in file order.
 export function readInbox(file, offset = 0) {
 	let buf;
-	try { buf = readFileSync(file); } catch { return { texts: [], offset }; }
+	try { buf = readFileSync(file); } catch { return { texts: [], answers: [], offset }; }
 	const end = buf.lastIndexOf(10) + 1;
-	if (end <= offset) return { texts: [], offset };
-	const texts = [];
+	if (end <= offset) return { texts: [], answers: [], offset };
+	const texts = [], answers = [];
 	for (const line of buf.subarray(offset, end).toString().split("\n")) {
-		try { const m = JSON.parse(line); if (typeof m?.text === "string" && m.text) texts.push(m.text); } catch {} // blank or torn: nothing to deliver
+		try {
+			const m = JSON.parse(line), a = m?.answer;
+			if (typeof m?.text === "string" && m.text) texts.push(m.text);
+			else if ([a?.id, a?.ask, a?.text, a?.until].every((v) => typeof v === "string")) answers.push({ id: a.id, ask: a.ask, text: a.text, until: a.until });
+		} catch {} // blank or torn: nothing to deliver
 	}
-	return { texts, offset: end };
+	return { texts, answers, offset: end };
 }
 
 // ── after a landing ─────────────────────────────────────────────────────────────────────────

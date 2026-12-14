@@ -167,7 +167,8 @@ export function missingCalls(sources, tree = sdkTree()) {
 // ── fixtures: what `roundhouse tower --watch` answers, from towerView itself ────────────────────────────────────
 const NOW = 1_800_000_000_000;
 export function fixtures() {
-	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "g1", role: "generator", state: "running", start: NOW - 60_000, tab: "7", title: "Fix the widget", session: "alpha-g1" }] };
+	const at = new Date(NOW - 30_000).toISOString();
+	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "g1", role: "generator", state: "running", start: NOW - 60_000, tab: "7", title: "Fix the widget", session: "alpha-g1", reported: { state: "waiting_input", since: at, ask: { id: "call-1", since: at } } }] };
 	const waiting = [{ id: "q1", title: "Which colour?", question: { author: "generator", at: new Date(NOW - 120_000).toISOString(), body: "Red or blue?" } }];
 	return {
 		// alpha's loop running one session, whose agent (pane 7) waits for input, and an issue waiting on your reply

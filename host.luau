@@ -127,10 +127,12 @@
 -- keeps it. Under it, read-only, what the loop would launch now and why the rest is skipped: `roundhouse
 -- --dry-run --json` at the loop's own slots, rerun whenever live.key changes (a slot change, Pause or Resume,
 -- a session starting or ending). It claims nothing and calls no model, so it can't run clash detection.
--- Selecting a session whose agent waits for input (kv `asked`, from window.luau, says what it asked) shows
--- that above an answer field in its card, edited the same way. cx.agents is window-only, so Send publishes the answer
--- as main.ask and opens roundhouse://answer (see ask); window.luau delivers it and answers with an `answered`
--- action: the draft goes, or stays with the reason under the field.
+-- Selecting a session whose agent waits shows what towerView's `input` says it waits for (kv `asked`, from window.luau, says
+-- what it asked): an omp question (kind ask) shows that above an answer field in its card, edited the same way, whose Send
+-- runs `roundhouse answer <run> --ask <ask> -m <text>` in the repo (no interrupt: its omp takes the answer as a queued
+-- message). A draft is bound to the question it was started on (state.askAt) and kept, unsent, when that question is gone or
+-- another replaced it; an approval or a dialog (kind approval, unknown) shows what to do in its tab, with Show tab only.
+-- The palette's Answer waiting agent… sends the same command through the block's `answer-live` action (or its init args).
 --
 -- Selecting a blocked run shows in its card why it's blocked and the steps to clear it (clearSteps in src/core.js);
 -- a session the loop's watch alerts about, what the alert says.

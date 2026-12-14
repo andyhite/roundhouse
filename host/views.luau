@@ -18,6 +18,7 @@ local isQuestion = H.isQuestion
 local sheetTarget = H.sheetTarget
 local primary = H.primary
 local answerField = H.answerField
+local answerNote = H.answerNote
 local replyText = H.replyText
 local inboxRows = H.inboxRows
 local viewsOf = H.viewsOf
@@ -195,6 +196,8 @@ local function detailCard(state: any, asking: any): any
 	end
 	if asking then
 		table.insert(body, tern.ui.col(answerField(state, asking)))
+	elseif answerNote(t) then
+		table.insert(body, tern.ui.text(tern.ui.span(answerNote(t), "muted")))
 	end
 	historyNodes(d, body)
 	return tern.ui.card(d.head, body, { key = "detail", meta = d.meta })
@@ -248,6 +251,8 @@ local function sessionSheet(state: any, asking: any): any
 	end
 	if asking then
 		table.insert(body, tern.ui.col(answerField(state, asking)))
+	elseif answerNote(t) then
+		table.insert(body, tern.ui.text(tern.ui.span(answerNote(t), "muted")))
 	end
 	table.insert(body, tern.ui.node("checklist", { key = "lifecycle", phases = { { id = "lifecycle", title = "Lifecycle", items = d.lifecycle } } }))
 	if d.trace and #d.trace > 0 then

@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, toolHash, usage } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, tellAnswer, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, lockState, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "../src/core.js";
 import { towerView } from "../src/tower-view.js";
 import { BOARD, checkTimes, dur, inhibitorCommand } from "../src/core.js";
@@ -2018,15 +2018,23 @@ describe("session inbox", () => {
 		expect(tell(f, "one\ntwo lines")).toBe(true);
 		let got = readInbox(f);
 		expect(got.texts).toEqual(["one\ntwo lines"]);
-		expect(readInbox(f, got.offset)).toEqual({ texts: [], offset: got.offset });
+		expect(readInbox(f, got.offset)).toEqual({ texts: [], answers: [], offset: got.offset });
 		fs.appendFileSync(f, '{"text":"thr');
 		const torn = readInbox(f, got.offset);
-		expect(torn).toEqual({ texts: [], offset: got.offset });
+		expect(torn).toEqual({ texts: [], answers: [], offset: got.offset });
 		fs.appendFileSync(f, 'ee"}\n');
 		tell(f, "four");
 		got = readInbox(f, torn.offset);
 		expect(got.texts).toEqual(["three", "four"]);
-		expect(readInbox(join(tmp(), "gone"), 7)).toEqual({ texts: [], offset: 7 });
+		expect(readInbox(join(tmp(), "gone"), 7)).toEqual({ texts: [], answers: [], offset: 7 });
+		// an answer line comes back apart from the texts, all four fields or nothing
+		const a = { id: "a1", ask: "call-1", text: "yes", until: "2026-01-01T00:00:10.000Z" };
+		expect(tellAnswer(f, a)).toBe(true);
+		fs.appendFileSync(f, `${JSON.stringify({ answer: { id: "bad", ask: "x" } })}\n`);
+		expect(tellAnswer(join(tmp(), "gone"), a)).toBe(false);
+		const answered = readInbox(f, got.offset);
+		expect(answered.answers).toEqual([a]);
+		expect(answered.texts).toEqual([]);
 	});
 	test("a relaunched omp of the same run delivers only lines its earlier process didn't", async () => {
 		const f = join(tmp(), "r.inbox.jsonl");

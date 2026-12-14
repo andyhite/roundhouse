@@ -3,10 +3,12 @@ import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000;
 const status = (o = {}) => ({ running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [], ...o });
-const session = (id, title, tab) => ({ runId: `r-${id}`, id, role: "generator", state: "running", start: NOW - 60_000, tab, title, session: `alpha-${id}` });
+const session = (id, title, tab, reported) => ({ runId: `r-${id}`, id, role: "generator", state: "running", start: NOW - 60_000, tab, title, session: `alpha-${id}`, ...(reported ? { reported } : {}) });
 const repo = (o = {}) => ({ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], status: status(), ...o });
 const view = (repos, agents, asked, outage, seen) => JSON.stringify(towerView(repos, NOW, agents, asked, outage, seen));
+const at = new Date(NOW - 30_000).toISOString();
 const busy = repo({ status: status({ active: [session("g1", "Fix the widget", "7")] }) });
+const asking = repo({ status: status({ active: [session("g1", "Fix the widget", "7", { state: "waiting_input", since: at, ask: { id: "call-1", since: at } })] }) });
 
 export function fixtures() {
 	const first = towerView([repo()], NOW);
@@ -18,7 +20,7 @@ export function fixtures() {
 		"host-quiet": view([repo()]),
 		"host-busy": view([busy]),
 		"host-working": view([busy], { 7: "working" }),
-		"host-waiting": view([busy], { 7: "waiting_input" }, { 7: "Proceed?" }),
+		"host-waiting": view([asking], { 7: "waiting_input" }, { 7: "Proceed?" }),
 		"host-ended": view([busy], {}),
 		// the first answer only learns; the next one, given its seen, toasts an alert and an issue waiting on you together
 		"host-toast-first": JSON.stringify(first),

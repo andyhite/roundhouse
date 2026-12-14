@@ -188,7 +188,7 @@ case("overview: a running project's card lists its running sessions as the agent
 	same({ agents.c[3].p.key, agents.c[3].p.name, agents.c[3].p.status, agents.c[3].p.actions }, { "idle /r/oalpha 1", "idle", "idle", nil }, "the free slot is a placeholder with no click")
 	local a1, a2 = agents.c[1], agents.c[2]
 	same({ a1.k, a1.p.key, a1.p.name, a1.p.task, a1.p.model, a1.p.stats.cost, a1.p.stats.age, a1.p.status }, { "agent", "run r1", "a1", "Parse the config", "claude-sonnet-5-5:low", 1.5, 720000, "pending" }, "a1")
-	same(badgeTexts(a1), { "generator", "needs you" }, "a1 waits on you")
+	same(badgeTexts(a1), { "generator", "asks you" }, "a1 asks you")
 	same(badgeTexts(a2), { "evaluator" }, "a2 works")
 	same({ a1.p.actions.click, a1.p.actions.dblclick }, { "go-row=run r1", "open-row=run r1" }, "a1's clicks")
 	-- the same props as its Sessions page

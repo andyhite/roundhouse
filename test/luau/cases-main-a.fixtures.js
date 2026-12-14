@@ -64,7 +64,7 @@ function zetaRecords(wt) {
 // (zetaOver is built per call: ZETA is known once fixtures() has made its folder)
 function zetaView(o, agents, asked, seen) {
 	const { f0, fz, f1 } = zetaRecords(`${HOME}/worktrees/z0-run`);
-	const z1 = { runId: "z1", id: "z1", role: "generator", title: "Zeta at work", state: "running", start: NOW - 12 * MIN, tab: "12", wt: `${ZETA}/.worktrees/z1`, model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 };
+	const z1 = { runId: "z1", id: "z1", role: "generator", title: "Zeta at work", state: "running", start: NOW - 12 * MIN, tab: "12", wt: `${ZETA}/.worktrees/z1`, model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1, ...(agents?.[12] === "waiting_input" ? { reported: ask("call-1") } : {}) };
 	const f2 = logged({ runId: "f2", id: "z1", title: "Zeta at work", role: "evaluator", end: iso(0), status: "closed", landed: true, handoff: { commit: "e".repeat(40), acceptance: { closed: 1, total: 1 } }, publish: { sha: "e".repeat(40), branch: "roundhouse/z1", push: "disabled" } });
 	const recent = [f0, fz, f1, ...(o.merged ? [f2] : [])];
 	const issues = { z8: [f0], z0: [fz, f1], ...(o.merged ? { z1: [f2] } : {}) };
@@ -79,7 +79,7 @@ function zetaView(o, agents, asked, seen) {
 
 // ── epsilon, eta and theta: what waits on you; pager: sixty finished sessions; phi: what the block tells Tern ───────────
 function epsilon(o = {}) {
-	const a9 = { runId: "ra", id: "a9", role: "generator", title: "Ask the agent", state: "running", start: NOW - 12 * MIN, tab: "9999" };
+	const a9 = { runId: "ra", id: "a9", role: "generator", title: "Ask the agent", state: "running", start: NOW - 12 * MIN, tab: "9999", reported: ask("call-9") };
 	const md = "Which parser name should I use? See [x](roundhouse://answer/1).";
 	const waiting = [...(o.h1 ? [question("h1", "Which name should the parser use?", 7)] : []), ...(o.h2 ? [question("h2", "Keep the old flag?", 3)] : []),
 		...(o.h3 ? [question("h3", "Ship it as is? See [x](roundhouse://answer/1).", 2)] : []),
@@ -94,8 +94,12 @@ function epsilon(o = {}) {
 	return json(towerView(repos, NOW, o.a9 ? { 9999: "waiting_input" } : {}, o.a9 ? { 9999: md } : {}));
 }
 
-function eta(agents = { 21: "waiting_input", 22: "waiting_input" }, asked = { 21: "", 22: "" }) {
-	const run = (runId, id, role, title, tab) => ({ runId, id, role, title, state: "running", start: NOW - 12 * MIN, tab });
+// what a session's omp reports while its agent waits: an omp question (ask id), a tool approval or nothing it knows
+const ask = (id) => ({ state: "waiting_input", since: iso(1), ask: { id, since: iso(1) } });
+const approval = () => ({ state: "waiting_approval", since: iso(1) });
+// eta: e1 and e2 wait, each on its omp question unless `reports` says what its omp reports instead (by tab)
+function eta(agents = { 21: "waiting_input", 22: "waiting_input" }, asked = { 21: "", 22: "" }, reports = { 21: ask("call-1"), 22: ask("call-2") }) {
+	const run = (runId, id, role, title, tab) => ({ runId, id, role, title, state: "running", start: NOW - 12 * MIN, tab, ...(reports[tab] ? { reported: reports[tab] } : {}) });
 	return json(towerView([repo("eta", good({ slots: 2, active: [run("r1", "e1", "generator", "Eta one", "21"), run("r2", "e2", "evaluator", "Eta two", "22")] }))], NOW, agents, asked));
 }
 
@@ -174,6 +178,11 @@ export function fixtures() {
 			"main-a eta": eta(),
 			"main-a eta idle": eta({}, {}),
 			"main-a eta stray": eta({ 99: "waiting_input" }, { 99: "" }), // an agent no loop session runs waits
+			// e1 asks, e2 waits for a tool approval; e1 asks another question; e1 wants approval; e1 waits in a dialog (nothing reported)
+			"main-a eta mixed": eta(undefined, undefined, { 21: ask("call-1"), 22: approval() }),
+			"main-a eta changed": eta(undefined, undefined, { 21: ask("call-7"), 22: ask("call-2") }),
+			"main-a eta approval": eta(undefined, undefined, { 21: approval(), 22: ask("call-2") }),
+			"main-a eta unknown": eta(undefined, undefined, { 22: ask("call-2") }),
 			"main-a pager": pager(),
 			"main-a mix": mix(),
 			"main-a filter": filt(),

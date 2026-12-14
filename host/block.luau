@@ -44,7 +44,8 @@ local answering = H.answering
 local isQuestion = H.isQuestion
 local sheetTarget = H.sheetTarget
 local primary = H.primary
-local answered = H.answered
+local answerLive = H.answerLive
+local bindAsk = H.bindAsk
 local send = H.send
 local decide = H.decide
 local control = H.control
@@ -104,7 +105,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, issueDetail = {}, labelNames = {}, adding = false, data = H.latest.data, error = H.latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, askAt = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, issueDetail = {}, labelNames = {}, adding = false, data = H.latest.data, error = H.latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -122,6 +123,11 @@ tern.block.define("loops", {
 			state.view = if type(saved.view) == "string" then saved.view else "projects"
 			state.sel = if type(saved.sel) == "string" then saved.sel else nil
 			state.restoring = true
+			for key, a in (if type(saved.askAt) == "table" then saved.askAt else {}) do
+				if type(key) == "string" and type(a) == "string" and state.drafts[key] then
+					state.askAt[key] = a
+				end
+			end
 			restored(state)
 		end
 		H.settle(state)
@@ -132,6 +138,16 @@ tern.block.define("loops", {
 			tern.timer(0, function()
 				if blocks[cx] then
 					addProject(state, cx)
+				end
+			end)
+		end
+		-- window.luau's Answer waiting agent… opens it, when no block is open in that session, with { "answer", json }: the
+		-- same command as the action answer-live. Not on a reload (saved): it was sent once.
+		if not saved and type(args) == "table" and args[1] == "answer" and type(args[2]) == "string" then
+			local value = args[2]
+			tern.timer(0, function()
+				if blocks[cx] then
+					answerLive(cx, value)
 				end
 			end)
 		end
@@ -158,13 +174,13 @@ tern.block.define("loops", {
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
 	-- and one sent already is gone from drafts. Sending, failures and hidden rows start afresh.
 	save = function(state)
-		local drafts, cursors = {}, {}
+		local drafts, cursors, askAt = {}, {}, {}
 		for key, d in state.drafts do
 			if d ~= "" and not state.sending[key] then
-				drafts[key], cursors[key] = d, state.cursors[key]
+				drafts[key], cursors[key], askAt[key] = d, state.cursors[key], state.askAt[key]
 			end
 		end
-		return { drafts = drafts, cursors = cursors, scope = state.scope, view = state.view, sel = state.sel }
+		return { drafts = drafts, cursors = cursors, askAt = askAt, scope = state.scope, view = state.view, sel = state.sel }
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
@@ -330,10 +346,6 @@ tern.block.define("loops", {
 			then tern.ui.node("split", { key = "frame", grow = 1, sizes = { 0.2, 0.8 }, min = { "22ch", "60ch" } }, { railNode(state), page })
 			else tern.ui.node("split", { key = "frame", grow = 1 }, { page })
 		local mainNodes = if wide then { frame } else { jumpNode(state), frame }
-		-- the answer window.luau reads by its id, main.ask: a child of main itself, whatever the frame holds
-		if state.ask then
-			table.insert(mainNodes, tern.ui.node("text", { key = "ask", text = state.ask, hidden = true }))
-		end
 		local main = tern.ui.col(mainNodes)
 		-- the layer: the selected session's sheet, under an open Add project or Set up overlay, under an open confirmation;
 		-- while the settings show, only their prefs node (Tern's modal Settings window; it narrows its nav to an icon strip
@@ -411,6 +423,7 @@ tern.block.define("loops", {
 			-- computed against another text than the draft (len) is stale: dropped.
 			if type(ev.from) == "number" and type(ev.to) == "number" and type(ev.cursor) == "number" and ev.len == u16(state.drafts[state.sel] or "") then
 				Caret.edit(state.drafts, state.cursors, state.sel, ev.from, ev.to, if type(ev.text) == "string" then ev.text else "", not state.oneLine, ev.cursor)
+				bindAsk(state, state.sel)
 			end
 		elseif ev.ev == "edit" and ev.id ~= nil and (ev.id == state.cfield or ev.id == state.lfield) then
 			-- the issue sheet's comment draft or Add label field, edited the same way
@@ -725,11 +738,8 @@ tern.block.define("loops", {
 					openSetup(state, cx, s)
 				end
 			end
-		elseif ev.ev == "action" and ev.act == "answered" and type(ev.value) == "string" then
-			local ok, v = pcall(tern.json.decode, ev.value)
-			if ok and type(v) == "table" and type(v.key) == "string" then
-				answered(state, cx, v.key, if type(v.error) == "string" then v.error else nil)
-			end
+		elseif ev.ev == "action" and ev.act == "answer-live" and type(ev.value) == "string" then
+			answerLive(cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "reveal" then
 			reveal(state, cx)
 		elseif ev.ev == "action" and ev.act == "evidence" then
@@ -929,6 +939,7 @@ tern.block.define("loops", {
 			end
 			-- typed text, a paste, Enter, Backspace and the caret keys act at the kept caret (the end until one is placed)
 			if not state.sending[sel] and Caret.key(state.drafts, state.cursors, sel, key, not state.oneLine) then
+				bindAsk(state, sel)
 				return true
 			end
 			if key.name ~= "up" and key.name ~= "down" then

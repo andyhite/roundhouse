@@ -1626,8 +1626,8 @@ end)
 -- The host half with eta's two sessions drawn (panes 21 and 22; tabs 1 and 2 of the Tern session "agents"), answered with
 -- the tower's answer for agents that wait ("eta") or none ("eta idle"), and the window half loaded, its agents listed
 -- as waiting (or none) and synced, as an agent_state event does: (block, watcher).
-local function etaScene(w: any, waiting: boolean): (any, any)
-	local b, watcher = scene(w, { "/r/eta" }, if waiting then "eta" else "eta idle")
+local function etaScene(w: any, waiting: boolean, fixture: string?): (any, any)
+	local b, watcher = scene(w, { "/r/eta" }, fixture or if waiting then "eta" else "eta idle")
 	w.load("window")
 	w.tabOf = { [21] = 1, [22] = 2 }
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 5 } }, { id = 2, name = "agents", current = false, tabs = { 1, 2 } } }
@@ -1714,26 +1714,81 @@ case("palette: Next waiting agent run with none waiting says so and focuses noth
 	same({ toastTexts(w), w.focused }, { { "info: No loop session's agent is waiting" }, 5 }, "the toast, and the focus left alone")
 end)
 
-case("palette: Answer waiting agent picks one of both by issue and role under the project, asks for the answer and gives it to that agent only, then interrupts its open question", function(w)
-	etaScene(w, true)
+-- Answer waiting agent…'s pick, the prompt after it, and what the window hands the block: { pick items, the event it sent }.
+local function palette(w: any, which: number): (any, any)
 	w.commands.answer.run(w.cx)
-	eq(#w.picks, 1, "the pick")
-	local pick = w.picks[1]
-	local labels, groups, details = {}, {}, {}
-	for _, i in pick.opts.items do
+	local pick = w.picks[#w.picks]
+	pick.cb(pick.opts.items[which], nil, w.cx)
+	w.prompts[#w.prompts].cb("Keep the old flag", nil, w.cx)
+	return pick.opts.items, w.events[#w.events]
+end
+
+case("palette: Answer waiting agent lists only the agents asking an omp question, not one waiting for an approval or in a dialog, while Next waiting agent still cycles through all of them", function(w)
+	etaScene(w, true, "eta mixed")
+	w.commands.answer.run(w.cx)
+	local labels = {}
+	for _, i in w.picks[1].opts.items do
 		table.insert(labels, i.label)
-		table.insert(groups, i.group)
-		table.insert(details, i.detail)
 	end
-	same({ labels, groups, details }, { { "e1 (generator)", "e2 (evaluator)" }, { "eta", "eta" }, { "Eta one", "Eta two" } }, "the pick's items: issue and role, the project, the title (nothing was asked)")
-	same({ pick.opts.placeholder, pick.opts.action }, { "Answer waiting agent…", "answer" }, "the pick")
-	pick.cb(pick.opts.items[2], nil, w.cx)
-	eq(#w.prompts, 1, "the answer prompt")
-	eq(w.prompts[1].opts.placeholder, "Answer e2's agent", "the prompt")
-	w.prompts[1].cb("Keep the old flag", nil, w.cx)
-	same(w.asks, { { pane = 22, text = "Keep the old flag" } }, "e2's agent gets it, e1's nothing")
-	same(w.interrupts, { 22 }, "its open question interrupted")
+	same(labels, { "e1 (generator)" }, "only e1 asks")
+	for _, pane in { 21, 22, 21 } do
+		w.commands.next.run(w.cx)
+		eq(w.focused, pane, `Next shows pane {pane}`)
+	end
+end)
+
+case("palette: Answer waiting agent hands its answer to the open block, which runs roundhouse answer with the run and ask ids and toasts the outcome; no focus change, nothing interrupted", function(w)
+	local b = etaScene(w, true)
+	local items, sent = palette(w, 2)
+	same({ items[1].label, items[2].label }, { "e1 (generator)", "e2 (evaluator)" }, "both ask")
+	same(sent.pane, 5, "the block's pane")
+	eq(sent.ev.act, "answer-live", "the action")
+	same(decode(sent.ev.value), { dir = "/r/eta", run = "r2", ask = "call-2", issue = "e2", text = "Keep the old flag" }, "its value")
+	eq(w.focused, 5, "the focus stays")
+	eq(#w.callsWith("answer"), 0, "nothing runs before the block takes it")
+	b.event(sent.ev)
+	local runs = w.callsWith("answer")
+	eq(#runs, 1, "roundhouse answer runs once")
+	same(runs[1].argv, { "bun", PLUGIN, "answer", "r2", "--ask", "call-2", "-m", "Keep the old flag" }, "the command")
+	eq(runs[1].cwd, "/r/eta", "in the repo")
+	eq(runs[1].timeout, 20000, "its deadline")
+	w.reply(runs[1], { status = 0, stdout = "Answered e2's agent.\n" })
+	w.flush()
 	same(toastTexts(w), { "success: Answered e2's agent" }, "the toast")
+	-- the command's refusal is the toast's reason; the answer isn't tried again
+	items, sent = palette(w, 1)
+	b.event(sent.ev)
+	runs = w.callsWith("answer")
+	w.reply(runs[2], { status = 1, stderr = "e1's agent asks something else now: read its new question first. Nothing was sent.\n" })
+	w.flush()
+	same(toastTexts(w)[2], "error: e1's agent didn't get the answer | e1's agent asks something else now: read its new question first. Nothing was sent.", "the refusal")
+	eq(#w.callsWith("answer"), 2, "no retry")
+end)
+
+case("palette: Answer waiting agent with no block open in the session opens one with { answer, json }, which sends it once and not on a reload", function(w)
+	w.kv.set("tower", { waiting = { { pane = 21, project = "eta", issue = "e1", role = "generator", title = "Eta one", input = "ask", run = "r1", ask = "call-1", dir = "/r/eta", asked = "" } } })
+	w.respond(function(call)
+		return if table.find(call.argv, "--dry-run") then DRY else nil
+	end)
+	w.load("host")
+	w.load("window")
+	w.flush()
+	w.commands.answer.run(w.cx)
+	local pick = w.picks[1]
+	pick.cb(pick.opts.items[1], nil, w.cx)
+	w.prompts[1].cb("Use the block", nil, w.cx)
+	eq(#w.newBlocks, 1, "one block opened")
+	eq(w.newBlocks[1].args[1], "answer", "its first argument")
+	same(decode(w.newBlocks[1].args[2]), { dir = "/r/eta", run = "r1", ask = "call-1", issue = "e1", text = "Use the block" }, "its value")
+	local b = w.open(7, w.newBlocks[1].args)
+	w.flush()
+	eq(#w.callsWith("answer"), 1, "sent once as it opens")
+	w.reply(w.callsWith("answer")[1], { status = 0 })
+	w.flush()
+	local saved = decode(fake.jsonEncode(w.blockDefs.loops.save(b.state)))
+	w.open(8, nil, saved)
+	w.flush()
+	eq(#w.callsWith("answer"), 1, "a reload sends nothing")
 end)
 
 -- Typed keys: each character as the block's key handler gets it.
@@ -1744,36 +1799,113 @@ local function typeText(b: any, text: string)
 	end
 end
 
-case("the block's answer field: e1's answer goes once through the window's route; the block's main.ask is gone after, so the same link opened again (stale, or one in drawn text) delivers nothing", function(w)
-	local b = etaScene(w, true)
+-- e1's row selected in eta's Sessions (its sheet), the answer typed into its field.
+local function drafting(w: any, text: string, fixture: string?): (any, any)
+	local b, watcher = etaScene(w, true, fixture)
 	openProject(b, "/r/eta")
 	b.event({ ev = "select", item = "run r1" })
+	typeText(b, text)
+	return b, watcher
+end
+
+local function sendOff(b: any): any
+	local editor = keyed(b, "editor", "answer")
+	return editor and editor.p.buttons[1].disabled
+end
+
+case("the block's answer field: Send runs roundhouse answer with e1's run and ask ids in its repo, hides the row and clears the draft once it succeeds; a second ⌘↵ sends nothing", function(w)
+	local b, watcher = drafting(w, "Use the block")
 	local editor = keyed(b, "editor", "answer")
 	yes(editor, "e1's answer field")
 	eq(editor.p.placeholder, "Answer e1's agent", "its placeholder")
-	typeText(b, "Use the block")
-	eq(keyed(b, "editor", "answer").p.text, "Use the block", "the typed answer")
+	eq(sendOff(b), nil, "Send is enabled while it asks")
 	b.key("enter", nil, { meta = true })
-	same(opened(w), { "roundhouse://answer/1" }, "Send opens the answer link")
-	-- main.ask as the window reads it (window.luau askOf): the hidden node's own p.text, from the subtree under that id
-	local ask = w.cx.session:surface(5, { root = "main.ask", max_chars = 64000 }).main
-	eq(ask and ask.id, "main.ask", "the subtree is main.ask's")
-	has(ask and ask.p.text, "Use the block", "main.ask holds the answer")
-	same(w.link({ url = "roundhouse://answer/1", pane = 5 }, w.cx), { handled = true }, "the link is the window's")
-	same(w.asks, { { pane = 21, text = "Use the block" } }, "e1's agent gets it")
-	same(w.interrupts, { 21 }, "and its question closes")
-	for _, e in w.events do
-		if e.ev and e.ev.act == "answered" then
-			b.event(e.ev) -- the window tells the block, as Tern delivers it
-		end
-	end
+	local runs = w.callsWith("answer")
+	eq(#runs, 1, "roundhouse answer runs")
+	same(runs[1].argv, { "bun", PLUGIN, "answer", "r1", "--ask", "call-1", "-m", "Use the block" }, "the command")
+	eq(runs[1].cwd, "/r/eta", "in the repo")
+	eq(runs[1].timeout, 20000, "its deadline")
+	eq(keyed(b, "editor", "answer").p.buttons[1].busy, true, "Send is busy while it runs")
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 1, "not twice while it runs")
+	w.reply(runs[1], { status = 0, stdout = "Answered e1's agent.\n" })
+	w.flush()
 	eq(b.state.drafts["run r1"], nil, "the draft goes")
-	eq(w.cx.session:surface(5, { root = "main.ask", max_chars = 64000 }).main, nil, "main.ask is gone")
-	-- the same link again: nothing to claim, nothing delivered
-	w.link({ url = "roundhouse://answer/1", pane = 5 }, w.cx)
-	w.advance(2100)
-	eq(#w.asks, 1, "delivered once")
-	eq(w.toasts[#w.toasts].text, "That request came from no Roundhouse block", "the stale link says so")
+	eq(keyed(b, "editor", "answer"), nil, "the field goes until a poll shows it again")
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 1, "delivered exactly once")
+	yes(#watcher.writes > 0, "a poll follows")
+	eq(#w.callsWith("reply"), 0, "nothing posted to the issue")
+end)
+
+case("the block's answer field: a refused answer keeps the draft and shows the command's reason under the field, and Send tries again", function(w)
+	local b = drafting(w, "Use the block")
+	b.key("enter", nil, { meta = true })
+	local runs = w.callsWith("answer")
+	w.reply(runs[1], { status = 1, stderr = "e1's agent asks something else now: read its new question first. Nothing was sent.\n" })
+	w.flush()
+	has(b.text("layer"), "asks something else now: read its new question first. Nothing was sent.", "the reason")
+	eq(keyed(b, "editor", "answer").p.text, "Use the block", "the draft stays")
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 2, "sending again runs it again")
+	w.reply(w.callsWith("answer")[2], { status = 0 })
+end)
+
+case("the block's answer field: an approval or a dialog (nothing reported) has no field, only the card's text and Show tab; a draft typed before it is kept with Send disabled, and nothing is sent", function(w)
+	local b, watcher = drafting(w, "Use the block")
+	-- e1's omp now waits for an approval: the question is gone, the draft is kept
+	w.say(watcher, fx("eta approval"))
+	local editor = keyed(b, "editor", "answer")
+	yes(editor, "the draft's field stays")
+	eq(editor.p.text, "Use the block", "the draft is kept")
+	eq(sendOff(b), "Its agent isn't asking a question now", "Send is disabled")
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 0, "⌘↵ sends nothing")
+	eq(b.state.drafts["run r1"], "Use the block", "the draft is still there")
+	-- cleared, the field and its draft go and the card says what to do
+	for _ = 1, 20 do
+		b.key("backspace")
+	end
+	eq(keyed(b, "editor", "answer"), nil, "no field without a draft")
+	has(b.text("layer"), "Its agent wants approval for a tool: answer it in its tab.", "the approval's card text")
+	has(b.text("layer"), "Open tab", "the tab stays reachable")
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 0, "still nothing sent")
+	-- a dialog, or an omp that reports nothing: its own text
+	w.say(watcher, fx("eta unknown"))
+	eq(keyed(b, "editor", "answer"), nil, "no field for an unknown wait")
+	has(b.text("layer"), "Its agent is waiting in its tab for something Roundhouse can't answer: open it.", "the unknown's card text")
+end)
+
+case("the block's answer field: a question resolved while drafting, then another with a new ask id: Send is disabled and refuses, the draft kept, until the draft is cleared; the same question again enables it", function(w)
+	local b, watcher = drafting(w, "Use the block")
+	w.say(watcher, fx("eta changed")) -- e1 asks call-7 now
+	eq(sendOff(b), "Its agent asks something else now: clear the draft to answer that", "Send says why")
+	yes(sendOff(b), "Send is disabled")
+	b.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 0, "⌘↵ sends nothing")
+	eq(keyed(b, "editor", "answer").p.text, "Use the block", "the draft is kept")
+	w.say(watcher, fx("eta")) -- call-1 again
+	eq(sendOff(b), nil, "the question it was drafted for is back: Send works")
+	b.key("enter", nil, { meta = true })
+	same(w.callsWith("answer")[1].argv, { "bun", PLUGIN, "answer", "r1", "--ask", "call-1", "-m", "Use the block" }, "and goes with that question's id")
+	w.reply(w.callsWith("answer")[1], { status = 0 })
+end)
+
+case("the block's answer field: a draft restored after a reload or a Tern restart still goes only to the question it was started on", function(w)
+	local b, watcher = drafting(w, "Use the block")
+	local saved = decode(fake.jsonEncode(w.blockDefs.loops.save(b.state)))
+	eq(saved.askAt["run r1"], "call-1", "the question is saved with its draft")
+	-- restarted: e1's omp asks something else by the time the block is back
+	local nb = w.open(6, nil, saved)
+	w.say(watcher, fx("eta changed"))
+	nb.event({ ev = "select", item = "run r1" })
+	yes(keyed(nb, "editor", "answer"), "the restored draft shows")
+	yes(sendOff(nb), "Send is disabled for the new question")
+	nb.key("enter", nil, { meta = true })
+	eq(#w.callsWith("answer"), 0, "nothing sent")
+	w.say(watcher, fx("eta"))
+	eq(sendOff(nb), nil, "its own question: Send works")
 end)
 
 case("palette: Add project opens the block asking for it, and the block opens its picker with the listed projects passed on", function(w)

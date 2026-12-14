@@ -297,7 +297,7 @@ case("main-b: panes in a looped repo or its worktrees show that loop in the stat
 	w.flush()
 	local watcher = w.children[1]
 	answer(w, watcher, "mainb-status")
-	local alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you | updated just now"
+	local alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you: 1 approval | updated just now"
 	eq(line(w, "/r/alpha"), alphaLine, "alpha")
 	eq(line(w, "/outside"), nil, "a folder outside any repo")
 	eq(line(w, "/r/alpha/.worktrees/w1"), alphaLine, "a worktree inside alpha's folder")

@@ -154,6 +154,26 @@ case("the window writes agents and asked to kv as it loads, and Answer waiting a
 	yes(not answer.available(), "Answer waiting agent while nothing waits")
 end)
 
+case("an agent_state event for a waiting pane reads its transcript again though its last_message is unchanged: a new question shows; another pane's event leaves the read alone", function(w)
+	local function question(text: string): any
+		return { { tools = { { name = "ask", status = "running", target = text } } } }
+	end
+	w.transcripts[4] = question("Red or blue?")
+	w.agents = { { pane = 4, state = "waiting_input", last_message = "" }, { pane = 5, state = "working" } }
+	w.load("window")
+	w.fire("agent_state", { pane = 4, new = "waiting_input" })
+	same(w.kv.get("asked"), { ["4"] = "Red or blue?" }, "the first question")
+	local reads = #w.transcriptCalls
+	-- a second question with the same (empty) last_message
+	w.transcripts[4] = question("Which size?")
+	w.fire("agent_state", { pane = 5, new = "working" })
+	same(w.kv.get("asked"), { ["4"] = "Red or blue?" }, "another pane's event: no new read")
+	eq(#w.transcriptCalls, reads, "no transcript read")
+	w.fire("agent_state", { pane = 4, old = "waiting_input", new = "waiting_input" })
+	same(w.kv.get("asked"), { ["4"] = "Which size?" }, "its own event: the new question")
+	eq(#w.transcriptCalls, reads + 1, "one more read")
+end)
+
 case("the window writes agents and asked on window_start, before any timer", function(w)
 	w.agents = { { pane = 7, state = "waiting_input", last_message = "Proceed?" } }
 	w.load("window")
@@ -269,7 +289,7 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	eq(#watcher.writes, n + 1, "a line for the agent waiting")
 	same(line(watcher, n + 1).args, { "--agents", '{"7":"waiting_input"}', "--asked", '{"7":"Proceed?"}', "--project", DIR }, "the inputs with the agent waiting")
 	w.say(watcher, FIXTURES["host-waiting"])
-	has(b.text("main"), "needs you", "the row while its agent waits")
+	has(b.text("main"), "asks you", "the row while its agent asks")
 	-- working again
 	w.agents[1].state = "working"
 	w.fire("agent_state", { pane = 7, state = "working" })

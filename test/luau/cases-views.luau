@@ -317,31 +317,6 @@ case("views: a typed path that isn't a repo's checkout toasts why and lists noth
 	same(kvPaths(w), { "/r/keys3" }, "the listed projects")
 end)
 
--- ---------------------------------------------------------------- the window: a roundhouse://answer link no block asked for
-
-case("views: a roundhouse://answer link is looked for again for 2 s before the window says no block asked for it", function(w)
-	w.load("window")
-	local surfaces = 0
-	rawset(w.cx.session, "surface", function(_self: any, _pane: number, _opts: any)
-		surfaces += 1
-		return nil -- no block has the ask
-	end)
-	local r = w.link({ url = "roundhouse://answer/999999", pane = 9 }, w.cx)
-	eq(r.handled, true, "the link handled")
-	eq(surfaces, 1, "looks as the link arrives")
-	w.advance(300)
-	eq(#w.toasts, 0, "toasts at 300 ms")
-	eq(surfaces, 4, "looks every 100 ms")
-	w.advance(1699)
-	eq(#w.toasts, 0, "toasts just before 2 s")
-	w.advance(1)
-	same(w.toasts, { { level = "error", text = "That request came from no Roundhouse block" } }, "the toast at 2 s")
-	eq(surfaces, 21, "looks in all: now and every 100 ms for 2 s")
-	w.advance(5000)
-	eq(#w.toasts, 1, "toasts again")
-	eq(surfaces, 21, "looks after it said")
-end)
-
 -- ---------------------------------------------------------------- notices
 
 case("views: notices new in the same poll share one toast that names each", function(w)
@@ -492,7 +467,7 @@ case("views: the status line of a pane in pmb's checkout is pmb's loop and count
 	local segs = w.status({ pane = 3, cwd = "/r/pmb" })
 	yes(segs, "segments in pmb's checkout")
 	eq(segs[1].text, "pmb 1/2 busy", "the loop segment")
-	eq(segs[3].text, "1 needs you", "the needs segment")
+	eq(segs[3].text, "1 needs you: 1 other", "the needs segment")
 	has(w.blockDefs.loops.title(b.state), "3 need you", "the title")
 end)
 
