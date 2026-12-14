@@ -928,6 +928,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 
 const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));
 const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
+const PRESET_KEYS = ["generatorPreset", "evaluatorPreset"];
 const JUDGE_TYPES = ["llm", "systemone"];
 // What the judge is: "llm" (any model, asked through omp -p) unless model.judgeType says "systemone" (a SystemOne model, only served through omp's auth gateway).
 export const judgeTypeOf = (model) => (model && typeof model === "object" && model.judgeType) || "llm";
@@ -937,8 +938,8 @@ const unknownKeys = (name, v, keys) => {
 };
 function modelProblem(m) {
 	if (selector(m)) return null;
-	if (!isObject(m)) return "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors and a judgeType of llm or systemone";
-	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType"]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || JUDGE_TYPES.includes(v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of llm or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp model selector or null`).join("; ") || null;
+	if (!isObject(m)) return "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors, generatorPreset and evaluatorPreset omp preset names and a judgeType of llm or systemone";
+	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType", ...PRESET_KEYS]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || JUDGE_TYPES.includes(v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of llm or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp ${PRESET_KEYS.includes(k) ? "preset name" : "model selector"} or null`).join("; ") || null;
 }
 function budgetProblem(b) {
 	if (b === null) return null;
@@ -1169,14 +1170,48 @@ export function resolveModels(args, configModel) {
 	const worker = (role) => args[`${role}Model`] ?? args.model ?? c[role] ?? c.default ?? null;
 	return { generator: worker("generator"), evaluator: worker("evaluator"), judge: args.judgeModel ?? c.judge ?? "@smol" };
 }
-// omp's own model roles for a directory (a project .omp layer counts): { default: "provider/model:effort", smol: ... },
-// or null when omp can't say (not installed, older, unreadable). exec is a runCommand-shaped function.
-export async function readModelRoles(exec, cwd) {
+// The omp preset each role's sessions start on (model.generatorPreset, model.evaluatorPreset), null: none passed, so
+// omp's own default preset (modelPreset) applies. A preset only maps omp's roles: the selector resolveModels (or a
+// route) picks still goes as --model beside it, so it wins for the session's own model.
+export const resolvePresets = (configModel) => ({ generator: configModel?.generatorPreset ?? null, evaluator: configModel?.evaluatorPreset ?? null });
+// omp's model settings for a directory (a project .omp layer counts), from one read-only `omp config list --json`:
+// { roles: modelRoles, presets: modelPresets, preset: modelPreset (omp's default preset's name, or null) }; presets is
+// null for an omp before 19.6.1, which has no modelPreset setting. null when omp can't say (not installed, unreadable).
+// exec is a runCommand-shaped function.
+export async function readOmpModels(exec, cwd) {
 	try {
-		const r = await exec(["omp", "config", "get", "modelRoles", "--json"], { cwd, timeout: 15_000 });
-		const v = r.code ? null : JSON.parse(r.out)?.value;
-		return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+		const r = await exec(["omp", "config", "list", "--json"], { cwd, timeout: 15_000 });
+		if (r.code) return null;
+		const all = JSON.parse(r.out);
+		if (!isObject(all)) return null;
+		const value = (k) => (isObject(all[k]?.value) ? all[k].value : null), has = "modelPreset" in all;
+		return { roles: value("modelRoles") ?? {}, presets: has ? value("modelPresets") ?? {} : null, preset: has ? all.modelPreset?.value ?? null : null };
 	} catch { return null; }
+}
+// The model roles a session started on preset name runs with, as omp resolves them: the preset's roles over modelRoles,
+// a role it sets to null unset, the others inherited. No name: omp's default preset (modelPreset), when it names one
+// omp has. null when omp can't say.
+export function presetRoles(omp, name = null) {
+	if (!omp) return null;
+	const n = name ?? omp.preset, p = n ? omp.presets?.[n]?.modelRoles : null;
+	if (!isObject(p)) return omp.roles;
+	const roles = { ...omp.roles, ...p };
+	for (const k of Object.keys(p)) if (p[k] === null) delete roles[k];
+	return roles;
+}
+// Why sessions can't start on the configured presets ({ role: name | null }), or null: omp's config unreadable, an omp
+// before 19.6.1 (no modelPreset: its --preset rewrote the saved roles), or a name omp has no preset for (omp would
+// refuse the session). from(role) names where the role's preset came from. The loop refuses its start on it, before
+// any claim; dry-run and doctor say the same.
+export function presetRefusal(omp, presets, from) {
+	const set = Object.entries(presets).filter(([, n]) => n);
+	if (!set.length) return null;
+	const named = set.map(([role, n]) => `${role} preset ${n}, from ${from(role)}`).join("; ");
+	if (!omp) return `omp's model presets can't be read (omp config list --json failed), so the configured presets can't be checked (${named}).`;
+	if (!omp.presets) return `The installed omp has no modelPreset setting: model presets need omp 19.6.1 or newer (${named}). Update omp, or remove the preset.`;
+	const known = Object.keys(omp.presets).filter((k) => isObject(omp.presets[k])).sort();
+	const missing = set.filter(([, n]) => !known.includes(n));
+	return missing.length ? missing.map(([role, n]) => `Model preset ${n} (${role}, from ${from(role)}) is not one of omp's presets (${known.length ? known.join(", ") : "it has none"}).`).join("\n") : null;
 }
 // The omp role a selector names: none passed is the `default` role, `@smol` (or the same role under a `pi/` prefix) names smol; null for a concrete model.
 export const selectorRole = (selector) => selector == null ? "default" : /^(?:pi\/|@)([\w-]+)(?::[\w-]+)?$/.exec(selector)?.[1] ?? null;
@@ -2400,7 +2435,7 @@ export async function finalize(ctx, rec) {
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? readReported(rec.stateFile)?.fallback?.to;
-		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: ompUsage(rec, ctx.sessions) };
+		const record = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.preset !== undefined && { preset: rec.preset }), modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: ompUsage(rec, ctx.sessions) };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);

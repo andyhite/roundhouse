@@ -67,7 +67,7 @@ import { randomUUID } from "node:crypto";
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
-import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, guardedFiles, guardedSpecs, heldWithoutDetection, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
+import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, guardedFiles, guardedSpecs, heldWithoutDetection, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readOmpModels, presetRefusal, presetRoles, resolvePresets, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
 import { holdReason, issueStatus, migrateStatuses, ompMcpProblem, releasedStatus } from "./core.js";
 import { makeEvidence } from "./evidence.js";
 import { makeIntake } from "./intake.js";
@@ -299,6 +299,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (why) fail(`${why} Nothing was claimed.`);
 	}
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
+	const presets = resolvePresets(config.model); // the omp preset each role's sessions start on (null: omp's default preset)
 	// With judgeType llm (the default), the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/one-shot.js)
@@ -375,6 +376,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const startupDone = () => { const r = releaseStartup; releaseStartup = null; r?.(); }; // once: its fd number may be reused after
 	handle.cleanups.push(startupDone);
 	{
+		// The file a role's selector or preset came from, for the line that refuses it.
+		const fileOf = (source) => source === "user" ? userConfigFile(env) : source === "project" ? join(root, CONFIG) : "the defaults";
+		// A configured preset omp doesn't have (or an omp too old to start sessions on one) refuses the start before any
+		// claim or probe: every session of that role would fail. omp's config is read once here, at the main checkout.
+		const omp = Object.values(presets).some(Boolean) ? await readOmpModels(run, root) : null;
+		{ const why = presetRefusal(omp, presets, () => fileOf(sources.model)); if (why) fail(`${why}\nNothing was claimed. Fix model.generatorPreset or model.evaluatorPreset in .roundhouse.json or the user config, or omp's modelPresets, then start again.`); }
+		// A role on a preset is probed on the model that preset maps its selector to (a concrete selector stays itself), as its
+		// sessions will run: an omp -p or gateway probe takes no preset.
+		const onPreset = (role, sel) => presets[role] ? resolveModel(sel, presetRoles(omp, presets[role])).resolved ?? sel : sel;
 		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
 			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
 		const warn = (line) => say(yellow(line));
@@ -403,10 +413,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			await gatewayProbe(s1.gateway, model, { timeoutMs: 60_000 });
 		} : (model) => ompProbe(model, 60_000, run);
 		// A role the route launches (judged or pinned) never runs its own model: only the others are probed.
-		const toProbe = Object.fromEntries([...["generator", "evaluator"].map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : models[role]]), ["judge", s1 ? null : models.judge], ...Object.entries(tiers)]);
+		const toProbe = Object.fromEntries([...["generator", "evaluator"].map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : onPreset(role, models[role])]), ["judge", s1 ? null : models.judge], ...Object.entries(tiers)]);
 		const [failed, judgeWhy] = await Promise.all([probeModels(toProbe, { exec: probe }), judged]);
-		// The file a role's selector came from, for the line that refuses it.
-		const fileOf = (source) => source === "user" ? userConfigFile(env) : source === "project" ? join(root, CONFIG) : "the defaults";
 		const from = (role) => role.startsWith("tier ") ? fileOf(sources.route) : args[`${role}Model`] ?? args.model ? "the command line" : fileOf(sources.model);
 		// omp itself missing (clone: false skips the worktree check above) is one cause, whatever each probe said; every probe failing, or one saying
 		// there are no credentials, points at omp login.
@@ -760,9 +768,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			return clean(e.message);
 		}
 		if (draining || checkPause()) return false; // asked for, not a failure: fill gives the claim back
-		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), and the concrete model omp's
-		// roles map it to in the worktree, once now so the record (and log.jsonl) keep what ran if the roles change later.
-		Object.assign(rec, resolveModel(rec.model, selectorRole(rec.model) === null ? null : await readModelRoles(run, rec.wt))); // a concrete selector needs no roles
+		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), rec.preset, the omp preset
+		// it starts on (null: omp's default preset), and the concrete model omp's roles under that preset map it to in the worktree,
+		// once now so the record (and log.jsonl) keep what ran if the roles or presets change later.
+		Object.assign(rec, resolveModel(rec.model, selectorRole(rec.model) === null ? null : presetRoles(await readOmpModels(run, rec.wt), rec.preset))); // a concrete selector needs no roles
 		if (draining) return false;
 		// omp's ask.timeout bounds the session's question to you (prompts/roundhouse-next.md, Rule 2); the prompt reads
 		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
@@ -807,7 +816,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// (host/reopen.luau) drops it when the session Tern restores is this one.
 		rec.ompSession = randomUUID();
 		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
+			["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;
@@ -1073,7 +1082,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		}
 		const by = failingOn(p.model);
 		if (by) { hold({ id, model: p.model }, by); return false; }
-		return p;
+		return { ...p, preset: presets[role] }; // a route picks the model, never the preset
 	}
 	// A running session omp reports retrying (omp/one-shot.js: its provider rate-limits it or is down) or stopped at its
 	// provider's usage limit (waiting for the reset) holds every launch that would run the same selector (null: omp's

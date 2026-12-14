@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompSteps, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readModelRoles, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, tellAnswer, toolHash, usage } from "../src/core.js";
+import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSummary, buildHandoff, checkJudges, claimState, clashReason, finalize, GUARDED, guardedFiles, handoffPlan, handoffRefusal, homePath, homeText, judgeTier, loadConfig, loadRecords, lockOwner, loggedSpend, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeRecords, makeRouter, modelShown, normalizeShow, ompPrint, ompSteps, ompUsage, parseArgs, parseHandoff, probeModels, raiseTier, readConfig, readInbox, readOmpModels, presetRefusal, presetRoles, resolvePresets, releaseLock, resolveModel, resolveModels, retry, routableRoles, routeRoles, runUsage, sessionIssue, shellCommands, skipReason, snapshot, supervision, tell, tellAnswer, toolHash, usage } from "../src/core.js";
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, lockState, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "../src/core.js";
 import { towerView } from "../src/tower-view.js";
 import { BOARD, checkTimes, dur, inhibitorCommand } from "../src/core.js";
@@ -161,14 +161,42 @@ describe("the model a session ran", () => {
 		expect(modelShown({ model: "a/b:high" }, { bare: false })).toBe("a/b:high");
 		expect(modelShown({})).toBe("");
 	});
-	test("omp's roles come from `omp config get modelRoles --json` in the given directory; anything else reads as unknown", async () => {
+	test("omp's roles and presets come from one `omp config list --json` in the given directory; a failure reads as unknown", async () => {
 		const calls = [];
 		const answer = (r) => async (cmd, opts) => { calls.push([cmd.join(" "), opts.cwd]); return r; };
-		expect(await readModelRoles(answer({ code: 0, out: JSON.stringify({ key: "modelRoles", value: roles }) }), "/wt")).toEqual(roles);
-		expect(calls).toEqual([["omp config get modelRoles --json", "/wt"]]);
-		for (const r of [{ code: 1, out: "" }, { code: 0, out: "not json" }, { code: 0, out: "{}" }, { code: 0, out: JSON.stringify({ value: [] }) }])
-			expect(await readModelRoles(answer(r), "/wt")).toBeNull();
-		expect(await readModelRoles(async () => { throw new Error("no omp"); }, "/wt")).toBeNull();
+		const list = { modelRoles: { value: roles }, modelPresets: { value: { fast: { modelRoles: { default: "p/fast" } } } }, modelPreset: { value: "fast" }, other: { value: 1 } };
+		expect(await readOmpModels(answer({ code: 0, out: JSON.stringify(list) }), "/wt")).toEqual({ roles, presets: list.modelPresets.value, preset: "fast" });
+		expect(calls).toEqual([["omp config list --json", "/wt"]]);
+		// unset keys carry no value; an omp before 19.6.1 has no modelPreset key at all
+		expect(await readOmpModels(answer({ code: 0, out: JSON.stringify({ modelRoles: { value: roles }, modelPresets: {}, modelPreset: {} }) }), "/wt")).toEqual({ roles, presets: {}, preset: null });
+		expect(await readOmpModels(answer({ code: 0, out: JSON.stringify({ modelRoles: { value: roles } }) }), "/wt")).toEqual({ roles, presets: null, preset: null });
+		for (const r of [{ code: 1, out: "" }, { code: 0, out: "not json" }, { code: 0, out: "[]" }])
+			expect(await readOmpModels(answer(r), "/wt")).toBeNull();
+		expect(await readOmpModels(async () => { throw new Error("no omp"); }, "/wt")).toBeNull();
+	});
+	test("a preset maps only the roles it sets, null unsets one, the rest inherit; no name is omp's default preset when it has it", () => {
+		const omp = { roles: { default: "a/opus", smol: "a/haiku", slow: "a/max" }, presets: { fast: { modelRoles: { default: "a/sonnet:low", slow: null } }, bare: {} }, preset: null };
+		expect(presetRoles(omp, "fast")).toEqual({ default: "a/sonnet:low", smol: "a/haiku" });
+		expect(presetRoles(omp, "bare")).toEqual(omp.roles); // a preset with no roles changes none
+		expect(presetRoles(omp)).toEqual(omp.roles);
+		expect(presetRoles({ ...omp, preset: "fast" })).toEqual({ default: "a/sonnet:low", smol: "a/haiku" }); // omp's default preset
+		expect(presetRoles({ ...omp, preset: "gone" })).toEqual(omp.roles); // a default naming no preset: omp ignores it
+		expect(presetRoles({ ...omp, presets: null }, "fast")).toEqual(omp.roles); // an omp before 19.6.1
+		expect(presetRoles(null, "fast")).toBeNull();
+		expect(resolveModel(null, presetRoles(omp, "fast"))).toEqual({ modelRole: "default", resolved: "a/sonnet:low" });
+		expect(resolveModel("@slow", presetRoles(omp, "fast"))).toEqual({ modelRole: "slow", resolved: null }); // unset by the preset
+		expect(resolveModel("x/y", presetRoles(omp, "fast"))).toEqual({ modelRole: null, resolved: "x/y" }); // an explicit model beats it
+	});
+	test("the configured presets refuse a start when omp has no such preset, predates 19.6.1 or can't be read; none configured never does", () => {
+		const omp = { roles: {}, presets: { fast: { modelRoles: {} }, deep: {}, broken: "x" }, preset: null };
+		const from = (role) => `${role}.json`;
+		expect(resolvePresets({ generatorPreset: "fast" })).toEqual({ generator: "fast", evaluator: null });
+		expect(resolvePresets("a/b")).toEqual({ generator: null, evaluator: null });
+		expect(presetRefusal(null, { generator: null, evaluator: null }, from)).toBeNull();
+		expect(presetRefusal(omp, { generator: "fast", evaluator: "deep" }, from)).toBeNull();
+		expect(presetRefusal(omp, { generator: "nope", evaluator: "broken" }, from)).toBe("Model preset nope (generator, from generator.json) is not one of omp's presets (deep, fast).\nModel preset broken (evaluator, from evaluator.json) is not one of omp's presets (deep, fast).");
+		expect(presetRefusal({ ...omp, presets: null }, { generator: "fast", evaluator: null }, from)).toBe("The installed omp has no modelPreset setting: model presets need omp 19.6.1 or newer (generator preset fast, from generator.json). Update omp, or remove the preset.");
+		expect(presetRefusal(null, { generator: null, evaluator: "fast" }, from)).toContain("omp's model presets can't be read");
 	});
 });
 
@@ -1161,8 +1189,8 @@ describe("loadConfig", () => {
 		const model = { default: "a/d", generator: "a/g", evaluator: null, judge: "a/j" };
 		expect(loadConfig(at({ check: "x", model })).model).toEqual(model);
 		expect(loadConfig(at({ check: "x", model: {} })).model).toEqual({});
-		for (const [bad, why] of [[{ planner: "a/b" }, "model has unknown key planner: only default, generator, evaluator, judge and judgeType"], [{ generator: "" }, 'model.generator "" must be'], [{ judge: " " }, 'model.judge " " must be'],
-			[{ evaluator: 3 }, "model.evaluator 3 must be"], [{ default: ["a"] }, 'model.default ["a"] must be'], [{ generator: { x: 1 } }, 'model.generator {"x":1} must be']])
+		for (const [bad, why] of [[{ planner: "a/b" }, "model has unknown key planner: only default, generator, evaluator, judge, judgeType, generatorPreset and evaluatorPreset"], [{ generator: "" }, 'model.generator "" must be'], [{ judge: " " }, 'model.judge " " must be'],
+			[{ evaluator: 3 }, "model.evaluator 3 must be"], [{ default: ["a"] }, 'model.default ["a"] must be'], [{ generator: { x: 1 } }, 'model.generator {"x":1} must be'], [{ generatorPreset: "" }, 'model.generatorPreset "" must be a non-blank omp preset name or null']])
 			expect(() => loadConfig(at({ check: "x", model: bad }))).toThrow(why);
 	});
 	test("budget takes optional positive issue and run amounts; other shapes are refused", () => {

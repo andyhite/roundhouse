@@ -6,7 +6,7 @@
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
 // runs the project's check or lock or tern's daemon, and never fetches or pushes. Its outside
 // calls are read-only: git, `tern --version` (the Tern floor, MIN_TERN in src/core.js; it reaches no daemon), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
-// and `omp config get modelRoles` (readModelRoles in src/core.js, for the models findings; it never starts an
+// and `omp config list --json` (readOmpModels in src/core.js: model roles and presets, for the models findings; it never starts an
 // omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/core.js: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
@@ -16,7 +16,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, MIN_OMP_MCP, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, ternVersion, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, MIN_OMP_MCP, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, ternVersion, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -115,10 +115,16 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const named = (path) => `${path.join(".")} in ${fileOf(...path)}`;
 			const sourced = (path) => `${fileOf(...path)} ${path.join(".")}`;
 			// The one omp call doctor makes (read-only: it reads omp's config, no model or provider). null: omp can't say.
-			const roles = await readModelRoles((cmd, o) => run(cmd, { ...o, env }), root);
+			const omp = await readOmpModels((cmd, o) => run(cmd, { ...o, env }), root);
+			// A role's preset (model.generatorPreset, model.evaluatorPreset) maps omp's roles for its sessions; none: omp's default preset.
+			const presets = resolvePresets(config.model);
+			const presetWhy = presetRefusal(omp, presets, (role) => fileOf("model", `${role}Preset`));
+			if (presetWhy) add("models", "fail", presetWhy.replace(/\n/g, " "), "Fix the preset name, or add the preset to omp's modelPresets; until then the loop refuses to start.", { presets });
+			const presetText = (role) => presets[role] ? ` on preset ${presets[role]} (${named(["model", `${role}Preset`])})` : omp?.preset && omp.presets?.[omp.preset] ? ` on omp's default preset ${omp.preset}` : "";
 			for (const [role, selector] of Object.entries(models)) {
 				const path = modelPath(role);
-				const { modelRole, resolved } = resolveModel(selector, roles);
+				const preset = presets[role] ?? null;
+				const { modelRole, resolved } = resolveModel(selector, presetRoles(omp, preset));
 				const fallback = "omp's default role";
 				// no selector: omp runs its default role; a role selector (@smol) names that role; either way the model is what omp maps it to
 				const shown = modelRole === null ? selector : resolved ? `${selector ?? `@${modelRole}`} → ${resolved}` : `@${modelRole}${selector ? ` (${selector})` : ""}, which model that is can't be read from omp's modelRoles`;
@@ -133,13 +139,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 					const p = typeof config.route.roles === "string" ? ["route", "roles"] : ["route", "roles", role];
 					const file = fileOf(...p); // null: left out, so "auto"
 					const setting = file ? `${p.join(".")} in ${file}` : "route.roles default";
-					add("models", "ok", tier
+					add("models", "ok", (tier
 						? `${role}: pinned to the ${tier} tier, ${config.route.tiers[tier]} (${setting})`
-						: `${role}: auto, the judge picks a tier (${setting}); the standard tier if the judgment fails`,
-						null, { role, routing, selector: tier ? config.route.tiers[tier] : null, fallback: tier ? null : config.route.tiers.standard, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
+						: `${role}: auto, the judge picks a tier (${setting}); the standard tier if the judgment fails`) + presetText(role),
+						null, { role, routing, selector: tier ? config.route.tiers[tier] : null, ...(preset && { preset }), fallback: tier ? null : config.route.tiers.standard, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
 					continue;
 				}
-				add("models", "ok", `${role}: ${shown}${path ? ` (${named(path)})` : selector ? ` (${fallback})` : ""}`, null, { role, selector, modelRole, resolved, source: path ? sourced(path) : fallback });
+				add("models", "ok", `${role}: ${shown}${path ? ` (${named(path)})` : selector ? ` (${fallback})` : ""}${presetText(role)}`, null, { role, selector, ...(preset && { preset }), modelRole, resolved, source: path ? sourced(path) : fallback });
 			}
 			if (routed) for (const tier of TIERS) {
 				const p = ["route", "tiers", tier];

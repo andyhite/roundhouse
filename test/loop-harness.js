@@ -80,11 +80,14 @@ export function fakeClock(now = Date.now()) {
 // ── the fake commands, in-process ───────────────────────────────────────────────────────────
 const result = (code = 0, out = "", err = "") => ({ code, out: out.trim(), err: err.trim(), signal: null, timedOut: false });
 
-// omp config get modelRoles --json: the roles in model-roles.json, else a failure (as the fixture's fake omp does).
+// omp config list --json: omp-config.json as it is (omp's whole answer: modelRoles, modelPresets, modelPreset; omp before
+// 19.6.1 has no modelPreset), else the roles in model-roles.json with no presets, else a failure (as the fixture's fake omp does).
 function ompConfig(argv, dir) {
-	const file = join(dir, "model-roles.json");
-	if (argv.join(" ") !== "config get modelRoles --json" || !existsSync(file)) return result(1, "", "omp config is down");
-	return result(0, `{"key":"modelRoles","value":${readFileSync(file, "utf8")},"type":"record"}`);
+	const file = join(dir, "model-roles.json"), whole = join(dir, "omp-config.json");
+	if (argv.join(" ") !== "config list --json") return result(1, "", "omp config is down");
+	if (existsSync(whole)) return result(0, readFileSync(whole, "utf8"));
+	if (!existsSync(file)) return result(1, "", "omp config is down");
+	return result(0, `{"modelRoles":{"value":${readFileSync(file, "utf8")},"type":"record"},"modelPresets":{"type":"record"},"modelPreset":{"type":"string"}}`);
 }
 // omp -p (its prompt on stdin, as ompPrint sends it): a model probe logs its --model in
 // probe.log and fails bad/* selectors the way omp does; a landing check (LANDING_PROMPT) appends its prompt to

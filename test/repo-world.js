@@ -57,7 +57,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 				r = real(opts.cwd) === TOOL_DIR && cmd.slice(1).join(" ") === "rev-parse --verify --quiet HEAD" ? answer(0, w.toolHead) : model.git(cmd.slice(1), opts.cwd);
 			} else if (cmd[0] === "kata") {
 				try { r = fakeKata(cmd.slice(1), { cwd: opts.cwd ?? base, home: (opts.env ?? env).HOME }); } catch (e) { r = answer(1, "", e.message); }
-			} else if (cmd.join(" ") === "omp config get modelRoles --json") r = w.modelRoles ? answer(0, JSON.stringify({ value: w.modelRoles })) : answer(1, "", "omp: can't read modelRoles");
+			} else if (cmd.join(" ") === "omp config list --json") r = w.modelRoles ? answer(0, JSON.stringify({ modelRoles: { value: w.modelRoles }, modelPresets: {}, modelPreset: {} })) : answer(1, "", "omp: can't read its config");
 			else if (cmd.join(" ") === "omp worktree --help") r = answer(0, w.ompWorktree === false ? "List or clear managed worktrees" : "List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\n  omp worktree add ../feature");
 			else if (cmd.join(" ") === "tern inspect --json") r = w.tern ? answer(0, JSON.stringify(w.tern)) : answer(1, "", "tern: daemon not answering");
 			else if (cmd.join(" ") === "tern --version") r = w.ternVersion ? answer(0, `tern ${w.ternVersion} (201d3ca)`) : answer(1, "", "tern: unknown flag");

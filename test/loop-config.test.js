@@ -789,6 +789,22 @@ describe("routing", () => {
 		}
 	}, 60_000);
 
+	test("a pinned tier keeps the session's model and route.subagents its subagents' beside a role's preset", async () => {
+		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone", generatorPreset: "fast", evaluatorPreset: "fast" }, route: { tiers, roles: "light", subagents: "heavy" } });
+		writeFileSync(fx.f("omp-config.json"), JSON.stringify({ modelRoles: { value: { default: "base/opus" } }, modelPresets: { value: { fast: { modelRoles: { default: "fast/sonnet" } } } }, modelPreset: {} }));
+		twoIssues(fx);
+		judgeServer(fx, byTitle);
+		try {
+			const loop = startLoop(fx, ["--slots", "2"]);
+			await waitFor(fx, "both sessions", () => existsSync(fx.f("omp-g1.argv")) && existsSync(fx.f("omp-g2.argv")));
+			for (const line of launchLines(fx)) expect(line).toContain(" ROUNDHOUSE_SUBAGENT_MODEL=p/heavy omp --preset fast --model p/light ");
+			expect((await status(fx)).active.map((r) => [r.preset, r.model, r.resolved])).toEqual([["fast", "p/light", "p/light"], ["fast", "p/light", "p/light"]]);
+			loop.stop();
+			fx.release("g1"); fx.release("g2");
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
 	test("route.subagents that is no tier stops the loop at startup naming the key and file", async () => {
 		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, subagents: "medium" } });
 		const loop = startLoop(fx);
@@ -796,6 +812,106 @@ describe("routing", () => {
 		expect(loop.err + loop.out).toContain('route.subagents "medium" must be light, standard, heavy');
 		expect(loop.err + loop.out).toContain(".roundhouse.json");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+});
+
+// ── model presets: omp's saved presets (modelPresets) a role's sessions start on ─────────────────
+describe("model presets", () => {
+	const PRESETS = { fast: { modelRoles: { default: "fast/sonnet:low", slow: null } }, deep: { modelRoles: { default: "deep/opus:max" } } };
+	// What the fake omp answers to `omp config list --json` (test/loop-harness.js): roles, presets, a default preset; old: an
+	// omp before 19.6.1, which has no modelPreset setting.
+	const ompConfig = (fx, { presets = PRESETS, preset = null, old = false } = {}) => writeFileSync(fx.f("omp-config.json"), JSON.stringify({
+		modelRoles: { value: { default: "base/opus:medium", smol: "base/haiku:low" } }, modelPresets: { value: presets }, ...(!old && { modelPreset: preset ? { value: preset } : {} }),
+	}));
+	const argvOf = (fx, id) => fx.lines(`omp-${id}.argv`);
+	const after = (argv, flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : null);
+
+	test("a role's preset goes to omp as --preset beside the model the usual order picks; the record keeps the preset and the model it mapped, and a later preset edit rewrites no history", async () => {
+		const fx = await fixture({ model: { generatorPreset: "fast", evaluatorPreset: "deep" } });
+		ompConfig(fx);
+		const loop = startLoop(fx, ["--slots", "1", "--evaluator-model", "eval/B"]);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
+		expect([after(argvOf(fx, "g1"), "--preset"), after(argvOf(fx, "g1"), "--model")]).toEqual(["fast", null]);
+		expect((await status(fx)).active[0]).toMatchObject({ role: "generator", preset: "fast", model: null, modelRole: "default", resolved: "fast/sonnet:low" });
+		expect((await cli(fx, ["status"])).out).toMatch(/generator g1 .*model sonnet:low \(preset fast\)/);
+		// the generator's omp default under its preset is probed as the model it maps to; the evaluator's flag is itself
+		expect(new Set(fx.lines("probe.log"))).toEqual(new Set([JUDGE, "fast/sonnet:low", "eval/B"]));
+		fx.release();
+		await waitFor(fx, "the evaluator", () => existsSync(fx.f("omp-g1.argv")) && after(argvOf(fx, "g1"), "--preset") === "deep");
+		expect(after(argvOf(fx, "g1"), "--model")).toBe("eval/B"); // the flag wins the session's model, the preset maps its other roles
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		ompConfig(fx, { presets: { fast: { modelRoles: { default: "edited/x" } }, deep: {} } }); // edited after the run
+		expect(fx.jsonl().filter((r) => r.id === "g1").map((r) => [r.role, r.preset, r.model, r.resolved])).toEqual([["generator", "fast", null, "fast/sonnet:low"], ["evaluator", "deep", "eval/B", "eval/B"]]);
+		const history = (await cli(fx, ["history"])).out;
+		expect(history).toMatch(/generator g1 .*model sonnet:low \(preset fast\)/);
+		expect(history).toMatch(/evaluator g1 .*model eval\/B \(preset deep\)/);
+	}, 60_000);
+
+	test("with no preset configured omp gets no --preset, and the model recorded is the one omp's default preset maps; a restarted loop with a preset launches on it", async () => {
+		const fx = await fixture({});
+		ompConfig(fx, { preset: "deep" });
+		let loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "the generator", () => existsSync(fx.f("omp-g1.argv")));
+		expect(argvOf(fx, "g1")).not.toContain("--preset");
+		expect((await status(fx)).active[0]).toMatchObject({ preset: null, model: null, modelRole: "default", resolved: "deep/opus:max" });
+		expect(fx.lines("probe.log")).toEqual([JUDGE]); // omp's own default needs no probe, preset or not
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		// the next start reads the config again: the evaluator launches on the preset now set
+		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", model: { evaluatorPreset: "fast" } }));
+		loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "the evaluator", () => fx.lines("omp-g1.argv").includes("--preset"));
+		expect((await status(fx)).active[0]).toMatchObject({ role: "evaluator", preset: "fast", resolved: "fast/sonnet:low" });
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl().map((r) => [r.role, r.preset ?? null, r.resolved])).toEqual([["generator", null, "deep/opus:max"], ["evaluator", "fast", "fast/sonnet:low"]]);
+	}, 60_000);
+
+	// [omp's config, the refusal]
+	const refusals = {
+		"a preset omp doesn't have": [{}, "Model preset nope (generator, from REPO/.roundhouse.json) is not one of omp's presets (deep, fast)."],
+		"an omp before 19.6.1": [{ old: true }, "The installed omp has no modelPreset setting: model presets need omp 19.6.1 or newer (generator preset nope, from REPO/.roundhouse.json)."],
+		"omp's config unreadable": [null, "omp's model presets can't be read (omp config list --json failed)"],
+	};
+	for (const [name, [omp, why]] of Object.entries(refusals)) {
+		test(`${name}: the loop refuses to start before claiming or probing anything, and --dry-run and doctor say so`, async () => {
+			const fx = await fixture({ model: { generatorPreset: "nope" } });
+			if (omp) ompConfig(fx, omp);
+			const want = why.replace("REPO", fx.repo);
+			const loop = startLoop(fx, ["--slots", "1"]);
+			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
+			expect(loop.err).toContain(want);
+			expect(loop.err).toContain("Nothing was claimed.");
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(existsSync(fx.f("probe.log"))).toBe(false);
+			const dry = await cli(fx, ["--dry-run", "--json"]);
+			expect(dry.code).toBe(1);
+			expect(JSON.parse(dry.out).error).toContain(`The loop would refuse to start: ${why.replace(/REPO\/\.roundhouse\.json/, "the config")}`);
+			let report = "";
+			await doctorMain({ argv: ["doctor", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => { report += t; }, stderr: () => {} });
+			expect(JSON.parse(report).findings.find((f) => f.area === "models" && f.status === "fail")?.text).toContain(why.replace("REPO/.roundhouse.json", ".roundhouse.json").split(" (generator preset")[0]);
+		}, 30_000);
+	}
+
+	test("--dry-run names each launch's preset, and doctor resolves each role's model under its preset, read-only", async () => {
+		const fx = await fixture({ model: { generatorPreset: "fast" } });
+		ompConfig(fx, { preset: "deep" });
+		expect((await cli(fx, ["--dry-run"])).out).toMatch(/generator +g1 .*\(preset fast\)/);
+		expect(JSON.parse((await cli(fx, ["--dry-run", "--json"])).out).launch).toEqual([{ role: "generator", id: "g1", title: "Issue one", preset: "fast" }]);
+		expect(existsSync(fx.f("probe.log"))).toBe(false); // no model call
+		let report = "";
+		await doctorMain({ argv: ["doctor", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => { report += t; }, stderr: () => {} });
+		const models = JSON.parse(report).findings.filter((f) => f.area === "models" && f.data?.role);
+		expect(models.map((f) => f.text)).toEqual([
+			"generator: @default → fast/sonnet:low on preset fast (model.generatorPreset in .roundhouse.json)",
+			"evaluator: @default → deep/opus:max on omp's default preset deep",
+			"judge: @smol → base/haiku:low, asked through omp -p (roundhouse's default; judge type llm, default)",
+		]);
+		expect(models[0].data).toMatchObject({ preset: "fast", resolved: "fast/sonnet:low" });
 	}, 30_000);
 });
 

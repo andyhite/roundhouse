@@ -179,8 +179,9 @@ esac
 exit 0
 `;
 // omp: `omp auth-gateway stdio` runs test/fake-gateway.js. `omp --version` prints FAKE_DIR/omp-version, else omp/19.6.1
-// (omp-version-fails: it exits 1). `omp config get modelRoles --json` prints the roles in
-// FAKE_DIR/model-roles.json (an object) as omp does, and fails when there is no such file.
+// (omp-version-fails: it exits 1). `omp config list --json` prints FAKE_DIR/omp-config.json as it
+// is when there is one (omp's whole answer: modelRoles, modelPresets, modelPreset; omp before 19.6.1 has no modelPreset),
+// else the roles in FAKE_DIR/model-roles.json (an object) with no presets, as omp does, and fails when there is neither.
 // A model probe (omp -p ..., "Reply with OK." on stdin) logs its --model in probe.log and fails bad/*
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
 // prints judge.answer if it exists; otherwise it fails with a stderr line, so askModel answers null and the loop warns once.
@@ -212,10 +213,11 @@ if [ "$1" = worktree ]; then
 	done
 	exit 0
 fi
-if [ "$1 $2 $3" = "config get modelRoles" ]; then
+if [ "$1 $2 $3" = "config list --json" ]; then
+	[ -e "$FAKE_DIR/omp-config.json" ] && { while IFS= read -r l || [ -n "$l" ]; do printf '%s\\n' "$l"; done < "$FAKE_DIR/omp-config.json"; exit 0; }
 	[ -e "$FAKE_DIR/model-roles.json" ] || { echo "omp config is down" >&2; exit 1; }
 	roles=$(while IFS= read -r l || [ -n "$l" ]; do printf %s "$l"; done < "$FAKE_DIR/model-roles.json") # sh builtins only: no host tool but sh
-	printf '{"key":"modelRoles","value":%s,"type":"record"}\\n' "$roles"; exit 0
+	printf '{"modelRoles":{"value":%s,"type":"record"},"modelPresets":{"type":"record"},"modelPreset":{"type":"string"}}\\n' "$roles"; exit 0
 fi
 if [ "$1" = -p ]; then
 	prev=; for a; do [ "$prev" = --model ] && model=$a; prev=$a; done

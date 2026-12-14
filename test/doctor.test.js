@@ -60,8 +60,8 @@ function snapshot(root) {
 
 // What doctor may run: git, `tern --version` (the Tern floor), the read-only `kata projects show` and `kata list --status closed`, `kata list --status all --limit 1` and the
 // attachment-less probe `kata docbank attachments link <issue> <a path that isn't there>` (whether kata has a Docbank), omp's
-// `config get modelRoles` and `worktree --help`, and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
-const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || ["list --status closed --limit 0 --json", "list --status all --limit 1 --json"].includes(cmd.slice(1).join(" ")) || (cmd.slice(1, 4).join(" ") === "docbank attachments link" && cmd[5].endsWith("no-such-file")))) || ["omp config get modelRoles --json", "omp worktree --help", "tern --version"].includes(cmd.join(" "))
+// `config list --json` and `worktree --help`, and, for a publish "pr" project, gh's reads (auth status, repo view, GETs).
+const allowed = ({ cmd }) => cmd[0] === "git" || (cmd[0] === "kata" && (cmd.slice(1, 3).join(" ") === "projects show" || ["list --status closed --limit 0 --json", "list --status all --limit 1 --json"].includes(cmd.slice(1).join(" ")) || (cmd.slice(1, 4).join(" ") === "docbank attachments link" && cmd[5].endsWith("no-such-file")))) || ["omp config list --json", "omp worktree --help", "tern --version"].includes(cmd.join(" "))
 	|| (cmd[0] === "gh" && (["auth status", "repo view"].includes(cmd.slice(1, 3).join(" ")) || (cmd[1] === "api" && (cmd.length === 3 || cmd[2] === "graphql"))));
 
 // Runs doctor (human, then --json) and proves it changed nothing and called nothing outside that list. deps: main's

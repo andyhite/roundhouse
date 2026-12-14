@@ -56,7 +56,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (name === "kata") { const r = await kataCall(cmd.slice(1), opts.env ?? env); return ok(r.out.trim(), r.code); }
 			if (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify") return ok("check passed");
 			if (name === "omp" && opts.input === "Reply with OK.") return ok("OK");
-			if (name === "omp" && cmd.slice(1).join(" ") === "config get modelRoles --json") return ok(JSON.stringify({ key: "modelRoles", value: { default: "anthropic/claude-opus-5-5:medium" } }));
+			if (name === "omp" && cmd.slice(1).join(" ") === "config list --json") return ok(JSON.stringify({ modelRoles: { value: { default: "anthropic/claude-opus-5-5:medium" } }, modelPresets: {}, modelPreset: {} }));
 			if (name === "omp" && cmd.slice(1).join(" ") === "worktree --help") return ok("List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\n  omp worktree add ../feature");
 			if (name === "omp" && cmd[1] === "worktree" && cmd[2] === "add") { mkdirSync(cmd.at(-2), { recursive: true }); return ok(); } // omp worktree add -q --detach -C <root> <path> <commit>
 			if (name === "tern") {
@@ -431,7 +431,7 @@ describe("worker model", () => {
 		const fx = await fixture({ model: { generator: "a/b", planner: "c/d" } });
 		const loop = startLoop(fx, ["--slots", "1"]);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-		expect(loop.err + loop.out).toContain("model has unknown key planner: only default, generator, evaluator, judge and judgeType");
+		expect(loop.err + loop.out).toContain("model has unknown key planner: only default, generator, evaluator, judge, judgeType, generatorPreset and evaluatorPreset");
 		expect(existsSync(fx.f("omp-g1.argv"))).toBe(false);
 	}, 30_000);
 });

@@ -12,12 +12,12 @@
 // (src/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
-// main: { broken: sha | null }, paused, launch: [{role, id, title}], skipped: [{id, title, why}], notChecked, tiers (with judgeType systemone): [{tier, selector, listed: found | not found | not checked}],
+// main: { broken: sha | null }, paused, launch: [{role, id, title, preset (the omp preset its role starts on, when one is configured)}], skipped: [{id, title, why}], notChecked, tiers (with judgeType systemone): [{tier, selector, listed: found | not found | not checked}],
 // source (with one configured): the last sync pass (src/sources.js sourceState) },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, issueStatus, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, publishedWork, readJson, releasedRow, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage } from "./core.js";
+import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, issueStatus, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, presetRefusal, publishedWork, readJson, readOmpModels, releasedRow, resolvePresets, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage } from "./core.js";
 import { runCommand } from "./command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "./sources.js";
@@ -59,6 +59,12 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	const config = loadConfig(root, env);
 	const refused = await trunkRefusal((cmd) => run(cmd, { cwd: root, env }));
 	if (refused) throw new Error(refused);
+	// A configured preset omp doesn't have refuses the loop's start (src/loop.js): the same read of omp's config, no model call.
+	const presets = resolvePresets(config.model);
+	if (Object.values(presets).some(Boolean)) {
+		const why = presetRefusal(await readOmpModels((cmd, o) => run(cmd, { ...o, env }), root), presets, () => "the config");
+		if (why) throw new Error(`The loop would refuse to start: ${why}`);
+	}
 	// Corrupt state throws here and is reported; a missing file reads as empty and is not created.
 	const counters = makeCounters(join(dir, "counters.json"), config.limits), checks = makeChecks(join(dir, "checks.json"));
 	for (const id of pendingClears(dir)) counters.forget(id); // what the loop applies before it admits; nothing written
@@ -135,7 +141,7 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 	if (args.json) {
 		stdout(JSON.stringify({
 			slots, inUse: active.map((r) => ({ role: r.role, id: r.id })), main: { broken: checks.state.broken?.sha ?? null }, paused,
-			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "" })), skipped, notChecked, ...(tiers && { tiers }), ...(source && { source }),
+			launch: launches.map((l) => ({ role: l.role, id: l.id, title: title.get(l.id) ?? "", ...(presets[l.role] && { preset: presets[l.role] }) })), skipped, notChecked, ...(tiers && { tiers }), ...(source && { source }),
 		}));
 	} else {
 		const main = checks.state.broken ? `main fails the check at ${checks.state.broken.sha.slice(0, 8)}` : "main not failing";
@@ -143,7 +149,7 @@ async function report({ args, cwd, env, run, spawn, stdout }) {
 		if (paused) stdout("The running loop is paused (roundhouse --resume resumes it): it launches nothing.");
 		if (source) stdout(`Source: configured (${config.source.command}); ${source.ok === null ? "not synced yet" : `last synced ${new Date(source.at).toISOString()}${source.ok ? "" : `, failing: ${source.error}`}`}. The dry run runs no source command.`);
 		stdout(launches.length ? "Would launch:" : "Would launch nothing.");
-		for (const l of launches) stdout(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}`);
+		for (const l of launches) stdout(`  ${l.role.padEnd(9)} ${l.id}  ${title.get(l.id) ?? ""}${presets[l.role] ? `  (preset ${presets[l.role]})` : ""}`);
 		if (skipped.length) stdout("Skipped:");
 		for (const s of skipped) stdout(`  ${s.id}  ${s.why}`);
 		if (tiers) {

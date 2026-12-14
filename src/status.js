@@ -57,10 +57,11 @@ export function sentBack(records, limit) {
 		sessions: back.slice(0, limit).map((r) => ({ id: r.id, title: r.title ?? null, end: r.end ?? null, model: modelShown(r, { bare: false }) ?? null, message: text(r) })) };
 }
 const cost = (omp) => typeof omp?.cost === "number" ? `$${omp.cost.toFixed(2)}` : "cost unknown";
-// model: the resolved model:effort an omp role ran as, else @role (modelShown); absent: recorded before roundhouse logged
-// models. The routing tier stays in the run record, log.jsonl and --json, not in what a person reads here. A session omp
-// switched to a fallback model on a provider failure shows both (modelShown).
-const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  model ${s}` : ""; };
+// model: the resolved model:effort an omp role ran as, else @role (modelShown), and the omp preset it was started on when
+// one was configured; absent: recorded before roundhouse logged models. The routing tier stays in the run record,
+// log.jsonl and --json, not in what a person reads here. A session omp switched to a fallback model on a provider
+// failure shows both (modelShown).
+const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  model ${s}${r.preset ? ` (preset ${r.preset})` : ""}` : ""; };
 // A running session omp is retrying: its provider is failing, not the agent. One held at its provider's usage limit says
 // when it resumes.
 const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : usageLimitOf(r.reported) !== null ? `  ${usageLimitText(usageLimitOf(r.reported))}` : "");

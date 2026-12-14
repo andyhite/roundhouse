@@ -235,6 +235,39 @@ case("settings: a project's rows map to controls by schema, with its effective v
 	eq((prefs(b) :: any).p.lead, nil, "nor the notice")
 end)
 
+case("settings: Models holds a preset row per role, kept on a routed page that hides the role models; a set one shows its name, and typing one writes model.generatorPreset", function(w)
+	local b = scene(w, nil, "settingsPresets")
+	open(b, w)
+	page(b, ALPHA)
+	local function ids(dir: string): { string }
+		local out = {}
+		for _, s in (prefs(b) :: any).p.sections do
+			if s.id == `models@{dir}` then
+				for _, r in s.rows do
+					table.insert(out, (string.gsub(r.id, "@.*", "")))
+				end
+			end
+		end
+		return out
+	end
+	same(ids(ALPHA), { "model.default", "model.generator", "model.evaluator", "model.judge", "model.generatorPreset", "model.evaluatorPreset", "model.judgeType" }, "an unrouted page: the role models, then the presets")
+	local gen = rows(b)[`model.generatorPreset@{ALPHA}`]
+	same({ gen.label, gen.control.k, gen.control.value, gen.changed }, { "Generator preset", "text", "", false }, "not set")
+	has(gen.hint, "not set: omp's default preset", "its hint says what an unset one means")
+	page(b, BETA)
+	same(ids(BETA), { "model.judge", "model.generatorPreset", "model.evaluatorPreset", "model.judgeType" }, "a routed page keeps the presets: a route picks the model, never the preset")
+	local set = rows(b)[`model.generatorPreset@{BETA}`]
+	same({ set.control.value, set.changed }, { "fast", true }, "rbeta's own preset")
+	b.event({ ev = "activate", id = SETTINGS, item = `model.evaluatorPreset@{BETA}` })
+	for _, ch in { "d", "e", "e", "p" } do
+		b.key(ch, ch)
+	end
+	b.key("enter")
+	w.flush()
+	local sets = configCalls(w, "set")
+	same({ args(sets[1]), sets[1].cwd }, { "config set --project --text model.evaluatorPreset deep", BETA }, "the write, in rbeta's repo")
+end)
+
 case("settings: a switch, a stepper, a choice and a text field each run config set --text in the project's repo, then the rows read again; Reset runs unset", function(w)
 	local b = scene(w)
 	open(b, w)
