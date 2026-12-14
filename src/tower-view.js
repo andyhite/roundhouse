@@ -394,7 +394,8 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   when the text doesn't already say it), a session whose work reached main (with its push outcome), a publication
 //   whose push failed and is still unpushed, an installed update a running loop waits on (once per loop), an issue
 //   waiting on you (named by its title, its id and why below), a loop that failed to start (its error's first line below).
-//   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast.
+//   Each has a key that stays the same while it's true, its repo's dir, and the level, text and sub line of the toast;
+//   quiet: true on a live approval's alert Tern itself announces (seen, never toasted).
 // - toast and seen: toastOf's, given the seen of the answer before (seen: null, the first answer, learns only).
 // - select: selection's: what the block's selection, paging and primary-button rules give each row.
 // - sessions: { [pane]: { project, issue, role, title } } names each session for the window's waiting-agent picks.
@@ -451,7 +452,7 @@ const rowsOf = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "obj
 const TOAST_RANK = { error: 0, warning: 1, info: 2, success: 3 };
 export function toastOf(notices, sections, seen) {
 	const now = Object.fromEntries([...sections.map((s) => [s.dir, true]), ...notices.map((n) => [n.key, true])]);
-	const fresh = (seen ? notices.filter((n) => seen[n.dir] && !seen[n.key]) : []).toSorted((a, b) => (TOAST_RANK[a.level] ?? 2) - (TOAST_RANK[b.level] ?? 2));
+	const fresh = (seen ? notices.filter((n) => !n.quiet && seen[n.dir] && !seen[n.key]) : []).toSorted((a, b) => (TOAST_RANK[a.level] ?? 2) - (TOAST_RANK[b.level] ?? 2));
 	if (!fresh.length) return { toast: null, seen: now };
 	const subs = fresh.map((n) => n.sub).filter(Boolean);
 	return { toast: { level: fresh[0].level, text: fresh.map((n) => n.text).join(" · "), sub: subs.length ? subs.join(" · ") : null }, seen: now };
@@ -650,8 +651,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			}
 		}
 		for (const t of replyable) t.unblock = replyable.length;
+		// a live approval Tern lists as waiting (its own needs-you card and system notification announce it) is quiet: seen,
+		// never toasted, even once it resolves; one with no native coverage (its tab gone, no agent listed) still toasts
+		const native = (e) => e.kind === "approval" && (s?.active ?? []).some((r) => r.id === e.issue && agents[r.tab] === "waiting_input");
 		for (const e of entries.slice(0, ALERTS)) {
-			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "" });
+			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "", ...(native(e) && { quiet: true }) });
 		}
 		// a timeline line per entry (feedRow): its kind's icon and tone, the issue and its title, its time and day
 		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: feedRow(e, `feed ${dir} ${i}`, dir, titles.get(e.issue), now) }));

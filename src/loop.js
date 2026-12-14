@@ -173,20 +173,21 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
 	// on you, or waiting on another session).
 	const feedFile = join(common, "roundhouse", "feed.jsonl");
-	function feed(lines, level) {
+	function feed(lines, level, kind) {
 		if (gone()) return;
 		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
 		const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
 		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waitingOn()].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
 		// Capped: a reader skips a feed line over 64 KiB, and a command's error can be any size.
-		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000) };
+		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000), ...(kind && { kind }) };
 		try { appendFeed(feedFile, entry); } catch {} // bounded, and readable after a torn line (core appendFeed)
 		if (started) saveBoard();
 	}
 	const say = (...lines) => void (lines.length && feed(lines));
 	let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
 	// Notifications go only to the user's notify hook: Tern toasts what the user sees (alerts in the feed, the
-	// board's issues waiting on you).
+	// board's issues waiting on you). kind: the watch's (approval, stuck, provider), kept on the feed entry so the block
+	// can leave a live approval Tern already announces to Tern.
 	function notify(text) {
 		if (gone() || !config.notify) return;
 		const failed = (why) => {
@@ -202,8 +203,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			failed(e.message);
 		}
 	}
-	function alert(text) {
-		feed([text], "alert");
+	function alert(text, kind) {
+		feed([text], "alert", kind);
 		notify(text);
 	}
 	// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
@@ -1232,7 +1233,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				// a check waiting its turn for a verification slot (or a precheck for its own) is waiting, not stuck: the block shows who holds them
 				const inLine = () => [verifyDir(common, config.checks, env), precheckDir(common)].some((dir) => verifyState(dir).waiting.some((w) => w.session === t.session));
 				const kind = a?.kind === "stuck" && inLine() ? null : a?.kind ?? null;
-				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`);
+				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`, kind);
 				t.alerted = kind;
 				overBudget(t);
 				resumeAfterLimit(t, reported);

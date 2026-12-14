@@ -137,7 +137,7 @@
 -- Selecting a blocked run shows in its card why it's blocked and the steps to clear it (clearSteps in src/core.js);
 -- a session the loop's watch alerts about, what the alert says.
 -- A loop's alerts toast once, as error toasts naming the project, like the other notices (towerView's toast: notices
--- new at once share one, at the most severe one's level).
+-- new at once share one, at the most severe one's level), but for a live approval Tern lists as waiting: Tern announces it.
 --
 -- One button on screen is primary (the design guide's rule; primary below): an open overlay's (a confirm modal's too), else
 -- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's

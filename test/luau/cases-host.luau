@@ -482,6 +482,47 @@ case("an answer carrying an info notice and an alert shows one toast at the aler
 	has(w.toasts[1].sub, "t5 · which product name?", "the toast's sub line")
 end)
 
+-- Each fixture in turn, as the watcher answers; returns the toasts each one raised, as "level: text" (none: "").
+local function toastsOver(w: any, watcher: any, names: { string }): { string }
+	local out = {}
+	for _, name in names do
+		local before = #w.toasts
+		w.say(watcher, FIXTURES[name])
+		local t = w.toasts[before + 1]
+		eq(#w.toasts - before, if t then 1 else 0, `toasts for {name}`)
+		table.insert(out, if t then `{t.level}: {t.text}` else "")
+	end
+	return out
+end
+
+case("a live approval Tern announces raises no toast: on a restart, repeated polls, resolution or a covered recurrence; one with no tab listed still does", function(w)
+	local watcher = hostScene(w, { projects = { { path = DIR }, { path = "/r/beta" } } })
+	w.open(5)
+	same(toastsOver(w, watcher, { "live-restart", "live-approval", "live-again", "live-resolved", "live-recurs" }), { "", "", "", "", "" }, "toasts while Tern lists the agent")
+	-- the needs-you count still counts it
+	w.say(watcher, FIXTURES["live-recurs"])
+	has(segments(w), "1 needs you: 1 approval", "the status line")
+	same(toastsOver(w, watcher, { "live-uncovered" }), { "error: alpha: g1 (Fix the widget) is waiting for you to approve write in its tab." }, "the fallback toast")
+end)
+
+case("blocked runs, a failing main, proposals and budget holds in two projects toast once per transition, with no tab", function(w)
+	local watcher = hostScene(w, { projects = { { path = DIR }, { path = "/r/beta" } } })
+	w.open(5)
+	same(toastsOver(w, watcher, { "hold-quiet", "hold-new", "hold-again", "hold-cleared", "hold-recurs" }), {
+		"",
+		"error: alpha: t1 (generator) is blocked: its tab is gone · alpha: main fails the check at abcdef12: t9 is the only work admitted. · beta: The loop is draining: this run spent $1.25 of its $1.00 budget. · beta: Tidy config needs you · beta: Big refactor needs you",
+		"",
+		"",
+		"info: beta: Big refactor needs you",
+	}, "the toasts")
+end)
+
+case("an agent's live question raises no toast; once its session leaves it as a held question, one toast says so", function(w)
+	local watcher = hostScene(w)
+	w.open(5)
+	same(toastsOver(w, watcher, { "ask-quiet", "ask-live", "ask-held" }), { "", "", "info: alpha: Fix the widget needs you" }, "the toasts")
+end)
+
 case("a session start with no Slots panel open runs no dry run; open panels in two blocks run one per loop and key; agents actions that change nothing ask the watcher nothing", function(w)
 	local watcher = hostScene(w)
 	local b1, b2 = w.open(5), w.open(6)

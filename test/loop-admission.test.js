@@ -1246,6 +1246,8 @@ describe("watch", () => {
 		report(fx, file, { state: "waiting_approval", tool: { name: "bash", command: "rm -rf build" } });
 		await watches(fx);
 		expect(alerts(fx)).toEqual(["g1 (Issue one) is waiting for you to approve bash in its tab."]);
+		// tagged, so the block can leave the approval Tern announces natively to Tern
+		expect(readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.level === "alert").kind).toBe("approval");
 		await until(fx, "the approval on the board", (s) => s.active[0]?.alert === "approval");
 		await watches(fx, 2);
 		expect(alerts(fx)).toHaveLength(1);
