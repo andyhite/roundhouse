@@ -400,7 +400,8 @@ tern.block.define("loops", {
 		state.field = editorId(main, "main") or (layer and editorId(layer, "layer"))
 		-- the field is one line (a structured question's Something else…): ↵ sends there, as ⌘↵ does
 		state.oneLine = state.field ~= nil and string.sub(state.field, -10) == ".ask.other"
-		local want = state.field and `{state.sel} {state.field}`
+		-- a Needs you page narrowed to one pane (or widened back) draws the field anew: it takes the focus again
+		local want = state.field and `{state.sel} {state.field}{if state.view == "needs" and H.inboxNarrow(state) then " narrow" else ""}`
 		local held = state.dialog or state.settings
 		if want and want ~= state.focused and not held then
 			cx:frame({ { "focus", state.field } })
@@ -430,6 +431,10 @@ tern.block.define("loops", {
 			openSettings(state, cx) -- the rail's Settings, or window.luau's Roundhouse: Settings in a block open already
 		elseif ev.ev == "change" and ev.id == JUMP and ev.value == "settings" then
 			openSettings(state, cx)
+		elseif ev.ev == "change" and ev.id == H.INBOX_SPLIT then
+			-- the Needs you divider let go: kept for every block (inboxDrag)
+			H.inboxDrag(state, ev.value)
+			cx:render()
 		elseif ev.ev == "edit" and ev.id == state.field and state.sel and not state.sending[state.sel] then
 			-- Native editing: Tern's selection typed or deleted over, or the caret placed by a click. An edit
 			-- computed against another text than the draft (len) is stale: dropped.
@@ -934,6 +939,10 @@ tern.block.define("loops", {
 		if key.alt and (key.name == "up" or key.name == "down") and nudge(state, if key.name == "down" then 1 else -1) then
 			return true
 		end
+		-- ⌥←/⌥→ move Needs you's divider, a draft being typed included (its caret stays)
+		if key.alt and (key.name == "left" or key.name == "right") and H.inboxResize(state, cx, if key.name == "right" then 1 else -1) then
+			return true
+		end
 		-- While an issue waiting on you, or a session whose answer field shows, is selected, typing edits
 		-- its draft; keys the draft doesn't take (↑/↓) fall through to the row actions.
 		local sel = state.sel
@@ -961,10 +970,10 @@ tern.block.define("loops", {
 				return false
 			end
 		end
-		-- Esc closes the session or issue sheet (the selection goes); where nothing above took it, it gives the rail the keys (it
-		-- no longer goes back: the rail is the way to any page)
+		-- Esc closes the session or issue sheet (the selection goes), and a narrow Needs you's item (the list again); where
+		-- nothing above took it, it gives the rail the keys (it no longer goes back: the rail is the way to any page)
 		if key.name == "escape" then
-			if sheetTarget(state) or Issues.picked(state) then
+			if sheetTarget(state) or Issues.picked(state) or (state.view == "needs" and state.sel and H.inboxNarrow(state)) then
 				state.sel = nil
 			else
 				state.railFocus = true

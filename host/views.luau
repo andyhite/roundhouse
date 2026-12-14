@@ -35,6 +35,65 @@ local PROJECT_LIST = H.PROJECT_LIST
 local CARDS = H.CARDS
 local here = H.here
 local target = H.target
+local blocks = H.blocks
+local RAIL_COLS = H.RAIL_COLS
+local SCALE = H.SCALE
+
+-- The Needs you inbox's divider: the list's share of its split (the item's the rest), kept in tern.kv INBOX_KV for every
+-- block, so it outlives polls, a reload and a block closed and opened again. A drag's `change` sets it (Tern holds the
+-- split's `min` there); ⌥←/⌥→ move it INBOX_STEP (inboxResize), clamped so each side keeps INBOX_MIN cells, its handle
+-- drawn held (`active`) for HELD_MS after the last. A page narrower than both sides (inboxNarrow) shows one pane: the
+-- list, or with an item selected the item under Back (Esc too); widening it again draws the split at the share kept.
+local INBOX_KV = "inbox-split"
+local INBOX_MIN = { 20, 36 }
+local INBOX_PAD = 6 -- the panes' padding and the divider, in cells
+local INBOX_STEP = 0.05
+local HELD_MS = 1200 * SCALE
+local inboxShared: number? = nil -- kv's share, read once
+local function inboxShare(): number
+	if inboxShared == nil then
+		local ok, v = pcall(tern.kv.get, INBOX_KV)
+		inboxShared = if ok and type(v) == "number" and v > 0 and v < 1 then v else 0.36
+	end
+	return inboxShared :: number
+end
+local function setInboxShare(v: number)
+	inboxShared = math.floor(v * 10000 + 0.5) / 10000
+	pcall(tern.kv.set, INBOX_KV, inboxShared) -- a kv that can't be written keeps it for this run only
+end
+-- The page's width in cells: the block's, less the rail's (its least or its default share) beside it.
+local function inboxCols(state: any): number
+	local cols = state.cols or RAIL_COLS
+	return if cols >= RAIL_COLS then cols - math.max(22, math.floor(cols * 0.2)) else cols
+end
+local function inboxNarrow(state: any): boolean
+	return inboxCols(state) < INBOX_MIN[1] + INBOX_MIN[2] + INBOX_PAD
+end
+-- ⌥←/⌥→ in Needs you while its split shows: the divider one INBOX_STEP toward dir (-1 left, 1 right), each side kept
+-- usable. False elsewhere.
+local function inboxResize(state: any, cx: any, dir: number): boolean
+	if state.view ~= "needs" or not state.data or inboxNarrow(state) then
+		return false
+	end
+	local w, half = inboxCols(state), INBOX_PAD / 2
+	setInboxShare(math.clamp(inboxShare() + dir * INBOX_STEP, (INBOX_MIN[1] + half) / w, 1 - (INBOX_MIN[2] + half) / w))
+	local n = (state.inboxHeld or 0) + 1
+	state.inboxHeld = n
+	tern.timer(HELD_MS, function()
+		if blocks[cx] and state.inboxHeld == n then
+			state.inboxHeld = nil
+			cx:render()
+		end
+	end)
+	return true
+end
+-- A drag's release: every pane's share as drawn, the list's first.
+local function inboxDrag(state: any, value: any)
+	if type(value) == "table" and type(value[1]) == "number" and value[1] > 0 and value[1] < 1 then
+		setInboxShare(value[1])
+		state.inboxHeld = nil
+	end
+end
 
 -- An issue's Attempts table in the selected row's card (towerView's history part with rows): oldest first, its
 -- Total last. A card too narrow for all six hides #, then Ran, then Started, then Role; Outcome and Cost stay.
@@ -81,6 +140,8 @@ local function hint(state: any): any
 		add(keys.pages)
 	elseif state.view == "feed" and keys.more and #feedRows(state) > state.data.feed.size then
 		add(keys.more)
+	elseif state.view == "needs" and keys.divider and not inboxNarrow(state) then
+		add(keys.divider)
 	end
 	if not field and #spans > 0 then
 		add(keys.back)
@@ -548,10 +609,13 @@ end
 
 -- The Needs you page (the Overview's, and a project's tab): the inbox, a split of the list of what needs you (towerView's
 -- row items: icon and tone by kind, the title, project · issue · reason, the age; the filter's only) and the selected
--- one beside it (inboxDetail), each pane scrolling on its own. A project's tab heads it with its count and the filter (the
+-- one beside it (inboxDetail), each pane scrolling on its own, the divider where the user left it (inboxShare). A page
+-- too narrow for both (inboxNarrow) shows one pane under the same ids: the list, or the selected item under Back. A
+-- project's tab heads it with its count and the filter (the
 -- Overview's page has them in its head). A click selects an item, a double-click also shows its tab, a right-click
 -- offers towerView's menu for it (as a Sessions row's); an unknown row is disabled, its reason its tooltip.
-local INBOX = PAGE .. ".needs.split.items.list"
+local INBOX_SPLIT = PAGE .. ".needs.split"
+local INBOX = INBOX_SPLIT .. ".items.list"
 local function inboxView(state: any): any
 	local rows, items, pickedRow = inboxRows(state), {}, nil
 	for _, r in rows do
@@ -577,10 +641,21 @@ local function inboxView(state: any): any
 			tern.ui.text(tern.ui.span(state.data.inbox[state.scope].meta, "muted")), inboxFilter(state),
 		}))
 	end
-	table.insert(nodes, tern.ui.node("split", { key = "split", grow = 1, sizes = { 0.36, 0.64 }, min = { "20ch", "36ch" } }, {
-		tern.ui.node("scroll", { key = "items" }, { list }),
-		tern.ui.node("scroll", { key = "answer" }, { detail }),
-	}))
+	local items, answer = tern.ui.node("scroll", { key = "items" }, { list }), tern.ui.node("scroll", { key = "answer" }, { detail })
+	if not inboxNarrow(state) then
+		local share = inboxShare()
+		table.insert(nodes, tern.ui.node("split", { key = "split", grow = 1, sizes = { share, 1 - share }, min = { `{INBOX_MIN[1]}ch`, `{INBOX_MIN[2]}ch` },
+			active = if state.inboxHeld then 0 else nil }, { items, answer }))
+	elseif pickedRow then
+		-- Back (and Esc) drops the selection: the list again, the item's draft kept
+		answer = tern.ui.node("scroll", { key = "answer" }, {
+			tern.ui.node("row", { key = "back" }, { tern.ui.button("Back", { key = "back", variant = "quiet", keys = { "esc" }, actions = { click = "sheet-close" } }) }),
+			detail,
+		})
+		table.insert(nodes, tern.ui.node("split", { key = "split", grow = 1 }, { answer }))
+	else
+		table.insert(nodes, tern.ui.node("split", { key = "split", grow = 1 }, { items }))
+	end
 	-- gap: a project's tab's count and filter bar stands clear of the inbox's frame under it
 	return tern.ui.node("col", { key = "needs", grow = 1, gap = "sm" }, nodes)
 end
@@ -880,6 +955,10 @@ H.menuLabel = menuLabel
 H.sessionsView = sessionsView
 H.inboxFilter = inboxFilter
 H.INBOX = INBOX
+H.INBOX_SPLIT = INBOX_SPLIT
+H.inboxNarrow = inboxNarrow
+H.inboxResize = inboxResize
+H.inboxDrag = inboxDrag
 H.inboxView = inboxView
 H.feedView = feedView
 H.projectButtons = projectButtons

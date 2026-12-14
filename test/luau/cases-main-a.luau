@@ -2044,7 +2044,7 @@ case("selecting an issue waiting on you shows its question and a reply field, fo
 		end
 	end
 	yes(focused and string.sub(b.state.field, -5) == "reply", "the field is focused")
-	eq(bar(b), "⌘↵ reply Esc closes", "with the field open the bar names its keys only")
+	eq(bar(b), "⌘↵ reply Esc closes ⌥←→ divider", "with the field open the bar names its keys and the divider's")
 	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the main region's")
 	local polls = #watcher.writes
 	b.key("enter", nil, { meta = true })

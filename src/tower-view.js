@@ -387,7 +387,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   hint the block puts after ↑↓ on a parent row. board: { [dir]: a Board card's: ↑↓ within its column, ←→ the next
 //   column's, e, i, its loop's keys, ⇥ views }.
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; more: the Feed's
-//   (←→ fewer or more), while it has more entries than a page; back: Esc's
+//   (←→ fewer or more), while it has more entries than a page; divider: Needs you's (⌥←→), while its split shows; back: Esc's
 //   on the page, to the rail; rail: { all | [dir]: the keys while the rail holds them: ↑↓ move, ↵ page, then the loop keys of
 //   that entry's page (a project's own loop, the Overview's only running one) and, for a project, ⇥ views }.
 // - notices: what raises a toast once: an alert in a loop's feed (first, as an error; its sub the issue's title
@@ -1167,7 +1167,7 @@ function hintKeys(sections, dock, targets, tabs) {
 	// page), ↵ back to the page, then the keys of the loop its entry's page acts on: a project's own, the Overview's only one
 	const railLead = [{ key: "↑↓", what: "move" }, { key: "↵", what: "page" }];
 	const rail = { all: [...railLead, ...only], ...Object.fromEntries(sections.map((s) => [s.dir, [...railLead, ...loopKeys(s), ...views]])) };
-	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "reply" }, { key: "Esc", what: "closes" }], proposal: [{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }], rows, issues, board, fold: { key: "←→", what: "close / open" }, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, back: { key: "Esc", what: "rail" }, rail };
+	return { none: [...(any ? [{ key: "↑↓", what: "select" }] : []), ...only, ...views], scoped, field: [{ key: "⌘↵", what: "reply" }, { key: "Esc", what: "closes" }], proposal: [{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }], rows, issues, board, fold: { key: "←→", what: "close / open" }, pages: { key: "←→", what: "pages" }, more: { key: "←→", what: "more" }, divider: { key: "⌥←→", what: "divider" }, back: { key: "Esc", what: "rail" }, rail };
 }
 
 // A running loop's buttons. Stop asks first, in a modal: how many sessions run (lead), then its choices, Stop now first

@@ -14,7 +14,8 @@
 --   its state, needs you, slot meter, main, queue, check time and running sessions as agent rows; see projectsView). Needs
 --   you's page: the inbox (inboxView), its head its count and filter (All, Questions, Proposals, Approvals: towerView's
 --   inbox), then every project's questions, proposals, waiting agents, alerts and blocked runs (and a project that
---   can't be read, as unknown) in a list beside the selected item, answered in place. ↵ on a selected card, a click on its
+--   can't be read, as unknown) in a list beside the selected item, answered in place (the divider a drag or ⌥←/⌥→ moves, kept
+--   in kv for every block; a page too narrow for both shows the list, or the selected item under Back). ↵ on a selected card, a click on its
 --   summary or a session row, or Open in its menu opens a project's page (as do its rail entry, the block's project
 --   argument, or window.luau's Go to project):
 --   its name, state badge, path and freshness, its own buttons at the right, its stats strip (towerView's section page),

@@ -606,6 +606,32 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 	shot("tight-bar");
 	seen.push(...barFaults(full).map((c) => `tight bar: ${c}`));
 	expect(segs().some((x) => x.text.endsWith("today") || x.text === "spend unknown")).toBe(true);
+	// a block too narrow for Needs you's list beside its item: the list alone, then the item a click selects alone under
+	// Back, then Esc back to the list; each shot, none clipped
+	ctl("resize", "400", "800");
+	await showView("Needs you");
+	const labels = () => within(regions().main, "sf-item-label");
+	// the item selected at the narrow width is still selected: alone under Back, which Esc leaves for the list
+	await until("Needs you's list alone at 400 px", () => {
+		if (regions().answer) ctl("key", "Escape");
+		ctl("wait", "300");
+		return !regions().answer && labels().length > 0;
+	}, 10_000);
+	shot("tight-needs-you");
+	seen.push(...clipped().map((c) => `tight-needs-you: ${c}`));
+	await until("its question alone under Back at 400 px", () => {
+		const { answer } = regions();
+		if (answer && textOf(answer).includes("Back") && textOf(answer).includes("Reply")) return true;
+		const hit = labels().find((n) => n.text?.trim() === "Name the command");
+		if (hit) ctl("click", String(hit.rect[0] + hit.rect[2] / 2), String(hit.rect[1] + hit.rect[3] / 2));
+		ctl("wait", "300");
+		return false;
+	}, 10_000);
+	expect(labels()).toEqual([]);
+	shot("tight-needs-you-question");
+	seen.push(...clipped().map((c) => `tight-needs-you-question: ${c}`));
+	ctl("key", "Escape");
+	await until("the list again after Esc", () => (ctl("wait", "200"), !regions().answer && labels().length > 0), 5_000);
 	expect(seen).toEqual([]);
 }, 120_000);
 

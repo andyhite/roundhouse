@@ -892,6 +892,162 @@ case("views: a project's Needs you tab is its own inbox: its count, its filter a
 	same(needIds(b, PSI), {}, "psi's")
 end)
 
+-- ---------------------------------------------------------------- the inbox's divider and a narrow inbox
+
+local SPLIT = "main.frame.page.needs.split"
+-- The inbox's split as drawn: its sizes (4 places, the list's first), its panes' keys and its held handle.
+local function inboxSplit(b: any): ({ string }, { string }, number?)
+	local s = find(b.view().main, "split", "split")
+	yes(s, "the inbox's split")
+	local sizes, panes = {}, {}
+	for _, x in s.p.sizes or {} do
+		table.insert(sizes, string.format("%.4f", x))
+	end
+	for _, c in s.c do
+		table.insert(panes, c.p.key)
+	end
+	return sizes, panes, s.p.active
+end
+local function keyHints(b: any): string
+	local seg = find(b.view().dock, "seg", "keys")
+	return if seg then fake.text(seg.p.hovercard) else ""
+end
+local function alt(b: any, name: string): boolean?
+	return b.key(name, nil, { alt = true })
+end
+
+case("views: Needs you's divider moves by a drag and by ⌥←/⌥→, clamped to both sides' least, and is kept in kv for every block", function(w)
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	local sizes, panes, held = inboxSplit(b)
+	same(sizes, { "0.3600", "0.6400" }, "the default split")
+	same(panes, { "items", "answer" }, "the list beside the item")
+	same(find(b.view().main, "split", "split").p.min, { "20ch", "36ch" }, "each side's least")
+	eq(held, nil, "no handle held")
+	has(keyHints(b), "divider", "the key hint")
+	-- a drag let go: its shares kept; one cancelled sends nothing, and another split's or a malformed change moves nothing
+	b.event({ ev = "change", id = SPLIT, value = { 0.5, 0.5 } })
+	same((inboxSplit(b)), { "0.5000", "0.5000" }, "after the drag")
+	eq(w.kv.get("inbox-split"), 0.5, "kept in kv")
+	b.event({ ev = "change", id = "main.frame", value = { 0.3, 0.7 } })
+	b.event({ ev = "change", id = SPLIT, value = "0.1" })
+	b.event({ ev = "change", id = SPLIT, value = { 0, 1 } })
+	same((inboxSplit(b)), { "0.5000", "0.5000" }, "the rail's drag, a malformed and an empty share")
+	-- ⌥→ moves it a step, its handle held until a while after the last
+	eq(alt(b, "right"), true, "⌥→ taken")
+	sizes, panes, held = inboxSplit(b)
+	same(sizes, { "0.5500", "0.4500" }, "after ⌥→")
+	eq(held, 0, "its handle held")
+	w.advance(1199)
+	eq(select(3, inboxSplit(b)), 0, "held still")
+	w.advance(1)
+	eq(select(3, inboxSplit(b)), nil, "let go")
+	-- clamped: the list keeps 20 cells and the item 36 (and the panes' padding) of the page's 112 beside the rail
+	for _ = 1, 20 do
+		alt(b, "left")
+	end
+	same((inboxSplit(b)), { "0.2054", "0.7946" }, "⌥← as far as it goes")
+	for _ = 1, 20 do
+		alt(b, "right")
+	end
+	same((inboxSplit(b)), { "0.6518", "0.3482" }, "⌥→ as far as it goes")
+	eq(w.kv.get("inbox-split"), 0.6518, "kv follows the keys")
+	-- another view's ⌥→ isn't the divider's
+	tab(b, "projects")
+	eq(alt(b, "right"), false, "⌥→ in Projects")
+	eq(w.kv.get("inbox-split"), 0.6518, "kv")
+end)
+
+case("views: a block opened with a kept divider draws it there", function(w)
+	w.kv.set("inbox-split", 0.42)
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	same((inboxSplit(b)), { "0.4200", "0.5800" }, "the kept share")
+end)
+
+case("views: a share in kv that isn't one draws the default split", function(w)
+	w.kv.set("inbox-split", "wide")
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	same((inboxSplit(b)), { "0.3600", "0.6400" }, "the default")
+end)
+
+case("views: a narrow Needs you shows the list, then the item under Back; a resize while typing keeps the draft, its caret and the focus, and widening restores the split", function(w)
+	local b = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	b.event({ ev = "change", id = SPLIT, value = { 0.45, 0.55 } })
+	b.cx.cols = 60
+	local sizes, panes = inboxSplit(b)
+	same(panes, { "items" }, "narrow, nothing selected: the list alone")
+	same(sizes, {}, "one pane: no shares")
+	lacks(keyHints(b), "divider", "no divider to move")
+	selectItem(b, ask(KAPPA, "p1"))
+	same(select(2, inboxSplit(b)), { "answer" }, "an item selected: the item alone")
+	yes(act(b, "back"), "its Back")
+	has(b.text("main"), "Keep the old flag?", "p1's detail")
+	typeText(b, "Drop it")
+	b.key("left")
+	eq(alt(b, "left"), true, "⌥← taken by the draft's caret, no divider showing")
+	eq(editor(b).p.cursor, 5, "the caret, two back")
+	local field = "main.frame.page.needs.split.answer.detail.reply"
+	-- widened while typing: the split at its kept share, the draft, its caret and the focus where they were
+	b.cx.cols = 140
+	sizes, panes = inboxSplit(b)
+	same(panes, { "items", "answer" }, "wide again: the list beside the item")
+	same(sizes, { "0.4500", "0.5500" }, "at the share kept")
+	eq(selectedItem(b), ask(KAPPA, "p1"), "p1 still selected")
+	eq(editor(b).p.text, "Drop it", "the draft")
+	eq(editor(b).p.cursor, 5, "its caret")
+	same(w.frames[#w.frames].ops, { { "focus", field } }, "the field takes the focus again")
+	-- ⌥→ while typing moves the divider, not the caret, and types nothing
+	eq(alt(b, "right"), true, "⌥→ taken")
+	same((inboxSplit(b)), { "0.5000", "0.5000" }, "the divider")
+	eq(editor(b).p.text, "Drop it", "the draft after ⌥→")
+	eq(editor(b).p.cursor, 5, "its caret after ⌥→")
+	typeText(b, "!")
+	eq(editor(b).p.text, "Drop !it", "typing goes on at the caret")
+	-- narrowed again: Esc (or Back) is the list, the draft kept for when the item is selected again
+	b.cx.cols = 60
+	same(select(2, inboxSplit(b)), { "answer" }, "narrow: the item")
+	same(w.frames[#w.frames].ops, { { "focus", field } }, "the focus again")
+	b.key("escape")
+	same(select(2, inboxSplit(b)), { "items" }, "Esc: the list")
+	eq(selectedItem(b), nil, "nothing selected")
+	selectItem(b, ask(KAPPA, "p1"))
+	eq(editor(b).p.text, "Drop !it", "the draft kept")
+	b.press("main", "back")
+	same(select(2, inboxSplit(b)), { "items" }, "Back: the list")
+	-- ↑/↓ in the list open the item they select, and traverse items from there
+	b.key("down")
+	same(select(2, inboxSplit(b)), { "answer" }, "↓ opens the first item")
+	local first = b.state.sel
+	yes(first, "an item selected")
+	b.key("down")
+	yes(b.state.sel and b.state.sel ~= first, "↓ again: the next item")
+end)
+
+case("views: a narrow Needs you's failed reply keeps its draft and error across a resize; an item a poll drops is the list again", function(w)
+	local b, watcher = scene(w, { { path = KAPPA } }, "views_questions")
+	tab(b, "needs")
+	b.cx.cols = 60
+	selectItem(b, ask(KAPPA, "p1"))
+	typeText(b, "Drop it")
+	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
+	ran(lastCall(w), { "reply", "p1", "-m", "Drop it" }, KAPPA, "the reply", 30000)
+	answer(w, lastCall(w), 1, "", "kata: the server is offline")
+	has(b.text("main"), "the server is offline", "the failure")
+	eq(editor(b).p.text, "Drop it", "the draft kept")
+	b.cx.cols = 140
+	has(b.text("main"), "the server is offline", "the failure, wide")
+	eq(editor(b).p.text, "Drop it", "the draft, wide")
+	b.cx.cols = 60
+	has(b.text("main"), "the server is offline", "the failure, narrow again")
+	-- the next poll no longer lists p1: the selection goes and the list shows
+	w.say(watcher, FIXTURES.views_inbox)
+	eq(b.state.sel, nil, "p1's selection dropped")
+	same(select(2, inboxSplit(b)), { "items" }, "the list")
+end)
+
 case("views: an approval shows what is asked and its actions as a session's card does", function(w)
 	local b = scene(w, { { path = OMEGA }, { path = PSI } }, "views_inbox")
 	b.event({ ev = "select", id = "main.frame.rail.places", item = "main.frame.rail.places.needs" })
