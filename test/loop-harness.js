@@ -171,7 +171,7 @@ async function agent(fx, block, cwd, command) {
 		if (Number(env.ROUNDHOUSE_ASK_TIMEOUT) > 0) {
 			const report = (state) => {
 				const at = new Date(fx.clock.now()).toISOString();
-				writeFileSync(env.ROUNDHOUSE_STATE, JSON.stringify({ state, since: at, activity: at, tool: state === "waiting_input" ? { name: "ask", since: at } : null }));
+				writeFileSync(env.ROUNDHOUSE_STATE, JSON.stringify({ state, since: at, activity: at, tool: state === "waiting_input" ? { name: "ask", since: at } : null, ...(state === "waiting_input" && { ask: { id: `ask-${id}`, since: at } }) }));
 			};
 			const end = fx.clock.now() + JSON.parse(readFileSync(argv[argv.indexOf("--config") + 1], "utf8")).ask.timeout * 1000;
 			report("waiting_input");
