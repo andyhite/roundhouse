@@ -4,7 +4,9 @@
 //   at, body } | null, reason: { at, body } | null, ask, proposal? }], why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
 //   and reason roundhouse's newer comment beside it, a loop escalation's (core questionOf); ask, the question's structured
 //   form when it has one (work.question, core storedQuestion): { decision, options: [{ answer, consequence }],
-//   recommended, why, context }, else null; proposal, only when one is pending: { files, diff, branch, by, at }; source,
+//   recommended, why, context }, else null; proposal, only when one is pending: { files, diff (its patch's first 1500 lines or 64 KiB, cut at a line), branch, by, at,
+//   commit (the handoff's), digest (the whole patch's sha256, null when the file holds no patch text), path (the stored file), bytes, lines (the whole
+//   patch's), truncated (diff is not all of it), stats: [{ path, from, status, binary, adds, dels }] for every file, src/patch.js }; source,
 //   only on a tracker ticket's mirror (labels source, src/sources.js): its source.key.
 // roundhouse reply <id> [--budget <usd>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
 //   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then answers it (core answerWrites):
@@ -20,6 +22,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "./command.js";
 import { answerWrites, bounded, commands, issueStatus, loggedSpend, lockOwner, loopRunning, normalizeShow, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, statusUnderHold, storedQuestion, waitsOnYou } from "./core.js";
+import { previewPatch } from "./patch.js";
 import { dropsChild } from "./sources.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
@@ -68,7 +71,12 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			try { names = common ? readdirSync(proposalsDir(common)) : []; } catch {} // none proposed yet
 			for (const n of names.filter((n) => n.endsWith(".json"))) {
 				const p = readJsonSafe(join(proposalsDir(common), n), null);
-				if (p?.id && typeof p.patch === "string") proposals.set(p.id, { files: p.files ?? [], diff: p.patch, branch: p.branch ?? null, by: p.by ?? null, at: p.at ?? null });
+				if (!p?.id) continue;
+				// the patch as the block shows it: its text bounded, its sha256 (what approve --patch checks), every file's stats; a proposal with
+				// no patch text is still listed (digest null), so the block says so rather than hiding it
+				const text = typeof p.patch === "string" ? p.patch : "", v = previewPatch(text);
+				proposals.set(p.id, { files: p.files ?? [], diff: v.diff, branch: p.branch ?? null, by: p.by ?? null, at: p.at ?? null, commit: p.commit ?? null, digest: text.trim() ? v.digest : null,
+					path: join(proposalsDir(common), n), bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats });
 			}
 			const withProposal = (e) => (proposals.has(e.id) ? { ...e, proposal: proposals.get(e.id) } : e);
 			const asked = issues.map(async (i) => {

@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { ago, BOARD, dur, homePath, homeText, inLine, landedOf, LIFE_AT, LIFECYCLE, MAIN_CHECK, median, mins, modelShown, outcomeOf, parseHandoff, PUSH_RETRY, repoPrefix, reportedText, retry, STATUSES, stepLook, tally, usage, usageLimitOf, usd, verifyHeld, verifyTime } from "./core.js";
+import { patchSections } from "./patch.js";
 
 const OUTCOME_TONE = { closed: "success", approved: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
 // A finished session's row badge: a handed-off one reads as done like a landed one, the rest as OUTCOME_TONE.
@@ -358,8 +359,10 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   question and from: an issue waiting on you's question (null: none asked) and who asked how long ago; ask: its
 //   structured form (roundhouse waiting's ask: decision, options, recommended, why, context; the row's reason is its
 //   decision) else null; said: roundhouse's comment after it (a loop escalation's why) else null,
-//   proposal: { files, diff, branch, by, when (how long ago, bare) } for an issue with a pending proposal (the inbox shows
-//   the files and the diff, with Approve and Reject; absent otherwise), plan: a tracker ticket's mirror's key (roundhouse
+//   proposal: for an issue with a pending proposal (the inbox shows its facts and one diff per file, with Approve and Reject; absent
+//   otherwise) proposalOf's { files, branch, by, when (how long ago, bare), commit, digest (the patch's sha256: what Approve and Reject pass
+//   as --patch; null when no patch text is stored), path and shown (the stored file, shown with ~), patch (digest and commit in one line, null
+//   with neither), parts, notice, full }, plan: a tracker ticket's mirror's key (roundhouse
 //   waiting's `source`: Plan with agent runs `roundhouse plan <id>`; absent otherwise), unblock: on a question there is
 //   to reply to (not a proposal alone, not a mirror), how many its project has (Unblock with agent, Walk me through all N),
 //   inbox (a target its Needs you row shows under Questions or Proposals): its answer controls (inboxAnswer),
@@ -666,7 +669,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 				need(key, 0, id, p ? NEED.proposal : NEED.question, dir, name, { id: i.id, title: i.title }, ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), at,
 					{ meta: [name, who, ago(now, at) && `${p && !question ? "proposed" : "asked"} ${ago(now, at)}`].filter(Boolean).join(" · "), author: who, body: question });
 				targets[id] = { dir, id: i.id, pane: null, evidence: evidenceAt(repo, i.id), evidenceShown: homePath(evidenceAt(repo, i.id)), hasEvidence: Boolean(repo.evidence?.(i.id)), ...(mirror ? { plan: mirror } : {}),
-					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: { files: p.files, diff: p.diff, branch: p.branch ?? null, by: p.by ?? null, when: ago(now, Date.parse(p.at), { bare: true }) } } : {}),
+					asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: proposalOf(p, i.id, now) } : {}),
 					detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 						facts: [["Project", [{ t: name }]], ...(mirror ? [["Ticket", [{ t: mirror, s: "mono" }]]] : []), ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 							...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
@@ -1378,10 +1381,34 @@ const MERGING_TIP = "Roundhouse follows this pull request until it merges; nothi
 const ALERT_WHY = { approval: "wants approval for a tool in its tab", stuck: "looks stuck: no activity from its agent for a while", provider: "its model provider keeps failing: omp has retried it for a while" };
 // A session's state cell while the loop's watch alerts about it.
 const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
+// A pending proposal (roundhouse waiting's, src/reply.js) as the inbox draws it: { files, branch, by, when, commit, digest, path,
+// shown, patch, full (the preview is cut: the block offers the stored file), notice ({ tone, text } what the preview leaves out or
+// why nothing can be approved, else null), parts: one per file of the patch, cut or not: { path, from, label (added, deleted,
+// modified, renamed from X, with binary), adds, dels (null for a binary file), text (its diff; null for a binary file or one past
+// the cut), note (under it: why there is no text, or that the preview ends in it, else null) } }.
+const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
+function proposalOf(p, id, now) {
+	const sections = patchSections(p.diff), stats = Array.isArray(p.stats) ? p.stats : sections.map(({ text, ...s }) => s);
+	const digest = typeof p.digest === "string" && p.digest ? p.digest : null, truncated = p.truncated === true;
+	const parts = stats.map((s, i) => {
+		const text = sections[i]?.text ?? null, last = truncated && i === sections.length - 1;
+		return { path: s.path, from: s.from ?? null, label: [s.status === "renamed" ? `renamed from ${s.from}` : s.status ?? "modified", s.binary ? "binary" : null].filter(Boolean).join(" · "),
+			adds: s.binary ? null : s.adds ?? 0, dels: s.binary ? null : s.dels ?? 0, text: s.binary ? null : text,
+			note: s.binary ? "Binary file: git printed no text for it, so there is nothing to preview; its bytes are in the stored proposal." : text === null ? "Past the preview's cut: not shown here." : last ? "The preview ends inside this file." : null };
+	});
+	const shown = homePath(p.path ?? ""), shownLines = p.diff.split("\n").length - 1;
+	const notice = !digest ? { tone: "error", text: `${shown || "The stored proposal"} holds no patch text: there is nothing to review and Approve is off. Reject it with a reason, or have the session propose again.` }
+		: truncated ? { tone: "warning", text: `Showing the first ${shownLines} of ${p.lines ?? "?"} lines (${kb(Buffer.byteLength(p.diff))} of ${kb(p.bytes ?? 0)}). Approve applies the whole patch, not only this part. The full patch: \`roundhouse approve ${id} --show\`, or the stored proposal.` }
+		: null;
+	return { files: p.files, branch: p.branch ?? null, by: p.by ?? null, when: ago(now, Date.parse(p.at), { bare: true }), commit: p.commit ?? null, digest, path: p.path ?? null, shown,
+		patch: [digest && `sha256 ${digest.slice(0, 12)}`, p.commit && `commit ${String(p.commit).slice(0, 9)}`].filter(Boolean).join(" · ") || null, full: truncated && Boolean(p.path), notice, parts };
+}
+
 // The answer controls the inbox draws under a question or proposal (target t, its row's item):
 // - buttons, in order: { key, act (its click is `<act>=<row id>`), label, variant (danger or default), primary (the
 //   one the block makes primary while its primary rule gives the inbox its send), keys (its shortcut, else null), needs
-//   (its tooltip, disabled, while what it sends is blank: Reject's reason, Reply's reply; null: never disabled) }.
+//   (its tooltip, disabled, while what it sends is blank: Reject's reason, Reply's reply; null: never disabled), off (only on
+//   Approve of a proposal with no patch text: its tooltip, disabled whatever is typed) }.
 // - placeholder: the reply field's; null for a structured question, whose own form takes the answer.
 // - empty: the line shown in place of what was asked when nothing was; null when there is something to show.
 // - keys: which of towerView's key hints its open field takes: proposal (⌘↵ approves) for a proposal alone, else field.
@@ -1389,7 +1416,7 @@ function inboxAnswer(t, item) {
 	const p = t.proposal ?? null, q = t.ask ?? null, decideOnly = Boolean(p && !t.question);
 	const buttons = [
 		...(p ? [{ key: "reject", act: "reject", label: "Reject", variant: "danger", primary: false, keys: null, needs: "Type the reason first" },
-			{ key: "approve", act: "approve", label: "Approve", variant: "default", primary: decideOnly, keys: decideOnly ? ["cmd", "enter"] : null, needs: null }] : []),
+			{ key: "approve", act: "approve", label: "Approve", variant: "default", primary: decideOnly, keys: decideOnly ? ["cmd", "enter"] : null, needs: null, ...(p.digest ? {} : { off: "There is no patch to apply" }) }] : []),
 		...(!q && (t.question || !p) ? [{ key: "reply", act: "send", label: "Reply", variant: "default", primary: true, keys: ["cmd", "enter"], needs: "Type a reply first" }] : []),
 	];
 	return { buttons, placeholder: q ? null : decideOnly ? `Reason for rejecting ${t.id}'s proposal` : t.pane ? `Answer ${t.id}'s agent` : `Reply to ${t.id}`,

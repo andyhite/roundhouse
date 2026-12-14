@@ -1,6 +1,7 @@
 // The tower answers (towerView, src/tower-view.js) the views cases draw: what `roundhouse tower --watch` prints for each scene.
 // The inputs are the repos' reads (status, waiting, feed); every answer is computed, never written by hand.
 import { towerView } from "../../src/tower-view.js";
+import { patchDigest, previewPatch } from "../../src/patch.js";
 
 const NOW = 1_800_000_000_000;
 const iso = (agoMs) => new Date(NOW - agoMs).toISOString();
@@ -53,11 +54,35 @@ const al1 = view([alarm([a1]), kvs], al0.seen);
 const al2 = view([alarm([a1]), kvs], al1.seen);
 const al3 = view([alarm([a2, a1]), kvs], al2.seen);
 
-// ── Proposals: three issues with a pending change to AGENTS.md
+// ── Proposals: three issues with a pending change to AGENTS.md. A proposal is what `roundhouse waiting` lists (src/reply.js):
+// its patch bounded, its digest and stats; `limit` is the bound a case wants to hit.
 const patch = "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+new line\n";
-const proposals = view([{
+const patchB = patch.replace("+new line", "+another line");
+const proposal = (dir, id, text, over = {}, limit) => {
+	const v = previewPatch(text, limit);
+	return { files: ["AGENTS.md"], diff: v.diff, branch: `roundhouse/${id}`, by: "generator", at: iso(4 * MIN), commit: "0123456789abcdef", digest: v.digest, path: `${dir}/.git/roundhouse/proposals/${id}.json`,
+		bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats, ...over };
+};
+const sigmaProposals = (a1Patch) => view([{
 	dir: "/r/sigma", name: "sigma", listed: true, last: null, error: null, feed: [], status: status({ slots: 1 }),
-	waiting: ["a1", "r1", "f1"].map((id) => ({ id, title: `Change ${id}`, question: null, ask: null, reason: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: `roundhouse/${id}`, by: "generator", at: iso(4 * MIN) } })),
+	waiting: ["a1", "r1", "f1"].map((id) => ({ id, title: `Change ${id}`, question: null, ask: null, reason: null, proposal: proposal("/r/sigma", id, id === "a1" ? a1Patch : patch) })),
+}]);
+const proposals = sigmaProposals(patch);
+
+// A patch of every kind of file, one past the preview's cut, and one with no patch text
+const added = "diff --git a/.omp/x.md b/.omp/x.md\nnew file mode 100644\n--- /dev/null\n+++ b/.omp/x.md\n@@ -0,0 +1,2 @@\n+a\n+b\n";
+const deleted = "diff --git a/.omp/y.md b/.omp/y.md\ndeleted file mode 100644\n--- a/.omp/y.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";
+const renamed = "diff --git a/.omp/old.md b/.omp/new.md\nsimilarity index 100%\nrename from .omp/old.md\nrename to .omp/new.md\n";
+const binary = "diff --git a/.omp/img.png b/.omp/img.png\nindex 1..2 100644\nBinary files a/.omp/img.png and b/.omp/img.png differ\n";
+const many = patch + added + deleted + renamed + binary;
+const huge = `diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1,2000 @@\n same\n${Array.from({ length: 1999 }, (_, i) => `+line ${i}`).join("\n")}\n${added}`;
+const patches = view([{
+	dir: "/r/sigma", name: "sigma", listed: true, last: null, error: null, feed: [], status: status({ slots: 1 }),
+	waiting: [
+		{ id: "m1", title: "Change m1", question: null, ask: null, reason: null, proposal: proposal("/r/sigma", "m1", many, { files: ["AGENTS.md", ".omp/x.md", ".omp/y.md", ".omp/new.md", ".omp/img.png"] }) },
+		{ id: "o1", title: "Change o1", question: null, ask: null, reason: null, proposal: proposal("/r/sigma", "o1", huge, { files: ["AGENTS.md", ".omp/x.md"] }) },
+		{ id: "u1", title: "Change u1", question: null, ask: null, reason: null, proposal: { files: ["AGENTS.md"], diff: "", branch: "roundhouse/u1", by: "generator", at: iso(4 * MIN), commit: null, digest: null, path: "/r/sigma/.git/roundhouse/proposals/u1.json", bytes: 0, lines: 0, truncated: false, stats: [] } },
+	],
 }]);
 
 // ── Questions: q1 in the fixed shape with roundhouse's escalation after it, p1 free prose
@@ -91,7 +116,7 @@ const inbox = view([{
 	waiting: [
 		{ id: "q1", title: "Name the command", question: { author: "generator", at: iso(6 * MIN), body: `Decision: ${q.decision} …` }, ask: q, reason: null },
 		{ id: "p1", title: "Old prose question", question: { author: "evaluator", at: iso(3 * MIN), body: "Keep the old flag?" }, ask: null, reason: null },
-		{ id: "a1", title: "Change a1", question: null, ask: null, reason: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/a1", by: "generator", at: iso(11 * MIN) } },
+		{ id: "a1", title: "Change a1", question: null, ask: null, reason: null, proposal: proposal("/r/omega", "a1", patch, { at: iso(11 * MIN) }) },
 	],
 }, {
 	dir: "/r/psi", name: "psi", listed: true, last: null, error: null, feed: [], status: status({ slots: 1 }),
@@ -124,6 +149,9 @@ export function fixtures() {
 		views_alarm_again: json(al2),
 		views_alarm_a2: json(al3),
 		views_proposals: json(proposals),
+		views_proposals_replaced: json(sigmaProposals(patchB)),
+		views_patches: json(patches),
+		views_digests: json({ a: patchDigest(patch), b: patchDigest(patchB), many: patchDigest(many), huge: patchDigest(huge) }),
 		views_questions: json(questions),
 		views_inbox: json(inbox),
 		views_unblock: json(unblock),

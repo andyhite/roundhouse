@@ -257,7 +257,8 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 			body: "Move the lexer into **its own module**, with its tests.\n\n```sh\nbun test test/lexer.test.js\n```", comments: [{ author: "generator", body: "Plan: move `lex()` and its helpers, then the callers.", created_at: at }] },
 		gk: { short_id: "gk", title: "Name the token kinds", status: "open", labels: [], priority: 2, created_at: at, updated_at: at, metadata: { "work.status": "ready" }, child_counts: { open: 0, total: 0 }, parent: { short_id: "kid", status: "open" } },
 	} }));
-	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\n", branch: "roundhouse/p1", by: "generator", at });
+	// two files, the second added: the proposal's card draws one diff each, under its path and what happened to it
+	a.put("proposals/p1.json", { id: "p1", files: ["AGENTS.md", ".omp/notes.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-`bun test` must pass.\n+`bun test` must pass before handoff.\ndiff --git a/.omp/notes.md b/.omp/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/.omp/notes.md\n@@ -0,0 +1,2 @@\n+# Notes\n+Run the check once per handoff.\n", commit: "0123456789abcdef", branch: "roundhouse/p1", by: "generator", at });
 	setProjects(a.dir, g.dir);
 	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
 	const tabsBefore = ctl("state").tabs.length;

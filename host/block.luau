@@ -696,6 +696,8 @@ tern.block.define("loops", {
 			send(state, cx, ev.value)
 		elseif ev.ev == "action" and (ev.act == "approve" or ev.act == "reject") and type(ev.value) == "string" then
 			decide(state, cx, ev.value, ev.act == "reject")
+		elseif ev.ev == "action" and ev.act == "open-patch" and type(ev.value) == "string" then
+			H.openPatch(state, cx, ev.value)
 		elseif ev.ev == "action" and ev.act == "ctl" and type(ev.value) == "string" then
 			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
 			if act and dir then

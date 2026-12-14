@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSy
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { homePath, localTime, mins, toolHash } from "../src/core.js";
+import { patchDigest } from "../src/patch.js";
 import { fitCell, inertMarkdown, SIDEBAR_ROWS, towerView } from "../src/tower-view.js";
 import { main as nextMain } from "../src/next.js";
 import { main as towerMain } from "../src/tower.js";
@@ -439,12 +440,13 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 		{ id: `ask ${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"],
 			item: { kind: "proposal", filter: "proposals", icon: "file-code", tone: "accent", label: "Issue p1", detail: "alpha · p1 · proposes a change to AGENTS.md", value: "5m", issue: "p1", meta: "alpha · generator · proposed 5m ago", author: "generator", body: null } },
 	]);
-	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "roundhouse/p1", by: "generator", when: "5m" } });
+	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], branch: "roundhouse/p1", by: "generator", when: "5m", digest: patchDigest(patch), notice: null, full: false,
+		parts: [{ path: "AGENTS.md", label: "modified", adds: 1, dels: 1, text: patch, note: null }] } });
 	expect(v.targets[`ask ${a.dir}#p1`]).not.toHaveProperty("unblock"); // a proposal alone is approved, not replied to: no agent for it
 	expect(v.targets[`ask ${a.dir}#h1`].unblock).toBe(1);
 	expect(v.targets[`ask ${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
 	// an issue that also asks keeps its question beside the proposal
-	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], diff: patch } });
+	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], parts: [{ path: "AGENTS.md", text: patch }] } });
 	expect(v.keys.proposal).toEqual([{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }]);
 	// the inbox's answer controls on each target: a proposal alone is decided (Approve primary, ⌘↵; Reject needs a reason),
 	// one that also asks is replied to (Reply primary, Approve without a key)

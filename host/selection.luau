@@ -269,16 +269,23 @@ local function send(state: any, cx: BlockCx, key: string)
 end
 
 -- Approve (reject false) or Reject (the draft is the reason) of the proposed change an issue waits on, `roundhouse approve`
--- in its repo. An error shows under the item and keeps it (and the draft); a success toasts the command's message and
--- hides the item as a sent reply does. key: the waiting row's id.
+-- in its repo, naming the patch that is shown (--patch <sha256>: a proposal replaced since is refused by the command, the
+-- item and the draft kept). Approve of a proposal with no patch text does nothing. An error shows under the item and keeps
+-- it (and the draft); a success toasts the command's message and hides the item as a sent reply does. key: the waiting row's id.
 local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
 	local reason = trim(state.drafts[key] or "")
-	if not dir or not id or not state.data or state.sending[key] or (reject and reason == "") then
+	local proposal = state.data and state.data.targets[key] and state.data.targets[key].proposal
+	if not dir or not id or not proposal or state.sending[key] or (reject and reason == "") or (not reject and not proposal.digest) then
 		return
 	end
 	state.sending[key], state.failed[key] = true, nil
-	roundhouse(if reject then { "approve", id, "--reject", "-m", reason } else { "approve", id }, dir, 60000, function(r)
+	local args = if reject then { "approve", id, "--reject", "-m", reason } else { "approve", id }
+	if proposal.digest then
+		table.insert(args, "--patch")
+		table.insert(args, proposal.digest)
+	end
+	roundhouse(args, dir, 60000, function(r)
 		state.sending[key] = nil
 		H.pollNow()
 		if r.status == 0 then
@@ -294,6 +301,14 @@ local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 			cx:render()
 		end
 	end)
+end
+
+-- Open stored proposal: the file that holds a cut preview's whole patch, with the OS's opener.
+local function openPatch(state: any, cx: BlockCx, key: string)
+	local proposal = state.data and state.data.targets[key] and state.data.targets[key].proposal
+	if proposal and proposal.path then
+		Issues.opener(cx, proposal.path, "Can't open the stored proposal")
+	end
 end
 
 -- Runs a control of the loop in dir; one at a time per loop. Restart, once its `--stop --now` detached the loop, keeps
@@ -956,6 +971,7 @@ H.answerField = answerField
 H.replyText = replyText
 H.send = send
 H.decide = decide
+H.openPatch = openPatch
 H.control = control
 H.press = press
 H.confirmOverlay = confirmOverlay

@@ -11,6 +11,10 @@
 //   proposal's files field, are what the commit message and the summary list.
 //   Not pushed: the next roundhouse merge pushes main.
 // roundhouse approve <id> --reject -m <why>: comments the reason on the issue, records the rejection and drops the proposal.
+// Either takes --patch <sha256>, the patch the human reviewed (roundhouse waiting's proposal.digest): a proposal whose
+// patch has changed since (a session proposed again) is refused, changing nothing and keeping it, so what is applied or
+// dropped is only what was shown.
+// roundhouse approve <id> --show: prints the stored patch whole, as the block's truncated preview offers; changes nothing.
 // Both are the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything (the bash
 // guard, core bashRefusal, refuses it typed). Not a sandbox: it catches honest mistakes.
 // Each decision is appended to .git/roundhouse/approvals.jsonl: { at, id, decision: approved | rejected, by (kata
@@ -22,8 +26,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runCommand } from "./command.js";
 import { GUARDED, guardedPath, kataProject, normalizeShow, proposalsDir, readJson } from "./core.js";
+import { patchDigest } from "./patch.js";
 
-const usage = "usage: roundhouse approve <id> [--now] | roundhouse approve <id> --reject -m <why>";
+const usage = "usage: roundhouse approve <id> [--now] [--patch <sha256>] | roundhouse approve <id> --reject -m <why> [--patch <sha256>] | roundhouse approve <id> --show";
 const FAILED = Symbol("failed");
 
 // The hunk of patch that git reported failing ("patch failed: <file>:<line>", line being the hunk's old start), as its
@@ -93,9 +98,18 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	let tmp = null;
 	try {
 		const [, id, ...rest] = argv;
-		const reject = rest[0] === "--reject";
-		if (!id || id.startsWith("-") || !(reject ? rest.length === 3 && rest[1] === "-m" : rest.length === 0 || (rest.length === 1 && rest[0] === "--now"))) fail(usage, 2);
-		if (reject && !rest[2].trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
+		let reject = false, now = false, show = false, why = null, expect = null, bad = false;
+		for (let i = 0; i < rest.length; i++) {
+			const a = rest[i];
+			if (a === "--reject") reject = true;
+			else if (a === "--now") now = true;
+			else if (a === "--show") show = true;
+			else if (a === "-m" && i + 1 < rest.length) why = rest[++i];
+			else if (a === "--patch" && i + 1 < rest.length) expect = rest[++i];
+			else bad = true;
+		}
+		if (!id || id.startsWith("-") || bad || (show && (reject || now || why !== null || expect !== null)) || (reject ? now || why === null : why !== null)) fail(usage, 2);
+		if (reject && !why.trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
 		if (processEnv.ROUNDHOUSE_MANAGED === "1") fail("roundhouse approve is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
 		// git apply reads a patch's paths from where it runs: from a subfolder it would skip the root's files and exit 0.
 		cwd = await must(["git", "rev-parse", "--show-toplevel"]);
@@ -103,16 +117,21 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const file = join(proposalsDir(common), `${id}.json`);
 		let p;
 		try { p = readJson(file); } catch { fail(`${file} is not readable JSON. Nothing changed.`); }
-		if (!p?.patch) fail(`No proposal pending for ${id}. Nothing changed.`);
+		// a proposal file with no patch text (the block lists it, Approve off) can still be rejected, to clear it
+		if (!p?.patch && !(reject && p?.id)) fail(`No proposal pending for ${id}. Nothing changed.`);
+		if (show) { stdout(p.patch.replace(/\n$/, "")); return 0; }
+		const digest = p.patch ? patchDigest(p.patch) : null;
+		if (expect !== null && expect !== digest) fail(`${id}'s proposal changed since the patch you reviewed (sha256 ${expect.slice(0, 12)}, now ${digest?.slice(0, 12) ?? "none"}): nothing changed and the proposal is kept. Review the new patch, then try again.`);
 		const { actor: by } = await kata("whoami");
-		const record = (r) => appendFileSync(join(common, "roundhouse", "approvals.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), id, by, files: p.files, branch: p.branch, ...r })}\n`);
+		const proposed = p.files ?? [];
+		const record = (r) => appendFileSync(join(common, "roundhouse", "approvals.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), id, by, files: proposed, branch: p.branch, ...r })}\n`);
 
 		if (reject) {
-			const why = rest[2].trim();
-			await must(["kata", "comment", id, "-m", `Rejected the proposed change to ${p.files.join(", ")}: ${why}`]);
-			record({ decision: "rejected", reason: why });
+			const reason = why.trim();
+			await must(["kata", "comment", id, "-m", `Rejected the proposed change to ${proposed.join(", ")}: ${reason}`]);
+			record({ decision: "rejected", reason });
 			rmSync(file, { force: true });
-			stdout(`Rejected ${id}'s proposal (${p.files.join(", ")}): commented the reason on ${id} and dropped it.`);
+			stdout(`Rejected ${id}'s proposal (${proposed.join(", ")}): commented the reason on ${id} and dropped it.`);
 			return 0;
 		}
 
@@ -124,7 +143,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const files = patchPaths(await must(["git", "apply", "--numstat", "-z", patchFile]), p.patch);
 		const outside = files.filter((f) => !guardedPath(f, platform));
 		if (!files.length || outside.length) fail(`${id}'s proposal changes ${outside.length ? `${outside.join(", ")}, not a guarded path (${GUARDED.join(", ")})` : "no file"}: approve applies only changes to guarded files. Nothing changed and the proposal is kept: reject it (--reject -m <why>) and ask for a new one.`);
-		if (rest[0] !== "--now") {
+		if (!now) {
 			const branch = p.branch, git = (...args) => run(["git", ...args], { cwd, env });
 			const has = branch && !(await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code;
 			const landed = has
@@ -136,7 +155,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		// The commit shape a session's commits have (prompts/roundhouse-next.md): Conventional Commits, the issue in the
 		// Refs trailer, named with the kata project the main checkout is bound to.
 		const project = kataProject(dirname(common));
-		const message = `chore: apply the approved change to ${files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${rest[0] === "--now" ? " before the branch was in main (--now)" : ""}.\n\nRefs: ${project ? `${project}#` : ""}${id}`;
+		const message = `chore: apply the approved change to ${files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${now ? " before the branch was in main (--now)" : ""}.\n\nRefs: ${project ? `${project}#` : ""}${id}`;
 		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: `roundhouse approve ${id}`, stage: async (index, base) => {
 			const applied = await run(["git", "apply", "--cached", patchFile], index);
 			if (applied.code) {
@@ -146,7 +165,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			}
 		} });
 		if (moved.code) fail(`couldn't move main to the approved commit (${moved.err || moved.out}). Main and the proposal are untouched; run it again.`);
-		record({ decision: "approved", files, commit, now: rest[0] === "--now" });
+		record({ decision: "approved", files, commit, now });
 		rmSync(file, { force: true });
 		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${files.join(", ")}); recorded in ${join(common, "roundhouse", "approvals.jsonl")}. Not pushed: the next roundhouse merge pushes main.`);
 		return 0;

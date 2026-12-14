@@ -521,7 +521,8 @@ end
 -- inert, its code running nothing); what roundhouse said after it, muted. A structured question (towerView's ask) is a
 -- `questions` of its options (one click picks one; its consequence under it, the recommended one marked) with a Something
 -- else… field, the draft, and its own submit is Reply; any other question a reply field. A proposal adds its files,
--- branch and author, its diff, and a reason field (Reject's). Under them, the error of a failed send, then the answer's
+-- branch, author and patch id, what the preview leaves out (a cut one offers the stored proposal), one card per file of the
+-- patch (towerView's proposal parts: path, what happened to it, +/− counts) over its native diff, and a reason field (Reject's). Under them, the error of a failed send, then the answer's
 -- actions (towerView's target inbox: which, their labels and which is primary, the field's placeholder and the line when
 -- nothing was asked); this adds only each one's disabled, while what it sends is blank.
 -- Anything else (an alert, a blocked run) is its card as Sessions shows it.
@@ -588,12 +589,39 @@ local function inboxDetail(state: any, row: any): any
 		if p.when and p.when ~= "" then
 			by ..= ` · {p.when} ago`
 		end
-		table.insert(nodes, tern.ui.kv({
+		local facts = {
 			{ { tern.ui.span("Files") }, files },
 			{ { tern.ui.span("Branch") }, { tern.ui.span(p.branch or "unknown", if p.branch then "code" else "muted") } },
 			{ { tern.ui.span("By") }, { tern.ui.span(by) } },
-		}))
-		table.insert(nodes, tern.ui.card({ tern.ui.span(table.concat(p.files, ", "), "path") }, { tern.ui.node("diff", { key = "diff", text = p.diff, path = p.files[1] }) }, { key = "diff" }))
+		}
+		if p.patch then
+			table.insert(facts, { { tern.ui.span("Patch") }, { tern.ui.span(p.patch, "code") } })
+		end
+		table.insert(nodes, tern.ui.kv(facts))
+		-- what the preview leaves out (cut, or no patch at all); a cut one offers the stored proposal
+		if p.notice then
+			local notice = { tern.ui.text(tern.ui.span(p.notice.text, p.notice.tone)) }
+			if p.full then
+				table.insert(notice, tern.ui.button("Open stored proposal", { key = "open-patch", variant = "quiet", icon = "file-code", actions = { click = `open-patch={key}` } }))
+			end
+			table.insert(nodes, tern.ui.node("row", { key = "patch-notice", gap = "sm", align = "center" }, notice))
+		end
+		-- one card per file of the patch: its path, what happened to it and its counts over its own native diff
+		for i, part in p.parts do
+			local head = { tern.ui.span(part.path, "path"), tern.ui.span(" · " .. part.label, "muted") }
+			if part.adds then
+				table.insert(head, tern.ui.span(`  +{part.adds}`, "success"))
+				table.insert(head, tern.ui.span(` −{part.dels}`, "error"))
+			end
+			local body = {}
+			if part.text then
+				table.insert(body, tern.ui.node("diff", { key = "diff", text = part.text, path = part.path }))
+			end
+			if part.note then
+				table.insert(body, tern.ui.text(tern.ui.span(part.note, "muted")))
+			end
+			table.insert(nodes, tern.ui.card(head, body, { key = `patch{i}` }))
+		end
 	end
 	if inbox.placeholder then
 		table.insert(nodes, tern.ui.node("editor", { key = "reply", text = draft, cursor = state.cursors[key] or u16(draft), maxLines = 8, placeholder = inbox.placeholder }))
@@ -607,7 +635,7 @@ local function inboxDetail(state: any, row: any): any
 		-- Reply sends replyText (a structured question's pick too); Reject, the reason typed
 		local blank = trim(if b.act == "send" then replyText(state, t, key) else draft) == ""
 		table.insert(acts, tern.ui.button(b.label, { key = b.key, variant = if b.primary and lead then "primary" else b.variant, busy = busy, keys = b.keys,
-			disabled = if b.needs and blank then b.needs else nil, actions = { click = `{b.act}={key}` } }))
+			disabled = if b.off then b.off elseif b.needs and blank then b.needs else nil, actions = { click = `{b.act}={key}` } }))
 	end
 	if #acts > 0 then
 		table.insert(nodes, tern.ui.node("row", { key = "acts", gap = "sm", justify = "end" }, acts))

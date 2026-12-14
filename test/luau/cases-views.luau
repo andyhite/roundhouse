@@ -660,6 +660,22 @@ end)
 -- ---------------------------------------------------------------- a proposed change: Approve and Reject
 
 local SIGMA = "/r/sigma"
+-- the sha256 of each fixture patch: what Approve and Reject pass as --patch, the one shown
+local DIGESTS = decode(FIXTURES.views_digests)
+
+-- Every node of `kind` under node, in order.
+local function allOfKind(node: any, kind: string, out: { any }?): { any }
+	local found = out or {}
+	if type(node) == "table" then
+		if node.k == kind then
+			table.insert(found, node)
+		end
+		for _, c in (if type(node.c) == "table" then node.c else {}) do
+			allOfKind(c, kind, found)
+		end
+	end
+	return found
+end
 local function ask(dir: string, id: string): string
 	return `ask {dir}#{id}`
 end
@@ -687,7 +703,7 @@ case("views: a proposal is a Needs you item beside its files, branch, author and
 	b.click((act(b, "reject") :: any).actions.click) -- a click that gets through anyway runs nothing
 	eq(#w.callsWith("approve"), 0, "approve runs for a disabled Reject")
 	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
-	ran(lastCall(w), { "approve", "a1" }, SIGMA, "⌘↵'s Approve", 60000)
+	ran(lastCall(w), { "approve", "a1", "--patch", DIGESTS.a }, SIGMA, "⌘↵'s Approve", 60000)
 	eq(#w.callsWith("reply"), 0, "reply runs for ⌘↵")
 	answer(w, lastCall(w), 0, "Applied a1's proposal\n")
 end)
@@ -698,7 +714,7 @@ case("views: Approve runs roundhouse approve with the issue id, the item goes an
 	selectItem(b, ask(SIGMA, "a1"))
 	local before = #watcher.writes
 	b.press("main", "approve")
-	ran(lastCall(w), { "approve", "a1" }, SIGMA, "Approve", 60000)
+	ran(lastCall(w), { "approve", "a1", "--patch", DIGESTS.a }, SIGMA, "Approve", 60000)
 	eq((act(b, "approve") :: any).busy, true, "Approve while it runs")
 	answer(w, lastCall(w), 0, "Applied a1's proposal\n")
 	same(needIds(b, SIGMA), { ask(SIGMA, "r1"), ask(SIGMA, "f1") }, "the items once a1 is approved")
@@ -710,7 +726,7 @@ case("views: Approve runs roundhouse approve with the issue id, the item goes an
 	eq(editor(b).p.text, "Too broad", "the typed reason")
 	eq((act(b, "reject") :: any).disabled, nil, "Reject with a reason")
 	b.press("main", "reject")
-	ran(lastCall(w), { "approve", "r1", "--reject", "-m", "Too broad" }, SIGMA, "Reject", 60000)
+	ran(lastCall(w), { "approve", "r1", "--reject", "-m", "Too broad", "--patch", DIGESTS.a }, SIGMA, "Reject", 60000)
 	answer(w, lastCall(w), 0, "Rejected r1\n")
 	same(needIds(b, SIGMA), { ask(SIGMA, "f1") }, "the items once r1 is rejected")
 	eq(selectedItem(b), ask(SIGMA, "f1"), "the last item, selected")
@@ -722,7 +738,7 @@ case("views: a failed approve shows its message under the item, keeps it and can
 	tab(b, "needs")
 	selectItem(b, ask(SIGMA, "f1"))
 	b.press("main", "approve")
-	ran(lastCall(w), { "approve", "f1" }, SIGMA, "Approve", 60000)
+	ran(lastCall(w), { "approve", "f1", "--patch", DIGESTS.a }, SIGMA, "Approve", 60000)
 	answer(w, lastCall(w), 1, "", "f1's proposal doesn't apply to main (abc123): AGENTS.md, hunk @@ -1 +1 @@")
 	local main = b.text("main")
 	has(main, "doesn't apply to main (abc123)", "the failure")
@@ -731,11 +747,101 @@ case("views: a failed approve shows its message under the item, keeps it and can
 	eq(selectedItem(b), ask(SIGMA, "f1"), "f1 still selected")
 	eq((act(b, "approve") :: any).busy, false, "Approve after the failure")
 	b.press("main", "approve")
-	ran(lastCall(w), { "approve", "f1" }, SIGMA, "Approve again", 60000)
+	ran(lastCall(w), { "approve", "f1", "--patch", DIGESTS.a }, SIGMA, "Approve again", 60000)
 	answer(w, lastCall(w), 0, "Applied f1's proposal\n")
 	eq(table.find(needIds(b, SIGMA), ask(SIGMA, "f1")), nil, "f1's item once it's approved")
 	eq(selectedItem(b), ask(SIGMA, "r1"), "the item before it, selected: f1 was the last")
 	eq(#w.callsWith("approve"), 2, "approve runs")
+end)
+
+case("views: a patch of several files is one card per file under its facts: path, what happened to it, +/− counts over its own diff, a binary file as a note, and its patch id", function(w)
+	local b = scene(w, { { path = SIGMA } }, "views_patches")
+	tab(b, "needs")
+	selectItem(b, ask(SIGMA, "m1"))
+	local main = b.text("main")
+	for _, t in { "AGENTS.md, .omp/x.md, .omp/y.md, .omp/new.md, .omp/img.png", "roundhouse/m1", "generator · 4m ago", "sha256 " .. string.sub(DIGESTS.many, 1, 12), "commit 012345678" } do
+		has(main, t, "m1's facts")
+	end
+	for _, t in { " · modified", " · added", " · deleted", " · renamed from .omp/old.md", " · modified · binary", "  +2", " −1", "Binary file: git printed no text for it" } do
+		has(main, t, "m1's cards")
+	end
+	local diffs = allOfKind(b.view().main, "diff")
+	same({ #diffs, diffs[1].p.path, diffs[2].p.path, diffs[3].p.path, diffs[4].p.path }, { 4, "AGENTS.md", ".omp/x.md", ".omp/y.md", ".omp/new.md" }, "a diff per file with text, the binary one has none")
+	eq(diffs[2].p.text, "diff --git a/.omp/x.md b/.omp/x.md\nnew file mode 100644\n--- /dev/null\n+++ b/.omp/x.md\n@@ -0,0 +1,2 @@\n+a\n+b\n", "the added file's own diff")
+	lacks(main, "Showing the first", "a cut notice for a whole patch")
+	eq(find(b.view().main, "button", "open-patch"), nil, "Open stored proposal for a whole patch")
+	eq(#w.callsWith("approve"), 0, "approve runs for a render")
+	b.press("main", "approve")
+	ran(lastCall(w), { "approve", "m1", "--patch", DIGESTS.many }, SIGMA, "Approve", 60000)
+	answer(w, lastCall(w), 0, "Applied m1's proposal\n")
+end)
+
+case("views: an oversized patch shows its first lines, says how much of it, that Approve applies all of it and where the rest is; the files past the cut are named without text and Open stored proposal opens the stored file", function(w)
+	local b = scene(w, { { path = SIGMA } }, "views_patches")
+	tab(b, "needs")
+	selectItem(b, ask(SIGMA, "o1"))
+	local main = b.text("main")
+	for _, t in { "Showing the first 1500 of 2011 lines", "Approve applies the whole patch, not only this part", "roundhouse approve o1 --show", " · modified", "  +1999", " · added", "Past the preview's cut: not shown here.", "The preview ends inside this file." } do
+		has(main, t, "o1's disclosure")
+	end
+	local diffs = allOfKind(b.view().main, "diff")
+	eq(#diffs, 1, "diffs drawn: only what the preview holds")
+	eq(select(2, string.gsub(diffs[1].p.text, "\n", "")), 1500, "the lines of the shown diff")
+	b.press("main", "open-patch")
+	same(w.callsWith("open")[1].argv, { "open", "/r/sigma/.git/roundhouse/proposals/o1.json" }, "the opener on the stored proposal")
+	eq(#w.callsWith("approve"), 0, "approve runs for opening it")
+	answer(w, w.callsWith("open")[1], 0)
+	-- the cut does not stop Approve, which names the whole patch's digest
+	b.press("main", "approve")
+	ran(lastCall(w), { "approve", "o1", "--patch", DIGESTS.huge }, SIGMA, "Approve", 60000)
+	answer(w, lastCall(w), 0, "Applied o1's proposal\n")
+end)
+
+case("views: a proposal with no patch text says so, Approve is disabled and runs nothing (⌘↵ too), and Reject runs with its reason and no --patch", function(w)
+	local b = scene(w, { { path = SIGMA } }, "views_patches")
+	tab(b, "needs")
+	selectItem(b, ask(SIGMA, "u1"))
+	has(b.text("main"), "holds no patch text: there is nothing to review and Approve is off", "u1's notice")
+	eq(#allOfKind(b.view().main, "diff"), 0, "diffs drawn")
+	eq((act(b, "approve") :: any).disabled, "There is no patch to apply", "Approve's tooltip")
+	b.click((act(b, "approve") :: any).actions.click) -- a click that gets through anyway runs nothing
+	eq(b.key("enter", nil, { meta = true }), true, "⌘↵ taken")
+	eq(#w.callsWith("approve"), 0, "approve runs with no patch")
+	typeText(b, "stale")
+	b.press("main", "reject")
+	ran(lastCall(w), { "approve", "u1", "--reject", "-m", "stale" }, SIGMA, "Reject", 60000)
+	answer(w, lastCall(w), 0, "Rejected u1\n")
+end)
+
+case("views: a proposal replaced mid-review: Approve names the patch that was shown, the refusal shows under the item with the reason typed and the item kept, and the new patch is shown and approved under its own digest", function(w)
+	local b, watcher = scene(w, { { path = SIGMA } }, "views_proposals")
+	tab(b, "needs")
+	selectItem(b, ask(SIGMA, "a1"))
+	typeText(b, "Too broad")
+	b.press("main", "approve")
+	ran(lastCall(w), { "approve", "a1", "--patch", DIGESTS.a }, SIGMA, "Approve", 60000)
+	-- the session proposed again before the block heard of it: the command refuses
+	answer(w, lastCall(w), 1, "", "a1's proposal changed since the patch you reviewed (sha256 aaaaaaaaaaaa, now bbbbbbbbbbbb): nothing changed and the proposal is kept.")
+	has(b.text("main"), "a1's proposal changed since the patch you reviewed", "the refusal")
+	eq(selectedItem(b), ask(SIGMA, "a1"), "a1 still selected")
+	eq(editor(b).p.text, "Too broad", "the reason's draft kept")
+	eq((act(b, "approve") :: any).busy, false, "Approve after the refusal")
+	-- the answer after it: the new patch replaces the old one in the diff
+	w.say(watcher, FIXTURES.views_proposals_replaced)
+	eq(ofKind(b.view().main, "diff").p.text, "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+another line\n", "the diff now shown")
+	eq(editor(b).p.text, "Too broad", "the reason's draft kept through the new answer")
+	b.press("main", "approve")
+	ran(lastCall(w), { "approve", "a1", "--patch", DIGESTS.b }, SIGMA, "Approve the new patch", 60000)
+	answer(w, lastCall(w), 0, "Applied a1's proposal\n")
+	eq(table.find(needIds(b, SIGMA), ask(SIGMA, "a1")), nil, "a1's item once it's approved")
+	-- a failed Reject keeps its draft too
+	selectItem(b, ask(SIGMA, "r1"))
+	typeText(b, "No thanks")
+	b.press("main", "reject")
+	ran(lastCall(w), { "approve", "r1", "--reject", "-m", "No thanks", "--patch", DIGESTS.a }, SIGMA, "Reject", 60000)
+	answer(w, lastCall(w), 1, "", "kata: down")
+	eq(editor(b).p.text, "No thanks", "the rejection's reason kept after its failure")
+	yes(table.find(needIds(b, SIGMA), ask(SIGMA, "r1")), "r1's item after the failure")
 end)
 
 -- ---------------------------------------------------------------- a question: options and replies

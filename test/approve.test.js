@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { cli, fixture } from "./loop-harness.js";
 import { cleanup, concurrent as test, setKata } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
+import { patchDigest } from "../src/patch.js";
 
 afterAll(() => cleanup());
 
@@ -40,12 +41,13 @@ async function proposed() {
 
 describe("roundhouse waiting with a proposal", () => {
 	test("an issue with a pending proposal is listed with its files and diff, beside the questions; without one the output is as before", async () => {
-		const { fx, file, patch } = await proposed();
+		const { fx, file, patch, tip } = await proposed();
 		setKata(fx, (s) => { s.issues.h1 = { short_id: "h1", title: "Question", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-03T00:00:00Z", metadata: { "work.attention": "needs-human", "work.attention_msg": "pick a name" }, comments: [] }; });
 		const r = await cli(fx, ["waiting"]);
 		expect(r.code).toBe(0);
 		expect(JSON.parse(r.out)).toEqual([
-			{ id: "g1", title: "Issue one", why: "proposes a change to AGENTS.md: roundhouse approve g1 applies it to main, --reject -m <why> drops it", question: null, reason: null, ask: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "g1-work", by: "generator", at: "2026-01-02T00:00:00.000Z" } },
+			{ id: "g1", title: "Issue one", why: "proposes a change to AGENTS.md: roundhouse approve g1 applies it to main, --reject -m <why> drops it", question: null, reason: null, ask: null, proposal: { files: ["AGENTS.md"], diff: patch, branch: "g1-work", by: "generator", at: "2026-01-02T00:00:00.000Z",
+				commit: tip, digest: patchDigest(patch), path: file, bytes: Buffer.byteLength(patch), lines: patch.split("\n").length - 1, truncated: false, stats: [{ path: "AGENTS.md", from: null, status: "modified", binary: false, adds: 1, dels: 0 }] } },
 			{ id: "h1", title: "Question", why: "pick a name", question: null, reason: null, ask: null },
 		]);
 		expect(JSON.parse(r.out)[0].proposal.diff).toContain("+- roundhouse approve <id>");
@@ -56,6 +58,19 @@ describe("roundhouse waiting with a proposal", () => {
 		// gone: as before
 		rmSync(file);
 		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toEqual([{ id: "g1", title: "Issue one", why: "which wording?", question: null, reason: null, ask: null }, { id: "h1", title: "Question", why: "pick a name", question: null, reason: null, ask: null }]);
+	});
+
+	test("an oversized patch is listed cut at a line with its whole size and every file's stats; a proposal file with no patch text is listed with digest null", async () => {
+		const { fx, file } = await proposed();
+		const big = `diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1,3000 @@\n ${"x".repeat(10)}\n${Array.from({ length: 2999 }, (_, i) => `+line ${i}`).join("\n")}\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\n`;
+		writeFileSync(file, JSON.stringify({ id: "g1", branch: "g1-work", by: "generator", at: "2026-01-02T00:00:00.000Z", files: ["AGENTS.md", "new.txt"], patch: big }));
+		const proposal = JSON.parse((await cli(fx, ["waiting"])).out)[0].proposal;
+		expect(proposal).toMatchObject({ truncated: true, bytes: Buffer.byteLength(big), lines: big.split("\n").length - 1, digest: patchDigest(big) });
+		expect(proposal.diff.split("\n").length - 1).toBe(1500);
+		expect(big.startsWith(proposal.diff)).toBe(true);
+		expect(proposal.stats).toEqual([{ path: "AGENTS.md", from: null, status: "modified", binary: false, adds: 2999, dels: 0 }, { path: "new.txt", from: null, status: "added", binary: false, adds: 1, dels: 0 }]);
+		writeFileSync(file, JSON.stringify({ id: "g1", branch: "g1-work", files: ["AGENTS.md"] }));
+		expect(JSON.parse((await cli(fx, ["waiting"])).out)[0].proposal).toMatchObject({ diff: "", digest: null, truncated: false, stats: [] });
 	});
 });
 
@@ -223,6 +238,40 @@ describe("roundhouse approve", () => {
 		expect(p.records()).toMatchObject([{ decision: "approved", files: [".omp/x.md", ".roundhouse.json", "AGENTS.md"] }]);
 	});
 
+	test("--patch applies or rejects only the patch it names: after the session proposed again it refuses, changing nothing and keeping the proposal; --show prints the stored patch and changes nothing", async () => {
+		const { fx, file, patch, main, records, before } = await proposed();
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		const shown = patchDigest(patch);
+		const next = patch.replace("+- roundhouse approve <id>", "+- roundhouse approve <id> --patch");
+		writeFileSync(file, JSON.stringify({ ...stored, patch: next }));
+		for (const args of [["approve", "g1", "--now", "--patch", shown], ["approve", "g1", "--reject", "-m", "no", "--patch", shown]]) {
+			const r = await cli(fx, args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain(`g1's proposal changed since the patch you reviewed (sha256 ${shown.slice(0, 12)}, now ${patchDigest(next).slice(0, 12)}): nothing changed and the proposal is kept.`);
+		}
+		expect(await main()).toBe(before);
+		expect(JSON.parse(readFileSync(file, "utf8")).patch).toBe(next);
+		expect(records()).toEqual([]);
+		expect(fx.issue().comments ?? []).toEqual([]);
+		const shownNow = await cli(fx, ["approve", "g1", "--show"]);
+		expect(shownNow).toMatchObject({ code: 0, out: next }); // the harness ends each printed line with a newline
+		expect(records()).toEqual([]);
+		const ok = await cli(fx, ["approve", "g1", "--now", "--patch", patchDigest(next)]);
+		expect(ok.code).toBe(0);
+		expect(records()).toMatchObject([{ id: "g1", decision: "approved" }]);
+	});
+
+	test("a proposal file with no patch text can be rejected to clear it, but not approved or shown", async () => {
+		const { fx, file } = await proposed();
+		writeFileSync(file, JSON.stringify({ id: "g1", branch: "g1-work", files: ["AGENTS.md"] }));
+		for (const args of [["approve", "g1", "--now"], ["approve", "g1", "--show"]]) {
+			const r = await cli(fx, args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain("No proposal pending for g1. Nothing changed.");
+		}
+		expect((await cli(fx, ["approve", "g1", "--reject", "-m", "empty"])).code).toBe(0);
+		expect(existsSync(file)).toBe(false);
+	});
 	test("--reject -m drops the proposal, comments the reason on the issue and records it; main is untouched", async () => {
 		const { fx, file, main, records, before } = await proposed();
 		expect((await cli(fx, ["approve", "g1", "--reject", "-m", " "])).code).toBe(2);
