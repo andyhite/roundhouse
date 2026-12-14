@@ -16,7 +16,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { runCommand } from "./command.js";
-import { CONFIG, KATA_EXT, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, ternVersion, toolFindings, toolVersion, userConfigFile } from "./core.js";
+import { CONFIG, KATA_EXT, MIN_OMP_MCP, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readModelRoles, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, ternVersion, toolFindings, toolVersion, userConfigFile } from "./core.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "./sources.js";
 import { ownCopies, ownCopy } from "./links.js";
@@ -258,6 +258,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const s = sourceState(dir), text = `configured (${config.source.command}, every ${config.source.every} s); last sync: ${sourceLine(s, Date.now())}`;
 			if (s.ok === false) return add("source", "fail", text, `Run the command in ${root} to see its error, fix it or source.command in ${CONFIG}, then roundhouse sync.`, { configured: true, ...s });
 			add("source", "ok", text, null, { configured: true, ...s });
+		});
+		// mcpServers as sessions get it; omp's version isn't asked (only bun's is): the loop's startup refuses an omp older
+		// than MIN_OMP_MCP, or one whose version it can't read, with the limit set.
+		if (config) await check("mcp", () => {
+			if (!config.mcpServers) return add("mcp", "note", "not limited: sessions load every MCP server omp discovers (mcpServers in docs/configuration.md limits them)", null, { servers: null });
+			add("mcp", "ok", `sessions and their subagents load only MCP servers ${config.mcpServers.join(", ")} (needs omp ${MIN_OMP_MCP} or newer; the loop's start refuses an older one). This limits MCP discovery, not what a session's shell can reach.`, null, { servers: config.mcpServers });
 		});
 		await check("loop", () => {
 			const ownerFile = join(dir, "loop.lock/owner.json");

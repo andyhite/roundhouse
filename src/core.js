@@ -778,7 +778,7 @@ export const dur = (ms) => {
 // merges tiers and roles key by key. A project null is the key's built-in default, whether or not the user config sets
 // it (precheck: left out). Validation runs on the merged result, each message naming the file(s) its key came from (the
 // error's files, which doctor's next step names). The rest (PROJECT_KEYS not in
-// USER_KEYS: check, precheck, shared, lock, publish, publishMethod, source) describe one repo and are refused in the user config.
+// USER_KEYS: check, precheck, shared, lock, publish, publishMethod, source, tasks, mcpServers) describe one repo and are refused in the user config.
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify
 // reads main's committed copy, overlaid on the user config's (committedChecks).
 // source: null (off), or { command, every }: the command roundhouse sync (src/sources.js) runs to list the outside
@@ -791,12 +791,14 @@ export const dur = (ms) => {
 // with sh -c, skipped when if exits non-zero, timeout seconds (default 600) before TERM then KILL; headless at main, or
 // with worktree true on a branch of its own whose commits roundhouse merge publishes; or issue: { title, body?, priority?
 // (0 to 4), labels? }, an issue filed for an agent (no timeout of its own: the default bounds if). Project-only.
+// mcpServers: null (every MCP server omp discovers) or the names of the only MCP servers generator and evaluator sessions
+// load (mcpProblem). Project-only. It limits MCP discovery, not what a session's shell can run.
 export const CONFIG = ".roundhouse.json";
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "board", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks", "board"];
 export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
-const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source", "tasks"];
+const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source", "tasks", "mcpServers"];
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 // Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
@@ -901,6 +903,7 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["checks", checksProblem(c.checks)],
 		["board", boardProblem(c.board)],
 		["source", sourceProblem(c.source)],
+		["mcpServers", mcpProblem(c.mcpServers)],
 		["tasks", tasksProblem(c.tasks)],
 	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
 	if (bad.length) {
@@ -970,6 +973,35 @@ function sourceProblem(s) {
 	if (extra.length) return `source has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only command and every`;
 	if (typeof s.command !== "string" || !s.command.trim()) return "source.command must be a command (sh -c)";
 	if (s.every !== undefined && !(Number.isInteger(s.every) && within(s.every, BOUNDS.every))) return `source.every ${JSON.stringify(s.every)} must be a whole number of seconds, ${BOUNDS.every.min} or more`;
+	return null;
+}
+// Why mcpServers is refused, or null. Each name reaches omp twice, as its mcp.allowedServers and as --only-mcp's
+// comma-separated list, and omp matches names exactly: so a name is one plain word (no comma or space to split or
+// trim), and two names differing only in case are refused as ambiguous. An empty list is refused because omp reads
+// mcp.allowedServers [] as no limit at all: every server it discovers.
+export const MCP_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+export function mcpProblem(v) {
+	if (v == null) return null;
+	if (!Array.isArray(v)) return `mcpServers must be a list of MCP server names, or null for every server omp discovers, got ${JSON.stringify(v)}`;
+	if (!v.length) return "mcpServers must name at least one MCP server: omp reads an empty list as every server (leave it out, or null, for that)";
+	const bad = v.find((n) => typeof n !== "string" || !MCP_NAME.test(n));
+	if (bad !== undefined) return `mcpServers entry ${JSON.stringify(bad)} is not an MCP server name: letters, digits, ".", "_" and "-", with no space or comma`;
+	const seen = new Map();
+	for (const n of v) {
+		const was = seen.get(n.toLowerCase());
+		if (was !== undefined) return was === n ? `mcpServers names ${JSON.stringify(n)} twice` : `mcpServers names ${JSON.stringify(was)} and ${JSON.stringify(n)}, which differ only in case: ambiguous, name one`;
+		seen.set(n.toLowerCase(), n);
+	}
+	return null;
+}
+// The oldest omp with mcp.allowedServers and --only-mcp. Why the loop can't limit sessions to mcpServers with the omp
+// that printed version (omp --version's output, or null when it couldn't be run), or null: a limit omp would ignore
+// is refused, never run without it.
+export const MIN_OMP_MCP = "19.4.3";
+export function ompMcpProblem(version) {
+	const v = /\bomp\/(\d+\.\d+\.\d+)/.exec(version ?? "")?.[1];
+	if (!v) return `mcpServers is set, but omp's version couldn't be read${version ? ` (omp --version said ${JSON.stringify(version.trim().slice(0, 200))})` : ""}: sessions would load every MCP server, so none is started. Check that omp runs, or remove mcpServers from ${CONFIG}.`;
+	if (Bun.semver.order(v, MIN_OMP_MCP) < 0) return `mcpServers is set, but omp ${v} is older than ${MIN_OMP_MCP}, the first that limits a session's MCP servers: sessions would load every one, so none is started. Upgrade omp (omp update), or remove mcpServers from ${CONFIG}.`;
 	return null;
 }
 // Why tasks (above) is refused, or null: every problem of every task, each naming its key.

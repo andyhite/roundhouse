@@ -68,7 +68,7 @@ import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "./command.js";
 import { acquireLock, appendFeed, applyClears, atomicWrite, budgetReason, checkJudges, claimState, clashReason, clearSteps as clearPlan, commandOut, commands, CONFIG, featureLine, finalize, gatewayModels, gatewayProbe, guardedFiles, guardedSpecs, heldWithoutDetection, judgeTier, judgeTypeOf, kataProject, loggedSpend, lockTool, makeChecks, makeCounters, makeFill, makeGateway, makeJudge, makeLandings, makeRecords, makeRouter, makeTernView, mins, moveStatus, normalizeShow, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, outcomeOf, paneless, parseArgs, inhibitorCommand, lockProbe, lockState, platformFeatures, precheckDir, probeModels, publishedWork, selectorListed, stateDir, signalLoop, takeSignals, userConfigFile, readBudgets, readJson, readConfig, readModelRoles, readReported, releaseLock, resolveModel, resolveModels, retry, retryLabel, routableRoles, routeRoles, selectorRole, runEnvFile, runUsage, sessionAlert, sessionPath, snapshot, stepLines, tabName, tabProgram, tell, toolHash, trunkRefusal, usage, verifyDir, verifyState, localTime, usageLimitOf } from "./core.js";
-import { holdReason, issueStatus, migrateStatuses, releasedStatus } from "./core.js";
+import { holdReason, issueStatus, migrateStatuses, ompMcpProblem, releasedStatus } from "./core.js";
 import { makeEvidence } from "./evidence.js";
 import { makeIntake } from "./intake.js";
 import { makeLandingCheck } from "./landings.js";
@@ -291,6 +291,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	{ const held = heldWithoutDetection(config, sources, features.screenLock, root, env); if (held) fail(`${held.text} Set holdWhenLocked to false there, then start again. Nothing was claimed.`); }
 	const sh = features.shell ? features.shell.path : "sh";
 	if (!sh) fail(`${featureLine(features.shell)} ${features.shell.next} Then start again. Nothing was claimed.`);
+	// mcpServers: an omp that predates mcp.allowedServers and --only-mcp would load every server, so the loop doesn't
+	// start on one, nor on an omp whose version can't be read (core ompMcpProblem): the limit is never dropped quietly.
+	if (config.mcpServers) {
+		const r = await run(["omp", "--version"], { timeout: 15_000 }).catch(() => null);
+		const why = ompMcpProblem(r?.code === 0 ? r.out : null);
+		if (why) fail(`${why} Nothing was claimed.`);
+	}
 	const models = resolveModels(args, config.model); // read once: a running loop never switches models
 	// With judgeType llm (the default), the startup probe and every judge call run omp -p through core.js's ompPrint on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
@@ -765,7 +772,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// --config overlays are. The overlay is the run's own, so its path names the run.
 		const askTimeout = config.ask.timeoutSeconds;
 		rec.configFile = join(records.dir, `${rec.runId}.config.yml`);
-		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: config.keepAwake } }));
+		// mcpServers: omp's mcp.allowedServers here and --only-mcp below, so the session, and every subagent under it (a
+		// subagent sees at most the servers its spawner does, whatever task.agentMcp says), loads only those; both are in
+		// the omp arguments a Tern restart runs again, and an omp without --only-mcp refuses to start rather than load
+		// every server. It limits MCP discovery only: the session's shell reaches what the user's does.
+		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: config.keepAwake }, ...(config.mcpServers && { mcp: { allowedServers: config.mcpServers } }) }));
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
 		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/one-shot.js reports the session's state there
 		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
@@ -796,7 +807,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// (host/reopen.luau) drops it when the session Tern restores is this one.
 		rec.ompSession = randomUUID();
 		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
+			["omp", ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, "omp/one-shot.js"), "-e", join(tool, "omp/verify.js"), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;

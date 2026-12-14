@@ -288,7 +288,7 @@ describe("roundhouse config", () => {
 
 	test("set --text reads a settings field's text by the key's schema; a blank check is refused with the loop's message", async () => {
 		const fx = await fixture();
-		const cases = [["shared", " .env , .envrc,", [".env", ".envrc"]], ["limits.rounds", "6", 6], ["budget.run", " ", null], ["push", "false", false], ["notify", "say hi", "say hi"], ["route.subagents", "", null], ["publish", "pr", "pr"]];
+		const cases = [["shared", " .env , .envrc,", [".env", ".envrc"]], ["limits.rounds", "6", 6], ["budget.run", " ", null], ["push", "false", false], ["notify", "say hi", "say hi"], ["route.subagents", "", null], ["publish", "pr", "pr"], ["mcpServers", " allowed, other ", ["allowed", "other"]], ["mcpServers", " ", null]];
 		for (const [key, text, value] of cases) expect([key, fromText(key, text)]).toEqual([key, value]);
 		expect(() => fromText("limits.rounds", "five")).toThrow("limits.rounds must be a number");
 		let r = await cli(fx, ["config", "set", "--user", "--text", "limits.rounds", "6"]);
@@ -300,6 +300,14 @@ describe("roundhouse config", () => {
 		expect(r.err).toContain("check must be a command");
 		expect(await fakeGit(fx, "rev-parse", "main")).toBe(before);
 		expect((await cli(fx, ["config", "unset", "--project", "--text", "check"])).code).toBe(2);
+		// mcpServers: an empty list, which omp would read as every server, is refused; it is project-only
+		r = await cli(fx, ["config", "set", "--project", "mcpServers", "[]"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("mcpServers must name at least one MCP server: omp reads an empty list as every server");
+		expect(await fakeGit(fx, "rev-parse", "main")).toBe(before);
+		r = await cli(fx, ["config", "set", "--user", "mcpServers", '["allowed"]']);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("mcpServers is project-only");
 	});
 
 	test("route: a leaf that leaves no complete route is refused with the one-step write; the whole route in one step is taken, then leaves edit it", async () => {

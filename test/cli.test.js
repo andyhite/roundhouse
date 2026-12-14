@@ -635,8 +635,8 @@ describe("a session across restarts", () => {
 	}, 60_000);
 
 	// process: a real `tern relaunch` kills the old omp process under a running real loop, whose `tern wait` child ends with it and is asked again
-	test("a tab Tern relaunches under a running loop: the wait that ended with the old omp is asked again, and the run ends with the new omp's status", async () => {
-		const fx = await fixture({ limits: { infra: 1 } });
+	test("a tab Tern relaunches under a running loop: the wait that ended with the old omp is asked again, the run ends with the new omp's status, and its mcpServers limit stays", async () => {
+		const fx = await fixture({ limits: { infra: 1 }, mcpServers: ["allowed"] });
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv"))); // written last
 		const first = { env: envOf(fx), argv: fx.lines("omp-g1.argv") };
@@ -646,6 +646,10 @@ describe("a session across restarts", () => {
 		await waitFor(fx, "the relaunched agent to start", () => existsSync(fx.f("omp-g1.argv")));
 		expect(envOf(fx)).toEqual(first.env);
 		relaunched(fx, first.argv);
+		// the relaunched omp's own arguments still carry the limit: --only-mcp, and the overlay its --config names
+		const again = fx.lines("omp-g1.argv");
+		expect(again[again.indexOf("--only-mcp") + 1]).toBe("allowed");
+		expect(JSON.parse(readFileSync(again[again.indexOf("--config") + 1], "utf8")).mcp).toEqual({ allowedServers: ["allowed"] });
 		await waited(fx, 2, "the loop to wait on the relaunched tab");
 		expect(fx.jsonl()).toEqual([]);
 		writeFileSync(fx.f("exit-g1"), "5");

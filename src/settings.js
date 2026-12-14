@@ -50,6 +50,7 @@ const SECTIONS = [
 	["source", "Source", (k) => k.startsWith("source.")],
 	["board", "Board", (k) => k.startsWith("board.")],
 	["notifications", "Notifications", (k) => k === "notify"],
+	["mcp", "MCP servers", (k) => k === "mcpServers"],
 ];
 // The leaves a route can't be without (core routeProblem), written together by Turn on routing.
 const ROUTE_NEEDS = /^route\.tiers\./;
@@ -79,7 +80,7 @@ export function control(k, set, inherited) {
 		return { k: "choice", value: value ?? "", options };
 	}
 	if (k.type === "integer") return { k: "number", value: value ?? k.default ?? k.min ?? 0, min: k.min, max: k.max, step: STEPS[k.key] ?? 1 };
-	return { k: "text", value: text(set), mono: true, placeholder: text(inherited) || (k.type === "string[]" ? "None (comma-separated)" : "Not set") };
+	return { k: "text", value: text(set), mono: true, placeholder: text(inherited) || (k.key === "mcpServers" ? "Every server omp finds (comma-separated to limit)" : k.type === "string[]" ? "None (comma-separated)" : "Not set") };
 }
 
 // The models a route replaces: with one, every role launches on a tier (a failed judgment on the standard one).

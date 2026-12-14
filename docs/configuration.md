@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`source`](#source), [`tasks`](#tasks), [`board`](#board), [`route` and `checks`](#notes-on-route-and-checks)
+- [`.roundhouse.json`](#roundhousejson): every key, then the details of [`precheck`](#precheck), [`shared`](#shared), [`clone`](#clone), [`publish`](#publish), [`holdWhenLocked`](#holdwhenlocked), [`keepAwake`](#keepawake), [`ask`](#ask), [`mcpServers`](#mcpservers), [`source`](#source), [`tasks`](#tasks), [`board`](#board), [`route` and `checks`](#notes-on-route-and-checks)
 - [User config](#user-config): settings every project inherits
 - [Models](#models): which model each role runs on, and routing by issue
 - [Budget](#budget): cost limits per issue and per run
@@ -36,6 +36,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `board` | ✓ | `{ "columns": [one per status], "doneDays": 3 }` | The Board tab's columns (`{ "title", "statuses" }` each) and `doneDays` (0 to 30, 0 removes the Done column and the Issues tab's closed control). [Details](#board). |
 | `source` | no | `null` | The outside tracker whose tickets [`roundhouse sync`](cli.md#roundhouse-sync) mirrors into kata: `{ "command": "<sh>", "every": 300 }`. `null` turns it off. [Details](#source). |
 | `tasks` | no | none | Commands a running loop runs on a schedule, headless at `main` or (`"worktree": true`) on a branch whose commits land through the check: `{ "<name>": { "every": 86400, "command": "<sh>" } }`. [Details](#tasks). |
+| `mcpServers` | no | `null` | The only MCP servers generator and evaluator sessions, and their subagents, load: `["github", "docs"]`. `null` (or left out) loads every server omp discovers, as before. It limits MCP discovery, not what a session's shell can reach. Needs omp 19.4.3 or newer. [Details](#mcpservers). |
 
 ### `precheck`
 
@@ -111,6 +112,18 @@ The loop passes it to each session's omp as `ask.timeout` (the run's `--config` 
 
 Other keys, or a value that isn't a whole number 0 or more, stop the loop at startup naming them. See [Questions](loop.md#questions).
 
+### `mcpServers`
+
+A loop session runs unattended with every MCP server your omp discovers: your own `mcp.json`, the project's `.mcp.json`, other tools' configs, plugins. `mcpServers` narrows that for this project's sessions, without touching your omp settings: each session's omp gets the list as `mcp.allowedServers` in its `--config` overlay and as `--only-mcp <names>`, so it starts only those servers, from whichever source defines them, and skips every other. Its subagents see at most what their session sees: a `task.agentMcp` entry in your settings can narrow a subagent further, never widen it. A name no source defines is skipped silently.
+
+It limits MCP discovery only. A session still has its shell, with your credentials and network: a server left out can't be called as an MCP tool, but a command the session runs can reach what you can.
+
+Both stay in the omp arguments Tern runs again after a restart, so a relaunched session keeps the limit. A loop with `mcpServers` set asks `omp --version` at startup and refuses to start, claiming nothing, when omp is older than 19.4.3 or its version can't be read: such an omp would load every server. An omp downgraded under a running loop refuses `--only-mcp` and exits rather than run unlimited.
+
+Each name is one word of letters, digits, `.`, `_` and `-`, matched exactly. These stop the loop at startup, naming the key and the file, and `roundhouse config set` refuses them: an empty list (omp reads it as every server), anything but a list, a blank name or one with a space, comma or other character, the same name twice, and two names that differ only in case. It's project-only: the user config refuses it.
+
+`roundhouse status` prints the limit in effect (`MCP servers: sessions load only …`, or `… every server omp discovers`), `--json` has it as `config.effective.mcpServers`, and `roundhouse doctor`'s `mcp` area states it. Like every key, a running loop keeps the value it started with.
+
 ### `board`
 
 The Board tab's columns and how far back it and the Issues tab look for closed issues. Both keys are optional; the block reads them with each refresh, the loop not at all.
@@ -164,7 +177,7 @@ With `model.judgeType` `"systemone"`, `model.judge` is any omp selector for a ju
 
 Settings that belong to you rather than the repo go in `$XDG_CONFIG_HOME/roundhouse/config.json`, or `~/.config/roundhouse/config.json` when `XDG_CONFIG_HOME` isn't set (on Windows `%APPDATA%\roundhouse\config.json`, unless `XDG_CONFIG_HOME` is an absolute Windows path). Every project inherits it; without the file nothing changes.
 
-- It takes `model`, `route`, `budget`, `limits`, `notify`, `push`, `authors`, `ask`, `intake`, `checks`, `board`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone`. `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod`, `source` and `tasks`, which describe one repo's commands, paths and publishing, are project-only: in the user config they stop the loop at startup, naming the key and the file, and `roundhouse config set --user` refuses them.
+- It takes `model`, `route`, `budget`, `limits`, `notify`, `push`, `authors`, `ask`, `intake`, `checks`, `board`, `holdWhenLocked`, `keepAwake`, `worktrees` and `clone`. `check`, `precheck`, `shared`, `lock`, `publish`, `publishMethod`, `source`, `tasks` and `mcpServers`, which describe one repo's commands, paths and publishing, are project-only: in the user config they stop the loop at startup, naming the key and the file, and `roundhouse config set --user` refuses them.
 - A project's `.roundhouse.json` wins key by key. `limits`, `budget`, `model`, `intake`, `ask`, `checks` and `board` (when both are objects) merge one level, the project's entries winning: a project that sets only `checks.scope` keeps the user's `checks.concurrent`, and one that sets only `board.doneDays` keeps the user's `board.columns`. `route` merges `tiers` and `roles` (when both are objects) entry by entry; the project's `subagents` replaces the user's. A config file that still has `route.judge` is refused: it moved to `model.judge` with `model.judgeType` `"systemone"`.
 - A project's `null` is the built-in default for that key, whether or not the user config sets it: `"route": null` routes nothing in that project, `"checks": null` runs the built-in `checks`, `"limits": null` the built-in limits (`"precheck": null` is the same as leaving it out).
 - The loop validates the merged result; each error names the file the bad value came from (`<project file> merged over <user file>` for a merged object).

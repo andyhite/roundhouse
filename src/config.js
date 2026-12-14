@@ -86,6 +86,7 @@ export const SCHEMA = [
 	{ key: "board.doneDays", label: "Done window", type: "integer", ...BOUNDS.doneDays, default: BOARD.doneDays, doc: "Days back the Board's Done column and the Issues tab's closed control reach; 0 removes both." },
 	{ key: "source.command", label: "Tracker command", type: "string", default: null, doc: "Command (sh -c) printing the outside tracker's tickets as JSON, which roundhouse sync mirrors into kata." },
 	{ key: "source.every", label: "Sync interval", type: "integer", ...BOUNDS.every, default: 300, doc: "Seconds between a running loop's syncs of the tracker, 60 or more." },
+	{ key: "mcpServers", label: "Allowed servers", type: "string[]|null", default: null, doc: "The only MCP servers generator and evaluator sessions and their subagents load (omp 19.4.3 or newer); not set: every server omp discovers. Limits MCP discovery, not what a session's shell can reach." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
 // A task's leaves (core tasksProblem), each row's key tasks.<name>.<leaf>. optional: a blank field unsets it.
@@ -157,7 +158,7 @@ export function fromText(key, text) {
 	const t = text.trim(), nullable = s.type.endsWith("|null") || (s.type === "enum" && s.default === null);
 	if (t === "" && s.optional) return undefined;
 	if (t === "" && nullable) return null;
-	if (s.type === "string[]") return t.split(",").map((x) => x.trim()).filter(Boolean);
+	if (s.type.startsWith("string[]")) return t.split(",").map((x) => x.trim()).filter(Boolean);
 	if (s.type === "boolean") return t === "true" ? true : t === "false" ? false : fail(`${key} must be true or false. Nothing changed.`);
 	if (s.type === "json") try { return JSON.parse(t); } catch { fail(`${key} must be JSON, got ${JSON.stringify(text)}. Nothing changed.`); }
 	if (/^(number|integer)/.test(s.type)) return t !== "" && Number.isFinite(Number(t)) ? Number(t) : fail(`${key} must be a number, got ${JSON.stringify(text)}. Nothing changed.`);

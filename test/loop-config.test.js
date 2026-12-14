@@ -185,6 +185,95 @@ describe("keepAwake", () => {
 	}, 60_000);
 });
 
+// ── mcpServers: the only MCP servers a session loads (omp's mcp.allowedServers and --only-mcp) ──────────
+describe("mcpServers", () => {
+	// Starts a loop on fx, waits for g1's session, then drains it: g1's omp argv and overlay, and status in both forms.
+	const launched = async (fx) => {
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "g1's session to launch", () => existsSync(fx.f("omp-g1.argv")));
+		const argv = fx.lines("omp-g1.argv"), overlay = JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8"));
+		const json = await status(fx), text = (await cli(fx, ["status"])).out;
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return { argv, overlay, json, text };
+	};
+
+	test("set: the session's omp gets the names as --only-mcp and its overlay's mcp.allowedServers, and status says so in both forms", async () => {
+		const { argv, overlay, json, text } = await launched(await fixture({ mcpServers: ["allowed", "other.one"] }));
+		expect(argv.slice(argv.indexOf("--only-mcp"), argv.indexOf("--only-mcp") + 2)).toEqual(["--only-mcp", "allowed,other.one"]);
+		expect(argv.indexOf("--only-mcp")).toBeLessThan(argv.length - 1); // an argument of omp's, not the prompt
+		expect(overlay.mcp).toEqual({ allowedServers: ["allowed", "other.one"] });
+		expect(json.config.effective.mcpServers).toEqual(["allowed", "other.one"]);
+		expect(json.config.sources.mcpServers).toBe("project");
+		expect(text).toContain("MCP servers: sessions load only allowed, other.one (this limits MCP discovery, not what a session's shell can reach)");
+	}, 60_000);
+
+	for (const set of [{}, { mcpServers: null }])
+		test(`${JSON.stringify(set)}: nothing limits the session's MCP servers, as before`, async () => {
+			const { argv, overlay, text } = await launched(await fixture(set));
+			expect(argv).not.toContain("--only-mcp");
+			expect(overlay.mcp).toBeUndefined();
+			expect(text).toContain("MCP servers: sessions load every server omp discovers (mcpServers not set)");
+		}, 60_000);
+
+	for (const [value, why] of [
+		[[], "mcpServers must name at least one MCP server: omp reads an empty list as every server"],
+		["allowed", 'mcpServers must be a list of MCP server names, or null for every server omp discovers, got "allowed"'],
+		[{ allowed: true }, "mcpServers must be a list of MCP server names"],
+		[[""], 'mcpServers entry "" is not an MCP server name'],
+		[["  "], 'mcpServers entry "  " is not an MCP server name'],
+		[[" allowed"], 'mcpServers entry " allowed" is not an MCP server name'],
+		[["allowed,other"], 'mcpServers entry "allowed,other" is not an MCP server name'],
+		[["*"], 'mcpServers entry "*" is not an MCP server name'],
+		[[1], "mcpServers entry 1 is not an MCP server name"],
+		[[null], "mcpServers entry null is not an MCP server name"],
+		[["allowed", "allowed"], 'mcpServers names "allowed" twice'],
+		[["github", "GitHub"], 'mcpServers names "github" and "GitHub", which differ only in case: ambiguous'],
+	])
+		test(`${JSON.stringify(value)} stops the loop at startup naming the key and the file; nothing is claimed or launched`, async () => {
+			const fx = await fixture({ mcpServers: value });
+			const loop = startLoop(fx, ["--slots", "1"]);
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: ${why}`);
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		}, 30_000);
+
+	test("in the user config it is refused as project-only", async () => {
+		const fx = await fixture();
+		mkdirSync(join(fx.env.HOME, ".config/roundhouse"), { recursive: true });
+		writeFileSync(join(fx.env.HOME, ".config/roundhouse/config.json"), JSON.stringify({ mcpServers: ["allowed"] }));
+		const loop = startLoop(fx, ["--slots", "1"]);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain("config.json: mcpServers is project-only");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+	}, 30_000);
+
+	for (const [what, file, text, why] of [
+		["an omp older than 19.4.3", "omp-version", "omp/19.4.2\n", "mcpServers is set, but omp 19.4.2 is older than 19.4.3, the first that limits a session's MCP servers: sessions would load every one, so none is started."],
+		["an omp whose version can't be read", "omp-version", "something else\n", 'mcpServers is set, but omp\'s version couldn\'t be read (omp --version said "something else")'],
+		["an omp --version that fails", "omp-version-fails", "", "mcpServers is set, but omp's version couldn't be read: sessions would load every MCP server, so none is started."],
+	])
+		test(`set, with ${what}: the loop refuses to start rather than run sessions unlimited; nothing is claimed`, async () => {
+			const fx = await fixture({ mcpServers: ["allowed"] });
+			writeFileSync(fx.f(file), text);
+			const loop = startLoop(fx, ["--slots", "1"]);
+			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+			expect(loop.err).toContain(why);
+			expect(loop.err).toContain("Nothing was claimed.");
+			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+			expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		}, 30_000);
+
+	test("an old omp doesn't matter while it is not set: the loop starts and launches as before", async () => {
+		const fx = await fixture();
+		writeFileSync(fx.f("omp-version"), "omp/19.0.0\n");
+		const { argv } = await launched(fx);
+		expect(argv).not.toContain("--only-mcp");
+	}, 60_000);
+});
+
 
 // ── routing: a SystemOne judge, through omp's gateway, picks each session's model ──────────
 describe("routing", () => {

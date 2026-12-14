@@ -120,6 +120,18 @@ concurrent("doctor's source line: a note when none is configured; configured, th
 	expect(w.calls.some((c) => c.cmd[0] === "sh")).toBe(false);
 });
 
+concurrent("doctor's mcp line: a note when nothing limits sessions' MCP servers; set, the names and that it limits discovery, not the shell; a bad value is a config fail", async () => {
+	const { w, r } = healthy();
+	const line = async () => { const { report } = await doctor(w); return report.findings.filter((f) => f.area === "mcp").map(({ status, text, data }) => ({ status, text, data })); };
+	expect(await line()).toEqual([{ status: "note", text: "not limited: sessions load every MCP server omp discovers (mcpServers in docs/configuration.md limits them)", data: { servers: null } }]);
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "./lock.sh", mcpServers: ["allowed", "other"] }));
+	expect(await line()).toEqual([{ status: "ok", text: "sessions and their subagents load only MCP servers allowed, other (needs omp 19.4.3 or newer; the loop's start refuses an older one). This limits MCP discovery, not what a session's shell can reach.", data: { servers: ["allowed", "other"] } }]);
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, lock: "./lock.sh", mcpServers: [] }));
+	const { find } = await doctor(w);
+	expect(find("config", /mcpServers must name at least one MCP server/)[0].status).toBe("fail");
+	expect(await line()).toEqual([]);
+});
+
 concurrent("doctor never shows a password or token from the push remote, in URL or scp form", async () => {
 	const { w, r } = healthy();
 	for (const [url, shown] of [["https://user:s3cret@host/x.git", "https://host/x.git"], ["user:s3cret@host:x.git", "host:x.git"]]) {

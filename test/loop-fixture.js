@@ -179,7 +179,8 @@ relaunch)
 esac
 exit 0
 `;
-// omp: `omp auth-gateway stdio` runs test/fake-gateway.js. `omp config get modelRoles --json` prints the roles in
+// omp: `omp auth-gateway stdio` runs test/fake-gateway.js. `omp --version` prints FAKE_DIR/omp-version, else omp/19.6.1
+// (omp-version-fails: it exits 1). `omp config get modelRoles --json` prints the roles in
 // FAKE_DIR/model-roles.json (an object) as omp does, and fails when there is no such file.
 // A model probe (omp -p ..., "Reply with OK." on stdin) logs its --model in probe.log and fails bad/*
 // selectors the way omp does. A judge call (any other omp -p) records its --model in judge.models, then
@@ -194,6 +195,11 @@ exit 0
 // an evaluator publishes that commit with the loop's own `roundhouse merge` (its output in merge-<id>.log) and closes the issue.
 const fakeOmp = `#!/bin/sh
 [ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
+if [ "$1" = --version ]; then
+	[ -e "$FAKE_DIR/omp-version-fails" ] && { echo "omp crashed" >&2; exit 1; }
+	[ -e "$FAKE_DIR/omp-version" ] && { cat "$FAKE_DIR/omp-version"; exit 0; }
+	echo omp/19.6.1; exit 0
+fi
 if [ "$1" = worktree ]; then
 	[ -e "$FAKE_DIR/omp-no-worktree" ] && { echo "List or clear managed worktrees"; exit 0; }
 	[ "$2" = add ] || { printf 'List or clear managed Git and ovnfs worktrees, or add a linked Git worktree at a path\\n\\n  omp worktree add ../feature\\n'; exit 0; }

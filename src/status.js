@@ -191,6 +191,8 @@ async function status(exec, json, env, alive) {
 		...(state.held ? [`Held: ${state.held}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
 		...(state.source ? [`Source: ${sourceLine(state.source, now)}`] : []),
+		// mcpServers as the next loop start reads it (a running loop keeps what it started with)
+		...(config.effective ? [`MCP servers: ${config.effective.mcpServers ? `sessions load only ${config.effective.mcpServers.join(", ")} (this limits MCP discovery, not what a session's shell can reach)` : "sessions load every server omp discovers (mcpServers not set)"}`] : []),
 		...state.tasks.map((t) => taskLine(t, now)),
 		`Verification: ${v.holders.length ? v.holders.map((h) => `${verifyHolder(h, here)} runs the check · ${verifyTime(h, now)}`).join("; ") : "free"}${v.waiting.map((w) => `; ${verifyHolder(w, here)} waits for the check, ${inLine(w.position)} · ${verifyTime(w, now)} · ${held}`).join("")}`,
 		...state.unpushed.map((p) => `Unpushed: ${p.sha.slice(0, 12)} (${p.branch}) is on main; ${p.push === "failed" ? `its push to ${p.remote} failed: ${p.error}` : `its push to ${p.remote} was interrupted or is still running`}. Retry: ${retryOf(p)}`),

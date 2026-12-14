@@ -419,6 +419,8 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 				// probe-hold: a model probe waits (in real time, the clock stopped) until the file goes, as a slow provider's does.
 				while (opts.input === "Reply with OK." && existsSync(fx.f("probe-hold"))) await Bun.sleep(5);
 				if (cmd[1] === "worktree") return ompWorktree(fx, async (a, cwd) => (realGit ? runCommand(["git", ...a], { cwd, env }) : model.git(a, cwd)), cmd.slice(2));
+				// omp --version: omp-version's text, else a current omp's (omp-version-fails: it exits 1)
+				if (cmd[1] === "--version") return existsSync(fx.f("omp-version-fails")) ? result(1, "", "omp crashed") : result(0, existsSync(fx.f("omp-version")) ? readFileSync(fx.f("omp-version"), "utf8") : "omp/19.6.1");
 				return cmd[1] === "config" ? ompConfig(cmd.slice(1), fx.f(".")) : ompPrint(cmd.slice(1), opts.input, fx.f("."));
 			// A command line: the in-process loops' lock names this process, read as the loop script it stands for while one
 			// of them runs (reply and the loop's controls signal only a loop), else as what it is (bun test); a pid a test put
