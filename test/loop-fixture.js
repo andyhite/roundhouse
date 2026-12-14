@@ -2,7 +2,6 @@
 // child-process tests that run the real bin/roundhouse (test/cli.test.js, test/tern-plugin-smoke.test.js).
 // cleanup() kills what tests left running and removes their fixtures. concurrent() runs a test alongside
 // others (each fixture is its own temp repo) and cleans up only the fixtures that test made.
-import { dlopen } from "bun:ffi";
 import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -13,7 +12,7 @@ import { withKata } from "./fake-loop-kata.js";
 import { backstop, patient, slack } from "./patience.js";
 export { backstop, patient, slack };
 import { gitIn, noFsmonitor } from "./git.js";
-import { runCommand } from "../src/command.js";
+import { runCommand, zombieWatch } from "../src/command.js";
 
 const bun = process.execPath;
 const windows = process.platform === "win32";
@@ -437,34 +436,20 @@ export async function within(promise, ms, what) {
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
 }
 // A Bun.spawn child's exit code (128 + n for signal n, as p.exited gives it): on p.exited, or, since that can go missing
-// under load as node's exit event can (src/command.js), once p shows a status. Bun can also lose the exit outright: the
-// child stays a zombie it never reaps, with no status, and p.exited never settles (a `roundhouse verify` in
-// test/verify.test.js, main at 6b16775d; 6 of 18 runs of that file six at a time). So every 2 s a child still without a
-// status is looked at with ps, and one that is a zombie on two looks is reaped here, its exit read off waitpid(2).
+// under load as node's exit event can (src/command.js), once p shows a status, or once zombieWatch (src/command.js) reaps
+// a child bun lost outright.
 export function exitOf(p) {
 	return new Promise((resolve) => {
-		let looks = 0, zombie = 0;
+		const lost = zombieWatch(p.pid);
 		const end = (code) => { clearInterval(watch); resolve(code); };
 		const watch = setInterval(() => {
-			if (p.exitCode != null) end(p.exitCode);
-			else if (p.signalCode != null) end(128 + (constants.signals[p.signalCode] ?? 0));
-			else if (!windows && ++looks % 8 === 0) {
-				if (!isZombie(p.pid)) zombie = 0;
-				else if (zombie++) { const code = reap(p.pid); if (code != null) end(code); }
-			}
+			if (p.exitCode != null) return end(p.exitCode);
+			if (p.signalCode != null) return end(128 + (constants.signals[p.signalCode] ?? 0));
+			const reaped = lost();
+			if (reaped) end(reaped.code ?? 128 + (constants.signals[reaped.signal] ?? 0));
 		}, 250);
 		p.exited.then(end, () => {}); // bun's own reap of a child reaped here fails: the exit is already in
 	});
-}
-const isZombie = (pid) => Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim().startsWith("Z");
-let waitpid;
-// waitpid(pid, WNOHANG): the zombie's exit code (128 + n for signal n), or null when it isn't ours to reap or not exited.
-function reap(pid) {
-	waitpid ??= dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { waitpid: { args: ["i32", "ptr", "i32"], returns: "i32" } }).symbols.waitpid;
-	const status = new Int32Array(1);
-	if (waitpid(pid, status, 1) !== pid) return null;
-	const s = status[0];
-	return (s & 0x7f) === 0 ? (s >> 8) & 0xff : 128 + (s & 0x7f);
 }
 // A finite command to completion: its exit code and raw output (trim where the text is compared). Live loops use fx.spawn and exited().
 export async function cli(fx, args, ms = 15_000, cwd) {

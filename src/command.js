@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
+import { dlopen } from "bun:ffi";
 
 // Stops pid's whole process tree. On macOS and Linux that is its process group (pid leads one: it was spawned
 // detached), sent signal; throws as process.kill does when the group is gone. Windows has neither groups nor signals:
@@ -76,8 +77,11 @@ export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, sign
 		// keeps them open and is waited for as before), seen twice running, a look apart, in case close is only late.
 		// Once this side has killed the group, the status isn't waited for either: it can go missing too (a timed-out
 		// judge call sat out a test's 120 s, 2026-11-17), and SIGKILL to the group is the outcome.
+		const lost = zombieWatch(p.pid, platform);
 		const watch = setInterval(() => {
 			const exited = p.exitCode != null || p.signalCode != null;
+			const reaped = exited || killed ? null : lost();
+			if (reaped) return finish(reaped.code, reaped.signal); // its pipes may never report closing either: what came is it
 			if (!((exited || killed) && over(p.stdout) && over(p.stderr))) gone = 0;
 			else if (gone++) finish(p.exitCode, exited ? p.signalCode : "SIGKILL");
 		}, 250);
@@ -85,8 +89,8 @@ export function runCommand(cmd, { cwd, env = process.env, timeout = 60_000, sign
 }
 
 // fn(code, signal), once, when child p has exited: on its exit event, or, since that event can go missing (see
-// runCommand), once p shows a status. For a child whose pipes nobody reads (roundhouse verify's lock tool and its check).
-// Returns what stops watching.
+// runCommand), once p shows a status, or once zombieWatch reaps it. For a child whose pipes nobody reads (roundhouse
+// verify's lock tool and its check). Returns what stops watching.
 export function onExit(p, fn) {
 	let done = false;
 	const end = (code, signal) => {
@@ -95,7 +99,38 @@ export function onExit(p, fn) {
 		clearInterval(watch);
 		fn(code, signal);
 	};
-	const watch = setInterval(() => { if (p.exitCode != null || p.signalCode != null) end(p.exitCode, p.signalCode); }, 250);
+	const lost = zombieWatch(p.pid);
+	const watch = setInterval(() => {
+		if (p.exitCode != null || p.signalCode != null) return end(p.exitCode, p.signalCode);
+		const reaped = lost();
+		if (reaped) end(reaped.code, reaped.signal);
+	}, 250);
 	p.once("exit", end);
 	return () => { done = true; clearInterval(watch); };
+}
+
+// Bun (1.4.5, macOS) can also lose a child's exit outright: the child stays a zombie it never reaps, with no status,
+// and neither exit nor close comes nor do its pipes report closing (3 of 18 runs of test/verify.test.js six at a time).
+// Returns a look to call every 250 ms while pid shows no status: every 2 s it asks ps whether pid is a zombie, and one
+// that is on two looks running (bun had 2 s to reap it) is reaped here with waitpid(2); the look then returns its
+// { code, signal } as an exit event gives them, else null. Windows has no zombies: there the look is always null.
+export function zombieWatch(pid, platform = process.platform) {
+	if (platform === "win32" || !pid) return () => null;
+	let looks = 0, zombie = 0;
+	return () => {
+		if (++looks % 8) return null;
+		if (!isZombie(pid)) return (zombie = 0), null;
+		return zombie++ ? reap(pid) : null;
+	};
+}
+const isZombie = (pid) => Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim().startsWith("Z");
+let waitpid;
+// waitpid(pid, WNOHANG): null when pid isn't ours to reap or hasn't exited.
+function reap(pid) {
+	waitpid ??= dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { waitpid: { args: ["i32", "ptr", "i32"], returns: "i32" } }).symbols.waitpid;
+	const status = new Int32Array(1);
+	if (waitpid(pid, status, 1) !== pid) return null;
+	const s = status[0], n = s & 0x7f;
+	if (!n) return { code: (s >> 8) & 0xff, signal: null };
+	return { code: null, signal: Object.keys(constants.signals).find((k) => constants.signals[k] === n) ?? null };
 }

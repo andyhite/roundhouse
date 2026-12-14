@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { dlopen, ptr } from "bun:ffi";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -60,6 +61,28 @@ test("a command whose close event never comes still returns its status and outpu
 	});
 	expect(await seen).toEqual([5, null]);
 });
+
+// Seen with bun 1.4.5 on macOS: a child bun never reaps stays a zombie with no status, no exit, no close and pipes that
+// never report closing. A child started here with posix_spawnp is one bun never knew of, so it never reaps it: a
+// real zombie, handed to runCommand through its spawn stand-in (pipes that never end) and to onExit.
+const zombie = (script) => {
+	const { symbols } = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { posix_spawnp: { args: ["ptr", "ptr", "ptr", "ptr", "ptr", "ptr"], returns: "i32" } });
+	const cstr = (s) => Buffer.from(`${s}\0`);
+	const args = ["sh", "-c", script].map(cstr), file = cstr("sh");
+	const argv = new BigUint64Array([...args.map((b) => BigInt(ptr(b))), 0n]);
+	const pid = new Int32Array(1);
+	expect(symbols.posix_spawnp(ptr(pid), ptr(file), null, null, ptr(argv), ptr(new BigUint64Array(1)))).toBe(0);
+	return Object.assign(new EventEmitter(), { pid: pid[0], exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+};
+test.skipIf(process.platform === "win32")("a command and onExit end on a child bun never reaped, with its real exit code (no zombies on Windows, skipped there)", async () => {
+	const run = (script) => runCommand(["sh", "-c", script], { timeout: 30_000, spawn: () => zombie(script) });
+	const exit = (script) => new Promise((resolve) => onExit(zombie(script), (code, signal) => resolve([code, signal])));
+	const [three, termed, seen, seenTerm] = await Promise.all([run("exit 3"), run("kill -TERM $$"), exit("exit 3"), exit("kill -TERM $$")]);
+	expect(three).toEqual({ code: 3, signal: null, out: "", err: "", timedOut: false });
+	expect(termed).toMatchObject({ code: 143, signal: "SIGTERM", timedOut: false });
+	expect(seen).toEqual([3, null]);
+	expect(seenTerm).toEqual([null, "SIGTERM"]);
+}, 15_000);
 
 // A bun child stream as seen under load: destroyed (and the child's status, or its close) before its last data is
 // delivered; only the stream's own close says nothing more can come.
