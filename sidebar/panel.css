@@ -29,6 +29,9 @@
 .rhs-updated[data-tone="warning"] {
 	color: var(--sf-c-warning, currentColor);
 }
+.rhs-notice {
+	padding: 6px 10px 2px;
+}
 /* a kind's or state's badge in its tone (towerView's tones) */
 .badge[data-tone] {
 	color: var(--rhs-tone);

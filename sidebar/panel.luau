@@ -4,8 +4,11 @@
 -- It's the sidebar panel's content and, with model.popover, the status bar indicator's popover (window.luau mounts it in
 -- statusbar.popover): the same rows, and each project's own Pause or Resume and Stop buttons (the loop controls its summary
 -- lists), which only ask the dashboard to press them. A popover keeps no focus of its own to give: Tern leaves it where it was.
--- - Its head: Roundhouse, a badge for a summary that's stale (with its age) or missing, the totals (loops running,
---   busy/slots, how many need you), the tower's own freshness when it isn't "updated just now", and Dashboard.
+-- - Its head, in the status bar popover only (the sidebar panel needs the height for rows, and the status bar
+--   indicator already shows the totals): Roundhouse, a badge for a summary that's stale (with its age) or missing, the
+--   totals (loops running, busy/slots, how many need you), the tower's own freshness when it isn't "updated just now",
+--   and Dashboard. The panel has instead one warning line above the rows while the summary is stale (its age), the
+--   tower's own outage or staleness line when it reports one, and, with no summary, the "isn't connected" empty state.
 -- - Then, with a summary: Needs you (each item's kind, issue id and title, its project and why), Sessions (each running
 --   session's issue id and title, its project, role and state) and Projects (each one's name, busy/slots · state and its
 --   needs-you count), each list's left-out rows as "N more in the dashboard". An item with a tab has a second button
@@ -132,37 +135,51 @@ end
 local function draw(root0: any, model: any)
 	table.clear(rows)
 	local s = model.sidebar
-	local root = if model.popover then kit.el(root0, "pop", "div", { class = "rhs-pop", tabindex = "-1", role = "dialog", ["aria-label"] = "Roundhouse overview" }) else root0
-	local head = kit.el(root, "head", "div", { class = "rhs-head" })
-	local top = kit.el(head, "top", "div", { class = "rhs-top" })
-	kit.el(top, "name", "span", { class = "rhs-name", text = "Roundhouse" })
-	if model.state == "stale" then
-		kit.badge(top, "state", `not updated for {model.age}`, "warning")
-	elseif model.state == "missing" then
-		kit.badge(top, "state", "not connected", "muted")
+	local pop = model.popover
+	local root = if pop then kit.el(root0, "pop", "div", { class = "rhs-pop", tabindex = "-1", role = "dialog", ["aria-label"] = "Roundhouse overview" }) else root0
+	local head = if pop then kit.el(root, "head", "div", { class = "rhs-head" }) else nil
+	if head then
+		local top = kit.el(head, "top", "div", { class = "rhs-top" })
+		kit.el(top, "name", "span", { class = "rhs-name", text = "Roundhouse" })
+		if model.state == "stale" then
+			kit.badge(top, "state", `not updated for {model.age}`, "warning")
+		elseif model.state == "missing" then
+			kit.badge(top, "state", "not connected", "muted")
+		end
+		kit.button(top, "dashboard", {
+			class = "rhs-open",
+			title = "Open the Roundhouse dashboard",
+			on = {
+				click = function(ui: PaneUI, ev: PaneEvent)
+					ui.send(ev.key, "open", "dashboard")
+				end,
+			},
+		}, nil, "Dashboard")
 	end
-	kit.button(top, "dashboard", {
-		class = "rhs-open",
-		title = "Open the Roundhouse dashboard",
-		on = {
-			click = function(ui: PaneUI, ev: PaneEvent)
-				ui.send(ev.key, "open", "dashboard")
-			end,
-		},
-	}, nil, "Dashboard")
+	-- the panel has no head: a frozen summary or a tower outage gets one warning line instead (a missing summary is the
+	-- empty state below)
+	if not pop and s then
+		local why = if model.state == "stale" then `Not updated for {model.age}` elseif s.head.stale or s.head.error then s.head.error or s.head.updated else nil
+		if why then
+			kit.el(root, "notice", "div", { class = "rhs-updated rhs-notice", ["data-tone"] = "warning", text = why })
+		end
+	end
 	if not s then
 		kit.empty(root, "empty", {}, "Roundhouse isn't connected", "Its sidebar shows what the roundhouse plugin reports. Install it, or open its dashboard once to start it.", "repeat")
 		return
 	end
-	local t = s.totals
-	kit.el(head, "totals", "div", { class = "rhs-totals", text = join({ plural(t.loops, "loop") .. " running", `{t.busy}/{t.slots} busy`, `{t.needs} need{if t.needs == 1 then "s" else ""} you` }) })
-	if s.head.stale or s.head.error then
+	if head then
+		local t = s.totals
+		kit.el(head, "totals", "div", { class = "rhs-totals", text = join({ plural(t.loops, "loop") .. " running", `{t.busy}/{t.slots} busy`, `{t.needs} need{if t.needs == 1 then "s" else ""} you` }) })
+	end
+	if head and (s.head.stale or s.head.error) then
 		kit.el(head, "updated", "div", { class = "rhs-updated", ["data-tone"] = "warning", text = s.head.error or s.head.updated })
 	end
 	if #s.projects == 0 then
 		kit.empty(root, "empty", {}, "No projects yet", "Add a project in the Roundhouse dashboard.", "repeat")
 		return
 	end
+	local t = s.totals
 	local body = kit.el(root, "body", "div", { class = "rhs-body", keys = { up = "prev", down = "next", home = "first", ["end"] = "last" }, on = {
 		shortcut = function(ui: PaneUI, ev: PaneEvent)
 			local i = if at then table.find(rows, at) else nil

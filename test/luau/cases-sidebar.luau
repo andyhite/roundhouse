@@ -82,7 +82,7 @@ case("the sidebar shows each project's state and busy/slots, the running session
 	eq(m.slot, "sidebar.panel", "its slot")
 	eq(m.entry, "sidebar", "its entry")
 	local text = m.text()
-	has(text, "1 loop running · 2/2 busy · 2 need you", "the totals")
+	lacks(text, "loop running", "no totals: the status bar indicator shows them")
 	local list = {}
 	for _, r in rows(m) do
 		table.insert(list, r.text)
@@ -95,10 +95,13 @@ case("the sidebar shows each project's state and busy/slots, the running session
 		"alpha 1 2/2 · running",
 		"beta 1 0/? · stopped",
 	}, "Needs you, Sessions and Projects, in order")
-	for _, t in { "Needs you", "Sessions", "Projects", "Dashboard" } do
+	for _, t in { "Needs you", "Sessions", "Projects" } do
 		has(text, t, "the sidebar")
 	end
-	lacks(text, "not updated", "a live summary's head")
+	lacks(text, "Dashboard", "no Dashboard button")
+	lacks(text, "Roundhouse", "no name")
+	eq(m.node("head"), nil, "no head row")
+	eq(m.node("notice"), nil, "no notice on a live summary")
 	lacks(text, "more in the dashboard", "lists that fit")
 end, SIDEBAR)
 
@@ -110,12 +113,11 @@ case("a list longer than the summary keeps says how many more the dashboard has"
 	end
 	eq(needs, 20, "Needs you rows drawn")
 	has(m.text(), "5 more in the dashboard", "the left-out count")
-	has(m.text(), "25 need you", "the totals count them all")
+	eq(w.mounts.roundhouse.node("head"), nil, "no totals line: the status bar indicator counts them")
 end, SIDEBAR)
 
-case("no file says Roundhouse isn't connected; no project listed says so; the tower's own outage shows in its head", function(w)
+case("no file says Roundhouse isn't connected; no project listed says so; the tower's own outage shows above the rows", function(w)
 	local m = scene(w, nil)
-	has(m.text(), "not connected", "the badge with no file")
 	has(m.text(), "Roundhouse isn't connected", "the empty state with no file")
 	eq(#rows(m), 0, "rows with no file")
 	write(w, "side-empty")
@@ -124,31 +126,31 @@ case("no file says Roundhouse isn't connected; no project listed says so; the to
 	has(m.text(), "No projects yet", "the empty state with none listed")
 	write(w, "side-down")
 	w.advance(2000)
-	has(m.text(), "roundhouse tower --watch exited 1", "the outage's error in the head")
+	has(m.text(), "roundhouse tower --watch exited 1", "the outage's error above the rows")
 	eq(#rows(m), 3, "the outage's last rows still drawn: its two sessions and alpha")
 end, SIDEBAR)
 
-case("a summary the host half stopped writing shows how old it is after 35 s, and is live again once it writes", function(w)
+case("a summary the host half stopped writing shows how old it is after 35 s above the rows, and is live again once it writes", function(w)
 	local m = scene(w, "side")
 	w.advance(34000)
-	lacks(m.text(), "not updated", "at 34 s")
+	lacks(m.text(), "Not updated", "at 34 s")
 	w.advance(4000)
-	has(m.text(), "not updated for 38 s", "at 38 s")
+	has(m.text(), "Not updated for 38 s", "at 38 s")
 	eq(#rows(m), 6, "its rows still drawn")
 	w.advance(60000)
-	has(m.text(), "not updated for 1 min", "a minute and more")
+	has(m.text(), "Not updated for 1 min", "a minute and more")
 	write(w, "side")
 	w.advance(2000)
-	lacks(m.text(), "not updated", "written again")
+	lacks(m.text(), "Not updated", "written again")
 end, SIDEBAR)
 
 case("an unreadable or oversized file reads as missing", function(w)
 	w.files[FILE] = "{ torn"
 	local m = scene(w, nil)
-	has(m.text(), "not connected", "a torn file")
+	has(m.text(), "isn't connected", "a torn file")
 	w.files[FILE] = encode({ at = fake.EPOCH, sidebar = decode(FIXTURES.side).sidebar, pad = string.rep("x", 300 * 1024) })
 	w.advance(2000)
-	has(m.text(), "not connected", "a file past 256 KiB")
+	has(m.text(), "isn't connected", "a file past 256 KiB")
 end, SIDEBAR)
 
 -- ---- one reader, one mount
@@ -232,7 +234,7 @@ case("a waiting agent's row shows its tab, switching Tern session; its dashboard
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "item", value = "run r2" } }, "the dashboard told the item")
 end, SIDEBAR)
 
-case("a question opens the dashboard on it, open or not; a project opens its page; Dashboard opens the Overview", function(w)
+case("a question opens the dashboard on it, open or not; a project opens its page", function(w)
 	local m = scene(w, "side")
 	m.click(row(m, "question q1"))
 	same(w.newBlocks[1].args, { "item", "ask /r/beta#q1" }, "a closed dashboard opened on the question")
@@ -243,8 +245,7 @@ case("a question opens the dashboard on it, open or not; a project opens its pag
 	same(w.events[#w.events].ev, { ev = "action", act = "item", value = "ask /r/beta#q1" }, "an open dashboard told the question")
 	m.click(row(m, "alpha 1"))
 	same(w.events[#w.events].ev, { ev = "action", act = "project", value = ALPHA }, "an open dashboard told the project")
-	m.click("head/top/dashboard")
-	same(w.events[#w.events].ev, { ev = "action", act = "back" }, "Dashboard: the Overview")
+	lacks(m.text(), "Dashboard", "the panel has no Dashboard button")
 	eq(#w.newBlocks, 2, "no dashboard opened while one is open")
 end, SIDEBAR)
 
@@ -449,6 +450,20 @@ case("with no file the indicator says Roundhouse isn't connected, and is live on
 	write(w, "side")
 	w.advance(2000)
 	eq(ind.text(), "2/2 2", "written")
+end, SIDEBAR)
+
+case("the popover keeps its head: name, totals and Dashboard (the Overview), and its stale badge", function(w)
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	has(pop.text(), "Roundhouse", "the name")
+	has(pop.text(), "1 loop running · 2/2 busy · 2 need you", "the totals")
+	lacks(pop.text(), "not updated", "live")
+	w.advance(40000)
+	has(w.mounts[POP].text(), "not updated for", "the stale badge")
+	w.panes, w.tabOf[5] = { 5 }, 1
+	w.mounts[POP].click("pop/head/top/dashboard")
+	same(w.events[#w.events].ev, { ev = "action", act = "back" }, "Dashboard: the Overview")
 end, SIDEBAR)
 
 case("a press opens the overview in the status bar's popover from the sidebar's rows and each project's own controls, starting nothing", function(w)
