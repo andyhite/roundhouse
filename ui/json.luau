@@ -1,7 +1,7 @@
 --!strict
 -- JSON of a table (strings, numbers, booleans, nested tables; a table with a [1] an array), keys sorted so the same
 -- table always encodes the same: the dashboard entry's bundle has no tern.json. A module of the `dashboard` entry of
--- its own, so what every page sends and what the preview keeps don't load the forms with them.
+-- its own, so what every page sends and what the dashboard saves don't load the forms with them.
 local ESC = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 local function quote(s: string): string
 	return '"' .. (string.gsub(s, '[%c"\\]', function(c: string): string

@@ -396,11 +396,11 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   [{ kind: session | issue, issue, title, why (a session's: asks a question, wants approval, waiting in its tab, or its alert's), question (what it asked: only for a live ask, else null), role?, pane? }] }. why and
 //   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
 // - sidebar: the bounded summary the roundhouse-sidebar package draws (sidebarOf, below), which host.luau writes to a file.
-// - shell: the bounded model the roundhouse-sidebar package's dashboard preview draws (shellOf, below), which host.luau
-//   writes to a file of its own.
-// - shellIssues: { [key]: each listed project's Issues tab for the preview's native tree (shellIssuesOf, below) }, which
-//   host.luau writes to a file each, named by its key.
-// - shellNeeds: the preview's native Needs you inbox (shellNeedsOf, below), which host.luau writes to needs.json.
+// - shell: the bounded model the `loops` block's dashboard (ui/dashboard.luau) draws (shellOf, below), which
+//   host/dashboard.luau hands it from the watcher's last answer in memory.
+// - shellIssues: { [key]: each listed project's Issues and Board tabs (shellIssuesOf, below) }, by its key.
+// - shellSessions, shellFeed: { [key]: each listed project's Sessions and Feed tabs (shellSessionsOf, shellFeedOf) }.
+// - shellNeeds: the dashboard's Needs you inbox (shellNeedsOf, below).
 // - find: what the window's Roundhouse: Find… picks from (findOf, below), which host.luau hands over in kv tower.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
@@ -670,7 +670,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		}
 		// a timeline line per entry (feedRow): its kind's icon and tone, the issue and its title, its time and day
 		// keyed by its time and its place among the entries of the same time, counted from the oldest, so a new entry never
-		// renames an older one (the preview's native rows keep their elements: shellFeedOf)
+		// renames an older one (the dashboard's feed rows keep their elements: shellFeedOf)
 		const sameTime = new Map(), keys = [];
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const t = typeof entries[i].time === "string" ? entries[i].time : "undated", n = sameTime.get(t) ?? 0;
@@ -1095,8 +1095,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const sidebar = sidebarOf({ head, totals, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls.filter((c) => SIDEBAR_CONTROLS.includes(c.act)).map((c) => ({ act: c.act, label: c.label })) })),
 		sessions: sideSessions, needs: sideNeeds });
-	// the dashboard preview's model (shellOf): the Overview's figures, each project's card, page tiles, tabs and controls,
-	// and the all-actions, bounded
+	// the dashboard's model (shellOf): the Overview's figures, each project's card, page tiles, tabs and controls, and
+	// the all-actions, bounded
 	const shell = shellOf({ head, stats, bar, totals, all,
 		projects: sections.map((s) => ({ dir: s.dir, dirs: (s.dirs ?? []).filter((d) => d !== s.dir), name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
 			listed: s.listed, setup: s.setup, sync: s.sync,
@@ -1104,12 +1104,12 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
 			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x), issues: issuesKey(s.dir) })),
 		needs: sideNeeds.map((n) => ({ ...n, project: labelOf(sections.find((s) => s.dir === n.dir)) })) });
-	// each listed project's Issues, Sessions and Feed tabs for the preview's native pages (shellIssuesOf, shellSessionsOf,
-	// shellFeedOf), by its files' key
+	// each listed project's Issues, Sessions and Feed tabs for the dashboard's pages (shellIssuesOf, shellSessionsOf,
+	// shellFeedOf), by its key
 	const shellIssues = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellIssuesOf(issueViews[s.dir])]));
 	const shellSessions = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellSessionsOf(scoped[s.dir], own(dock, s.dir), targets)]));
 	const shellFeed = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellFeedOf(feed.rows[s.dir], feed.charts[s.dir], issueViews[s.dir].rows)]));
-	// the preview's native Needs you inbox (shellNeedsOf): every scope's filters, the rows and what each one's item shows
+	// the dashboard's Needs you inbox (shellNeedsOf): every scope's filters, the rows and what each one's item shows
 	const shellNeeds = shellNeedsOf(inbox, needList, targets, (dir) => labelOf(sections.find((s) => s.dir === dir)));
 	return { title, head, all, sections, targets, ids, notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen,
 		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, shellSessions, shellFeed, shellNeeds, find };
@@ -1175,8 +1175,8 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 		more: { projects: Math.max(0, projects.length - SIDEBAR_ROWS), sessions: Math.max(0, sessions.length - SIDEBAR_ROWS), needs: Math.max(0, needs.length - SIDEBAR_ROWS), groups: hidden } };
 }
 
-// What the roundhouse-sidebar package's dashboard preview (sidebar/dashboard.luau) draws, from the file host.luau writes on
-// each answer beside the sidebar's: head (towerView's: meta, updated, stale, error), stats (the Overview's tiles, null with no
+// What the `loops` block's dashboard (ui/dashboard.luau) draws, handed over by host/dashboard.luau on each answer:
+// head (towerView's: meta, updated, stale, error), stats (the Overview's tiles, null with no
 // project listed), bar (the dock's segments: key, icon, text, tone, side, as the block's), totals { loops, busy, slots, needs },
 // projects [{ dir, dirs (its worktrees beside its checkout dir, whole: what a path an entry point names is matched to), name
 // (its scope label), path, detail (its rail's busy/slots · state), tone (its rail's), needs (its count),
@@ -1186,7 +1186,7 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // pane }), more (sessions left out), waiting (its sessions whose agent waits for input), update (an installed update waits
 // for its Restart), collapsed (its card folds to its head: no loop and no session), live (the section's: { slots, paused,
 // key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }),
-// issues (its Issues and Sessions files' key: shellIssuesOf, shellSessionsOf), listed (the block lists it: else a loop found
+// issues (its Issues, Sessions and Feed views' key: shellIssuesOf, shellSessionsOf, shellFeedOf), listed (the block lists it: else a loop found
 // running, which Add lists), setup (null once set up, else Set up's suggestions: { check, project, bound }) and sync (its
 // source's last sync, { text, tone }, null with no source) }], all (the head's all-actions, as counts: { start, stop,
 // restart: { label, count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update:
@@ -1194,9 +1194,8 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
 // characters (ids, dirs and Set up's suggested check whole: they're what an event names or a field holds), more counting what each leaves out; a model still over
 // SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then needs, then projects from the end until it
-// fits, counted the same. The window half reads the file at most SHELL_READ bytes: room for the model whatever the host's
-// JSON encoder makes of those characters (\u escapes at most triple them), and no more.
-export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024, SHELL_READ = 256 * 1024;
+// fits, counted the same.
+export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024;
 const SHELL_TEXT = 120;
 const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || key === "check" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
 	: Array.isArray(v) ? v.map((x) => shellCap(x, key === "dirs" ? "dir" : undefined)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
@@ -1225,16 +1224,15 @@ function shellOf({ head, stats, bar, totals, all, projects, needs }) {
 	return shell;
 }
 
-// A listed project's Issues and Board tabs as the dashboard preview's native tree, columns and issue sheet draw them
-// (sidebar/issues.luau, sidebar/board.luau), from issueView's: { statuses, doneDays, error (the issues read's, or absent),
-// rows, orders, board, hidden, more }, written as issues-<key>.json beside shell.json (key: issuesKey of its dir, which
-// shell.projects[].issues names). A row is issueView's without its id and menu (its issue is the key here, its project the
-// file's), each text its first ISSUE_TEXT characters. A board column is issueView's with count, how many cards it has
-// before any cut. A project with more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the
-// tree's order (a row's parent comes before it, so every kept row's parent is kept), more counting the rest: orders and
-// the board's cards keep the kept rows, each row's kids counts its kept children. The window half reads a file at most
-// ISSUE_READ bytes.
-export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024, ISSUE_READ = 512 * 1024;
+// A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (ui/issues.luau,
+// ui/board.luau), from issueView's: { statuses, doneDays, error (the issues read's, or absent), rows, orders, board,
+// hidden, more }, under its key in shellIssues (issuesKey of its dir, which shell.projects[].issues names). A row is
+// issueView's without its id and menu (its issue is the key here, its project the view's), each text its first
+// ISSUE_TEXT characters. A board column is issueView's with count, how many cards it has before any cut. A project with
+// more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a row's parent
+// comes before it, so every kept row's parent is kept), more counting the rest: orders and the board's cards keep the
+// kept rows, each row's kids counts its kept children.
+export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024;
 const ISSUE_TEXT = 200;
 export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
 function shellIssuesOf(view) {
@@ -1254,9 +1252,9 @@ function shellIssuesOf(view) {
 	return out;
 }
 
-// A listed project's Sessions tab as the dashboard preview's native page and session inspector draw it
-// (sidebar/sessions.luau, sidebar/session-sheet.luau), written as sessions-<key>.json beside shell.json (key: issuesKey of
-// its dir, shell.projects[].issues). rows: its Sessions rows in order (running sessions, a card per idle slot, checks and
+// A listed project's Sessions tab as the dashboard's page and session inspector draw it (ui/sessions.luau,
+// ui/session-sheet.luau), under its key in shellSessions (issuesKey of its dir, shell.projects[].issues). rows: its
+// Sessions rows in order (running sessions, a card per idle slot, checks and
 // waits for verification, blocked runs, merging issues), each { id, disabled (why nothing acts on it, else absent), agent,
 // cols } as the block's cards draw them; held: the issues clash detection holds back, one line, else null; recent: { size
 // (a page), rows (its finished sessions, newest first, as rows), more (left out) }; targets: by row id, what its inspector
@@ -1264,9 +1262,9 @@ function shellIssuesOf(view) {
 // | unknown, run, ask } while its agent waits, else null), asked (what a waiting agent asked), alert, reason, clear (a
 // blocked run's steps), report (a failed, blocked or tab-closed run's diagnostic report, whole: what Copy copies), detail
 // (towerView's: head, meta, sub, tone, facts, stage, lifecycle, trace, live, history) }). Each text its first SESSION_TEXT
-// characters (ids, paths and the report whole); a file over SESSION_BYTES of JSON drops recent rows (and their targets)
-// from the end, counted in recent.more. The window half reads a file at most SESSION_READ bytes.
-export const SESSION_BYTES = 192 * 1024, SESSION_READ = 768 * 1024;
+// characters (ids, paths and the report whole); a view over SESSION_BYTES of JSON drops recent rows (and their targets)
+// from the end, counted in recent.more.
+export const SESSION_BYTES = 192 * 1024;
 const SESSION_TEXT = 1000;
 const SESSION_WHOLE = new Set(["id", "dir", "evidence", "report", "run", "ask"]);
 const sessionCap = (v, key) => (typeof v === "string" ? (SESSION_WHOLE.has(key) || v.length <= SESSION_TEXT ? v : `${v.slice(0, SESSION_TEXT - 1)}…`)
@@ -1290,17 +1288,17 @@ function shellSessionsOf(scoped, recent, targets) {
 	return out;
 }
 
-// A listed project's Feed tab as the dashboard preview's native page draws it (sidebar/feed.luau), written as
-// feed-<key>.json beside shell.json (key: issuesKey of its dir). size: how many entries each Show more adds (FEED_PAGE);
+// A listed project's Feed tab as the dashboard's page draws it (ui/feed.luau), under its key in shellFeed (issuesKey of
+// its dir). size: how many entries each Show more adds (FEED_PAGE);
 // rows: its feed entries newest first (a bad date last), each { id (stable while the entry is listed: its time, and #n
 // after the first of the same time), day (its rule: Today, Yesterday, a date, Undated), clock (HH:MM, else null), words,
 // tone and icon (its kind's: feedRow's), status (error or done), issue (the one it names, else null), linked (that issue
 // is in the project's Issues tab), title (the issue's: a read's, else its Issues tab's), text (its first line), detail
 // (its further lines, else null), warn (Warn+ keeps it), landed (Landed keeps it), find (what the text filter searches,
 // lower case) }, each text its first FEED_TEXT characters; more: entries left out; charts: landedCharts' { heat, today }
-// (each heat cell rounded to a hundredth, one with any landing at least 0.01), null with none. A file over FEED_BYTES of
-// JSON drops entries from the oldest, counted in more. The window half reads a file at most FEED_READ bytes.
-export const FEED_BYTES = 128 * 1024, FEED_READ = 512 * 1024;
+// (each heat cell rounded to a hundredth, one with any landing at least 0.01), null with none. A view over FEED_BYTES of
+// JSON drops entries from the oldest, counted in more.
+export const FEED_BYTES = 128 * 1024;
 const FEED_TEXT = 1000;
 function shellFeedOf(rows, charts, issueRows) {
 	const cap = (s) => (typeof s === "string" && s.length > FEED_TEXT ? `${s.slice(0, FEED_TEXT - 1)}…` : s ?? null);
@@ -1321,17 +1319,16 @@ function shellFeedOf(rows, charts, issueRows) {
 	return out;
 }
 
-// The Needs you inbox as the dashboard preview's native inbox draws it (sidebar/needs.luau), written as needs.json beside
-// shell.json: inbox (towerView's: each scope's meta and its filters with their counts, "all" and each listed dir), rows (the
+// The Needs you inbox as the dashboard's inbox draws it (ui/needs.luau), towerView's shellNeeds: inbox (towerView's:
+// each scope's meta and its filters with their counts, "all" and each listed dir), rows (the
 // Needs you rows in their order, grouped by project: { id, dir, project (its scope label), disabled (why nothing acts on an
 // unknown row, else absent), item (its inbox entry: kind, filter, icon, tone, label, detail, value, issue, meta, author,
 // body) }) and targets (by row id, what its item shows and acts on: { issue, pane, hasEvidence, evidence, input, asked,
 // alert, reason, clear, from, said, ask, proposal (proposalOf's, each file's diff text with it), plan, unblock, inbox (its
 // answer controls, inboxAnswer's), detail: { head, meta, facts } }). Each text its first NEED_TEXT characters (ids, paths,
 // the digest, a question's body and a proposal's diffs whole: what an event names, and what's answered or approved); a
-// file over NEED_BYTES of JSON drops rows (and their targets) from the end, counted in more. The window half reads it at
-// most NEED_READ bytes.
-export const NEED_BYTES = 384 * 1024, NEED_READ = 1536 * 1024;
+// view over NEED_BYTES of JSON drops rows (and their targets) from the end, counted in more.
+export const NEED_BYTES = 384 * 1024;
 const NEED_TEXT = 2000;
 const NEED_WHOLE = new Set(["id", "dir", "evidence", "path", "digest", "body", "text", "run", "ask"]);
 const needCap = (v, key) => (typeof v === "string" ? (NEED_WHOLE.has(key) || v.length <= NEED_TEXT ? v : `${v.slice(0, NEED_TEXT - 1)}…`)

@@ -477,7 +477,7 @@ case("a large list is bounded where it's made and drawn a page at a time, saying
 	m.click(ISS .. "/head/sort/priority")
 	eq(#rows(m), 200, "a page drawn")
 	has(textOf(m.node(LIST .. "/more")), `Show {math.min(200, #f.rows - 200)} more of {#f.rows - 200}`, "Show more")
-	has(textOf(m.node(LIST .. "/cut")), `{f.more} more issues in the dashboard`, "the ones the answer left out")
+	has(textOf(m.node(LIST .. "/cut")), `{f.more} more issues not shown`, "the ones the answer left out")
 	m.click(LIST .. "/more")
 	eq(#rows(m), math.min(400, #f.rows), "the next page")
 	m.focus(row("e0"))

@@ -1,7 +1,7 @@
 --!strict
 -- The issue sheet: one issue's detail and its editing, drawn with tern.kit into a parent the caller declares, for the
--- dashboard preview's Issues tab (issues.luau) and its Board. It reads nothing and runs nothing: what it draws is the
--- issues file's row (host/dashboard.luau hands it over) and the host half's detail (`roundhouse issue <id> --json`,
+-- dashboard's Issues tab (issues.luau) and its Board. It reads nothing and runs nothing: what it draws is the
+-- issues view's row (host/dashboard.luau hands it over) and the host half's detail (`roundhouse issue <id> --json`,
 -- bounded), and what it sends is data the host half checks (the host's issueEvent):
 -- - issue-retry "<dir>\n<id>": Retry on a failed read;
 -- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵ in the field); the draft stays until the host half says that

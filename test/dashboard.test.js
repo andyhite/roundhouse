@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { FEED_BYTES, FEED_READ, ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, NEED_BYTES, NEED_READ, SESSION_BYTES, SESSION_READ, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { FEED_BYTES, ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree, NEED_BYTES, SESSION_BYTES, SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
 import { fixtures as feedFixtures } from "./luau/cases-dashboard-feed.fixtures.js";
 import { fixtures as needFixtures } from "./luau/cases-dashboard-needs.fixtures.js";
 import { fixtures as sessionFixtures } from "./luau/cases-dashboard-sessions.fixtures.js";
@@ -75,9 +75,6 @@ test("shell: a large answer stays under SHELL_BYTES of JSON, each list and text 
 	repos[0].waiting = Array.from({ length: 60 }, (_, i) => question(`w${i}`, long(i)));
 	const s = towerView(repos, NOW, {}, {}).shell;
 	expect(Buffer.byteLength(JSON.stringify(s))).toBeLessThanOrEqual(SHELL_BYTES);
-	// what the window half reads, at most: room for it whatever the host's encoder escapes (\u escapes at most triple a
-	// character's UTF-8 bytes)
-	expect(Buffer.byteLength(JSON.stringify(s)) * 3).toBeLessThanOrEqual(SHELL_READ);
 	expect(s.projects.length).toBeLessThanOrEqual(SHELL_ROWS);
 	expect(s.needs.length).toBeLessThanOrEqual(SHELL_ROWS);
 	expect(s.projects.length + s.more.projects).toBe(45);
@@ -116,7 +113,6 @@ test("shellIssues: a large project keeps its first rows in the tree's order with
 	const f = Object.values(towerView([{ ...running("/r/alpha", "alpha", []), issues: issueTree(open, [], { ready: open.slice(0, 50).map((i) => ({ id: i.short_id })), notReady: [] }, NOW) }], NOW, {}, {}).shellIssues)[0];
 	const bytes = Buffer.byteLength(JSON.stringify(f));
 	expect(bytes).toBeLessThanOrEqual(ISSUE_BYTES);
-	expect(bytes * 3).toBeLessThanOrEqual(ISSUE_READ);
 	expect(f.rows.length).toBeLessThanOrEqual(ISSUE_ROWS);
 	expect(f.rows.length + f.more).toBe(600);
 	f.rows.forEach((r, n) => {
@@ -162,7 +158,6 @@ test("shellSessions: a project with many long finished sessions stays within SES
 	const s = JSON.parse(sessionFixtures()["ses-big"]).shellSessions[issuesKey("/r/alpha")];
 	const bytes = Buffer.byteLength(JSON.stringify(s));
 	expect(bytes).toBeLessThanOrEqual(SESSION_BYTES);
-	expect(bytes * 3).toBeLessThanOrEqual(SESSION_READ);
 	expect(s.recent.more).toBeGreaterThan(0);
 	expect(s.recent.rows.length + s.recent.more).toBe(100); // towerView's dock: the latest 100 finished sessions
 	expect(s.rows).toHaveLength(5); // the running rows are never dropped
@@ -210,7 +205,6 @@ test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entrie
 	const v = JSON.parse(feedFixtures()["feed-big"]).shellFeed[issuesKey("/r/alpha")];
 	const bytes = Buffer.byteLength(JSON.stringify(v));
 	expect(bytes).toBeLessThanOrEqual(FEED_BYTES);
-	expect(bytes * 3).toBeLessThanOrEqual(FEED_READ);
 	expect(v.more).toBeGreaterThan(0);
 	expect(v.rows.length + v.more).toBe(200); // readFeed's newest 200
 	expect(v.rows[0].text.length).toBeLessThanOrEqual(1000);
@@ -240,7 +234,6 @@ test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the
 	const n = JSON.parse(needFixtures()["need-big"]).shellNeeds;
 	const bytes = Buffer.byteLength(JSON.stringify(n));
 	expect(bytes).toBeLessThanOrEqual(NEED_BYTES);
-	expect(bytes * 3).toBeLessThanOrEqual(NEED_READ);
 	expect(n.more).toBeGreaterThan(0);
 	expect(n.rows.length + n.more).toBe(n.inbox.all.filters[0].count);
 	expect(n.rows[0].id).toBe("ask /r/alpha#q1"); // the first rows kept

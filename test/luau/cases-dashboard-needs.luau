@@ -488,7 +488,7 @@ end)
 
 case("a large answer draws what it holds and says how many it left out", function(w)
 	local m = scene(w, "need-big")
-	has(textOf(m.node(ALL .. "/body/list/more")), "more in the dashboard", "what the answer left out")
+	has(textOf(m.node(ALL .. "/body/list/more")), "more not shown", "what the answer left out")
 end)
 
 -- ---- the host runs what the UI sends, with its own inbox code

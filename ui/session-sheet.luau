@@ -1,6 +1,6 @@
 --!strict
 -- The session inspector: one session's detail and its actions, drawn with tern.kit into a parent the caller declares (the
--- dashboard preview's Sessions tab, sessions.luau). It reads nothing and runs nothing: what it draws is the sessions file's
+-- dashboard's Sessions tab, sessions.luau). It reads nothing and runs nothing: what it draws is the sessions view's
 -- row and target (towerView's shellSessions) and what the host half runs for it (act), and what it sends is data the
 -- host half checks (the host's sessionEvent):
 -- - answer "<dir>\n<id>\n<seq>\n<ask>\n<text>": Send (or ⌘↵) in the answer field, while its agent waits in an omp

@@ -407,7 +407,7 @@ end)
 
 case("a large answer draws its pages and says how many finished sessions it left out", function(w)
 	local m = scene(w, "ses-big")
-	has(textOf(m.node(LIST .. "/cut")), "more in the dashboard", "what the answer left out")
+	has(textOf(m.node(LIST .. "/cut")), "more not shown", "what the answer left out")
 	eq(#cards(m, RECENT), 20, "a page drawn")
 end)
 

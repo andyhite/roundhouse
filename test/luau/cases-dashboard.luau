@@ -427,6 +427,6 @@ case("a large answer's shell stays within its bounds and draws, saying how many 
 		eq(#p.sessions + p.more, 10, `{p.dir}'s sessions shown or counted`)
 	end
 	local _, m = scene(w, "dash-big")
-	has(m.text(), `{s.more.projects} more projects in the dashboard`, "the projects left out")
+	has(m.text(), `{s.more.projects} more projects not shown`, "the projects left out")
 	eq(#m.node("shell/body/rail").children, 4 + #s.projects, "a rail entry per project shown, and Add project and Settings")
 end)

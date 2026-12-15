@@ -11,7 +11,7 @@
 // and dash-limits, the bounds the cases hold the shell to (towerView's SHELL_*), and dash-manifest, whether the package's
 // [ui.dashboard] entry declares capabilities (read from plugin.toml).
 import { readFileSync } from "node:fs";
-import { SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../../src/tower-view.js";
+import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const at = new Date(NOW - MIN).toISOString();
@@ -35,7 +35,7 @@ export function fixtures() {
 		"dash-empty": answer([]),
 		"dash-down": answer([alpha([])], {}, {}, "roundhouse tower --watch exited 1"),
 		"dash-big": answer(big),
-		"dash-limits": JSON.stringify({ bytes: SHELL_BYTES, read: SHELL_READ, rows: SHELL_ROWS, sessions: SHELL_SESSIONS }),
+		"dash-limits": JSON.stringify({ bytes: SHELL_BYTES, rows: SHELL_ROWS, sessions: SHELL_SESSIONS }),
 		"dash-manifest": JSON.stringify({ capabilities: /^capabilities\s*=/m.test(readFileSync(new URL("../../plugin.toml", import.meta.url), "utf8").split(/^\[/m).find((s) => s.startsWith("ui.dashboard]")) ?? "?") }),
 	};
 }

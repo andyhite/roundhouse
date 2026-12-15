@@ -26,11 +26,21 @@ const text = (sel, i = 0) => nodes(sel)[i]?.text ?? "";
 // where the dashboard is: the rail's current entry, or the narrow jump menu's label
 const where = () => (nodes(".rhd-entry[aria-current='page']")[0] ?? nodes(".rhd-jump")[0])?.text ?? "";
 // No button outside the dashboard's box at its sides (a page scrolls, so its height is its own): a head row too wide for
-// its block once pushed Add project off its right edge, where no click reaches it.
+// its block once pushed Add project off its right edge, where no click reaches it. And every row's line keeps its parts
+// (badge, id, title) apart: with no rule of dashboard.css reaching them they ran together ("a1Alpha at work"), which no
+// clipping check sees.
 const overflow = (name, seen) => {
 	const b = nodes(".rhd")[0]?.rect;
 	if (!b) return seen.push(`${name}: no dashboard drawn`);
 	for (const n of nodes("button")) if (n.rect[0] < b[0] - 0.5 || n.rect[0] + n.rect[2] > b[0] + b[2] + 0.5) seen.push(`${name}: ${n.text} at ${n.rect} outside the dashboard ${b}`);
+	const parts = nodes(".rhs-line > *"); // the tree lists nodes flat: a line's parts are the ones inside its box
+	for (const line of nodes(".rhs-line")) {
+		const own = parts.filter((p) => inside(p.rect, line.rect));
+		for (let i = 1; i < own.length; i++) {
+			const [a, c] = [own[i - 1].rect, own[i].rect];
+			if (c[1] < a[1] + a[3] && a[1] < c[1] + c[3] && c[0] - (a[0] + a[2]) < 3) seen.push(`${name}: "${own[i - 1].text}" and "${own[i].text}" run together in a row`);
+		}
+	}
 };
 const settle = () => ctl("wait", "300");
 
@@ -116,6 +126,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		if ((nodes(".rhd-jump").length === 1) === wide) seen.push(`${width}: the jump menu ${wide ? "drawn" : "missing"}`);
 		settle();
 		overflow(at("overview"), seen);
+		if (!nodes(".rhs-line").some((n) => n.text.includes("Alpha at work"))) seen.push(`${width}: no session row on the Overview`);
 		shot(`dashboard-${width}-overview`);
 		// Stop asks in place; Cancel closes it, sending nothing
 		ctl("click", "[data-ui='dashboard'] .rhd-card .rhd-button[data-variant='danger']");

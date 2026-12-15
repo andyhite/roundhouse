@@ -8,7 +8,7 @@
 //   iss-nopicks: alpha with open issues and nothing the loop would pick
 //   iss-context: orph (ready) whose parent old closed 30 days ago, past doneDays: old is its muted context row
 // and iss-limits, the bounds (towerView's ISSUE_*).
-import { ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issueTree, towerView } from "../../src/tower-view.js";
+import { ISSUE_BYTES, ISSUE_ROWS, issueTree, towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -54,6 +54,6 @@ export function fixtures() {
 		"iss-empty": answer([{ ...alpha(), issues: issueTree([], [], { ready: [], notReady: [] }, NOW, 3) }]),
 		"iss-nopicks": answer([alpha({ picks: false })]),
 		"iss-context": answer([{ ...alpha(), issues: issueTree([issue("orph", "Orphaned child", "ready", { parent: ref("old") })], [issue("old", "Old epic", null, { status: "closed", closed_at: iso(30 * DAY), closed_reason: "done", metadata: { "work.status": "approved" } })], { ready: [], notReady: [] }, NOW, 3) }]),
-		"iss-limits": JSON.stringify({ rows: ISSUE_ROWS, bytes: ISSUE_BYTES, read: ISSUE_READ }),
+		"iss-limits": JSON.stringify({ rows: ISSUE_ROWS, bytes: ISSUE_BYTES }),
 	};
 }

@@ -197,7 +197,7 @@ case("a feed past FEED_BYTES keeps its newest entries and says how many older on
 	yes(#encode(f) <= LIMITS.bytes, "within the bound")
 	yes(f.more > 0 and #f.rows + f.more == 200, "every entry kept or counted")
 	eq(count(m), 50, "a page drawn")
-	has(textOf(m.node(FEED .. "/cut")), `{f.more} older entries in the dashboard`, "what the file left out")
+	has(textOf(m.node(FEED .. "/cut")), `{f.more} older entries not shown`, "what the file left out")
 end)
 
 -- ---- issue navigation

@@ -103,7 +103,7 @@ local function planOf(p: any): any
 	return { slots = p.slots, paused = p.paused == true, inUse = if type(p.inUse) == "table" then #p.inUse else 0, launch = launch, skipped = skipped, more = more }
 end
 
--- A settings row as the preview draws it: no argv; reset when its scope's file sets it (or the Name row names it).
+-- A settings row as the dashboard draws it: no argv; reset when its scope's file sets it (or the Name row names it).
 local function rowOf(r: any): any
 	local c = table.clone(r.control or {})
 	if type(c.value) == "string" and #c.value > VALUE then

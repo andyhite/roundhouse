@@ -1,7 +1,7 @@
 --!strict
--- The dashboard preview's Sessions tab: a project's sessions as cards, its Recent ones a page at a time, and the session
+-- The dashboard's Sessions tab: a project's sessions as cards, its Recent ones a page at a time, and the session
 -- inspector (session-sheet.luau) beside the selected one, drawn with tern.kit into the tab's body. What it draws is the
--- model's `sessions` (host/dashboard.luau: { dir, view (the project's sessions file: towerView's shellSessions entry),
+-- model's `sessions` (host/dashboard.luau: { dir, view (the project's sessions: towerView's shellSessions entry),
 -- acts (what the host half runs for each row) }); what it sends is data the host half checks: session-act
 -- "<dir>\n<id>\n<act>" (e Evidence, t Show tab, and the inspector's) and the inspector's answer.
 -- Cards, each keyed by its row's id so a card keeps its place and focus when the list reorders: running sessions, a
@@ -13,7 +13,7 @@
 -- saying why. A press selects a card (and opens the inspector, which a narrow tab shows in the list's place, with Back).
 -- Keys in the list: ↑/↓, Home and End move between the cards drawn, ←/→ the Recent pages, ↵ opens the inspector, e
 -- Evidence, t Show tab; Esc in the inspector goes back to the card. The selection, its page and the open inspector are kept
--- per project while the preview is open, whatever polling brings: a running session that finished follows to its Recent
+-- per project while the dashboard is mounted, whatever polling brings: a running session that finished follows to its Recent
 -- row (and page), and a selection whose session left both lists is dropped. A right-click on a card selects it and opens a
 -- menu of what its inspector offers (Inspect; Show tab, Evidence and Stop session… as that row has them); each choice runs
 -- what the inspector's button runs, Stop session… only opening the inspector's in-place confirmation.
@@ -310,7 +310,7 @@ function Sessions.draw(parent: any, c: any)
 		} }, nil, "Older")
 	end
 	if (view.recent.more or 0) > 0 then
-		kit.el(list, "cut", "div", { class = "rhs-more", text = `{view.recent.more} more in the dashboard` })
+		kit.el(list, "cut", "div", { class = "rhs-more", text = `{view.recent.more} more not shown` })
 	end
 
 	-- the inspector of the selected session

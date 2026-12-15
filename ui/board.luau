@@ -1,11 +1,11 @@
 --!strict
--- The dashboard preview's Board tab: a project's issues as columns of cards, with the shared issue sheet
+-- The dashboard's Board tab: a project's issues as columns of cards, with the shared issue sheet
 -- (issue-sheet.luau) beside the selected one, drawn with tern.kit into the tab's body. What it draws is the model's
--- `issues` (host/dashboard.luau: { dir, view (the project's issues file: towerView's shellIssues entry, its `board`,
--- `hidden` and `doneDays`), detail }), the same file and detail the Issues tab draws; what it sends is the Issues tab's
+-- `issues` (host/dashboard.luau: { dir, view (the project's issues: towerView's shellIssues entry, its `board`,
+-- `hidden` and `doneDays`), detail }), the same view and detail the Issues tab draws; what it sends is the Issues tab's
 -- (issues.luau): issue "<dir>\n<id>" as the selection moves, issue-act "<dir>\n<id>\n<act>" from a card's menu or keys,
--- and the sheet's. The selection and the open sheet are the Issues tab's (Issues.ui), one per project, as in the
--- dashboard, where Issues and Board share theirs.
+-- and the sheet's. The selection and the open sheet are the Issues tab's (Issues.ui), one per project: Issues and Board
+-- share theirs.
 -- What it draws: how many open issues no column shows (their status is in none of the project's board.columns), then
 -- the columns side by side in a row that scrolls sideways when they don't fit (dashboard.css), each its label and count
 -- (the column's whole count: a file that cut rows says how many of its cards it left out) over its cards, in towerView's
@@ -277,7 +277,7 @@ function Board.draw(parent: any, c: any)
 		end
 		if col.count > #col.cards then
 			local n = col.count - #col.cards
-			kit.el(box2, "cut", "div", { class = "rhs-more", text = `{n} more card{if n == 1 then "" else "s"} in the dashboard` })
+			kit.el(box2, "cut", "div", { class = "rhs-more", text = `{n} more card{if n == 1 then "" else "s"} not shown` })
 		end
 	end
 

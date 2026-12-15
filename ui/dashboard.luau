@@ -43,7 +43,7 @@
 -- dashboard, the rest send at once. Stop all asks the same way. While a control runs on a project (work.busy or pending)
 -- its button reads busy and the others are disabled; a press drawn before that sends nothing. A refresh keeps an open
 -- strip while what it asks is still offered, else closes it saying so; a panel whose control went closes. Cancel, Close,
--- Revert, a fold and a step send nothing but the preview's own ask, which runs nothing.
+-- Revert, a fold and a step send nothing but the dry-run preview's own ask, which runs nothing.
 -- Keys: ↑/↓, Home and End move between rail entries, ↵ or Space opens one (focus stays there); ←/→ move between tabs and
 -- [ and ] switch tabs from anywhere in the page. On mount, focus goes to the selected entry's rail button.
 -- The rail ends with Add project and Settings, and the Overview's head has Add project, as the dashboard's: their pages,
@@ -396,7 +396,7 @@ local function previewLines(parent: any, dir: string, n: number)
 		end)
 	end
 	if p.more > 0 then
-		kit.el(box, "more", "div", { class = "rhs-more", text = `{p.more} more in the dashboard` })
+		kit.el(box, "more", "div", { class = "rhs-more", text = `{p.more} more not shown` })
 	end
 	if pv.busy then
 		kit.el(box, "updating", "div", { class = "rhd-what", text = "Updating…" })
@@ -795,12 +795,12 @@ local function overview(page: any)
 			local list = kit.el(card, "sessions", "div", { class = "rhs-list", role = "list" })
 			sessionRows(list, p.sessions)
 			if p.more > 0 then
-				kit.el(card, "more", "div", { class = "rhs-more", text = `{p.more} more in the dashboard` })
+				kit.el(card, "more", "div", { class = "rhs-more", text = `{p.more} more not shown` })
 			end
 		end
 	end
 	if s.more.projects > 0 then
-		kit.el(page, "more", "div", { class = "rhs-more", text = `{plural(s.more.projects, "more project")} in the dashboard` })
+		kit.el(page, "more", "div", { class = "rhs-more", text = `{plural(s.more.projects, "more project")} not shown` })
 	end
 end
 

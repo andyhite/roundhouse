@@ -1,10 +1,10 @@
 --!strict
--- The dashboard preview's Issues tab: a project's issues as a tree, with the shared issue sheet (issue-sheet.luau) beside
+-- The dashboard's Issues tab: a project's issues as a tree, with the shared issue sheet (issue-sheet.luau) beside
 -- the selected one, drawn with tern.kit into the tab's body. What it draws is the model's `issues` (host/dashboard.luau:
--- { dir, view (the project's issues file: towerView's shellIssues entry), detail }); what it sends is data the host half
+-- { dir, view (the project's issues: towerView's shellIssues entry), detail }); what it sends is data the host half
 -- checks: issue "<dir>\n<id>" as the selection moves (the host half reads its detail), issue-act "<dir>\n<id>\n<act>"
 -- from a row's menu, and the sheet's (issue-sheet.luau).
--- Its controls, kept per project for as long as the preview is open, whatever polling brings: the filter (`/` focuses it,
+-- Its controls, kept per project for as long as the dashboard is mounted, whatever polling brings: the filter (`/` focuses it,
 -- Esc clears it, ↓ goes to the list), the sort (towerView's orders: Queue, Priority, Updated, Created), the status (All or
 -- one work.status, a menu) and closed issues (hidden, or the last doneDays days', none with 0), the parents folded (by
 -- id), the selection and how many rows are drawn. Queue is the loop's picks as a flat list in pick order, each its place
@@ -409,7 +409,7 @@ function Issues.draw(parent: any, c: any)
 		} }, nil, `Show {math.min(ISSUE_PAGE, #shown - u.limit)} more of {#shown - u.limit}`)
 	end
 	if (view.more or 0) > 0 then
-		kit.el(list, "cut", "div", { class = "rhs-more", text = `{view.more} more issue{if view.more == 1 then "" else "s"} in the dashboard` })
+		kit.el(list, "cut", "div", { class = "rhs-more", text = `{view.more} more issue{if view.more == 1 then "" else "s"} not shown` })
 	end
 
 	-- the sheet of the selected issue

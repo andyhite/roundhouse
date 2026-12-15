@@ -143,7 +143,7 @@ case("a cut file: a column keeps its whole count and says how many cards it left
 	end
 	eq(m.node(COLS .. "/ready/head/count").text, "600", "Ready's whole count")
 	yes(cards > 0 and cards < 600, "some of its cards")
-	has(textOf(m.node(COLS .. "/ready/cut")), `{600 - cards} more cards in the dashboard`, "the rest counted")
+	has(textOf(m.node(COLS .. "/ready/cut")), `{600 - cards} more cards not shown`, "the rest counted")
 end)
 
 case("a very wide board: every column in order, → skipping the empty ones, the selected card scrolled into view", function(w)

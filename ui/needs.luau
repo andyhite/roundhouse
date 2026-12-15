@@ -1,11 +1,11 @@
 --!strict
--- The dashboard preview's Needs you inbox: the Overview's page (every project's items, grouped under each project's name)
+-- The dashboard's Needs you inbox: the Overview's page (every project's items, grouped under each project's name)
 -- and a project's Needs you tab (its own), drawn with tern.kit into the caller's parent. What it draws is the model's
--- `needs` (host/dashboard.luau: { scope ("all" or the project's dir), view (needs.json: towerView's shellNeeds) }), and
--- `work.needs` and `pending` for what's on its way; what it sends is data the host half checks against needs.json as it
+-- `needs` (host/dashboard.luau: { scope ("all" or the project's dir), view (towerView's shellNeeds) }), and
+-- `work.needs` and `pending` for what's on its way; what it sends is data the host half checks against the inbox as it
 -- is now: need, a JSON { op, id, text?, digest?, ask? }. show-tab, evidence, open-issue and open-patch run there; reply,
--- approve, reject, unblock, walk and plan are handed to roundhouse's dashboard, which runs them with its own inbox code
--- (host/shell.luau, host/selection.luau's send, decide and agent).
+-- approve, reject, unblock, walk and plan become the host's requests, run with its inbox code (host/shell.luau,
+-- host/selection.luau's send, decide and agent).
 -- What it draws: a head (the scope's count line and its filter: All, Questions, Proposals, Approvals with their counts),
 -- then the list beside the selected item, split by a divider a drag moves (kit split; below 600 px of its own width, a
 -- container query, the list alone, or the item under Back while one is open). The list: each item (its kind as a badge in
@@ -23,7 +23,7 @@
 -- what to do in its tab, the steps that clear it and its facts. Under the answer: the error of a failed one (its draft
 -- kept: Reply again retries), busy while it runs.
 -- Drafts are each row's own (by row id, which names its project: one issue id in two projects is two drafts), kept while
--- the preview is open whatever polling brings, never written back into a field that's being typed in (the kit writes a
+-- the dashboard is mounted whatever polling brings, never written back into a field that's being typed in (the kit writes a
 -- field only when its text differs from what was last typed), and dropped once its answer went. A press does nothing
 -- while its row's answer is on its way (pending, busy or sent): one action never sends twice.
 -- Keys in the list: ↑/↓, Home and End move between items, ↵ opens the item (focus on its answer), e Evidence, t Show
@@ -373,7 +373,7 @@ function Needs.draw(parent: any, c: any)
 	end
 	local more = view.more or 0
 	if more > 0 then
-		kit.el(list, "more", "div", { class = "rhs-more", text = `{more} more in the dashboard` })
+		kit.el(list, "more", "div", { class = "rhs-more", text = `{more} more not shown` })
 	end
 	kit.el(body, "grip", "div", { class = "rhd-grip rhn-grip", role = "separator", ["aria-orientation"] = "vertical", ["aria-label"] = "Resize the list" })
 
