@@ -1,6 +1,6 @@
-// The dashboard preview's model (towerView's `shell`, src/tower-view.js) and its documented bounds: what the
-// roundhouse-sidebar package's `dashboard` entry draws (test/luau/cases-dashboard.luau drives it on the fake SDK), the
-// payload bound a large answer is held to, and the entry's bundle bound, Tern's 256 KiB for an entry with its modules.
+// The shell model towerView hands the block's dashboard (`shell` and the per-project `shellIssues`, `shellSessions`,
+// `shellFeed` and `shellNeeds`, src/tower-view.js; ui/*.luau draws them, test/luau/cases-dashboard*.luau drive it on the
+// fake SDK), their documented bounds, and the entry's bundle bound, Tern's 256 KiB for an entry with its modules.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -135,7 +135,7 @@ test("shellIssues: a large project keeps its first rows in the tree's order with
 
 test("shellSessions: each listed project's Sessions tab by its file's key: every kind of row in order, the held line, Recent newest first, and each row's inspector target", () => {
 	const f = sessionFixtures(), key = issuesKey("/r/alpha");
-	const s = JSON.parse(f.ses).files[key];
+	const s = JSON.parse(f.ses).shellSessions[key];
 	expect(s.rows.map((r) => [r.id, r.disabled ? "disabled" : "", r.cols.state?.text ?? null])).toEqual([
 		["run r1", "", "asks you"], ["run r2", "", null], ["idle /r/alpha 1", "disabled", null], ["run r3", "", "blocked"], ["merging /r/alpha m1", "disabled", "waiting for review"]]);
 	expect(s.held).toBe("1 held back: a4 waits for a1 (both touch the parser)");
@@ -153,13 +153,13 @@ test("shellSessions: each listed project's Sessions tab by its file's key: every
 	expect(s.targets["done f1"]).toMatchObject({ hasEvidence: true, evidence: "/r/alpha/.worktrees/z1/.evidence/z1" });
 	expect(s.targets["idle /r/alpha 1"]).toBeUndefined();
 	// nothing known reads unknown, never 0
-	const b = JSON.parse(f.ses).files[issuesKey("/r/beta")];
+	const b = JSON.parse(f.ses).shellSessions[issuesKey("/r/beta")];
 	expect(b.rows[0].agent.stats).toEqual({});
 	expect(b.targets["run b1"].detail.facts.filter((x) => ["Model", "Cost", "Started"].includes(x[0])).map((x) => x[1][0].t)).toEqual(["unknown", "unknown", "unknown"]);
 });
 
 test("shellSessions: a project with many long finished sessions stays within SESSION_BYTES, dropping Recent from its oldest, each left out counted", () => {
-	const s = JSON.parse(sessionFixtures()["ses-big"]).files[issuesKey("/r/alpha")];
+	const s = JSON.parse(sessionFixtures()["ses-big"]).shellSessions[issuesKey("/r/alpha")];
 	const bytes = Buffer.byteLength(JSON.stringify(s));
 	expect(bytes).toBeLessThanOrEqual(SESSION_BYTES);
 	expect(bytes * 3).toBeLessThanOrEqual(SESSION_READ);
@@ -172,7 +172,7 @@ test("shellSessions: a project with many long finished sessions stays within SES
 
 test("shellFeed: each listed project's Feed tab by its file's key: entries newest first, keyed stably, linked to its Issues tab, with the landed charts", () => {
 	const f = feedFixtures(), a = issuesKey("/r/alpha"), b = issuesKey("/r/beta");
-	const v = JSON.parse(f.feed).files[a];
+	const v = JSON.parse(f.feed).shellFeed[a];
 	expect(v.size).toBe(50);
 	expect(v.rows.map((r) => [r.day, r.clock, r.words, r.issue, r.linked, r.title, r.warn, r.landed])).toEqual([
 		["Today", "14:55", "Landed", "a1", true, "Parse the config", false, true], ["Today", "14:40", "Error", "a1", true, "Parse the config", true, false],
@@ -183,7 +183,7 @@ test("shellFeed: each listed project's Feed tab by its file's key: entries newes
 	expect(v.rows[0].find).toContain("parse the config"); // the Issues tab's title is searched too
 	// two entries of the same time: the later one is #1, so a new entry renames neither
 	expect(v.rows[3].id).toBe(`${v.rows[4].id}#1`);
-	const after = JSON.parse(f["feed-new"]).files[a];
+	const after = JSON.parse(f["feed-new"]).shellFeed[a];
 	expect(after.rows.slice(1).map((r) => r.id)).toEqual(v.rows.map((r) => r.id));
 	// the charts: seven days by 24 hours, a landing's cell never rounded away, today's bars
 	expect(v.charts.heat.rows).toEqual(["Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Today"]);
@@ -191,7 +191,7 @@ test("shellFeed: each listed project's Feed tab by its file's key: entries newes
 	expect(v.charts.heat.cells[6][14]).toBe(0.5);
 	expect(v.charts.today.summary).toBe("3 issues landed today");
 	// beta: no history, no landings read
-	expect(JSON.parse(f.feed).files[b]).toEqual({ size: 50, more: 0, charts: null, rows: [] });
+	expect(JSON.parse(f.feed).shellFeed[b]).toEqual({ size: 50, more: 0, charts: null, rows: [] });
 	// a share too small to round to a hundredth still shows
 	const many = Array.from({ length: 300 }, () => new Date(2026, 10, 30, 9).toISOString());
 	const repo = { dir: "/r/a", name: "a", listed: true, last: null, error: null, waiting: [], feed: [], issues: [],
@@ -201,13 +201,13 @@ test("shellFeed: each listed project's Feed tab by its file's key: entries newes
 
 test("shellFeed: midnight moves an entry from Today to Yesterday under the same id", () => {
 	const f = feedFixtures(), a = issuesKey("/r/alpha");
-	const late = JSON.parse(f["feed-late"]).files[a].rows, early = JSON.parse(f["feed-early"]).files[a].rows;
+	const late = JSON.parse(f["feed-late"]).shellFeed[a].rows, early = JSON.parse(f["feed-early"]).shellFeed[a].rows;
 	expect(late.map((r) => [r.id, r.day])).toEqual(early.map((r) => [r.id, "Today"]));
 	expect(early.map((r) => r.day)).toEqual(["Yesterday", "Yesterday"]);
 });
 
 test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entries, each left out counted", () => {
-	const v = JSON.parse(feedFixtures()["feed-big"]).files[issuesKey("/r/alpha")];
+	const v = JSON.parse(feedFixtures()["feed-big"]).shellFeed[issuesKey("/r/alpha")];
 	const bytes = Buffer.byteLength(JSON.stringify(v));
 	expect(bytes).toBeLessThanOrEqual(FEED_BYTES);
 	expect(bytes * 3).toBeLessThanOrEqual(FEED_READ);
@@ -218,7 +218,7 @@ test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entrie
 });
 
 test("shellNeeds: every project's Needs you rows in order with their project, each scope's filters, and what each item shows and acts on", () => {
-	const n = JSON.parse(needFixtures().need).needs;
+	const n = JSON.parse(needFixtures().need).shellNeeds;
 	expect(n.rows.map((r) => [r.id, r.project, r.item.kind])).toEqual([
 		["ask /r/alpha#q1", "alpha", "question"], ["ask /r/alpha#p1", "alpha", "question"], ["ask /r/alpha#a1", "alpha", "proposal"], ["ask /r/alpha#s1", "alpha", "question"],
 		["run r7", "alpha", "agent asks"], ["run o5", "alpha", "alert"], ["run o6", "alpha", "blocked"], ["ask /r/beta#q1", "beta", "question"], ["ask /r/beta#h2", "beta", "question"]]);
@@ -237,7 +237,7 @@ test("shellNeeds: every project's Needs you rows in order with their project, ea
 });
 
 test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the end, each left out counted", () => {
-	const n = JSON.parse(needFixtures()["need-big"]).needs;
+	const n = JSON.parse(needFixtures()["need-big"]).shellNeeds;
 	const bytes = Buffer.byteLength(JSON.stringify(n));
 	expect(bytes).toBeLessThanOrEqual(NEED_BYTES);
 	expect(bytes * 3).toBeLessThanOrEqual(NEED_READ);
@@ -249,13 +249,13 @@ test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the
 });
 
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
-	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
+	const manifest = Bun.TOML.parse(readFileSync(join(root, "plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "board.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau", "json.luau"] });
+	expect(entry).toEqual({ entry: "ui/dashboard.luau", modules: ["ui/issues.luau", "ui/board.luau", "ui/issue-sheet.luau", "ui/sessions.luau", "ui/session-sheet.luau", "ui/needs.luau", "ui/forms.luau", "ui/feed.luau", "ui/json.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
-	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);
+	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, f)).size, 0);
 	expect(bytes).toBeLessThanOrEqual(256 * 1024);
 	// the styles, package-wide, within Tern's 256 KiB for a package's sheets
-	expect(manifest.styles.reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0)).toBeLessThanOrEqual(256 * 1024);
+	expect(manifest.styles.reduce((n, f) => n + statSync(join(root, f)).size, 0)).toBeLessThanOrEqual(256 * 1024);
 });
