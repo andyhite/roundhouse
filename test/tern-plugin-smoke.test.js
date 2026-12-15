@@ -428,6 +428,45 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 		expect(within(card, "sf-btn-label").map((n) => n.text)).toEqual(["Evidence", "Stop session", "Show tab"]);
 		ctl("key", "Escape");
 		await until("the sheet closed", () => !sheet(), 5_000);
+		// a crashed finished session's sheet (alpha's a9, under Recent): Copy diagnostic report… whole inside it, and the review
+		// it opens (a modal over the block: the report as code, Cancel and Copy whole inside its card). Nothing here presses Copy:
+		// that would write the real clipboard. Esc closes the review, then the sheet
+		const crashed = () => sessionRows().find((r) => textOf(r).includes("Crashed lexer rewrite"));
+		await until(`the crashed session's sheet at the ${width} width`, () => {
+			if (!sheet()) {
+				const row = crashed();
+				if (row) ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
+				ctl("wait", "200");
+			}
+			return within(sheet(), "sf-btn-label").some((n) => n.text === "Copy diagnostic report…");
+		}, 10_000);
+		ctl("wait", "500");
+		shot(`${width}-failed-session-sheet`);
+		const failed = sheet();
+		for (const b of within(failed, "sf-button")) {
+			const label = within(b, "sf-btn-label")[0];
+			if (!inside(b.rect, failed.rect)) seen.push(`${width}-failed-session-sheet: ${label?.text ?? b.title ?? "?"} at ${b.rect} outside the sheet ${failed.rect}`);
+			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-failed-session-sheet: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
+		}
+		const copyButton = within(failed, "sf-button").find((b) => within(b, "sf-btn-label").some((n) => n.text === "Copy diagnostic report…"));
+		ctl("click", String(copyButton.rect[0] + copyButton.rect[2] / 2), String(copyButton.rect[1] + copyButton.rect[3] / 2));
+		const review = () => within(ctl("tree").tree, "sf-ov-card").find((c) => within(c, "sf-btn-label").some((n) => n.text === "Cancel") && textOf(c).includes("Roundhouse diagnostic report")) ?? null;
+		await until("the report's review", () => review(), 5_000);
+		ctl("wait", "400"); // it fades in
+		shot(`${width}-report-review`);
+		const looking = review();
+		expect(textOf(looking)).toContain("Failure reason");
+		expect(textOf(looking)).toContain("Nothing is copied until you press Copy");
+		expect(within(looking, "sf-btn-label").map((n) => n.text)).toEqual(["Cancel", "Copy"]);
+		for (const b of within(looking, "sf-button")) {
+			const label = within(b, "sf-btn-label")[0];
+			if (!inside(b.rect, looking.rect)) seen.push(`${width}-report-review: ${label?.text ?? "?"} at ${b.rect} outside the review ${looking.rect}`);
+			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-report-review: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
+		}
+		ctl("key", "Escape");
+		await until("the review closed", () => !review(), 5_000);
+		ctl("key", "Escape");
+		await until("the failed session's sheet closed", () => !sheet(), 5_000);
 		// the issue sheet: a click on alpha's Split the lexer out row opens its detail (roundhouse issue, on the fake kata),
 		// docked at the right in an ordinary block, in the page's place under Back in a narrow one; every button and the
 		// relations' rows whole inside it, its body and comment drawn; Esc closes it

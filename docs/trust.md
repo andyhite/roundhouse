@@ -36,6 +36,7 @@ Roundhouse has no telemetry, checks for no updates and fetches no code while it 
 | `main` | Its git remote (`git push`) | After every landing, unless `"push": false` |
 | Branches and pull requests | GitHub, through `gh` and `git push` | Only with `publish: "pr"` |
 | Each notification's text: issue ids and titles, spend, error text | Wherever your `notify` command sends it | Only with `notify` set |
+| A failed session's diagnostic report: its identifiers, model, timing, failure reason and the tail of its last comment, sanitized | Your clipboard | Only when you press Copy in its review (the block's **Copy diagnostic report…**); never automatically |
 | Tracker reads | Wherever your `source.command` asks | Only with `source` set |
 
 The judge sends technical questions back to the agent, flags parallel work that would collide, and spots stuck sessions. When a judge call fails, fixed rules decide instead.

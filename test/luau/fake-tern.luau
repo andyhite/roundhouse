@@ -9,7 +9,7 @@
 --   tern.process.spawn returns a child the case drives: w.say(child, line) is a stdout line, w.exit(child, status)
 --   its end; child.writes holds what the plugin wrote to its stdin.
 -- - Blocks: w.open(pane) runs the `loops` block's init, b.view() its view, b.event / b.click / b.press / b.key its
---   events and keys as Tern would deliver them; cx:toast, cx:status and cx:frame are recorded.
+--   events and keys as Tern would deliver them; cx:toast, cx:status, cx:frame and cx:copy (w.copies; w.copyFails makes it raise) are recorded.
 -- - Window: the formatters (tern.chrome.status), commands, carly and routes are kept for the case to
 --   call; timers and events get w.cx, whose agents list is w.agents.
 --   The window's cx lists the open blocks in cx.session:panes() and records cx:pick in w.picks; w.kvReadOnly and
@@ -710,6 +710,8 @@ function M.world(sources: any)
 		commands = {},
 		exports = {},
 		toasts = {},
+		copies = {}, -- every cx:copy a block made, { pane, text }
+		copyFails = nil :: string?, -- the error a block's cx:copy raises while set (a clipboard that refuses)
 		statuses = {}, -- every cx:status, { pane, state, opts }
 		frames = {},
 		refreshes = 0,
@@ -1489,6 +1491,12 @@ function M.world(sources: any)
 			end,
 			open = function(_self: any, target: string)
 				table.insert(w.events, { pane = pane, open = target })
+			end,
+			copy = function(_self: any, text: string)
+				if w.copyFails then
+					error(w.copyFails, 2)
+				end
+				table.insert(w.copies, { pane = pane, text = text })
 			end,
 		}, "BlockCx")
 		b.cx = cx

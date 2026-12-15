@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { ago, BOARD, dur, homePath, homeText, inLine, landedOf, LIFE_AT, LIFECYCLE, MAIN_CHECK, median, mins, modelShown, outcomeOf, parseHandoff, PUSH_RETRY, repoPrefix, reportedText, retry, STATUSES, stepLook, tally, usage, usageLimitOf, usd, verifyHeld, verifyTime } from "./core.js";
+import { diagnosticReport } from "./diagnostic.js";
 import { patchSections } from "./patch.js";
 
 const OUTCOME_TONE = { closed: "success", approved: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
@@ -379,7 +380,9 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   sheet's line under its title: meta, its state toned, its model when known) and tone (its state's, null when it has none),
 //   history: the issue's history in its own project (issueHistory: Handoff, Attempts as table rows, Acceptance,
 //   Evidence), from that repo's status issues[id] and, for a session, the attempt it runs now; and for a running
-//   session live: its context and subagents (liveOf: [{ title, facts, lines? }], [] until its omp has said) }.
+//   session live: its context and subagents (liveOf: [{ title, facts, lines? }], [] until its omp has said) },
+//   report: for a finished session that failed, was blocked or had its tab closed, the text its sheet's Copy diagnostic report… reviews
+//   and copies (diagnosticReport: an allowlist of the log record's fields, sanitized, "unavailable" or "[truncated]" where so); absent otherwise.
 // - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
 // - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection. The selection's
@@ -972,6 +975,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		target(id, repo, r, null, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }], "kv"], ["Ended", [{ t: when, s: "mono" }], "kv"],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }], "kv"]] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }], "kv"]] : [])], null, landedOf(r) ? "on main" : "unknown"));
+		// a failed, blocked or tab-closed run: the report its sheet's Copy diagnostic report… reviews and copies (src/diagnostic.js)
+		const report = diagnosticReport(r, { project: repo.name });
+		if (report) targets[id].report = report;
 		const tone = landedOf(r) ? "success" : BADGE_TONE[outcome] ?? "muted", ran = Date.parse(r.end) - Date.parse(r.start);
 		const row = { id, dir: repo.dir, cells: fitRow([
 			when, r.id, full(r.title ?? r.id), role(r.role), modelCell(r),

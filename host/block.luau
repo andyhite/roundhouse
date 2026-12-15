@@ -69,6 +69,7 @@ local decide = H.decide
 local control = H.control
 local press = H.press
 local confirmOverlay = H.confirmOverlay
+local reportOverlay = H.reportOverlay
 local viewsOf = H.viewsOf
 local pagesOf = H.pagesOf
 local inRecent = H.inRecent
@@ -397,6 +398,10 @@ tern.block.define("loops", {
 			local confirm = confirmOverlay(state)
 			if confirm then
 				table.insert(overlays, confirm)
+			end
+			local report = reportOverlay(state)
+			if report then
+				table.insert(overlays, report)
 			end
 		end
 		local layer = if #overlays > 0 then tern.ui.col(overlays) else nil
@@ -765,6 +770,17 @@ tern.block.define("loops", {
 				state.confirm = { session = state.sel }
 			end
 			cx:render()
+		elseif ev.ev == "action" and ev.act == "report-open" then
+			-- the sheet's Copy diagnostic report…: the review comes first, and copies nothing
+			H.openReport(state, cx, ev.value)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "report-copy" then
+			-- the review's Copy: the one place the report goes to the clipboard, on this click
+			H.copyReport(state, cx)
+			cx:render()
+		elseif ev.ev == "action" and ev.act == "report-cancel" then
+			state.report = nil
+			cx:render()
 		elseif ev.ev == "action" and ev.act == "stop-session-ok" then
 			stopSession(state, cx)
 			cx:render()
@@ -903,6 +919,15 @@ tern.block.define("loops", {
 		-- An open Add project or Set up overlay takes every key; what it doesn't use does nothing.
 		if state.dialog then
 			return dialogKey(state, key, cx)
+		end
+		-- While the diagnostic report's review shows, ↵ copies it and Esc closes it; other keys leave it open.
+		if state.report then
+			if key.name == "enter" then
+				H.copyReport(state, cx)
+			elseif key.name == "escape" then
+				state.report = nil
+			end
+			return true
 		end
 		-- While Stop's (or Stop session's) modal asks, ↵ runs its ↵ choice and Esc cancels; other keys leave it asking.
 		if state.confirm then

@@ -89,7 +89,7 @@ end
 local function primary(state: any): string?
 	if state.dialog then
 		return "dialog"
-	elseif state.confirm then
+	elseif state.confirm or state.report then
 		return "confirm"
 	elseif rowPrimary(state) == "send" or answering(state) then
 		return "send"
@@ -868,6 +868,66 @@ local function stopSession(state: any, cx: BlockCx)
 	end
 end
 
+-- Copy diagnostic report…, the sheet's button: opens the review of the report towerView's target holds (what would be
+-- copied), for the row the button was drawn on. A selection that has moved since opens nothing. Nothing is copied
+-- until Copy.
+local function openReport(state: any, cx: BlockCx, key: any)
+	local t = sheetTarget(state)
+	if key ~= state.sel or not t or type(t.report) ~= "string" then
+		cx:toast("info", "That session isn't selected any more", "Select it again to copy its report")
+		return
+	end
+	state.report = { key = key, text = t.report }
+end
+
+-- The review while it still shows what the target's report says now (the same session, its report unchanged); a poll that
+-- changed or dropped it ends the review (watcher.luau), and Copy refuses it as well.
+local function reviewed(state: any): any
+	local want = state.report
+	local t = want and state.data and state.data.targets[want.key]
+	return if t and t.report == want.text then want else nil
+end
+
+-- The review's Copy, a user's click or ↵ only: copies the text reviewed, nothing else, and says so only once the copy
+-- went through. A refusal (the clipboard denies it, or the window can't take it) toasts why and keeps the review open;
+-- a stale one copies nothing.
+local function copyReport(state: any, cx: BlockCx)
+	local want = state.report
+	if not want then
+		return
+	end
+	if not reviewed(state) then
+		state.report = nil
+		cx:toast("warning", "That report changed or its session is gone", "Nothing was copied")
+		return
+	end
+	local ok, err = pcall(cx.copy, cx, want.text)
+	if ok then
+		state.report = nil
+		cx:toast("success", "Copied the diagnostic report", "Paste it where it's needed")
+	else
+		cx:toast("error", "Can't copy the report", errorLine(err))
+	end
+end
+
+-- The review, a modal in the block's layer: the whole text that Copy would put on the clipboard, then Cancel and Copy
+-- (↵). Esc, Cancel or a press on its backdrop closes it, copying nothing.
+local function reportOverlay(state: any): any?
+	local want = reviewed(state)
+	if not want then
+		return nil
+	end
+	local body = {
+		keyed(tern.ui.text(tern.ui.span("This exact text is what Copy puts on your clipboard, and nothing else. Nothing is copied until you press Copy.", "muted")), "lead"),
+		keyed(tern.ui.code(want.text), "text"),
+		tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {
+			tern.ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "report-cancel" } }),
+			tern.ui.button("Copy", { key = "copy", variant = "primary", keys = { "enter" }, actions = { click = "report-copy" } }),
+		}),
+	}
+	return tern.ui.node("overlay", { key = "report", icon = "terminal", head = `Diagnostic report for {state.data.targets[want.key].id}`, size = "md", modal = true, foot = "layer.report.foot", actions = { outside = "report-cancel" } }, body)
+end
+
 local function evidence(state: any, cx: BlockCx): boolean
 	local t = target(state)
 	if not t then
@@ -1031,7 +1091,7 @@ end
 -- The ids of the actions that act on the block now, in ACTIONS' order.
 local function actionsOf(state: any): { string }
 	local ids = {}
-	if state.settings or state.dialog or state.confirm then
+	if state.settings or state.dialog or state.confirm or state.report then
 		return ids
 	end
 	for _, a in ACTIONS do
@@ -1110,6 +1170,9 @@ H.openPatch = openPatch
 H.control = control
 H.press = press
 H.confirmOverlay = confirmOverlay
+H.openReport = openReport
+H.copyReport = copyReport
+H.reportOverlay = reportOverlay
 H.inboxRows = inboxRows
 H.viewsOf = viewsOf
 H.needle = needle

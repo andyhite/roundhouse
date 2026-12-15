@@ -321,6 +321,11 @@ local function sessionSheet(state: any, asking: any): any
 	elseif answerNote(t) then
 		table.insert(body, tern.ui.text(tern.ui.span(answerNote(t), "muted")))
 	end
+	if type(t.report) == "string" then -- a failed, blocked or tab-closed run: its diagnostic report, reviewed before anything is copied
+		table.insert(body, tern.ui.node("row", { key = "report", gap = "sm" }, {
+			tern.ui.button("Copy diagnostic report…", { key = "copy-report", size = "sm", title = "Shows exactly what would be copied; nothing is copied until you confirm", actions = { click = "report-open=" .. (state.sel or "") } }),
+		}))
+	end
 	table.insert(body, tern.ui.node("checklist", { key = "lifecycle", phases = { { id = "lifecycle", title = "Lifecycle", items = d.lifecycle } } }))
 	if d.trace and #d.trace > 0 then
 		table.insert(body, tern.ui.node("trace", { key = "steps", lines = d.trace }))

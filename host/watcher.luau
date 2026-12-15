@@ -140,6 +140,11 @@ local function publish(at: number)
 				if want and not (if want.all then stopAllOffers(state.data, want.act) elseif want.session then t and t.pane ~= nil else choice(section(state, want.dir), want.act)) then
 					state.confirm = nil
 				end
+				-- the diagnostic report's review closes once its session's report is gone or has changed: what's shown is what's copied
+				local reported = state.report and state.data.targets[state.report.key]
+				if state.report and not (reported and reported.report == state.report.text) then
+					state.report = nil
+				end
 				if state.pendingAll then -- a palette command that opened this block: now there's an answer to act on
 					local act = state.pendingAll
 					state.pendingAll = nil
