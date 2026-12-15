@@ -12,6 +12,12 @@ Bun scripts. No build step, no dependencies to install.
   toasts for the loops' notices). Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
   `towerView` in `src/tower-view.js`) returns.
+- `sidebar/`: the Roundhouse sidebar, a second Tern package (id `roundhouse-sidebar`, installed as
+  `github.com/andyhite/roundhouse/sidebar`; its own package because a `[ui.*]` entry would move the `loops` block onto
+  one): a window entry mounting its `[ui.sidebar]` entry (drawn with `tern.kit`) in `sidebar.panel`, drawing the bounded
+  summary `host/watcher.luau` writes (`sidebar.json` in roundhouse's data folder, towerView's `sidebar`). Its Luau cases
+  are `test/luau/cases-sidebar.luau` (`case(…, "roundhouse-sidebar")`); a change to its `panel.css` or `plugin.toml`
+  runs the smoke test, which installs and draws it.
 
 ## Check
 
