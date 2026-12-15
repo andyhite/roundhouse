@@ -971,6 +971,197 @@ button.rhi-chip {
 		display: none;
 	}
 }
+/* forms.luau: Add project, Set up, Settings. A field is its label over its input, the hint and error under it; a
+   settings row is its name line (Set here, ?) over what it falls back to and its control, Reset at its end. */
+.rhf-form {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+	max-width: 720px;
+}
+.rhf-title {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 600;
+	margin-right: auto;
+}
+.rhf-field {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+.rhf-label,
+.rhf-name {
+	font-size: 12px;
+	font-weight: 600;
+}
+.rhf-input,
+.rhf-select,
+.sf-select-btn {
+	min-width: 0;
+	max-width: 100%;
+	padding: 4px 8px;
+	font-family: inherit;
+	font-size: 12px;
+	color: inherit;
+	background: color-mix(in srgb, var(--fg, currentColor) 4%, transparent);
+	border: 1px solid rgba(128, 128, 128, 0.45);
+	border-radius: 6px;
+}
+.rhf-select,
+.sf-select-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	text-align: left;
+}
+.sf-select-v {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sf-select-v.ph {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhf-input:focus-visible,
+.rhf-select:focus-visible,
+.sf-switch:focus-visible,
+.rhf-info:focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhf-input[aria-invalid="true"],
+.rhf-select[aria-invalid="true"] {
+	border-color: var(--sf-c-error, currentColor);
+}
+.rhf-input:disabled {
+	opacity: 0.6;
+}
+.rhf-section {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.rhf-section-title {
+	margin: 6px 0 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+.rhf-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.rhf-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: 4px 10px;
+	padding: 6px 0;
+	border-top: 1px solid rgba(128, 128, 128, 0.18);
+	min-width: 0;
+}
+.rhf-row-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	flex: 1 1 100%;
+	min-width: 0;
+}
+.rhf-row > .rhd-what {
+	flex: 1 1 100%;
+}
+.rhf-control {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	flex: 1 1 260px;
+	min-width: 0;
+}
+.rhf-control > .rhf-field > .rhf-label {
+	display: none; /* the row's name labels it (aria-label) */
+}
+.rhf-info {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	font-size: 11px;
+	line-height: 16px;
+	border: 1px solid rgba(128, 128, 128, 0.45);
+	border-radius: 50%;
+	background: transparent;
+	color: inherit;
+	cursor: help;
+}
+.tooltip {
+	max-width: 320px;
+	padding: 6px 8px;
+	font-size: 12px;
+	border-radius: 6px;
+	background: var(--pop-face, #222);
+	border: 1px solid rgba(128, 128, 128, 0.4);
+	box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.4);
+}
+.sf-switch {
+	display: inline-flex;
+	align-items: center;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.sf-switch-track {
+	position: relative;
+	width: 30px;
+	height: 18px;
+	border-radius: 9px;
+	background: rgba(128, 128, 128, 0.45);
+	transition: background 120ms;
+}
+.sf-switch.on .sf-switch-track {
+	background: var(--accent, currentColor);
+}
+.sf-switch-knob {
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: #fff;
+	transition: left 120ms;
+}
+.sf-switch.on .sf-switch-knob {
+	left: 14px;
+}
+.sf-switch.disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.rhf-outcome {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	min-width: 0;
+}
+.rhd-what[data-tone="success"] {
+	color: var(--sf-c-success, currentColor);
+}
+.rhd-what[data-tone="warning"] {
+	color: var(--sf-c-warning, currentColor);
+}
+.rhd-what[data-tone="error"] {
+	color: var(--sf-c-error, currentColor);
+}
 @container rhd (width < 640px) {
 	.rhd-rail,
 	.rhd-grip {

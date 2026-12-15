@@ -477,15 +477,19 @@ end
 -- past 128 bytes an error, a key declared twice in a pass an error); a pass declares the whole tree and sends only what
 -- changed (ui.el for a new node, ui.text / classes / attr / unset / icon / bind / shortcut for what differs), puts
 -- children in the declared order (ui.insert) and removes what it left out (ui.remove at the topmost); props are class,
--- text, icon, value (a field's text: ui.field when it differs from the field's, never echoing what was typed: an
--- `input` event sets what the field holds), on (handlers by event, bound on first use; shortcut is never bound), keys
--- (chord -> action) and split ({ first, grip, second, bp, column }: children this pass declares, bound with ui.split once
--- the pass has placed them, again when the basis or the slots change), every other named prop an attribute (true "true",
--- false or nil unset, a number its text). view.event calls the handler the node's `on` names, as handler(ui, ev, node). A
--- prop or member the fake lacks raises, naming it.
-local KIT_PROPS = { class = true, text = true, icon = true, value = true, on = true, keys = true, split = true }
-local KIT_UNSUPPORTED = { svg = true, debounce = true, drag = true, motion = true, swipe = true, layer = true, anchor = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, slider = true }
+-- text, icon, on (handlers by event, bound on first use; shortcut is never bound), keys (chord -> action), split
+-- ({ first, grip, second, bp, column }: children this pass declares, bound with ui.split once the pass has placed them,
+-- again when the basis or the slots change), value (a field's text: ui.field only when it differs from what the field
+-- shows, what it was sent or last heard in an input, submit or blur, so an echo of typing sends nothing), layer (a tier:
+-- ui.layer when it changes) and anchor (ui.anchor when it changes), every other named prop an attribute (true "true",
+-- false or nil unset, a number its text). view.event calls the handler the node's `on` names, as handler(ui, ev, node).
+-- kit.place keys a node in one scope under another parent, kit.key names a key, and
+-- kit.select, kit.switch, kit.field and kit.tooltip are Tern's own (their source, on these). A prop or member the fake
+-- lacks raises, naming it.
+local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true, split = true, value = true, layer = true, anchor = true }
+local KIT_UNSUPPORTED = { svg = true, debounce = true, drag = true, motion = true, swipe = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, slider = true }
 local KIT_UNBOUND = { shortcut = true, swipe = true, menu = true, confirm = true, follow = true, resize = true, hit = true, hover = true, step = true, change = true }
+local KIT_HEARD = { input = true, submit = true, blur = true } -- events whose value is what the field now shows
 local function kitPart(k: any): string
 	if type(k) == "number" then
 		assert(k == math.floor(k), "UI key must be an integer or a string")
@@ -502,6 +506,7 @@ local function kitPart(k: any): string
 	end
 	return k
 end
+M.kitPart = kitPart -- a key part as the kit writes it, for a case naming a node by a long part
 function M.kit(): any
 	local kit: any = {}
 	function kit.view(): any
@@ -544,11 +549,6 @@ function M.kit(): any
 				n.icon = p.icon
 				ui.icon(k, p.icon)
 			end
-			if p.value ~= nil and p.value ~= n.value then
-				assert(type(p.value) == "string", "value takes a string")
-				n.value = p.value
-				ui.field(k, p.value)
-			end
 			for ev in p.on or {} do
 				if not n.binds[ev] and not KIT_UNBOUND[ev] then
 					n.binds[ev] = true
@@ -569,11 +569,29 @@ function M.kit(): any
 			end
 			n.keys = p.keys
 			n.split = p.split
+			if p.value ~= nil then
+				assert(type(p.value) == "string", "value takes a string")
+				n.field = true
+				if p.value ~= n.value then
+					n.value = p.value
+					ui.field(k, p.value)
+				end
+			end
+			if p.layer ~= nil and p.layer ~= n.layer then
+				n.layer = p.layer
+				ui.layer(k, p.layer)
+			end
+			if p.anchor ~= nil and not (n.anchor and n.anchor.target == p.anchor.target and n.anchor.side == p.anchor.side) then
+				n.anchor = p.anchor
+				ui.anchor(k, p.anchor.target, p.anchor)
+			end
 		end
-		function v.declare(parent: any, key: any, tag: string, props: any?): any
+		-- a node keyed in scope's keys, placed under parent (kit.el: the same node for both)
+		function v.declare(scope: any, key: any, parent: any, tag: string, props: any?): any
 			assert(ui, "UI nodes are declared inside a render pass")
 			assert(parent.v == v and parent.pass == pass, `UI parent {parent.key} is not declared in this pass`)
-			local k = parent.prefix .. kitPart(key)
+			assert(scope.v == v and scope.pass == pass, `UI scope {scope.key} is not declared in this pass`)
+			local k = scope.prefix .. kitPart(key)
 			assert(#k <= 128, `UI key exceeds 128 bytes: {k}`)
 			local n = nodes[k]
 			assert(not (n and n.pass == pass), `duplicate UI key {k}`)
@@ -650,8 +668,8 @@ function M.kit(): any
 		end
 		function v.event(u: any, ev: any): boolean
 			local n = nodes[ev.key] or (if ev.key == "" then root else nil)
-			if n and ev.ev == "input" then
-				n.value = ev.value -- what the field holds now: a pass declaring it again doesn't echo it back
+			if n and n.field and KIT_HEARD[ev.ev] then
+				n.value = ev.value
 			end
 			local f = n and n.on and n.on[ev.ev]
 			if not f then
@@ -667,7 +685,168 @@ function M.kit(): any
 		return strict(v, "kit view")
 	end
 	function kit.el(parent: any, key: any, tag: string, props: any?): any
-		return parent.v.declare(parent, key, tag, props)
+		return parent.v.declare(parent, key, parent, tag, props)
+	end
+	function kit.place(scope: any, key: any, parent: any, tag: string, props: any?): any
+		return scope.v.declare(scope, key, parent, tag, props)
+	end
+	function kit.key(scope: any, key: any): string
+		return scope.prefix .. kitPart(key)
+	end
+	local function with(cls: string, on: boolean, add: string): string
+		return if on then `{cls} {add}` else cls
+	end
+	-- Tern 0.9.55's kit.field: a text field whose value the caller's model owns (props.value)
+	function kit.field(parent: any, key: any, props: any, multiline: boolean?, scope: any?): any
+		if props.autocomplete == nil then
+			props.autocomplete = "off"
+		end
+		if not multiline and props.type == nil then
+			props.type = "text"
+		end
+		return kit.place(scope or parent, key, parent, if multiline then "textarea" else "input", props)
+	end
+	-- Tern 0.9.55's kit.select: a combobox opening a host menu of options; ↑/↓ on it step to the previous/next option
+	local SELECT_KEYS = table.freeze({ up = "kit.select.prev", down = "kit.select.next" })
+	function kit.select(parent: any, key: any, props: any, options: { any }, value: string?, pick: any, placeholder: string?): any
+		props = if props then table.clone(props) else {}
+		local disabled = props.disabled ~= nil and props.disabled ~= false
+		local current, rows = nil, {}
+		for _, o in ipairs(options) do
+			if o == "-" then
+				table.insert(rows, "-")
+			else
+				if o.id == value then
+					current = o
+				end
+				table.insert(rows, { id = o.id, label = o.label, keys = o.keys, disabled = o.disabled, destructive = o.destructive })
+			end
+		end
+		if props.type == nil then
+			props.type = "button"
+		end
+		if props.role == nil then
+			props.role = "combobox"
+		end
+		props["aria-haspopup"] = "listbox"
+		props["aria-expanded"] = "false"
+		props["aria-disabled"] = if disabled then "true" else nil
+		props.class = with(props.class or "sf-select-btn sel-btn", disabled, "disabled")
+		if not disabled then
+			local prevOn = props.on
+			local btnKey = kit.key(parent, key)
+			local handlers = if prevOn then table.clone(prevOn) else {}
+			handlers.click = function(u, ev, n)
+				if prevOn and prevOn.click then
+					prevOn.click(u, ev, n)
+				end
+				u.menu(btnKey, rows, { select = value })
+			end
+			handlers.menu = function(u, ev, n)
+				if prevOn and prevOn.menu then
+					prevOn.menu(u, ev, n)
+				end
+				if ev.value ~= "" and ev.value ~= value and pick then
+					pick(u, ev.value, ev)
+				end
+			end
+			if pick then
+				local keys = props.keys
+				if keys == nil then
+					props.keys = SELECT_KEYS
+				else
+					keys = table.clone(keys)
+					for chord, action in pairs(SELECT_KEYS) do
+						if keys[chord] == nil then
+							keys[chord] = action
+						end
+					end
+					props.keys = keys
+				end
+				handlers.shortcut = function(u, ev, n)
+					local by = if ev.value == "kit.select.prev" then -1 elseif ev.value == "kit.select.next" then 1 else 0
+					if by == 0 then
+						if prevOn and prevOn.shortcut then
+							prevOn.shortcut(u, ev, n)
+						end
+						return
+					end
+					local at = 0
+					for i, o in ipairs(options) do
+						if o ~= "-" and o.id == value then
+							at = i
+							break
+						end
+					end
+					local i = if at == 0 then (if by > 0 then 0 else #options + 1) else at
+					repeat
+						i += by
+						local o = options[i]
+						if o and o ~= "-" and not o.disabled then
+							pick(u, o.id, ev)
+							return
+						end
+					until o == nil
+				end
+			end
+			props.on = handlers
+		end
+		local btn = kit.el(parent, key, "button", props)
+		if current and current.icon then
+			kit.glyph(btn, "i", current.icon, "sf-select-ic")
+		end
+		kit.el(btn, "v", "span", { class = if current then "sf-select-v v" else "sf-select-v v ph", text = if current then current.label else (placeholder or "") })
+		kit.glyph(btn, "c", "chev", "sf-select-chev")
+		return btn
+	end
+	-- Tern 0.9.55's kit.switch: role=switch, aria-checked; change(ui, nextOn, ev) hears a press (Space and Return press it)
+	function kit.switch(parent: any, key: any, props: any, on: boolean, change: any, label: string?, hint: string?): any
+		props = if props then table.clone(props) else {}
+		local checked = on == true
+		local disabled = props.disabled ~= nil and props.disabled ~= false
+		if props.type == nil then
+			props.type = "button"
+		end
+		props.role = "switch"
+		props["aria-checked"] = if checked then "true" else "false"
+		props["aria-disabled"] = if disabled then "true" else nil
+		local hasLabel, hasHint = label ~= nil and label ~= "", hint ~= nil and hint ~= ""
+		props.class = with(with(with(props.class or "sf-switch", checked, "on"), disabled, "disabled"), hasLabel, "row")
+		if not disabled and change then
+			local prevOn = props.on
+			local handlers = if prevOn then table.clone(prevOn) else {}
+			handlers.click = function(u, ev, n)
+				if prevOn and prevOn.click then
+					prevOn.click(u, ev, n)
+				end
+				change(u, not checked, ev)
+			end
+			props.on = handlers
+		end
+		local sw = kit.el(parent, key, "button", props)
+		if hasLabel or hasHint then
+			local txt = kit.el(sw, "text", "span", { class = "sf-switch-text" })
+			if hasLabel then
+				kit.el(txt, "l", "span", { class = "sf-switch-label", text = label })
+			end
+			if hasHint then
+				kit.el(txt, "h", "span", { class = "sf-switch-hint", text = hint })
+			end
+		end
+		local track = kit.el(sw, "track", "span", { class = "sf-switch-track", ["aria-hidden"] = "true" })
+		kit.el(track, "knob", "span", { class = "sf-switch-knob" })
+		return sw
+	end
+	-- Tern 0.9.55's kit.tooltip, without hover (which the fake lacks): role=tooltip in the tooltip layer (hidden with
+	-- open = false), anchored to its trigger
+	function kit.tooltip(parent: any, key: any, target: any, text: string, opts: any?): any
+		opts = opts or {}
+		assert(not opts.hover, "fake kit.tooltip has no hover")
+		local side = opts.side or "below"
+		local tip = kit.el(parent, key, "div", { class = with(opts.class or "tooltip", side == "above", "above"), role = "tooltip", layer = if opts.open ~= false then "tooltip" else "hidden",
+			anchor = { target = if type(target) == "table" then target.key else target, side = side, gap = opts.gap or 6, margin = opts.margin or 8, dismiss = false } })
+		kit.el(tip, "l", "span", { class = "tt-lbl", text = text })
+		return tip
 	end
 	function kit.on(node: any, ev: string, handler: any)
 		local on = table.clone(node.on or {})
@@ -1044,10 +1223,34 @@ function M.world(sources: any)
 				M.yes(#rows <= 64, "PaneUI.menu: at most 64 rows")
 				m.menus[key] = { rows = rows, opts = opts }
 			end,
+			-- a field's text (what it shows until typing changes it: m.type)
+			field = function(key: string, value: string)
+				at(key).value = value
+			end,
+			layer = function(key: string, tier: string, _opts: any?)
+				at(key).layer = tier
+			end,
+			anchor = function(key: string, target: string, _opts: any?)
+				at(key).anchor = target
+			end,
 		}, "PaneUI")
 		m.menus = {}
 		function m.node(key: string): any?
 			return nodes[key]
+		end
+		-- The focusable nodes (buttons, inputs, textareas, selects; not disabled) in tree order: what Tab steps through.
+		function m.tabbable(): { string }
+			local out = {}
+			local function walk(n: any)
+				if (n.tag == "button" or n.tag == "input" or n.tag == "textarea" or n.tag == "select") and n.attrs.disabled == nil then
+					table.insert(out, n.key)
+				end
+				for _, c in n.children do
+					walk(c)
+				end
+			end
+			walk(nodes[""])
+			return out
 		end
 		function m.text(): string
 			local out = {}
@@ -1098,6 +1301,18 @@ function M.world(sources: any)
 		function m.type(key: string, text: string)
 			M.yes(nodes[key] and nodes[key].attrs.disabled == nil, `{key} is disabled`)
 			m.event(key, "input", text)
+		end
+		-- Typing: the field shows text, and its input event (as Tern sends it, the field's text as value) reaches the entry.
+		function m.type(key: string, text: string)
+			M.yes(nodes[key] and (nodes[key].tag == "input" or nodes[key].tag == "textarea"), `{key} is no field`)
+			nodes[key].value = text
+			if nodes[key].binds.input then
+				m.event(key, "input", text)
+			end
+		end
+		-- ↵ in a field: its submit event, the field's text as value.
+		function m.submit(key: string)
+			m.event(key, "submit", nodes[key].value or "")
 		end
 		-- The menu open on key answered with row id ("" cancels), as Tern sends it: { ev = "menu", value = id }.
 		function m.pick(key: string, id: string)

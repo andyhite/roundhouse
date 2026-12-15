@@ -47,6 +47,10 @@
 --   preview's Issues tab" below); its Sessions tab and session inspector read the shown project's sessions file and run
 --   `tern close`, `roundhouse answer` or the evidence opener there on a press (see "the preview's Sessions tab"): the only
 --   processes this half starts, and only on what a tab shows or a press in it.
+--   Its forms (Add project, a project's management, Settings: forms.luau) send proj and pref, a request as JSON, which is
+--   checked against the file as it is now (projRefusal, prefRefusal: what's listed, set up or synced; the settings row
+--   the host last read, its control's kind, choices and range) rather than the rev, and handed over the same way; a read,
+--   or a refresh of Add project's choices, already on its way is dropped quietly.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -216,9 +220,10 @@ local function openPopover(cx: WindowCx, r: any)
 end
 
 -- ── the dashboard preview ──────────────────────────────────────────────────────────────────────────────────────────
--- Whether entry names something the preview can show in this shell: overview, needs or a listed project's dir.
+-- Whether entry names something the preview can show in this shell: overview, needs, add (Add project), settings or a
+-- listed project's dir.
 local function listedEntry(shell: any, entry: string): boolean
-	if entry == "overview" or entry == "needs" then
+	if entry == "overview" or entry == "needs" or entry == "add" or entry == "settings" then
 		return true
 	end
 	for _, p in (if shell then shell.projects else {}) do
@@ -1145,19 +1150,166 @@ local function refusal(shell: any, req: any): string?
 	return "That isn't something the dashboard does"
 end
 
+-- ── the preview's forms: project management (proj) and Settings (pref) ──────────────────────────────────────────────
+-- What they send is checked here against shell.json as it is now (towerView's shell: what's listed, set up, synced;
+-- work.settings: the settings page roundhouse's host half last read, each row's control), then handed over as the
+-- controls are; host/shell.luau runs it with roundhouse's own commands. Nothing here writes config or the project list.
+local VALUE = 4096 -- the longest text a form sends (host/shell.luau's bound)
+local NAME = 200 -- a display name's or a kata project name's
+
+-- v when it's a string of at most max bytes with no NUL, and not blank unless blank is allowed; else nil.
+local function textOf(v: any, max: number, blank: boolean?): string?
+	if type(v) ~= "string" or #v > max or string.find(v, "\0", 1, true) or (not blank and string.match(v, "^%s*$")) then
+		return nil
+	end
+	return v
+end
+
+-- nil when the project request req is one shell offers now, else why not.
+local function projRefusal(shell: any, req: any): string?
+	local op = req.op
+	if op == "candidates" then
+		return nil
+	elseif op == "add" then
+		return if not textOf(req.path, VALUE) then "Type the path of a checkout"
+			elseif req.label ~= nil and not textOf(req.label, NAME, true) then `A name is at most {NAME} bytes`
+			else nil
+	end
+	local p = if type(req.dir) == "string" then find(shell, "projects", "dir", req.dir) else nil
+	if not p then
+		return "That project is no longer listed"
+	elseif op == "setup" then
+		return if not p.setup then "That project is set up already"
+			elseif not textOf(req.check, VALUE) then "Type a check command first"
+			elseif req.project ~= nil and not textOf(req.project, NAME, true) then `A kata project name is at most {NAME} bytes`
+			else nil
+	elseif op == "setup-done" then
+		return nil
+	elseif op == "remove" then
+		return if p.listed then nil else "That project isn't listed"
+	elseif op == "sync" then
+		return if p.sync then nil else "That project has no source to sync"
+	elseif op == "move" then
+		local list = {}
+		for _, x in shell.projects do
+			if x.listed then
+				table.insert(list, x.dir)
+			end
+		end
+		local at = table.find(list, p.dir)
+		return if not (at and (req.by == 1 or req.by == -1)) then "That project can't move"
+			elseif at + req.by < 1 or at + req.by > #list then `It's already {if req.by < 0 then "first" else "last"}`
+			else nil
+	end
+	return "That isn't something the dashboard does"
+end
+
+-- The settings row id as work.settings shows it, else nil.
+local function prefRow(work: any, id: any): any
+	local st = work and work.settings
+	for _, s in (if type(st) == "table" and type(st.sections) == "table" then st.sections else {}) do
+		for _, r in s.rows do
+			if r.id == id then
+				return r
+			end
+		end
+	end
+	return nil
+end
+
+-- nil when the settings request req is one the page roundhouse read offers now (its row, its control's kind and range),
+-- else why not.
+local function prefRefusal(shell: any, work: any, req: any): string?
+	if req.op == "read" then
+		local p = if req.page == "global" then true elseif type(req.page) == "string" then find(shell, "projects", "dir", req.page) else nil
+		return if p == true or (p and p.listed) then nil else "That project is no longer listed"
+	end
+	local r = prefRow(work, req.id)
+	local c = if r then r.control or {} else {}
+	if not r or r.disabled then
+		return "That setting can't change now"
+	elseif req.op == "reset" then
+		return if r.reset then nil else "It isn't set here"
+	elseif req.op == "act" then
+		if c.k ~= "action" then
+			return "That setting can't change now"
+		end
+		for _, need in r.needs or {} do
+			if not (type(req.drafts) == "table" and textOf(req.drafts[need], VALUE)) then
+				return "Fill in what it needs first"
+			end
+		end
+		return nil
+	elseif req.op ~= "set" or r.draft or c.k == "action" or c.k == "long" then
+		return "That setting can't change here"
+	end
+	local v = req.value
+	if c.k == "switch" then
+		return if v == "true" or v == "false" then nil else "A switch is on or off"
+	elseif c.k == "choice" then
+		for _, o in c.options or {} do
+			if o.value == v then
+				return nil
+			end
+		end
+		return "Pick one of its choices"
+	elseif c.k == "number" then
+		local n = if type(v) == "string" then tonumber(v) else nil
+		return if not (n and n == math.floor(n)) then "Type a whole number"
+			elseif type(c.min) == "number" and n < c.min then `At least {c.min}`
+			elseif type(c.max) == "number" and n > c.max then `At most {c.max}`
+			else nil
+	end
+	return if textOf(v, VALUE, true) then nil else `At most {VALUE} bytes`
+end
+
+-- Whether roundhouse's host half runs req's target now (shell.json's work).
+local function running(work: any, req: any): boolean
+	local w = if type(work) == "table" then work else {}
+	local function on(t: any, k: any): any
+		return type(t) == "table" and t[k]
+	end
+	if req.kind == "proj" then
+		return if req.op == "add" then on(w.added, "busy")
+			elseif req.op == "candidates" then on(w.adding, "busy")
+			elseif req.op == "setup" then on(on(w.setups, req.dir), "busy")
+			elseif req.op == "sync" then on(w.syncing, req.dir)
+			else false
+	elseif req.kind == "pref" then
+		local r = if req.op == "read" then nil else prefRow(w, req.id)
+		return if r then r.saving or r.running else (on(w.settings, "busy") and on(w.settings, "page") == req.page)
+	end
+	return on(w.busy, req.dir or "*")
+end
+
+-- The key asked holds a request under: "<target> <act>", target a dir or "*" for a control, "proj:<op>:<dir>" for a
+-- project request and "pref:<id or page>" for a setting (the preview reads them back as pending).
+local function askedKey(req: any): string
+	if req.kind == "proj" then
+		return `proj:{req.op}:{req.dir or ""} {req.op}`
+	elseif req.kind == "pref" then
+		return `pref:{req.id or req.page} {req.op}`
+	end
+	return `{req.dir or "*"} {req.act or req.kind}`
+end
+
 -- A request the preview pressed, checked against shell.json as it is now and handed to roundhouse's dashboard, which runs
 -- it as its own buttons do (host/shell.luau): an open one is told (action `shell`), with none one opens with it as its
--- argument. A target (a dir, or "*" for an all-action) with the same request on its way, or a control running there,
--- refuses it.
+-- argument. A target with the same request on its way, or running there, refuses it (a read or a refresh of Add
+-- project's choices quietly: it's already coming).
 local function request(cx: WindowCx, req: any)
 	local r = readShell()
-	local why = if r.shell then refusal(r.shell, req) else "Roundhouse isn't connected"
-	local target = req.dir or "*"
-	local key = `{target} {req.act or req.kind}`
+	local why = if not r.shell then "Roundhouse isn't connected"
+		elseif req.kind == "proj" then projRefusal(r.shell, req)
+		elseif req.kind == "pref" then prefRefusal(r.shell, r.work, req)
+		else refusal(r.shell, req)
+	local key = askedKey(req)
 	if why then
 		cx:toast("info", why, "The dashboard preview shows what Roundhouse offers now")
-	elseif asked[key] or (r.work and type(r.work.busy) == "table" and r.work.busy[target]) then
-		cx:toast("info", "That's already on its way", "The dashboard preview shows it busy until it's done")
+	elseif asked[key] or running(r.work, req) then
+		if req.op ~= "candidates" and req.op ~= "read" then
+			cx:toast("info", "That's already on its way", "The dashboard preview shows it busy until it's done")
+		end
 	else
 		local text = tern.json.encode(req)
 		local pane = blockPane(cx)
@@ -1192,7 +1344,10 @@ end
 
 -- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>", retry "<rev>", act
 -- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none), the Issues
--- tab's (issueEvent) and the Sessions tab's (sessionEvent). Anything else, or a malformed one, does nothing.
+-- tab's (issueEvent) and the Sessions tab's (sessionEvent), and proj and pref, a form's request as JSON ({ op, dir?,
+-- path?, label?, check?, project?, by? } and { op, page?, id?, value?, drafts? }), checked against the file as it is now
+-- rather than a rev: a form outlives the models drawn while it's filled in. Anything else, or a malformed one, does
+-- nothing.
 local function dashEvent(ev: any, cx: WindowCx)
 	local v = if type(ev.value) == "string" then ev.value else ""
 	if ISSUE_EVENTS[ev.ev] then
@@ -1214,6 +1369,27 @@ local function dashEvent(ev: any, cx: WindowCx)
 		return
 	elseif ev.ev == "preview" then
 		previewRequest(cx, v)
+		return
+	elseif ev.ev == "proj" or ev.ev == "pref" then
+		local ok, body = pcall(tern.json.decode, v)
+		if not (ok and type(body) == "table" and type(body.op) == "string") then
+			return
+		end
+		-- only the fields a request has, each of its type: anything else in the body goes no further
+		local req: any = { kind = ev.ev, op = body.op }
+		for _, f in { "dir", "path", "label", "check", "project", "page", "id", "value" } do
+			req[f] = if type(body[f]) == "string" then body[f] else nil
+		end
+		req.by = if type(body.by) == "number" then body.by else nil
+		if type(body.drafts) == "table" then
+			req.drafts = {}
+			for k, x in body.drafts do
+				if type(k) == "string" and type(x) == "string" then
+					req.drafts[k] = x
+				end
+			end
+		end
+		request(cx, req)
 		return
 	end
 	local at, rest = string.match(v, "^(%d+)(.*)$")

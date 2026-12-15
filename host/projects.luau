@@ -57,12 +57,9 @@ local function openSetup(state: any, cx: BlockCx, s: any)
 	})
 end
 
-local function addProject(state: any, cx: BlockCx)
-	if state.adding then
-		return
-	end
-	state.adding = true
-	cx:render()
+-- The Add project picker's choices: `roundhouse project candidates`, the listed repos and the loops found running left
+-- out; done(items, why kata's projects couldn't be listed, if so).
+local function candidates(state: any, done: (items: { any }, err: string?) -> ())
 	local args = { "candidates" }
 	for _, path in listed() do
 		table.insert(args, "--listed")
@@ -74,20 +71,32 @@ local function addProject(state: any, cx: BlockCx)
 		end
 	end
 	project(args, 20000, function(data, err)
+		local e = err or (data and data.error)
+		done(if data and type(data.items) == "table" then data.items else {}, if type(e) == "string" and e ~= "" then e else nil)
+	end)
+end
+
+local function addProject(state: any, cx: BlockCx)
+	if state.adding then
+		return
+	end
+	state.adding = true
+	cx:render()
+	candidates(state, function(items, e)
 		state.adding = false
 		if blocks[cx] then
-			local e = err or (data and data.error)
-			openDialog(state, cx, { kind = "add", items = if data and type(data.items) == "table" then data.items else {}, error = if type(e) == "string" and e ~= "" then e else nil, query = "", label = "", sel = 1 })
+			openDialog(state, cx, { kind = "add", items = items, error = e, query = "", label = "", sel = 1 })
 		end
 	end)
 end
 
 -- path: picked or typed; its repo's main checkout is what's listed, `project add` binding it to kata first if it isn't.
--- label: its display name, "" for the folder's.
-local function add(state: any, cx: BlockCx, path: string, label: string)
+-- label: its display name, "" for the folder's. done(nil, `project add`'s answer, with already = true when it was
+-- listed before) once it's in the list, else done(why).
+local function listPath(path: string, label: string, done: (string?, any) -> ())
 	project({ "add", path }, 60000, function(data, err)
 		if err or not data then
-			cx:toast("error", "Can't add that project", err)
+			done(err or "roundhouse project add failed", nil)
 			return
 		end
 		-- a torn kv.json raises on get (and on set): the list it can't read is never written over
@@ -95,7 +104,8 @@ local function add(state: any, cx: BlockCx, path: string, label: string)
 		local list = if read and type(held) == "table" then held else {}
 		for _, p in list do
 			if type(p) == "table" and p.path == data.path then
-				cx:toast("info", `{data.name} is listed already`)
+				data.already = true
+				done(nil, data)
 				return
 			end
 		end
@@ -105,12 +115,24 @@ local function add(state: any, cx: BlockCx, path: string, label: string)
 			wrote, why = pcall(tern.kv.set, PROJECTS, list)
 		end
 		if not wrote then
-			cx:toast("error", "Can't add that project", errorLine(why))
+			done(errorLine(why), nil)
 			return
 		end
 		H.pollNow()
+		done(nil, data)
+	end)
+end
+
+local function add(_state: any, cx: BlockCx, path: string, label: string)
+	listPath(path, label, function(err, data)
+		if err then
+			cx:toast("error", "Can't add that project", err)
+			return
+		end
 		local shown = if label ~= "" then label else data.name
-		if type(data.warning) == "string" then
+		if data.already then
+			cx:toast("info", `{data.name} is listed already`)
+		elseif type(data.warning) == "string" then
 			cx:toast("info", `Added {shown}; kata isn't set up`, data.warning)
 		else
 			cx:toast("success", `Added {shown}`, if type(data.kata) == "string" then `{data.path} · {data.kata}` else data.path)
@@ -161,8 +183,8 @@ end
 -- Remove: the project's kv entry goes, and with it what this VM keeps for it: the supervisor's (a project listed
 -- again starts afresh, no restart of the old one due) and every open block's (its Start panel, Stop's modal, a
 -- running loop's preview and Slots field; the others redraw on the poll that follows). A loop this VM started runs
--- on (procs), untouched.
-local function remove(cx: BlockCx, dir: string)
+-- on (procs), untouched. Returns why it couldn't, toasted unless quiet (the dashboard preview shows it in place).
+local function remove(cx: BlockCx, dir: string, quiet: boolean?): string?
 	-- as add: a torn kv.json raises, and the list it can't read is never written over
 	local read, held = pcall(tern.kv.get, PROJECTS)
 	local keep = {}
@@ -176,8 +198,10 @@ local function remove(cx: BlockCx, dir: string)
 		wrote, why = pcall(tern.kv.set, PROJECTS, keep)
 	end
 	if not wrote then
-		cx:toast("error", "Can't remove that project", errorLine(why))
-		return
+		if not quiet then
+			cx:toast("error", "Can't remove that project", errorLine(why))
+		end
+		return errorLine(why)
 	end
 	exits[dir], books[dir], kept[dir], lives[dir] = nil, nil, nil, nil
 	for _, st in blocks do
@@ -200,11 +224,44 @@ local function remove(cx: BlockCx, dir: string)
 	if not asked then
 		H.pollNow()
 	end
+	return nil
+end
+
+-- Sync now: `roundhouse sync` in dir (120 s: the source command may be a slow tracker query), one at a time per project
+-- in a block (state.syncing); once it ends a poll brings the state it recorded. Its failure is kept (state.syncFailed,
+-- what the dashboard preview shows) and, unless quiet, toasted.
+local function sync(state: any, cx: BlockCx, dir: string, quiet: boolean?)
+	if state.syncing[dir] then
+		return
+	end
+	state.syncFailed[dir] = nil
+	local function settle(why: string?)
+		state.syncing[dir] = nil
+		state.syncFailed[dir] = why
+		if why and not quiet and blocks[cx] then
+			cx:toast("error", "Sync failed", why)
+		end
+		H.pollNow()
+		if blocks[cx] then
+			cx:render()
+		end
+		H.shellBeat()
+	end
+	state.syncing[dir] = true
+	local ok, err = pcall(roundhouse, { "sync" }, dir, 120000, function(r: any)
+		settle(if r.status ~= 0 then failureText(r, "roundhouse sync", 120000) else nil)
+	end)
+	if not ok then
+		settle(tostring(err))
+	else
+		cx:render()
+	end
 end
 
 -- Runs roundhouse init for Set up's overlay d: its check, and its Project as --project (unless .kata.toml binds one).
 -- init's refusal of the name (another checkout's kata project) opens the overlay again as it was, the refusal in it and
--- the Project field focused; any other outcome shows in the project's section.
+-- the Project field focused; any other outcome shows in the project's section. d.shell (the dashboard preview's Set up)
+-- opens nothing: the refusal is the outcome, its field named.
 local function setup(state: any, cx: BlockCx, d: any)
 	local dir = d.dir
 	if (state.setups[dir] and state.setups[dir].busy) or trim(d.text) == "" then
@@ -218,14 +275,16 @@ local function setup(state: any, cx: BlockCx, d: any)
 		table.insert(args, trim(d.project))
 	end
 	project(args, 90000, function(data, err)
-		if data and data.field == "project" and blocks[cx] and not state.dialog then
+		if data and data.field == "project" and not d.shell and blocks[cx] and not state.dialog then
 			state.setups[dir] = nil
 			d.error, d.focus = err, "project"
 			openDialog(state, cx, d, PROJECT_FIELD)
 			return
 		end
-		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, warnings = if data and data.warnings then data.warnings else {}, next = if data and data.next then data.next else {}, error = err }
+		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, warnings = if data and data.warnings then data.warnings else {}, next = if data and data.next then data.next else {}, error = err,
+			field = if data and type(data.field) == "string" then data.field else nil }
 		H.pollNow()
+		H.shellBeat()
 		if blocks[cx] then
 			cx:render()
 		end
@@ -425,8 +484,12 @@ H.FIELD = FIELD
 H.PROJECT_FIELD = PROJECT_FIELD
 H.openSetup = openSetup
 H.addProject = addProject
+H.candidates = candidates
+H.listPath = listPath
 H.choose = choose
 H.remove = remove
+H.sync = sync
+H.setup = setup
 H.setupNotes = setupNotes
 H.submit = submit
 H.dialogField = dialogField

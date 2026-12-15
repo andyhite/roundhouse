@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
+import { activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setNav, setProjects, shot, shown, showView, start, stop, test, until, within } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -910,7 +910,7 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 			for (const n of nodes(":is(.rhd-button, .rhd-jump, .rhd-entry, .rhd-tab, .rhd-card-top, .rhd-tile, .rhs-go, .rhd-step, .rhd-fold)")) if (!inside(n.rect, b)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview ${b}`);
 		};
 		whole();
-		if (nodes("[aria-label='All projects'] .rhd-button").length !== 3) seen.push(`${width}: the all-actions not drawn`);
+		if (nodes("[aria-label='All projects'] .rhd-button").length !== 4) seen.push(`${width}: the all-actions and Add project not drawn`);
 		shot(`dashboard-${width}`);
 		// Stop asks in place; Cancel closes it, sending nothing
 		ctl("click", "[data-ui='dashboard'] .rhd-card .rhd-button[data-variant='danger']");
@@ -990,3 +990,76 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 	}
 	expect(seen).toEqual([]);
 }, 120_000);
+
+// The dashboard preview's forms (sidebar/forms.luau; test/luau/cases-forms.luau runs them on the fake SDK) in a real Tern,
+// with roundhouse's dashboard open to run what they ask: at an ordinary and a narrow width, Add project (its choices as
+// roundhouse project candidates answers them, then Add with nothing picked: its refusal in place, announced), a project's
+// Set up panel (its check and kata project fields) and the Settings page roundhouse config view reads, each with its
+// controls whole across the preview (a shot each, `forms-*.png`).
+test("the dashboard preview's Add project, Set up and Settings draw their native controls whole at an ordinary and a narrow width", async () => {
+	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
+	const a = await project("formalpha");
+	const d = await repo("formdelta");
+	setProjects(a.dir, d.dir);
+	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	ctl("plugins", "fixtures");
+	ctl("plugins", "run", "plugin.roundhouse.loops"); // the dashboard the forms' requests go to
+	await until("both listed", () => shown().includes("formalpha") && shown().includes("formdelta"), 20_000);
+	const mount = () => ctl("tree", "[data-plugin='roundhouse-sidebar'][data-ui='dashboard']").nodes[0] ?? null;
+	const nodes = (sel) => ctl("tree", `[data-ui='dashboard'] ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const toggle = () => ctl("plugins", "run", "plugin.roundhouse-sidebar.dashboard");
+	onEnd(() => { if (mount()) toggle(); });
+	const press = (sel, text) => {
+		const n = nodes(sel).find((x) => (x.text ?? "").startsWith(text));
+		if (n) ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
+		return Boolean(n);
+	};
+	const why = () => `; the preview: ${JSON.stringify(mount())}`;
+	const seen = [];
+	// opens the preview on entry (its kept navigation), closing it first when it's up
+	const open = async (entry, ready) => {
+		if (mount()) { toggle(); await until("closed", () => mount() === null, 10_000); }
+		setNav(entry);
+		ctl("wait", "200");
+		toggle();
+		await until(`the preview on ${entry}`, ready, 20_000, { why });
+	};
+	for (const [width, size] of [["ordinary", WIDTHS.ordinary], ["narrow", ["620", "800"]]]) {
+		ctl("resize", ...size);
+		ctl("wait", "300");
+		// across the preview: a page may scroll, but no control is cut at its sides
+		const across = (what) => {
+			const b = nodes(".rhd")[0].rect;
+			for (const n of nodes(":is(.rhd-button, .rhf-input, .rhf-select, .sf-switch, .rhf-info)")) {
+				if (n.rect[0] < b[0] - 0.5 || n.rect[0] + n.rect[2] > b[0] + b[2] + 0.5) seen.push(`${width} ${what}: ${n.text ?? "a control"} at ${n.rect} cut by the preview ${b}`);
+			}
+		};
+		// Add project, from the Overview's head: its choices come from roundhouse project candidates; Add with nothing
+		// picked is refused in place
+		await open("overview", () => nodes(".rhd-card-top").length === 2);
+		ctl("click", "[data-ui='dashboard'] [aria-label='All projects'] .rhd-button:nth-child(4)");
+		await until(`Add project at the ${width} width, its choices in`, () => nodes(".sf-select-v").length === 1 && !nodes(".sf-select-v")[0].text.startsWith("Looking"), 30_000, { why });
+		ctl("click", "[data-ui='dashboard'] [aria-label='Add project'] .rhd-button[data-variant='primary']");
+		await until("its refusal", () => nodes(".rhf-field .rhd-fail").length === 1, 10_000, { why });
+		ctl("wait", "300");
+		across("Add project");
+		shot(`forms-${width}-add`);
+		// Set up: formdelta's panel with its two fields
+		await open(d.dir, () => nodes(".rhd-page-name")[0]?.text === "formdelta");
+		await until(`Set up's panel at the ${width} width`, () => nodes(".rhd-panel .rhf-input").length === 2 || (press(".rhd-button", "Set up…") && false), 10_000, { why });
+		ctl("wait", "300");
+		across("Set up");
+		shot(`forms-${width}-setup`);
+		// Settings: formalpha's page as roundhouse config view reads it
+		await open(a.dir, () => nodes(".rhd-page-name")[0]?.text === "formalpha");
+		press(".rhd-button", "Settings");
+		await until(`Settings at the ${width} width, read`, () => nodes(".rhf-row").length > 10 && nodes(".sf-switch").length > 0, 30_000, { why });
+		ctl("wait", "300");
+		across("Settings");
+		shot(`forms-${width}-settings`);
+		toggle();
+		await until("closed", () => mount() === null, 10_000);
+	}
+	expect(seen).toEqual([]);
+}, 180_000);

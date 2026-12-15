@@ -110,7 +110,7 @@ case("the preview mounts its named entry in the modal slot with the Overview: ti
 	end
 	has(textOf(m.node(find(m, "alpha", "rhd-card"))), "alpha running 1 needs you Slots 2/2 busy Main ok Queue 0 Waiting 1 for input Pause Stop… Slots… asks you a1 Parse the config generator working a2 Check the parser generator", "alpha's card")
 	has(textOf(m.node(find(m, "beta", "rhd-card"))), "beta stopped 1 needs you", "beta's card, folded: no loop and no session")
-	same(rail(m), { "Overview *", "Needs you 2", "alpha 1 2/2 · running", "beta 1 0/? · stopped" }, "the rail, the Overview current")
+	same(rail(m), { "Overview *", "Needs you 2", "alpha 1 2/2 · running", "beta 1 0/? · stopped", "Add project", "Settings" }, "the rail, the Overview current, Add project and Settings last")
 	eq(textOf(m.node("shell/dock")), "1 loop running · 2/2 busy 2 need you spend unknown updated just now", "the dock")
 	eq(m.focused, "shell/body/rail/overview", "focus on the selected entry")
 	lacks(text, "not updated", "live")
@@ -151,7 +151,7 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	same(decode(w.store.dashboard), { entry = "needs", tab = "sessions", rail = 2400 }, "kept")
 	m.click("shell/body/rail/%2Fr%2Falpha")
 	same(rail(m)[3], "alpha 1 2/2 · running *", "alpha current")
-	has(m.text(), "alpha running /r/alpha Pause Stop… Slots… Slots 2 / 2 2 generators", "its head, controls and tiles")
+	has(m.text(), "alpha running /r/alpha Pause Stop… Slots… Move up Move down Settings Remove… Slots 2 / 2 2 generators", "its head, controls, management and tiles")
 	eq(m.node("shell/body/page/tabs/sessions").attrs["aria-selected"], "true", "Sessions first")
 	has(textOf(m.node("shell/body/page/tab")), "Reading the sessions…", "the native Sessions tab, before its file is written")
 	m.click("shell/body/page/tabs/needs")
@@ -209,7 +209,7 @@ case("narrow navigation: the head's jump menu lists every entry with its count a
 	for _, r in menu.rows do
 		table.insert(items, r.label)
 	end
-	same(items, { "Overview", "Needs you · 2", "alpha · 1", "beta · 1" }, "every entry")
+	same(items, { "Overview", "Needs you · 2", "alpha · 1", "beta · 1", "Add project", "Settings" }, "every entry")
 	eq(menu.opts.select, "overview", "on the page shown")
 	m.pick(jump, BETA)
 	eq(textOf(m.node(jump)), "beta", "beta shown")
@@ -239,7 +239,7 @@ case("keys: ↑/↓, Home and End move focus along the rail; ←/→ and [ ] swi
 	yes(m.press("down"), "↓ claimed in the rail")
 	eq(m.focused, "shell/body/rail/needs", "↓")
 	m.press("end")
-	eq(m.focused, "shell/body/rail/%2Fr%2Fbeta", "End")
+	eq(m.focused, "shell/body/rail/settings", "End")
 	m.press("home")
 	eq(m.focused, "shell/body/rail/overview", "Home")
 	m.press("up")
@@ -361,10 +361,10 @@ case("the tower's own failure shows as an error banner over its kept answer; no 
 	has(m.text(), "alpha", "its kept answer")
 	write(w, "dash-empty")
 	w.advance(2000)
-	has(m.text(), "No projects yet Add a project in the Roundhouse dashboard.", "the empty state")
+	has(m.text(), "No projects yet Add a checkout to start building its kata issues. Add project Settings", "the empty state")
 	eq(m.node("shell/body"), nil, "no rail or page")
-	m.click(find(m, "Open the dashboard"))
-	eq(#w.newBlocks, 1, "its button opens the dashboard")
+	m.click(find(m, "Add project"))
+	eq(m.node("shell/body/rail/add").attrs["aria-current"], "page", "its Add project opens that page, with the rail")
 end, SIDEBAR)
 
 -- ---- bounds
@@ -381,7 +381,7 @@ case("a large answer's shell stays within its bounds and draws, saying how many 
 	has(m.text(), `{s.more.projects} more projects in the dashboard`, "the projects left out")
 	m.click("shell/body/rail/needs")
 	has(m.text(), `{s.more.needs} more in the dashboard`, "the items left out")
-	eq(#m.node("shell/body/rail").children, 2 + #s.projects, "a rail entry per project shown")
+	eq(#m.node("shell/body/rail").children, 4 + #s.projects, "a rail entry per project shown, and Add project and Settings")
 end, SIDEBAR)
 
 case("a file past the read bound, or torn, reads as not connected", function(w)

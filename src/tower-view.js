@@ -1157,6 +1157,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// and the all-actions, bounded
 	const shell = shellOf({ head, stats, bar, totals, all,
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
+			listed: s.listed, setup: s.setup, sync: s.sync,
 			main: s.card.main, meter: s.card.meter, queue: s.card.queue, check: s.card.check && { text: s.card.check.text, tone: s.card.check.tone }, stats: s.page.stats,
 			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
 			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x), issues: issuesKey(s.dir) })),
@@ -1224,17 +1225,19 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // pane }), more (sessions left out), waiting (its sessions whose agent waits for input), update (an installed update waits
 // for its Restart), collapsed (its card folds to its head: no loop and no session), live (the section's: { slots, paused,
 // key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }),
-// issues (its Issues and Sessions files' key: shellIssuesOf, shellSessionsOf) }], all (the head's all-actions, as counts: { start, stop, restart: { label,
-// count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update: { text, sub, label,
-// count } or null }) and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
+// issues (its Issues and Sessions files' key: shellIssuesOf, shellSessionsOf), listed (the block lists it: else a loop found
+// running, which Add lists), setup (null once set up, else Set up's suggestions: { check, project, bound }) and sync (its
+// source's last sync, { text, tone }, null with no source) }], all (the head's all-actions, as counts: { start, stop,
+// restart: { label, count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update:
+// { text, sub, label, count } or null }) and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
-// characters (ids and dirs whole: they're what an event names), more counting what each leaves out; a model still over
+// characters (ids, dirs and Set up's suggested check whole: they're what an event names or a field holds), more counting what each leaves out; a model still over
 // SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then needs, then projects from the end until it
 // fits, counted the same. The window half reads the file at most SHELL_READ bytes: room for the model whatever the host's
 // JSON encoder makes of those characters (\u escapes at most triple them), and no more.
 export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024, SHELL_READ = 256 * 1024;
 const SHELL_TEXT = 120;
-const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
+const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || key === "check" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
 	: Array.isArray(v) ? v.map((x) => shellCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
 // A card button as the shell draws it: Stop's carries its confirm (its choices, each what it does), none of the flags a
 // control runs (the host's own section has those).

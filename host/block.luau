@@ -124,7 +124,7 @@ tern.block.define("loops", {
 	features = { "edit" },
 	init = function(cx, args, saved)
 		-- the watcher's latest answer until the next
-		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, askAt = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, issueUi = {}, issueDetail = {}, labelNames = {}, adding = false, data = H.latest.data, error = H.latest.error }
+		local state = { scope = "all", view = "projects", inbox = "all", picked = {}, pages = {}, hidden = {}, drafts = {}, cursors = {}, askAt = {}, picks = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, setups = {}, starts = {}, liveSlots = {}, slotsOpen = {}, syncing = {}, syncFailed = {}, issueUi = {}, issueDetail = {}, labelNames = {}, adding = false, data = H.latest.data, error = H.latest.error }
 		-- after a reload or a Tern restart: the drafts, their cursors, the mode, its view and its selection (save below)
 		if type(saved) == "table" then
 			local cursors = if type(saved.cursors) == "table" then saved.cursors else {}
@@ -836,31 +836,7 @@ tern.block.define("loops", {
 		elseif ev.ev == "action" and (ev.act == "unblock" or ev.act == "unblock-all" or ev.act == "plan") then
 			agent(state, cx, ev.act)
 		elseif ev.ev == "action" and ev.act == "sync" and type(ev.value) == "string" then
-			-- Sync now: `roundhouse sync` in that project (120 s: the source command may be a slow tracker query), one at a
-			-- time per project in this block; once it ends a poll brings the state it recorded, and a failure toasts
-			local dir = ev.value
-			if not state.syncing[dir] then
-				local function settle()
-					state.syncing[dir] = nil
-					H.pollNow()
-					if blocks[cx] then
-						cx:render()
-					end
-				end
-				state.syncing[dir] = true
-				local ok, err = pcall(roundhouse, { "sync" }, dir, 120000, function(r: any)
-					if r.status ~= 0 and blocks[cx] then
-						cx:toast("error", "Sync failed", failureText(r, "roundhouse sync", 120000))
-					end
-					settle()
-				end)
-				if not ok then
-					cx:toast("error", "Sync failed", tostring(err))
-					settle()
-				else
-					cx:render()
-				end
-			end
+			H.sync(state, cx, ev.value) -- Sync now (host/projects.luau)
 		elseif ev.ev == "action" and type(ev.item) == "string" and state.data and state.data.menuKeys and state.data.menuKeys[ev.act] then
 			-- a row's right-click choice (towerView's menu): the row becomes the selection, then its key runs on it
 			if state.data.ids[ev.item] then

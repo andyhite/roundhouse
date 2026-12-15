@@ -302,11 +302,20 @@ const setProjects = (...dirs) => {
 	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
 	writeFileSync(file, JSON.stringify({ ...kv, projects: dirs.map((path) => ({ path })) }));
 };
+// The dashboard preview's kept navigation (the roundhouse-sidebar package's kv `dashboard`, as a move in it keeps it):
+// the next mount opens on entry.
+const setNav = (entry) => {
+	const file = join(tmp, "config/plugin-data/roundhouse-sidebar/kv.json");
+	mkdirSync(join(file, ".."), { recursive: true });
+	let kv = {};
+	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
+	writeFileSync(file, JSON.stringify({ ...kv, dashboard: { entry, tab: "sessions", rail: 2400 } }));
+};
 const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
 const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setProjects, shot, shown,
+	activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setNav, setProjects, shot, shown,
 	showView, start, stop, test, until, within,
 };

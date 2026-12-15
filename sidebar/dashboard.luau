@@ -39,9 +39,14 @@
 -- Revert, a fold and a step send nothing but the preview's own ask, which runs nothing.
 -- Keys: ↑/↓, Home and End move between rail entries, ↵ or Space opens one (focus stays there); ←/→ move between tabs and
 -- [ and ] switch tabs from anywhere in the page. On mount, focus goes to the selected entry's rail button.
+-- The rail ends with Add project and Settings, and the Overview's head has Add project, as the dashboard's: their pages,
+-- a project page's management row (Sync now, Set up, Move up and down, Settings, Remove) and an unlisted loop's Add are
+-- forms.luau's (its header says what they send: proj and pref, JSON a form's request, which window.luau checks against
+-- the file as it is now rather than the rev).
 local kit = tern.kit
 local Issues = require("issues")
 local Sessions = require("sessions")
+local forms = require("forms")
 
 local view = kit.view()
 local model: any = nil
@@ -121,6 +126,8 @@ local function entries(): { any }
 	for _, p in s.projects do
 		table.insert(list, { id = p.dir, label = p.name, detail = p.detail, value = if p.needs > 0 then tostring(p.needs) else nil, tone = p.tone })
 	end
+	table.insert(list, { id = "add", label = "Add project" })
+	table.insert(list, { id = "settings", label = "Settings" })
 	return list
 end
 
@@ -135,7 +142,8 @@ end
 
 local render: (ui: PaneUI) -> ()
 
--- Opens entry `id`: a project opens on the tab it was on, else Sessions.
+-- Opens entry `id`: a project opens on the tab it was on, else Sessions; Add project asks for its choices and Settings
+-- reads its page.
 local function go(ui: PaneUI, key: string, id: string)
 	if id ~= nav.entry then
 		nav.entry = id
@@ -146,8 +154,13 @@ local function go(ui: PaneUI, key: string, id: string)
 				known = known or t.id == nav.tab
 			end
 			nav.tab = if known then nav.tab else (p.tabs[1] and p.tabs[1].id or "sessions")
+		elseif id == "settings" then
+			forms.enterSettings(ui, key, nil)
 		end
 		sendNav(ui, key)
+	end
+	if id == "add" then
+		forms.enterAdd(ui, key)
 	end
 	render(ui)
 end
@@ -442,8 +455,12 @@ local function controls(parent: any, p: any)
 				local kept = work().slots
 				starts[dir] = (type(kept) == "table" and kept[dir]) or 2
 				sendPreview(ui, ev.key, dir, starts[dir])
-			elseif b.act == "setup" or b.act == "add" then
-				sendOpen(ui, ev.key, "project", dir) -- its wizard is the dashboard's
+			elseif b.act == "setup" then
+				forms.openSetup(dir) -- its panel, on the project's page
+				go(ui, ev.key, dir)
+				return
+			elseif b.act == "add" then
+				forms.addListed(ui, ev.key, dir)
 				return
 			elseif b.act == "retry-start" then
 				sendAct(ui, ev.key, "retry-start", dir, "")
@@ -478,7 +495,7 @@ local function controls(parent: any, p: any)
 end
 
 -- The Overview's all-actions: Start all, Restart all and Stop all… (each disabled, saying why, when it applies to none),
--- the update notice and the last all-action's failures by project.
+-- then Add project, the update notice and the last all-action's failures by project.
 local function allActions(page: any)
 	local all = model.shell.all
 	if not all then
@@ -500,6 +517,11 @@ local function allActions(page: any)
 	each("start", all.start)
 	each("restart", all.restart)
 	each("stop", all.stop)
+	kit.button(row, "add", { class = "rhd-button", on = {
+		click = function(ui: PaneUI, ev: PaneEvent)
+			go(ui, ev.key, "add")
+		end,
+	} }, ICONS.add, "Add project")
 	if confirm and confirm.target == "*" then
 		confirmStrip(box, "*", asked("*", "stop"))
 	end
@@ -612,6 +634,7 @@ local function projectPage(page: any, p: any)
 	kit.badge(head, "state", p.badge.text, p.badge.tone)
 	kit.el(head, "path", "span", { class = "rhd-path", text = p.path })
 	controls(page, p)
+	forms.manage(page, p)
 	tiles(page, p.stats)
 	table.clear(tabKeys)
 	local bar = kit.el(page, "tabs", "div", { class = "rhd-tabs", role = "tablist", keys = { left = "prev", right = "next" }, on = {
@@ -778,12 +801,22 @@ local function draw(root0: any, ui: PaneUI)
 		kit.el(banner, "text", "span", { class = "rhd-banner-text", text = s.head.error or `Roundhouse hasn't updated this for {model.age}` })
 		retryButton(banner)
 	end
-	if #s.projects == 0 then
-		local actions = kit.empty(root, "empty", {}, "No projects yet", "Add a project in the Roundhouse dashboard.", "repeat")
-		dashboardButton(actions, "open", "Open the dashboard")
+	local formPage = nav.entry == "add" or nav.entry == "settings"
+	if #s.projects == 0 and not formPage then
+		local actions = kit.empty(root, "empty", {}, "No projects yet", "Add a checkout to start building its kata issues.", "repeat")
+		kit.button(actions, "add", { class = "rhd-button", ["data-variant"] = "primary", on = {
+			click = function(ui2: PaneUI, ev: PaneEvent)
+				go(ui2, ev.key, "add")
+			end,
+		} }, ICONS.add, "Add project")
+		kit.button(actions, "settings", { class = "rhd-button", on = {
+			click = function(ui2: PaneUI, ev: PaneEvent)
+				go(ui2, ev.key, "settings")
+			end,
+		} }, nil, "Settings")
 		return
 	end
-	if nav.entry ~= "overview" and nav.entry ~= "needs" and not project(nav.entry) then
+	if not formPage and nav.entry ~= "overview" and nav.entry ~= "needs" and not project(nav.entry) then
 		nav.entry = "overview" -- its project is gone: window.luau drops it from what it keeps too
 	end
 	local body = kit.el(root, "body", "div", { class = "rhd-body", split = { first = "rail", grip = "grip", second = "page", bp = nav.rail }, on = {
@@ -832,6 +865,10 @@ local function draw(root0: any, ui: PaneUI)
 		projectPage(page, p)
 	elseif nav.entry == "needs" then
 		needsPage(page, s.needs, s.more.needs)
+	elseif nav.entry == "add" then
+		forms.addPage(page)
+	elseif nav.entry == "settings" then
+		forms.settingsPage(page)
 	else
 		overview(page)
 	end
@@ -847,6 +884,9 @@ end
 
 function render(ui: PaneUI)
 	wantKey = nil
+	if model and model.shell then
+		forms.begin()
+	end
 	view.render(ui, "", nil, function(root)
 		draw(root, ui)
 	end)
@@ -859,7 +899,24 @@ function render(ui: PaneUI)
 		end
 		want = nil
 	end
+	local fk = forms.focus() -- a form's field that refused, or an error that just came in
+	if fk then
+		ui.focus(fk)
+	end
 end
+
+forms.init({
+	model = function(): any
+		return model
+	end,
+	project = project,
+	render = function(ui: PaneUI)
+		render(ui)
+	end,
+	go = function(ui: PaneUI, key: string, id: string)
+		go(ui, key, id)
+	end,
+})
 
 return {
 	mount = function(ui: PaneUI, m: any)
@@ -890,5 +947,6 @@ return {
 		table.clear(drafts)
 		table.clear(notes)
 		Sessions.reset()
+		forms.reset()
 	end,
 }

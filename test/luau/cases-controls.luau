@@ -247,7 +247,7 @@ case("a running loop's Slots panel: Apply only while the count differs, Revert p
 	eq(#handed(w), n + 1, "nothing else")
 end, SIDEBAR)
 
-case("a failed control shows its error on the card; a failed start's Retry is handed over; Set up opens the project in the dashboard", function(w)
+case("a failed control shows its error on the card; a failed start's Retry is handed over", function(w)
 	local m = scene(w, "ctl-failed", true, { busy = {}, failed = { [ALPHA] = "roundhouse --pause failed: no loop" }, slots = {} })
 	has(textOf(m.node(card(A) .. "/controls/failed")), "roundhouse --pause failed: no loop", "the failure")
 	eq(m.node(card(A) .. "/controls/failed").attrs.role, "alert", "announced")
@@ -261,7 +261,7 @@ end, SIDEBAR)
 case("Start all, Restart all and Stop all: each disabled saying why when it applies to none; Stop all asks with its choices and counts; the update notice restarts", function(w)
 	local m = scene(w, "ctl", true)
 	local all = "shell/body/page/all"
-	has(textOf(m.node(all)), "Start all Restart all Stop all… Update ready: restart 1 loop gamma Restart", "the all-actions and the notice")
+	has(textOf(m.node(all)), "Start all Restart all Stop all… Add project Update ready: restart 1 loop gamma Restart", "the all-actions, Add project and the notice")
 	m.click(all .. "/buttons/start")
 	same(last(handed(w)), { kind = "all", act = "start" }, "Start all")
 	w.advance(10000)

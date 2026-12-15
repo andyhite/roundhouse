@@ -40,26 +40,38 @@ local press = H.press
 local SETTINGS = "layer.prefs"
 local HOME = tern.getenv("HOME") or "/"
 
-local function readSettings(state: any, cx: BlockCx)
+-- `roundhouse config view` of the user config and dirs' projects (the block's names as --names), in HOME: done(its
+-- answer) or done(nil, why it failed).
+local function configView(dirs: { string }, done: (any, string?) -> ())
 	local args = { "config", "view" }
 	local names = Names.arg()
 	if names then
 		table.insert(args, "--names")
 		table.insert(args, names)
 	end
-	for _, dir in listed() do
+	for _, dir in dirs do
 		table.insert(args, dir)
 	end
 	roundhouse(args, HOME, 30000, function(r)
+		local ok, v = pcall(tern.json.decode, r.stdout or "")
+		if r.status == 0 and ok and type(v) == "table" then
+			done(v, nil)
+		else
+			done(nil, failureText(r, "roundhouse config view", 30000))
+		end
+	end)
+end
+
+local function readSettings(state: any, cx: BlockCx)
+	configView(listed(), function(v, err)
 		local st = state.settings
 		if not (blocks[cx] and st) then
 			return
 		end
-		local ok, v = pcall(tern.json.decode, r.stdout or "")
-		if r.status == 0 and ok and type(v) == "table" then
+		if v then
 			st.view, st.error = v, nil
 		else
-			st.error = failureText(r, "roundhouse config view", 30000)
+			st.error = err
 		end
 		cx:render()
 	end)
@@ -351,6 +363,9 @@ local function settingsKey(state: any, key: Key, cx: BlockCx): boolean
 	return true
 end
 
+H.configView = configView
+H.Settings = Settings
+H.HOME = HOME
 H.openSettings = openSettings
 H.settingsNode = settingsNode
 H.settingsEvent = settingsEvent

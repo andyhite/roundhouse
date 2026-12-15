@@ -212,7 +212,7 @@ export function pluginSources() {
 
 // The packages the cases run with no roundhouse in it (fake.case's `package`, its id): the repo's second package, sidebar/
 // (the roundhouse sidebar), and each folder under test/luau/ holding a plugin.toml (ui-probe/): [{ id, name, window: path
-// or null, ui: { name: path } }], paths from the repo root. They have no host half.
+// or null, ui: { name: path }, modules: { name: [path] } }], paths from the repo root. They have no host half.
 export function testPackages() {
 	const dirs = ["sidebar", ...readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).map((d) => `test/luau/${d.name}`).sort()];
 	return dirs.map((dir) => {
