@@ -1,31 +1,41 @@
 --!strict
--- The dashboard preview's parity with the legacy roundhouse.loops block (sidebar/dashboard.luau): a card's right-click
--- menu (and its rail entry's), the p and s keys on a card and a project's page, and the ? keys help. FIXTURES `ctl*` are
--- cases-controls.fixtures.js's real towerView answers.
+-- The roundhouse.loops block's parity with the legacy block's keys and menus (ui/dashboard.luau): a card's right-click
+-- menu (and its rail entry's), the p and s keys on a card and a project's page, and the ? keys help, with the host
+-- (host/dashboard.luau) running the controls. FIXTURES `ctl*` are cases-controls.fixtures.js's real towerView answers.
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
-local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
-local FILE = "/state/plugin-data/roundhouse/shell.json"
-local DASH = "roundhouse-dashboard"
 local ALPHA = "/r/alpha"
 local A, B = "%2Fr%2Falpha", "%2Fr%2Fbeta"
 local CARDS = "shell/body/page/cards/"
 
-local function write(w: any, fixture: string, work: any?)
-	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, shell = decode(FIXTURES[fixture]).shell, work = work or { busy = {}, failed = {}, slots = {} } })
+-- The host with alpha (running), beta (stopped) and gamma listed, the block (pane 5) on the Overview and the watcher's
+-- first answer `fixture`. Returns the block's mount.
+local function scene(w: any, fixture: string): any
+	w.respond(function(call)
+		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
+	end)
+	w.kv.set("projects", { { path = ALPHA, slots = 2, run = true }, { path = "/r/beta" }, { path = "/r/gamma" } })
+	w.load("host")
+	local b = w.open(5)
+	w.flush()
+	w.say(w.children[1], FIXTURES[fixture])
+	return b.mount
 end
 
-local function scene(w: any, fixture: string, work: any?): any
-	write(w, fixture, work)
-	w.panes = { 5 }
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.load("window")
+-- Answers every process still open, so the case may end.
+local function settle(w: any)
+	for _, c in w.calls do
+		if not c.answered then
+			w.reply(c, { status = 0 })
+		end
+	end
 	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+end
+
+-- The `roundhouse --<flag>` runs the host started (the control's own flag).
+local function runs(w: any, flag: string): { any }
+	return w.callsWith("--" .. flag)
 end
 
 local function textOf(n: any): string
@@ -40,16 +50,6 @@ local function textOf(n: any): string
 	end
 	walk(n)
 	return table.concat(parts, " ")
-end
-
-local function handed(w: any): { any }
-	local out = {}
-	for _, e in w.events do
-		if e.ev.act == "shell" then
-			table.insert(out, decode(e.ev.value))
-		end
-	end
-	return out
 end
 
 local function card(dir: string): string
@@ -78,22 +78,23 @@ case("card menu: a running project offers Open, its buttons and Slots…; a stop
 	same(labels, { "Open", "Pause", "Restart", "Stop…", "Slots…" }, "labels")
 	same(rows(m, "shell/body/rail/" .. A), { "open", "pause", "restart", "stop", "slots-open" }, "alpha's rail entry")
 	same(rows(m, card(B) .. "/head"), { "open", "start" }, "beta stopped")
+	yes(m.node("shell/body/rail/overview"), "the Overview's entry")
 	eq(m.menus["shell/body/rail/overview"], nil, "no menu on the Overview's entry")
-end, SIDEBAR)
+end)
 
-case("card menu: each choice does what its button does: handed, strip open, panel open, the page", function(w)
+case("card menu: each choice does what its button does: runs, strip open, panel open, the page", function(w)
 	local m = scene(w, "ctl")
 	local head = card(A) .. "/head"
 	rows(m, head)
 	m.pick(head, "pause")
-	same(handed(w), { { kind = "ctl", dir = ALPHA, act = "pause" } }, "Pause handed")
-	write(w, "ctl")
-	w.advance(10000)
+	eq(#runs(w, "pause"), 1, "Pause ran")
+	eq(runs(w, "pause")[1].cwd, ALPHA, "in alpha")
+	settle(w)
 	rows(m, head)
 	m.pick(head, "stop")
 	eq(m.node(card(A) .. "/controls/confirm").attrs.role, "alertdialog", "Stop opened its strip")
 	eq(m.focused, card(A) .. "/controls/confirm/actions/stop-now", "Stop now focused")
-	eq(#handed(w), 1, "nothing more sent")
+	eq(#runs(w, "pause") + #runs(w, "stop"), 1, "nothing more run")
 	m.press("escape")
 	rows(m, head)
 	m.pick(head, "slots-open")
@@ -106,23 +107,28 @@ case("card menu: each choice does what its button does: handed, strip open, pane
 	eq(m.node("shell/body/rail/" .. B).attrs["aria-current"], "page", "Open goes to beta's page")
 	rows(m, "shell/body/rail/" .. A)
 	m.pick("shell/body/rail/" .. A, "restart")
-	eq(handed(w)[#handed(w)].act, "restart", "the rail entry's choice is handed too")
-end, SIDEBAR)
+	eq(#runs(w, "now"), 1, "the rail entry's Restart (a stop now) runs too")
+	settle(w)
+end)
 
 case("card menu: its controls are disabled, saying so, while another runs on the project", function(w)
-	local m = scene(w, "ctl", { busy = { [ALPHA] = "pause" }, failed = {}, slots = {} })
+	local m = scene(w, "ctl")
+	m.click(card(A) .. "/head/top")
+	m.click("shell/body/page/controls/buttons/pause")
+	eq(#runs(w, "pause"), 1, "Pause is running")
+	m.click("shell/body/rail/overview")
 	local ids = rows(m, card(A) .. "/head")
 	same(ids, { "open", "pause!", "restart!", "stop!", "slots-open!" }, "all but Open")
 	has(m.menus[card(A) .. "/head"].rows[2].label, "a change is running", "the reason")
-end, SIDEBAR)
+	settle(w)
+end)
 
 case("p and s: on a card and on a project's page", function(w)
 	local m = scene(w, "ctl")
 	m.focus(card(A) .. "/head/top")
 	yes(m.press("p"), "p on a card")
-	same(handed(w), { { kind = "ctl", dir = ALPHA, act = "pause" } }, "Pause handed")
-	write(w, "ctl")
-	w.advance(10000)
+	eq(#runs(w, "pause"), 1, "Pause ran")
+	settle(w)
 	m.focus(card(A) .. "/head/top")
 	yes(m.press("s"), "s on a card")
 	yes(m.node(card(A) .. "/controls/confirm"), "the strip opens in place")
@@ -135,22 +141,25 @@ case("p and s: on a card and on a project's page", function(w)
 	m.press("escape")
 	m.focus("shell/body/page/controls/buttons/restart")
 	m.press("p")
-	eq(handed(w)[#handed(w)].act, "pause", "p on the page")
-end, SIDEBAR)
+	eq(#runs(w, "pause"), 2, "p on the page")
+	settle(w)
+end)
 
 case("p and s: nothing for a project that offers neither, nor while a control runs", function(w)
 	local m = scene(w, "ctl")
 	m.focus(card(B) .. "/head/top")
 	m.press("p")
 	m.press("s")
-	eq(#handed(w) + #w.newBlocks, 0, "beta stopped: nothing")
+	eq(#runs(w, "pause") + #runs(w, "stop") + #w.newBlocks, 0, "beta stopped: nothing")
 	eq(m.node(card(B) .. "/controls/confirm"), nil, "no strip")
-	write(w, "ctl", { busy = { [ALPHA] = "pause" }, failed = {}, slots = {} })
-	w.advance(2000)
+	m.focus(card(A) .. "/head/top")
+	m.press("p")
+	eq(#runs(w, "pause"), 1, "alpha's Pause runs")
 	m.focus(card(A) .. "/head/top")
 	m.press("s")
 	eq(m.node(card(A) .. "/controls/confirm"), nil, "busy: no strip")
-end, SIDEBAR)
+	settle(w)
+end)
 
 case("?: opens the keys help from the dock or the key, Esc or ? closes it and gives focus back; the list follows the page and tab", function(w)
 	local m = scene(w, "ctl")
@@ -182,4 +191,4 @@ case("?: opens the keys help from the dock or the key, Esc or ? closes it and gi
 	m.press("?")
 	has(textOf(m.node("shell/keys")), "Issues / Search", "Issues' keys")
 	lacks(textOf(m.node("shell/keys")), "Newer or older session", "not Sessions'")
-end, SIDEBAR)
+end)

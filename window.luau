@@ -32,6 +32,21 @@
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project, Set up and Settings are the block's own pages: no route here.
 
+-- Hand-offs to an open block go through a file inbox, not cx.session:event: Tern drops a session event for a block whose
+-- manifest names a `ui`. One whole file per request in <data>/inbox, `<at>-<seq>-<random>.json` = { pane, ev, at } (at in
+-- epoch seconds, so names sort in send order), written whole so two windows never lose each other's; host/dashboard.luau's
+-- poll reads, deletes and applies them. false: it couldn't be written.
+local inboxSeq = 0
+local function toPane(pane: number, ev: any): boolean
+	local dir = tern.plugin.data .. "/inbox"
+	inboxSeq += 1
+	local at = os.time()
+	return (pcall(function()
+		tern.fs.mkdir(dir)
+		tern.fs.write(string.format("%s/%d-%06d-%06d.json", dir, at, inboxSeq, math.random(0, 999999)), tern.json.encode({ pane = pane, ev = ev, at = at }))
+	end))
+end
+
 local TICK_MS = 2000
 -- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
@@ -105,7 +120,7 @@ local function sync(cx: WindowCx)
 		-- no chrome redraw: the status line reads kv `tower`, not `agents`; Tern marks a waiting agent's tab itself
 		for _, p in cx.session:panes() do
 			if p.block == "roundhouse.loops" then
-				pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "agents" })
+				toPane(p.pane, { ev = "action", act = "agents" })
 			end
 		end
 	end
@@ -206,7 +221,7 @@ local function toBlock(cx: WindowCx, ev: any?, args: { string }?)
 	for _, p in cx.session:panes() do
 		if p.block == "roundhouse.loops" and focus(cx, p.pane) then
 			if ev then
-				pcall(cx.session.event, cx.session, p.pane, ev)
+				toPane(p.pane, ev)
 			end
 			return
 		end
@@ -387,7 +402,7 @@ end
 local function answerVia(cx: WindowCx, value: string)
 	for _, p in cx.session:panes() do
 		if p.block == "roundhouse.loops" then
-			pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "answer-live", value = value })
+			toPane(p.pane, { ev = "action", act = "answer-live", value = value })
 			return
 		end
 	end
@@ -459,7 +474,7 @@ for _, a in ACTIONS do
 		run = function(cx)
 			local pane, ids = focusedActions(cx)
 			if pane and table.find(ids, a.id) then
-				pcall(cx.session.event, cx.session, pane, { ev = "action", act = "palette", value = a.id })
+				toPane(pane, { ev = "action", act = "palette", value = a.id })
 			else
 				cx:toast("info", `{a.label} isn't available here`, "It acts on the selection of a focused Roundhouse block")
 			end

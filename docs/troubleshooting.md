@@ -14,7 +14,7 @@ The block shows the error. The usual ones:
 - **`omp isn't on PATH`.** omp isn't installed (https://github.com/can1357/oh-my-pi), or your shell finds it and the block doesn't: link it into `~/.local/bin`. Sessions need omp whatever `clone` says.
 - **`The installed omp has no omp worktree add`.** omp is too old. Update it, or set `"clone": false` to make plain checkouts without `omp worktree add`.
 - **`bun … is older than 1.4.3`.** The loop refuses to start on a Bun older than 1.4.3, which has a subprocess-wait bug. Run `bun upgrade`.
-- **`tern … is older than 0.9.55`.** The Roundhouse block is built and tested against Tern 0.9.55: on an older Tern its page tabs can draw twice and newer plugin UI doesn't load. Update Tern, then reopen the block. `doctor` and Set up report it; Tern itself doesn't.
+- **`tern … is older than 0.9.55`.** The Roundhouse block is a native Tern UI, which needs Tern 0.9.55 in the window that shows it and in the host that runs the plugin (a remote host's too); on an older one the block fails to open with that reason. Update Tern, then reopen the block. `doctor` and Set up report it; Tern itself doesn't.
 - **`there's no main branch`** (from the loop, `--dry-run` and `doctor`). The trunk has another name: rename it to `main` (`git branch -m master main`, then make `main` the default branch on the remote). Don't create a second branch beside it.
 - **`Another loop is running`.** One loop runs per repository. `roundhouse status` shows it; stop it there or in the block.
 - **The block can't find `bun`, `kata` or `omp`, but `doctor` in your shell can.** A loop started from the block doesn't have your shell's PATH. It looks in `~/.bun/bin`, mise's bun, `~/.local/bin`, Tern's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`. Link the tool into `~/.local/bin`.
@@ -44,3 +44,10 @@ The block shows the error. The usual ones:
 **The block shows an Update notice.** The loop is running older code than the installed plugin. Press **Restart** on the notice (or Stop the loop, then Start it again); running sessions keep going across it. What a running loop picks up without a restart: [Updates](loop.md#updates).
 
 **No Tern window.** The loop launches nothing while no Tern window is open (its slots read `waiting for a Tern window`). Open a Tern window; launches resume by themselves.
+
+## The block is blank, says offline, or names a version
+
+- **The pane is blank or the block fails to open.** Check Tern's version in the window and in the host (0.9.55 or newer in both; `roundhouse doctor` reports the local one), then that the plugin is loaded (`tern plugin list`). Reload the plugin or restart Tern, then open the block again from **Roundhouse: Open overview**.
+- **`This Roundhouse host runs a different version`.** The block's window and its host run different roundhouse versions, usually because the plugin was updated while a block was open. It draws only that notice and sends nothing, so no press can act on stale data. Reload the plugin or restart Tern.
+- **Offline.** Before the first answer the block shows an offline state with Retry. If it stays, the watcher didn't answer: press Retry, and check that `bun` is found (see above). The plugin restarts the watcher by itself.
+- **A stale or failing banner.** The last answer is an outage snapshot, or none usable has arrived for 35 s: the rows shown are the last ones read, with how long ago. Retry reads again at once; the next successful read clears it.

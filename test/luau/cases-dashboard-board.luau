@@ -1,31 +1,19 @@
 --!strict
--- The dashboard preview's Board tab (sidebar/board.luau) and the issue sheet it shares with the Issues tab
--- (sidebar/issue-sheet.luau) on the fake SDK, with the window half (sidebar/window.luau) reading the project's issues file
--- and running `roundhouse issue`: the project's own columns in order with their counts, hidden statuses, Done, an empty
--- column, cards, keys and focus, the selected card scrolled into view (a card a poll moves too), menus, the sheet, the
--- selection shared with the Issues tab, narrow Back, a very wide board, no issues, and a cut file.
--- FIXTURES `brd*` are real towerView answers (cases-dashboard-board.fixtures.js).
+-- The roundhouse.loops block's Board tab (ui/board.luau) and the issue sheet it shares with the Issues tab
+-- (ui/issue-sheet.luau) on the fake SDK, with the host (host/dashboard.luau) holding the watcher's answer and running
+-- `roundhouse issue`: the project's own columns in order with their counts, hidden statuses, Done, an empty column, cards,
+-- keys and focus, the selected card scrolled into view (a card a new answer moves too), menus, the sheet, the selection
+-- shared with the Issues tab, narrow Back, a very wide board, no issues, and a cut answer.
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
-local decode, encode = fake.jsonDecode, fake.jsonEncode
+local encode = fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
-local DATA = "/state/plugin-data/roundhouse/"
-local DASH = "roundhouse-dashboard"
 local ALPHA = "/r/alpha"
-local TOOL = "/roundhouse/bin/roundhouse" -- the sibling package's tool: the fake's plugin dir is /plugin
 local BRD = "shell/body/page/tab/board"
 local COLS = BRD .. "/body/cols"
 local SHEET = BRD .. "/body/sheet"
 local DETAIL = SHEET .. "/issue"
 
-local function write(w: any, fixture: string)
-	local a = decode(FIXTURES[fixture])
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = a.shell })
-	for key, f in a.files do
-		w.files[`{DATA}issues-{key}.json`] = encode(f)
-	end
-end
 
 local function detail(id: string, over: any?): string
 	local d: any = { id = id, title = "Port the rows", status = "building", owner = "generator", priority = 2, labels = { "urgent" },
@@ -37,25 +25,40 @@ local function detail(id: string, over: any?): string
 	return encode(d)
 end
 
--- The window half with the files from fixture, the preview opened on alpha's Board tab; `roundhouse issue <id> --json`
--- answered from details. Returns the mount.
+-- The host with the projects listed and the watcher's first answer `fixture`, the block (pane 5) opened on alpha's Board
+-- tab; `roundhouse issue <id> --json` answered from details. Returns the mount.
 local function scene(w: any, fixture: string, details: any?): any
-	write(w, fixture)
-	w.paths[TOOL] = {}
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.kv.set("dashboard", { entry = ALPHA, tab = "board", rail = 2400 })
 	w.respond(function(call)
 		if call.argv[3] == "issue" and call.argv[5] == "--json" then
 			local d = (details or {})[call.argv[4]]
 			return if d then { stdout = d } else { status = 1, stderr = `roundhouse issue: kata doesn't know {call.argv[4]}` }
 		end
-		return nil
+		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
 	end)
-	w.load("window")
+	w.kv.set("projects", { { path = ALPHA } })
+	w.kv.set("dashboard", { entry = ALPHA, tab = "board", rail = 2400 })
+	w.load("host")
+	local b = w.open(5)
 	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+	w.say(w.children[1], FIXTURES[fixture])
+	return b.mount
+end
+
+-- The watcher's next answer.
+local function answer(w: any, fixture: string)
+	w.say(w.children[1], FIXTURES[fixture])
+	w.flush()
+end
+
+-- The targets the block asked its window to open.
+local function opens(w: any): { string }
+	local out = {}
+	for _, e in w.events do
+		if e.open then
+			table.insert(out, e.open)
+		end
+	end
+	return out
 end
 
 local function textOf(n: any): string
@@ -111,6 +114,7 @@ case("the Board draws the project's own columns in order with their counts, hidd
 	has(textOf(m.node(BRD .. "/hidden")), "2 open issues hidden: their status is in no column", "the hidden statuses said")
 	has(textOf(m.node(COLS .. "/rejected")), "No cards", "an empty column says so")
 	eq(m.node(COLS .. "/done").attrs.title, "Closed in the last 3 days", "Done's reach")
+	eq(m.node(card("ready", "a1")), nil, "an acceptance child is no card")
 	has(textOf(m.node(card("ready", "p1"))), "Rebuild the tree p1 P1", "a card: title, id, priority")
 	has(textOf(m.node(card("building", "c1"))), "generator", "its owner")
 	has(textOf(m.node(card("ready", "p1"))), "0/2 children", "a parent's children closed/total")
@@ -120,7 +124,7 @@ case("the Board draws the project's own columns in order with their counts, hidd
 	eq(m.node(card("ready", "c2")).attrs.tabindex, "-1", "nothing selected yet")
 	eq(#w.calls, 0, "reading the board runs nothing: no claim, no queue read")
 	same(m.scrolled, {}, "nothing to scroll to")
-end, SIDEBAR)
+end)
 
 case("no issues and doneDays 0: no Done column, each column says it's empty, and the keys move nothing", function(w)
 	local m = scene(w, "brd-none")
@@ -129,7 +133,7 @@ case("no issues and doneDays 0: no Done column, each column says it's empty, and
 	m.focus(COLS)
 	m.press("down")
 	eq(#sent(m, "issue"), 0, "nothing to select")
-end, SIDEBAR)
+end)
 
 case("a cut file: a column keeps its whole count and says how many cards it left out", function(w)
 	local m = scene(w, "brd-cut")
@@ -140,7 +144,7 @@ case("a cut file: a column keeps its whole count and says how many cards it left
 	eq(m.node(COLS .. "/ready/head/count").text, "600", "Ready's whole count")
 	yes(cards > 0 and cards < 600, "some of its cards")
 	has(textOf(m.node(COLS .. "/ready/cut")), `{600 - cards} more cards in the dashboard`, "the rest counted")
-end, SIDEBAR)
+end)
 
 case("a very wide board: every column in order, → skipping the empty ones, the selected card scrolled into view", function(w)
 	local m = scene(w, "brd-wide")
@@ -161,7 +165,7 @@ case("a very wide board: every column in order, → skipping the empty ones, the
 	m.press("right")
 	eq(m.focused, card("stage3", "k39"), "on through the stages")
 	same(m.scrolled[#m.scrolled], { key = card("stage3", "k39"), align = "nearest" }, "its card scrolled into view")
-end, SIDEBAR)
+end)
 
 -- ---- selection, keys and the sheet
 
@@ -196,7 +200,7 @@ case("keys: ↑/↓, Home and End in a column, ←/→ the nearest card in the n
 	local n = #m.scrolled
 	m.event(BRD .. "/body/cols/triage/cards/u1", "click")
 	eq(#m.scrolled, n, "the same card in the same column isn't scrolled again")
-end, SIDEBAR)
+end)
 
 case("↵ opens the shared issue sheet with its detail; Esc goes back to the card; e and i act on it; a click opens it too", function(w)
 	local m = scene(w, "brd", { c1 = detail("c1"), u1 = detail("u1", { title = "Triage me", status = "triage" }) })
@@ -234,25 +238,24 @@ case("↵ opens the shared issue sheet with its detail; Esc goes back to the car
 	m.press("i")
 	w.flush()
 	same(w.callsWith("ui")[1].argv, { "sh", "-c", w.callsWith("ui")[1].argv[3], "kata", "ui", "c1" }, "i: Open issue, kata ui")
-end, SIDEBAR)
+end)
 
 case("a card's menu: Show tab, Evidence and Open issue as its row's; a double-click shows its session's tab", function(w)
-	w.tabOf[7] = 3
+	table.insert(w.panes, 7) -- the session's tab is open
 	local m = scene(w, "brd")
 	m.event(card("triage", "u1"), "contextmenu")
 	same(#m.menus[card("triage", "u1")].rows, 1, "no session, no evidence: Open issue alone")
 	eq(m.node(card("triage", "u1")).attrs["aria-selected"], "true", "a right-click selects")
 	m.pick(card("triage", "u1"), "")
 	m.event(card("triage", "u1"), "dblclick")
-	eq(w.focused, nil, "a double-click with no session shows nothing")
+	eq(#opens(w), 0, "a double-click with no session shows nothing")
 	m.event(card("building", "c1"), "contextmenu")
 	local menu = m.menus[card("building", "c1")]
 	same({ menu.rows[1].label, menu.rows[2].label, menu.rows[3].label }, { "Show tab", "Evidence", "Open issue" }, "its actions")
 	m.pick(card("building", "c1"), "")
 	m.event(card("building", "c1"), "dblclick")
-	eq(w.focused, 7, "its session's tab")
-	eq(w.mounts[DASH], nil, "the preview gone")
-end, SIDEBAR)
+	same(opens(w), { "roundhouse://focus/7" }, "its session's tab shown")
+end)
 
 case("the selection is the Issues tab's: a card picked here is the row selected there; a relation with no card opens it there", function(w)
 	local m = scene(w, "brd", { c1 = detail("c1"), p1 = detail("p1", { title = "Rebuild the tree", parent = nil, children = {} }), a1 = detail("a1") })
@@ -275,18 +278,18 @@ case("the selection is the Issues tab's: a card picked here is the row selected 
 	m.click("shell/body/page/tabs/board")
 	eq(m.node(card("triage", "u1")).attrs["aria-selected"], "true", "a row picked in Issues is the card selected here")
 	same(m.scrolled[#m.scrolled], { key = card("triage", "u1"), align = "nearest" }, "and scrolled into view as the Board draws anew")
-end, SIDEBAR)
+end)
 
 case("a poll that moves the selected card to another column keeps it selected there and scrolls it into view; one that doesn't move it scrolls nothing", function(w)
 	local m = scene(w, "brd", { c2 = detail("c2"), c1 = detail("c1") })
 	m.click(card("ready", "c2"))
 	w.flush()
 	local n = #m.scrolled
-	write(w, "brd") -- a poll with nothing moved
+	answer(w, "brd") -- a poll with nothing moved
 	w.advance(2000)
 	w.flush()
 	eq(#m.scrolled, n, "nothing moved: no scroll")
-	write(w, "brd-moved")
+	answer(w, "brd-moved")
 	w.advance(2000)
 	w.flush()
 	same(board(m), { "Inbox 1: u1", "Ready 2: p1,b1", "Doing 3: c1,c2,w1", "Stuck 0: ", "Done 1: x1 ~" }, "c2 in Doing now")
@@ -296,15 +299,41 @@ case("a poll that moves the selected card to another column keeps it selected th
 	m.focus(card("building", "c2"))
 	m.press("up")
 	eq(m.focused, card("building", "c1"), "the keys follow its new column")
-end, SIDEBAR)
+end)
 
 case("a selection whose issue leaves the file goes with it", function(w)
 	local m = scene(w, "brd", { h1 = detail("h1") })
 	m.click(card("ready", "c2"))
-	write(w, "brd-none")
+	answer(w, "brd-none")
 	w.advance(2000)
 	w.flush()
 	eq(m.node(SHEET), nil, "no sheet")
 	eq(m.node(BRD).attrs["data-open"], nil, "nothing open")
 	lacks(textOf(m.node(BRD)), "c2", "c2 gone")
-end, SIDEBAR)
+end)
+
+-- The Issues tab's closed control, nil when the tab has none.
+local function closedControl(m: any): string?
+	m.click("shell/body/page/tabs/issues")
+	local n = m.node("shell/body/page/tab/issues/head/closed")
+	return if n then textOf(n) else nil
+end
+
+case("doneDays 0 removes the Done column and the Issues tab's closed control", function(w)
+	local m = scene(w, "brd-nodone")
+	same(board(m), { "Inbox 1: u1", "Ready 3: c2,p1,b1", "Doing 2: c1,w1", "Stuck 0: " }, "no Done")
+	eq(closedControl(m), nil, "no closed control in Issues")
+end)
+
+case("doneDays 7 labels the closed control and reaches an issue closed 5 days ago", function(w)
+	local m = scene(w, "brd-seven")
+	eq(board(m)[5], "Done 2: x1 ~,x5 ~", "Done holds both, newest closed first")
+	has(closedControl(m) or "", "closed 7d", "the control's label follows doneDays")
+end)
+
+case("with no board key the board and the closed control are the defaults: nine columns, Done for 3 days", function(w)
+	local m = scene(w, "brd-default")
+	eq(#board(m), 9, "nine columns")
+	eq(board(m)[9], "Done 1: x1 ~", "the issue closed 5 days ago is past Done's 3 days")
+	has(closedControl(m) or "", "closed 3d", "Hide or Last 3 days")
+end)

@@ -33,11 +33,7 @@ export function fixtures() {
 		"loops-paused": json([alpha(loop("alpha", { active: two, paused: true }), { waiting })]),
 		"loops-draining": json([alpha(loop("alpha", { active: two, draining: true }), { waiting })]),
 		"loops-slots-3": json([alpha(loop("alpha", { slots: 3, active: two }), { waiting })]),
-		"loops-slots-3-paused": json([alpha(loop("alpha", { slots: 3, active: two, paused: true }), { waiting })]),
-		"loops-slots-4": json([alpha(loop("alpha", { slots: 4, active: two }), { waiting })]),
 		"loops-slots-5": json([alpha(loop("alpha", { slots: 5, active: two }), { waiting })]),
-		// a loop whose lock names no run: no pid or session, so no Restart
-		"loops-running-nosession": json([alpha(loop("alpha", { pid: null, session: null, active: two }))]),
 		// the four projects: all stopped, rho/sigma/tau running, the same with sigma on older code, rho/sigma/phi running, all four running
 		"loops-fleet-stopped": fleet([]),
 		"loops-fleet-two": fleet(["rho", "sigma"]),

@@ -33,7 +33,7 @@ Roundhouse works through a project's issues unattended. The issues live in [kata
 You need:
 
 - **macOS or Linux.** Windows is experimental: no loop has run end to end there yet ([what works](docs/cross-platform.md)).
-- **[Tern](https://stencil.so/tern) 0.9.55+.** Tern is in closed beta: request access there.
+- **[Tern](https://stencil.so/tern) 0.9.55+**, in every Tern that shows the block: the window you open it in and, on a remote host, that host too. Tern is in closed beta: request access there. The block asks for no capability, so there is nothing to grant in Preferences › Plugins.
 - **[Bun](https://bun.sh) 1.4.3+** and git.
 - **[kata](https://katatracker.com)**, the issue tracker the loop reads its work from.
 - **[omp](https://github.com/can1357/oh-my-pi)**, the coding agent each session runs, signed in to a model provider: run `omp login`, then check that `omp -p 'Reply with OK.'` answers.
@@ -51,7 +51,9 @@ mkdir -p ~/.local/bin && ln -sf "$(tern plugin dir)/roundhouse/bin/roundhouse" ~
 tern plugin install github.com/andyhite/roundhouse/sidebar
 ```
 
-To update, run `tern plugin install --force github.com/andyhite/roundhouse`, then press **Restart** on the block's Update notice. Removing it: [docs/setup.md](docs/setup.md#uninstall).
+To update, run `tern plugin install --force github.com/andyhite/roundhouse`, then press **Restart** on the block's Update notice and reload the plugin (or restart Tern) so an open block runs the new version. Removing it: [docs/setup.md](docs/setup.md#uninstall).
+
+If an open block says `This Roundhouse host runs a different version`, or shows a blank pane or an offline state, see [Troubleshooting](docs/troubleshooting.md#the-block-is-blank-says-offline-or-names-a-version).
 
 ## Set up a project
 

@@ -1,18 +1,17 @@
 --!strict
--- The dashboard preview's forms (sidebar/forms.luau, its window half's checks in sidebar/window.luau, and roundhouse's host
--- half running them, host/shell.luau) on the fake SDK: Add project (its choices, Other folder…, a name), a project's
--- management (Set up, Sync now, Move up and down, Remove, an unlisted loop's Add) and Settings (a page per scope, each
--- row's native control, inheritance, Reset, routing drafts, a task's Remove); drafts that outlive polls; the checks before
--- sending, refusals, permission denials and failed writes shown in place with focus on the field; cancellation; busy
--- submits that send nothing twice; keyboard order; and the host half running each request with roundhouse's own commands.
--- FIXTURES `form*` are real towerView answers and `view` a real `roundhouse config view` (cases-forms.fixtures.js).
+-- The dashboard block's forms (ui/forms.luau drawn by ui/dashboard.luau, host/dashboard.luau checking each request against
+-- the answer as it is now, host/projects.luau and host/shell.luau running it) on the fake SDK, in one world: a press or a
+-- submit in the block's pane (b.mount) leads to the roundhouse command the host runs, and what the command says comes back
+-- drawn. Add project (its choices, Other folder…, a name), a project's management (Set up, Sync now, Move up and down,
+-- Remove, an unlisted loop's Add) and Settings (a page per scope, each row's native control, inheritance, Reset, routing
+-- drafts, a task's Remove); drafts that outlive polls; the checks before sending, the host's refusals, permission denials
+-- and failed writes shown in place with focus on the field; cancellation; busy submits that run nothing twice; keyboard
+-- order. FIXTURES `form*` are real towerView answers and `view` a real `roundhouse config view`
+-- (cases-forms.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
-local FILE = "/state/plugin-data/roundhouse/shell.json"
-local DASH = "roundhouse-dashboard"
 local ALPHA, BETA, GAMMA = "/r/alpha", "/r/beta", "/r/gamma"
 local A, B = "%2Fr%2Falpha", "%2Fr%2Fbeta"
 local PAGE = "shell/body/page"
@@ -20,54 +19,22 @@ local ADD = PAGE .. "/add"
 local MANAGE = PAGE .. "/manage"
 local SET = PAGE .. "/set"
 
--- The settings page `page` as roundhouse's host half writes it in work (host/shell.luau's settingsOf): the view fixture's
--- sections of that page, no argv, each row's reset, warning, saving and running; over: { [row id]: fields to change }.
-local function settings(page: string, over: any?): any
-	local sections = {}
-	for _, s in decode(FIXTURES.view).sections do
-		if s.page == page then
-			local rows = {}
-			for _, r in s.rows do
-				local key = string.match(r.id, "^([^@]+)@")
-				local row = { id = r.id, label = r.label, hint = r.hint, changed = r.changed == true, defaultLabel = r.defaultLabel, control = r.control, disabled = r.disabled,
-					draft = r.draft == true, needs = r.needs, confirm = r.confirm, task = r.task, reset = r.changed == true and (r.unset ~= nil or key == "name"), saving = false, running = false }
-				for k, v in (over and over[r.id]) or {} do
-					row[k] = v
-				end
-				table.insert(rows, row)
-			end
-			table.insert(sections, { id = s.id, title = s.title, rows = rows })
-		end
-	end
-	return { page = page, busy = false, sections = sections }
-end
-
-local function baseWork(): any
-	return { busy = {}, failed = {}, slots = {}, setups = {}, syncing = {}, syncFailed = {}, ops = {} }
-end
-
--- The file as roundhouse's host half writes it: fixture's shell and work (fields over the empty record's).
-local function write(w: any, fixture: string, work: any?)
-	local wk = baseWork()
-	for k, v in work or {} do
-		wk[k] = v
-	end
-	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, shell = decode(FIXTURES[fixture]).shell, work = wk })
-end
-
--- The preview mounted on `fixture` with a dashboard block open in pane 5, navigated to entry (nil: the Overview).
-local function scene(w: any, fixture: string, work: any?, entry: string?): any
-	write(w, fixture, work)
-	w.panes = { 5 }
+-- The host with alpha and beta listed (gamma a loop found running, not listed), its watcher's first answer `fixture`, and
+-- the block open in pane 5 on `entry` (a project's page; nil: the Overview): its mount, the block and the watcher.
+local function host(w: any, fixture: string, entry: string?): (any, any, any)
+	w.respond(function(call)
+		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
+	end)
+	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
 	if entry then
 		w.kv.set("dashboard", { entry = entry, tab = "", rail = 2400 })
 	end
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.load("window")
+	w.load("host")
+	local b = w.open(5)
 	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+	local watcher = w.children[1]
+	w.say(watcher, FIXTURES[fixture])
+	return b.mount, b, watcher
 end
 
 local function textOf(n: any): string
@@ -84,62 +51,138 @@ local function textOf(n: any): string
 	return table.concat(parts, " ")
 end
 
--- The requests handed to the open dashboard (pane 5), decoded.
-local function handed(w: any): { any }
-	local out = {}
-	for _, e in w.events do
-		if e.ev.act == "shell" then
-			table.insert(out, decode(e.ev.value))
-		end
-	end
-	return out
-end
-
 local function last(list: { any }): any
 	return list[#list]
 end
 
+local function args(call: any): { string }
+	return { table.unpack(call.argv, 3) }
+end
+
+-- Answers the first call still waiting that holds `word` in its argv.
+local function reply(w: any, word: string, res: any): any
+	for _, c in w.calls do
+		if not c.answered and table.find(c.argv, word) then
+			w.reply(c, res)
+			w.flush()
+			return c
+		end
+	end
+	error(`no call waiting for {word}`)
+end
+
+-- Answers every call still waiting: a config view with `view` (the view fixture's by default), anything else with success.
+local function settle(w: any, view: string?)
+	for _ = 1, 10 do -- an answered write reads its page again
+		local waiting = false
+		for _, c in w.calls do
+			if not c.answered then
+				waiting = true
+				w.reply(c, if table.find(c.argv, "view") then { status = 0, stdout = view or FIXTURES.view } else { status = 0 })
+			end
+		end
+		w.flush()
+		if not waiting then
+			return
+		end
+	end
+end
+
+local function listed(w: any): { string }
+	local out = {}
+	for _, p in decode(w.store.projects) do
+		table.insert(out, p.path)
+	end
+	return out
+end
+
+local function toasts(w: any): number
+	return #w.toasts
+end
+
+-- A request as the UI sends it (ev "proj" or "pref", its JSON body), delivered to the block as the pane would.
+local function send(b: any, ev: string, body: any)
+	b.event({ ev = ev, value = if type(body) == "string" then body else encode(body) })
+end
+
 -- A settings row's node key: the section it's in, then its id, each without its "@<page>", as the kit keys a part.
-local function row(section: string, id: string): string
-	return `{SET}/{fake.kitPart(string.match(section, "^([^@]+)@") :: string)}/r/{fake.kitPart(string.match(id, "^([^@]+)@") :: string)}`
+local function row(w: any, id: string, sections: any?): string
+	for _, s in (sections or decode(FIXTURES.view).sections) do
+		for _, r in s.rows do
+			if r.id == id then
+				return `{SET}/{fake.kitPart(string.match(s.id, "^([^@]+)@") :: string)}/r/{fake.kitPart(string.match(id, "^([^@]+)@") :: string)}`
+			end
+		end
+	end
+	error(`no row {id}`)
+end
+
+-- The view fixture with the row `id`'s control value replaced (what the file says after a write took).
+local function viewWith(id: string, value: string): string
+	local v = decode(FIXTURES.view)
+	for _, s in v.sections do
+		for _, r in s.rows do
+			if r.id == id then
+				r.control.value = value
+			end
+		end
+	end
+	return encode(v)
+end
+
+-- The Settings page on `page` read: the rail's entry, Global's view answered, alpha's too when page is ALPHA.
+local function settingsOn(w: any, m: any, page: string)
+	m.click("shell/body/rail/settings")
+	reply(w, "view", { status = 0, stdout = FIXTURES.view })
+	if page == ALPHA then
+		m.click(SET .. "/head/page")
+		m.pick(SET .. "/head/page", ALPHA)
+		reply(w, "view", { status = 0, stdout = FIXTURES.view })
+	end
 end
 
 -- ---- Add project
 
-case("Add project: the rail opens it, asking for its choices; a choice and a name are handed over as one add; Add reads busy and a second press sends nothing", function(w)
-	local m = scene(w, "form")
+case("Add project: the rail opens it, asking for its choices; a choice and a name run one project add; Add reads busy and a second press runs nothing", function(w)
+	local m, b = host(w, "form")
 	m.click("shell/body/rail/add")
-	same(last(handed(w)), { kind = "proj", op = "candidates" }, "its choices asked")
+	local c = w.callsWith("candidates")[1]
+	same(args(c), { "project", "candidates", "--listed", ALPHA, "--listed", BETA, GAMMA }, "listed ones and the found loop left out")
 	has(textOf(m.node(ADD)), "Add project", "the page")
 	eq(m.node(ADD .. "/pick/line/select").attrs.role, "combobox", "a native select")
 	has(textOf(m.node(ADD .. "/pick/line/select")), "Looking for projects…", "while they come")
-	write(w, "form", { adding = { busy = false, items = { { path = "/src/delta", name = "delta", group = "kata", detail = "~/src/delta" }, { path = "/src/eps", name = "eps", group = "kata" } } } })
-	w.advance(2000)
+	w.reply(c, { status = 0, stdout = encode({ items = { { path = "/src/delta", name = "delta", group = "kata", detail = "~/src/delta" }, { path = "/src/eps", name = "eps", group = "kata" } } }) })
+	w.flush()
 	m.click(ADD .. "/pick/line/select")
-	local menu = m.menus[ADD .. "/pick/line/select"]
 	local labels = {}
-	for _, r in menu.rows do
+	for _, r in m.menus[ADD .. "/pick/line/select"].rows do
 		table.insert(labels, if type(r) == "table" then r.label else r)
 	end
 	same(labels, { "delta · ~/src/delta", "eps", "-", "Other folder…" }, "each checkout, then Other folder…")
 	m.pick(ADD .. "/pick/line/select", "/src/delta")
 	m.type(ADD .. "/label/input", "Delta")
 	m.click(ADD .. "/actions/go")
-	same(last(handed(w)), { kind = "proj", op = "add", path = "/src/delta", label = "Delta" }, "handed over")
+	local add = w.callsWith("add")
+	eq(#add, 1, "one add")
+	same(args(add[1]), { "project", "add", "/src/delta" }, "project add")
 	eq(m.node(ADD .. "/actions/go").attrs["aria-busy"], "true", "busy")
-	local n = #handed(w)
 	eq(m.node(ADD .. "/actions/go").attrs.disabled, "true", "a second press can't land: Add is disabled")
 	m.submit(ADD .. "/label/input")
-	eq(#handed(w), n, "nothing sent twice")
-	-- the same request from elsewhere while it's on its way: the window half refuses it
-	m.spec.event({ key = "x", ev = "proj", value = encode({ op = "add", path = "/src/delta" }) }, w.cx)
-	eq(#handed(w), n, "refused")
+	eq(#w.callsWith("add"), 1, "nothing run twice")
+	-- the same request from elsewhere while it's on its way: refused
+	send(b, "proj", { op = "add", path = "/src/delta" })
+	eq(#w.callsWith("add"), 1, "refused")
 	eq(last(w.toasts).text, "That's already on its way", "said")
-end, SIDEBAR)
+	w.reply(add[1], { status = 0, stdout = encode({ path = "/src/delta", name = "delta", kata = "delta" }) })
+	w.flush()
+	same(listed(w), { ALPHA, BETA, "/src/delta" }, "listed")
+	eq(decode(w.store.projects)[3].name, "Delta", "under its name")
+end)
 
-case("Add project: Other folder… takes a typed path; an empty one or a name too long is refused in place, focused, sending nothing; Esc and Cancel drop the drafts", function(w)
-	local m = scene(w, "form", { adding = { busy = false, items = {} } }, "add")
-	eq(#handed(w), 0, "its choices are in: nothing asked")
+case("Add project: Other folder… takes a typed path; an empty one or a name too long is refused in place, focused, running nothing; Esc and Cancel drop the drafts", function(w)
+	local m = host(w, "form")
+	m.click("shell/body/rail/add")
+	reply(w, "candidates", { status = 0, stdout = encode({ items = {} }) })
 	has(textOf(m.node(ADD .. "/pick/line/select")), "Other folder…", "with no choice, Other folder…")
 	m.click(ADD .. "/actions/go")
 	has(textOf(m.node(ADD .. "/path")), "Type the path of the project's checkout", "refused in place")
@@ -152,7 +195,7 @@ case("Add project: Other folder… takes a typed path; an empty one or a name to
 	m.submit(ADD .. "/label/input")
 	has(textOf(m.node(ADD .. "/label")), "A name is at most 200 bytes", "too long")
 	eq(m.focused, ADD .. "/label/input", "focused")
-	eq(#handed(w), 0, "nothing sent")
+	eq(#w.callsWith("add"), 0, "nothing ran")
 	-- Esc cancels: the drafts go, the Overview shows
 	m.focus(ADD .. "/path/input")
 	yes(m.press("escape"), "Esc taken")
@@ -163,57 +206,73 @@ case("Add project: Other folder… takes a typed path; an empty one or a name to
 	m.click(ADD .. "/actions/cancel")
 	m.click("shell/body/rail/add")
 	eq(m.node(ADD .. "/path/input").value, "", "Cancel too")
-	eq(#handed(w), 0, "neither sent anything")
-end, SIDEBAR)
+	eq(#w.callsWith("add"), 0, "neither ran anything")
+	settle(w)
+end)
 
 case("Add project: drafts outlive polls; a failed add shows why and focuses its field, keeping them; a success says so, clears them and opens the project", function(w)
-	local m = scene(w, "form", { adding = { busy = false, items = {} } }, "add")
+	local m, _, watcher = host(w, "form")
+	m.click("shell/body/rail/add")
+	reply(w, "candidates", { status = 0, stdout = encode({ items = {} }) })
 	m.type(ADD .. "/path/input", "~/src/zeta")
 	m.type(ADD .. "/label/input", "Zeta")
-	write(w, "form-synced-bad", { adding = { busy = false, items = {} } })
-	w.advance(2000)
+	w.say(watcher, FIXTURES["form-synced-bad"])
 	eq(m.node(ADD .. "/path/input").value, "~/src/zeta", "the draft through a poll")
 	m.click(ADD .. "/actions/go")
-	same(last(handed(w)), { kind = "proj", op = "add", path = "~/src/zeta", label = "Zeta" }, "handed over")
-	write(w, "form", { adding = { busy = false, items = {} }, added = { busy = true, path = "~/src/zeta" } })
-	w.advance(2000)
+	same(args(w.callsWith("add")[1]), { "project", "add", "~/src/zeta" }, "run")
 	eq(m.node(ADD .. "/actions/go").attrs["aria-busy"], "true", "busy while the host adds it")
-	write(w, "form", { adding = { busy = false, items = {} }, added = { busy = false, path = "~/src/zeta", error = "~/src/zeta is no repo's checkout" } })
-	w.advance(2000)
+	reply(w, "add", { status = 1, stdout = encode({ error = "~/src/zeta is no repo's checkout" }) })
 	has(textOf(m.node(ADD .. "/outcome")), "Can't add that project: ~/src/zeta is no repo's checkout", "why")
 	eq(m.node(ADD .. "/outcome/error").attrs.role, "alert", "announced")
 	eq(m.focused, ADD .. "/path/input", "focus on its field")
 	eq(m.node(ADD .. "/path/input").value, "~/src/zeta", "kept, to fix")
 	m.focus(ADD .. "/label/input")
-	w.advance(2000)
+	w.say(watcher, FIXTURES["form-synced-bad"])
 	eq(m.focused, ADD .. "/label/input", "the same error doesn't take focus again")
-	m.type(ADD .. "/path/input", "~/src/alpha")
+	m.type(ADD .. "/path/input", "/src/zeta")
 	m.click(ADD .. "/actions/go")
-	write(w, "form", { adding = { busy = false, items = {} }, added = { busy = false, path = "~/src/alpha", dir = ALPHA, name = "Zeta", kata = "alpha" } })
-	w.advance(2000)
-	has(textOf(m.node(ADD .. "/outcome")), "Added Zeta · kata project alpha. Open Zeta", "said, with Open")
+	reply(w, "add", { status = 0, stdout = encode({ path = "/src/zeta", name = "zeta", kata = "zeta" }) })
+	w.say(watcher, FIXTURES["form-added"])
+	has(textOf(m.node(ADD .. "/outcome")), "Added Zeta · kata project zeta. Open Zeta", "said, with Open")
 	eq(m.node(ADD .. "/path/input").value, "", "its drafts gone")
 	m.click(ADD .. "/outcome/open")
-	eq(m.node("shell/body/rail/" .. A).attrs["aria-current"], "page", "Open shows it")
-end, SIDEBAR)
+	eq(m.node("shell/body/rail/%2Fsrc%2Fzeta").attrs["aria-current"], "page", "Open shows it")
+end)
 
-case("Add project: kata's warning and a project listed already say so; an unlisted loop's Add hands its own checkout over", function(w)
-	local m = scene(w, "form", { adding = { busy = false, items = {}, error = "kata projects: not found" }, added = { busy = false, path = "/src/x", dir = BETA, name = "beta", warning = "kata init failed: name taken" } }, "add")
+case("Add project: kata's warning and a project listed already say so; a denied kv write lists nothing; an unlisted loop's Add runs its own checkout", function(w)
+	local m = host(w, "form")
+	m.click("shell/body/rail/add")
+	reply(w, "candidates", { status = 0, stdout = encode({ items = {}, error = "kata projects: not found" }) })
 	has(textOf(m.node(ADD)), "kata's projects aren't listed: kata projects: not found", "kata's listing")
-	has(textOf(m.node(ADD .. "/outcome")), "Added beta; kata isn't set up: kata init failed: name taken", "the missing prerequisite")
-	write(w, "form", { added = { busy = false, path = "/src/x", dir = BETA, name = "beta", already = true } })
-	w.advance(2000)
-	has(textOf(m.node(ADD .. "/outcome")), "beta is listed already.", "listed already")
+	m.type(ADD .. "/path/input", "/src/x")
+	m.click(ADD .. "/actions/go")
+	reply(w, "add", { status = 0, stdout = encode({ path = "/src/x", name = "x", warning = "kata init failed: name taken" }) })
+	has(textOf(m.node(ADD .. "/outcome")), "Added x; kata isn't set up: kata init failed: name taken", "the missing prerequisite")
+	m.type(ADD .. "/path/input", ALPHA)
+	m.click(ADD .. "/actions/go")
+	reply(w, "add", { status = 0, stdout = encode({ path = ALPHA, name = "alpha" }) })
+	has(textOf(m.node(ADD .. "/outcome")), "alpha is listed already.", "listed already")
+	same(listed(w), { ALPHA, BETA, "/src/x" }, "not twice")
+	-- the kv store refuses the write
+	w.kvReadOnly = true
+	m.type(ADD .. "/path/input", "/src/eps")
+	m.click(ADD .. "/actions/go")
+	reply(w, "add", { status = 0, stdout = encode({ path = "/src/eps", name = "eps" }) })
+	w.kvReadOnly = false
+	has(textOf(m.node(ADD .. "/outcome")), "Permission denied", "why, in place")
+	eq(m.focused, ADD .. "/path/input", "on its field")
+	same(listed(w), { ALPHA, BETA, "/src/x" }, "nothing listed")
+	-- gamma, a loop found running in no listed project
 	m.click("shell/body/rail/overview")
-	local gamma = PAGE .. "/cards/%2Fr%2Fgamma/controls/buttons/add"
-	m.click(gamma)
-	same(last(handed(w)), { kind = "proj", op = "add", path = GAMMA, label = "" }, "gamma's own checkout")
-end, SIDEBAR)
+	m.click(PAGE .. "/cards/%2Fr%2Fgamma/controls/buttons/add")
+	same(args(last(w.callsWith("add"))), { "project", "add", GAMMA }, "gamma's own checkout")
+	settle(w)
+end)
 
 -- ---- a project's management
 
-case("Set up: the card's Set up opens the project's panel with towerView's suggestions; an empty check is refused; Set up hands check and project over; Running… while it runs", function(w)
-	local m = scene(w, "form")
+case("Set up: the card's Set up opens the project's panel with towerView's suggestions; an empty check is refused; Set up runs project setup with check and project; Running… while it runs", function(w)
+	local m = host(w, "form")
 	m.click(PAGE .. "/cards/" .. B .. "/head/fold")
 	m.click(PAGE .. "/cards/" .. B .. "/controls/buttons/setup")
 	eq(m.node("shell/body/rail/" .. B).attrs["aria-current"], "page", "beta's page")
@@ -224,55 +283,62 @@ case("Set up: the card's Set up opens the project's panel with towerView's sugge
 	m.type(panel .. "/check/input", "  ")
 	m.submit(panel .. "/check/input")
 	has(textOf(m.node(panel .. "/check")), "Type a check command first", "refused")
-	eq(#handed(w), 0, "nothing sent")
+	eq(#w.callsWith("setup"), 0, "nothing ran")
 	m.type(panel .. "/check/input", "bun test/check.js")
 	m.type(panel .. "/project/input", "beta-two")
 	m.click(panel .. "/actions/go")
-	same(last(handed(w)), { kind = "proj", op = "setup", dir = BETA, check = "bun test/check.js", project = "beta-two" }, "handed over")
-	write(w, "form", { setups = { [BETA] = { busy = true } } })
-	w.advance(2000)
+	local s = w.callsWith("setup")[1]
+	same(args(s), { "project", "setup", BETA, "--check", "bun test/check.js", "--project", "beta-two" }, "init's argv")
 	has(textOf(m.node(panel)), "Running roundhouse init…", "running")
 	eq(m.node(panel .. "/actions/go").attrs["aria-busy"], "true", "Set up busy")
 	eq(m.node(panel .. "/check/input").value, "bun test/check.js", "its draft kept")
-end, SIDEBAR)
+	m.type(panel .. "/check/input", "bun test/check.js")
+	eq(#w.callsWith("setup"), 1, "one at a time")
+	settle(w)
+end)
 
-case("Set up: init's refusal of the kata project focuses that field; the outcome lists what it wrote, its notes, warnings and next steps; Dismiss hands setup-done over", function(w)
-	local m = scene(w, "form", nil, BETA)
+case("Set up: init's refusal of the kata project focuses that field; the outcome lists what it wrote, its notes, warnings and next steps; Dismiss drops it", function(w)
+	local m, b, watcher = host(w, "form", BETA)
 	local panel = MANAGE .. "/setup"
 	m.click(MANAGE .. "/buttons/setup")
 	m.click(panel .. "/actions/go")
-	same(last(handed(w)), { kind = "proj", op = "setup", dir = BETA, check = "bun test", project = "beta" }, "the suggestions as they are")
-	write(w, "form", { setups = { [BETA] = { error = "kata project beta is another checkout's", field = "project", wrote = {}, notes = {}, warnings = {}, next = {} } } })
-	w.advance(2000)
+	local s = w.callsWith("setup")[1]
+	same(args(s), { "project", "setup", BETA, "--check", "bun test", "--project", "beta" }, "the suggestions as they are")
+	w.reply(s, { status = 1, stdout = encode({ ok = false, error = "kata project beta is another checkout's", field = "project" }) })
+	w.flush()
 	has(textOf(m.node(panel .. "/project")), "kata project beta is another checkout's", "under the project field")
 	eq(m.focused, panel .. "/project/input", "focused")
-	write(w, "form-setup", { setups = { [BETA] = { wrote = { ".roundhouse.json" }, notes = { "budget: none" }, warnings = { "kata isn't on PATH for omp" }, next = { "Commit .roundhouse.json" } } } })
-	w.advance(2000)
+	eq(b.mount.model.work.setups[BETA].field, "project", "the host names the field it refused")
+	m.click(panel .. "/actions/go")
+	w.reply(w.callsWith("setup")[2], { status = 0, stdout = encode({ ok = true, wrote = { ".roundhouse.json" }, notes = { "budget: none" }, warnings = { "kata isn't on PATH for omp" }, next = { "Commit .roundhouse.json" } }) })
+	w.flush()
+	w.say(watcher, FIXTURES["form-setup"])
 	has(textOf(m.node(panel)), "roundhouse init wrote: .roundhouse.json Commit them on a branch and merge it to main (README › Set up a project). Roundhouse commits nothing. budget: none kata isn't on PATH for omp Next: Commit .roundhouse.json Dismiss", "the outcome")
 	eq(m.node(panel .. "/check"), nil, "no form once set up")
 	m.click(panel .. "/outcome/dismiss")
-	same(last(handed(w)), { kind = "proj", op = "setup-done", dir = BETA }, "Dismiss")
-end, SIDEBAR)
+	eq(m.model.work.setups[BETA], nil, "dismissed")
+	eq(m.node(panel), nil, "and gone")
+end)
 
-case("Set up with a kata project .kata.toml binds: its field is disabled and the request carries no project; Esc closes the panel, sending nothing", function(w)
-	local m = scene(w, "form-bound", nil, BETA)
+case("Set up with a kata project .kata.toml binds: its field is disabled and the run carries no project; Esc closes the panel, running nothing", function(w)
+	local m = host(w, "form-bound", BETA)
 	m.click(MANAGE .. "/buttons/setup")
 	local panel = MANAGE .. "/setup"
 	eq(m.node(panel .. "/project/input").attrs.disabled, "true", "disabled")
 	has(textOf(m.node(panel .. "/project")), "Bound by .kata.toml.", "said")
 	m.click(panel .. "/actions/go")
-	same(last(handed(w)), { kind = "proj", op = "setup", dir = BETA, check = "bun test" }, "no project")
-	local n = #handed(w)
-	write(w, "form-bound")
-	w.advance(2000)
+	same(args(w.callsWith("setup")[1]), { "project", "setup", BETA, "--check", "bun test" }, "no project")
+	reply(w, "setup", { status = 0, stdout = encode({ ok = true, wrote = {}, notes = {}, warnings = {}, next = {} }) })
+	m.click(panel .. "/outcome/dismiss")
+	m.click(MANAGE .. "/buttons/setup")
 	m.focus(panel .. "/check/input")
 	m.press("escape")
 	eq(m.node(panel), nil, "closed")
-	eq(#handed(w), n, "nothing sent")
-end, SIDEBAR)
+	eq(#w.callsWith("setup"), 1, "nothing more ran")
+end)
 
-case("Remove asks in place with Cancel focused; Esc and Cancel send nothing; Remove hands it over; a failed write shows on the page", function(w)
-	local m = scene(w, "form", nil, ALPHA)
+case("Remove asks in place with Cancel focused; Esc and Cancel run nothing; Remove lists it no more; a denied kv write shows on the page", function(w)
+	local m, _, watcher = host(w, "form", ALPHA)
 	m.click(MANAGE .. "/buttons/remove")
 	has(textOf(m.node(MANAGE .. "/remove")), "Remove alpha from Roundhouse? Only the list changes: its checkout, its kata project and a loop running there are untouched.", "asks")
 	eq(m.node(MANAGE .. "/remove").attrs.role, "alertdialog", "a dialog")
@@ -281,71 +347,90 @@ case("Remove asks in place with Cancel focused; Esc and Cancel send nothing; Rem
 	eq(m.node(MANAGE .. "/remove"), nil, "Esc")
 	m.click(MANAGE .. "/buttons/remove")
 	m.click(MANAGE .. "/remove/actions/cancel")
-	eq(#handed(w), 0, "nothing sent")
+	same(listed(w), { ALPHA, BETA }, "nothing removed")
+	w.kvReadOnly = true
 	m.click(MANAGE .. "/buttons/remove")
 	m.click(MANAGE .. "/remove/actions/go")
-	same(last(handed(w)), { kind = "proj", op = "remove", dir = ALPHA }, "handed over")
-	write(w, "form", { ops = { ["remove " .. ALPHA] = { error = "kv.json: permission denied" } } })
-	w.advance(2000)
-	has(textOf(m.node(MANAGE)), "Can't remove it: kv.json: permission denied", "the failure")
-	write(w, "form-gone")
-	w.advance(2000)
+	has(textOf(m.node(MANAGE)), "Can't remove it: ", "the failure")
+	has(textOf(m.node(MANAGE)), "Permission denied", "a denied write")
+	w.kvReadOnly = false
+	m.click(MANAGE .. "/buttons/remove")
+	m.click(MANAGE .. "/remove/actions/go")
+	same(listed(w), { BETA }, "removed")
+	eq(#w.callsWith("--forget"), 1, "its snapshot entry forgotten")
+	w.say(watcher, FIXTURES["form-gone"])
 	eq(m.node("shell/body/rail/overview").attrs["aria-current"], "page", "once it's gone: the Overview")
-end, SIDEBAR)
+	settle(w)
+end)
 
-case("Sync now beside its source's state; busy while it syncs; its failure is an alert; Move up and down are disabled at the ends and hand the step over", function(w)
-	local m = scene(w, "form", nil, ALPHA)
+case("Sync now beside its source's state; busy while it syncs; its failure is an alert; Move up and down are disabled at the ends and run the step", function(w)
+	local m, b, watcher = host(w, "form", ALPHA)
 	has(textOf(m.node(MANAGE .. "/buttons")), "Synced 2m ago Sync now Move up Move down Settings Remove…", "the row")
 	m.click(MANAGE .. "/buttons/sync")
-	same(last(handed(w)), { kind = "proj", op = "sync", dir = ALPHA }, "Sync now")
+	local sync = w.callsWith("sync")
+	eq(sync[1].cwd, ALPHA, "in the project")
 	eq(m.node(MANAGE .. "/buttons/sync").attrs["aria-busy"], "true", "busy")
-	write(w, "form-synced-bad", { syncFailed = { [ALPHA] = "roundhouse sync exited 1: tracker said 401" } })
-	w.advance(2000)
+	send(b, "proj", { op = "sync", dir = ALPHA })
+	eq(#w.callsWith("sync"), 1, "one at a time")
+	w.reply(sync[1], { status = 1, stderr = "tracker said 401\n" })
+	w.flush()
+	w.say(watcher, FIXTURES["form-synced-bad"])
 	has(textOf(m.node(MANAGE)), "tracker said 401 Sync now", "the failed pass's state")
 	eq(m.node(MANAGE .. "/sync-failed").attrs.role, "alert", "the failure announced")
 	eq(m.node(MANAGE .. "/buttons/up").attrs.disabled, "true", "first: no Move up")
 	eq(m.node(MANAGE .. "/buttons/up").attrs.title, "It's first", "saying why")
 	m.click(MANAGE .. "/buttons/down")
-	same(last(handed(w)), { kind = "proj", op = "move", dir = ALPHA, by = 1 }, "Move down")
-	m.spec.event({ key = "x", ev = "proj", value = encode({ op = "move", dir = ALPHA, by = -1 }) }, w.cx)
-	eq(last(w.toasts).text, "It's already first", "the window half refuses a step past the end")
-end, SIDEBAR)
+	same(listed(w), { BETA, ALPHA }, "moved down")
+	send(b, "proj", { op = "move", dir = ALPHA, by = -1 })
+	eq(last(w.toasts).text, "It's already first", "the host refuses a step past the end of what's listed")
+	same(listed(w), { BETA, ALPHA }, "and moved nothing")
+	settle(w)
+end)
 
-case("the window half checks what a form sends: a project no longer listed, a check left out, a malformed body, unknown fields", function(w)
-	local m = scene(w, "form")
-	local function ev(kind: string, body: any)
-		m.spec.event({ key = "x", ev = kind, value = if type(body) == "string" then body else encode(body) }, w.cx)
-	end
-	ev("proj", { op = "setup", dir = ALPHA, check = "x" })
+case("the host checks what a form sends: a project no longer listed, a check left out, a name too long, malformed bodies, unknown fields, a project with no source", function(w)
+	local m, b = host(w, "form")
+	local n = #w.calls
+	send(b, "proj", { op = "setup", dir = ALPHA, check = "x" })
 	eq(last(w.toasts).text, "That project is set up already", "alpha is")
-	ev("proj", { op = "setup", dir = BETA, check = "" })
+	send(b, "proj", { op = "setup", dir = BETA, check = "" })
 	eq(last(w.toasts).text, "Type a check command first", "an empty check")
-	ev("proj", { op = "remove", dir = GAMMA })
+	send(b, "proj", { op = "add", path = "" })
+	eq(last(w.toasts).text, "Type the path of a checkout", "an empty path")
+	send(b, "proj", { op = "add", path = "/src/x", label = string.rep("n", 201) })
+	eq(last(w.toasts).text, "A name is at most 200 bytes", "a long name")
+	send(b, "proj", { op = "remove", dir = GAMMA })
 	eq(last(w.toasts).text, "That project isn't listed", "gamma isn't")
-	ev("proj", { op = "sync", dir = "/r/nowhere" })
+	send(b, "proj", { op = "sync", dir = "/r/nowhere" })
 	eq(last(w.toasts).text, "That project is no longer listed", "nowhere")
-	ev("proj", { op = "rm-rf", dir = ALPHA })
+	send(b, "proj", { op = "sync", dir = BETA })
+	eq(last(w.toasts).text, "That project has no source to sync", "beta has none")
+	send(b, "proj", { op = "rm-rf", dir = ALPHA })
 	eq(last(w.toasts).text, "That isn't something the dashboard does", "no such op")
-	local toasts = #w.toasts
-	ev("proj", "{not json")
-	ev("proj", { dir = ALPHA })
-	eq(#w.toasts, toasts, "malformed: nothing said or done")
-	eq(#handed(w), 0, "nothing handed")
-	ev("proj", { op = "sync", dir = ALPHA, argv = { "rm", "-rf" }, cwd = "/" })
-	same(last(handed(w)), { kind = "proj", op = "sync", dir = ALPHA }, "only the request's own fields go on")
-end, SIDEBAR)
+	local said = toasts(w)
+	send(b, "proj", "{not json")
+	send(b, "proj", { dir = ALPHA })
+	eq(toasts(w), said, "malformed: nothing said or done")
+	eq(#w.calls, n, "nothing ran")
+	send(b, "proj", { op = "sync", dir = ALPHA, argv = { "rm", "-rf" }, cwd = "/" })
+	local sync = w.callsWith("sync")[1]
+	eq(sync.cwd, ALPHA, "only the request's own fields go on: its project")
+	yes(not table.find(sync.argv, "rm"), "never the request's argv")
+	eq(m.node(MANAGE), nil, "(the Overview stayed)")
+	settle(w)
+end)
 
 -- ---- Settings
 
-case("Settings: the rail opens it on Global, asking for that page; Reading… until it's in; a project's Settings and the page select read another", function(w)
-	local m = scene(w, "form")
+case("Settings: the rail opens it on Global, reading that page; Reading… until it's in; a project's Settings and the page select read another", function(w)
+	local m = host(w, "form")
 	m.click("shell/body/rail/settings")
-	same(last(handed(w)), { kind = "pref", op = "read", page = "global" }, "Global read")
-	has(textOf(m.node(SET)), "Reading the settings…", "until it's in")
-	write(w, "form", { settings = settings("global") })
-	w.advance(2000)
+	local global = w.callsWith("view")[1]
+	same({ table.unpack(args(global), 1, 2) }, { "config", "view" }, "config view")
+	eq(m.node(SET .. "/head/reload").attrs["aria-busy"], "true", "Reload reads busy until it's in")
+	w.reply(global, { status = 0, stdout = FIXTURES.view })
+	w.flush()
 	has(textOf(m.node(SET)), "Your user config: every project reads it", "Global's scope")
-	local gp = row("models@global", "model.generatorPreset@global")
+	local gp = row(w, "model.generatorPreset@global")
 	has(textOf(m.node(gp .. "/head")), "Generator preset Set here ?", "a model preset, set in the user config")
 	eq(textOf(m.node(gp .. "/default")), "Default: not set", "what it falls back to")
 	m.click(SET .. "/head/page")
@@ -355,25 +440,35 @@ case("Settings: the rail opens it on Global, asking for that page; Reading… un
 	end
 	same(pages, { "Global (your user config)", "alpha", "beta" }, "Global and each listed project")
 	m.pick(SET .. "/head/page", ALPHA)
-	same(last(handed(w)), { kind = "pref", op = "read", page = ALPHA }, "alpha read")
-	has(textOf(m.node(SET)), "Reading the settings…", "until alpha's is in")
+	local view = w.callsWith("view")[2]
+	eq(last(view.argv), ALPHA, "alpha's page")
+	eq(m.node(SET .. "/head/reload").attrs["aria-busy"], "true", "busy until alpha's is in")
+	eq(m.node(row(w, "push@/r/alpha") .. "/c/switch"), nil, "none of its rows yet")
+	w.reply(view, { status = 0, stdout = FIXTURES.view })
+	w.flush()
+	for _, s in m.model.work.settings.sections do
+		yes(string.find(s.id, "@/r/alpha", 1, true), "only its sections: " .. s.id)
+	end
+	lacks(encode(m.model.work.settings), "argv", "no argv in what the pane gets")
 	m.click("shell/body/rail/" .. A)
 	m.click(MANAGE .. "/buttons/settings")
-	same(last(handed(w)), { kind = "pref", op = "read", page = ALPHA }, "a project's Settings reads its page")
 	eq(m.node("shell/body/rail/settings").attrs["aria-current"], "page", "on the Settings page")
-end, SIDEBAR)
+	eq(m.model.work.settings.page, ALPHA, "a project's Settings reads its page")
+	settle(w)
+end)
 
-case("Settings rows: a switch, a choice keeping a value its schema doesn't list, a number and a text field, each a native control; a change is handed over as the row's set; the hint is a tooltip; Set here and Reset", function(w)
-	local m = scene(w, "form", { settings = settings(ALPHA) }, "settings")
-	m.click(SET .. "/head/page")
-	m.pick(SET .. "/head/page", ALPHA)
-	local push = row("publishing@/r/alpha", "push@/r/alpha")
+case("Settings rows: a switch, a choice keeping a value its schema doesn't list, a number and a text field, each a native control that runs its own write; the hint is a tooltip; Set here and Reset", function(w)
+	local m = host(w, "form")
+	settingsOn(w, m, ALPHA)
+	local push = row(w, "push@/r/alpha")
 	eq(m.node(push .. "/c/switch").attrs.role, "switch", "a switch")
 	eq(m.node(push .. "/c/switch").attrs["aria-checked"], "true", "on, its default")
 	m.click(push .. "/c/switch")
-	same(last(handed(w)), { kind = "pref", op = "set", id = "push@/r/alpha", value = "false" }, "switched off")
+	local set = w.callsWith("set")[1]
+	same(args(set), { "config", "set", "--project", "--text", "push", "false" }, "switched off, in the project's file")
+	eq(set.cwd, ALPHA, "in its repo")
 	-- keepAwake: hibernate, which the schema doesn't list, stays an option, current
-	local keep = row("budget@/r/alpha", "keepAwake@/r/alpha") .. "/c/select"
+	local keep = row(w, "keepAwake@/r/alpha") .. "/c/select"
 	eq(textOf(m.node(keep)), "hibernate (current)", "the unknown value shown")
 	m.click(keep)
 	local opts = {}
@@ -382,22 +477,22 @@ case("Settings rows: a switch, a choice keeping a value its schema doesn't list,
 	end
 	same(opts, { "Off", "No idle sleep", "Display on too", "No sleep at all", "hibernate (current)" }, "every choice, and it")
 	m.pick(keep, "display")
-	same(last(handed(w)), { kind = "pref", op = "set", id = "keepAwake@/r/alpha", value = "display" }, "a choice")
+	same(args(w.callsWith("set")[2]), { "config", "set", "--project", "--text", "keepAwake", "display" }, "a choice")
 	-- the evaluator preset is set in this project's file: Set here, Reset back to what it falls back to
-	local preset = row("models@/r/alpha", "model.evaluatorPreset@/r/alpha")
+	local preset = row(w, "model.evaluatorPreset@/r/alpha")
 	has(textOf(m.node(preset .. "/head")), "Evaluator preset Set here ?", "set here")
 	eq(textOf(m.node(preset .. "/default")), "Default: not set", "what it falls back to")
 	eq(m.node(preset .. "/c/f/input").value, "deep", "its value")
 	eq(m.node(preset .. "/reset").attrs.title, "Back to Default: not set", "Reset says to what")
 	m.click(preset .. "/reset")
-	same(last(handed(w)), { kind = "pref", op = "reset", id = "model.evaluatorPreset@/r/alpha" }, "Reset")
+	same(args(w.callsWith("unset")[1]), { "config", "unset", "--project", "model.evaluatorPreset" }, "Reset unsets")
 	-- a generator preset the user config sets: the project row falls back to it
-	local gen = row("models@/r/alpha", "model.generatorPreset@/r/alpha")
+	local gen = row(w, "model.generatorPreset@/r/alpha")
 	eq(m.node(gen .. "/c/f/input").attrs.placeholder, "fast", "the inherited value as its placeholder")
 	has(textOf(m.node(gen)), "Global: fast", "and beside it")
 	eq(m.node(gen .. "/reset"), nil, "no Reset: not set here")
 	-- MCP servers, where configurable (a project's)
-	local mcp = row("mcp@/r/alpha", "mcpServers@/r/alpha")
+	local mcp = row(w, "mcpServers@/r/alpha")
 	eq(m.node(mcp .. "/c/f/input").attrs.placeholder, "Every server omp finds (comma-separated to limit)", "MCP servers")
 	-- the hint: a tooltip on ?, shown on keyboard focus
 	local tip = gen .. "/head/tip"
@@ -412,70 +507,61 @@ case("Settings rows: a switch, a choice keeping a value its schema doesn't list,
 	eq(m.node(tip), nil, "gone on blur")
 	m.event(gen .. "/head/info", "pointerenter")
 	yes(m.node(tip), "shown under the pointer")
-	m.focus(row("models@/r/alpha", "model.default@/r/alpha") .. "/head/info")
+	m.focus(row(w, "model.default@/r/alpha") .. "/head/info")
 	eq(m.node(tip), nil, "one at a time")
-end, SIDEBAR)
+	settle(w)
+end)
 
-case("Settings: a text draft outlives polls; Save hands it over, Saving… until the row reads it, then the draft goes; a refusal keeps it, shows why and focuses the field", function(w)
-	local m = scene(w, "form", { settings = settings(ALPHA) }, "settings")
-	m.click(SET .. "/head/page")
-	m.pick(SET .. "/head/page", ALPHA)
-	local check = row("checks@/r/alpha", "check@/r/alpha")
+case("Settings: a text draft outlives polls; Save runs the row's write, Saving… until it ends, then the draft goes; a refusal keeps it, shows why on the row and focuses the field; Revert drops a draft", function(w)
+	local m, _, watcher = host(w, "form")
+	settingsOn(w, m, ALPHA)
+	local check = row(w, "check@/r/alpha")
 	local input = check .. "/c/f/input"
 	m.type(input, "bun test --bail")
 	eq(m.node(check .. "/c/a/save").tag, "button", "Save once it differs")
-	write(w, "form-synced-bad", { settings = settings(ALPHA) })
-	w.advance(2000)
+	w.say(watcher, FIXTURES["form-synced-bad"])
 	eq(m.node(input).value, "bun test --bail", "the draft through a poll")
 	m.submit(input)
-	same(last(handed(w)), { kind = "pref", op = "set", id = "check@/r/alpha", value = "bun test --bail" }, "↵ saves")
-	write(w, "form", { settings = settings(ALPHA, { ["check@/r/alpha"] = { saving = true } }) })
-	w.advance(2000)
+	local set = w.callsWith("set")[1]
+	same(args(set), { "config", "set", "--project", "--text", "check", "bun test --bail" }, "↵ saves")
+	eq(set.cwd, ALPHA, "in its repo")
 	has(textOf(m.node(check)), "Saving…", "saving")
 	eq(m.node(check .. "/c/a/save").attrs["aria-busy"], "true", "Save busy")
 	-- refused: the row keeps the file's value and says why; the draft stays
-	write(w, "form", { settings = settings(ALPHA, { ["check@/r/alpha"] = { warning = "roundhouse config exited 1: .roundhouse.json has local changes on main: permission denied" } }) })
-	w.advance(2000)
+	w.reply(set, { status = 1, stderr = ".roundhouse.json has local changes on main: permission denied\n" })
+	w.flush()
 	has(textOf(m.node(check)), "permission denied", "why")
 	eq(m.node(check .. "/c/f/error").attrs.role, "alert", "announced")
 	eq(m.focused, input, "focus on the field")
 	eq(m.node(input).value, "bun test --bail", "the draft kept")
+	eq(#w.callsWith("view"), 3, "the page read again")
+	reply(w, "view", { status = 0, stdout = FIXTURES.view })
+	has(textOf(m.node(check)), "local changes", "the refusal kept through the read")
 	-- again: this time it takes
 	m.submit(input)
-	write(w, "form", { settings = settings(ALPHA, { ["check@/r/alpha"] = { saving = true } }) })
-	w.advance(2000)
-	local v = settings(ALPHA)
-	for _, s in v.sections do
-		for _, r in s.rows do
-			if r.id == "check@/r/alpha" then
-				r.control = table.clone(r.control)
-				r.control.value = "bun test --bail"
-			end
-		end
-	end
-	write(w, "form", { settings = v })
-	w.advance(2000)
+	reply(w, "set", { status = 0 })
+	reply(w, "view", { status = 0, stdout = viewWith("check@/r/alpha", "bun test --bail") })
 	eq(m.node(input).value, "bun test --bail", "the file's value")
 	eq(m.node(check .. "/c/actions"), nil, "no draft: nothing to save")
-	-- Revert drops a draft, sending nothing
-	local n = #handed(w)
+	-- Revert drops a draft, running nothing
+	local n = #w.calls
 	m.type(input, "make")
 	m.click(check .. "/c/a/revert")
 	eq(m.node(input).value, "bun test --bail", "reverted")
-	eq(#handed(w), n, "nothing sent")
-end, SIDEBAR)
+	eq(#w.calls, n, "nothing ran")
+	settle(w)
+end)
 
-case("Settings: a number out of its range or not whole is refused in place, focused, sending nothing; one in range is handed over; an unset field left empty stays unset", function(w)
-	local m = scene(w, "form", { settings = settings(ALPHA) }, "settings")
-	m.click(SET .. "/head/page")
-	m.pick(SET .. "/head/page", ALPHA)
-	local prio = row("intake@/r/alpha", "intake.defaultPriority@/r/alpha")
+case("Settings: a number out of its range or not whole is refused in place, focused, running nothing; one in range is written; an unset field left empty stays unset; the host checks the same, whatever sends it", function(w)
+	local m, b = host(w, "form")
+	settingsOn(w, m, ALPHA)
+	local prio = row(w, "intake.defaultPriority@/r/alpha")
 	local input = prio .. "/c/f/input"
 	eq(m.node(input).attrs.inputmode, "numeric", "a number field")
 	has(textOf(m.node(prio)), "0–4", "its range")
-	local rounds = row("budget@/r/alpha", "limits.rounds@/r/alpha")
+	local rounds = row(w, "limits.rounds@/r/alpha")
 	has(textOf(m.node(rounds)), "1 or more", "a range with no top")
-	local n = #handed(w)
+	local n = #w.calls
 	m.type(input, "2.5")
 	m.submit(input)
 	has(textOf(m.node(prio)), "Type a whole number", "not whole")
@@ -487,78 +573,113 @@ case("Settings: a number out of its range or not whole is refused in place, focu
 	m.submit(rounds .. "/c/f/input")
 	has(textOf(m.node(rounds)), "At least 1", "under its min")
 	eq(m.focused, rounds .. "/c/f/input", "that one focused")
-	eq(#handed(w), n, "nothing sent")
+	eq(#w.calls, n, "nothing ran")
 	m.type(input, " 3 ")
 	m.submit(input)
-	same(last(handed(w)), { kind = "pref", op = "set", id = "intake.defaultPriority@/r/alpha", value = "3" }, "in range")
-	local lock = row("checks@/r/alpha", "lock@/r/alpha") .. "/c/f/input"
-	n = #handed(w)
+	same(args(w.callsWith("set")[1]), { "config", "set", "--project", "--text", "intake.defaultPriority", "3" }, "in range")
+	local lock = row(w, "lock@/r/alpha") .. "/c/f/input"
+	n = #w.calls
 	m.type(lock, "x")
 	m.type(lock, "")
 	m.submit(lock)
-	eq(#handed(w), n, "left empty: stays unset")
-	-- the window half checks the same, whatever sends it
-	m.spec.event({ key = "x", ev = "pref", value = encode({ op = "set", id = "intake.defaultPriority@/r/alpha", value = "50" }) }, w.cx)
-	eq(last(w.toasts).text, "At most 4", "out of range")
-	m.spec.event({ key = "x", ev = "pref", value = encode({ op = "set", id = "keepAwake@/r/alpha", value = "hibernate2" }) }, w.cx)
-	eq(last(w.toasts).text, "Pick one of its choices", "not a choice")
-	m.spec.event({ key = "x", ev = "pref", value = encode({ op = "reset", id = "limits.noProgress@/r/alpha" }) }, w.cx)
-	eq(last(w.toasts).text, "It isn't set here", "nothing to reset")
-	m.spec.event({ key = "x", ev = "pref", value = encode({ op = "set", id = "nope@/r/alpha", value = "1" }) }, w.cx)
-	eq(last(w.toasts).text, "That setting can't change now", "no such row")
-	m.spec.event({ key = "x", ev = "pref", value = encode({ op = "set", id = "push@/r/alpha", value = "yes" }) }, w.cx)
-	eq(last(w.toasts).text, "A switch is on or off", "a switch")
-	m.spec.event({ key = "x", ev = "pref", value = encode({ op = "read", page = GAMMA }) }, w.cx)
-	eq(last(w.toasts).text, "That project is no longer listed", "an unlisted page")
-end, SIDEBAR)
+	eq(#w.calls, n, "left empty: stays unset")
+	-- the host checks the same
+	local function refused(body: any, want: string)
+		send(b, "pref", body)
+		eq(last(w.toasts).text, want, want)
+	end
+	refused({ op = "set", id = "intake.defaultPriority@/r/alpha", value = "50" }, "At most 4")
+	refused({ op = "set", id = "keepAwake@/r/alpha", value = "hibernate2" }, "Pick one of its choices")
+	refused({ op = "reset", id = "limits.noProgress@/r/alpha" }, "It isn't set here")
+	refused({ op = "set", id = "nope@/r/alpha", value = "1" }, "That setting can't change now")
+	refused({ op = "set", id = "push@/r/alpha", value = "yes" }, "A switch is on or off")
+	refused({ op = "read", page = GAMMA }, "That project is no longer listed")
+	refused({ op = "set", id = "check@/r/alpha", value = string.rep("x", 5000) }, "At most 4096 bytes")
+	refused({ op = "act", id = "route-on@global", drafts = { ["route.tiers.light@global"] = "@smol" } }, "That setting can't change now")
+	eq(#w.callsWith("set"), 1, "only the one in range ran")
+	settle(w)
+end)
 
-case("Settings: Turn on routing stays disabled until its three tiers hold something, then hands them over as drafts; drafts go once it took", function(w)
-	local m = scene(w, "form", { settings = settings("global") }, "settings")
-	m.click("shell/body/rail/settings")
-	local on = row("routing@global", "route-on@global") .. "/c/act"
+case("Settings: Turn on routing stays disabled until its three tiers hold something, then runs them as one route; the drafts go once it took; with a tier missing the host runs nothing", function(w)
+	local m, b = host(w, "form")
+	settingsOn(w, m, "global")
+	local on = row(w, "route-on@global") .. "/c/act"
 	eq(m.node(on).attrs.disabled, "true", "disabled")
 	eq(m.node(on).attrs.title, "Fill in Light tier model, Standard tier model, Heavy tier model first.", "saying what")
+	send(b, "pref", { op = "act", id = "route-on@global", drafts = { ["route.tiers.light@global"] = "@smol" } })
+	eq(last(w.toasts).text, "Fill in what it needs first", "the host refuses two tiers short")
+	eq(#w.callsWith("route"), 0, "nothing ran")
 	for t, v in { light = "@smol", standard = "@default", heavy = "@slow" } do
-		m.type(row("routing@global", `route.tiers.{t}@global`) .. "/c/f/input", v)
+		m.type(row(w, `route.tiers.{t}@global`) .. "/c/f/input", v)
 	end
-	write(w, "form", { settings = settings("global") })
-	w.advance(2000)
 	eq(m.node(on).attrs.disabled, nil, "enabled once all three hold something")
 	m.click(on)
-	same(last(handed(w)), { kind = "pref", op = "act", id = "route-on@global", drafts = { ["route.tiers.light@global"] = "@smol", ["route.tiers.standard@global"] = "@default", ["route.tiers.heavy@global"] = "@slow" } }, "the drafts")
-	write(w, "form", { settings = settings("global", { ["route-on@global"] = { saving = true } }) })
-	w.advance(2000)
-	write(w, "form", { settings = settings("global") })
-	w.advance(2000)
-	eq(m.node(row("routing@global", "route.tiers.light@global") .. "/c/f/input").value, "", "the drafts gone once it took")
-end, SIDEBAR)
+	local set = w.callsWith("route")[1]
+	same(args(set), { "config", "set", "--user", "route", '{"tiers":{"light":"@smol","standard":"@default","heavy":"@slow"}}' }, "one route, in the user config")
+	eq(set.cwd, "/home/u", "in HOME")
+	has(textOf(m.node(row(w, "route-on@global"))), "Saving…", "saving")
+	w.reply(set, { status = 0 })
+	w.flush()
+	reply(w, "view", { status = 0, stdout = FIXTURES.view })
+	eq(m.node(row(w, "route.tiers.light@global") .. "/c/f/input").value, "", "the drafts gone once it took")
+	-- a switch on Global writes the user config, in HOME
+	m.click(row(w, "push@global") .. "/c/switch")
+	local g = w.callsWith("set")[2]
+	same(args(g), { "config", "set", "--user", "--text", "push", "false" }, "user-scoped")
+	eq(g.cwd, "/home/u", "in HOME")
+	settle(w)
+end)
 
-case("Settings: a task whose name runs long keeps every node key within Tern's 128 bytes, its Remove asking in place with Cancel focused", function(w)
+case("Settings: a task whose name runs long keeps every node key within Tern's 128 bytes, its Remove asking in place with Cancel focused and running its own removal", function(w)
 	local long = string.rep("nightly-dependency-refresh-", 3)
-	local st = settings(ALPHA)
-	table.insert(st.sections, { id = `task.{long}@/r/alpha`, title = long, rows = {
-		{ id = `tasks.{long}.issue.labels@/r/alpha`, label = "Issue labels", hint = "Labels the issue gets.", changed = true, reset = true, defaultLabel = "Default: none", control = { k = "text", value = "chore", placeholder = "None" } },
-		{ id = `task-remove.{long}@/r/alpha`, label = "Remove task", hint = "Removes it.", confirm = { label = `Remove {long}?`, hint = "Press Remove again", button = "Remove" }, control = { k = "action", act = "task-remove", label = "Remove…" } },
+	local v = decode(FIXTURES.view)
+	local sec = `task.{long}@/r/alpha`
+	table.insert(v.sections, { id = sec, page = ALPHA, title = long, rows = {
+		{ id = `tasks.{long}.issue.labels@/r/alpha`, label = "Issue labels", hint = "Labels the issue gets.", changed = true, unset = { "config", "unset", "--project", `tasks.{long}.issue.labels` },
+			set = { "config", "set", "--project", `tasks.{long}.issue.labels`, { value = true } }, defaultLabel = "Default: none", control = { k = "text", value = "chore", placeholder = "None" } },
+		{ id = `task-remove.{long}@/r/alpha`, label = "Remove task", hint = "Removes it.", confirm = { label = `Remove {long}?`, hint = "Press Remove again", button = "Remove" },
+			run = { "config", "unset", "--project", `tasks.{long}` }, control = { k = "action", act = "task-remove", label = "Remove…" } },
 	} })
-	local m = scene(w, "form", { settings = st }, "settings")
+	local m = host(w, "form")
+	m.click("shell/body/rail/settings")
+	reply(w, "view", { status = 0, stdout = encode(v) })
 	m.click(SET .. "/head/page")
 	m.pick(SET .. "/head/page", ALPHA)
-	local sec = `task.{long}@/r/alpha`
-	local labels = row(sec, `tasks.{long}.issue.labels@/r/alpha`)
+	reply(w, "view", { status = 0, stdout = encode(v) })
+	local labels = row(w, `tasks.{long}.issue.labels@/r/alpha`, v.sections)
 	m.type(labels .. "/c/f/input", "chore, deps")
 	yes(m.node(labels .. "/c/a/save"), "its Save, keyed whole")
-	local remove = row(sec, `task-remove.{long}@/r/alpha`)
+	local remove = row(w, `task-remove.{long}@/r/alpha`, v.sections)
 	m.click(remove .. "/c/act")
 	eq(m.focused, remove .. "/c/k/a/cancel", "Cancel focused")
 	m.click(remove .. "/c/k/a/go")
-	same(last(handed(w)), { kind = "pref", op = "act", id = `task-remove.{long}@/r/alpha`, drafts = {} }, "Remove handed over")
+	same(args(w.callsWith("unset")[1]), { "config", "unset", "--project", `tasks.{long}` }, "Remove runs its own write")
 	for _, k in m.tabbable() do
 		yes(#k <= 128, `{k} within 128 bytes`)
 	end
-end, SIDEBAR)
+	settle(w, encode(v))
+end)
+
+case("Settings: the Name row renames in the list, its Reset puts the folder's name back and writes no config", function(w)
+	local m, b = host(w, "form")
+	settingsOn(w, m, ALPHA)
+	local input = row(w, "name@/r/alpha") .. "/c/f/input"
+	m.type(input, " Alpha One ")
+	m.submit(input)
+	eq(decode(w.store.projects)[1].name, "Alpha One", "renamed")
+	reply(w, "view", { status = 0, stdout = FIXTURES.view })
+	send(b, "pref", { op = "reset", id = "name@/r/alpha" })
+	eq(#w.callsWith("unset"), 0, "the Name row writes no config")
+	eq(#w.callsWith("set"), 0, "nor sets one")
+	settle(w)
+end)
+
+-- ---- keyboard
 
 case("keyboard: the Add form's controls are in reading order (choice, Refresh, folder, name, Add, Cancel); ↑ on the choice steps it", function(w)
-	local m = scene(w, "form", { adding = { busy = false, items = { { path = "/src/delta", name = "delta" } } } }, "add")
+	local m = host(w, "form")
+	m.click("shell/body/rail/add")
+	reply(w, "candidates", { status = 0, stdout = encode({ items = { { path = "/src/delta", name = "delta" } } }) })
 	m.click(ADD .. "/pick/line/select")
 	m.pick(ADD .. "/pick/line/select", "\0other")
 	local order = {}
@@ -572,236 +693,4 @@ case("keyboard: the Add form's controls are in reading order (choice, Refresh, f
 	m.focus(ADD .. "/pick/line/select")
 	m.press("up")
 	eq(textOf(m.node(ADD .. "/pick/line/select")), "delta", "↑ on the select steps to the choice before")
-end, SIDEBAR)
-
--- ---- roundhouse's side: the dashboard runs what the forms ask
-
--- roundhouse's host half with alpha and beta listed, its watcher's first answer `fixture`, and a block open in pane 5
-local function host(w: any, fixture: string): (any, any)
-	w.respond(function(call)
-		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
-	end)
-	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
-	w.load("host")
-	local b = w.open(5)
-	w.flush()
-	local watcher = w.children[1]
-	w.say(watcher, FIXTURES[fixture])
-	return watcher, b
-end
-
-local function ask(b: any, req: any)
-	b.event({ ev = "action", act = "shell", value = encode(req) })
-end
-
-local function work(w: any): any
-	return decode(w.files[FILE]).work
-end
-
-local function args(call: any): { string }
-	return { table.unpack(call.argv, 3) }
-end
-
--- Answers every call still waiting: a config view with the view fixture, anything else with success.
-local function answerRest(w: any)
-	for _, c in w.calls do
-		if not c.answered then
-			w.reply(c, if table.find(c.argv, "view") then { status = 0, stdout = FIXTURES.view } else { status = 0 })
-		end
-	end
-	w.flush()
-end
-
-local function listed(w: any): { string }
-	local out = {}
-	for _, p in decode(w.store.projects) do
-		table.insert(out, p.path)
-	end
-	return out
-end
-
-case("the dashboard runs Add project's requests with roundhouse project: its choices, then an add binding kata and listing it; listed already; a kv write that's denied lists nothing", function(w)
-	local _, b = host(w, "form")
-	ask(b, { kind = "proj", op = "candidates" })
-	local c = w.callsWith("candidates")[1]
-	same(args(c), { "project", "candidates", "--listed", ALPHA, "--listed", BETA, GAMMA }, "listed ones and the found loop left out")
-	eq(work(w).adding.busy, true, "busy")
-	w.reply(c, { status = 0, stdout = encode({ items = { { path = "/src/delta", name = "delta", group = "kata", detail = "~/src/delta" } }, error = nil }) })
-	w.flush()
-	same(work(w).adding, { busy = false, items = { { path = "/src/delta", name = "delta", group = "kata", detail = "~/src/delta" } } }, "its choices in the file")
-	ask(b, { kind = "proj", op = "add", path = " /src/delta ", label = "Delta" })
-	local add = w.callsWith("add")[1]
-	same(args(add), { "project", "add", "/src/delta" }, "project add, trimmed")
-	eq(work(w).added.busy, true, "busy")
-	ask(b, { kind = "proj", op = "add", path = "/src/delta" })
-	eq(#w.callsWith("add"), 1, "one at a time")
-	w.reply(add, { status = 0, stdout = encode({ path = "/src/delta", name = "delta", kata = "delta" }) })
-	w.flush()
-	same(listed(w), { ALPHA, BETA, "/src/delta" }, "listed")
-	eq(decode(w.store.projects)[3].name, "Delta", "under its name")
-	local a = work(w).added
-	same({ a.busy, a.dir, a.name, a.kata, a.already, a.error }, { false, "/src/delta", "Delta", "delta", false, nil }, "said")
-	ask(b, { kind = "proj", op = "add", path = ALPHA })
-	w.reply(w.callsWith("add")[2], { status = 0, stdout = encode({ path = ALPHA, name = "alpha" }) })
-	w.flush()
-	eq(work(w).added.already, true, "listed already")
-	eq(#listed(w), 3, "not twice")
-	-- the kv store refuses the write
-	w.kvReadOnly = true
-	ask(b, { kind = "proj", op = "add", path = "/src/eps" })
-	w.reply(w.callsWith("add")[3], { status = 0, stdout = encode({ path = "/src/eps", name = "eps" }) })
-	w.flush()
-	has(work(w).added.error, "Permission denied", "why")
-	eq(#listed(w), 3, "nothing listed")
-	w.kvReadOnly = false
-	-- project add's own refusal
-	ask(b, { kind = "proj", op = "add", path = "/nowhere" })
-	w.reply(w.callsWith("add")[4], { status = 1, stdout = encode({ error = "/nowhere is no repo's checkout" }) })
-	w.flush()
-	eq(work(w).added.error, "/nowhere is no repo's checkout", "its refusal")
-end)
-
-case("the dashboard runs Set up with roundhouse project setup: its outcome in the file; init's refusal of the name names its field and opens no overlay; setup-done drops it", function(w)
-	local _, b = host(w, "form")
-	ask(b, { kind = "proj", op = "setup", dir = BETA, check = "bun test", project = "beta-two" })
-	local s = w.callsWith("setup")[1]
-	same(args(s), { "project", "setup", BETA, "--check", "bun test", "--project", "beta-two" }, "init's argv")
-	eq(work(w).setups[BETA].busy, true, "running")
-	w.reply(s, { status = 1, stdout = encode({ ok = false, error = "kata project beta-two is another checkout's", field = "project" }) })
-	w.flush()
-	eq(work(w).setups[BETA].field, "project", "the field it refused")
-	eq(work(w).setups[BETA].error, "kata project beta-two is another checkout's", "why")
-	eq(b.state.dialog, nil, "no overlay opened")
-	ask(b, { kind = "proj", op = "setup", dir = BETA, check = "bun test", project = "beta" })
-	w.reply(w.callsWith("setup")[2], { status = 0, stdout = encode({ ok = true, wrote = { ".roundhouse.json" }, notes = { "budget: none" }, warnings = {}, next = { "Commit it" } }) })
-	w.flush()
-	same(work(w).setups[BETA], { wrote = { ".roundhouse.json" }, notes = { "budget: none" }, warnings = {}, next = { "Commit it" } }, "the outcome")
-	ask(b, { kind = "proj", op = "setup-done", dir = BETA })
-	eq(work(w).setups[BETA], nil, "dismissed")
-	ask(b, { kind = "proj", op = "setup", dir = ALPHA, check = "x" })
-	eq(#w.callsWith("setup"), 2, "a set-up project: nothing ran")
-	eq(last(w.toasts).text, "That project no longer offers it", "said")
-end)
-
-case("the dashboard removes, syncs and moves as its own buttons do: a denied kv write is the remove's error; a failed sync its syncFailed", function(w)
-	local _, b = host(w, "form")
-	ask(b, { kind = "proj", op = "move", dir = ALPHA, by = 1 })
-	same(listed(w), { BETA, ALPHA }, "moved down")
-	ask(b, { kind = "proj", op = "sync", dir = ALPHA })
-	local sync = w.callsWith("sync")[1]
-	eq(sync.cwd, ALPHA, "in the project")
-	eq(work(w).syncing[ALPHA], true, "syncing")
-	ask(b, { kind = "proj", op = "sync", dir = ALPHA })
-	eq(#w.callsWith("sync"), 1, "one at a time")
-	w.reply(sync, { status = 1, stderr = "tracker said 401\n" })
-	w.flush()
-	has(work(w).syncFailed[ALPHA], "tracker said 401", "its failure")
-	eq(work(w).syncing[ALPHA], nil, "done")
-	ask(b, { kind = "proj", op = "sync", dir = BETA })
-	eq(#w.callsWith("sync"), 1, "beta has no source")
-	w.kvReadOnly = true
-	ask(b, { kind = "proj", op = "remove", dir = ALPHA })
-	has(work(w).ops["remove " .. ALPHA].error, "Permission denied", "a denied write")
-	w.kvReadOnly = false
-	ask(b, { kind = "proj", op = "remove", dir = ALPHA })
-	same(listed(w), { BETA }, "removed")
-	eq(work(w).ops["remove " .. ALPHA], nil, "its error gone")
-	eq(#w.callsWith("--forget"), 1, "its snapshot entry forgotten")
-	answerRest(w)
-end)
-
-case("the dashboard runs Settings with roundhouse config: the page read keeps its argv home; a set runs the row's own write in its repo, then reads again; a refusal is the row's warning", function(w)
-	local _, b = host(w, "form")
-	ask(b, { kind = "pref", op = "read", page = ALPHA })
-	local view = w.callsWith("view")[1]
-	same({ table.unpack(args(view), 1, 2) }, { "config", "view" }, "config view")
-	eq(last(view.argv), ALPHA, "of alpha's page")
-	eq(work(w).settings.busy, true, "reading")
-	w.reply(view, { status = 0, stdout = FIXTURES.view })
-	w.flush()
-	local st = work(w).settings
-	eq(st.page, ALPHA, "alpha's page")
-	for _, s in st.sections do
-		yes(string.find(s.id, "@/r/alpha", 1, true), "only its sections: " .. s.id)
-	end
-	lacks(w.files[FILE], "config\",\"set", "no argv in the file")
-	local function rowOf(id: string): any
-		for _, s in work(w).settings.sections do
-			for _, r in s.rows do
-				if r.id == id then
-					return r
-				end
-			end
-		end
-		return nil
-	end
-	ask(b, { kind = "pref", op = "set", id = "limits.rounds@/r/alpha", value = "6" })
-	local set = w.callsWith("set")[1]
-	same(args(set), { "config", "set", "--project", "--text", "limits.rounds", "6" }, "its own write, project-scoped")
-	eq(set.cwd, ALPHA, "in its repo")
-	eq(rowOf("limits.rounds@/r/alpha").saving, true, "saving")
-	w.reply(set, { status = 1, stderr = ".roundhouse.json has local changes on main\n" })
-	w.flush()
-	has(rowOf("limits.rounds@/r/alpha").warning, ".roundhouse.json has local changes on main", "the refusal on the row")
-	eq(#w.callsWith("view"), 2, "read again")
-	w.reply(w.callsWith("view")[2], { status = 0, stdout = FIXTURES.view })
-	w.flush()
-	has(rowOf("limits.rounds@/r/alpha").warning, "local changes", "kept through the read")
-	-- a choice's Not set unsets, Reset unsets, a switch writes true
-	ask(b, { kind = "pref", op = "reset", id = "model.evaluatorPreset@/r/alpha" })
-	same(args(w.callsWith("unset")[1]), { "config", "unset", "--project", "model.evaluatorPreset" }, "Reset")
-	w.reply(w.callsWith("unset")[1], { status = 0 })
-	w.flush()
-	w.reply(w.callsWith("view")[3], { status = 0, stdout = FIXTURES.view })
-	w.flush()
-	-- Global's writes are the user config's, in HOME
-	ask(b, { kind = "pref", op = "read", page = "global" })
-	w.reply(w.callsWith("view")[4], { status = 0, stdout = FIXTURES.view })
-	w.flush()
-	ask(b, { kind = "pref", op = "set", id = "push@global", value = "true" })
-	local g = w.callsWith("set")[2]
-	same(args(g), { "config", "set", "--user", "--text", "push", "true" }, "user-scoped")
-	eq(g.cwd, "/home/u", "in HOME")
-	w.reply(g, { status = 0 })
-	w.flush()
-	-- what the page no longer has, or a write past the bound, runs nothing
-	local n = #w.calls
-	ask(b, { kind = "pref", op = "set", id = "limits.rounds@/r/alpha", value = "6" })
-	ask(b, { kind = "pref", op = "set", id = "push@global", value = string.rep("x", 5000) })
-	ask(b, { kind = "pref", op = "act", id = "route-on@global", drafts = { ["route.tiers.light@global"] = "@smol" } })
-	eq(#w.calls, n, "nothing ran")
-	eq(last(w.toasts).text, "Fill in what it needs first", "Turn on routing without its tiers")
-	answerRest(w)
-end)
-
-case("the dashboard runs Settings' actions: Turn on routing writes the three tiers as one route; the Name row renames in kv", function(w)
-	local _, b = host(w, "form")
-	ask(b, { kind = "pref", op = "read", page = "global" })
-	w.reply(w.callsWith("view")[1], { status = 0, stdout = FIXTURES.view })
-	w.flush()
-	ask(b, { kind = "pref", op = "act", id = "route-on@global", drafts = { ["route.tiers.light@global"] = "@smol", ["route.tiers.standard@global"] = "@default", ["route.tiers.heavy@global"] = "@slow" } })
-	local set = w.callsWith("route")[1]
-	same(args(set), { "config", "set", "--user", "route", '{"tiers":{"light":"@smol","standard":"@default","heavy":"@slow"}}' }, "one route")
-	w.reply(set, { status = 0 })
-	w.flush()
-	ask(b, { kind = "pref", op = "read", page = ALPHA })
-	w.reply(w.callsWith("view")[3], { status = 0, stdout = FIXTURES.view })
-	w.flush()
-	ask(b, { kind = "pref", op = "set", id = "name@/r/alpha", value = " Alpha One " })
-	eq(decode(w.store.projects)[1].name, "Alpha One", "renamed")
-	ask(b, { kind = "pref", op = "reset", id = "name@/r/alpha" })
-	eq(#w.callsWith("unset"), 0, "the Name row writes no config")
-	answerRest(w)
-end)
-
-case("what the forms send through the window half is what the dashboard runs", function(w)
-	local side = fake.world(fake.sources.packages[SIDEBAR])
-	local m = scene(side, "form", nil, BETA)
-	m.click(MANAGE .. "/buttons/setup")
-	m.click(MANAGE .. "/setup/actions/go")
-	local _, b = host(w, "form")
-	b.event(side.events[#side.events].ev)
-	same(args(w.callsWith("setup")[1]), { "project", "setup", BETA, "--check", "bun test", "--project", "beta" }, "Set up ran")
-	w.reply(w.callsWith("setup")[1], { status = 0, stdout = encode({ ok = true, wrote = {}, notes = {}, warnings = {}, next = {} }) })
-	w.flush()
 end)

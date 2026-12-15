@@ -2,16 +2,16 @@
 -- The roundhouse.loops block's Sessions tab (ui/sessions.luau) and session inspector (ui/session-sheet.luau) on the fake
 -- SDK, with the host (host/dashboard.luau) holding the watcher's answer and running what a press asks for: every kind of
 -- card, identity through reorder, Recent's pages, the keys, the inspector's parts (lifecycle, cost, model and fallback,
--- context, subagents, tool steps, alerts, recovery steps), the diagnostic report's review and Copy (its text, redaction,
--- clipboard refusal, staleness), Evidence, Show tab, the guarded live answer, the confirmed Stop session and its races,
--- active-to-recent, absent metrics, long model names, narrow Back, drafts per session, the events checked, and the bound.
+-- context, subagents, tool steps, alerts, recovery steps), Evidence, Show tab, the guarded live answer, the confirmed Stop
+-- session and its races, active-to-recent, absent metrics, long model names, narrow Back, drafts per session, the events
+-- checked, and the bound. The diagnostic report's review and Copy are in the same file's last cases.
 -- FIXTURES `ses*` and `rep*` are real towerView answers (cases-dashboard-sessions.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local decode = fake.jsonDecode
 
 local ALPHA, BETA, GAMMA = "/r/alpha", "/r/beta", "/r/gamma"
-local TOOL = "/roundhouse/bin/roundhouse"
+local TOOL = "/plugin/bin/roundhouse"
 local SES = "shell/body/page/tab/sessions"
 local LIST = SES .. "/body/list"
 local RUN = LIST .. "/running"
@@ -150,7 +150,6 @@ end)
 -- ---- selection, keys and the inspector
 
 case("keys: ↑/↓, Home and End move between the cards that take a selection; ↵ opens the inspector, Esc goes back; e Evidence, t Show tab", function(w)
-	w.tabOf[11] = 3
 	local m = scene(w, "ses")
 	m.click(card("run r1"))
 	m.focus(card("run r1"))
@@ -174,8 +173,7 @@ case("keys: ↑/↓, Home and End move between the cards that take a selection; 
 	m.press("e")
 	eq(w.toasts[#w.toasts].text, "a1 has no evidence folder", "e: its evidence")
 	m.press("t")
-	eq(w.focused, 11, "t: its tab")
-	eq(w.mounts[DASH], nil, "and the preview goes")
+	same(w.events, { { pane = 5, open = "roundhouse://focus/11" } }, "t: its tab shown by the block")
 end)
 
 case("narrow: the inspector takes the list's place while open; Back goes back to the card, still selected", function(w)
@@ -222,7 +220,7 @@ case("the inspector: lifecycle, cost, model and fallback, recent tool activity, 
 end)
 
 case("alerts and recovery: a blocked run says why and the steps that clear it; a failed run's report is reviewed, then copied only from the review", function(w)
-	local m = scene(w, "ses")
+	local m, b = scene(w, "ses")
 	m.click(card("run r3"))
 	has(textOf(m.node(DETAIL .. "/clear")), "blocked: claim intent left by a crashed loop Nothing is released or deleted for you", "why, then the steps")
 	yes(#m.node(DETAIL .. "/clear/steps").children > 1, "each step")
@@ -234,7 +232,7 @@ case("alerts and recovery: a blocked run says why and the steps that clear it; a
 	eq(#w.copies, 0, "nothing copied yet")
 	local shown = m.node(DETAIL .. "/report/text").text
 	m.click(DETAIL .. "/report/actions/copy")
-	same(w.copies, { { text = shown } }, "copied as shown")
+	same(w.copies, { { pane = 5, text = shown } }, "copied as shown")
 	eq(w.toasts[#w.toasts].text, "Copied the diagnostic report", "said")
 	m.click(DETAIL .. "/report/open")
 	answer(w, "ses-report") -- the report changes while it's shown
@@ -286,7 +284,7 @@ case("a draft is its own session's and its question's: another question disables
 	w.respond(function(call)
 		return if call.argv[3] == "answer" then { stdout = "Answered." } else nil
 	end)
-	local m = scene(w, "ses")
+	local m, b = scene(w, "ses")
 	m.click(card("run r1"))
 	local field, send = DETAIL .. "/answer/field", DETAIL .. "/answer/send"
 	m.type(field, "TOML")
@@ -322,7 +320,7 @@ case("Stop session asks in place, then closes its tab; Cancel and Esc stop nothi
 	w.respond(function(call)
 		return if call.argv[2] == "close" then { status = 0 } else nil
 	end)
-	local m = scene(w, "ses")
+	local m, b = scene(w, "ses")
 	m.click(card("run r2"))
 	m.click(DETAIL .. "/foot/stop")
 	has(textOf(m.node(DETAIL .. "/confirm")), "Stop a2's session? Closes its tab, ending its agent", "it asks")
@@ -347,7 +345,7 @@ case("Stop session asks in place, then closes its tab; Cancel and Esc stop nothi
 end)
 
 case("stop races: a confirmation whose session moved tabs closes saying so; a confirmed stop for a tab that changed stops nothing; a failed stop says why", function(w)
-	local m = scene(w, "ses")
+	local m, b = scene(w, "ses")
 	m.click(card("run r2"))
 	m.click(DETAIL .. "/foot/stop")
 	answer(w, "ses-ended") -- r2 is on tab 13 now
@@ -389,7 +387,7 @@ case("a running session that finishes takes its selection to its Recent card; a 
 end)
 
 case("events are checked: another project's or an unlisted session, a malformed one, an unknown act do nothing but say so", function(w)
-	local m = scene(w, "ses")
+	local m, b = scene(w, "ses")
 	local n = #w.calls
 	b.event({ ev = "session-act", value = "/etc\nrun r1\nshow-tab" })
 	eq(w.toasts[#w.toasts].text, "That project is no longer listed", "a project not listed")
@@ -407,30 +405,134 @@ end)
 
 -- ---- bounds
 
-case("a file past the read bound reads as none; a large one draws its pages and says how many it left out", function(w)
+case("a large answer draws its pages and says how many finished sessions it left out", function(w)
 	local m = scene(w, "ses-big")
-	has(textOf(m.node(LIST .. "/cut")), "more in the dashboard", "what the file left out")
+	has(textOf(m.node(LIST .. "/cut")), "more in the dashboard", "what the answer left out")
 	eq(#cards(m, RECENT), 20, "a page drawn")
-	w.files[`{DATA}sessions-{LIMITS.alpha}.json`] = encode({ rows = {}, pad = string.rep("x", LIMITS.read) })
-	has(textOf(m.node("shell/body/page/tab")), "Reading the sessions…", "past the bound: none")
 end)
 
--- ---- roundhouse's side
+-- ---- the diagnostic report (gamma's finished sessions: f1r to f4r and f6r offer it, f5r landed)
 
-case("the host half writes each listed project's sessions file beside shell.json on an answer, only when it changed", function(w)
-	w.respond(function(call)
-		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
-	end)
-	w.kv.set("projects", { { path = ALPHA } })
-	w.load("host")
-	w.flush()
-	local watcher = w.children[1]
-	local full = decode(FIXTURES["ses-whole"])
-	w.say(watcher, FIXTURES["ses-whole"])
-	for key, f in full.shellSessions do
-		same(decode(w.files[`{DATA}sessions-{key}.json`]), f, `sessions-{key}.json`)
+-- The report text towerView gave the finished session `id` in fixture: what the block has to show and copy.
+local function reportOf(fixture: string, id: string): string
+	for _, view in decode(FIXTURES[fixture]).shellSessions do
+		return view.targets[`done {id}`].report
 	end
-	w.files[`{DATA}sessions-{LIMITS.alpha}.json`] = "untouched"
-	w.say(watcher, FIXTURES["ses-whole"])
-	eq(w.files[`{DATA}sessions-{LIMITS.alpha}.json`], "untouched", "the same answer writes nothing again")
+	error("no sessions")
+end
+
+local function successes(w: any): number
+	local n = 0
+	for _, t in w.toasts do
+		n += if t.level == "success" then 1 else 0
+	end
+	return n
+end
+
+-- Gamma's Sessions tab with the finished session `id` selected and its inspector open: the mount, the block.
+local function reported(w: any, id: string): (any, any)
+	local m, b = scene(w, "rep", GAMMA)
+	m.click(done(`done {id}`))
+	return m, b
+end
+
+case("report: a failed, blocked or tab-closed session's inspector offers Copy diagnostic report…, a session that landed has none, and nothing is copied by drawing, selecting or polling", function(w)
+	local m = scene(w, "rep", GAMMA)
+	for _, id in { "f1r", "f2r", "f3r", "f4r", "f6r" } do
+		m.click(done(`done {id}`))
+		eq(textOf(m.node(DETAIL .. "/report/open")), "Copy diagnostic report…", `{id} has the button`)
+		eq(m.node(DETAIL .. "/report/text"), nil, "and the review is closed until it is pressed")
+	end
+	m.click(done("done f5r"))
+	yes(m.node(DETAIL), "the landed session's inspector")
+	eq(m.node(DETAIL .. "/report"), nil, "no report for a session that landed")
+	answer(w, "rep")
+	eq(#w.copies, 0, "nothing was copied")
+	eq(successes(w), 0, "and nothing said it was")
+end)
+
+case("report: its review shows exactly the text that would be copied, and copies nothing until Copy; Cancel and Esc close it", function(w)
+	local m = reported(w, "f1r")
+	m.click(DETAIL .. "/report/open")
+	eq(m.node(DETAIL .. "/report/text").text, reportOf("rep", "f1r"), "exactly the report's text")
+	has(textOf(m.node(DETAIL .. "/report/lead")), "Nothing is copied until you press Copy", "it says so")
+	eq(m.focused, DETAIL .. "/report/actions/copy", "Copy focused")
+	eq(#w.copies, 0, "shown, not copied")
+	m.click(DETAIL .. "/report/actions/cancel")
+	eq(m.node(DETAIL .. "/report/text"), nil, "Cancel closes it")
+	m.click(DETAIL .. "/report/open")
+	m.press("escape")
+	eq(m.node(DETAIL .. "/report/text"), nil, "Esc closes it")
+	eq(#w.copies, 0, "no copy by either")
+	eq(successes(w), 0, "and no success")
+	yes(m.node(DETAIL), "the inspector is still there")
+end)
+
+case("report: Copy puts the reviewed text, redacted, on the clipboard once per review, from this block, and says so only then", function(w)
+	local m = reported(w, "f1r")
+	m.click(DETAIL .. "/report/open")
+	m.click(DETAIL .. "/report/actions/copy")
+	eq(#w.copies, 1, "one copy")
+	same(w.copies[1], { pane = 5, text = reportOf("rep", "f1r") }, "of the reviewed text, from this block")
+	eq(m.node(DETAIL .. "/report/text"), nil, "the review is closed")
+	same({ w.toasts[#w.toasts].level, w.toasts[#w.toasts].text }, { "success", "Copied the diagnostic report" }, "and told")
+	m.click(DETAIL .. "/report/open")
+	m.click(DETAIL .. "/report/actions/copy")
+	eq(#w.copies, 2, "each review copies once")
+	eq(successes(w), 2, "and says so")
+	for _, secret in decode(FIXTURES["rep-secrets"]) do
+		lacks(w.copies[2].text, secret, "no synthetic credential, home path or terminal escape in the copy")
+	end
+	has(w.copies[2].text, "[redacted]", "the credentials are marked")
+end)
+
+case("report: a clipboard that refuses toasts the error with why, never success; the next review copies", function(w)
+	local m = reported(w, "f1r")
+	m.click(DETAIL .. "/report/open")
+	w.copyFails = "Permission denied (os error 13)"
+	m.click(DETAIL .. "/report/actions/copy")
+	eq(#w.copies, 0, "nothing was copied")
+	eq(successes(w), 0, "no success toast")
+	same({ w.toasts[#w.toasts].level, w.toasts[#w.toasts].text }, { "error", "Can't copy the report" }, "the error says so")
+	has(w.toasts[#w.toasts].sub or "", "Permission denied", "and why")
+	w.copyFails = nil
+	m.click(DETAIL .. "/report/open")
+	m.click(DETAIL .. "/report/actions/copy")
+	eq(#w.copies, 1, "the next try copies")
+	eq(successes(w), 1, "and only that one says so")
+end)
+
+case("report: a stale Copy copies nothing: a poll changed the report (the review closes, saying so), or its session went", function(w)
+	local m, b = reported(w, "f1r")
+	local old = reportOf("rep", "f1r")
+	m.click(DETAIL .. "/report/open")
+	answer(w, "rep-changed")
+	eq(m.node(DETAIL .. "/report/text"), nil, "closed by the poll that changed its report")
+	has(textOf(m.node(DETAIL .. "/note")), "The report changed: review it again before copying", "saying why")
+	b.event({ ev = "session-act", value = `{GAMMA}\ndone f1r\ncopy\n{old}` })
+	eq(#w.copies, 0, "the old text is refused")
+	same({ w.toasts[#w.toasts].level, w.toasts[#w.toasts].text }, { "warning", "That report changed or its session is gone" }, "and said")
+	m.click(DETAIL .. "/report/open")
+	eq(m.node(DETAIL .. "/report/text").text, reportOf("rep-changed", "f1r"), "the review shows the new text")
+	answer(w, "rep-gone")
+	eq(m.node(DETAIL .. "/report/text"), nil, "the review goes with its session")
+	b.event({ ev = "session-act", value = `{GAMMA}\ndone f1r\ncopy\n{old}` })
+	eq(w.toasts[#w.toasts].text, "That session is no longer listed", "a copy for a session that left says so")
+	eq(#w.copies, 0, "still nothing copied")
+	eq(successes(w), 0, "never success")
+end)
+
+case("report: what is missing reads unavailable, and a huge last comment is cut from its start and marked", function(w)
+	local none = reportOf("rep", "f2r")
+	for _, line in { "omp session: unavailable", "Model: unavailable", "Started: unavailable", "Last comment on the issue when it ended: unavailable" } do
+		has(none, line, "f2, which the log kept almost nothing of")
+	end
+	local big = reportOf("rep", "f3r")
+	has(big, "[truncated]", "f3's cut comment says so")
+	has(big, "the last line", "from its start: the end stays")
+	lacks(big, "noise line 0\n", "and the beginning is left out")
+	yes(#big < 2500, "bounded")
+	local m = reported(w, "f3r")
+	m.click(DETAIL .. "/report/open")
+	eq(m.node(DETAIL .. "/report/text").text, big, "the review shows the cut text as it is")
 end)

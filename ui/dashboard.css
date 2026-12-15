@@ -1363,7 +1363,6 @@ button.rhi-chip {
 	all: unset;
 	cursor: pointer;
 	text-decoration: underline;
-	text-underline-offset: 2px;
 }
 .rhfd-issue:focus-visible {
 	outline: 2px solid var(--accent);

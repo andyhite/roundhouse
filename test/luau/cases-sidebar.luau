@@ -321,6 +321,12 @@ end, SIDEBAR)
 
 -- ---- roundhouse's side: the file and the dashboard's item
 
+-- Where the block is: its page's entry, its tab and the row it was sent to select.
+local function where(b: any): { any }
+	local m = b.mount.model
+	return { m.nav.entry, if m.nav.entry == ALPHA or m.nav.entry == "/r/beta" then m.nav.tab else nil, if m.go then m.go.sel else nil }
+end
+
 -- roundhouse's host half with alpha and beta listed, its watcher's first answer `fixture`, and a block open in pane 5
 -- when `open`: (watcher, block).
 local function hostScene(w: any, fixture: string, open: boolean?): (any, any)
@@ -372,23 +378,18 @@ case("the dashboard opened with an item selects it once the answer is in: a wait
 	local c = w.open(6, { "item", "run r2" })
 	w.flush()
 	w.say(w.children[1], FIXTURES.side)
-	eq(b.state.scope, "all", "r1's scope")
-	eq(b.state.view, "needs", "r1's view: Needs you")
-	eq(b.state.sel, "run r1", "r1 selected")
-	eq(c.state.scope, ALPHA, "r2's scope: its project")
-	eq(c.state.view, "sessions", "r2's view")
-	eq(c.state.sel, "run r2", "r2 selected")
+	same(where(b), { "needs", nil, "run r1" }, "r1: Needs you, selected")
+	same(where(c), { ALPHA, "sessions", "run r2" }, "r2: its project's Sessions, selected")
 end)
 
 case("an open dashboard told an item selects it; one it no longer lists says so and stays where it was", function(w)
 	local _, b = hostScene(w, "side", true)
 	b.event({ ev = "action", act = "item", value = "ask /r/beta#q1" })
-	eq(b.state.view, "needs", "the question's view")
-	eq(b.state.sel, "ask /r/beta#q1", "the question selected")
+	same(where(b), { "needs", nil, "ask /r/beta#q1" }, "the question selected in Needs you")
 	b.event({ ev = "action", act = "item", value = "run r2" })
-	same({ b.state.scope, b.state.view, b.state.sel }, { ALPHA, "sessions", "run r2" }, "the session in its project's Sessions")
+	same(where(b), { ALPHA, "sessions", "run r2" }, "the session in its project's Sessions")
 	b.event({ ev = "action", act = "item", value = "run gone" })
-	same({ b.state.scope, b.state.view, b.state.sel }, { ALPHA, "sessions", "run r2" }, "an unknown item changes nothing")
+	same(where(b), { ALPHA, "sessions", "run r2" }, "an unknown item changes nothing")
 	eq(w.toasts[#w.toasts].text, "That item is no longer listed", "the toast")
 end)
 
@@ -674,12 +675,12 @@ case("the dashboard presses the control it's told: Pause runs, Stop asks in its 
 	eq(runs[1].cwd, ALPHA, "in the project")
 	w.reply(runs[1], { status = 0 })
 	b.event({ ev = "action", act = "ctl", value = "stop " .. ALPHA })
-	same(b.state.confirm, { dir = ALPHA, act = "stop-now" }, "Stop's modal open on its default")
+	has(b.mount.text(), "Stop alpha's loop?", "Stop's strip open in alpha's page")
 	eq(#w.callsWith("--stop"), 0, "Stop runs nothing until a choice")
 	b.event({ ev = "action", act = "ctl", value = "resume " .. ALPHA })
 	eq(w.toasts[#w.toasts].text, "That loop no longer offers it", "a loop that isn't paused offers no Resume")
 	b.event({ ev = "action", act = "ctl", value = "pause /r/none" })
-	eq(w.toasts[#w.toasts].text, "That loop no longer offers it", "a project that isn't listed")
+	eq(w.toasts[#w.toasts].text, "That project is no longer listed", "a project that isn't listed")
 end)
 
 case("the dashboard opened with a control presses it once its answer is in", function(w)
@@ -690,9 +691,10 @@ case("the dashboard opened with a control presses it once its answer is in", fun
 	w.load("host")
 	local b = w.open(5, { "ctl", "stop", ALPHA })
 	w.flush()
-	eq(b.state.confirm, nil, "nothing before the answer")
+	eq(b.mount.model.go, nil, "nothing before the answer")
 	w.say(w.children[1], FIXTURES.side)
-	same(b.state.confirm, { dir = ALPHA, act = "stop-now" }, "Stop's modal open")
+	eq(b.mount.model.go.confirm, "stop", "Stop's strip asked for")
+	has(b.mount.text(), "Stop alpha's loop?", "Stop's strip open")
 end)
 
 case("Roundhouse: Quick overview opens and closes the overview from the palette, and is listed only while the indicator is on", function(w)

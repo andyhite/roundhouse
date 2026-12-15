@@ -295,11 +295,24 @@ tern.command({
 	end,
 })
 
+-- A request for an open roundhouse block goes into roundhouse's inbox (Tern drops a session event for a block with a `ui`):
+-- one whole file `<at>-<seq>-<random>.json` = { pane, ev, at } in <roundhouse data>/inbox, which roundhouse's host polls.
+local inboxSeq = 0
+local function toPane(pane: number, ev: any)
+	local dir = DATA .. "/roundhouse/inbox"
+	inboxSeq += 1
+	local at = os.time()
+	pcall(function()
+		tern.fs.mkdir(dir)
+		tern.fs.write(string.format("%s/%d-%06d-%06d.json", dir, at, inboxSeq, math.random(0, 999999)), tern.json.encode({ pane = pane, ev = ev, at = at }))
+	end)
+end
+
 -- roundhouse's dashboard block: the first open block with a tab gets ev (shown first), else a new one opens with args.
 local function block(cx: WindowCx, ev: any, args: { string })
 	for _, p in cx.session:panes() do
 		if p.block == BLOCK and focus(cx, p.pane) then
-			pcall(cx.session.event, cx.session, p.pane, ev)
+			toPane(p.pane, ev)
 			return
 		end
 	end

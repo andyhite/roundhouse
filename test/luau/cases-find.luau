@@ -12,6 +12,9 @@ local decode = fake.jsonDecode
 -- session g1 runs in pane 7, tab 2 of the session "loops".
 local function scene(w: any, fixture: string, shown: boolean): any
 	w.respond(function(call)
+		if call.argv[3] == "issue" then
+			return { status = 1, stderr = "no detail here" } -- the sheet's read: these cases look at where the block went
+		end
 		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
 	end)
 	w.kv.set("projects", { { path = "/r/alpha" }, { path = "/r/beta" } })
@@ -61,6 +64,12 @@ local function toasts(w: any): { string }
 	return out
 end
 
+-- Where the block is: its page's entry, its tab and the row it was sent to select.
+local function where(b: any): { any }
+	local m = b.mount.model
+	return { m.nav.entry, m.nav.tab, if m.go then m.go.sel else nil }
+end
+
 case("find: Find… lists every project, its running session, its queue in pick order and its held issues with why, grouped by project; the same id in two projects is two rows", function(w)
 	scene(w, "find-two", true)
 	eq(w.commands.find.title, "Roundhouse: Find…", "its title")
@@ -88,10 +97,10 @@ case("find: choosing an issue with the block open sends it the issue, and the bl
 	eq(#w.newBlocks, 0, "no block opened")
 	eq(w.focused, 5, "the block shown")
 	deliver(b, w, n)
-	same({ b.state.scope, b.state.view, b.state.sel }, { "/r/beta", "issues", "issue /r/beta top" }, "beta's Issues tab, its top selected")
+	same(where(b), { "/r/beta", "issues", "top" }, "beta's Issues tab, its top selected")
 	choose(w, find(w), "blk Blocked work")
 	deliver(b, w, n + 1)
-	same({ b.state.scope, b.state.view, b.state.sel }, { "/r/alpha", "issues", "issue /r/alpha blk" }, "a held issue of alpha's")
+	same(where(b), { "/r/alpha", "issues", "blk" }, "a held issue of alpha's")
 	eq(#w.toasts, 0, "no toast")
 end)
 
@@ -101,15 +110,16 @@ case("find: choosing an issue with no block shown opens one with { issue, dir, i
 	same(w.newBlocks, { { kind = "roundhouse.loops", args = { "issue", "/r/alpha", "top" }, how = "beside" } }, "the block it opens")
 	local b = w.open(8, w.newBlocks[1].args)
 	w.flush()
-	eq(b.state.scope, "all", "nothing before an answer")
+	eq(b.mount.model.nav.entry, "/r/alpha", "the answer is in already: the block goes to the issue's project at once")
 	w.say(w.children[#w.children], FIXTURES["find-two"])
-	same({ b.state.scope, b.state.view, b.state.sel }, { "/r/alpha", "issues", "issue /r/alpha top" }, "alpha's top selected")
+	same(where(b), { "/r/alpha", "issues", "top" }, "alpha's top selected")
 	b.event({ ev = "action", act = "back" })
 	local saved = decode(fake.jsonEncode(w.blockDefs.loops.save(b.state)))
 	local again = w.open(9, w.newBlocks[1].args, saved)
 	w.flush()
 	w.say(w.children[#w.children], FIXTURES["find-two"])
-	eq(again.state.scope, "all", "a reload opens no issue")
+	eq(again.mount.model.nav.entry, "overview", "a reload opens no issue")
+	eq(again.mount.model.go, nil, "and goes nowhere")
 end)
 
 case("find: choosing a session shows its own tab, switching Tern session; choosing a project opens its page", function(w)
@@ -121,7 +131,7 @@ case("find: choosing a session shows its own tab, switching Tern session; choosi
 	choose(w, find(w), "beta")
 	same(w.events[#w.events].ev, { ev = "action", act = "project", value = "/r/beta" }, "the project's event")
 	deliver(b, w, n)
-	same({ b.state.scope, b.state.view }, { "/r/beta", "sessions" }, "beta's page")
+	same(where(b), { "/r/beta", "sessions", nil }, "beta's page")
 end)
 
 case("find: a choice gone since the picker opened says so: a row the tower no longer lists, a session whose tab closed, an issue the block no longer lists", function(w)
@@ -147,7 +157,7 @@ case("find: a choice gone since the picker opened says so: a row the tower no lo
 	w.say(w.children[1], FIXTURES["find-notop"])
 	deliver(b, w, n)
 	same(toasts(w), { "info: That's no longer listed | low Low task", "error: That session's tab is gone", "info: That issue is no longer listed | top" }, "the toasts")
-	same({ b.state.scope, b.state.view, b.state.sel }, { "/r/alpha", "issues", nil }, "alpha's Issues tab, nothing selected")
+	same(where(b), { "/r/alpha", "issues", nil }, "alpha's Issues tab, nothing selected")
 end)
 
 case("find: dismissing the picker does nothing; with nothing listed Find… toasts instead of an empty picker", function(w)
@@ -170,7 +180,7 @@ case("find: a project with more than 50 sessions and issues lists its first 50, 
 	choose(w, w.picks[1], "10 more in many")
 	same(decode(w.events[#w.events].ev.value), { path = "/r/many" }, "no issue named")
 	deliver(b, w, n)
-	same({ b.state.scope, b.state.view, b.state.sel }, { "/r/many", "issues", nil }, "its Issues tab")
+	same(where(b), { "/r/many", "issues", nil }, "its Issues tab")
 end)
 
 -- ---------------------------------------------------------------- the lenses
@@ -280,7 +290,7 @@ case("find: the queue lens shows the picks in order with their role, then the he
 	local n = #w.events
 	same(w.link({ url = cap.opened[1], pane = 3 }, w.cx), { handled = true }, "the window claims it")
 	deliver(b, w, n)
-	same({ b.state.scope, b.state.view, b.state.sel }, { "/r/alpha", "issues", "issue /r/alpha blk" }, "alpha's blk selected (its folder under alpha's checkout)")
+	same(where(b), { "/r/alpha", "issues", "blk" }, "alpha's blk selected (its folder under alpha's checkout)")
 end)
 
 case("find: the waiting lens lists each issue with its title and why; a failed command or output that isn't its JSON keeps the raw output; no folder, no links", function(w)

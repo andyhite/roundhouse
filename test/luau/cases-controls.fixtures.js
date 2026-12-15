@@ -1,5 +1,5 @@
-// The tower answers the dashboard preview's control cases draw (cases-controls.luau), each a whole towerView answer (the
-// host half's watcher prints it; the window half's file holds its `shell`):
+// The tower answers the dashboard block's control cases draw (cases-controls.luau), each a whole towerView answer (the
+// host's watcher prints it):
 //   ctl:          /r/alpha running 2 slots (pid 4242, Tern session rh-alpha: Restart offered), r1 (a1, tab 7) working;
 //                 /r/beta stopped; /r/gamma running 1 slot, idle, an installed update waiting for its Restart
 //   ctl-draining: the same with alpha draining (Stop offers only Stop now)

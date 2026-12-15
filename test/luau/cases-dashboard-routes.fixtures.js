@@ -1,10 +1,9 @@
-// The tower answer the dashboard preview's entry-point cases draw (cases-dashboard-routes.luau), computed by towerView:
-// { answer (the whole answer, as the watcher prints it), files ({ [name]: what roundhouse's host half writes beside
-// shell.json: sidebar.json, shell.json's shell, needs.json, issues-<key>.json and sessions-<key>.json }) }:
+// The tower answers the dashboard's entry-point and restore cases draw (cases-dashboard-routes.luau, -restore.luau), each the
+// whole answer as the watcher prints it, computed by towerView:
 //   route:      /r/alpha running 2 slots, a worktree /r/alpha/.worktrees/c1, r1 (c1, tab 7) working, its issues p1
 //               holding c1 and u1 ready; /r/beta stopped, q1 asking which name (a question on you)
 //   route-long: the same in folders as deep as a temp folder's (/private/var/tmp/roundhouse-tern-501/…)
-import { issuesKey, issueTree, towerView } from "../../src/tower-view.js";
+import { issueTree, towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -22,13 +21,7 @@ function answer(root) {
 	const beta = { dir: B, name: "beta", listed: true, last: null, error: null, feed: [], issues: [],
 		waiting: [{ id: "q1", title: "Name the parser", question: { author: "evaluator", at: iso(5 * MIN), body: "Which name for the parser?" } }],
 		status: { running: false, slots: null, main: {}, pending: [], active: [], recent: [] } };
-	const v = towerView([alpha, beta], NOW, { 7: "working" }, {});
-	const files = { "sidebar.json": { sidebar: v.sidebar }, "shell.json": { shell: v.shell }, "needs.json": v.shellNeeds };
-	for (const dir of [A, B]) {
-		files[`issues-${issuesKey(dir)}.json`] = v.shellIssues[issuesKey(dir)];
-		files[`sessions-${issuesKey(dir)}.json`] = v.shellSessions[issuesKey(dir)];
-	}
-	return JSON.stringify({ answer: v, files });
+	return JSON.stringify(towerView([alpha, beta], NOW, { 7: "working" }, {}));
 }
 
 export function fixtures() {

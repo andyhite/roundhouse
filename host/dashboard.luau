@@ -94,12 +94,12 @@ local function touch()
 	end
 end
 
--- { state = "missing" } before the first answer, else { state, age (seconds stale), shell, data }.
+-- { state = "missing", error? (why the watcher failed) } before the first answer, else { state, age (seconds stale), shell, data }.
 local function read(): any
 	touch()
 	local data = H.latest.data
 	if type(data) ~= "table" or type(data.shell) ~= "table" then
-		return { state = "missing" }
+		return { state = "missing", error = if type(H.latest.error) == "string" then H.latest.error else nil }
 	end
 	local age = math.max(0, os.time() - goodAt)
 	local stale = H.latest.error ~= nil or age > STALE_S
@@ -442,7 +442,7 @@ local function modelOf(state: any, r: any, bare: boolean?): any
 		end
 	end
 	local work = if r.data then H.shellWork() else nil
-	return { v = PROTOCOL, state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work,
+	return { v = PROTOCOL, state = r.state, age = if r.state == "stale" then ago(r.age) else nil, error = cut(r.error, 500), shell = r.shell, work = work,
 		pending = if bare then nil else pending,
 		issues = if bare then nil else issuesModel(state, r.shell), sessions = if bare then nil else sessionsModel(state, r.shell),
 		feed = if bare then nil else feedModel(state, r.shell), needs = if bare then nil else needsModel(state, r.shell) }
@@ -1366,6 +1366,27 @@ local function actionEvent(state: any, ev: any, cx: BlockCx)
 end
 
 -- ── the block's hooks ────────────────────────────────────────────────────────────────────────────────────────────────
+-- A kept Add project or Settings page asks for what it shows, as its entry does when it opens: once, and only with the
+-- first answer in (before it a request is refused), so dashSettle runs it for a block reopened ahead of the watcher.
+local function openedPage(state: any, cx: BlockCx)
+	local d = state.dash
+	if d.paged or not shellNow() then
+		return
+	end
+	d.paged = true
+	if d.waiting then
+		return
+	end
+	local pg = d.nav.entry
+	if pg == "add" then
+		request(state, cx, { kind = "proj", op = "candidates" })
+	elseif pg == "settings" then
+		local f = d.nav.keep and d.nav.keep.forms
+		local page = if type(f) == "table" and type(f.page) == "string" and (f.page == "global" or projectIn(shellNow(), f.page)) then f.page else "global"
+		request(state, cx, { kind = "pref", op = "read", page = page })
+	end
+end
+
 -- Adds the dashboard's fields to a block's state: nav from what the block saved, else kv `dashboard`; the init args (not a
 -- reload's: they were handled once) as an entry point, waiting for the first answer.
 function H.dashInit(state: any, cx: BlockCx, args: any, saved: any)
@@ -1386,15 +1407,7 @@ function H.dashInit(state: any, cx: BlockCx, args: any, saved: any)
 		if blocks[cx] then
 			drain(state, cx)
 			ensureDetail(state, cx)
-			-- a kept Add project or Settings page asks for what it shows, as its entry does when it opens
-			local pg = d.nav.entry
-			if pg == "add" and not d.waiting then
-				request(state, cx, { kind = "proj", op = "candidates" })
-			elseif pg == "settings" and not d.waiting then
-				local f = d.nav.keep and d.nav.keep.forms
-				local page = if type(f) == "table" and type(f.page) == "string" and (f.page == "global" or projectIn(shellNow(), f.page)) then f.page else "global"
-				request(state, cx, { kind = "pref", op = "read", page = page })
-			end
+			openedPage(state, cx)
 		end
 	end)
 end
@@ -1416,6 +1429,7 @@ function H.dashSettle(state: any, cx: BlockCx)
 	end
 	drain(state, cx)
 	ensureDetail(state, cx)
+	openedPage(state, cx)
 end
 
 -- What init rebuilds the navigation from.
@@ -1479,3 +1493,56 @@ local function tick()
 	end
 end
 tern.timer(READ_MS, tick)
+
+-- ── the inbox ────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- Tern drops a session event sent to a block whose manifest names a `ui`, so the window halves (window.luau, sidebar/
+-- window.luau) hand an open block its `action` events as files: <data>/inbox/<at>-<seq>-<random>.json = { pane, ev, at }
+-- (at: epoch seconds), one whole file per request. While a block is open this polls every INBOX_MS, oldest name first, at
+-- most INBOX_BATCH files a poll; each file is read (at most INBOX_MAX bytes) and deleted, and applied through dashEvent
+-- only when it is well formed, no older than INBOX_STALE_S, and names a pane a block is open in: anything else is dropped
+-- (a window that finds no block opens a new one with args instead). With no block open nothing is read; what waits there
+-- is stale by the time one opens.
+local INBOX_MS = 250 * H.SCALE
+local INBOX_STALE_S = 10
+local INBOX_MAX = 64 * 1024
+local INBOX_BATCH = 50
+local function inboxApply(text: string)
+	local ok, req = pcall(tern.json.decode, text)
+	if not (ok and type(req) == "table" and type(req.pane) == "number" and type(req.at) == "number" and type(req.ev) == "table") then
+		return
+	end
+	local ev = req.ev
+	if ev.ev ~= "action" or type(ev.act) ~= "string" or (ev.value ~= nil and type(ev.value) ~= "string") or os.time() - req.at > INBOX_STALE_S then
+		return
+	end
+	for cx, state in blocks do
+		if cx.pane == req.pane then
+			H.dashEvent(state, { ev = "action", act = ev.act, value = ev.value }, cx)
+			cx:render()
+			return
+		end
+	end
+end
+local function inboxPoll()
+	tern.timer(INBOX_MS, inboxPoll) -- first, so nothing below can end it
+	if next(blocks) == nil then
+		return
+	end
+	local dir = tern.plugin.data .. "/inbox"
+	local listed, names = pcall(tern.fs.list, dir)
+	if not listed or type(names) ~= "table" then
+		return
+	end
+	for i = 1, math.min(#names, INBOX_BATCH) do
+		local path = `{dir}/{names[i]}`
+		local read, text = pcall(tern.fs.read, path, INBOX_MAX)
+		pcall(tern.fs.remove, path)
+		if read and type(text) == "string" then
+			local applied, err = pcall(inboxApply, text)
+			if not applied then
+				pcall(tern.log.warn, `roundhouse inbox: {tostring(err)}`)
+			end
+		end
+	end
+end
+tern.timer(INBOX_MS, inboxPoll)

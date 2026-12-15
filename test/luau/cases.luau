@@ -28,32 +28,45 @@ end
 
 -- ---- a view: Needs you rows from a tower answer
 
-case("Needs you lists the answer's question and waiting agent, each with its kind's icon and what it asks", function(w)
+case("Needs you lists the answer's question and waiting agent, each with what it asks", function(w)
 	local b = hostScene(w, "running")
-	lacks(b.text("main"), "Red or blue?", "the Overview's Projects view")
-	b.event({ ev = "select", id = "main.frame.page.nav", item = "needs" })
-	local main = b.text("main")
-	for _, t in { "help", "Which colour?", "q1", "Red or blue?", "message", "Fix the widget", "g1", "Proceed?" } do
+	lacks(b.mount.text(), "Red or blue?", "the Overview")
+	b.event({ ev = "action", act = "item", value = "ask /r/alpha#q1" })
+	local main = b.mount.text()
+	for _, t in { "Which colour?", "Red or blue?", "Fix the widget", "Proceed?" } do
 		has(main, t, "the Needs you inbox")
 	end
 end)
 
--- ---- a control: Stop's confirm modal
+-- ---- a control: Stop's confirm strip
 
--- Selects alpha's card and picks Stop… in its "…" menu: the modal opens in the layer with both choices and Cancel.
+-- The key of the node in the mount whose key ends with `tail`.
+local function keyEnding(m: any, tail: string): string
+	local found: string? = nil
+	local function walk(n: any)
+		if string.sub(n.key, -#tail) == tail then
+			found = n.key
+		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(m.node(""))
+	return found :: string
+end
+
+-- Asks for Stop on alpha as the window does: the strip opens in its page with both choices and Cancel, running nothing.
 local function openStop(w: any, b: any)
-	local row = b.state.data.sections[1].row.id
-	b.event({ ev = "select", item = row })
-	lacks(b.text("layer"), "Let them finish", "the layer before Stop")
-	b.choose("main", "stop", row)
-	local dock = b.text("layer")
+	local m = b.mount
+	lacks(m.text(), "Let them finish", "the page before Stop")
+	b.event({ ev = "action", act = "ctl", value = "stop " .. DIR })
 	for _, t in { "Stop alpha's loop?", "Let them finish", "Stop now", "Cancel" } do
-		has(dock, t, "Stop's modal")
+		has(m.text(), t, "Stop's strip")
 	end
 	eq(#w.callsWith("--stop"), 0, "runs before a choice")
 end
 
-local function stopRan(w: any, b: any, watcher: any, want: { string })
+local function stopRan(w: any, watcher: any, want: { string })
 	local runs = w.callsWith("--stop")
 	eq(#runs, 1, "stop runs")
 	local argv = runs[1].argv
@@ -64,35 +77,21 @@ local function stopRan(w: any, b: any, watcher: any, want: { string })
 	w.reply(runs[1], { status = 0 })
 	w.flush()
 	eq(#watcher.writes, before + 1, "the watcher asked again after the stop")
-	lacks(b.text("layer"), "Let them finish", "the layer after the choice")
 end
 
 case("Stop's Let them finish runs roundhouse --stop in the project", function(w)
 	local b, watcher = hostScene(w, "running")
 	openStop(w, b)
-	b.press("layer", "stop")
-	stopRan(w, b, watcher, { "--stop" })
+	b.mount.click(keyEnding(b.mount, "/confirm/actions/stop"))
+	stopRan(w, watcher, { "--stop" })
+	lacks(b.mount.text(), "Let them finish", "the strip after the choice")
 end)
 
 case("Stop's Stop now runs roundhouse --stop --now in the project", function(w)
 	local b, watcher = hostScene(w, "running")
 	openStop(w, b)
-	b.press("layer", "stop-now")
-	stopRan(w, b, watcher, { "--stop", "--now" })
-end)
-
-case("Stop's modal and the selected card stay through a resize across the rail's width, and Let them finish then still runs", function(w)
-	local b, watcher = hostScene(w, "running")
-	openStop(w, b)
-	local sel = b.state.sel
-	for _, cols in { 100, 220, 120 } do
-		b.cx.cols = cols
-		has(b.text("layer"), "Let them finish", `the modal at {cols} columns`)
-		eq(b.state.sel, sel, `the selection at {cols} columns`)
-	end
-	eq(#w.callsWith("--stop"), 0, "nothing ran on the resizes")
-	b.press("layer", "stop")
-	stopRan(w, b, watcher, { "--stop" })
+	b.mount.click(keyEnding(b.mount, "/confirm/actions/stop-now"))
+	stopRan(w, watcher, { "--stop", "--now" })
 end)
 
 -- ---- a poll: the watcher's backstop on the virtual clock

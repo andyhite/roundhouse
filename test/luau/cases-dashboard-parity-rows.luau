@@ -1,18 +1,60 @@
 --!strict
--- The dashboard preview's parity rows (sidebar/sessions.luau, needs.luau, forms.luau) on the fake SDK: a Sessions card's and a
+-- The roundhouse.loops block's parity rows (ui/sessions.luau, needs.luau, forms.luau) on the fake SDK: a Sessions card's and a
 -- Needs you row's right-click menu (what each offers per row kind; each choice sends what its button sends, the guarded ones
 -- only opening their in-place confirmation; a removed row's menu sends nothing), ⌥←/⌥→ on the Needs divider (a step, clamped
--- as a drag is, kept), and the Settings page's filter (matches, none, Esc, polls, page changes, drafts of hidden rows).
--- FIXTURES `ses`, `need` and `form`/`view` are real towerView answers (the cases-dashboard-*.fixtures.js files).
+-- as a drag is, kept), and the Settings page's filter (matches, none, Esc, new answers, page changes, drafts of hidden rows).
+-- FIXTURES `ses`, `need` and `form`/`view` are real towerView answers and config views (the cases-dashboard-*.fixtures.js
+-- and cases-forms.fixtures.js files).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.has
-local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
-local DATA = "/state/plugin-data/roundhouse/"
-local DASH = "roundhouse-dashboard"
 local ALPHA = "/r/alpha"
-local TOOL = "/roundhouse/bin/roundhouse"
+
+-- The host with alpha and beta listed (and gamma), the block (pane 5) opened on `entry`'s `tab` and the watcher's first
+-- answer `fixture`; `more` answers the other processes. Returns the block's mount.
+local function scene(w: any, fixture: string, entry: string, tab: string, more: ((any) -> any?)?): any
+	w.respond(function(call)
+		if table.find(call.argv, "supervise") then
+			return { status = 0, stdout = '{"projects":[]}' }
+		end
+		return if more then more(call) else nil
+	end)
+	w.kv.set("projects", { { path = ALPHA, slots = 4, run = true }, { path = "/r/beta", slots = 1, run = true }, { path = "/r/gamma" } })
+	w.kv.set("dashboard", { entry = entry, tab = tab, rail = 2400 })
+	w.load("host")
+	local b = w.open(5)
+	w.flush()
+	w.say(w.children[1], FIXTURES[fixture])
+	w.flush()
+	return b.mount
+end
+
+-- The watcher's next answer.
+local function answer(w: any, fixture: string)
+	w.say(w.children[1], FIXTURES[fixture])
+	w.flush()
+end
+
+-- The targets the block asked its window to open.
+local function opens(w: any): { string }
+	local out = {}
+	for _, e in w.events do
+		if e.open then
+			table.insert(out, e.open)
+		end
+	end
+	return out
+end
+
+-- Answers every process still open, so the case may end.
+local function settle(w: any)
+	for _, c in w.calls do
+		if not c.answered then
+			w.reply(c, { status = 0, stdout = '{"block":9}' })
+		end
+	end
+	w.flush()
+end
 
 local function textOf(n: any): string
 	local parts = {}
@@ -42,20 +84,8 @@ local SES = "shell/body/page/tab/sessions"
 local LIST = SES .. "/body/list"
 local DETAIL = SES .. "/body/sheet/session"
 
-local function sesScene(w: any): any
-	local a = decode(FIXTURES.ses)
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = a.shell })
-	for key, f in a.files do
-		w.files[`{DATA}sessions-{key}.json`] = encode(f)
-	end
-	w.paths[TOOL] = {}
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.kv.set("dashboard", { entry = ALPHA, tab = "sessions", rail = 2400 })
-	w.load("window")
-	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+local function sesScene(w: any, more: ((any) -> any?)?): any
+	return scene(w, "ses", ALPHA, "sessions", more)
 end
 
 local function run(id: string): string
@@ -80,14 +110,13 @@ case("a session card's menu offers what its inspector offers for that row: a run
 	m.event(run("run r3"), "contextmenu")
 	same(labels(m.menus[run("run r3")]), { "Inspect" }, "a blocked run has no tab to show or stop")
 	eq(#w.calls, 0, "choosing nothing runs nothing")
-end, SIDEBAR)
+end)
 
 case("a session card's choices run the inspector's own: Inspect opens it, Show tab and Evidence send the events its buttons send, Stop session… asks in place and stops nothing until its Stop session", function(w)
-	w.tabOf[12] = 3
-	w.respond(function(call)
+	table.insert(w.panes, 12) -- r2's agent tab
+	local m = sesScene(w, function(call)
 		return if call.argv[1] == "open" or call.argv[2] == "close" then { status = 0 } else nil
 	end)
-	local m = sesScene(w)
 	m.event(fin("done f1"), "contextmenu")
 	m.pick(fin("done f1"), "inspect")
 	eq(m.node(SES).attrs["data-open"], "true", "Inspect opens it")
@@ -103,29 +132,23 @@ case("a session card's choices run the inspector's own: Inspect opens it, Show t
 	eq(#w.callsWith("close"), 0, "nothing stopped by the menu")
 	m.click(DETAIL .. "/confirm/actions/ok")
 	same(w.callsWith("close")[1].argv, { "tern", "close", "12" }, "only the strip stops it")
-	w.advance(2000)
 	m.event(run("run r2"), "contextmenu")
 	same(labels(m.menus[run("run r2")]), { "Inspect", "Show tab" }, "no second Stop while one is on its way")
 	m.pick(run("run r2"), "show-tab")
-	eq(w.focused, 12, "Show tab: its tab")
-end, SIDEBAR)
+	same(opens(w), { "roundhouse://focus/12" }, "Show tab: its tab")
+end)
 
 case("a session card's menu for a row that left the list sends nothing", function(w)
 	local m = sesScene(w)
 	m.event(run("run r1"), "contextmenu")
 	local gone = run("run r1")
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = decode(FIXTURES.ses).shell })
-	local a = decode(FIXTURES["ses-ended"])
-	for key, f in a.files do
-		w.files[`{DATA}sessions-{key}.json`] = encode(f)
-	end
-	w.advance(2000)
+	answer(w, "ses-ended")
 	eq(m.node(gone), nil, "its card is gone")
 	local ok = pcall(m.pick, gone, "evidence")
 	yes(not ok, "the answer finds nothing to run")
 	eq(#w.calls, 0, "nothing ran")
-	eq(#w.events, 0, "nothing sent")
-end, SIDEBAR)
+	eq(#opens(w), 0, "nothing opened")
+end)
 
 -- ---- Needs you rows
 
@@ -142,28 +165,15 @@ local function needRow(id: string): string
 end
 
 local function needScene(w: any): any
-	local a = decode(FIXTURES.need)
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = a.shell, work = { busy = {}, failed = {}, slots = {}, needs = {} } })
-	w.files[DATA .. "needs.json"] = encode(a.needs)
-	w.paths[TOOL] = {}
-	w.panes = { 5 }
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.kv.set("dashboard", { entry = "needs", tab = "needs", rail = 2400 })
-	w.load("window")
-	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+	return scene(w, "need", "needs", "needs")
 end
 
-local function handed(w: any): { any }
+-- The `roundhouse <verb>` runs the host started.
+local function tool(w: any, verb: string): { any }
 	local out = {}
-	for _, e in w.events do
-		if e.ev.act == "shell" then
-			local r = decode(e.ev.value)
-			if r.kind == "need" then
-				table.insert(out, r)
-			end
+	for _, c in w.calls do
+		if c.argv[3] == verb then
+			table.insert(out, c)
 		end
 	end
 	return out
@@ -189,10 +199,10 @@ case("a Needs you row's menu offers its item's actions as the item draws them, a
 	yes(m.menus[needRow(A1)].rows[2].disabled, "Reject waits for a reason, as its button does")
 	yes(not m.menus[needRow(A1)].rows[3].disabled, "Approve doesn't")
 	eq(#w.events, 0, "nothing sent by opening")
-end, SIDEBAR)
+end)
 
 case("a Needs you row's choices send what its buttons send; Approve… and Reject… only open the in-place strip", function(w)
-	w.tabOf[32] = 3
+	table.insert(w.panes, 32) -- r7's agent tab
 	local m = needScene(w)
 	m.event(needRow(P1), "contextmenu")
 	m.pick(needRow(P1), "unblock")
@@ -200,40 +210,39 @@ case("a Needs you row's choices send what its buttons send; Approve… and Rejec
 	m.pick(needRow(Q1), "walk")
 	m.event(needRow(S1), "contextmenu")
 	m.pick(needRow(S1), "plan")
-	same(handed(w), { { kind = "need", op = "unblock", id = P1 }, { kind = "need", op = "walk", id = Q1 }, { kind = "need", op = "plan", id = S1 } }, "each handed over")
+	same({ table.unpack(tool(w, "unblock")[1].argv, 3) }, { "unblock", "p1" }, "Unblock ran")
+	same({ table.unpack(tool(w, "unblock")[2].argv, 3) }, { "unblock", "--all" }, "Walk me through all ran")
+	same({ table.unpack(tool(w, "plan")[1].argv, 3) }, { "plan", "s1" }, "Plan ran")
 	m.event(needRow(R7), "contextmenu")
 	m.pick(needRow(R7), "show-tab")
-	eq(w.focused, 32, "Show tab: its session's tab")
-	w.commands.dashboard.run(w.cx)
-	m = w.mounts[DASH]
+	same(opens(w), { "roundhouse://focus/32" }, "Show tab: its session's tab")
 	m.event(needRow(A1), "contextmenu")
 	m.pick(needRow(A1), "approve")
 	local it = ALL .. "/body/item/need"
 	has(textOf(m.node(it .. "/answer/confirm")), "Approve a1's proposal?", "it asks")
 	eq(m.focused, it .. "/answer/confirm/actions/go", "Approve focused")
-	eq(#handed(w), 3, "nothing sent by the menu")
+	eq(#tool(w, "approve"), 0, "nothing run by the menu")
 	m.press("escape")
 	m.type(it .. "/answer/field", "Too broad")
 	m.event(needRow(A1), "contextmenu")
 	yes(not m.menus[needRow(A1)].rows[2].disabled, "Reject is on with a reason")
 	m.pick(needRow(A1), "reject")
 	has(textOf(m.node(it .. "/answer/confirm")), "Reject a1's proposal?", "Reject asks")
-	eq(#handed(w), 3, "still nothing sent")
+	eq(#tool(w, "approve"), 0, "still nothing run")
 	m.click(it .. "/answer/confirm/actions/go")
-	eq(handed(w)[4].op, "reject", "only the strip's button sends")
-end, SIDEBAR)
+	eq(table.find(tool(w, "approve")[1].argv, "--reject") ~= nil, true, "only the strip's button runs it")
+	settle(w)
+end)
 
 case("a Needs you row's menu for a row that left the list sends nothing", function(w)
 	local m = needScene(w)
 	m.event(needRow(Q1), "contextmenu")
-	-- its answer went elsewhere: the row hides until a later poll lists it
-	local a = decode(FIXTURES.need)
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = a.shell, work = { busy = {}, failed = {}, slots = {}, needs = { [Q1] = { sent = true } } } })
-	w.advance(2000)
+	-- its answer went elsewhere: the row is gone
+	answer(w, "need-gone")
 	eq(m.node(needRow(Q1)), nil, "its row is gone")
 	pcall(m.pick, needRow(Q1), "unblock")
-	eq(#handed(w), 0, "nothing handed over")
-end, SIDEBAR)
+	eq(#tool(w, "unblock"), 0, "nothing ran")
+end)
 
 -- ---- ⌥←/⌥→ on the divider
 
@@ -255,44 +264,26 @@ case("⌥←/⌥→ in the Needs list or its item move the divider 500 bp, clamp
 		m.press("alt+right")
 	end
 	eq(m.node(body).split.bp, 7000, "the drag's maximum, from the item too")
-	w.advance(2000)
-	eq(m.node(body).split.bp, 7000, "kept through a poll")
+	answer(w, "need")
+	eq(m.node(body).split.bp, 7000, "kept through a new answer")
 	m.event(body, "resize", "0.5")
 	m.press("alt+left")
 	eq(m.node(body).split.bp, 4500, "from where a drag left it")
-end, SIDEBAR)
+end)
 
 -- ---- Settings filter
 
 local SET = "shell/body/page/set"
 local Q = SET .. "/q"
 
-local function settings(page: string): any
-	local sections = {}
-	for _, s in decode(FIXTURES.view).sections do
-		if s.page == page then
-			local rows = {}
-			for _, r in s.rows do
-				table.insert(rows, { id = r.id, label = r.label, hint = r.hint, changed = r.changed == true, defaultLabel = r.defaultLabel, control = r.control, disabled = r.disabled,
-					draft = r.draft == true, needs = r.needs, confirm = r.confirm, task = r.task, saving = false, running = false })
-			end
-			table.insert(sections, { id = s.id, title = s.title, rows = rows })
-		end
-	end
-	return { page = page, busy = false, sections = sections }
-end
-
-local function setScene(w: any, page: string): any
-	local f = DATA .. "shell.json"
-	w.files[f] = encode({ at = fake.EPOCH + w.now // 1000, shell = decode(FIXTURES.form).shell, work = { busy = {}, failed = {}, slots = {}, setups = {}, syncing = {}, syncFailed = {}, ops = {}, settings = settings(page) } })
-	w.panes = { 5 }
-	w.kv.set("dashboard", { entry = "settings", tab = "", rail = 2400 })
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.load("window")
+-- `roundhouse config view` answers with the settings pages of FIXTURES.view.
+local function setScene(w: any): any
+	local m = scene(w, "form", "overview", "", function(call)
+		return if table.find(call.argv, "view") then { status = 0, stdout = FIXTURES.view } else nil
+	end)
+	w.blocks[5].event({ ev = "action", act = "settings" }) -- the page reads when it opens, once the answer is in
 	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+	return m
 end
 
 local function setRow(section: string, id: string): string
@@ -300,7 +291,7 @@ local function setRow(section: string, id: string): string
 end
 
 case("the Settings filter keeps the rows whose label, hint, id or value match, any case; a section with none is hidden; nothing matching says so", function(w)
-	local m = setScene(w, "global")
+	local m = setScene(w)
 	yes(m.node(SET .. "/budget"), "every section before")
 	m.type(Q, "KEEP AW")
 	yes(m.node(setRow("budget@global", "keepAwake@global")), "its label, in any case")
@@ -317,17 +308,16 @@ case("the Settings filter keeps the rows whose label, hint, id or value match, a
 	m.type(Q, "")
 	eq(m.node(SET .. "/none"), nil, "an empty filter shows all")
 	yes(m.node(SET .. "/models"), "every section")
-end, SIDEBAR)
+end)
 
-case("Settings filter: Esc clears it, a poll keeps it, a page change resets it, and a hidden row's draft is kept", function(w)
-	local m = setScene(w, "global")
+case("Settings filter: Esc clears it, a new answer keeps it, a page change resets it, and a hidden row's draft is kept", function(w)
+	local m = setScene(w)
 	local timeout = setRow("checks@global", "checks.timeout@global")
 	m.type(timeout .. "/c/f/input", "45m")
 	m.type(Q, "keep")
 	eq(m.node(timeout), nil, "the row is hidden")
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = decode(FIXTURES.form).shell, work = { busy = {}, failed = {}, slots = {}, setups = {}, syncing = {}, syncFailed = {}, ops = {}, settings = settings("global") } })
-	w.advance(2000)
-	eq(m.node(Q).value, "keep", "the filter survives a poll")
+	answer(w, "form")
+	eq(m.node(Q).value, "keep", "the filter survives a new answer")
 	eq(m.node(timeout), nil, "still filtered")
 	m.focus(Q)
 	m.press("escape")
@@ -336,7 +326,26 @@ case("Settings filter: Esc clears it, a poll keeps it, a page change resets it, 
 	m.type(Q, "keep")
 	m.click(SET .. "/head/page")
 	m.pick(SET .. "/head/page", ALPHA)
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = decode(FIXTURES.form).shell, work = { busy = {}, failed = {}, slots = {}, setups = {}, syncing = {}, syncFailed = {}, ops = {}, settings = settings(ALPHA) } })
-	w.advance(2000)
+	w.flush()
 	eq(m.node(Q).value, "", "another page starts unfiltered")
-end, SIDEBAR)
+end)
+
+case("a block reopened on Settings before the watcher's first answer reads the page once the answer is in, with no toast before", function(w)
+	w.respond(function(call)
+		if table.find(call.argv, "supervise") then
+			return { status = 0, stdout = '{"projects":[]}' }
+		end
+		return if table.find(call.argv, "view") then { status = 0, stdout = FIXTURES.view } else nil
+	end)
+	w.kv.set("projects", { { path = ALPHA, slots = 4, run = true } })
+	w.load("host")
+	local b = w.open(5, nil, { nav = { entry = "settings", tab = "", rail = 2400 } })
+	w.flush()
+	eq(#w.callsWith("view"), 0, "nothing asked before the answer")
+	eq(#w.toasts, 0, "and nothing refused")
+	answer(w, "form")
+	eq(#w.callsWith("view"), 1, "config view ran once the answer was in")
+	yes(b.mount.node(SET .. "/budget"), "the page draws")
+	answer(w, "form")
+	eq(#w.callsWith("view"), 1, "a later answer doesn't read it again")
+end)

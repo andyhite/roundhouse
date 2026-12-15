@@ -226,6 +226,9 @@ function supervise()
 			end
 			if d.warn then
 				tern.log.warn(`roundhouse: {d.dir}: {d.warn}`)
+				if d.set and d.set.run == false then
+					H.startFailed[d.dir] = d.warn -- the page draws it until the next Start or Retry (shellWork)
+				end
 			end
 			-- the entry first: when kv can't take it, nothing else applies and the next round asks again
 			if d.set and not pcall(setEntry, d.dir, d.set) then
@@ -256,10 +259,11 @@ tern.timer(500, superviseTick)
 -- for to go (supervision's restarting). Start clears both: supervise picks the session, as for a first start.
 local function keepRunning(dir: string, slots: number, session: string?, restart: number?)
 	setEntry(dir, { slots = slots, run = true, since = false, session = session or false, restart = restart or false })
-	exits[dir], books[dir] = nil, nil
+	exits[dir], books[dir], H.startFailed[dir] = nil, nil, nil
 	supervise()
 end
 
+H.startFailed = {} -- dir -> why its loop failed at startup, until the next start
 H.listed = listed
 H.procs = procs
 H.exits = exits

@@ -134,6 +134,9 @@ end
 
 function H.shellWork(): any
 	local busy, failed, all, setups, syncing, syncFailed = {}, {}, nil, {}, {}, {}
+	for dir, why in H.startFailed do
+		failed[dir] = cap(`The loop exited at startup: {why}`)
+	end
 	for _, state in blocks do
 		for dir, act in state.running do
 			busy[dir] = act

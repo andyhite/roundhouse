@@ -64,11 +64,12 @@ case("save keeps the last result; reopening with it restores the state; close un
 	eq(b.mount.updates, 2, "the closed block's mount stayed as it was")
 end, PROBE)
 
-case("the window's session:event reaches a UI block's event, then renders", function(w)
+case("the window's session:event is recorded but never reaches a UI block's event, as in Tern 0.9.55", function(w)
 	w.load("host")
 	local b = w.open(7, nil, nil, "count")
 	w.cx.session:event(7, { key = "bump" })
-	eq(b.text(), "count 1 Bump Tick", "delivered")
+	eq(#w.events, 1, "recorded")
+	eq(b.text(), "count 0 Bump Tick", "not delivered")
 end, PROBE)
 
 case("a block defined with view while its manifest names a ui raises; so does model without one", function(w)

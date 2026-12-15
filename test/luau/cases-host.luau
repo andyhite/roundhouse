@@ -47,17 +47,35 @@ local function line(watcher: any, n: number): any
 	return decode(watcher.writes[n])
 end
 
--- Forwards what the window sent a block (cx.session:event: its `agents` actions) to the block, as Tern delivers it.
-local function forwarder(w: any, b: any): () -> ()
-	local done = 0
-	return function()
-		while done < #w.events do
-			done += 1
-			local sent = w.events[done]
-			if sent.pane == b.pane and sent.ev then
-				b.event(sent.ev)
-			end
+-- The key of the first button in the mount whose text is `label`, else nil.
+local function buttonText(m: any, label: string): string?
+	local found: string? = nil
+	local function walk(n: any)
+		if not found and n.tag == "button" and n.text == label then
+			found = n.key
 		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(m.node(""))
+	return found
+end
+
+-- Clicks the button labelled `label`; whether there was one.
+local function pressText(m: any, label: string): boolean
+	local key = buttonText(m, label)
+	if key then
+		m.click(key)
+	end
+	return key ~= nil
+end
+
+-- What the window filed for a block (its `agents` actions: inbox requests) is delivered by the host's poll, every 250 ms
+-- times the case's time scale (30 here): the returned function runs the clock past one.
+local function forwarder(w: any, _b: any): () -> ()
+	return function()
+		w.advance(8000)
 	end
 end
 
@@ -262,7 +280,7 @@ case("with no block open the watcher's answers keep kv tower current and start n
 	local b = w.open(5)
 	eq(#watcher.writes, before + 1, "the watcher asked as the block opens")
 	eq(w.now, 0, "the clock as the block opens")
-	has(b.text("main"), "1/2", "the Busy tile")
+	has(b.mount.text(), "1/2", "the Busy tile")
 	w.say(watcher, FIXTURES["host-busy"])
 	eq(#w.callsWith("tower"), 0, "processes that are no watcher once open")
 	eq(#w.children, 1, "watchers once open")
@@ -279,9 +297,8 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	send()
 	local n = #watcher.writes
 	same(line(watcher, n).args, { "--agents", '{"7":"working"}', "--asked", "{}", "--project", DIR }, "the watcher's inputs with the agent working")
-	b.event({ ev = "action", act = "open", value = DIR })
-	b.event({ ev = "select", item = b.state.data.scoped[DIR].rows[1].id })
-	has(b.text("layer"), "working", "the session's sheet")
+	b.event({ ev = "action", act = "item", value = "run r1" })
+	has(b.mount.text(), "working", "the session's sheet")
 	-- the agent waits for input: the window's agent_state, its `agents` action to the block, a line to the watcher
 	w.agents[1].state, w.agents[1].last_message = "waiting_input", "Proceed?"
 	w.fire("agent_state", { pane = 7, state = "waiting_input" })
@@ -289,23 +306,23 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	eq(#watcher.writes, n + 1, "a line for the agent waiting")
 	same(line(watcher, n + 1).args, { "--agents", '{"7":"waiting_input"}', "--asked", '{"7":"Proceed?"}', "--project", DIR }, "the inputs with the agent waiting")
 	w.say(watcher, FIXTURES["host-waiting"])
-	has(b.text("main"), "asks you", "the row while its agent asks")
+	has(b.mount.text(), "asks you", "the row while its agent asks")
 	-- working again
 	w.agents[1].state = "working"
 	w.fire("agent_state", { pane = 7, state = "working" })
 	send()
 	eq(#watcher.writes, n + 2, "a line for the agent working again")
 	w.say(watcher, FIXTURES["host-working"])
-	has(b.text("layer"), "working", "the sheet working again")
+	has(b.mount.text(), "working", "the sheet working again")
 	-- the pane exits: Tern reports no agent_finished for an agent typed into a shell; pane_exited is the host's word
 	w.fire("pane_exited", { pane = 7 })
 	eq(#watcher.writes, n + 3, "a line for the pane's exit")
 	same(line(watcher, n + 3).args, { "--agents", "{}", "--asked", "{}", "--project", DIR }, "the inputs without the exited pane, whatever kv agents says")
 	eq(w.kv.get("agents")["7"], "working", "kv agents still lists it until the window writes")
 	w.say(watcher, FIXTURES["host-ended"])
-	has(b.text("layer"), "running", "the sheet once its pane exited")
-	lacks(b.text("layer"), "working", "the sheet once its pane exited")
-	eq(w.now, 0, "the clock: no poll waited for")
+	has(b.mount.text(), "running", "the sheet once its pane exited")
+	lacks(b.mount.text(), "working", "the sheet once its pane exited")
+	yes(w.now < 300000, "the clock: far short of the five-minute poll")
 	-- a user's own shell polls nothing, a session's command line does
 	w.fire("pane_exited", { pane = 99 })
 	eq(#watcher.writes, n + 3, "a line for a pane no loop session runs in")
@@ -329,7 +346,7 @@ case("an idle block starts no tower process and at most a quarter of the supervi
 	})
 	local b = w.open(5)
 	w.say(watcher, FIXTURES["host-quiet"])
-	has(b.text("main"), "0/2", "the block's session count")
+	has(b.mount.text(), "0/2", "the block's session count")
 	w.advance(10000 - w.now) -- the block's opening has settled
 	local from, writes, towers, spawned = supervise, #watcher.writes, #w.callsWith("tower"), #w.children
 	for _ = 1, 6 do -- a minute, the watcher answering each backstop's line
@@ -343,7 +360,7 @@ case("an idle block starts no tower process and at most a quarter of the supervi
 	yes(supervise - from <= 30 / 4, "at most a quarter of the 30 rounds a 2 s timer starts")
 end)
 
-case("a failing tower with no earlier data shows its error in code with Retry, and r starts it again at once", function(w)
+case("a failing tower with no earlier data shows the offline card with Retry, which starts the watcher again at once", function(w)
 	local tries = 0
 	w.spawnFails = function(_argv)
 		tries += 1
@@ -364,14 +381,11 @@ case("a failing tower with no earlier data shows its error in code with Retry, a
 	eq(tries, 1, "start attempts")
 	local b = w.open(5)
 	w.flush()
-	local main = b.text("main")
-	has(main, "Can't read the loops", "the error card")
-	has(main, "roundhouse tower couldn't start: Argument list too long", "the tool's error in the card")
+	local main = b.mount.text()
+	has(main, "Roundhouse isn't connected", "the offline card: no answer yet")
+	has(main, "roundhouse tower couldn't start: Argument list too long", "the tool's error under it")
 	lacks(main, "No projects yet", "the empty state")
-	yes(fake.find(b.view().main, "button", "end"), "Retry on the card")
-	yes(not fake.find(b.view().main, "skeleton", "projects"), "a skeleton over the error")
-	local code = fake.find(b.view().main, "card", "projects")
-	yes(code and code.c and code.c[2] and code.c[2].k == "code", "the error in a code block")
+	yes(buttonText(b.mount, "Retry"), "Retry on the card")
 	eq(#asked, 1, "the stale snapshot asked for when the start failed")
 	-- the restarts come 30 s, then 60 s apart
 	w.advance(29999 - w.now)
@@ -386,14 +400,14 @@ case("a failing tower with no earlier data shows its error in code with Retry, a
 	-- fixed, then `r`: the watcher starts at once, not when its backoff ends
 	w.spawnFails = nil
 	w.kv.set("projects", {})
-	yes(b.key("r", "r"), "r on the error card")
+	pressText(b.mount, "Retry")
 	local pressed = w.now
 	w.flush()
 	eq(w.now, pressed, "the clock when the watcher starts")
 	eq(#w.children, 1, "watchers after r")
 	w.say(w.children[1], FIXTURES["host-empty"])
-	has(b.text("main"), "No projects yet", "the empty state")
-	lacks(b.text("main"), "Can't read the loops", "the error card once it answers")
+	has(b.mount.text(), "No projects yet", "the empty state")
+	lacks(b.mount.text(), "isn't connected", "the offline card once it answers")
 end)
 
 case("a tower answer of null or JSON without sections is a failed answer: the status goes stale and the next answer still lands", function(w)
@@ -420,7 +434,7 @@ case("a tower answer of null or JSON without sections is a failed answer: the st
 		eq(call.cwd, "/plugin", "the outage's directory")
 		eq(call.timeout, 10000, "the outage's timeout")
 		has(segments(w), "stale · updated", "kv tower stale")
-		has(b.text("main"), "stale", "the block stale")
+		has(b.mount.text(), "stale", "the block stale")
 	end
 	eq(#w.children, 1, "watchers: the stand-in answered all of them")
 	-- the watcher runs on: its next answer is drawn fresh, and a restart carries its seen on
@@ -534,22 +548,22 @@ case("a session start with no Slots panel open runs no dry run; open panels in t
 	w.flush()
 	eq(#w.callsWith("--dry-run"), 0, "dry runs for a session start with no Slots panel open")
 	-- opening the panel runs it once; the second block opening it too runs none
-	b1.choose("main", "slots", "project " .. DIR)
+	b1.event({ ev = "preview", value = DIR .. "\n2" })
 	w.flush()
 	local runs = w.callsWith("--dry-run")
 	eq(#runs, 1, "dry runs once the panel opens")
-	same({ table.unpack(runs[1].argv, 3) }, { "--dry-run", "--json" }, "the dry run's arguments")
+	same({ table.unpack(runs[1].argv, 3) }, { "--dry-run", "--json", "--slots", "2" }, "the dry run's arguments")
 	eq(runs[1].cwd, DIR, "the dry run's directory")
 	eq(runs[1].timeout, 30000, "the dry run's timeout")
-	b2.choose("main", "slots", "project " .. DIR)
+	b2.event({ ev = "preview", value = DIR .. "\n2" })
 	w.flush()
-	eq(#w.callsWith("--dry-run"), 1, "dry runs once the second block opens it")
+	eq(#w.callsWith("--dry-run"), 2, "dry runs once the second block asks again: the first one failed, and a failed preview is asked again")
 	w.say(watcher, FIXTURES["host-busy"])
-	eq(#w.callsWith("--dry-run"), 1, "dry runs for the same live key")
+	eq(#w.callsWith("--dry-run"), 2, "dry runs for the same live key")
 	-- the loop's live key changes (the session ends): both panels open, one more dry run
 	w.say(watcher, FIXTURES["host-quiet"])
 	w.flush()
-	eq(#w.callsWith("--dry-run"), 2, "dry runs for the new key")
+	eq(#w.callsWith("--dry-run"), 3, "dry runs for the new key: one for both blocks")
 	-- twenty `agents` actions with the agents as they were: no line of inputs
 	local quiet = #watcher.writes
 	for _ = 1, 20 do
@@ -584,49 +598,54 @@ local function nuXi(w: any): (any, any)
 	return b, watcher
 end
 
--- The text of project name's Overview card (nu first, xi second), selecting it.
-local function card(b: any, name: string): string
-	local row = b.state.data.sections[if name == "nu" then 1 else 2].row.id
-	b.event({ ev = "select", item = row })
-	return fake.text(fake.find(b.view().main, "card", row))
+-- Presses a control as the UI sends it, on the model it last drew: act "<rev>\n<kind>\n<dir>\n<arg>".
+local function press(b: any, kind: string, dir: string, arg: string)
+	b.event({ ev = "act", value = `{b.mount.model.rev}\n{kind}\n{dir}\n{arg}` })
+end
+
+-- The text of project name's page (nu or xi), showing it.
+local function page(b: any, name: string): string
+	b.event({ ev = "action", act = "project", value = "/r/" .. name })
+	return b.mount.text()
 end
 
 case("a roundhouse process that times out is reported as timed out: a control, a dry run, the Start panel's preview", function(w)
 	local b = nuXi(w)
 	eq(#w.callsWith("--dry-run"), 0, "dry runs before nu's Slots panel opens")
-	b.choose("main", "slots", "project /r/nu") -- its Slots panel shows the running loop's preview
+	b.event({ ev = "preview", value = "/r/nu\n2" }) -- its Slots panel shows the running loop's preview
 	local runs = w.callsWith("--dry-run")
 	eq(#runs, 1, "dry runs: nu's own preview")
 	eq(runs[1].cwd, "/r/nu", "nu's dry run's directory")
 	eq(runs[1].timeout, 30000, "its timeout")
-	card(b, "nu")
-	b.choose("main", "pause", "project /r/nu")
+	press(b, "ctl", "/r/nu", "pause")
 	local pause = w.callsWith("--pause")
 	eq(#pause, 1, "pauses")
 	same({ table.unpack(pause[1].argv, 3) }, { "--pause" }, "the pause's arguments")
 	eq(pause[1].cwd, "/r/nu", "the pause's directory")
 	eq(pause[1].timeout, 15000, "the pause's timeout")
-	card(b, "xi")
-	b.press("main", "start") -- the Start panel's Slots preview
-	local starts = w.callsWith("--slots")
+	b.event({ ev = "preview", value = "/r/xi\n2" }) -- the Start panel's Slots preview
+	local starts = {}
+	for _, c in w.callsWith("--slots") do
+		if c.cwd == "/r/xi" then
+			table.insert(starts, c)
+		end
+	end
 	eq(#starts, 1, "the Start panel's dry runs")
-	eq(starts[1].cwd, "/r/xi", "its directory")
 	eq(starts[1].timeout, 30000, "its timeout")
-	lacks(b.text("main"), "timed out", "any card before the deadlines")
+	lacks(b.mount.text(), "timed out", "any page before the deadlines")
 	w.advance(14999)
-	card(b, "nu")
-	lacks(b.text("main"), "roundhouse --pause timed out", "nu's card before its pause's 15 s")
+	lacks(page(b, "nu"), "roundhouse --pause timed out", "nu's page before its pause's 15 s")
 	w.advance(1)
-	has(card(b, "nu"), "roundhouse --pause timed out after 15 s", "nu's card after its pause's 15 s")
-	lacks(b.text("main"), "roundhouse --dry-run timed out", "nu's card before its dry run's 30 s")
+	has(page(b, "nu"), "roundhouse --pause timed out after 15 s", "nu's page after its pause's 15 s")
+	lacks(b.mount.text(), "roundhouse --dry-run timed out", "nu's page before its dry run's 30 s")
 	w.advance(15000)
-	local nu = card(b, "nu")
-	has(nu, "roundhouse --pause timed out after 15 s", "nu's card at 30 s")
-	has(nu, "Can't tell what it would launch:", "nu's running preview")
-	has(nu, "roundhouse --dry-run timed out after 30 s", "nu's running preview's reason")
-	local xi = card(b, "xi")
-	has(xi, "Can't tell what it would launch:", "xi's Start panel")
-	has(xi, "roundhouse --dry-run timed out after 30 s", "xi's Start panel's reason")
+	local nu = page(b, "nu")
+	has(nu, "roundhouse --pause timed out after 15 s", "nu's page at 30 s")
+	lacks(nu, "Can't tell what it would launch:", "nu's page: the one preview is xi's now, the latest asked")
+	page(b, "xi")
+	local preview = b.mount.model.work.preview
+	eq(preview.dir, "/r/xi", "the preview is xi's")
+	has(preview.error, "roundhouse --dry-run timed out after 30 s", "xi's Start panel's reason")
 end)
 
 case("a watcher that finds no bun (exit 127) starts no --outage, and starts again 1 s, 2 s, then 4 s later", function(w)
@@ -656,13 +675,13 @@ case("a watcher that finds no bun (exit 127) starts no --outage, and starts agai
 		at = w.now
 		w.exit(w.children[i + 1], 127, "env: bun: No such file or directory")
 		w.flush()
-		has(b.text("main"), "env: bun: No such file or directory", "the error in the block")
+		has(b.mount.text(), "stale", "the block stays on its stale snapshot")
 	end
 	eq(outages, 1, "outages asked once three starts found no bun")
 	-- no stderr: the exit says its status
 	w.advance(8000)
 	w.exit(w.children[5], 127)
-	has(b.text("main"), "roundhouse tower --watch exited 127", "the error with no stderr")
+	has(b.mount.text(), "stale", "the block stale with no stderr")
 	eq(outages, 1, "outages asked after the 127 with no stderr")
 end)
 

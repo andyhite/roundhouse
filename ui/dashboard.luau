@@ -114,11 +114,11 @@ local function lazy(name: string, members: { string }, deps: { any }?): any
 end
 local IssueSheet = lazy("issue-sheet", { "saved", "restore" })
 local SessionSheet = lazy("session-sheet", { "saved", "restore" })
-local Issues = lazy("issues", { "draw", "ui", "saved", "restore" }, { IssueSheet })
-local Board = lazy("board", { "draw", "reveal", "reset" }, { Issues, IssueSheet })
-local Sessions = lazy("sessions", { "draw", "ui", "saved", "restore", "reset" }, { SessionSheet })
+local Issues = lazy("issues", { "draw", "ui", "saved", "restore", "acts" }, { IssueSheet })
+local Board = lazy("board", { "draw", "reveal", "reset", "acts" }, { Issues, IssueSheet })
+local Sessions = lazy("sessions", { "draw", "ui", "saved", "restore", "reset", "acts" }, { SessionSheet })
 local Feed = lazy("feed", { "draw", "saved", "restore", "reset" })
-local Needs = lazy("needs", { "draw", "ui", "saved", "restore", "reset" })
+local Needs = lazy("needs", { "draw", "ui", "saved", "restore", "reset", "acts" })
 local forms = lazy("forms", { "init", "begin", "focus", "saved", "restore", "reset", "enterSettings", "enterAdd", "openSetup", "addListed",
 	"manage", "addPage", "settingsPage" })
 
@@ -998,6 +998,9 @@ local function draw(root0: any, ui: PaneUI)
 	end
 	if not s then
 		local actions = kit.empty(root, "offline", {}, "Roundhouse isn't connected", "This shows what the roundhouse plugin reports. Retry reads it again.", "repeat")
+		if model.error and model.error ~= "" then
+			kit.el(root, "offline-error", "code", { class = "rhd-fail", role = "alert", text = model.error })
+		end
 		retryButton(actions)
 		return
 	end
@@ -1261,7 +1264,7 @@ end
 -- Tells the host which acts apply now (JSON { [id]: { ev, value } }: the send their key or button makes), when that
 -- changed since last told. Only called from the event hook, the one place a send is allowed.
 local sentActs: string?
-local function publish(ui: PaneUI)
+local function publish(ui: PaneUI, key: string)
 	local acts = pageActs()
 	local out = {}
 	for _, id in ACT_ORDER do
@@ -1273,7 +1276,7 @@ local function publish(ui: PaneUI)
 	local text = json.encode(out)
 	if text ~= sentActs then
 		sentActs = text
-		ui.send("", "acts", text)
+		ui.send(key, "acts", text)
 	end
 end
 
@@ -1306,7 +1309,7 @@ return {
 		view.event(ui, ev)
 		if model.v == PROTOCOL then
 			keep(ui, ev.key)
-			publish(ui)
+			publish(ui, ev.key)
 		end
 	end,
 	unmount = function(_ui: PaneUI)

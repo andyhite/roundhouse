@@ -797,7 +797,7 @@ function F.settingsPage(parent: any)
 		F.enterSettings(ui, ev.key, page)
 		ctx.render(ui)
 	end)
-	if type(st) ~= "table" or st.page ~= page then
+	if type(st) ~= "table" or st.page ~= page or (st.busy and #(st.sections or {}) == 0 and not st.error) then
 		local actions = kit.empty(box, "unread", {}, "Reading the settings…", "Roundhouse reads them with roundhouse config view.", "repeat")
 		button(actions, "read", "Read them", { busy = reading }, function(ui, ev)
 			F.enterSettings(ui, ev.key, page)

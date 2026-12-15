@@ -504,8 +504,9 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 		end
 	end
 	if q then
-		local box = kit.el(sheet, "ask", "fieldset", { class = "rhn-ask" })
-		kit.el(box, "legend", "legend", { class = "rhi-sheet-title", text = q.decision or "" })
+		-- a div, not a fieldset: Tern's UI bundle draws no `fieldset` ("unsupported tag")
+		local box = kit.el(sheet, "ask", "div", { class = "rhn-ask", role = "radiogroup", ["aria-label"] = q.decision or "" })
+		kit.el(box, "legend", "div", { class = "rhi-sheet-title", text = q.decision or "" })
 		kit.el(box, "why", "div", { class = "rhs-more", text = `Recommended: {q.recommended or ""}. {q.why or ""}` })
 		for n, o in q.options or {} do
 			local on = d.pick == n and trim(d.text) == ""

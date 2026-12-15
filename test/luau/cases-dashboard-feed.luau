@@ -1,19 +1,16 @@
 --!strict
--- The dashboard preview's Feed tab (sidebar/feed.luau) on the fake SDK, with the window half (sidebar/window.luau) reading
--- the project's feed file: day groups newest first, the level and text filters kept through polling and tab switches,
--- Show more holding the entries already drawn, keys, issue navigation to the Issues tab, the charts on the kit's canvas
--- with their text equivalents and read-out, entries keyed through polling and a midnight rollover, empty history, a large
--- feed, a torn read recovered, and roundhouse's side, the host half writing the files.
+-- The roundhouse.loops block's Feed tab (ui/feed.luau) on the fake SDK, with the host (host/dashboard.luau) holding the
+-- watcher's answer: day groups newest first, the level and text filters kept through polling and tab switches, Show more
+-- holding the entries already drawn, keys, issue navigation to the Issues tab, the charts on the kit's canvas with their
+-- text equivalents and read-out, entries keyed through polling and a midnight rollover, empty history, a large feed and
+-- an answer that lost the project's feed (the last read kept, saying so).
 -- FIXTURES `feed*` are real towerView answers (cases-dashboard-feed.fixtures.js).
 local fake, FIXTURES = ...
-local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
+local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.has
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
-local DATA = "/state/plugin-data/roundhouse/"
-local DASH = "roundhouse-dashboard"
 local ALPHA, BETA = "/r/alpha", "/r/beta"
-local TOOL = "/roundhouse/bin/roundhouse"
+local TOOL = "/plugin/bin/roundhouse"
 local TAB = "shell/body/page/tab"
 local FEED = TAB .. "/feed"
 local LIST = FEED .. "/list"
@@ -21,29 +18,25 @@ local HEAT = FEED .. "/charts/heat"
 local TODAY = FEED .. "/charts/today"
 local LIMITS = decode(FIXTURES["feed-limits"])
 
--- The files as roundhouse's host half writes them: shell.json and each project's feed and issues files, from fixture.
-local function write(w: any, fixture: string)
-	local a = decode(FIXTURES[fixture])
-	w.files[DATA .. "shell.json"] = encode({ at = fake.EPOCH + w.now // 1000, shell = a.shell })
-	for key, f in a.files do
-		w.files[`{DATA}feed-{key}.json`] = encode(f)
-	end
-	for key, f in a.issues do
-		w.files[`{DATA}issues-{key}.json`] = encode(f)
-	end
+-- The watcher's next answer.
+local function answer(w: any, fixture: string)
+	w.say(w.children[1], FIXTURES[fixture])
+	w.flush()
 end
 
--- The window half with the files from fixture, the preview opened on dir's Feed tab (alpha's by default).
-local function scene(w: any, fixture: string, dir: string?): any
-	write(w, fixture)
-	w.paths[TOOL] = {}
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
+-- The host with both projects listed and the watcher's first answer `fixture`, the block (pane 5) opened on dir's Feed tab
+-- (alpha's by default): (the block's mount, the block).
+local function scene(w: any, fixture: string, dir: string?): (any, any)
+	w.respond(function(call)
+		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
+	end)
+	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
 	w.kv.set("dashboard", { entry = dir or ALPHA, tab = "feed", rail = 2400 })
-	w.load("window")
+	w.load("host")
+	local b = w.open(5)
 	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+	w.say(w.children[1], FIXTURES[fixture])
+	return b.mount, b
 end
 
 local function textOf(n: any): string
@@ -87,7 +80,7 @@ local function count(m: any): number
 end
 
 local function rows(fixture: string, dir: string?): { any }
-	return decode(FIXTURES[fixture]).files[if dir == BETA then LIMITS.beta else LIMITS.alpha].rows
+	return decode(FIXTURES[fixture]).shellFeed[if dir == BETA then LIMITS.beta else LIMITS.alpha].rows
 end
 
 local function entry(id: string): string
@@ -111,18 +104,17 @@ case("the Feed tab draws its entries newest first under a heading per day, each 
 	eq(m.node(LIST).attrs.role, "feed", "a feed of articles")
 	eq(m.node(FEED .. "/head/count").text, "7 entries", "how many")
 	eq(#w.calls, 0, "drawing runs nothing")
-end, SIDEBAR)
+end)
 
-case("no history: the empty state, no charts without a landings read; a project's tab before its file is written reads so", function(w)
+case("no history: the empty state, no charts without a landings read; charts only from a landings read", function(w)
 	local m = scene(w, "feed", BETA)
 	has(textOf(m.node(TAB)), "No loop events yet", "the empty state")
 	eq(m.node(FEED .. "/charts"), nil, "no charts without a read")
 	eq(m.node(LIST), nil, "no list")
-	w.files[`{DATA}feed-{LIMITS.alpha}.json`] = nil
 	m.click("shell/body/rail/%2Fr%2Falpha")
 	eq(w.kv.get("dashboard").tab, "feed", "alpha's Feed tab")
-	has(textOf(m.node(TAB)), "Reading the feed…", "nothing read yet")
-end, SIDEBAR)
+	eq(count(m), 7, "alpha's entries")
+end)
 
 -- ---- the filters
 
@@ -147,7 +139,7 @@ case("Warn+, Landed and the text filter keep their entries; Esc clears the text;
 	has(textOf(m.node(LIST)), "No entries match “landed”", "the text says why first")
 	m.type(FEED .. "/head/q", "")
 	eq(count(m), 2, "Warn+ alone again")
-end, SIDEBAR)
+end)
 
 case("the filters and the selection are kept through polling and a tab switch; an entry keeps its node, a new one comes on top", function(w)
 	local m = scene(w, "feed")
@@ -156,8 +148,7 @@ case("the filters and the selection are kept through polling and a tab switch; a
 	m.click(entry(r[2].id))
 	local alert = m.node(entry(r[2].id))
 	local heat = m.node(HEAT .. "/canvas")
-	write(w, "feed-new")
-	w.advance(2000)
+	answer(w, "feed-new")
 	same(entries(m), { "# Today", "15:00", "14:40 *", "13:00" }, "the new failure on top, the filter and selection kept")
 	yes(rawequal(m.node(entry(r[2].id)), alert), "the same node, not drawn again")
 	eq(heat.canvases, 1, "the charts unchanged: their canvas not sent again")
@@ -165,7 +156,7 @@ case("the filters and the selection are kept through polling and a tab switch; a
 	m.click("shell/body/page/tabs/feed")
 	eq(m.node(FEED .. "/head/level/warn").attrs["aria-pressed"], "true", "Warn+ still on after a tab switch")
 	same(entries(m), { "# Today", "15:00", "14:40 *", "13:00" }, "and the selection")
-end, SIDEBAR)
+end)
 
 -- ---- pages, keys and the reader's place
 
@@ -198,16 +189,16 @@ case("a large feed draws a page; Show more and → add the next, keep every entr
 	eq(m.focused, FEED .. "/head/q", "/ the filter")
 	m.type(FEED .. "/head/q", "step 1")
 	eq(m.node(FEED .. "/head/count").text, "31 of 120", "a filter starts at the first page again")
-end, SIDEBAR)
+end)
 
 case("a feed past FEED_BYTES keeps its newest entries and says how many older ones it left out", function(w)
 	local m = scene(w, "feed-big")
-	local f = decode(FIXTURES["feed-big"]).files[LIMITS.alpha]
+	local f = decode(FIXTURES["feed-big"]).shellFeed[LIMITS.alpha]
 	yes(#encode(f) <= LIMITS.bytes, "within the bound")
 	yes(f.more > 0 and #f.rows + f.more == 200, "every entry kept or counted")
 	eq(count(m), 50, "a page drawn")
 	has(textOf(m.node(FEED .. "/cut")), `{f.more} older entries in the dashboard`, "what the file left out")
-end, SIDEBAR)
+end)
 
 -- ---- issue navigation
 
@@ -237,7 +228,7 @@ case("an entry's issue opens it on the Issues tab, selected with its sheet; ↵ 
 	m.click(entry(r[2].id))
 	m.press("enter")
 	eq(w.kv.get("dashboard").tab, "issues", "↵ on a1's alert opens it too")
-end, SIDEBAR)
+end)
 
 -- ---- the charts
 
@@ -272,10 +263,9 @@ case("the charts are canvases in theme tokens, each an image named by its summar
 	eq(m.node(HEAT .. "/readout").text, " ", "none off the cells")
 	m.event(TODAY .. "/canvas", "hit", "14")
 	eq(m.node(TODAY .. "/readout").text, "14:00: 1 landed", "a pressed bar")
-	write(w, "feed-new")
-	w.advance(2000)
+	answer(w, "feed-new")
 	eq(m.node(TODAY .. "/readout").text, "14:00: 1 landed", "kept through polling")
-end, SIDEBAR)
+end)
 
 -- ---- through time
 
@@ -284,48 +274,22 @@ case("at midnight Today's entries move under Yesterday, each the same node", fun
 	local r = rows("feed-late")
 	same(entries(m), { "# Today", "23:50", "21:59" }, "before midnight")
 	local e = m.node(entry(r[1].id))
-	write(w, "feed-early")
-	w.advance(2000)
+	answer(w, "feed-early")
 	same(entries(m), { "# Yesterday", "23:50", "21:59" }, "after it")
 	yes(rawequal(m.node(entry(r[1].id)), e), "moved, not drawn again")
 	eq(e.parent, LIST .. "/day Yesterday", "under its new heading")
 	eq(m.node(LIST .. "/day Today"), nil, "Today's heading gone")
-end, SIDEBAR)
+end)
 
-case("a torn read keeps the last one, saying so, until a read succeeds; a file past the read bound with none kept reads as none", function(w)
-	local m = scene(w, "feed")
-	local file = `{DATA}feed-{LIMITS.alpha}.json`
-	w.files[file] = "{\"rows\": [tor"
-	w.advance(2000)
+case("an answer without the project's feed reads as none yet; one that loses it later keeps the last read, saying so, until the feed is back", function(w)
+	local m = scene(w, "feed-unread")
+	has(textOf(m.node(TAB)), "Reading the feed…", "nothing read yet")
+	answer(w, "feed")
+	eq(count(m), 7, "read now")
+	answer(w, "feed-unread")
 	eq(count(m), 7, "the last good read still drawn")
 	has(textOf(m.node(FEED .. "/stale")), "Showing the last feed read", "and says so")
-	write(w, "feed-new")
-	w.advance(2000)
+	answer(w, "feed-new")
 	eq(m.node(FEED .. "/stale"), nil, "recovered")
 	eq(count(m), 8, "the new read drawn")
-	w.dismiss(DASH)
-	w.files[file] = encode({ rows = {}, pad = string.rep("x", LIMITS.read) })
-	w.commands.dashboard.run(w.cx)
-	has(textOf(w.mounts[DASH].node(TAB)), "Reading the feed…", "past the bound, nothing kept from before the preview went: none")
-end, SIDEBAR)
-
--- ---- roundhouse's side
-
-case("the host half writes each listed project's feed file beside shell.json on an answer, only when it changed", function(w)
-	w.respond(function(call)
-		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
-	end)
-	w.kv.set("projects", { { path = ALPHA } })
-	w.load("host")
-	w.flush()
-	local watcher = w.children[1]
-	local full = decode(FIXTURES["feed-whole"])
-	w.say(watcher, FIXTURES["feed-whole"])
-	for key, f in full.shellFeed do
-		same(decode(w.files[`{DATA}feed-{key}.json`]), f, `feed-{key}.json`)
-	end
-	w.files[`{DATA}feed-{LIMITS.alpha}.json`] = "untouched"
-	w.say(watcher, FIXTURES["feed-whole"])
-	eq(w.files[`{DATA}feed-{LIMITS.alpha}.json`], "untouched", "the same answer writes nothing again")
-	lacks(w.files[`{DATA}feed-{LIMITS.beta}.json`], "rows\":[{", "beta's has no entry")
 end)

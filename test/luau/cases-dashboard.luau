@@ -1,38 +1,35 @@
 --!strict
--- The dashboard preview (sidebar/, package roundhouse-sidebar: its window half mounting its `dashboard` entry in
--- overlay.modal) on the fake SDK: offered only with ROUNDHOUSE_PREVIEW=1; mount, update and unmount on the file roundhouse's
--- host half writes (shell.json); what it draws (the Overview's tiles and cards, Needs you, a project's page and tabs, the
--- rail, the dock, freshness, the empty, offline, stale and failing states); navigation (rail, narrow jump menu, tabs, keys,
--- the rail's divider) kept in kv and restored by the next mount, in any window; what it sends checked (a stale rev, a
--- target no longer listed, a nav naming nothing listed); Retry; the payload's bounds; and roundhouse's side, the host half
--- writing the file. FIXTURES `dash*` are real towerView answers' shells (cases-dashboard.fixtures.js).
+-- The `roundhouse.loops` block's native dashboard (ui/dashboard.luau, served by host/dashboard.luau) on the fake SDK, in a
+-- world of roundhouse's host half with its watcher's answers (`w.say(watcher, …)`): what it draws (the Overview's tiles and
+-- cards, Needs you, a project's page and tabs, the rail, the dock, freshness, the empty, offline, stale and failing
+-- states); a fresh install (offline, then the Overview at the first answer) and a native reopen (the block's save: same
+-- page, tab and drafts, nothing sent); navigation (rail, narrow jump menu, tabs, keys, the rail's divider) kept in kv
+-- `dashboard` and restored by the next block, in any pane; what it sends checked (a stale rev, a target no longer
+-- listed, a nav naming nothing listed); Retry; the version the host speaks (a different one draws only a notice and
+-- sends nothing); no capabilities granted; and the payload's bounds. FIXTURES `dash*` are real towerView answers
+-- (cases-dashboard.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
-local FILE = "/state/plugin-data/roundhouse/shell.json"
-local DASH = "roundhouse-dashboard"
 local ALPHA, BETA = "/r/alpha", "/r/beta"
 local LIMITS = decode(FIXTURES["dash-limits"])
 
--- The file as roundhouse's host half writes it: fixture's shell, written `ago` seconds before now.
-local function write(w: any, fixture: string, ago: number?)
-	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000 - (ago or 0), shell = decode(FIXTURES[fixture]).shell })
-end
-
--- The sidebar package's window half with the file written from `fixture` (none: no file), the preview on, and the preview
--- opened: its mount.
-local function scene(w: any, fixture: string?): any
-	if fixture then
-		write(w, fixture)
-	end
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false) -- the status bar's button and its reads aside: only the preview here
-	w.load("window")
+-- roundhouse's host half with alpha and beta listed, its watcher's first answer `fixture` (none: not yet), and a block open
+-- in pane 5. Returns the block, its mount and the watcher.
+local function scene(w: any, fixture: string?): (any, any, any)
+	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
+	w.respond(function(call) -- Add project's choices and Settings' values, asked when those pages open
+		return if table.find(call.argv, "candidates") or table.find(call.argv, "config") then { status = 0, stdout = "{}" } else nil
+	end)
+	w.load("host")
 	w.flush()
-	w.commands.dashboard.run(w.cx)
-	return w.mounts[DASH]
+	local watcher = w.children[1]
+	if fixture then
+		w.say(watcher, FIXTURES[fixture])
+	end
+	local b = w.open(5)
+	return b, b.mount, watcher
 end
 
 -- Every text under node n, joined with spaces.
@@ -81,27 +78,22 @@ local function sent(m: any): any
 	return m.sent[#m.sent]
 end
 
--- ---- offered, mounted, updated, unmounted
+-- A model with another protocol version than the host's, as an older host half would have handed this UI: handed to the
+-- mount's update as the block's render would (the host's own version is one local constant, so a case can't change it).
+local function hand(m: any, model: any)
+	m.model = model
+	m.program.update(m.ui, model)
+	m.settle()
+end
 
-case("the preview is offered only with ROUNDHOUSE_PREVIEW=1; without it the command mounts nothing", function(w)
-	write(w, "dash")
-	w.load("window")
-	w.flush()
-	yes(not w.commands.dashboard.available(), "not offered")
-	w.commands.dashboard.run(w.cx)
-	eq(w.mounts[DASH], nil, "nothing mounted")
-	local w2 = fake.world(fake.sources.packages[SIDEBAR])
-	w2.env.ROUNDHOUSE_PREVIEW = "1"
-	w2.load("window")
-	yes(w2.commands.dashboard.available(), "offered with it")
-end, SIDEBAR)
+-- ---- mounted, updated, unmounted
 
-case("the preview mounts its named entry in the modal slot with the Overview: tiles, a card per project, the rail and the dock", function(w)
-	local m = scene(w, "dash")
+case("the block mounts its dashboard in the pane's body with the Overview: tiles, a card per project, the rail and the dock", function(w)
+	local b, m = scene(w, "dash")
 	yes(m, "mounted")
 	eq(m.entry, "dashboard", "its entry")
-	eq(m.slot, "overlay.modal", "its slot")
-	eq(m.model.rev, 1, "the first model's rev")
+	eq(m.slot, "pane.body", "its slot")
+	eq(b.kind, "roundhouse.loops", "the loops block")
 	local text = m.text()
 	has(text, "2 projects · 1 loop running", "the head's meta")
 	has(text, "updated just now", "its freshness")
@@ -115,39 +107,123 @@ case("the preview mounts its named entry in the modal slot with the Overview: ti
 	eq(m.focused, "shell/body/rail/overview", "focus on the selected entry")
 	lacks(text, "not updated", "live")
 	eq(m.node("shell/body").split.bp, 2400, "the rail's share")
-end, SIDEBAR)
+end)
 
-case("a changed file is handed over once under the next rev, its nodes kept; an unchanged one isn't; the command again unmounts it and its reads stop", function(w)
-	local m = scene(w, "dash")
+case("a new answer is handed over once under the next rev, its nodes kept; an unchanged one isn't; the closed block draws nothing more", function(w)
+	local b, m, watcher = scene(w, "dash")
 	local card = m.node(find(m, "alpha", "rhd-card"))
-	w.advance(10000)
-	eq(m.updates, nil, "no update while nothing changed")
-	write(w, "dash-quiet")
-	w.advance(2000)
-	eq(m.updates, 1, "one update")
-	eq(m.model.rev, 2, "under the next rev")
+	local rev, updates = m.model.rev, m.updates
+	w.say(watcher, FIXTURES.dash)
+	eq(m.updates, updates, "no update while nothing changed")
+	eq(m.model.rev, rev, "under the same rev")
+	w.say(watcher, FIXTURES["dash-quiet"])
+	eq(m.updates, (updates or 0) + 1, "one update")
+	eq(m.model.rev, rev + 1, "under the next rev")
 	yes(m.node(find(m, "alpha", "rhd-card")) == card, "the card's node kept")
 	lacks(textOf(card), "Check the parser", "the ended session gone from it")
-	w.commands.dashboard.run(w.cx)
-	eq(w.mounts[DASH], nil, "unmounted")
-	local reads = 0
-	for _, p in w.fileReads do
-		reads += if p == FILE then 1 else 0
+	w.close(5)
+	eq(w.mounts["pane-5"], nil, "unmounted")
+	local renders = b.renders
+	w.say(watcher, FIXTURES.dash)
+	eq(b.renders, renders, "nothing draws it any more")
+end)
+
+case("a fresh install, with no kept navigation and no save, is offline until the first answer, then the Overview", function(w)
+	eq(w.store.dashboard, nil, "nothing kept")
+	local _, m, watcher = scene(w)
+	eq(m.model.state, "missing", "no answer yet")
+	has(m.text(), "not connected", "the badge")
+	has(m.text(), "Roundhouse isn't connected", "the offline state")
+	eq(m.node("shell/body"), nil, "no rail or page")
+	w.say(watcher, FIXTURES.dash)
+	eq(m.model.state, "live", "live")
+	same(rail(m)[1], "Overview *", "the Overview")
+	lacks(m.text(), "isn't connected", "online")
+	has(m.text(), "alpha", "its projects")
+end)
+
+case("a reopened block (its save) comes back on the same page and tab with its draft, sending nothing", function(w)
+	local b, m = scene(w, "dash")
+	m.click("shell/body/rail/%2Fr%2Fbeta")
+	m.click("shell/body/page/tabs/needs")
+	m.click("shell/body/page/tab/inbox/body/list/ask %2Fr%2Fbeta#q1")
+	local field = nil
+	local function walk(n: any)
+		if not field and n.tag == "textarea" then
+			field = n.key
+		end
+		for _, c in n.children do
+			walk(c)
+		end
 	end
-	w.advance(10000)
-	local after = 0
-	for _, p in w.fileReads do
-		after += if p == FILE then 1 else 0
+	walk(m.node("shell/body/page/tab"))
+	m.type(assert(field, "the reply field"), "Call it parse 🚀")
+	local saved, calls, events = b.saved, #w.calls, #w.events
+	w.close(5)
+	local b2 = w.open(5, nil, saved)
+	local m2 = b2.mount
+	same(rail(m2)[4], "beta 1 0/? · stopped *", "beta current")
+	eq(m2.node("shell/body/page/tabs/needs").attrs["aria-selected"], "true", "its Needs you tab")
+	local again = nil
+	local function find2(n: any)
+		if not again and n.tag == "textarea" then
+			again = n.key
+		end
+		for _, c in n.children do
+			find2(c)
+		end
 	end
-	eq(after, reads, "no reads of shell.json once it's gone")
-end, SIDEBAR)
+	find2(m2.node("shell/body/page/tab"))
+	eq(m2.node(assert(again, "the reply field again")).value, "Call it parse 🚀", "its draft back in its field")
+	for _, s in m2.sent do
+		eq(s.ev, "acts", "only what acts on its selection, which the palette needs")
+	end
+	eq(#w.calls, calls, "no process started")
+	eq(#w.events, events, "nothing handed to a pane")
+end)
+
+case("the dashboard entry declares no capabilities, and every page draws and acts without ui.cap", function(w)
+	eq(decode(FIXTURES["dash-manifest"]).capabilities, false, "plugin.toml's [ui.dashboard] asks for none")
+	local _, m = scene(w, "dash")
+	-- PaneUI is the fake's strict table: reading an unknown member (ui.cap among them) raises, so a draw or an event that
+	-- touched a grant would fail here
+	for _, entry in { "shell/body/rail/needs", "shell/body/rail/%2Fr%2Falpha", "shell/body/rail/add", "shell/body/rail/settings", "shell/body/rail/overview" } do
+		m.click(entry)
+		yes(m.text() ~= "", "drew")
+	end
+	m.click("shell/body/rail/%2Fr%2Falpha")
+	for _, t in { "sessions", "needs", "issues", "board", "feed" } do
+		m.click("shell/body/page/tabs/" .. t)
+		eq(m.node("shell/body/page/tabs/" .. t).attrs["aria-selected"], "true", t)
+	end
+end)
+
+case("a model from a host of another version draws only the notice and sends nothing; the right version draws normally again", function(w)
+	local _, m = scene(w, "dash")
+	local model = m.model
+	local sends = #m.sent
+	local older = table.clone(model)
+	older.v = model.v + 1
+	hand(m, older)
+	local text = m.text()
+	has(text, "This Roundhouse host runs a different version: reload the plugin (or restart Tern)", "the notice")
+	lacks(text, "alpha", "nothing else drawn")
+	eq(m.node("shell/body"), nil, "no rail or page")
+	-- an event on what was drawn before reaches the entry's hook and sends nothing
+	local ok = pcall(m.program.event, m.ui, { key = "shell/body/rail/needs", ev = "click", value = "", target = "shell/body/rail/needs", shift = false, alt = false, primary = false, secondary = false, clicks = 1, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 })
+	yes(ok, "the hook took it")
+	eq(#m.sent, sends, "nothing sent")
+	hand(m, model)
+	lacks(m.text(), "different version", "the notice gone")
+	has(m.text(), "alpha", "drawn again")
+	same(rail(m)[1], "Overview *", "the Overview")
+end)
 
 -- ---- navigation
 
-case("the rail opens Needs you and a project's page, whose tabs switch; each move is kept and the next mount starts there", function(w)
-	local m = scene(w, "dash")
+case("the rail opens Needs you and a project's page, whose tabs switch; each move is kept and the next block starts there", function(w)
+	local b, m = scene(w, "dash")
 	m.click("shell/body/rail/needs")
-	has(m.text(), "Reading what needs you…", "Needs you's native inbox, before its file is written")
 	local function navOf(): any
 		local d = decode(w.store.dashboard)
 		return { entry = d.entry, tab = d.tab, rail = d.rail }
@@ -157,54 +233,42 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	same(rail(m)[3], "alpha 1 2/2 · running *", "alpha current")
 	has(m.text(), "alpha running /r/alpha Pause Stop… Slots… Move up Move down Settings Remove… Slots 2 / 2 2 generators", "its head, controls, management and tiles")
 	eq(m.node("shell/body/page/tabs/sessions").attrs["aria-selected"], "true", "Sessions first")
-	has(textOf(m.node("shell/body/page/tab")), "Reading the sessions…", "the native Sessions tab, before its file is written")
 	m.click("shell/body/page/tabs/needs")
-	has(textOf(m.node("shell/body/page/tab")), "Reading what needs you…", "its own Needs you inbox")
+	has(textOf(m.node("shell/body/page/tab")), "alpha", "its own Needs you inbox")
 	lacks(textOf(m.node("shell/body/page/tab")), "q1", "not beta's")
 	m.click("shell/body/page/tabs/issues")
-	has(textOf(m.node("shell/body/page/tab")), "Reading the issues…", "the native Issues tab, before its file is written")
 	same(navOf(), { entry = ALPHA, tab = "issues", rail = 2400 }, "kept")
-	w.commands.dashboard.run(w.cx)
-	w.commands.dashboard.run(w.cx)
-	local m2 = w.mounts[DASH]
-	eq(m2.node("shell/body/page/tabs/issues").attrs["aria-selected"], "true", "the next mount on alpha's Issues")
+	local b2 = w.open(6)
+	local m2 = b2.mount
+	eq(m2.node("shell/body/page/tabs/issues").attrs["aria-selected"], "true", "the next block on alpha's Issues")
 	eq(m2.focused, "shell/body/rail/%2Fr%2Falpha", "focus on its entry")
-end, SIDEBAR)
+	same(b.saved.nav.entry, ALPHA, "this block's own save")
+end)
 
-case("a kept project that's no longer listed opens the Overview; the open preview leaves a page whose project went", function(w)
-	write(w, "dash-alpha")
+case("a kept project that's no longer listed opens the Overview; the open block leaves a page whose project went", function(w)
 	w.kv.set("dashboard", { entry = BETA, tab = "needs", rail = 3000 })
-	local m = scene(w, nil)
+	local _, m, watcher = scene(w, "dash-alpha")
 	same(rail(m)[1], "Overview *", "the Overview")
 	eq(m.node("shell/body").split.bp, 3000, "the kept rail share")
-	write(w, "dash")
-	w.advance(2000)
+	w.say(watcher, FIXTURES.dash)
 	m.click("shell/body/rail/%2Fr%2Fbeta")
 	same(rail(m)[4], "beta 1 0/? · stopped *", "on beta")
-	write(w, "dash-alpha")
-	w.advance(2000)
+	w.say(watcher, FIXTURES["dash-alpha"])
 	same(rail(m)[1], "Overview *", "back on the Overview once beta went")
-end, SIDEBAR)
+end)
 
-case("two windows keep one navigation: what one moves to, the other's next mount starts from, its open one staying put", function(w)
-	local a = scene(w, "dash")
-	local w2 = fake.world(fake.sources.packages[SIDEBAR])
-	w2.files, w2.store = w.files, w.store
-	local b = scene(w2, nil)
+case("two blocks keep one navigation: what one moves to, a block opened after starts from, the open one staying put", function(w)
+	local _, a = scene(w, "dash")
+	local b = w.open(6).mount
 	a.click("shell/body/rail/%2Fr%2Fbeta")
-	same(rail(b)[1], "Overview *", "the other window's open preview stays put")
+	same(rail(b)[1], "Overview *", "the other block stays put")
 	b.click("shell/body/rail/needs")
-	same(rail(a)[4], "beta 1 0/? · stopped *", "and this one's")
-	w2.commands.dashboard.run(w2.cx)
-	w2.commands.dashboard.run(w2.cx)
-	same(rail(w2.mounts[DASH])[2], "Needs you 2 *", "the other window's next mount: the last move")
-	w.commands.dashboard.run(w.cx)
-	w.commands.dashboard.run(w.cx)
-	same(rail(w.mounts[DASH])[2], "Needs you 2 *", "this one's too")
-end, SIDEBAR)
+	same(rail(a)[4], "beta 1 0/? · stopped *", "and this one")
+	same(rail(w.open(7).mount)[2], "Needs you 2 *", "the next block: the last move")
+end)
 
 case("narrow navigation: the head's jump menu lists every entry with its count and opens the one picked; a cancel changes nothing", function(w)
-	local m = scene(w, "dash")
+	local _, m = scene(w, "dash")
 	local jump = "shell/head/jump"
 	eq(textOf(m.node(jump)), "Overview", "it names the page")
 	m.click(jump)
@@ -221,10 +285,10 @@ case("narrow navigation: the head's jump menu lists every entry with its count a
 	m.click(jump)
 	m.pick(jump, "")
 	eq(textOf(m.node(jump)), "beta", "a cancel stays")
-end, SIDEBAR)
+end)
 
 case("the rail's divider is bound; a drag's share is kept, held between 12% and 50%", function(w)
-	local m = scene(w, "dash")
+	local _, m = scene(w, "dash")
 	local split = m.node("shell/body").split
 	same({ split.first, split.grip, split.second }, { "shell/body/rail", "shell/body/grip", "shell/body/page" }, "the three slots")
 	m.event("shell/body", "resize", "0.31")
@@ -233,13 +297,11 @@ case("the rail's divider is bound; a drag's share is kept, held between 12% and 
 	eq(decode(w.store.dashboard).rail, 5000, "at most half")
 	m.event("shell/body", "resize", "0.01")
 	eq(decode(w.store.dashboard).rail, 1200, "at least 12%")
-	w.commands.dashboard.run(w.cx)
-	w.commands.dashboard.run(w.cx)
-	eq(w.mounts[DASH].node("shell/body").split.bp, 1200, "the next mount's")
-end, SIDEBAR)
+	eq(w.open(6).mount.node("shell/body").split.bp, 1200, "the next block's")
+end)
 
 case("keys: ↑/↓, Home and End move focus along the rail; ←/→ and [ ] switch a project's tabs", function(w)
-	local m = scene(w, "dash")
+	local _, m = scene(w, "dash")
 	yes(m.press("down"), "↓ claimed in the rail")
 	eq(m.focused, "shell/body/rail/needs", "↓")
 	m.press("end")
@@ -262,103 +324,97 @@ case("keys: ↑/↓, Home and End move focus along the rail; ←/→ and [ ] swi
 	m.press("]")
 	eq(m.node("shell/body/page/tabs/sessions").attrs["aria-selected"], "true", "] wraps to the first")
 	same(decode(w.store.dashboard).tab, "sessions", "each switch kept")
-end, SIDEBAR)
+end)
 
 -- ---- presses and what's checked
 
-case("a session's row shows its tab and the preview goes; Dashboard its Overview", function(w)
-	w.tabOf[7] = 3
-	local m = scene(w, "dash")
+case("a session's row shows its tab", function(w)
+	local _, m = scene(w, "dash")
+	table.insert(w.panes, 7)
 	m.click(find(m, "asks you a1"))
-	eq(w.focused, 7, "the session's pane focused")
-	eq(w.mounts[DASH], nil, "the preview gone")
-	w.commands.dashboard.run(w.cx)
-	m = w.mounts[DASH]
-	m.click("shell/head/dashboard")
-	same(w.newBlocks[1].args, {}, "Dashboard: the Overview")
-end, SIDEBAR)
+	same(w.events[#w.events], { pane = 5, open = "roundhouse://focus/7" }, "the session's pane shown")
+end)
 
 case("an open or a retry from a model since replaced is refused, saying so, and does nothing", function(w)
-	w.tabOf[7] = 3
-	local m = scene(w, "dash")
-	write(w, "dash-quiet")
-	w.advance(2000)
-	eq(m.model.rev, 2, "a newer model handed")
-	m.spec.event({ key = "x", ev = "open", value = "1\nitem\nrun r1" }, w.cx)
-	eq(w.focused, nil, "no tab shown")
-	eq(#w.newBlocks, 0, "no dashboard opened")
-	yes(w.mounts[DASH] == m, "the preview stays")
+	local b, m, watcher = scene(w, "dash")
+	table.insert(w.panes, 7)
+	local stale = m.model.rev
+	w.say(watcher, FIXTURES["dash-quiet"])
+	eq(m.model.rev, stale + 1, "a newer model handed")
+	local events, writes = #w.events, #watcher.writes
+	b.event({ ev = "open", value = `{stale}\nitem\nrun r1` })
+	eq(#w.events, events, "no tab shown")
 	eq(w.toasts[#w.toasts].text, "That changed before your click", "said")
-	m.spec.event({ key = "x", ev = "retry", value = "1" }, w.cx)
+	b.event({ ev = "retry", value = `{stale}` })
 	eq(#w.toasts, 2, "a stale retry too")
+	eq(#watcher.writes, writes, "no retry")
 	-- the same press on the current model goes through
-	m.spec.event({ key = "x", ev = "open", value = "2\nitem\nrun r1" }, w.cx)
-	eq(w.focused, 7, "shown")
-end, SIDEBAR)
+	b.event({ ev = "open", value = `{m.model.rev}\nitem\nrun r1` })
+	same(w.events[#w.events], { pane = 5, open = "roundhouse://focus/7" }, "shown")
+end)
 
-case("an open naming what the file no longer lists says so; a nav naming nothing listed isn't kept; malformed events do nothing", function(w)
-	local m = scene(w, "dash")
+case("an open naming what the answer no longer lists says so; a nav naming nothing listed isn't kept; malformed events do nothing", function(w)
+	local b, m, watcher = scene(w, "dash")
 	m.click("shell/body/rail/%2Fr%2Fbeta")
-	local kept, at = w.store.dashboard, m.model.rev -- the move hands a new model: beta's Sessions tab
-	-- beta leaves the file before the next read hands the preview a new model
-	write(w, "dash-alpha")
-	m.spec.event({ key = "x", ev = "open", value = `{at}\nproject\n/r/beta` }, w.cx)
+	local kept = w.store.dashboard
+	w.say(watcher, FIXTURES["dash-alpha"]) -- beta leaves the answer
+	local at = m.model.rev
+	b.event({ ev = "open", value = `{at}\nproject\n/r/beta` })
 	eq(w.toasts[#w.toasts].text, "That project is no longer listed", "a project gone")
-	m.spec.event({ key = "x", ev = "open", value = `{at}\nitem\nask /r/beta#q1` }, w.cx)
+	b.event({ ev = "open", value = `{at}\nitem\nask /r/beta#q1` })
 	eq(w.toasts[#w.toasts].text, "That item is no longer listed", "an item gone")
 	eq(#w.newBlocks, 0, "nothing opened")
-	m.spec.event({ key = "x", ev = "nav", value = "2400\nneeds\n/r/beta" }, w.cx)
-	m.spec.event({ key = "x", ev = "nav", value = "2400\nneeds\n/etc" }, w.cx)
+	kept = w.store.dashboard
+	b.event({ ev = "nav", value = "2400\nneeds\n/r/beta" })
+	b.event({ ev = "nav", value = "2400\nneeds\n/etc" })
 	eq(w.store.dashboard, kept, "neither kept")
+	local calls, events = #w.calls, #w.events
 	for _, ev in { { ev = "open", value = "1\nctl\nstop /r/alpha" }, { ev = "open", value = "nope" }, { ev = "run", value = "rm -rf /" }, { ev = "nav", value = "x\ny" }, { ev = "open" } } do
-		m.spec.event({ key = "x", ev = ev.ev, value = ev.value }, w.cx)
+		b.event(ev)
 	end
-	eq(#w.newBlocks + #w.events, 0, "nothing acted on")
+	eq(#w.newBlocks + #w.events - events, 0, "nothing acted on")
+	eq(#w.calls, calls, "no process started")
 	eq(w.store.dashboard, kept, "nothing kept")
-end, SIDEBAR)
+end)
 
 -- ---- states
 
-case("with no file the preview is offline with Retry and Open the dashboard; Retry reads again, and with nothing open says how to start it", function(w)
-	local m = scene(w, nil)
+case("with no answer the block is offline with Retry, which asks the watcher again", function(w)
+	local _, m, watcher = scene(w)
 	has(m.text(), "not connected", "the badge")
 	has(m.text(), "Roundhouse isn't connected", "the offline state")
+	local writes = #watcher.writes
 	m.click(find(m, "Retry"))
-	eq(w.toasts[#w.toasts].text, "Roundhouse's dashboard isn't open", "said")
-	eq(#w.newBlocks, 0, "Retry opens nothing")
-	write(w, "dash")
-	m.click(find(m, "Retry"))
-	has(m.text(), "alpha", "read again at once")
+	eq(#watcher.writes, writes + 1, "the watcher asked at once")
+	w.say(watcher, FIXTURES.dash)
+	has(m.text(), "alpha", "the answer drawn")
 	lacks(m.text(), "isn't connected", "online")
-	eq(#w.toasts, 1, "a live answer needs nothing more")
-end, SIDEBAR)
+end)
 
-case("a stale file draws its last answer under a banner with its age and Retry, which hands an open dashboard its own retry", function(w)
-	write(w, "dash", 120)
-	local m = scene(w, nil)
+case("a silent watcher leaves its last answer under a banner with its age and Retry, which asks again; a new answer clears it", function(w)
+	local _, m, watcher = scene(w, "dash")
+	w.advance(120000)
 	has(m.text(), "not updated for 2 min", "the badge")
 	has(textOf(m.node("shell/banner")), "Roundhouse hasn't updated this for 2 min Retry", "the banner")
 	has(m.text(), "alpha", "its last answer still drawn")
-	w.panes = { 5 }
+	local writes = #watcher.writes
 	m.click("shell/banner/retry")
-	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "retry" } }, "the dashboard's own retry")
-	write(w, "dash")
-	w.advance(2000)
+	yes(#watcher.writes > writes, "the watcher asked again")
+	w.say(watcher, FIXTURES.dash)
 	eq(m.node("shell/banner"), nil, "the banner gone once it's live")
-end, SIDEBAR)
+end)
 
 case("the tower's own failure shows as an error banner over its kept answer; no project listed is an empty state", function(w)
-	local m = scene(w, "dash-down")
+	local _, m, watcher = scene(w, "dash-down")
 	eq(m.node("shell/banner").attrs["data-tone"], "error", "an error banner")
 	has(textOf(m.node("shell/banner")), "roundhouse tower --watch exited 1", "its error")
 	has(m.text(), "alpha", "its kept answer")
-	write(w, "dash-empty")
-	w.advance(2000)
+	w.say(watcher, FIXTURES["dash-empty"])
 	has(m.text(), "No projects yet Add a checkout to start building its kata issues. Add project Settings", "the empty state")
 	eq(m.node("shell/body"), nil, "no rail or page")
 	m.click(find(m, "Add project"))
 	eq(m.node("shell/body/rail/add").attrs["aria-current"], "page", "its Add project opens that page, with the rail")
-end, SIDEBAR)
+end)
 
 -- ---- bounds
 
@@ -370,34 +426,7 @@ case("a large answer's shell stays within its bounds and draws, saying how many 
 		yes(#p.sessions <= LIMITS.sessions, "sessions within their bound")
 		eq(#p.sessions + p.more, 10, `{p.dir}'s sessions shown or counted`)
 	end
-	local m = scene(w, "dash-big")
+	local _, m = scene(w, "dash-big")
 	has(m.text(), `{s.more.projects} more projects in the dashboard`, "the projects left out")
 	eq(#m.node("shell/body/rail").children, 4 + #s.projects, "a rail entry per project shown, and Add project and Settings")
-end, SIDEBAR)
-
-case("a file past the read bound, or torn, reads as not connected", function(w)
-	w.files[FILE] = encode({ at = fake.EPOCH, shell = decode(FIXTURES.dash).shell, pad = string.rep("x", LIMITS.read) })
-	local m = scene(w, nil)
-	has(m.text(), "Roundhouse isn't connected", "a file past the bound")
-	w.files[FILE] = "{ torn"
-	w.advance(2000)
-	has(m.text(), "Roundhouse isn't connected", "a torn file")
-end, SIDEBAR)
-
--- ---- roundhouse's side
-
-case("the host half writes the preview's shell beside the sidebar's on each answer, and again on each backstop", function(w)
-	w.respond(function(call)
-		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
-	end)
-	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
-	w.load("host")
-	w.flush()
-	local watcher = w.children[1]
-	local answer = decode(FIXTURES["dash-answer"]).shell
-	w.say(watcher, FIXTURES["dash-answer"])
-	same(decode(w.files[FILE]).shell, answer, "the answer's shell")
-	eq(decode(w.files[FILE]).at, fake.EPOCH, "written now")
-	w.advance(10000)
-	eq(decode(w.files[FILE]).at, fake.EPOCH + 10, "written again by the backstop")
 end)

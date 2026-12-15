@@ -1568,13 +1568,11 @@ function M.world(sources: any)
 				end
 				return out
 			end,
-			-- recorded in w.events; a UI block's def.event hears it, then renders
+			-- recorded in w.events. Real Tern 0.9.55 drops a session event for a block whose manifest names a `ui` (it never
+			-- reaches def.event), so nothing is delivered here either: roundhouse's windows use the host's file inbox
+			-- (<data>/inbox, polled by host/dashboard.luau) instead.
 			event = function(_self: any, pane: number, ev: any)
 				table.insert(w.events, { pane = pane, ev = ev })
-				local b = w.blocks[pane]
-				if b and b.mount then
-					b.event(ev)
-				end
 			end,
 			pane = function(_self: any, pane: number): any?
 				if table.find(w.panes, pane) then
@@ -1741,12 +1739,28 @@ function M.world(sources: any)
 				end
 				return w.paths[path] ~= nil
 			end,
+			-- w.paths lists a folder a case declared; else the names of w.files directly under it (a folder tern.fs.write
+			-- made), sorted as Tern sorts them; a folder with none raises, as a missing one does
 			list = function(path: string): { string }
 				local entries = w.paths[path]
-				if not entries then
+				if entries then
+					return table.clone(entries)
+				end
+				local out = {}
+				for p in w.files do
+					local name = if string.sub(p, 1, #path + 1) == path .. "/" then string.sub(p, #path + 2) else nil
+					if name and not string.find(name, "/", 1, true) then
+						table.insert(out, name)
+					end
+				end
+				if #out == 0 then
 					error(`No such file or directory: {path}`, 2)
 				end
-				return table.clone(entries)
+				table.sort(out)
+				return out
+			end,
+			remove = function(path: string)
+				w.files[path] = nil
 			end,
 			mkdir = function(path: string)
 				table.insert(w.dirs, path)
@@ -1769,6 +1783,14 @@ function M.world(sources: any)
 					error("Permission denied (os error 13)", 2)
 				end
 				w.files[path] = text
+				-- a request a window files in roundhouse's inbox for an open block is the window's event for it: recorded in
+				-- w.events as a session event is ({ pane, ev }); the host's poll is what delivers it
+				if string.match(path, "/inbox/[^/]+%.json$") then
+					local ok, req = pcall(jsonDecode, text)
+					if ok and type(req) == "table" then
+						table.insert(w.events, { pane = req.pane, ev = req.ev })
+					end
+				end
 			end,
 		}, "tern.fs"),
 		runtime = setmetatable({}, { -- read at each call: a case sets w.os before it loads the host
@@ -1891,11 +1913,13 @@ function M.world(sources: any)
 			if uiName then
 				local model = def.model(b.state, b.cx)
 				local json = jsonEncode(model)
-				local m = b.mount
+				-- the mount's own focus settles (and its events render) before mountEntry returns: that render finds the mount
+				local m = b.mount or (if b.mounting then w.mounts[`pane-{pane}`] else nil)
 				if not m then
+					b.mounting, last = true, json
 					mountEntry(`pane-{pane}`, { slot = "pane.body", ui = uiName, model = model, event = b.onEvent })
+					b.mounting = nil
 					b.mount = w.mounts[`pane-{pane}`]
-					last = json
 				elseif json ~= last then
 					last = json
 					m.model = model

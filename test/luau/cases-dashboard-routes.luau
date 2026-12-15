@@ -1,92 +1,37 @@
 --!strict
--- The dashboard preview's entry points while preview mode is on (ROUNDHOUSE_PREVIEW=1): the sidebar's and the popover's
--- presses, the preview's own presses on a project or an item with no tab, and roundhouse's window half (its palette
--- commands, the status-line segment's command, roundhouse://issue) handing its argument over in preview-go.json, which
--- the sidebar package's window half reads (goTick) and opens the preview on (goTo, dashboard.luau's follow): the right
--- project, tab, row or strip; what's gone said so; another window's or an old handoff ignored, none replayed at load;
--- and with preview mode off, nothing changes. FIXTURES `route` is a real towerView answer
--- (cases-dashboard-routes.fixtures.js).
+-- The entry points of the `roundhouse.loops` block's dashboard: roundhouse's own window half (its palette commands, the
+-- status-line segment's command, roundhouse://issue links and Find…, in one world with its host half and the block) and the
+-- sidebar package's window (its rows and the popover's, a world of their own sharing roundhouse's data folder and kv). Each
+-- opens a block with args when none is open, else hands the open one an `action` event (cx.session:event); the block turns
+-- either into its dashboard's go: the right project, tab, row or strip, what's gone said so. FIXTURES `route` is a real
+-- towerView answer (cases-dashboard-routes.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.has
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
 local SIDEBAR = "roundhouse-sidebar"
-local DATA = "/state/plugin-data/roundhouse/"
-local GO = DATA .. "preview-go.json"
-local DASH = "roundhouse-dashboard"
-local TOOL = "/roundhouse/bin/roundhouse"
 local ALPHA, BETA = "/r/alpha", "/r/beta"
 local A = "%2Fr%2Falpha"
 local RAIL = "shell/body/rail/"
 local BQ1 = "ask /r/beta#q1"
+local BLOCK = "roundhouse.loops"
 
--- The files as roundhouse's host half writes them, from the `route` answer.
-local function write(w: any)
-	local f = decode(FIXTURES.route).files
-	for name, doc in f do
-		if name == "sidebar.json" or name == "shell.json" then
-			doc.at = fake.EPOCH + w.now // 1000
-		end
-		w.files[DATA .. name] = encode(doc)
-	end
-end
-
--- The sidebar package's window half in preview mode with the files written, the sidebar shown (its mount), a dashboard
--- block open in pane 5 when `open`; `roundhouse issue <id> --json` answered.
-local function scene(w: any, open: boolean?): any
-	write(w)
-	w.paths[TOOL] = {}
+-- roundhouse's host and window halves in one world, alpha and beta listed, the watcher's answer `fixture` drawn; no block
+-- open. `roundhouse issue <id> --json` and the forms' reads answered.
+local function scene(w: any, fixture: string): any
+	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
 	w.respond(function(call)
-		return if call.argv[3] == "issue" then { stdout = encode({ id = call.argv[4], title = "Port the rows", status = "building", labels = {}, comments = {}, attachments = {}, body = "" }) } else nil
+		if call.argv[3] == "issue" then
+			return { stdout = encode({ id = call.argv[4], title = "Port the rows", status = "building", labels = {}, comments = {}, attachments = {}, body = "" }) }
+		end
+		return if table.find(call.argv, "candidates") or table.find(call.argv, "config") or table.find(call.argv, "--pause") then { status = 0, stdout = "{}" } else nil
 	end)
-	if open then
-		w.panes = { 5 }
-	end
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("entries", true)
-	w.kv.set("indicator", false)
-	w.kv.set("shown", true)
+	w.load("host")
 	w.load("window")
 	w.flush()
-	return w.mounts.roundhouse
-end
-
--- The sidebar's row button whose text holds want, in the part of its key `section` names when given (the popover's
--- "projects/", "needs/"; the panel's "/session ", its sessions' rows).
-local function row(m: any, want: string, section: string?): string
-	local found = nil
-	local function text(n: any): string
-		local parts = { n.text }
-		for _, c in n.children do
-			table.insert(parts, text(c))
-		end
-		return table.concat(parts, " ")
-	end
-	local function walk(n: any)
-		if not found and n.classes == "rhs-go" and string.find(text(n), want, 1, true) and (not section or string.find(n.key, section, 1, true)) then
-			found = n.key
-		end
-		for _, c in n.children do
-			walk(c)
-		end
-	end
-	walk(m.node(""))
-	return assert(found, `no row holds {want}`)
-end
-
--- The status bar's popover, opened (the sidebar panel lists no projects: their rows are the popover's).
-local function popover(w: any): any
-	if not w.mounts["roundhouse-indicator"] then
-		w.kv.set("indicator", true)
-		w.advance(2000)
-	end
-	w.mounts["roundhouse-indicator"].click("ind")
-	return w.mounts["roundhouse-popover"]
-end
-
--- roundhouse's window half hands args over, as toPreview writes it, written `ago` seconds before now in window `key`.
-local function handoff(w: any, id: string, args: { string }, key: string?, ago: number?)
-	w.files[GO] = encode({ id = id, window = key or "", at = fake.EPOCH + w.now // 1000 - (ago or 0), args = args })
+	local watcher = w.children[1]
+	w.say(watcher, FIXTURES[fixture])
+	return watcher
 end
 
 local function current(m: any): string?
@@ -96,21 +41,6 @@ local function current(m: any): string?
 		end
 	end
 	return nil
-end
-
--- The sidebar's control button act on alpha's project row.
-local function ctl(m: any, act: string): string
-	local found = nil
-	local function walk(n: any)
-		if not found and string.find(n.classes or "", "rhs-ctl", 1, true) and string.match(n.key, "/" .. act .. "$") and string.find(n.attrs["aria-label"] or "", "alpha", 1, true) then
-			found = n.key
-		end
-		for _, c in n.children do
-			walk(c)
-		end
-	end
-	walk(m.node(""))
-	return assert(found, `no {act} control`)
 end
 
 local function tab(m: any): string?
@@ -130,316 +60,323 @@ local function opened(w: any): { string }
 	return out
 end
 
--- ---- the sidebar and the popover
-
-case("a sidebar press on a project opens the preview on its page, not the dashboard block; the kept navigation follows", function(w)
-	scene(w)
-	local m = popover(w)
-	m.click(row(m, "alpha", "projects/"))
-	local d = w.mounts[DASH]
-	yes(d, "the preview mounted")
-	eq(d.slot, "overlay.modal", "in its slot")
-	eq(current(d), A, "alpha's page")
-	eq(tab(d), "sessions", "on its first tab")
-	same(opened(w), {}, "no block opened")
-	eq(#w.events, 0, "nothing handed to a block")
-	eq(decode(w.store.dashboard).entry, ALPHA, "kept for the next mount")
-	eq(d.focused, "shell/body/rail/" .. A, "focus on its rail entry")
-end, SIDEBAR)
-
-case("a session with no tab open opens the preview on its project's Sessions tab, it selected and its inspector open; one with a tab shows the tab", function(w)
-	local m = scene(w)
-	m.click(row(m, "c1", "/session "))
-	local d = w.mounts[DASH]
-	eq(current(d), A, "alpha")
-	eq(tab(d), "sessions", "Sessions")
-	eq(d.node("shell/body/page/tab/sessions/body/list/running/run r1").attrs["aria-selected"], "true", "r1 selected")
-	yes(d.node("shell/body/page/tab/sessions/body/sheet/session"), "its inspector open")
-	w.dismiss(DASH)
-	w.tabOf[7] = 1
-	m.click(row(m, "c1", "/session "))
-	eq(w.focused, 7, "its tab shown")
-	eq(w.mounts[DASH], nil, "no preview")
-end, SIDEBAR)
-
-case("a Needs you row in the popover opens the preview's Needs you with it selected; the popover ends", function(w)
-	write(w)
-	w.paths[TOOL] = {}
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("entries", true)
-	w.load("window")
+-- Runs an entry point twice, each time checked by check(mount, how): with no block open (a block opens with the args the
+-- window gave: the first answer is in, so the block's init acts on them once its timer runs), then, moved away to Needs
+-- you, with the block open in pane 5 (it hears an action event in that pane and no second block opens).
+local function both(w: any, run: () -> (), check: (any, string) -> ())
+	local was = #w.newBlocks
+	run()
+	eq(#w.newBlocks, was + 1, "a block opened")
+	eq(w.newBlocks[#w.newBlocks].kind, BLOCK, "the loops block")
+	local b = w.open(5, w.newBlocks[#w.newBlocks].args)
+	w.tabOf[5] = 1
 	w.flush()
-	w.mounts["roundhouse-indicator"].click("ind")
-	local pop = w.mounts["roundhouse-popover"]
-	yes(pop, "the popover")
-	pop.click(row(pop, "q1", "needs/"))
-	eq(w.mounts["roundhouse-popover"], nil, "the popover ended")
-	local d = w.mounts[DASH]
-	eq(current(d), "needs", "Needs you")
-	eq(d.node("shell/body/page/inbox/body/list/g %2Fr%2Fbeta/" .. (string.gsub(BQ1, "/", "%%2F"))).attrs["aria-selected"], "true", "q1 selected")
-end, SIDEBAR)
+	check(b.mount, "new block")
+	b.mount.click(RAIL .. "needs")
+	local events = #w.events
+	run()
+	eq(#w.newBlocks, was + 1, "no second block")
+	eq(w.events[events + 1].pane, 5, "the open block's pane")
+	eq(w.events[events + 1].ev.ev, "action", "an action event")
+	w.advance(300) -- the host's inbox poll applies it
+	check(b.mount, "open block")
+	w.close(5)
+end
 
-case("the popover's Stop opens the preview on its project with Stop's strip open and focused, sending nothing; its Pause is handed over as the preview's button does", function(w)
-	write(w)
-	w.paths[TOOL] = {}
-	w.panes = { 5 }
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("entries", true)
-	w.load("window")
+-- ---- roundhouse's window half
+
+case("Open overview, the status segment's command and Go to project: the Overview, and the project the focused pane's folder is in, a worktree's too", function(w)
+	scene(w, "route")
+	yes(w.status({ cwd = "/r/alpha/.worktrees/c1" }), "the status-line segment in a worktree")
+	both(w, function()
+		w.commands.loops.run(w.cx)
+	end, function(m, how)
+		eq(current(m), "overview", `{how}: the Overview`)
+	end)
+	w.paneInfo[3] = { pane = 3, cwd = "/r/alpha/.worktrees/c1" }
+	both(w, function()
+		w.focused = 3
+		w.commands["open-project"].run(w.cx)
+	end, function(m, how)
+		eq(current(m), A, `{how}: alpha's page`)
+		eq(tab(m), "sessions", `{how}: its first tab`)
+	end)
+end)
+
+case("Go to project from a folder in no project says so and moves nothing; a pane with no folder says so at once", function(w)
+	scene(w, "route")
+	w.paneInfo[3] = { pane = 3, cwd = "/elsewhere" }
+	w.focused = 3
+	w.commands["open-project"].run(w.cx)
+	local b = w.open(5, w.newBlocks[1].args)
 	w.flush()
-	w.mounts["roundhouse-indicator"].click("ind")
-	w.mounts["roundhouse-popover"].click(ctl(w.mounts["roundhouse-popover"], "stop"))
-	local d = w.mounts[DASH]
-	eq(current(d), A, "alpha's page")
-	local strip = "shell/body/page/controls/confirm"
-	yes(d.node(strip), "Stop's strip")
-	eq(string.sub(d.focused or "", 1, #strip), strip, "focus in it")
-	eq(#w.events, 0, "nothing handed")
-	w.dismiss(DASH)
-	w.mounts["roundhouse-indicator"].click("ind")
-	w.mounts["roundhouse-popover"].click(ctl(w.mounts["roundhouse-popover"], "pause"))
-	same(decode(w.events[1].ev.value), { kind = "ctl", dir = ALPHA, act = "pause" }, "Pause handed to the open dashboard")
-	eq(w.events[1].pane, 5, "pane 5")
-	eq(current(w.mounts[DASH]), A, "its page shown")
-end, SIDEBAR)
+	eq(w.toasts[#w.toasts].text, "No Roundhouse project here", "said")
+	eq(current(b.mount), "overview", "still the Overview")
+	w.paneInfo[4] = { pane = 4 }
+	w.focused = 4
+	w.commands["open-project"].run(w.cx)
+	eq(w.toasts[#w.toasts].text, "The focused pane has no working directory", "said")
+	eq(#w.newBlocks, 1, "no block")
+end)
 
-case("a handoff in this window opens the preview on the issue it names, from a worktree's path: its Issues tab, it selected, its sheet open and its detail read", function(w)
-	scene(w)
-	handoff(w, "1", { "issue", "/r/alpha/.worktrees/c1/src", "c1" })
-	w.advance(250)
-	local d = w.mounts[DASH]
-	yes(d, "the preview")
-	eq(current(d), A, "alpha")
-	eq(tab(d), "issues", "its Issues tab")
-	eq(d.node("shell/body/page/tab/issues/body/list/c1").attrs["aria-selected"], "true", "c1 selected")
-	yes(d.node("shell/body/page/tab/issues/body/sheet"), "its sheet")
+case("Add project… and Settings open their pages, the block asking for what each reads; Stop all opens the Overview with its strip", function(w)
+	scene(w, "route")
+	both(w, function()
+		w.commands.add.run(w.cx)
+	end, function(m, how)
+		eq(current(m), "add", `{how}: Add project`)
+	end)
+	yes(#w.callsWith("candidates") >= 2, "its choices asked")
+	both(w, function()
+		w.commands.settings.run(w.cx)
+	end, function(m, how)
+		eq(current(m), "settings", `{how}: Settings`)
+	end)
+	yes(#w.callsWith("config") >= 2, "its page read")
+	both(w, function()
+		w.commands["stop-all"].run(w.cx)
+	end, function(m, how)
+		eq(current(m), "overview", `{how}: the Overview`)
+		yes(m.node("shell/body/page/all/confirm"), `{how}: Stop all's strip`)
+	end)
+end)
+
+case("a roundhouse://issue link (a lens row's) opens the project's Issues tab with the issue selected, its sheet open and its detail read; one no longer listed says so", function(w)
+	scene(w, "route")
+	both(w, function()
+		same(w.link({ url = "roundhouse://issue/%2Fr%2Falpha%2F.worktrees%2Fc1%2Fsrc/c1", pane = 3 }, w.cx), { handled = true }, "the link claimed")
+	end, function(m, how)
+		eq(current(m), A, `{how}: alpha`)
+		eq(tab(m), "issues", `{how}: its Issues tab`)
+		eq(m.node("shell/body/page/tab/issues/body/list/c1").attrs["aria-selected"], "true", `{how}: c1 selected`)
+		yes(m.node("shell/body/page/tab/issues/body/sheet"), `{how}: its sheet`)
+	end)
 	local read = false
 	for _, c in w.calls do
 		read = read or (c.argv[3] == "issue" and c.argv[4] == "c1" and c.argv[5] == "--json")
 	end
 	yes(read, "its detail read")
-	-- the same handoff again moves nothing; a new one moves the open preview
-	w.advance(1000)
-	handoff(w, "2", { "back" })
-	w.advance(250)
-	eq(current(w.mounts[DASH]), "overview", "the Overview")
-end, SIDEBAR)
-
-case("what's gone says so: an issue no longer listed opens its tab without it, a path in no project opens nothing", function(w)
-	scene(w)
-	handoff(w, "1", { "issue", ALPHA, "zz" })
-	w.advance(250)
+	w.link({ url = "roundhouse://issue/%2Fr%2Falpha/zz", pane = 3 }, w.cx)
+	local b = w.open(5, w.newBlocks[#w.newBlocks].args)
+	w.flush()
 	eq(w.toasts[#w.toasts].text, "That issue is no longer listed", "said")
-	eq(tab(w.mounts[DASH]), "issues", "its tab still")
-	w.dismiss(DASH)
-	handoff(w, "2", { "project", "/elsewhere" })
-	w.advance(250)
-	eq(w.toasts[#w.toasts].text, "No Roundhouse project here", "said")
-	eq(w.mounts[DASH], nil, "nothing opened")
-end, SIDEBAR)
-
-case("another window's handoff, an old one and the one there at load are never acted on", function(w)
-	write(w)
-	handoff(w, "0", { "project", ALPHA })
-	w.paths[TOOL] = {}
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("entries", true)
-	w.kv.set("indicator", false)
-	w.load("window")
-	w.advance(1000)
-	eq(w.mounts[DASH], nil, "the one at load: not replayed")
-	handoff(w, "1", { "project", ALPHA }, "w2")
-	w.advance(500)
-	eq(w.mounts[DASH], nil, "another window's")
-	handoff(w, "2", { "project", ALPHA }, "", 60)
-	w.advance(500)
-	eq(w.mounts[DASH], nil, "a minute old")
-	w.windowKey = "w2"
-	handoff(w, "3", { "project", ALPHA }, "w2")
-	w.advance(250)
-	eq(current(w.mounts[DASH]), A, "this window's (w2) opens")
-end, SIDEBAR)
-
-case("Stop all opens the Overview with its strip; Start all and a loop's Pause are handed to the open dashboard; Add project and Settings open their pages, asking what they read", function(w)
-	scene(w, true)
-	handoff(w, "1", { "all", "stop-all" })
-	w.advance(250)
-	local d = w.mounts[DASH]
-	eq(current(d), "overview", "the Overview")
-	yes(d.node("shell/body/page/all/confirm"), "Stop all's strip")
-	eq(#w.events, 0, "nothing handed")
-	handoff(w, "2", { "all", "start" })
-	w.advance(250)
-	same(decode(w.events[1].ev.value), { kind = "all", act = "start" }, "Start all handed over")
-	eq(d.node("shell/body/page/all/confirm"), nil, "the strip went with the move")
-	w.advance(11000)
-	handoff(w, "3", { "add" })
-	w.advance(250)
-	eq(current(d), "add", "Add project")
-	same(decode(w.events[#w.events].ev.value), { kind = "proj", op = "candidates" }, "its choices asked")
-	handoff(w, "4", { "settings" })
-	w.advance(250)
-	eq(current(d), "settings", "Settings")
-	same(decode(w.events[#w.events].ev.value), { kind = "pref", op = "read", page = "global" }, "its page read")
-end, SIDEBAR)
-
-case("with preview mode off a sidebar press opens the dashboard block, as before, and a handoff file is never read", function(w)
-	write(w)
-	w.kv.set("indicator", false)
-	w.kv.set("shown", true)
-	w.load("window")
-	w.flush()
-	local m = w.mounts.roundhouse
-	handoff(w, "1", { "project", ALPHA })
-	w.advance(2000)
-	eq(w.mounts[DASH], nil, "no preview")
-	m = popover(w)
-	m.click(row(m, "alpha", "projects/"))
-	same(opened(w), { "roundhouse.loops" }, "the block")
-	same(w.newBlocks[1].args, { "project", ALPHA }, "on alpha")
-end, SIDEBAR)
-
-case("in preview mode with its switch off the entry points open the block, as before; the switch turns them over to the preview, and its file tells roundhouse's window half", function(w)
-	write(w)
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.kv.set("shown", true)
-	w.load("window")
-	w.flush()
-	eq(w.files["/state/plugin-data/roundhouse-sidebar/entries"], "0", "off, said to roundhouse")
-	local m = w.mounts.roundhouse
-	handoff(w, "1", { "project", ALPHA })
-	w.advance(500)
-	eq(w.mounts[DASH], nil, "a handoff isn't taken")
-	m = popover(w)
-	m.click(row(m, "alpha", "projects/"))
-	same(opened(w), { "roundhouse.loops" }, "the block")
-	yes(w.commands["preview-entries"].available(), "the switch, offered in preview mode")
-	w.commands["preview-entries"].run(w.cx)
-	eq(w.files["/state/plugin-data/roundhouse-sidebar/entries"], "1", "on, said to roundhouse")
-	m = popover(w)
-	m.click(row(m, "alpha", "projects/"))
-	eq(current(w.mounts[DASH]), A, "now the preview, on alpha")
-	same(opened(w), { "roundhouse.loops" }, "no other block")
-end, SIDEBAR)
-
-case("roundhouse's window half opens the block while the preview doesn't take its entry points", function(w)
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.files["/state/plugin-data/roundhouse-sidebar/entries"] = "0"
-	w.load("window")
-	w.flush()
-	w.commands.loops.run(w.cx)
-	same(opened(w), { "roundhouse.loops" }, "the block")
-	eq(w.files["/state/plugin-data/roundhouse/preview-go.json"], nil, "nothing handed over")
+	eq(tab(b.mount), "issues", "its tab still")
 end)
 
-case("long folders: every page draws within Tern's 128-byte UI keys (the Overview, Needs you grouped by project, each project tab) and an entry point still finds its row", function(w)
-	local f = decode(FIXTURES["route-long"])
-	for name, doc in f.files do
-		if name == "sidebar.json" or name == "shell.json" then
-			doc.at = fake.EPOCH + w.now // 1000
+case("Find… opens a project's page, an issue's Issues tab with it selected", function(w)
+	scene(w, "route")
+	local function pick(label: string)
+		w.commands.find.run(w.cx)
+		local p = w.picks[#w.picks]
+		local item = nil
+		for _, it in p.opts.items do
+			if string.find(it.label, label, 1, true) then
+				item = it
+			end
 		end
-		w.files[DATA .. name] = encode(doc)
+		p.cb(assert(item, `Find… lists {label}`), nil, w.cx)
 	end
-	w.paths[TOOL] = {}
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("indicator", false)
-	w.kv.set("entries", true)
-	w.load("window")
+	both(w, function()
+		pick("u1")
+	end, function(m, how)
+		eq(current(m), A, `{how}: alpha`)
+		eq(tab(m), "issues", `{how}: Issues`)
+		eq(m.node("shell/body/page/tab/issues/body/list/u1").attrs["aria-selected"], "true", `{how}: u1 selected`)
+	end)
+end)
+
+-- ---- the sidebar package's presses
+
+-- The sidebar package's window in a world of its own, over roundhouse's data folder and kv (the host half writes the
+-- sidebar's file there), its sidebar shown, and roundhouse's world for what its presses hand on.
+local function sidebar(w: any): any
+	local side = fake.world(fake.sources.packages[SIDEBAR])
+	side.files, side.store = w.files, w.store
+	side.kv.set("indicator", true)
+	side.kv.set("shown", true)
+	side.load("window")
+	side.flush()
+	return side
+end
+
+-- The sidebar's row button whose text holds want, in its section (projects, sessions or needs) when named.
+local function row(m: any, want: string, section: string?): string
+	local found = nil
+	local function text(n: any): string
+		local parts = { n.text }
+		for _, c in n.children do
+			table.insert(parts, text(c))
+		end
+		return table.concat(parts, " ")
+	end
+	local function walk(n: any)
+		if not found and n.classes == "rhs-go" and string.find(text(n), want, 1, true) and (not section or string.find(n.key, section .. "/", 1, true)) then
+			found = n.key
+		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(m.node(""))
+	return assert(found, `no row holds {want}`)
+end
+
+-- A control button of the popover on alpha's project row.
+local function ctl(m: any, act: string): string
+	local found = nil
+	local function walk(n: any)
+		if not found and string.find(n.classes or "", "rhs-ctl", 1, true) and string.match(n.key, "/" .. act .. "$") and string.find(n.attrs["aria-label"] or "", "alpha", 1, true) then
+			found = n.key
+		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(m.node(""))
+	return assert(found, `no {act} control`)
+end
+
+case("a sidebar press on a project opens a block on its page with the args it gives, or tells the open block; its row and a Needs you row likewise", function(w)
+	scene(w, "route")
+	local side = sidebar(w)
+	local m = side.mounts.roundhouse
+	m.click(row(m, "alpha", "projects"))
+	same(opened(side), { BLOCK }, "no block open: one opens")
+	same(side.newBlocks[1].args, { "project", ALPHA }, "on alpha")
+	local b = w.open(5, side.newBlocks[1].args)
 	w.flush()
-	local a = f.answer.shell.projects[1].dir
-	handoff(w, "1", { "item", f.answer.shell.needs[1].id })
-	w.advance(250)
-	local d = w.mounts[DASH]
+	eq(current(b.mount), A, "alpha's page")
+	eq(tab(b.mount), "sessions", "on its first tab")
+	eq(b.mount.focused, RAIL .. A, "focus on its rail entry")
+	eq(decode(w.store.dashboard).entry, ALPHA, "kept for the next block")
+	-- the block open: the press is an event for it, and the block moves
+	side.panes, side.tabOf[5] = { 5 }, 1
+	m.click(row(m, "beta", "projects"))
+	same(side.events[1], { pane = 5, ev = { ev = "action", act = "project", value = BETA } }, "handed to the open block")
+	b.event(side.events[1].ev)
+	eq(current(b.mount), "%2Fr%2Fbeta", "beta's page")
+	m.click(row(m, "q1", "needs"))
+	b.event(side.events[2].ev)
+	eq(current(b.mount), "needs", "Needs you")
+	eq(b.mount.node("shell/body/page/inbox/body/list/g %2Fr%2Fbeta/" .. (string.gsub(BQ1, "/", "%%2F"))).attrs["aria-selected"], "true", "q1 selected")
+end)
+
+case("a session with no tab open opens its project's Sessions tab, it selected and its inspector open; one with a tab shows the tab, handing the block nothing", function(w)
+	scene(w, "route")
+	local side = sidebar(w)
+	local m = side.mounts.roundhouse
+	m.click(row(m, "c1", "sessions"))
+	same(side.newBlocks[1].args[1], "item", "an item")
+	local b = w.open(5, side.newBlocks[1].args)
+	w.flush()
+	eq(current(b.mount), A, "alpha")
+	eq(tab(b.mount), "sessions", "Sessions")
+	eq(b.mount.node("shell/body/page/tab/sessions/body/list/running/run r1").attrs["aria-selected"], "true", "r1 selected")
+	yes(b.mount.node("shell/body/page/tab/sessions/body/sheet/session"), "its inspector open")
+	side.tabOf[7] = 1
+	local blocks, events = #side.newBlocks, #side.events
+	m.click(row(m, "c1", "sessions"))
+	eq(side.focused, 7, "its tab shown")
+	eq(#side.newBlocks + #side.events, blocks + events, "no block opened or told")
+end)
+
+case("the popover's Stop opens the block on its project with Stop's strip open and focused, sending nothing; its Pause runs as the block's button does", function(w)
+	scene(w, "route")
+	local side = sidebar(w)
+	side.mounts["roundhouse-indicator"].click("ind")
+	local pop = side.mounts["roundhouse-popover"]
+	pop.click(ctl(pop, "stop"))
+	same(side.newBlocks[1].args, { "ctl", "stop", ALPHA }, "the args")
+	local calls = #w.calls
+	local b = w.open(5, side.newBlocks[1].args)
+	w.flush()
+	eq(current(b.mount), A, "alpha's page")
+	local strip = "shell/body/page/controls/confirm"
+	yes(b.mount.node(strip), "Stop's strip")
+	eq(string.sub(b.mount.focused or "", 1, #strip), strip, "focus in it")
+	eq(#w.calls, calls, "nothing run")
+	-- Pause: the open block hears it as an event and asks the loop, checking what the answer offers
+	side.panes, side.tabOf[5] = { 5 }, 1
+	side.mounts["roundhouse-indicator"].click("ind")
+	pop = side.mounts["roundhouse-popover"]
+	pop.click(ctl(pop, "pause"))
+	same(side.events[1], { pane = 5, ev = { ev = "action", act = "ctl", value = `pause {ALPHA}` } }, "handed to the open block")
+	b.event(side.events[1].ev)
+	eq(#w.callsWith("--pause"), 1, "the loop asked to pause")
+	eq(current(b.mount), A, "its page shown")
+	eq(b.mount.node(strip), nil, "no strip: Pause doesn't ask")
+end)
+
+case("a sidebar press on a project no longer listed says so and opens nothing", function(w)
+	scene(w, "route")
+	local side = sidebar(w)
+	local m = side.mounts.roundhouse
+	local key = row(m, "alpha", "projects")
+	w.say(w.children[1], FIXTURES["route-long"]) -- another set of projects: alpha's folder is gone
+	m.click(key)
+	eq(side.toasts[#side.toasts].text, "That project is no longer listed", "said")
+	eq(#side.newBlocks + #side.events, 0, "nothing opened or told")
+end)
+
+-- ---- long folders
+
+case("long folders: every page draws within Tern's 128-byte UI keys (the Overview, Needs you grouped by project, each project tab) and an entry point still finds its row", function(w)
+	w.kv.set("projects", { { path = "/private/var/tmp/roundhouse-tern-501/12860-sPCAQ2/projects/alpha" }, { path = "/private/var/tmp/roundhouse-tern-501/12860-sPCAQ2/projects/beta" } })
+	w.respond(function(call)
+		return if call.argv[3] == "issue" then { stdout = "{}" } else nil
+	end)
+	w.load("host")
+	w.flush()
+	local answer = decode(FIXTURES["route-long"])
+	w.say(w.children[1], FIXTURES["route-long"])
+	local b = w.open(5, { "item", answer.shell.needs[1].id })
+	w.flush()
+	local d = b.mount
 	eq(current(d), "needs", "Needs you, its row found") -- the fake, as Tern, refuses a key past 128 bytes
+	local dir = answer.shell.projects[1].dir
 	for _, t in { "sessions", "needs", "issues", "board", "feed" } do
-		handoff(w, t, { "project", a })
-		w.advance(250)
+		b.event({ ev = "action", act = "project", value = dir })
 		d.click("shell/body/page/tabs/" .. t)
-		w.advance(2000)
 		eq(tab(d), t, t)
 	end
-	handoff(w, "back", { "back" })
-	w.advance(250)
+	b.event({ ev = "action", act = "back" })
 	eq(current(d), "overview", "the Overview")
-end, SIDEBAR)
+end)
 
--- ---- the preview's own presses
+-- ---- the dashboard's own presses
 
-case("in the preview, a running session's row on a card with no tab open selects it on its project's Sessions tab; the preview stays", function(w)
-	scene(w)
-	w.commands.dashboard.run(w.cx)
-	local d = w.mounts[DASH]
+case("a running session's row on a card with no tab open selects it on its project's Sessions tab; the block stays", function(w)
+	scene(w, "route")
+	local b = w.open(5)
+	local d = b.mount
 	d.click(`shell/body/page/cards/{A}/sessions/run r1/go`)
-	yes(w.mounts[DASH], "still open")
 	eq(current(d), A, "alpha")
 	eq(tab(d), "sessions", "Sessions")
 	eq(d.node("shell/body/page/tab/sessions/body/list/running/run r1").attrs["aria-selected"], "true", "r1 selected")
-end, SIDEBAR)
-
--- ---- roundhouse's window half
-
--- roundhouse's window half in preview mode, kv tower as host.luau leaves it from the answer.
-local function roundhouse(w: any)
-	local v = decode(FIXTURES.route).answer
-	w.env.ROUNDHOUSE_PREVIEW = "1"
-	w.kv.set("entries", true)
-	w.files["/state/plugin-data/roundhouse-sidebar/entries"] = "1" -- the sidebar package takes the entry points
-	w.kv.set("tower", { find = v.find, waiting = v.waiting, status = v.status, carly = v.carly })
-	w.load("window")
-	w.flush()
-end
-
-local function handed(w: any): any
-	return decode(w.files["/state/plugin-data/roundhouse/preview-go.json"] or "null")
-end
-
-case("roundhouse's palette, its status segment's command and its issue links hand their argument to the preview, opening no block", function(w)
-	roundhouse(w)
-	w.focused = 3
-	w.paneInfo[3] = { pane = 3, cwd = "/r/alpha/.worktrees/c1" }
-	w.commands["open-project"].run(w.cx)
-	same(handed(w).args, { "project", "/r/alpha/.worktrees/c1" }, "Go to project: the focused pane's folder")
-	eq(handed(w).window, "", "this window's key")
-	local first = handed(w).id
-	w.commands.loops.run(w.cx) -- also the status-line segment's command
-	same(handed(w).args, { "back" }, "Open overview")
-	yes(handed(w).id ~= first, "a fresh id")
-	w.commands.add.run(w.cx)
-	same(handed(w).args, { "add" }, "Add project…")
-	w.commands.settings.run(w.cx)
-	same(handed(w).args, { "settings" }, "Settings")
-	w.commands["stop-all"].run(w.cx)
-	same(handed(w).args, { "all", "stop-all" }, "Stop all")
-	same(w.link({ url = "roundhouse://issue/%2Fr%2Falpha/c1", pane = 3 }, w.cx), { handled = true }, "the link claimed")
-	same(handed(w).args, { "issue", ALPHA, "c1" }, "roundhouse://issue")
-	w.commands.find.run(w.cx)
-	local pick = w.picks[1]
-	local item = nil
-	for _, it in pick.opts.items do
-		if string.find(it.label, "u1", 1, true) then
-			item = it
-		end
-	end
-	pick.cb(assert(item, "Find… lists u1"), nil, w.cx)
-	same(handed(w).args, { "issue", ALPHA, "u1" }, "Find…")
-	same(opened(w), {}, "no block opened")
-	eq(#w.events, 0, "nothing handed to a block")
-	-- what stays the block's or the window's: Carly's export and the status line
-	same(w.exports.loops.fn(w.cx, {}), decode(FIXTURES.route).answer.carly.loops, "Carly's loops export")
-	yes(w.status({ cwd = "/r/alpha/.worktrees/c1" }), "the status-line segment in a worktree")
+	eq(#w.newBlocks, 0, "no other block")
 end)
 
-case("end to end: Go to project in roundhouse's window opens the sidebar package's preview on that project", function(w)
-	roundhouse(w)
-	local side = fake.world(fake.sources.packages[SIDEBAR])
-	scene(side)
-	w.focused = 3
-	w.paneInfo[3] = { pane = 3, cwd = "/r/alpha/.worktrees/c1/sub" }
-	w.commands["open-project"].run(w.cx)
-	side.files[GO] = w.files[GO]
-	side.advance(250)
-	local d = side.mounts[DASH]
-	yes(d, "the preview")
-	eq(current(d), A, "alpha's page")
+-- ---- the host's inbox
+
+case("the inbox: a request is applied once and deleted; a stale one, one for a pane with no block and a malformed one are dropped and deleted", function(w)
+	scene(w, "route")
+	local b = w.open(5)
+	w.flush()
+	local dir = "/state/plugin-data/roundhouse/inbox/"
+	local now = fake.EPOCH + w.now // 1000
+	local function file(name: string, doc: any)
+		w.files[dir .. name] = if type(doc) == "string" then doc else encode(doc)
+	end
+	file("1-a.json", { pane = 5, at = now - 60, ev = { ev = "action", act = "project", value = ALPHA } }) -- stale
+	file("2-b.json", { pane = 9, at = now, ev = { ev = "action", act = "project", value = ALPHA } }) -- no such block
+	file("3-c.json", "{ torn")
+	file("4-d.json", { pane = 5, at = now, ev = { ev = "run", act = "x" } }) -- not an action
+	w.advance(300)
+	eq(current(b.mount), "overview", "none applied")
+	file("5-e.json", { pane = 5, at = fake.EPOCH + w.now // 1000, ev = { ev = "action", act = "project", value = ALPHA } })
+	w.advance(300)
+	eq(current(b.mount), A, "a fresh request for the open pane applied")
+	for _, n in { "1-a", "2-b", "3-c", "4-d", "5-e" } do
+		eq(w.files[dir .. n .. ".json"], nil, `{n} deleted`)
+	end
 end)

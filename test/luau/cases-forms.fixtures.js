@@ -1,9 +1,10 @@
-// The tower answers and settings pages the dashboard preview's form cases draw (cases-forms.luau): each tower answer a whole
-// towerView answer (the host half's watcher prints it; the window half's file holds its `shell`), each settings page what
-// `roundhouse config view` prints (settingsView on real config reports, src/config.js's reportKeys):
+// The tower answers and settings pages the dashboard block's form cases draw (cases-forms.luau): each tower answer a whole
+// towerView answer (the host's watcher prints it), each settings page what `roundhouse config view` prints (settingsView
+// on real config reports, src/config.js's reportKeys):
 //   form:          /r/alpha listed, set up, stopped, its source synced 2 min ago; /r/beta listed, not set up (Set up
 //                  suggests check `bun test`, kata project beta); /r/gamma a loop found running, not listed (Add)
 //   form-bound:    the same with beta's kata project bound by .kata.toml (beta-kata)
+//   form-added:    the same with /src/zeta listed too (just added)
 //   form-setup:    the same with beta set up (stopped)
 //   form-gone:     beta and gamma: alpha no longer listed
 //   form-synced-bad: the same as form with alpha's last sync failed
@@ -20,6 +21,7 @@ const stopped = (over = {}) => ({ running: false, slots: null, main: {}, pending
 const alpha = (source = { at: NOW - 2 * MIN, ok: true }) => repo("/r/alpha", "alpha", stopped({ source }));
 const beta = (setup = { check: "bun test", project: "beta", bound: false }) => setup ? repo("/r/beta", "beta", null, { setup }) : repo("/r/beta", "beta", stopped());
 const gamma = () => repo("/r/gamma", "gamma", { running: true, pid: 4343, session: "rh-gamma", slots: 1, main: { status: "ok" }, pending: [], recent: [], active: [] }, { listed: false });
+const zeta = () => repo("/src/zeta", "zeta", stopped());
 const answer = (repos) => JSON.stringify(towerView(repos, NOW, {}, {}));
 
 const user = { keepAwake: "hibernate", model: { generatorPreset: "fast" }, mcpServers: ["kata"] };
@@ -31,6 +33,7 @@ export function fixtures() {
 		form: answer([alpha(), beta(), gamma()]),
 		"form-bound": answer([alpha(), beta({ check: "bun test", project: "beta-kata", bound: true }), gamma()]),
 		"form-setup": answer([alpha(), beta(null), gamma()]),
+		"form-added": answer([alpha(), beta(), gamma(), zeta()]),
 		"form-gone": answer([beta(), gamma()]),
 		"form-synced-bad": answer([alpha({ at: NOW - MIN, ok: false, error: "tracker said 401" }), beta(), gamma()]),
 		view: JSON.stringify(settingsView({ keys: reportKeys(user, {}, user, true) }, [{ dir: "/r/alpha", name: "alpha", report: { keys: reportKeys(user, project, merge(user, project), false), tasks: [], running: false } }])),

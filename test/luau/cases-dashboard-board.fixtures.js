@@ -36,9 +36,12 @@ function alpha({ moved = false, board = { columns: COLUMNS, doneDays: 3 } } = {}
 		issue("h1", "Approved one", "approved"),
 		issue("h2", "Approved two", "approved"),
 	];
-	const closed = [issue("x1", "Old work", null, { status: "closed", closed_at: iso(DAY), closed_reason: "done", metadata: { "work.status": "approved" } })];
+	const closed = [
+		issue("x1", "Old work", null, { status: "closed", closed_at: iso(DAY), closed_reason: "done", metadata: { "work.status": "approved" } }),
+		issue("x5", "Shipped last week", null, { status: "closed", closed_at: iso(5 * DAY), closed_reason: "done", metadata: { "work.status": "approved" } }),
+	];
 	const queue = { ready: moved ? [{ id: "u1" }] : [{ id: "c2" }, { id: "u1" }], notReady: [] };
-	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: (id) => id === "c1", board,
+	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: (id) => id === "c1", board, open, closed, queue,
 		status: { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [run] }, issues: issueTree(open, closed, queue, NOW, board.doneDays) };
 }
 
@@ -62,6 +65,9 @@ export function fixtures() {
 		"brd-moved": answer([alpha({ moved: true })]),
 		"brd-wide": answer([wide()]),
 		"brd-none": answer([{ ...alpha({ board: { columns: COLUMNS, doneDays: 0 } }), issues: [] }]),
+		"brd-seven": answer([alpha({ board: { columns: COLUMNS, doneDays: 7 } })]),
+		"brd-nodone": answer([alpha({ board: { columns: COLUMNS, doneDays: 0 } })]),
+		"brd-default": answer([(() => { const r = alpha(); delete r.board; r.issues = issueTree(r.open, r.closed, r.queue, NOW); return r; })()]),
 		"brd-cut": answer([cut()]),
 	};
 }

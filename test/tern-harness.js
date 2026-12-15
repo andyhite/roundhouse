@@ -158,111 +158,16 @@ const ends = async () => {
 	}
 };
 
-const MAIN = /\bsf-(main|dock)\b/;
-// The window's nodes in pre-order; under: only those in a subtree whose root's class matches it (null: all).
-const nodes = (under = null) => {
-	const out = [];
-	const walk = (n, keep) => {
-		if (Array.isArray(n)) n.forEach((c) => walk(c, keep));
-		else if (n && typeof n === "object") {
-			keep ||= !under || under.test(n.class ?? "");
-			if (keep) out.push(n);
-			walk(n.children, keep);
-		}
-	};
-	walk(ctl("tree").tree, false);
-	return out;
-};
 // Whether n (a node, or an array of them) or any node under it satisfies ok.
 const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n && typeof n === "object" && (ok(n) || has(n.children, ok))));
 const classed = (n, c) => (n.class ?? "").split(/\s+/).includes(c);
 // The nodes under root (root too) with class c, in pre-order.
 const within = (root, c) => { const out = []; has(root, (n) => { if (classed(n, c)) out.push(n); return false; }); return out; };
-const click = (n, how = "click") => ctl(how, String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
-// The focused pane's nodes in the plugin block's main region and bar.
-const focusedNodes = () => {
-	const out = [];
-	const walk = (n, on, keep) => {
-		if (Array.isArray(n)) return n.forEach((c) => walk(c, on, keep));
-		if (!n || typeof n !== "object") return;
-		on ||= /\btn-pane\b/.test(n.class ?? "") && /\bon\b/.test(n.class);
-		keep ||= on && MAIN.test(n.class ?? "");
-		if (keep) out.push(n);
-		walk(n.children, on, keep);
-	};
-	walk(ctl("tree").tree, false, false);
-	return out;
-};
-// Every text the plugin blocks show, joined.
-const shown = () => nodes(MAIN).map((n) => n.text).filter(Boolean).join("\n");
-// The first button labelled label in a plugin block (its label node), or null.
-const button = (label) => nodes(MAIN).find((n) => /\bsf-btn-label\b/.test(n.class ?? "") && n.text === label) ?? null;
-// A project page's tabs (Sessions, Needs you, Issues and Feed; the Overview has none), not a segmented strip's
-// (the inbox's filter): the active one's name, and showView clicks one until it is active. A tab's label is its name and
-// count ("Sessions 1"); since Tern 0.9.55 it is the tab's kit-tab-label child's text.
-const tabs = () => focusedNodes().filter((n) => classed(n, "sf-tabs") && !classed(n, "seg")).flatMap((t) => within(t, "sf-tab"));
-const tabName = (n) => (within(n, "kit-tab-label")[0]?.text ?? n.text)?.trim().replace(/ \d+$/, "") ?? null;
-const tabOf = (label) => tabs().find((n) => tabName(n) === label) ?? null;
-const activeView = () => { const on = tabs().find((n) => /\bon\b/.test(n.class)); return on ? tabName(on) : null; };
-// The way between pages: the rail's entries (Overview, Needs you, each project) in a wide block, the dropdown at its
-// top in a narrow one. railItems: the rail's entries' item nodes: the items in the frame's first pane while it has two
-// (the rail beside the page), none while the page is its only pane (the dropdown stands in for the rail).
-const labelOf = (item) => within(item, "sf-item-label")[0] ?? null;
-const railItems = () => {
-	const frame = focusedNodes().find((n) => classed(n, "sf-split"));
-	const box = frame?.children?.find((c) => classed(c, "sf-split-box"));
-	const panes = box?.children?.filter((c) => classed(c, "sf-split-pane")) ?? [];
-	return panes.length > 1 ? within(panes[0], "sf-item") : [];
-};
-// The narrow block's dropdown: a select above the frame (a select in the page, as Issues' status, isn't it).
-const jump = () => {
-	const all = focusedNodes(), frame = all.findIndex((n) => classed(n, "sf-split")), at = all.findIndex((n) => classed(n, "sf-select"));
-	return at >= 0 && (frame < 0 || at < frame) ? all[at] : null;
-};
-// The entry whose page shows: the rail's selected one, else the dropdown's value.
-const place = () => {
-	const sel = railItems().find((n) => classed(n, "sel"));
-	if (sel) return labelOf(sel)?.text?.trim() ?? null;
-	const j = jump();
-	return j ? within(j, "sf-select-v")[0]?.text?.trim() ?? null : null;
-};
-// A click is hit-tested against what the window last drew, which on a loaded machine can still be a list a poll's
-// redraw is about to move: such a click is lost, so goTo repeats it, where its target is now, until the page shows. With
-// the dropdown it opens the menu, then picks the entry's option.
-const goTo = async (label) => {
-	let clicked = 0, pickedOption = false;
-	await until(`the ${label} page`, () => {
-		if (place() === label) return true;
-		const item = railItems().find((n) => labelOf(n)?.text?.trim() === label);
-		const j = item ? null : jump();
-		const option = j && within(j, "sf-select-opt").find((o) => within(o, "sf-select-text")[0]?.text?.trim() === label);
-		const target = item ? labelOf(item) : option ?? (j && within(j, "sf-select-btn")[0]);
-		// Opening the dropdown and picking its option are distinct clicks. Throttle only retries.
-		if (target && (Boolean(option) !== pickedOption || Date.now() - clicked >= 1_000)) {
-			pickedOption = Boolean(option);
-			click(target);
-			clicked = Date.now();
-		}
-		return false;
-	}, 10_000);
-};
-// Shows label's view: a project's page and its tab when one is named, else the Overview's page (Projects: the
-// Overview entry) or Needs you.
-const showView = async (label, project = null) => {
-	if (!project) return goTo(label === "Projects" ? "Overview" : label);
-	await goTo(project);
-	await until(`the ${label} tab`, () => tabOf(label), 10_000);
-	let clicked = 0;
-	await until(`the ${label} view`, () => {
-		if (activeView() === label) return true;
-		const tab = tabOf(label);
-		if (tab && Date.now() - clicked > 1_000) {
-			click(tab);
-			clicked = Date.now();
-		}
-		return false;
-	}, 5_000);
-};
+// The block's UI mount in a pane: the native dashboard (ui/dashboard.luau) of package roundhouse. `nodes(sel)` lists
+// what matches sel under it that has a size (Tern's tree keeps a hidden node, at zero size).
+const SEL = "[data-plugin='roundhouse'][data-ui='dashboard']";
+const mount = () => ctl("tree", SEL).nodes[0] ?? null;
+const nodes = (sel) => ctl("tree", `${SEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
 
 // The test file's beforeAll: its Tern's daemon and serve, on a copy of the package.
 const start = async () => {
@@ -317,29 +222,23 @@ const project = async (name) => {
 	await git(r.dir, "commit", "-qm", "set up");
 	return r;
 };
-// The projects the block lists, as `Add project` would write them, in the plugin's kv.json (both halves reread it when
-// it changes).
-const setProjects = (...dirs) => {
-	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
-	mkdirSync(join(file, ".."), { recursive: true });
-	let kv = {};
-	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
-	writeFileSync(file, JSON.stringify({ ...kv, projects: dirs.map((path) => ({ path })) }));
+// The plugin's data folder (its kv.json, the host's sidebar.json): a file read as JSON, or null while it isn't there.
+const dataFile = (name) => join(tmp, "config/plugin-data/roundhouse", name);
+const data = (name) => { try { return JSON.parse(readFileSync(dataFile(name), "utf8")); } catch { return null; } };
+// Merges keys into kv.json (both halves reread it when it changes).
+const setKv = (keys) => {
+	mkdirSync(join(dataFile("kv.json"), ".."), { recursive: true });
+	writeFileSync(dataFile("kv.json"), JSON.stringify({ ...data("kv.json"), ...keys }));
 };
+// The projects the block lists, as `Add project` would write them, in the plugin's kv.json.
+const setProjects = (...dirs) => setKv({ projects: dirs.map((path) => ({ path })) });
 // The block's kept navigation (the roundhouse package's kv `dashboard`, as a move in a block keeps it): the next block
 // opens on entry.
-const setNav = (entry, tab = "sessions") => {
-	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
-	mkdirSync(join(file, ".."), { recursive: true });
-	let kv = {};
-	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
-	writeFileSync(file, JSON.stringify({ ...kv, dashboard: { entry, tab, rail: 2400 } }));
-};
+const setNav = (entry, tab = "sessions") => setKv({ dashboard: { entry, tab, rail: 2400 } });
 const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
 const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	activeView, board, classed, ctl, ends, jump, onEnd, owner, place, plugin, project, railItems, repo, run, running, setNav, setProjects, shot, shown,
-	showView, start, stop, test, until, within,
+	board, classed, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, repo, run, running, setNav, setProjects, shot, start, stop, test, until, within,
 };
