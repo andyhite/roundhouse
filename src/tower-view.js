@@ -738,7 +738,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			loopOf(0, []);
 			// no read: its page says only the state it shows, and the rail the same
 			const tone = stateCell.dot;
-			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, sync: null, issues, issuesError, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null, landed: null, card: cardOf(stateCell, [], null),
+			return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: false, source: null, sync: null, issues, issuesError, row: projectRow(stateCell, "", "", "", needsOf(dir)), buttons: buttonsOf([]), facts: [], rows: [], errors, controls: [], live: null, landed: null, waiting: 0, card: cardOf(stateCell, [], null),
 				page: { badge: { text: stateCell.text, tone }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] }, rail: { detail: stateCell.text, tone } };
 		}
 		const active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);
@@ -958,7 +958,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const src = s.source ?? null;
 		const sync = !src ? null : src.ok === false ? { text: src.error || "the last sync failed", tone: "error" }
 			: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
-		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync, issues, issuesError,
+		return { dir, dirs, path: homePath(dir), name, listed, setup, startable: canStart, update: updateReady, source: src, sync, issues, issuesError, waiting: active.filter((r) => inputs.has(r)).length,
 			row: projectRow(stateShown, String(active.length + s.pending.length), s.running ? String(queued) : "", [{ t: mainWord, s: main.s }], needsOf(dir)),
 			// landed: issues that reached main per local day and hour (landedByHour); null when no read says (a status from before landings)
 			buttons: buttonsOf(ctl), facts, rows, held: heldLine, errors, controls: ctl, live, landed: Array.isArray(s.landings) ? landedByHour(s.landings, now) : null,
@@ -1148,10 +1148,12 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const sidebar = sidebarOf({ head, totals, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls.filter((c) => SIDEBAR_CONTROLS.includes(c.act)).map((c) => ({ act: c.act, label: c.label })) })),
 		sessions: sideSessions, needs: sideNeeds });
-	// the dashboard preview's model (shellOf): the Overview's figures, each project's card, page tiles and tabs, bounded
-	const shell = shellOf({ head, stats, bar, totals,
+	// the dashboard preview's model (shellOf): the Overview's figures, each project's card, page tiles, tabs and controls,
+	// and the all-actions, bounded
+	const shell = shellOf({ head, stats, bar, totals, all,
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
 			main: s.card.main, meter: s.card.meter, queue: s.card.queue, check: s.card.check && { text: s.card.check.text, tone: s.card.check.tone }, stats: s.page.stats,
+			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
 			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x) })),
 		needs: sideNeeds.map((n) => ({ ...n, project: labelOf(sections.find((s) => s.dir === n.dir)) })) });
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
@@ -1211,7 +1213,12 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // badge ({ text, tone }: its state), main ({ text, tone } or null with no read), meter ({ busy, slots, text } or null), queue
 // (its loop's ready issues while it runs, else null), check ({ text, tone } or null), stats (its page's tiles), tabs ([{ id,
 // label, count }]: its Project mode's), sessions (its running sessions with a tab: { id, issue, title, role, state, tone,
-// pane }), more (sessions left out) }] and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
+// pane }), more (sessions left out), waiting (its sessions whose agent waits for input), update (an installed update waits
+// for its Restart), collapsed (its card folds to its head: no loop and no session), live (the section's: { slots, paused,
+// key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }) }],
+// all (the head's all-actions, as counts: { start, stop, restart: { label, count, none }, stop's confirm { head, lead,
+// choices: [{ act, label, what, danger, count }] }, update: { text, sub, label, count } or null }) and needs (the counted
+// Needs you rows, as the sidebar's, with project). Projects and
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
 // characters (ids and dirs whole: they're what an event names), more counting what each leaves out; a model still over
 // SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then needs, then projects from the end until it
@@ -1221,8 +1228,19 @@ export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024, SHELL
 const SHELL_TEXT = 120;
 const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
 	: Array.isArray(v) ? v.map((x) => shellCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
-function shellOf({ head, stats, bar, totals, projects, needs }) {
-	const shell = shellCap({ head: { meta: head.meta, updated: head.updated, stale: head.stale, error: head.error ?? null }, stats, bar: bar.map(({ key, icon, text, tone, side }) => ({ key, icon, text, tone, side })), totals,
+// A card button as the shell draws it: Stop's carries its confirm (its choices, each what it does), none of the flags a
+// control runs (the host's own section has those).
+const shellChoice = ({ act, label, what, danger, dirs }) => ({ act, label, what, danger: Boolean(danger), ...(dirs ? { count: dirs.length } : {}) });
+function shellButton({ act, label, variant }, controls) {
+	const c = controls.find((x) => x.act === act && x.confirm)?.confirm;
+	return { act, label, variant, ...(c ? { confirm: { head: c.head, lead: c.lead, choices: c.choices.map(shellChoice) } } : {}) };
+}
+function shellOf({ head, stats, bar, totals, all, projects, needs }) {
+	const counted = ({ label, dirs, none }) => ({ label, count: dirs.length, none });
+	const allShown = { start: counted(all.start), restart: counted(all.restart),
+		stop: { ...counted(all.stop), confirm: { head: all.stop.confirm.head, lead: all.stop.confirm.lead, choices: all.stop.confirm.choices.map(shellChoice) } },
+		update: all.update && { text: all.update.text, sub: all.update.sub, label: all.update.label, count: all.update.dirs.length } };
+	const shell = shellCap({ head: { meta: head.meta, updated: head.updated, stale: head.stale, error: head.error ?? null }, stats, bar: bar.map(({ key, icon, text, tone, side }) => ({ key, icon, text, tone, side })), totals, all: allShown,
 		projects: projects.slice(0, SHELL_ROWS).map((p) => ({ ...p, sessions: p.sessions.slice(0, SHELL_SESSIONS), more: Math.max(0, p.sessions.length - SHELL_SESSIONS) })),
 		needs: needs.slice(0, SHELL_ROWS), more: { projects: Math.max(0, projects.length - SHELL_ROWS), needs: Math.max(0, needs.length - SHELL_ROWS) } });
 	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));

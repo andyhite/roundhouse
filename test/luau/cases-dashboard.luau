@@ -108,8 +108,8 @@ case("the preview mounts its named entry in the modal slot with the Overview: ti
 	for _, t in { "Busy 2/2", "Needs you 2 1 question · 1 agent ask", "Main all ok", "Spent today" } do
 		has(text, t, "a tile")
 	end
-	has(textOf(m.node(find(m, "alpha", "rhd-card"))), "alpha running 1 needs you Slots 2/2 busy Main ok Queue 0 asks you a1 Parse the config generator working a2 Check the parser generator", "alpha's card")
-	has(textOf(m.node(find(m, "beta", "rhd-card"))), "beta stopped 1 needs you Main not verified", "beta's card")
+	has(textOf(m.node(find(m, "alpha", "rhd-card"))), "alpha running 1 needs you Slots 2/2 busy Main ok Queue 0 Waiting 1 for input Pause Stop… Slots… asks you a1 Parse the config generator working a2 Check the parser generator", "alpha's card")
+	has(textOf(m.node(find(m, "beta", "rhd-card"))), "beta stopped 1 needs you", "beta's card, folded: no loop and no session")
 	same(rail(m), { "Overview *", "Needs you 2", "alpha 1 2/2 · running", "beta 1 0/? · stopped" }, "the rail, the Overview current")
 	eq(textOf(m.node("shell/dock")), "1 loop running · 2/2 busy 2 need you spend unknown updated just now", "the dock")
 	eq(m.focused, "shell/body/rail/overview", "focus on the selected entry")
@@ -151,7 +151,7 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	same(decode(w.store.dashboard), { entry = "needs", tab = "sessions", rail = 2400 }, "kept")
 	m.click("shell/body/rail/%2Fr%2Falpha")
 	same(rail(m)[3], "alpha 1 2/2 · running *", "alpha current")
-	has(m.text(), "alpha running /r/alpha Slots 2 / 2 2 generators", "its head and tiles")
+	has(m.text(), "alpha running /r/alpha Pause Stop… Slots… Slots 2 / 2 2 generators", "its head, controls and tiles")
 	eq(m.node("shell/body/page/tabs/sessions").attrs["aria-selected"], "true", "Sessions first")
 	has(textOf(m.node("shell/body/page/tab")), "asks you a1 Parse the config", "its sessions")
 	m.click("shell/body/page/tabs/needs")

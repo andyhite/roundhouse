@@ -203,6 +203,11 @@ tern.block.define("loops", {
 		if not saved and type(args) == "table" and args[1] == "ctl" and type(args[2]) == "string" and type(args[3]) == "string" then
 			state.pendingCtl = { act = args[2], dir = args[3] }
 		end
+		-- the dashboard preview's request ({ "shell", <JSON> }, host/shell.luau): run once an answer is in (publish)
+		if not saved and type(args) == "table" and args[1] == "shell" and type(args[2]) == "string" then
+			local ok, req = pcall(tern.json.decode, args[2])
+			state.pendingShell = if ok and type(req) == "table" then req else nil
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
@@ -746,6 +751,12 @@ tern.block.define("loops", {
 			if act and dir then
 				H.ctlAction(state, cx, act, dir)
 			end
+		elseif ev.ev == "action" and ev.act == "shell" and type(ev.value) == "string" then
+			-- the dashboard preview's request, its window half's checks passed (host/shell.luau)
+			local ok, req = pcall(tern.json.decode, ev.value)
+			if ok and type(req) == "table" then
+				H.shellAction(state, cx, req)
+			end
 		elseif ev.ev == "action" and ev.act == "confirm" and type(ev.value) == "string" then
 			local act, dir = string.match(ev.value, "^(%S+) (.+)$")
 			if act and dir and state.confirm and state.confirm.dir == dir then
@@ -900,12 +911,9 @@ tern.block.define("loops", {
 			state.liveSlots[ev.value], state.slotsOpen[ev.value] = nil, nil
 			cx:render()
 		elseif ev.ev == "action" and ev.act == "unwant" and type(ev.value) == "string" then
-			-- Cancel start: a loop that's starting or waiting to restart isn't started again. Once this VM launched its
-			-- process the card no longer offers it (a click on a card drawn before that does nothing): Stop stops it.
-			if not procs[ev.value] then
-				setEntry(ev.value, { run = false })
-				books[ev.value] = nil
-			end
+			-- Cancel start: once this VM launched its process the card no longer offers it (a click on a card drawn before
+			-- that does nothing): Stop stops it
+			H.unwant(ev.value)
 			cx:render()
 		elseif ev.ev == "change" and type(ev.id) == "string" and string.match(ev.id, "%.pager$") and type(ev.value) == "number" then
 			state.pages[state.view] = ev.value

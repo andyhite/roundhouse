@@ -1,7 +1,8 @@
 /* The dashboard preview's look (dashboard.luau's rhd- classes; its rows, sections, badges and head reuse panel.css's rhs-
    ones), package-wide like panel.css and confined to the `dashboard` entry's mounts. A modal card sized to the window; the
    rail beside the page, the dock under them. Below 640 px of its own width (a container query) the rail and its divider
-   give way to the head's jump menu, the tiles and cards wrap to one column. */
+   give way to the head's jump menu, the tiles and cards wrap to one column. Control rows, strips and panels wrap rather
+   than clip: every button keeps its whole label at any width. */
 .plugin-mount[data-plugin="roundhouse-sidebar"][data-ui="dashboard"] {
 .rhd {
 	container: rhd / inline-size;
@@ -46,6 +47,168 @@
 }
 .rhd-button:focus-visible,
 .rhd-jump:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhd-button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.rhd-button[data-variant="primary"] {
+	background: var(--accent, currentColor);
+	border-color: var(--accent, currentColor);
+	color: var(--accent-fg, #fff);
+}
+.rhd-button[data-variant="danger"] {
+	color: var(--sf-c-error, currentColor);
+	border-color: var(--sf-c-error, currentColor);
+}
+.rhd-button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.rhd-button[aria-busy="true"] {
+	opacity: 0.75;
+	cursor: progress;
+}
+.rhd-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.rhd-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.rhd-confirm,
+.rhd-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px;
+	border: 1px solid rgba(128, 128, 128, 0.35);
+	border-radius: 8px;
+	font-size: 12px;
+	min-width: 0;
+}
+.rhd-confirm {
+	border-color: var(--sf-c-error, currentColor);
+}
+.rhd-confirm-head,
+.rhd-choice-label {
+	font-weight: 600;
+}
+.rhd-what {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	min-width: 0;
+}
+.rhd-choice {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 6px;
+}
+.rhd-stepper {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.rhd-step {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 22px;
+	padding: 0;
+	border: 1px solid rgba(128, 128, 128, 0.45);
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.rhd-step:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.rhd-step:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhd-step-value {
+	min-width: 2ch;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+}
+.rhd-preview {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 3px;
+	min-width: 0;
+}
+.rhd-plan {
+	margin: 0;
+	padding-left: 16px;
+}
+.rhd-plan li > span + span {
+	margin-left: 6px;
+}
+.rhd-fail {
+	font-size: 12px;
+	color: var(--sf-c-error, currentColor);
+	overflow-wrap: anywhere;
+}
+.rhd-fail[data-tone="warning"] {
+	color: var(--sf-c-warning, currentColor);
+}
+.rhd-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	padding: 6px 10px;
+	border-radius: 8px;
+	font-size: 12px;
+}
+.rhd-notice[data-tone="warning"] {
+	background: color-mix(in srgb, var(--sf-c-warning, currentColor) 10%, transparent);
+}
+.rhd-notice[data-tone="error"] {
+	background: color-mix(in srgb, var(--sf-c-error, currentColor) 10%, transparent);
+}
+.rhd-notice-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	flex: 1 1 200px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.rhd-card-head {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+}
+.rhd-card-head > .rhd-card-top {
+	flex: 1;
+}
+.rhd-fold {
+	all: unset;
+	flex: none;
+	width: 18px;
+	text-align: center;
+	cursor: pointer;
+	border-radius: 4px;
+}
+.rhd-fold:focus-visible {
 	box-shadow: inset 0 0 0 2px var(--accent);
 }
 .rhd-jump {

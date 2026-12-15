@@ -31,9 +31,10 @@ local seen: any = nil
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
 -- The roundhouse-sidebar package's inputs (sidebar/window.luau reads them, one reader per window): towerView's bounded
 -- `sidebar` and `at`, the os.time() it was written, as sidebar.json in this plugin's data folder (`<state>/plugin-data/
--- roundhouse/`, beside the sidebar's own), and towerView's bounded `shell` (its dashboard preview's) and `at` as shell.json
--- there. Every answer and outage writes them, and the backstop again unchanged (beat), so a reader tells a host half that
--- stopped answering (its `at` too old) from one with nothing new.
+-- roundhouse/`, beside the sidebar's own), and towerView's bounded `shell` (its dashboard preview's), `work` (what the
+-- preview's controls run here: H.shellWork, host/shell.luau) and `at` as shell.json there. Every answer and outage writes
+-- them, and the backstop again unchanged (beat), so a reader tells a host half that stopped answering (its `at` too old)
+-- from one with nothing new; a control the preview asked for writes them as it starts and as its preview answers.
 local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
 local SHELL_FILE = tern.plugin.data .. "/shell.json"
 local sidebar: any = nil
@@ -43,9 +44,10 @@ local function beat()
 		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
 	end
 	if shell then
-		pcall(tern.fs.write, SHELL_FILE, tern.json.encode({ at = os.time(), shell = shell }))
+		pcall(tern.fs.write, SHELL_FILE, tern.json.encode({ at = os.time(), shell = shell, work = H.shellWork() }))
 	end
 end
+H.shellBeat = beat
 local function writeTower(data: any)
 	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly, find = data.find }
 	local text = tern.json.encode(tower)
@@ -54,6 +56,7 @@ local function writeTower(data: any)
 		tern.kv.set("tower", tower)
 	end
 	sidebar, shell = data.sidebar, data.shell
+	H.shellFollow(data)
 	beat()
 end
 
@@ -175,6 +178,11 @@ local function publish(at: number)
 					local c = state.pendingCtl
 					state.pendingCtl = nil
 					H.ctlAction(state, cx, c.act, c.dir)
+				end
+				if state.pendingShell then -- opened with a request (the dashboard preview's)
+					local req = state.pendingShell
+					state.pendingShell = nil
+					H.shellAction(state, cx, req)
 				end
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)

@@ -862,11 +862,12 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 	expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // the loop's still there
 }, 120_000);
 
-// The dashboard preview (sidebar/, the `dashboard` entry in overlay.modal; test/luau/cases-dashboard.luau runs it on the fake
-// SDK) in a real Tern, on the model roundhouse's host half writes (shell.json): at an ordinary width its rail beside the
-// Overview, a card's head opening the project's page with its tabs; at a narrow one the head's jump menu in the rail's
-// place; each with its controls whole inside the preview and the preview inside the window (a shot each), and Escape
-// dismissing it.
+// The dashboard preview (sidebar/, the `dashboard` entry in overlay.modal; test/luau/cases-dashboard.luau and
+// cases-controls.luau run it on the fake SDK) in a real Tern, on the model roundhouse's host half writes (shell.json): at an
+// ordinary width its rail beside the Overview, a card's head opening the project's page with its tabs; at a narrow one the
+// head's jump menu in the rail's place; each with its controls whole inside the preview and the preview inside the window
+// (a shot each): the all-actions, the card's loop controls, Stop's strip in place (Cancel sends nothing: the loop's
+// still there) and the Slots panel with its stepper; and Escape dismissing it.
 test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and dismisses on Escape", async () => {
 	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
@@ -904,10 +905,30 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		if ((nodes(".rhd-jump").length === 1) === wide) seen.push(`${width}: the jump menu ${wide ? "drawn" : "missing"}`);
 		const whole = () => {
 			const b = nodes(".rhd")[0].rect;
-			for (const n of nodes(":is(.rhd-button, .rhd-jump, .rhd-entry, .rhd-tab, .rhd-card-top, .rhd-tile, .rhs-go)")) if (!inside(n.rect, b)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview ${b}`);
+			for (const n of nodes(":is(.rhd-button, .rhd-jump, .rhd-entry, .rhd-tab, .rhd-card-top, .rhd-tile, .rhs-go, .rhd-step, .rhd-fold)")) if (!inside(n.rect, b)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview ${b}`);
 		};
 		whole();
+		if (nodes("[aria-label='All projects'] .rhd-button").length !== 3) seen.push(`${width}: the all-actions not drawn`);
 		shot(`dashboard-${width}`);
+		// Stop asks in place; Cancel closes it, sending nothing
+		ctl("click", "[data-ui='dashboard'] .rhd-card .rhd-button[data-variant='danger']");
+		await until(`Stop's strip at the ${width} width`, () => nodes(".rhd-confirm .rhd-button").length === 3, 10_000, { why: () => `; the preview: ${JSON.stringify(mount())}` });
+		ctl("wait", "300");
+		whole();
+		shot(`dashboard-${width}-stop`);
+		ctl("click", "[data-ui='dashboard'] .rhd-confirm .rhd-button");
+		await until("Cancel closed it", () => nodes(".rhd-confirm").length === 0, 10_000);
+		// the Slots panel: its stepper, Apply, Close and the preview (no dashboard open: it says so, opening none)
+		ctl("click", "[data-ui='dashboard'] .rhd-card [role='toolbar'] .rhd-button:last-child");
+		await until(`the Slots panel at the ${width} width`, () => nodes(".rhd-panel .rhd-step").length === 2, 10_000, { why: () => `; the preview: ${JSON.stringify(mount())}` });
+		ctl("click", "[data-ui='dashboard'] .rhd-panel .rhd-step:last-of-type");
+		await until("the count stepped", () => nodes(".rhd-step-value")[0]?.text === "3", 10_000);
+		ctl("wait", "300");
+		whole();
+		shot(`dashboard-${width}-slots`);
+		ctl("click", "[data-ui='dashboard'] .rhd-panel .rhd-actions .rhd-button:last-child");
+		await until("Close closed it", () => nodes(".rhd-panel").length === 0, 10_000);
+		expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // nothing stopped
 		ctl("click", "[data-ui='dashboard'] .rhd-card-top");
 		await until(`the project's page at the ${width} width`, () => nodes(".rhd-tab").length === 5, 10_000, { why: () => `; the preview: ${JSON.stringify(mount())}` });
 		ctl("wait", "300");

@@ -336,6 +336,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string, fromAl
 				state.all.failed[dir] = state.ctlFailed[dir]
 			end
 		end
+		H.shellBeat() -- the dashboard preview's record: not running now, and why it failed
 		H.pollNow()
 		if blocks[cx] then
 			cx:render()

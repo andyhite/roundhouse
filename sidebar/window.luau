@@ -31,14 +31,19 @@
 -- - The dashboard preview (`dashboard` entry, slot overlay.modal): the native dashboard shell, offered only while
 --   ROUNDHOUSE_PREVIEW=1 (the isolated smoke harness sets it; until the dashboard moves to a UI entry, roundhouse's own
 --   `loops` block stays the dashboard). Roundhouse: Dashboard preview mounts it or takes it down. What it draws is shell.json,
---   which roundhouse's host half writes beside sidebar.json (towerView's bounded `shell`), read on the same timer only while
---   it's mounted, at most SHELL_READ bytes (a bigger file reads as none), and handed over with a rev, the count of models
---   handed, only when what it would draw changed. Its navigation (entry, tab, rail width) is kept in tern.kv `dashboard`
---   as it moves, checked against what's listed, and a mount (in any window) starts from it. What it sends is data, checked
---   here (dashEvent): a nav naming nothing listed isn't kept; an open or a retry from a model since replaced (its rev
---   isn't the last handed) is refused, saying so; an open checks its target against the file as it is now and does what
---   the sidebar's press does (openDash), then the preview goes; Retry reads again and, still not live or failing, hands
---   Retry to an open dashboard block, whose watcher starts again (none open: it says to open it). Nothing here runs a process.
+--   which roundhouse's host half writes beside sidebar.json (towerView's bounded `shell`, and `work`: what its controls
+--   run there), read on the same timer only while it's mounted, at most SHELL_READ bytes (a bigger file reads as none),
+--   and handed over with a rev, the count of models handed, only when what it would draw changed. Its navigation (entry,
+--   tab, rail width) is kept in tern.kv `dashboard` as it moves, checked against what's listed, and a mount (in any window)
+--   starts from it. What it sends is data, checked here (dashEvent): a nav naming nothing listed isn't kept; an open, a
+--   retry or an act from a model since replaced (its rev isn't the last handed) is refused, saying so; an open checks its
+--   target against the file as it is now and does what the sidebar's press does (openDash), then the preview goes; Retry
+--   reads again and, still not live or failing, hands Retry to an open dashboard block, whose watcher starts again (none
+--   open: it says to open it). An act (a loop control the preview already asked about) is checked against what the file
+--   offers now (refusal) and handed to roundhouse's dashboard (request: an open block's `shell` action, else a new block
+--   with it as its argument), which runs it as its own buttons do; the same one again while it's on its way is refused
+--   (asked). A preview ask goes to an open block only (a read-only dry run there); with none, the preview says so.
+--   Nothing here runs a process.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -77,7 +82,8 @@ local function get(key: string): any
 	return if ok then value else nil
 end
 
--- What a summary file says now: { state = "live" | "stale" | "missing", age (seconds since it was written), [field] }.
+-- What a summary file says now: { state = "live" | "stale" | "missing", age (seconds since it was written), [field],
+-- work (shell.json's: what the preview's controls run in roundhouse's host half, host/shell.luau) }.
 local function readDoc(path: string, field: string, max: number): any
 	local ok, text = pcall(tern.fs.read, path, max)
 	local okJson, doc = false, nil
@@ -88,7 +94,7 @@ local function readDoc(path: string, field: string, max: number): any
 		return { state = "missing" }
 	end
 	local age = math.max(0, os.time() - doc.at)
-	return { state = if age > STALE_S then "stale" else "live", age = age, [field] = doc[field] }
+	return { state = if age > STALE_S then "stale" else "live", age = age, [field] = doc[field], work = if type(doc.work) == "table" then doc.work else nil }
 end
 local function read(): any
 	return readDoc(FILE, "sidebar", MAX_BYTES)
@@ -233,16 +239,49 @@ local function savedNav(shell: any): any
 	}
 end
 
-local function dashModelOf(r: any): any
-	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell }
+-- Requests handed to roundhouse's dashboard and not yet seen there: { [target .. " " .. act]: os.time() }, target a dir or
+-- "*" for an all-action. One is dropped once the model changes (the host took it, or it ran) or after ASKED_S; while it's
+-- held the same request is refused and the preview draws its button busy.
+local asked: { [string]: number } = {}
+local ASKED_S = 10
+-- The preview's launch preview when no dashboard is open to run it: { dir, slots, nohost = true }.
+local noHost: any = nil
+
+-- The preview's model: the read's state and age, the shell, work (with noHost's preview in place of the host's) and, unless
+-- bare, pending ({ [target]: act }: what asked holds).
+local function dashModelOf(r: any, bare: boolean?): any
+	local pending = {}
+	for k in (if bare then {} else asked) do
+		local target, act = string.match(k, "^(.-) (%S+)$")
+		if target then
+			pending[target] = act
+		end
+	end
+	local work = r.work
+	if noHost then
+		work = table.clone(work or {})
+		work.preview = noHost
+	end
+	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending }
 end
+
+local dashBase: string? = nil -- the last read's model without pending: a change drops what asked holds
 
 -- Hands the preview what it would draw now, when that changed, under the next rev.
 local function dashSync(r: any?)
 	if not dashMounted then
 		return
 	end
-	local model = dashModelOf(r or readShell())
+	local read = r or readShell()
+	local base = tern.json.encode(dashModelOf(read, true))
+	local now = os.time()
+	for k, at in asked do
+		if base ~= dashBase or now - at >= ASKED_S then
+			asked[k] = nil -- the model moved on (the host took it, or it ran), or nothing came of it
+		end
+	end
+	dashBase = base
+	local model = dashModelOf(read)
 	local text = tern.json.encode(model)
 	if text ~= dashSent then
 		dashSent = text
@@ -256,20 +295,22 @@ local function closeDash()
 	if dashMounted then
 		tern.ui.unmount(DASH)
 	end
-	dashMounted, dashSent = false, nil
+	dashMounted, dashSent, dashBase, noHost = false, nil, nil, nil
+	table.clear(asked)
 end
 
 local function openDashboard()
 	local r = readShell()
 	local model = dashModelOf(r)
-	dashSent = tern.json.encode(model)
+	dashSent, dashBase = tern.json.encode(model), tern.json.encode(dashModelOf(r, true))
 	rev += 1
 	model.rev, model.nav = rev, savedNav(r.shell)
 	dashMounted = mount(DASH, "dashboard", "overlay.modal", model, function(_reason: string, _cx: WindowCx)
-		dashMounted, dashSent = false, nil
+		dashMounted, dashSent, dashBase, noHost = false, nil, nil, nil
+		table.clear(asked)
 	end)
 	if not dashMounted then
-		dashSent = nil
+		dashSent, dashBase = nil, nil
 	end
 end
 
@@ -488,7 +529,103 @@ local function openDash(cx: WindowCx, kind: string, value: string): boolean
 	return false
 end
 
--- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>" and retry "<rev>".
+-- The first open dashboard block's pane, with no focus change (a parked one too): what a request is handed to.
+local function blockPane(cx: WindowCx): number?
+	for _, p in cx.session:panes() do
+		if p.block == BLOCK then
+			return p.pane
+		end
+	end
+	return nil
+end
+
+-- Whether the preview's request req ({ kind, dir?, act?, slots? }) is what shell offers now (its project's buttons and
+-- Stop's choices, the all-actions' counts, a running loop's live count): towerView decides what's offered, this only
+-- checks a request names it. nil when it is, else why not.
+local function refusal(shell: any, req: any): string?
+	local p = if req.dir then find(shell, "projects", "dir", req.dir) else nil
+	if req.kind ~= "all" and not p then
+		return "That project is no longer listed"
+	end
+	local function offered(act: string): boolean
+		for _, b in p.buttons or {} do
+			for _, x in (if b.confirm then b.confirm.choices else { b }) do
+				if x.act == act then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	local n = req.slots
+	local okCount = type(n) == "number" and n == math.floor(n) and n >= 1 and n <= 999
+	if req.kind == "ctl" then
+		-- Stop itself asks first: what comes here is a choice of its (stop-now, or stop: Let them finish)
+		local ok = table.find({ "pause", "resume", "restart", "stop-now", "stop", "unwant" }, req.act) ~= nil and offered(req.act)
+		return if ok then nil else "That loop no longer offers it"
+	elseif req.kind == "start" or req.kind == "retry-start" then
+		return if offered(req.kind) and (req.kind == "retry-start" or okCount) then nil else "That project can't be started now"
+	elseif req.kind == "slots" then
+		return if p.live and okCount and n ~= p.live.slots then nil else "That loop's slots can't change to that now"
+	elseif req.kind == "all" then
+		local all = shell.all or {}
+		local a = if req.act == "start" or req.act == "restart" then all[req.act] elseif req.act == "update" then all.update else nil
+		local count = if a then a.count else 0
+		for _, x in (if req.act == "stop" or req.act == "stop-now" then all.stop.confirm.choices else {}) do
+			count = if x.act == req.act then x.count else count
+		end
+		return if count > 0 then nil else "Nothing listed takes that now"
+	end
+	return "That isn't something the dashboard does"
+end
+
+-- A request the preview pressed, checked against shell.json as it is now and handed to roundhouse's dashboard, which runs
+-- it as its own buttons do (host/shell.luau): an open one is told (action `shell`), with none one opens with it as its
+-- argument. A target (a dir, or "*" for an all-action) with the same request on its way, or a control running there,
+-- refuses it.
+local function request(cx: WindowCx, req: any)
+	local r = readShell()
+	local why = if r.shell then refusal(r.shell, req) else "Roundhouse isn't connected"
+	local target = req.dir or "*"
+	local key = `{target} {req.act or req.kind}`
+	if why then
+		cx:toast("info", why, "The dashboard preview shows what Roundhouse offers now")
+	elseif asked[key] or (r.work and type(r.work.busy) == "table" and r.work.busy[target]) then
+		cx:toast("info", "That's already on its way", "The dashboard preview shows it busy until it's done")
+	else
+		local text = tern.json.encode(req)
+		local pane = blockPane(cx)
+		if pane then
+			pcall(cx.session.event, cx.session, pane, { ev = "action", act = "shell", value = text })
+		elseif not cx:new_block(BLOCK, { "shell", text }, "beside") then
+			cx:toast("error", "Roundhouse is not loaded on this host", "Its dashboard runs the loops' controls")
+			return
+		end
+		asked[key] = os.time()
+	end
+	dashSync(r)
+end
+
+-- The preview's launch preview: what dir's loop would launch with slots, run by an open dashboard (read-only: a dry run);
+-- with none open it says so (noHost) rather than open one. An empty value: none.
+local function previewRequest(cx: WindowCx, v: string)
+	local dir, slots = string.match(v, "^(.-)\n(%d+)$")
+	local shell = readShell().shell
+	local p = if dir then find(shell, "projects", "dir", dir) else nil
+	local n = tonumber(slots)
+	local pane = blockPane(cx)
+	noHost = nil
+	if p and n and n >= 1 and n <= 999 and not pane then
+		noHost = { dir = dir, slots = n, nohost = true }
+	elseif pane then
+		local req = if p and n and n >= 1 and n <= 999 then { kind = "preview", dir = dir, slots = n } else { kind = "preview" }
+		pcall(cx.session.event, cx.session, pane, { ev = "action", act = "shell", value = tern.json.encode(req) })
+	end
+	dashSync()
+end
+
+-- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>", retry "<rev>", act
+-- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request) and preview "<dir>\n<slots>" (or "" for none).
 -- Anything else, or a malformed one, does nothing.
 local function dashEvent(ev: any, cx: WindowCx)
 	local v = if type(ev.value) == "string" then ev.value else ""
@@ -498,13 +635,29 @@ local function dashEvent(ev: any, cx: WindowCx)
 			pcall(tern.kv.set, "dashboard", { entry = entry, tab = tab, rail = math.clamp(tonumber(rail) :: number, RAIL_MIN, RAIL_MAX) })
 		end
 		return
+	elseif ev.ev == "preview" then
+		previewRequest(cx, v)
+		return
 	end
 	local at, rest = string.match(v, "^(%d+)(.*)$")
-	if (ev.ev ~= "open" and ev.ev ~= "retry") or not at then
+	if (ev.ev ~= "open" and ev.ev ~= "retry" and ev.ev ~= "act") or not at then
 		return
 	end
 	if tonumber(at) ~= rev then
 		cx:toast("info", "That changed before your click", "The dashboard preview shows what Roundhouse lists now")
+		return
+	end
+	if ev.ev == "act" then
+		local kind, dir, arg = string.match(rest, "^\n([%w%-]+)\n(.-)\n(.*)$")
+		if kind == "all" and dir == "" then
+			request(cx, { kind = "all", act = arg })
+		elseif kind == "ctl" and dir ~= "" then
+			request(cx, { kind = "ctl", dir = dir, act = arg })
+		elseif (kind == "start" or kind == "slots") and dir ~= "" and string.match(arg, "^%d+$") then
+			request(cx, { kind = kind, dir = dir, slots = tonumber(arg) })
+		elseif kind == "retry-start" and dir ~= "" then
+			request(cx, { kind = kind, dir = dir })
+		end
 		return
 	end
 	if ev.ev == "retry" then

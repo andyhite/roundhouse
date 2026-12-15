@@ -1,20 +1,38 @@
 --!strict
 -- The `dashboard` UI entry: the native dashboard shell's preview, drawn with tern.kit's keyed view from what window.luau hands
--- it (model: { rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), nav (the
--- saved navigation, at mount only) }). It reads nothing and runs nothing; what it sends is data window.luau checks:
+-- it (model: { rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
+-- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
+-- handed over and not yet seen there), nav (the saved navigation, at mount only) }). It reads nothing and runs nothing;
+-- what it sends is data window.luau checks:
 -- - nav "<rail>\n<tab>\n<entry>": where it is now (the rail's share in basis points, the project page's tab, the entry:
 --   overview, needs or a project's dir), sent on each move, for window.luau to keep for the next mount (any window's);
 -- - open "<rev>\n<kind>\n<value>": a press on something Roundhouse lists (window.luau's openDash says what each opens);
--- - retry "<rev>": Retry, on an offline, stale or failing answer.
+-- - retry "<rev>": Retry, on an offline, stale or failing answer;
+-- - act "<rev>\n<kind>\n<dir>\n<arg>": a loop control, asked first here where it asks (kind ctl: arg pause, resume,
+--   restart, unwant or a Stop choice, stop-now or stop; all: dir "", arg start, restart, update or a Stop all choice;
+--   start: arg the slot count; retry-start; slots: arg a running loop's new count);
+-- - preview "<dir>\n<slots>": what dir's loop would launch with slots, "" for none: an open Start or Slots panel's
+--   read-only preview, asked again on each step (a running loop's follows it: host/shell.luau).
 -- rev is the model's it was pressed on: window.luau refuses an event from a model it has since replaced.
 -- What it draws: a head (Roundhouse, the freshness badge, the head's meta and its updated line, the narrow layout's jump
 -- menu and Dashboard), a banner for a stale or failing answer (with Retry), then the rail (Overview, Needs you and each
 -- project with its busy/slots · state, needs-you count and tone, as the dashboard's) beside the selected entry's page, a
 -- divider between them that a drag resizes (kit split), and the dock (towerView's bar). The pages: the Overview (its tiles,
--- then a card per project: state, needs, slots, main, queue, check and its running sessions); Needs you (every item); a
--- project's (its tiles, then its tabs: Sessions and Needs you drawn here, Issues, Board and Feed each its count and a
--- button opening it in the dashboard). No answer yet: an offline state with Retry; no project listed: an empty state.
--- Below 640 px (a container query, dashboard.css) the rail and the divider give way to the head's jump menu.
+-- the all-actions: Start all, Restart all and Stop all…, the update notice with its Restart, the last all-action's
+-- failures by project with Dismiss, then a card per project: its fold toggle and head (name, state, needs, update; a
+-- press opens its page), then, unless folded (a card with no loop and no session starts folded), its facts (slots,
+-- main, queue, check, waiting, update), its controls and its running sessions); Needs you (every item); a project's (its
+-- head with its controls, its tiles, then its tabs: Sessions and Needs you drawn here, Issues, Board and Feed each its
+-- count and a button opening it in the dashboard). No answer yet: an offline state with Retry; no project listed: an
+-- empty state. Below 640 px (a container query, dashboard.css) the rail and the divider give way to the head's jump menu.
+-- A project's controls are its towerView buttons: Start opens a panel (a slot stepper from the count its last start
+-- kept, Start loop, Cancel, and under them the read-only preview), Stop asks in a strip in place (its choices, Stop now
+-- first and focused, each saying what it does, and Cancel; Esc cancels), Slots… (a running loop's) opens its Slots panel
+-- (stepper, Apply while it differs from the loop's count, Revert, Close, the preview), Set up and Add open its page in the
+-- dashboard, the rest send at once. Stop all asks the same way. While a control runs on a project (work.busy or pending)
+-- its button reads busy and the others are disabled; a press drawn before that sends nothing. A refresh keeps an open
+-- strip while what it asks is still offered, else closes it saying so; a panel whose control went closes. Cancel, Close,
+-- Revert, a fold and a step send nothing but the preview's own ask, which runs nothing.
 -- Keys: ↑/↓, Home and End move between rail entries, ↵ or Space opens one (focus stays there); ←/→ move between tabs and
 -- [ and ] switch tabs from anywhere in the page. On mount, focus goes to the selected entry's rail button.
 local kit = tern.kit
@@ -27,6 +45,14 @@ local railKey: { [string]: string } = {} -- entry id -> its rail button's key
 local tabKeys: { string } = {} -- the shown tabs' button keys, for ←/→
 local at: string? = nil -- the focused rail button's key
 local RAIL_MIN, RAIL_MAX = 1200, 5000
+local confirm: any = nil -- the open confirm strip: { target (a dir, or "*" for Stop all), act (the button's) }
+local starts: { [string]: number } = {} -- each open Start panel's slot count, by dir
+local drafts: { [string]: number } = {} -- each open Slots panel's count, by dir
+local folds: { [string]: boolean } = {} -- a card folded (true) or unfolded (false) by hand, by dir
+local notes: { [string]: string } = {} -- why a strip closed by itself, by target, until the next press there
+local dismissed: string? = nil -- the all-action failures Dismiss hid (their JSON), until they change
+local want: string? = nil -- what takes focus after this render: "confirm" (the strip's default) or "<target>\n<act>" (a button)
+local wantKey: string? = nil
 
 local function project(dir: string): any
 	for _, p in (if model and model.shell then model.shell.projects else {}) do
@@ -57,6 +83,26 @@ end
 
 local function sendOpen(ui: PaneUI, key: string, kind: string, value: string)
 	ui.send(key, "open", `{model.rev}\n{kind}\n{value}`)
+end
+
+local function sendAct(ui: PaneUI, key: string, kind: string, dir: string, arg: string)
+	ui.send(key, "act", `{model.rev}\n{kind}\n{dir}\n{arg}`)
+end
+
+-- shortcut: a step sends its preview at once (no debounce: the fake SDK has no ui.after), so quick steps each start a dry
+-- run whose answer only the last keeps; debounce with ui.after once the fake has it.
+local function sendPreview(ui: PaneUI, key: string, dir: string?, slots: number?)
+	ui.send(key, "preview", if dir and slots then `{dir}\n{slots}` else "")
+end
+
+local function work(): any
+	return (model and model.work) or {}
+end
+
+-- The control running on target (a dir, or "*"), as the host half reports it or a press here is on its way.
+local function busyOf(target: string): string?
+	local w = work()
+	return (type(w.busy) == "table" and w.busy[target]) or (model and model.pending and model.pending[target]) or nil
 end
 
 -- The rail's entries: { id, label, detail?, value?, tone? }.
@@ -163,13 +209,347 @@ local function needRows(list: any, needs: { any })
 	end
 end
 
+local ICONS = { start = "play", ["retry-start"] = "repeat", setup = "wrench", add = "plus", pause = "pause", resume = "play", restart = "repeat", stop = "stop", update = "repeat", slots = "check", ["slots-open"] = "sliders" }
+
+-- A control button: busy while its own control runs, disabled (saying why) while another runs on its target; `want`
+-- names it "<target>\n<act>" to take focus after the render.
+local function control(parent: any, key: string, target: string, act: string, label: string, opts: any, click: (ui: PaneUI, ev: PaneEvent) -> ())
+	local running = busyOf(target)
+	local mine = running ~= nil and (running == act or (act == "stop" and running == "stop-now"))
+	local why = if opts.none then opts.none elseif running and not mine then "A change is running" else nil
+	local b = kit.button(parent, key, { class = "rhd-button", ["data-variant"] = opts.variant, ["aria-busy"] = if mine then "true" else nil,
+		disabled = mine or why ~= nil, title = why, on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				if busyOf(target) == nil and not opts.none then -- Tern sends nothing for a disabled button; one drawn before it was sends nothing either
+					click(ui, ev)
+				end
+			end,
+		} }, ICONS[act], if mine then `{label}…` else label)
+	if want == `{target}\n{act}` then
+		wantKey = b.key
+	end
+end
+
+-- The open strip's question: for target "*" Stop all's, else the project's button act's confirm; nil once it's not offered.
+local function asked(target: string, act: string): any
+	if target == "*" then
+		local stop = model.shell.all and model.shell.all.stop
+		return if stop and stop.count > 0 then stop.confirm else nil
+	end
+	for _, b in (project(target) or {}).buttons or {} do
+		if b.act == act and b.confirm then
+			return b.confirm
+		end
+	end
+	return nil
+end
+
+-- The confirm strip in place: its question, how many run, each choice and what it does, Cancel and the choices (the
+-- first, Stop now, focused as it opens). Esc cancels; Cancel sends nothing.
+local function confirmStrip(parent: any, target: string, c: any)
+	local strip = kit.el(parent, "confirm", "div", { class = "rhd-confirm", role = "alertdialog", ["aria-label"] = c.head, keys = { escape = "cancel" }, on = {
+		shortcut = function(ui: PaneUI, _ev: PaneEvent)
+			confirm, want = nil, `{target}\nstop`
+			render(ui)
+		end,
+	} })
+	kit.el(strip, "head", "div", { class = "rhd-confirm-head", text = c.head })
+	kit.el(strip, "lead", "div", { class = "rhd-what", text = c.lead })
+	for _, x in c.choices do
+		local line = kit.el(strip, "what " .. x.act, "div", { class = "rhd-choice" })
+		kit.el(line, "label", "span", { class = "rhd-choice-label", text = x.label })
+		kit.el(line, "what", "span", { class = "rhd-what", text = x.what })
+	end
+	local row = kit.el(strip, "actions", "div", { class = "rhd-actions" })
+	kit.button(row, "cancel", { class = "rhd-button", on = {
+		click = function(ui: PaneUI, _ev: PaneEvent)
+			confirm, want = nil, `{target}\nstop`
+			render(ui)
+		end,
+	} }, nil, "Cancel")
+	for i, x in c.choices do
+		local b = kit.button(row, x.act, { class = "rhd-button", ["data-variant"] = if x.danger then "danger" else nil, on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				confirm = nil
+				if target == "*" then
+					sendAct(ui, ev.key, "all", "", x.act)
+				else
+					sendAct(ui, ev.key, "ctl", target, x.act)
+				end
+				render(ui)
+			end,
+		} }, nil, x.label)
+		if i == 1 and want == "confirm" then
+			wantKey = b.key
+		end
+	end
+end
+
+-- What the open panel's preview says: the host's answer for this dir and count, else that it's being worked out (or, with
+-- no dashboard open to run it, that and a button to open one).
+local function previewLines(parent: any, dir: string, n: number)
+	local box = kit.el(parent, "preview", "div", { class = "rhd-preview", role = "status" })
+	local pv = work().preview
+	if not (pv and pv.dir == dir and pv.slots == n) then
+		kit.el(box, "wait", "div", { class = "rhd-what", text = "Working out what it would launch…" })
+		return
+	elseif pv.nohost then
+		kit.el(box, "nohost", "div", { class = "rhd-what", text = "Open Roundhouse's dashboard to see what it would launch." })
+		kit.button(box, "open", { class = "rhd-button", on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				sendOpen(ui, ev.key, "dashboard", "")
+			end,
+		} }, nil, "Open the dashboard")
+		return
+	elseif pv.error then
+		kit.el(box, "error", "div", { class = "rhd-fail", text = `Can't tell what it would launch: {pv.error}` })
+		return
+	elseif not pv.plan then
+		kit.el(box, "wait", "div", { class = "rhd-what", text = "Working out what it would launch…" })
+		return
+	end
+	local p = pv.plan
+	if p.paused then
+		kit.el(box, "paused", "div", { class = "rhd-fail", ["data-tone"] = "warning", text = "The loop is paused: it launches nothing until it's resumed." })
+	end
+	local inUse = if p.inUse > 0 then `, {p.inUse} in use` else ""
+	kit.el(box, "head", "div", { text = if #p.launch > 0 then `With {p.slots} slots{inUse} it would launch now:` else `With {p.slots} slots{inUse} it would launch nothing now.` })
+	local function list(key: string, rows: { any }, line: (x: any) -> { { string } })
+		local l = kit.el(box, key, "ul", { class = "rhd-plan" })
+		for i, x in rows do
+			local li = kit.el(l, i, "li", {})
+			for j, part in line(x) do
+				kit.el(li, j, "span", { class = part[2], text = part[1] })
+			end
+		end
+	end
+	list("launch", p.launch, function(x)
+		return { { x.role or "", "rhd-what" }, { x.id or "", "rhs-id" }, { x.title or "", "rhs-label" } }
+	end)
+	if #p.skipped > 0 then
+		kit.el(box, "skipped-head", "div", { text = "Skipped:" })
+		list("skipped", p.skipped, function(x)
+			return { { x.id or "", "rhs-id" }, { x.why or "", "rhd-what" } }
+		end)
+	end
+	if p.more > 0 then
+		kit.el(box, "more", "div", { class = "rhs-more", text = `{p.more} more in the dashboard` })
+	end
+	if pv.busy then
+		kit.el(box, "updating", "div", { class = "rhd-what", text = "Updating…" })
+	end
+end
+
+-- A slot stepper: its label, − and + (− disabled at 1) and the count; a step only changes the panel's count (and asks
+-- its preview again).
+local function stepper(parent: any, n: number, step: (ui: PaneUI, ev: PaneEvent, by: number) -> ())
+	local row = kit.el(parent, "stepper", "div", { class = "rhd-stepper", role = "group", ["aria-label"] = "Slots" })
+	kit.el(row, "label", "span", { class = "rhd-fact-label", text = "Slots" })
+	kit.button(row, "dec", { class = "rhd-step", ["aria-label"] = "Fewer slots", disabled = n <= 1, on = {
+		click = function(ui: PaneUI, ev: PaneEvent)
+			if n > 1 then
+				step(ui, ev, -1)
+			end
+		end,
+	} }, nil, "−")
+	kit.el(row, "value", "span", { class = "rhd-step-value", ["aria-live"] = "polite", text = tostring(n) })
+	kit.button(row, "inc", { class = "rhd-step", ["aria-label"] = "More slots", on = {
+		click = function(ui: PaneUI, ev: PaneEvent)
+			step(ui, ev, 1)
+		end,
+	} }, nil, "+")
+end
+
+-- The Start panel: the slot count (from what the project's last start kept), Start loop, Cancel, and the preview. Esc
+-- closes it, as Cancel does.
+local function startPanel(parent: any, p: any)
+	local dir = p.dir
+	local close = function(ui: PaneUI, ev: PaneEvent)
+		starts[dir], want = nil, `{dir}\nstart`
+		sendPreview(ui, ev.key)
+		render(ui)
+	end
+	local panel = kit.el(parent, "start", "div", { class = "rhd-panel", role = "group", ["aria-label"] = `Start {p.name}`, keys = { escape = "close" }, on = { shortcut = close } })
+	local n = starts[dir]
+	stepper(panel, n, function(ui, ev, by)
+		starts[dir] = n + by
+		sendPreview(ui, ev.key, dir, starts[dir])
+		render(ui)
+	end)
+	local row = kit.el(panel, "actions", "div", { class = "rhd-actions" })
+	control(row, "go", dir, "start", "Start loop", { variant = "primary" }, function(ui, ev)
+		starts[dir] = nil
+		sendAct(ui, ev.key, "start", dir, tostring(n))
+		sendPreview(ui, ev.key)
+		render(ui)
+	end)
+	kit.button(row, "cancel", { class = "rhd-button", on = { click = close } }, nil, "Cancel")
+	previewLines(panel, dir, n)
+end
+
+-- A running loop's Slots panel: the count it runs, which only the stepper changes; Apply (`roundhouse --slots N`, while it
+-- differs), Revert (back to the loop's), Close (Esc too), and the preview at the panel's count.
+local function slotsPanel(parent: any, p: any)
+	local dir, live = p.dir, p.live
+	local n = drafts[dir]
+	local close = function(ui: PaneUI, ev: PaneEvent)
+		drafts[dir], want = nil, `{dir}\nslots`
+		sendPreview(ui, ev.key)
+		render(ui)
+	end
+	local panel = kit.el(parent, "slots", "div", { class = "rhd-panel", role = "group", ["aria-label"] = `{p.name}'s slots`, keys = { escape = "close" }, on = { shortcut = close } })
+	stepper(panel, n, function(ui, ev, by)
+		drafts[dir] = n + by
+		sendPreview(ui, ev.key, dir, drafts[dir])
+		render(ui)
+	end)
+	local row = kit.el(panel, "actions", "div", { class = "rhd-actions" })
+	control(row, "apply", dir, "slots", "Apply", { variant = "primary", none = if n == live.slots then `The loop already runs {live.slots} slots` else nil }, function(ui, ev)
+		sendAct(ui, ev.key, "slots", dir, tostring(n))
+		render(ui)
+	end)
+	if n ~= live.slots then
+		kit.button(row, "revert", { class = "rhd-button", on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				drafts[dir] = live.slots
+				sendPreview(ui, ev.key, dir, live.slots)
+				render(ui)
+			end,
+		} }, nil, "Revert")
+	end
+	kit.button(row, "close", { class = "rhd-button", on = { click = close } }, nil, "Close")
+	previewLines(panel, dir, n)
+end
+
+-- A project's controls (its towerView buttons, and Slots… for a running loop), then what's open under them (Stop's strip,
+-- the Start or Slots panel) and why the last one failed or a strip closed by itself.
+local function controls(parent: any, p: any)
+	local dir = p.dir
+	local box = kit.el(parent, "controls", "div", { class = "rhd-controls" })
+	local row = kit.el(box, "buttons", "div", { class = "rhd-actions", role = "toolbar", ["aria-label"] = `{p.name}'s loop` })
+	for _, b in p.buttons or {} do
+		control(row, b.act, dir, b.act, if b.confirm then `{b.label}…` else b.label, { variant = b.variant }, function(ui, ev)
+			notes[dir] = nil
+			if b.confirm then
+				confirm, want = { target = dir, act = b.act }, "confirm"
+			elseif b.act == "start" then
+				local kept = work().slots
+				starts[dir] = (type(kept) == "table" and kept[dir]) or 2
+				sendPreview(ui, ev.key, dir, starts[dir])
+			elseif b.act == "setup" or b.act == "add" then
+				sendOpen(ui, ev.key, "project", dir) -- its wizard is the dashboard's
+				return
+			elseif b.act == "retry-start" then
+				sendAct(ui, ev.key, "retry-start", dir, "")
+			else
+				sendAct(ui, ev.key, "ctl", dir, b.act)
+			end
+			render(ui)
+		end)
+	end
+	if p.live then
+		control(row, "slots", dir, "slots-open", "Slots…", {}, function(ui, ev)
+			notes[dir] = nil
+			drafts[dir] = p.live.slots
+			sendPreview(ui, ev.key, dir, p.live.slots)
+			render(ui)
+		end)
+	end
+	if confirm and confirm.target == dir then
+		confirmStrip(box, dir, asked(dir, confirm.act))
+	elseif starts[dir] then
+		startPanel(box, p)
+	elseif drafts[dir] and p.live then
+		slotsPanel(box, p)
+	end
+	local failed = work().failed
+	if type(failed) == "table" and failed[dir] then
+		kit.el(box, "failed", "div", { class = "rhd-fail", role = "alert", text = failed[dir] })
+	end
+	if notes[dir] then
+		kit.el(box, "note", "div", { class = "rhd-what", role = "status", text = notes[dir] })
+	end
+end
+
+-- The Overview's all-actions: Start all, Restart all and Stop all… (each disabled, saying why, when it applies to none),
+-- the update notice and the last all-action's failures by project.
+local function allActions(page: any)
+	local all = model.shell.all
+	if not all then
+		return
+	end
+	local box = kit.el(page, "all", "div", { class = "rhd-controls" })
+	local row = kit.el(box, "buttons", "div", { class = "rhd-actions", role = "toolbar", ["aria-label"] = "All projects" })
+	local function each(act: string, a: any)
+		control(row, act, "*", act, if act == "stop" then `{a.label}…` else a.label, { variant = if act == "stop" then "danger" else nil, none = if a.count == 0 then a.none else nil }, function(ui, ev)
+			notes["*"] = nil
+			if act == "stop" then
+				confirm, want = { target = "*", act = "stop" }, "confirm"
+			else
+				sendAct(ui, ev.key, "all", "", act)
+			end
+			render(ui)
+		end)
+	end
+	each("start", all.start)
+	each("restart", all.restart)
+	each("stop", all.stop)
+	if confirm and confirm.target == "*" then
+		confirmStrip(box, "*", asked("*", "stop"))
+	end
+	if notes["*"] then
+		kit.el(box, "note", "div", { class = "rhd-what", role = "status", text = notes["*"] })
+	end
+	if all.update then
+		local u = kit.el(box, "update", "div", { class = "rhd-notice", role = "status", ["data-tone"] = "warning" })
+		local t = kit.el(u, "text", "div", { class = "rhd-notice-text" })
+		kit.el(t, "head", "span", { text = all.update.text })
+		kit.el(t, "sub", "span", { class = "rhd-what", text = all.update.sub })
+		control(u, "restart", "*", "update", all.update.label, {}, function(ui, ev)
+			sendAct(ui, ev.key, "all", "", "update")
+			render(ui)
+		end)
+	end
+	local done = work().all
+	local said = ""
+	for _, x in (if type(done) == "table" then done.failed else {}) do
+		said ..= `{x.dir}\n{x.text}\n`
+	end
+	if type(done) == "table" and `{done.label}\n{said}` ~= dismissed then
+		local f = kit.el(box, "failed", "div", { class = "rhd-notice", role = "alert", ["data-tone"] = "error" })
+		local t = kit.el(f, "text", "div", { class = "rhd-notice-text" })
+		kit.el(t, "head", "span", { text = `{done.label}: {plural(#done.failed, "project")} didn't` })
+		for i, x in done.failed do
+			local p = project(x.dir)
+			kit.el(t, i, "span", { class = "rhd-what", text = `{if p then p.name else x.dir}: {x.text}` })
+		end
+		kit.button(f, "dismiss", { class = "rhd-button", on = {
+			click = function(ui: PaneUI, _ev: PaneEvent)
+				dismissed = `{done.label}\n{said}`
+				render(ui)
+			end,
+		} }, nil, "Dismiss")
+	end
+end
+
 local function overview(page: any)
 	local s = model.shell
 	tiles(page, s.stats)
+	allActions(page)
 	local cards = kit.el(page, "cards", "div", { class = "rhd-cards" })
 	for _, p in s.projects do
+		local open = confirm and confirm.target == p.dir or starts[p.dir] or drafts[p.dir] or notes[p.dir]
+		local folded = not open and (if folds[p.dir] ~= nil then folds[p.dir] else p.collapsed == true)
 		local card = kit.el(cards, p.dir, "section", { class = "rhd-card", ["data-tone"] = if p.main and p.main.tone == "error" then "error" else nil })
-		local top = kit.el(card, "top", "button", { class = "rhd-card-top", type = "button", title = p.path, on = {
+		local head = kit.el(card, "head", "div", { class = "rhd-card-head" })
+		kit.el(head, "fold", "button", { class = "rhd-fold", type = "button", ["aria-expanded"] = if folded then "false" else "true",
+			["aria-label"] = `{if folded then "Show" else "Hide"} {p.name}'s details`, text = if folded then "▸" else "▾", on = {
+				click = function(ui: PaneUI, _ev: PaneEvent)
+					folds[p.dir] = not folded
+					render(ui)
+				end,
+			} })
+		local top = kit.el(head, "top", "button", { class = "rhd-card-top", type = "button", title = p.path, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				go(ui, ev.key, p.dir)
 			end,
@@ -178,6 +558,9 @@ local function overview(page: any)
 		kit.badge(top, "state", p.badge.text, p.badge.tone)
 		if p.needs > 0 then
 			kit.badge(top, "needs", `{p.needs} need{if p.needs == 1 then "s" else ""} you`, "warning")
+		end
+		if folded then
+			continue
 		end
 		local facts = kit.el(card, "facts", "div", { class = "rhd-facts" })
 		local function fact(key: string, label: string, text: string?, tone: string?)
@@ -191,6 +574,9 @@ local function overview(page: any)
 		fact("main", "Main", if p.main then p.main.text else nil, if p.main then p.main.tone else nil)
 		fact("queue", "Queue", if p.queue ~= nil then tostring(p.queue) else nil)
 		fact("check", "Check", if p.check then p.check.text else nil, if p.check then p.check.tone else nil)
+		fact("waiting", "Waiting", if (p.waiting or 0) > 0 then `{p.waiting} for input` else nil, "warning")
+		fact("update", "Update", if p.update then "ready · Restart runs it" else nil, "warning")
+		controls(card, p)
 		if #p.sessions > 0 then
 			local list = kit.el(card, "sessions", "div", { class = "rhs-list", role = "list" })
 			sessionRows(list, p.sessions)
@@ -219,6 +605,7 @@ local function projectPage(page: any, p: any)
 	kit.el(head, "name", "span", { class = "rhd-page-name", text = p.name })
 	kit.badge(head, "state", p.badge.text, p.badge.tone)
 	kit.el(head, "path", "span", { class = "rhd-path", text = p.path })
+	controls(page, p)
 	tiles(page, p.stats)
 	table.clear(tabKeys)
 	local bar = kit.el(page, "tabs", "div", { class = "rhd-tabs", role = "tablist", keys = { left = "prev", right = "next" }, on = {
@@ -293,9 +680,35 @@ local function dashboardButton(parent: any, key: string, label: string)
 	} }, nil, label)
 end
 
+-- What a refresh leaves open: a strip while what it asks is still offered (else closed, saying so), a Start panel while
+-- Start is, a Slots panel while its loop runs live.
+local function settle()
+	if confirm and not asked(confirm.target, confirm.act) then
+		notes[confirm.target] = if confirm.target == "*" then "Stop all isn't offered now: no loop is running." else "Stop isn't offered now: its loop changed."
+		confirm = nil
+	end
+	for dir in table.clone(starts) do
+		local offered = false
+		for _, b in (project(dir) or {}).buttons or {} do
+			offered = offered or b.act == "start"
+		end
+		if not offered then
+			starts[dir] = nil
+		end
+	end
+	for dir in table.clone(drafts) do
+		if not (project(dir) or {}).live then
+			drafts[dir] = nil
+		end
+	end
+end
+
 local function draw(root0: any, ui: PaneUI)
 	table.clear(rails)
 	table.clear(railKey)
+	if model.shell then
+		settle()
+	end
 	local s = model.shell
 	local root = kit.el(root0, "shell", "div", { class = "rhd", ["aria-label"] = "Roundhouse dashboard", keys = { ["["] = "tab-prev", ["]"] = "tab-next" }, on = {
 		shortcut = function(ui2: PaneUI, ev: PaneEvent)
@@ -418,11 +831,18 @@ local function draw(root0: any, ui: PaneUI)
 end
 
 function render(ui: PaneUI)
+	wantKey = nil
 	view.render(ui, "", nil, function(root)
 		draw(root, ui)
 	end)
 	if at and not table.find(rails, at) then
 		at = nil -- its entry is gone: ↑/↓ start again from the selected one
+	end
+	if want then
+		if wantKey then
+			ui.focus(wantKey)
+		end
+		want = nil
 	end
 end
 
@@ -450,5 +870,9 @@ return {
 	end,
 	unmount = function(_ui: PaneUI)
 		view.reset()
+		confirm, want, dismissed = nil, nil, nil
+		table.clear(starts)
+		table.clear(drafts)
+		table.clear(notes)
 	end,
 }

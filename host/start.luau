@@ -123,10 +123,11 @@ local function setSlots(state: any, cx: BlockCx, dir: string)
 	state.running[dir], state.ctlFailed[dir] = "slots", nil
 	roundhouse({ "--slots", tostring(n) }, dir, 15000, function(r)
 		state.running[dir] = nil
-		H.pollNow()
 		if r.status ~= 0 then
 			state.ctlFailed[dir] = failureText(r, `roundhouse --slots {n}`, 15000)
 		end
+		H.shellBeat() -- the dashboard preview's record: not running now, and why it failed
+		H.pollNow()
 		if blocks[cx] then
 			cx:render()
 		end
@@ -251,6 +252,7 @@ local function livePanel(state: any, s: any): { any }
 	return nodes
 end
 
+H.dryRun = dryRun
 H.slotsOf = slotsOf
 H.previewSoon = previewSoon
 H.slotsShown = slotsShown

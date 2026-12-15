@@ -37,6 +37,29 @@ test("shell: the Overview's figures, each project's card, page tiles, tabs and r
 	expect(towerView([], NOW, {}, {}, "roundhouse tower --watch exited 1").shell.head.error).toBe("roundhouse tower --watch exited 1");
 });
 
+test("shell: each project's controls as its card offers them (Stop with its choices), its live slots, update and waiting, and the all-actions as counts", () => {
+	const loop = { running: true, pid: 4242, session: "rh-alpha", slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ ...run("r1", "a1", "Parse the config", "7"), reported: { state: "waiting_input" } }] };
+	const v = towerView([repo("/r/alpha", "alpha", loop), stopped("/r/beta", "beta"), { ...repo("/r/gamma", "gamma", { ...loop, pid: 4343, session: "rh-gamma", active: [] }), update: true }], NOW, { 7: "waiting_input" }, {});
+	const [alpha, beta, gamma] = v.shell.projects;
+	expect(alpha.buttons.map((b) => [b.act, b.label, b.variant])).toEqual([["pause", "Pause", "default"], ["restart", "Restart", "default"], ["stop", "Stop", "danger"]]);
+	// Stop carries what it asks; no button carries the flags a control runs (the host's own section has them)
+	expect(alpha.buttons[2].confirm).toEqual({ head: "Stop alpha's loop?", lead: "1 session is running: a1 (generator).", choices: [
+		{ act: "stop-now", label: "Stop now", what: "It exits at once; it keeps running without a loop, and the next start picks it up.", danger: true },
+		{ act: "stop", label: "Let them finish", what: "It starts nothing new, lets it finish first, then exits.", danger: false }] });
+	expect(JSON.stringify(v.shell)).not.toContain("--stop");
+	expect(alpha).toMatchObject({ live: { slots: 2, paused: false }, waiting: 1, update: false, collapsed: false });
+	expect(beta).toMatchObject({ buttons: [{ act: "start", label: "Start", variant: "primary" }], live: null, waiting: 0, collapsed: true });
+	expect(gamma.update).toBe(true);
+	expect(v.shell.all).toEqual({ start: { label: "Start all", count: 1, none: "No stopped project to start" }, restart: { label: "Restart all", count: 2, none: "No loop is running" },
+		stop: { label: "Stop all", count: 2, none: "No loop is running", confirm: { head: "Stop 2 loops?", lead: "1 session is running across them.", choices: [
+			{ act: "stop-now", label: "Stop now", what: expect.any(String), danger: true, count: 2 }, { act: "stop", label: "Let them finish", what: expect.any(String), danger: false, count: 2 }] } },
+		update: { text: "Update ready: restart 1 loop", sub: "gamma", label: "Restart", count: 1 } });
+	// a draining loop's Stop offers Stop now alone; no Slots while it drains
+	const draining = towerView([repo("/r/alpha", "alpha", { ...loop, draining: true })], NOW, {}, {}).shell.projects[0];
+	expect(draining.buttons.find((b) => b.act === "stop").confirm.choices.map((c) => c.act)).toEqual(["stop-now"]);
+	expect(draining.live).toBeNull();
+});
+
 test("shell: a large answer stays under SHELL_BYTES of JSON, each list and text bounded, every row shown or counted, ids and dirs whole", () => {
 	const long = (i) => `Ünïcödé 🚀 rewrite ${i} `.repeat(12);
 	const dir = (p) => `/r/${"deep/".repeat(40)}p${p}`; // past the text bound: kept whole, it's what an event names
