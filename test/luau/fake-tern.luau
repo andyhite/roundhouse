@@ -1401,7 +1401,7 @@ function M.world(sources: any)
 			local n = m.focused and nodes[m.focused]
 			while n do
 				if n.keys[chord] then
-					deliver(n.key, "shortcut", n.keys[chord])
+					deliver(n.key, "shortcut", n.keys[chord], m.focused) -- a shortcut's target is the focused node (PaneEvent.target)
 					return true
 				end
 				n = nodes[n.parent]
@@ -1664,6 +1664,10 @@ function M.world(sources: any)
 			local rec = { opts = opts }
 			table.insert(w.picks, rec)
 			return { next = function(_, cb: any) rec.cb = cb end }
+		end,
+		-- this window's key (w.windowKey; "" for the first window, as Tern's)
+		window_key = function(_self: any): string
+			return w.windowKey or ""
 		end,
 	}, "WindowCx")
 

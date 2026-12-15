@@ -31,6 +31,10 @@
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project and Set up ask inside the block (an overlay in its layer): no route here.
+-- - while ROUNDHOUSE_PREVIEW=1 (the isolated smoke harness), every one of those that opens the block on something (the
+--   palette's Open overview, Add project…, Settings, Go to project, Find…, the all-actions, the status-line segment's
+--   command and roundhouse://issue) opens the roundhouse-sidebar package's dashboard preview on it instead (toBlock's
+--   toPreview); Answer waiting agent… and the selection's actions still go to the block.
 
 local TICK_MS = 2000
 -- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
@@ -202,7 +206,30 @@ end
 -- can't be shown), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which
 -- its init acts on once its first answer is in. The block is `fullscreen` (plugin.toml), so Tern opens it in a tab of its
 -- own whatever `where` says. Loops don't depend on it: they run in the host whatever blocks are open.
+-- While ROUNDHOUSE_PREVIEW=1 (the isolated smoke harness: the dashboard preview stands in for the block) the same
+-- argument goes to the roundhouse-sidebar package's preview instead (toPreview).
+local PREVIEW = tern.getenv("ROUNDHOUSE_PREVIEW") == "1"
+local GO_FILE = tern.plugin.data .. "/preview-go.json"
+local handed = 0
+
+-- Hands args (the block's own arguments: { "back" }, { "add" }, { "settings" }, { "all", act }, { "project", path },
+-- { "issue", path, id? }) to the dashboard preview of this window: Tern's recursion guard keeps a plugin's handler from
+-- running another plugin's command, so it goes in a file the sidebar package's window half reads while preview mode is on
+-- (sidebar/window.luau's goTick), named by a fresh id and this window's key, which resolves it against what's listed then.
+local function toPreview(cx: WindowCx, args: { string })
+	handed += 1
+	local doc = { id = string.format("%d.%d.%.6f", os.time(), handed, os.clock()), window = cx:window_key(), at = os.time(), args = args }
+	local ok, err = pcall(tern.fs.write, GO_FILE, tern.json.encode(doc))
+	if not ok then
+		cx:toast("error", "Can't hand that to the dashboard preview", tostring(err))
+	end
+end
+
 local function toBlock(cx: WindowCx, ev: any?, args: { string }?)
+	if PREVIEW then
+		toPreview(cx, args or { "back" })
+		return
+	end
 	for _, p in cx.session:panes() do
 		if p.block == "roundhouse.loops" and focus(cx, p.pane) then
 			if ev then

@@ -14,7 +14,9 @@
 -- Keys in the list: ↑/↓, Home and End move between the cards drawn, ←/→ the Recent pages, ↵ opens the inspector, e
 -- Evidence, t Show tab; Esc in the inspector goes back to the card. The selection, its page and the open inspector are kept
 -- per project while the preview is open, whatever polling brings: a running session that finished follows to its Recent
--- row (and page), and a selection whose session left both lists is dropped.
+-- row (and page), and a selection whose session left both lists is dropped. A right-click on a card selects it and opens a
+-- menu of what its inspector offers (Inspect; Show tab, Evidence and Stop session… as that row has them); each choice runs
+-- what the inspector's button runs, Stop session… only opening the inspector's in-place confirmation.
 local kit = tern.kit
 local Sheet = require("session-sheet")
 
@@ -193,13 +195,54 @@ function Sessions.draw(parent: any, c: any)
 				end
 			end,
 		} })
-	local function on(r: any): any
+	-- what the inspector offers for row r, as the card's right-click menu: each choice runs what its button runs
+	local function menuRows(r: any, recent: boolean): { any }
+		local t = (view.targets or {})[r.id]
+		local rows: { any } = { { id = "inspect", label = "Inspect" } }
+		if not t then
+			return rows
+		end
+		local pane = if not recent and type(t.pane) == "number" then t.pane else nil
+		if pane then
+			table.insert(rows, { id = "show-tab", label = "Show tab" })
+		end
+		if t.hasEvidence then
+			table.insert(rows, { id = "evidence", label = "Evidence" })
+		end
+		local stop = ((m.acts or {})[r.id] or {}).stop
+		if pane and not (stop and stop.state ~= "failed") then
+			table.insert(rows, { id = "stop", label = "Stop session…", destructive = true })
+		end
+		return rows
+	end
+	local function on(r: any, recent: boolean): any
 		return {
 			click = function(ui: PaneUI, _ev: PaneEvent)
 				pick(ui, r.id, true)
 			end,
 			dblclick = function(ui: PaneUI, ev: PaneEvent)
 				c.send(ui, ev.key, "session-act", `{dir}\n{r.id}\nshow-tab`)
+			end,
+			contextmenu = function(ui: PaneUI, ev: PaneEvent)
+				pick(ui, r.id, false)
+				ui.menu(ev.key, menuRows(r, recent), { x = ev.clientX, y = ev.clientY })
+			end,
+			menu = function(ui: PaneUI, ev: PaneEvent)
+				local choice = ev.value
+				if choice == "inspect" then
+					pick(ui, r.id, true)
+					ui.focus(`{body.key}/sheet`)
+				elseif choice == "show-tab" or choice == "evidence" then
+					c.send(ui, ev.key, "session-act", `{dir}\n{r.id}\n{choice}`)
+				elseif choice == "stop" then
+					-- asks in place, in the inspector: only its Stop session sends
+					local pane = ((view.targets or {})[r.id] or {}).pane
+					if not recent and type(pane) == "number" then
+						Sheet.askStop(dir, r.id, pane)
+						pick(ui, r.id, true)
+						ui.focus(`{body.key}/sheet/session/confirm/actions/ok`)
+					end
+				end
 			end,
 		}
 	end
@@ -208,7 +251,7 @@ function Sessions.draw(parent: any, c: any)
 		kit.el(running, "empty", "div", { class = "rhs-more", role = "status", text = "Nothing is running" })
 	end
 	for _, r in view.rows do
-		keys[r.id] = card(running, r, r.id == u.sel, on(r)).key
+		keys[r.id] = card(running, r, r.id == u.sel, on(r, false)).key
 	end
 	if type(view.held) == "string" then
 		kit.el(list, "held", "div", { class = "rhx-held", role = "note", text = view.held })
@@ -222,7 +265,7 @@ function Sessions.draw(parent: any, c: any)
 		kit.el(recent, "empty", "div", { class = "rhs-more", role = "status", text = "No finished sessions yet" })
 	end
 	for _, r in shownRecent do
-		keys[r.id] = card(recent, r, r.id == u.sel, on(r)).key
+		keys[r.id] = card(recent, r, r.id == u.sel, on(r, true)).key
 	end
 	if #view.recent.rows > size then
 		local pager = kit.el(list, "pager", "div", { class = "rhx-pager", role = "navigation", ["aria-label"] = "Recent pages" })

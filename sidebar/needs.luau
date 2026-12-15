@@ -27,7 +27,9 @@
 -- field only when its text differs from what was last typed), and dropped once its answer went. A press does nothing
 -- while its row's answer is on its way (pending, busy or sent): one action never sends twice.
 -- Keys in the list: ↑/↓, Home and End move between items, ↵ opens the item (focus on its answer), e Evidence, t Show
--- tab, i Open issue; in the item ⌘↵ sends its reply (or asks to Approve a proposal alone), Esc goes back to the list.
+-- tab, i Open issue; in the item ⌘↵ sends its reply (or asks to Approve a proposal alone), Esc goes back to the list. ⌥←/⌥→
+-- in the list or the item move the divider 500 bp (kept per scope, within the drag's 25-70%). A right-click on a row
+-- selects it and offers its item's actions (Approve… and Reject… open the in-place strip, sending nothing themselves).
 local kit = tern.kit
 local encode = require("forms").encode
 
@@ -39,6 +41,7 @@ local confirms: { [string]: any } = {} -- by row id: an open Approve or Reject s
 local notes: { [string]: string } = {} -- by row id: why a strip closed by itself, until the next press there
 local sending: { [string]: number } = {} -- by row id: the model rev a request was sent on, until a newer model says
 local FILTERS = { "all", "questions", "proposals", "approvals" }
+local SHARE_MIN, SHARE_MAX, SHARE_STEP = 2500, 7000, 500 -- the list's share of the split, in basis points
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
@@ -74,6 +77,11 @@ local function uiOf(scope: string): any
 		uis[scope] = u
 	end
 	return u
+end
+
+-- scope's state, made on first use: what an entry point's go selects (dashboard.luau's follow).
+function Needs.ui(scope: string): any
+	return uiOf(scope)
 end
 
 -- What's on its way for row id: "busy" (sent from here and no newer model yet, pending in the window half, or running in
@@ -148,11 +156,19 @@ function Needs.draw(parent: any, c: any)
 	end
 
 	local keys: { [string]: string } = {}
-	local body = kit.el(box, "body", "div", { class = "rhn-body", split = { first = "list", grip = "grip", second = "item", bp = u.share }, on = {
+	local body = kit.el(box, "body", "div", { class = "rhn-body", split = { first = "list", grip = "grip", second = "item", bp = u.share }, keys = { ["alt+left"] = "narrower", ["alt+right"] = "wider" }, on = {
 		resize = function(_ui: PaneUI, ev: PaneEvent)
 			local f = tonumber(ev.value)
 			if f then
-				u.share = math.clamp(math.floor(f * 10000 + 0.5), 2500, 7000)
+				u.share = math.clamp(math.floor(f * 10000 + 0.5), SHARE_MIN, SHARE_MAX)
+			end
+		end,
+		-- ⌥←/⌥→ with focus in the list or the item: the divider a step, kept as a drag keeps it
+		shortcut = function(ui: PaneUI, ev: PaneEvent)
+			local to = math.clamp(u.share + (if ev.value == "wider" then SHARE_STEP else -SHARE_STEP), SHARE_MIN, SHARE_MAX)
+			if to ~= u.share then
+				u.share = to
+				c.render(ui)
 			end
 		end,
 	} })
@@ -206,6 +222,39 @@ function Needs.draw(parent: any, c: any)
 	if #rows == 0 then
 		kit.empty(list, "empty", {}, if u.filter == "all" then "Nothing needs you" else "Nothing here", "Questions, proposals and waiting agents show here.", "inbox")
 	end
+	-- the right-click menu of row r: what its item offers, each choice sending what its button sends
+	local function menuRows(r: any): { any }
+		local t = view.targets[r.id]
+		local rows: { any } = {}
+		if not t then
+			return rows
+		end
+		local busy = onWay(c, r.id) ~= nil
+		if type(t.pane) == "number" then
+			table.insert(rows, { id = "show-tab", label = "Show tab" })
+		end
+		if t.hasEvidence then
+			table.insert(rows, { id = "evidence", label = "Evidence" })
+		end
+		table.insert(rows, { id = "open-issue", label = "Open issue" })
+		if type(t.unblock) == "number" then
+			table.insert(rows, { id = "unblock", label = "Unblock with agent", disabled = busy })
+			if t.unblock > 1 then
+				table.insert(rows, { id = "walk", label = `Walk me through all {t.unblock}`, disabled = busy })
+			end
+		elseif t.plan then
+			table.insert(rows, { id = "plan", label = "Plan with agent", disabled = busy })
+		end
+		if t.proposal and t.inbox then
+			for _, b in t.inbox.buttons do
+				if b.act == "approve" or b.act == "reject" then
+					local blank = trim((drafts[r.id] or { text = "" }).text) == ""
+					table.insert(rows, { id = b.act, label = b.label .. "…", disabled = busy or b.off ~= nil or (b.needs ~= nil and blank), destructive = b.variant == "danger" })
+				end
+			end
+		end
+		return rows
+	end
 	local group, last = list, nil
 	for _, r in rows do
 		if scope == "all" and r.dir ~= last then
@@ -222,6 +271,22 @@ function Needs.draw(parent: any, c: any)
 				end,
 				dblclick = function(ui: PaneUI, ev: PaneEvent)
 					send(ui, ev.key, "show-tab", r.id)
+				end,
+				contextmenu = function(ui: PaneUI, ev: PaneEvent)
+					pick(ui, r.id, false)
+					ui.menu(ev.key, menuRows(r), { x = ev.clientX, y = ev.clientY })
+				end,
+				menu = function(ui: PaneUI, ev: PaneEvent)
+					local op, t = ev.value, view.targets[r.id]
+					if op == "approve" or op == "reject" then
+						-- asks in place first, like the buttons: only the strip's Approve/Reject sends
+						if t and t.proposal and not onWay(c, r.id) then
+							notes[r.id], confirms[r.id] = nil, { op = op, digest = t.proposal.digest or "" }
+							pick(ui, r.id, true, `{body.key}/item/need/answer/confirm/actions/go`)
+						end
+					elseif op ~= "" then
+						send(ui, ev.key, op, r.id)
+					end
 				end,
 			} })
 		keys[r.id] = el.key

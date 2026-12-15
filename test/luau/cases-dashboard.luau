@@ -111,7 +111,7 @@ case("the preview mounts its named entry in the modal slot with the Overview: ti
 	has(textOf(m.node(find(m, "alpha", "rhd-card"))), "alpha running 1 needs you Slots 2/2 busy Main ok Queue 0 Waiting 1 for input Pause Stop… Slots… asks you a1 Parse the config generator working a2 Check the parser generator", "alpha's card")
 	has(textOf(m.node(find(m, "beta", "rhd-card"))), "beta stopped 1 needs you", "beta's card, folded: no loop and no session")
 	same(rail(m), { "Overview *", "Needs you 2", "alpha 1 2/2 · running", "beta 1 0/? · stopped", "Add project", "Settings" }, "the rail, the Overview current, Add project and Settings last")
-	eq(textOf(m.node("shell/dock")), "1 loop running · 2/2 busy 2 need you spend unknown updated just now", "the dock")
+	eq(textOf(m.node("shell/dock")), "1 loop running · 2/2 busy 2 need you spend unknown updated just now ?", "the dock, ending in the Keys button")
 	eq(m.focused, "shell/body/rail/overview", "focus on the selected entry")
 	lacks(text, "not updated", "live")
 	eq(m.node("shell/body").split.bp, 2400, "the rail's share")

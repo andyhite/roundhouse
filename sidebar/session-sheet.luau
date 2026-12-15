@@ -344,6 +344,13 @@ function Sheet.draw(parent: any, s: any): any
 	return sheet
 end
 
+-- Opens Stop's in-place confirmation for a running session whose tab is pane (what the inspector's Stop session button
+-- does), for the card's right-click menu; nothing is stopped until its Stop session is pressed.
+function Sheet.askStop(dir: string, id: string, pane: number)
+	local k = dir .. "\n" .. id
+	notes[k], confirms[k] = nil, pane
+end
+
 -- How long ms is: 45s, 12m, 2h 5m.
 function Sheet.dur(ms: any): string
 	if type(ms) ~= "number" then

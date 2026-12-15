@@ -18,6 +18,9 @@
 -- - Inheritance: a settings row shows the value it falls back to (towerView's defaultLabel: Default or Global), as its
 --   field's placeholder too, a Set here badge while its scope's file sets it, and Reset (back to that) then. A choice
 --   whose value its schema doesn't list (an older or newer roundhouse wrote it) keeps it as an option, marked current.
+-- - Settings filter: a field at the top of the page keeps the rows whose label, hint, id or current value contains the text
+--   (case-insensitive; sections with none are hidden, 'No setting matches' when none is; Esc clears it). It survives polls,
+--   a page change resets it, and drafts are by field, so a hidden row's draft is kept.
 local kit = tern.kit
 
 local F = {}
@@ -39,6 +42,7 @@ local setupOpen: { [string]: boolean } = {}
 local page = "global" -- the Settings page shown: "global" or a listed dir
 local addPath: string? = nil -- the path of the add this preview sent, until its answer
 local tipOpen: string? = nil -- the settings row whose hint shows
+local filter = "" -- the Settings page's filter text: kept across polls, cleared on a page change
 
 local function trim(s: string): string
 	return (string.match(s, "^%s*(.-)%s*$") :: string)
@@ -192,7 +196,7 @@ function F.reset()
 	table.clear(sent)
 	table.clear(seen)
 	table.clear(setupOpen)
-	focusField, focusKey, removing, confirmRow, addPath, page, tipOpen = nil, nil, nil, nil, nil, "global", nil
+	focusField, focusKey, removing, confirmRow, addPath, page, tipOpen, filter = nil, nil, nil, nil, nil, "global", nil, ""
 end
 
 function F.init(c: any)
@@ -527,14 +531,20 @@ function F.row(id: string): any
 	return nil
 end
 
--- Opens the Settings page on dir's page (nil: the page it was on, Global while none is listed), reading it.
-function F.enterSettings(ui: PaneUI, key: string, dir: string?)
+-- Opens the Settings page on dir's page (nil: the page it was on, Global while none is listed), reading it; quiet: not
+-- read (an entry point's go, whose read the window half asks itself: an update can't send).
+function F.enterSettings(ui: PaneUI?, key: string, dir: string?, quiet: boolean?)
+	if dir and dir ~= page then
+		filter = ""
+	end
 	page = dir or page
 	if page ~= "global" and not (ctx.project(page) and ctx.project(page).listed) then
 		page = "global"
 	end
 	confirmRow = nil
-	send(ui, key, "pref", { op = "read", page = page })
+	if not quiet and ui then
+		send(ui, key, "pref", { op = "read", page = page })
+	end
 end
 
 local function sendSet(ui: PaneUI, key: string, r: any, value: string)
@@ -742,6 +752,18 @@ local function prefRow(list: any, r: any)
 	end
 end
 
+-- Whether row r's label, hint, id or current value contains q (lower case). Hiding a row keeps its draft: drafts are by key.
+local function matches(r: any, q: string): boolean
+	local c = r.control or {}
+	local v = if c.k == "switch" then tostring(c.on == true) else tostring(c.value or "")
+	for _, s in { r.label, r.hint, r.id, v } do
+		if type(s) == "string" and string.find(string.lower(s), q, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 function F.settingsPage(parent: any)
 	local m = ctx.model()
 	local st = work().settings
@@ -785,13 +807,38 @@ function F.settingsPage(parent: any)
 		note(box, "lead", st.lead, "warning")
 	end
 	kit.el(box, "scope", "p", { class = "rhd-what", text = if page == "global" then "Your user config: every project reads it, unless its own .roundhouse.json sets the key." else "This project's .roundhouse.json on main: each change is a commit there. An empty field falls back to what it shows." })
+	local q = string.lower(trim(filter))
+	kit.el(box, "q", "input", { class = "rhi-input rhf-search", type = "search", value = filter, placeholder = "Filter settings", ["aria-label"] = "Filter settings",
+		keys = { escape = "clear" }, on = {
+			input = function(ui: PaneUI, ev: PaneEvent)
+				filter = ev.value
+				ctx.render(ui)
+			end,
+			shortcut = function(ui: PaneUI, _ev: PaneEvent)
+				filter = ""
+				ctx.render(ui)
+			end,
+		} })
+	local shown = 0
 	for _, s in st.sections do
-		local sec = kit.el(box, string.match(s.id, "^([^@]+)@") or s.id, "section", { class = "rhf-section", ["aria-label"] = s.title })
-		kit.el(sec, "title", "h3", { class = "rhf-section-title", text = s.title })
-		local list = kit.el(sec, "r", "div", { class = "rhf-rows" })
+		local kept = {}
 		for _, r in s.rows do
-			prefRow(list, r)
+			if q == "" or matches(r, q) then
+				table.insert(kept, r)
+			end
 		end
+		if #kept > 0 then
+			shown += #kept
+			local sec = kit.el(box, string.match(s.id, "^([^@]+)@") or s.id, "section", { class = "rhf-section", ["aria-label"] = s.title })
+			kit.el(sec, "title", "h3", { class = "rhf-section-title", text = s.title })
+			local list = kit.el(sec, "r", "div", { class = "rhf-rows" })
+			for _, r in kept do
+				prefRow(list, r)
+			end
+		end
+	end
+	if shown == 0 and q ~= "" then
+		note(box, "none", "No setting matches", nil)
 	end
 end
 

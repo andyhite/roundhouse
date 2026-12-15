@@ -96,6 +96,26 @@ function Issues.draw(parent: any, c: any)
 	if u.sel and not rowOf(view, u.sel) then
 		u.sel, u.open = nil, false -- its issue left the list
 	end
+	if u.reveal then
+		-- an entry point's go (dashboard.luau's follow): widen what would hide it (Queue lists only the loop's picks, a
+		-- filter, a status, the closed window, a folded parent), as the block's Issues.go does
+		local r = rowOf(view, u.reveal)
+		local shown = false
+		for _, x in (if r then Issues.rows(view, u) else {}) do
+			shown = shown or x.row == r
+		end
+		if r and not shown then
+			u.q, u.status = "", "all"
+			u.closed = if r.closed then "recent" else u.closed
+			u.sort = if u.sort == "queue" then "priority" else u.sort
+			local up = r.up
+			while up and view.rows[up] do
+				u.shut[view.rows[up].issue] = nil
+				up = view.rows[up].up
+			end
+		end
+		u.reveal = nil
+	end
 	local flat = u.sort == "queue"
 	local shown = Issues.rows(view, u)
 	local session = {}

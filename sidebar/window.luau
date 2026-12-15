@@ -54,6 +54,11 @@
 --   checked against the file as it is now (projRefusal, prefRefusal: what's listed, set up or synced; the settings row
 --   the host last read, its control's kind, choices and range) rather than the rev, and handed over the same way; a read,
 --   or a refresh of Add project's choices, already on its way is dropped quietly.
+-- - Entry points, while preview mode is on: what would open roundhouse's dashboard on something opens the preview on it
+--   instead (goTo, which resolves it against shell.json as it is now and hands the preview a `go`): the sidebar's and the
+--   popover's presses, the preview's own presses on a project or an item with no tab, and what roundhouse's window half
+--   hands over in preview-go.json (its palette commands, the status-line segment, roundhouse://issue links and the
+--   lenses' rows: goTick). Its Dashboard button still opens roundhouse's own block. Without preview mode nothing changes.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -274,6 +279,11 @@ local want: any = nil -- { dir, issue }: the issue selected in its Issues tab
 local details: { [string]: any } = {}
 local labelNames: { [string]: { string } } = {} -- each project's label names, once Add label asked for them
 local dashSync: (r: any?) -> ()
+-- where an entry point last asked the open preview to go ({ seq, entry, tab?, sel?, confirm? }: dashboard.luau's follow),
+-- handed over in its model until the preview goes; goSeq counts them
+local goNow: any = nil
+local goSeq = 0
+local goTo: (cx: WindowCx, args: { string }) -> ()
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
@@ -578,7 +588,7 @@ local function dashModelOf(r: any, bare: boolean?): any
 	end
 	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending,
 		issues = if bare then nil else issuesModel(r.shell), sessions = if bare then nil else sessionsModel(r.shell), feed = if bare then nil else feedModel(r.shell),
-		needs = if bare then nil else needsModel(r.shell) }
+		needs = if bare then nil else needsModel(r.shell), go = if bare then nil else goNow }
 end
 
 local dashBase: string? = nil -- the last read's model without pending: a change drops what asked holds
@@ -611,7 +621,7 @@ local function closeDash()
 	if dashMounted then
 		tern.ui.unmount(DASH)
 	end
-	dashMounted, dashSent, dashBase, noHost, want = false, nil, nil, nil, nil
+	dashMounted, dashSent, dashBase, noHost, want, goNow = false, nil, nil, nil, nil, nil
 	table.clear(asked)
 	table.clear(feedKept)
 end
@@ -619,14 +629,15 @@ end
 local function openDashboard()
 	local r = readShell()
 	local nav = savedNav(r.shell)
-	-- the bundle opens a project on Sessions when nothing kept says otherwise (dashboard.luau's nav)
-	here, want = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }, nil
+	-- the bundle opens a project on Sessions when nothing kept says otherwise (dashboard.luau's nav); a go keeps the issue
+	-- it selects (goTo)
+	here, want = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }, if goNow then want else nil
 	local model = dashModelOf(r)
 	dashSent, dashBase = tern.json.encode(model), tern.json.encode(dashModelOf(r, true))
 	rev += 1
 	model.rev, model.nav = rev, nav
 	dashMounted = mount(DASH, "dashboard", "overlay.modal", model, function(_reason: string, _cx: WindowCx)
-		dashMounted, dashSent, dashBase, noHost, want = false, nil, nil, nil, nil
+		dashMounted, dashSent, dashBase, noHost, want, goNow = false, nil, nil, nil, nil, nil
 		table.clear(asked)
 		table.clear(feedKept)
 	end)
@@ -752,8 +763,8 @@ tern.command({
 	end,
 })
 
--- roundhouse's dashboard: the first open block with a tab gets ev (shown first), else a new one opens with args.
-local function dashboard(cx: WindowCx, ev: any, args: { string })
+-- roundhouse's dashboard block: the first open block with a tab gets ev (shown first), else a new one opens with args.
+local function block(cx: WindowCx, ev: any, args: { string })
 	for _, p in cx.session:panes() do
 		if p.block == BLOCK and focus(cx, p.pane) then
 			pcall(cx.session.event, cx.session, p.pane, ev)
@@ -762,6 +773,16 @@ local function dashboard(cx: WindowCx, ev: any, args: { string })
 	end
 	if not cx:new_block(BLOCK, args, "beside") then
 		cx:toast("error", "Roundhouse is not loaded on this host", "Its dashboard opens from the roundhouse plugin")
+	end
+end
+
+-- Where a press opens the dashboard on args (the block's own arguments): the block, or while preview mode is on the
+-- preview, on the same target (goTo).
+local function dashboard(cx: WindowCx, ev: any, args: { string })
+	if PREVIEW then
+		goTo(cx, if #args > 0 then args else { "back" })
+	else
+		block(cx, ev, args)
 	end
 end
 
@@ -818,19 +839,20 @@ local function open(cx: WindowCx, kind: string, value: string): boolean
 	return false
 end
 
--- What a preview press of `kind` on `value` does, checked against shell.json as it is now: true when it did something
--- (so the preview goes), false when it said why it couldn't. kind item (a running session or a needs item by id: its tab
--- when it has one, else its dashboard selection), project (by dir: its page in the dashboard) or dashboard (its Overview).
+-- What a preview press of `kind` on `value` does, checked against shell.json as it is now: true when it left the preview
+-- (so the preview goes), false when it moved within it or said why it couldn't. kind item (a running session or a needs
+-- item by id: its tab when it has one, else its selection in the preview), project (by dir: its page in the preview) or
+-- dashboard (roundhouse's own dashboard block, on its Overview).
 local function openDash(cx: WindowCx, kind: string, value: string): boolean
 	if kind == "dashboard" then
-		dashboard(cx, { ev = "action", act = "back" }, {})
+		block(cx, { ev = "action", act = "back" }, {})
 		return true
 	end
 	local now = readShell().shell
 	if kind == "project" then
 		if find(now, "projects", "dir", value) then
-			dashboard(cx, { ev = "action", act = "project", value = value }, { "project", value })
-			return true
+			goTo(cx, { "project", value })
+			return false
 		end
 		cx:toast("info", "That project is no longer listed")
 	elseif kind == "item" then
@@ -840,11 +862,10 @@ local function openDash(cx: WindowCx, kind: string, value: string): boolean
 		end
 		if not x then
 			cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
-		else
-			if not (type(x.pane) == "number" and focus(cx, x.pane)) then
-				dashboard(cx, { ev = "action", act = "item", value = value }, { "item", value })
-			end
+		elseif type(x.pane) == "number" and focus(cx, x.pane) then
 			return true
+		else
+			goTo(cx, { "item", value })
 		end
 	end
 	return false
@@ -1451,6 +1472,166 @@ local function previewRequest(cx: WindowCx, v: string)
 		pcall(cx.session.event, cx.session, pane, { ev = "action", act = "shell", value = tern.json.encode(req) })
 	end
 	dashSync()
+end
+
+-- ── entry points, while preview mode is on ─────────────────────────────────────────────────────────────────────────
+-- The project a path is in (a pane's working directory, a lens row's or a link's repo): the listed project with the
+-- deepest of its dir and dirs (towerView's shell: its checkout and its worktrees) at or above it, else nil.
+-- (host/selection's projectOf.)
+local function projectAt(shell: any, path: string): string?
+	local best, len = nil, 0
+	for _, p in (if shell then shell.projects else {}) do
+		for _, d in { p.dir, table.unpack(if type(p.dirs) == "table" then p.dirs else {}) } do
+			if type(d) == "string" and #d > len and (path == d or string.sub(path, 1, #d + 1) == d .. "/") then
+				best, len = p.dir, #d
+			end
+		end
+	end
+	return best
+end
+
+-- Opens the preview (or moves the open one) on what args name: the block's own arguments, as roundhouse's palette, its
+-- links and lenses (through goTick), the sidebar, the popover and the preview's own presses pass them, resolved against
+-- shell.json as it is now. { "back" } the Overview; { "add" } and { "settings" } their pages (asking for Add project's
+-- choices, or reading Global settings, as their own entries do); { "project", path } the page of the project path is in;
+-- { "issue", path, id? } its Issues tab, id selected with its sheet open; { "item", id } a Needs you row (Needs you, it
+-- selected) or a running session (its project's Sessions tab, it selected, the inspector open); { "ctl", act, dir }
+-- Stop's strip on its page, any other control handed over as the preview's own button does (request) with its page
+-- shown; { "all", act } Stop all's strip on the Overview, Start all and Restart all handed over at once. What's no longer
+-- listed says so: a path in no project opens nothing, an issue or item gone opens its page without it.
+function goTo(cx: WindowCx, args: { string })
+	local shell = readShell().shell
+	local kind, a, b = args[1], args[2], args[3]
+	local t: any = nil
+	if kind == "back" then
+		t = { entry = "overview" }
+	elseif kind == "add" or kind == "settings" then
+		t = { entry = kind }
+	elseif not shell then
+		t = { entry = "overview" } -- nothing to find it in: the preview's offline state, with Retry
+	elseif (kind == "project" or kind == "issue") and a then
+		local dir = projectAt(shell, a)
+		if not dir then
+			cx:toast("info", "No Roundhouse project here", a)
+			return
+		end
+		t = { entry = dir }
+		if kind == "issue" then
+			t.tab = "issues"
+			local view = readIssues(shell, dir)
+			if b and view and rowOf(view, b) then
+				t.sel = b
+			elseif b then
+				cx:toast("info", "That issue is no longer listed", b)
+			end
+		end
+	elseif kind == "item" and a then
+		if find(shell, "needs", "id", a) then
+			t = { entry = "needs", sel = a }
+		end
+		for _, p in shell.projects do
+			if not t and find(p, "sessions", "id", a) then
+				t = { entry = p.dir, tab = "sessions", sel = a }
+			end
+		end
+		if not t then
+			cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
+			return
+		end
+	elseif kind == "ctl" and a and b then
+		if not find(shell, "projects", "dir", b) then
+			cx:toast("info", "That project is no longer listed")
+			return
+		end
+		t = { entry = b, confirm = if a == "stop" then "stop" else nil }
+		if a ~= "stop" then
+			request(cx, { kind = "ctl", dir = b, act = a })
+		end
+	elseif kind == "all" and (a == "stop-all" or a == "start" or a == "restart") then
+		t = { entry = "overview", confirm = if a == "stop-all" then "stop-all" else nil }
+		if a ~= "stop-all" then
+			request(cx, { kind = "all", act = a })
+		end
+	else
+		return
+	end
+	-- a project's tab: the one asked, else the one the preview is (or was last) on there, else its first
+	local p = find(shell, "projects", "dir", t.entry)
+	if p then
+		local function has(id: any): boolean
+			for _, x in p.tabs do
+				if x.id == id then
+					return true
+				end
+			end
+			return false
+		end
+		local kept = savedNav(shell)
+		local now = if dashMounted then here.tab else kept and kept.tab
+		t.tab = if has(t.tab) then t.tab elseif has(now) then now else (p.tabs[1] and p.tabs[1].id or "sessions")
+	end
+	goSeq += 1
+	goNow = { seq = goSeq, entry = t.entry, tab = t.tab, sel = t.sel, confirm = t.confirm }
+	local n = get("dashboard")
+	local rail = if type(n) == "table" and type(n.rail) == "number" then n.rail else nil
+	local tab = t.tab or (if type(n) == "table" and type(n.tab) == "string" then n.tab else "")
+	pcall(tern.kv.set, "dashboard", { entry = t.entry, tab = tab, rail = rail })
+	here = { entry = t.entry, tab = tab }
+	if t.tab == "issues" and t.sel then
+		want = { dir = t.entry, issue = t.sel }
+	end
+	if dashMounted then
+		dashSync()
+	else
+		openDashboard()
+	end
+	if t.entry == "add" then
+		request(cx, { kind = "proj", op = "candidates" })
+	elseif t.entry == "settings" then
+		request(cx, { kind = "pref", op = "read", page = "global" })
+	end
+end
+
+-- roundhouse's window half hands an entry point over in preview-go.json ({ id, window (its key), at, args }: window.luau's
+-- toPreview); this half reads it every GO_MS while preview mode is on, and the window it names goes there once, within
+-- GO_S of when it was written. What the file held when this half loaded is never replayed (a reload, a restart).
+local GO_FILE = DATA .. "/roundhouse/preview-go.json"
+local GO_MS = 250 * SCALE
+local GO_S = 10 * SCALE
+local goSeen: string? = nil
+local goLoaded = false
+local function goTick(cx: WindowCx?)
+	tern.timer(GO_MS, goTick) -- first, so nothing below can end the reading
+	local ok, text = pcall(tern.fs.read, GO_FILE, 16 * 1024)
+	local okJson, doc = false, nil
+	if ok then
+		okJson, doc = pcall(tern.json.decode, text)
+	end
+	local valid = okJson and type(doc) == "table" and type(doc.id) == "string" and type(doc.args) == "table"
+	if not goLoaded then
+		goLoaded, goSeen = true, if valid then doc.id else nil
+		return
+	elseif not valid or doc.id == goSeen or not cx then
+		return
+	end
+	goSeen = doc.id
+	if doc.window ~= cx:window_key() or type(doc.at) ~= "number" or os.time() - doc.at > GO_S then
+		return -- another window's, or written long ago
+	end
+	local args = {}
+	for i = 1, 3 do
+		local x = doc.args[i]
+		if type(x) ~= "string" then
+			break
+		end
+		args[i] = x
+	end
+	if #args > 0 then
+		goTo(cx, args)
+	end
+end
+if PREVIEW then
+	tern.timer(0, goTick)
 end
 
 -- The Needs you inbox's events: need, a JSON { op, id, text?, digest?, ask? } checked against needs.json as it is now

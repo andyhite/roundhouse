@@ -57,6 +57,7 @@ local forms = require("forms")
 local view = kit.view()
 local model: any = nil
 local nav = { entry = "overview", tab = "sessions", rail = 2400 }
+local help: { from: string? }? = nil -- the open keys help (from: what had focus before it opened)
 local rails: { string } = {} -- the rail buttons' keys in order, for ↑/↓
 local railKey: { [string]: string } = {} -- entry id -> its rail button's key
 local tabKeys: { string } = {} -- the shown tabs' button keys, for ←/→
@@ -424,6 +425,166 @@ local function slotsPanel(parent: any, p: any)
 	previewLines(panel, dir, n)
 end
 
+local SLOTS = { act = "slots-open", label = "Slots…" }
+
+-- What pressing button b on p's controls does (the card's, its page's and its menu's alike): Stop asks in a strip, Start
+-- and Slots… open their panels, Set up and Add go to their forms, the rest send at once.
+local function press(ui: PaneUI, key: string, p: any, b: any)
+	local dir = p.dir
+	notes[dir] = nil
+	if b.act == "slots-open" then
+		drafts[dir] = p.live.slots
+		sendPreview(ui, key, dir, p.live.slots)
+	elseif b.confirm then
+		confirm, want = { target = dir, act = b.act }, "confirm"
+	elseif b.act == "start" then
+		local kept = work().slots
+		starts[dir] = (type(kept) == "table" and kept[dir]) or 2
+		sendPreview(ui, key, dir, starts[dir])
+	elseif b.act == "setup" then
+		forms.openSetup(dir) -- its panel, on the project's page
+		go(ui, key, dir)
+		return
+	elseif b.act == "add" then
+		forms.addListed(ui, key, dir)
+		return
+	elseif b.act == "retry-start" then
+		sendAct(ui, key, "retry-start", dir, "")
+	else
+		sendAct(ui, key, "ctl", dir, b.act)
+	end
+	render(ui)
+end
+
+-- p's buttons as the controls draw them: towerView's, then Slots… for a running loop.
+local function buttonsOf(p: any): { any }
+	local list = {}
+	for _, b in p.buttons or {} do
+		table.insert(list, b)
+	end
+	if p.live then
+		table.insert(list, SLOTS)
+	end
+	return list
+end
+
+-- Keys p (Pause, or Resume as the project offers it) and s (Stop…) on a card or a project's page: the button's press, or
+-- nothing when it isn't offered or another control runs.
+local function hotkey(ui: PaneUI, ev: PaneEvent, p: any)
+	if busyOf(p.dir) then
+		return
+	end
+	for _, b in p.buttons or {} do
+		local wanted = if ev.value == "stop" then b.act == "stop" else (b.act == "pause" or b.act == "resume")
+		if wanted then
+			press(ui, ev.key, p, b)
+			return
+		end
+	end
+end
+
+-- Right-click on a card's head or a project's rail entry: its page, then each control, disabled saying why while another
+-- runs on it. Adds contextmenu and menu to `on`.
+local function cardMenu(p: any, on: any): any
+	on.contextmenu = function(ui: PaneUI, ev: PaneEvent)
+		local running = busyOf(p.dir)
+		local rows: { any } = { { id = "open", label = "Open" } }
+		for _, b in buttonsOf(p) do
+			local label = if b.confirm then `{b.label}…` else b.label
+			table.insert(rows, { id = b.act, label = if running then `{label} (a change is running)` else label, disabled = running ~= nil, destructive = b.act == "stop" or nil })
+		end
+		ui.menu(ev.key, rows, { x = ev.clientX, y = ev.clientY })
+	end
+	on.menu = function(ui: PaneUI, ev: PaneEvent)
+		local now = project(p.dir)
+		if ev.value == "" or not now then
+			return
+		elseif ev.value == "open" then
+			go(ui, ev.key, now.dir)
+			return
+		elseif busyOf(now.dir) then
+			return
+		end
+		for _, b in buttonsOf(now) do
+			if b.act == ev.value then
+				press(ui, ev.key, now, b)
+				return
+			end
+		end
+	end
+	return on
+end
+
+-- The `?` help: what keys act on the page shown, one table per page so the list is in one place. Each row is
+-- { keys, what }, taken from the modules' own `keys` maps.
+local HELP = {
+	rail = { title = "Rail", { "↑ ↓ Home End", "Move between entries" }, { "↵ Space", "Open the entry" }, { "?", "Show or hide these keys" } },
+	tabs = { title = "Tabs", { "← →", "Move between tabs (focus on a tab)" }, { "[ ]", "Previous or next tab, from anywhere" } },
+	overview = { title = "Overview", { "p", "Pause or Resume the focused card's loop" }, { "s", "Stop… the focused card's loop" }, { "Right-click", "A card's head or a project's rail entry: its actions" } },
+	project = { title = "Project", { "p", "Pause or Resume its loop" }, { "s", "Stop… its loop" }, { "Right-click", "Its rail entry: its actions" } },
+	sessions = { title = "Sessions", { "↑ ↓ Home End", "Move between sessions" }, { "← →", "Newer or older session" }, { "↵", "Open the session" }, { "e", "Evidence" }, { "t", "Show its tab" }, { "Right-click", "A session's actions" } },
+	issues = { title = "Issues", { "/", "Search" }, { "↑ ↓ Home End", "Move between issues" }, { "← →", "Fold or unfold" }, { "↵", "Open the issue" }, { "e", "Evidence" }, { "i", "Open the issue's page" }, { "Right-click", "An issue's actions" } },
+	board = { title = "Board", { "↑ ↓ ← → Home End", "Move between cards" }, { "↵", "Open the card" }, { "e", "Evidence" }, { "i", "Open the issue's page" }, { "Right-click", "A card's actions" } },
+	feed = { title = "Feed", { "/", "Search" }, { "↑ ↓ Home End", "Move between entries" }, { "→", "Show more" }, { "↵", "Open the entry's issue" } },
+	needs = { title = "Needs you", { "↑ ↓ Home End", "Move between items" }, { "↵", "Open the item" }, { "e", "Evidence" }, { "t", "Show its tab" }, { "i", "Open the issue's page" }, { "⌘↵", "Send the reply" }, { "⌥← ⌥→", "Move the divider" }, { "Right-click", "An item's actions" } },
+	settings = { title = "Settings", { "Esc", "In the filter: clear it" } },
+}
+
+-- The tables that apply to the page shown.
+local function helpPages(): { any }
+	local list = { HELP.rail }
+	if project(nav.entry) then
+		table.insert(list, HELP.tabs)
+		table.insert(list, HELP.project)
+		table.insert(list, HELP[nav.tab])
+	elseif nav.entry == "needs" then
+		table.insert(list, HELP.needs)
+	elseif nav.entry == "overview" then
+		table.insert(list, HELP.overview)
+	elseif nav.entry == "settings" then
+		table.insert(list, HELP.settings)
+	end
+	return list
+end
+
+-- Opens the help (remembering what had focus: Esc gives it back) or closes it.
+local function toggleHelp(ui: PaneUI, ev: PaneEvent)
+	local back = if help then help.from else ev.target
+	help = if help then nil else { from = back }
+	want = if help then "help" else nil
+	render(ui)
+	if not help and back then
+		ui.focus(back)
+	end
+end
+
+local function helpPanel(root: any)
+	local panel = kit.el(root, "keys", "div", { class = "rhd-help", role = "dialog", ["aria-label"] = "Keys", keys = { escape = "help" }, on = {
+		shortcut = function(ui: PaneUI, ev: PaneEvent)
+			toggleHelp(ui, ev)
+		end,
+	} })
+	local head = kit.el(panel, "head", "div", { class = "rhd-help-head" })
+	kit.el(head, "title", "span", { class = "rhd-confirm-head", text = "Keys" })
+	local close = kit.button(head, "close", { class = "rhd-button", on = {
+		click = function(ui: PaneUI, ev: PaneEvent)
+			toggleHelp(ui, ev)
+		end,
+	} }, nil, "Close")
+	if want == "help" then
+		wantKey = close.key
+	end
+	for i, page in helpPages() do
+		local sec = kit.el(panel, i, "div", { class = "rhd-help-section", role = "group", ["aria-label"] = page.title })
+		kit.el(sec, "title", "div", { class = "rhd-help-title", text = page.title })
+		for j, r in ipairs(page) do
+			local line = kit.el(sec, j, "div", { class = "rhd-help-row" })
+			kit.el(line, "keys", "kbd", { class = "rhd-help-keys", text = r[1] })
+			kit.el(line, "what", "span", { class = "rhd-what", text = r[2] })
+		end
+	end
+end
+
 -- A project's controls (its towerView buttons, and Slots… for a running loop), then what's open under them (Stop's strip,
 -- the Start or Slots panel) and why the last one failed or a strip closed by itself.
 local function controls(parent: any, p: any)
@@ -432,34 +593,12 @@ local function controls(parent: any, p: any)
 	local row = kit.el(box, "buttons", "div", { class = "rhd-actions", role = "toolbar", ["aria-label"] = `{p.name}'s loop` })
 	for _, b in p.buttons or {} do
 		control(row, b.act, dir, b.act, if b.confirm then `{b.label}…` else b.label, { variant = b.variant }, function(ui, ev)
-			notes[dir] = nil
-			if b.confirm then
-				confirm, want = { target = dir, act = b.act }, "confirm"
-			elseif b.act == "start" then
-				local kept = work().slots
-				starts[dir] = (type(kept) == "table" and kept[dir]) or 2
-				sendPreview(ui, ev.key, dir, starts[dir])
-			elseif b.act == "setup" then
-				forms.openSetup(dir) -- its panel, on the project's page
-				go(ui, ev.key, dir)
-				return
-			elseif b.act == "add" then
-				forms.addListed(ui, ev.key, dir)
-				return
-			elseif b.act == "retry-start" then
-				sendAct(ui, ev.key, "retry-start", dir, "")
-			else
-				sendAct(ui, ev.key, "ctl", dir, b.act)
-			end
-			render(ui)
+			press(ui, ev.key, p, b)
 		end)
 	end
 	if p.live then
-		control(row, "slots", dir, "slots-open", "Slots…", {}, function(ui, ev)
-			notes[dir] = nil
-			drafts[dir] = p.live.slots
-			sendPreview(ui, ev.key, dir, p.live.slots)
-			render(ui)
+		control(row, "slots", dir, "slots-open", SLOTS.label, {}, function(ui, ev)
+			press(ui, ev.key, p, SLOTS)
 		end)
 	end
 	if confirm and confirm.target == dir then
@@ -552,8 +691,12 @@ local function overview(page: any)
 	for _, p in s.projects do
 		local open = confirm and confirm.target == p.dir or starts[p.dir] or drafts[p.dir] or notes[p.dir]
 		local folded = not open and (if folds[p.dir] ~= nil then folds[p.dir] else p.collapsed == true)
-		local card = kit.el(cards, p.dir, "section", { class = "rhd-card", ["data-tone"] = if p.main and p.main.tone == "error" then "error" else nil })
-		local head = kit.el(card, "head", "div", { class = "rhd-card-head" })
+		local card = kit.el(cards, p.dir, "section", { class = "rhd-card", ["data-tone"] = if p.main and p.main.tone == "error" then "error" else nil, keys = { p = "pause", s = "stop" }, on = {
+			shortcut = function(ui: PaneUI, ev: PaneEvent)
+				hotkey(ui, ev, p)
+			end,
+		} })
+		local head = kit.el(card, "head", "div", { class = "rhd-card-head", on = cardMenu(p, {}) })
 		kit.el(head, "fold", "button", { class = "rhd-fold", type = "button", ["aria-expanded"] = if folded then "false" else "true",
 			["aria-label"] = `{if folded then "Show" else "Hide"} {p.name}'s details`, text = if folded then "▸" else "▾", on = {
 				click = function(ui: PaneUI, _ev: PaneEvent)
@@ -561,11 +704,11 @@ local function overview(page: any)
 					render(ui)
 				end,
 			} })
-		local top = kit.el(head, "top", "button", { class = "rhd-card-top", type = "button", title = p.path, on = {
+		local top = kit.el(head, "top", "button", { class = "rhd-card-top", type = "button", title = p.path, on = cardMenu(p, {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				go(ui, ev.key, p.dir)
 			end,
-		} })
+		}) })
 		kit.el(top, "name", "span", { class = "rhd-card-name", text = p.name })
 		kit.badge(top, "state", p.badge.text, p.badge.tone)
 		if p.needs > 0 then
@@ -753,8 +896,12 @@ local function draw(root0: any, ui: PaneUI)
 		settle()
 	end
 	local s = model.shell
-	local root = kit.el(root0, "shell", "div", { class = "rhd", ["aria-label"] = "Roundhouse dashboard", keys = { ["["] = "tab-prev", ["]"] = "tab-next" }, on = {
+	local root = kit.el(root0, "shell", "div", { class = "rhd", ["aria-label"] = "Roundhouse dashboard", keys = { ["["] = "tab-prev", ["]"] = "tab-next", ["?"] = "help" }, on = {
 		shortcut = function(ui2: PaneUI, ev: PaneEvent)
+			if ev.value == "help" then
+				toggleHelp(ui2, ev)
+				return
+			end
 			local p = project(nav.entry)
 			if p and #p.tabs > 0 then
 				local i = 1
@@ -844,14 +991,16 @@ local function draw(root0: any, ui: PaneUI)
 		end,
 	} })
 	for _, e in entries() do
-		local b = kit.el(rail, e.id, "button", { class = "rhd-entry", type = "button", ["aria-current"] = if e.id == nav.entry then "page" else nil, ["data-tone"] = e.tone, on = {
-			click = function(ui2: PaneUI, ev: PaneEvent)
-				go(ui2, ev.key, e.id)
-			end,
-			focus = function(_ui: PaneUI, ev: PaneEvent)
-				at = ev.key
-			end,
-		} })
+		local ep = project(e.id)
+		local on: any = { click = function(ui2: PaneUI, ev: PaneEvent)
+			go(ui2, ev.key, e.id)
+		end, focus = function(_ui: PaneUI, ev: PaneEvent)
+			at = ev.key
+		end }
+		if ep then
+			cardMenu(ep, on)
+		end
+		local b = kit.el(rail, e.id, "button", { class = "rhd-entry", type = "button", ["aria-current"] = if e.id == nav.entry then "page" else nil, ["data-tone"] = e.tone, on = on })
 		table.insert(rails, b.key)
 		railKey[e.id] = b.key
 		local line = kit.el(b, "line", "span", { class = "rhs-line" })
@@ -864,8 +1013,14 @@ local function draw(root0: any, ui: PaneUI)
 		end
 	end
 	kit.el(body, "grip", "div", { class = "rhd-grip", role = "separator", ["aria-orientation"] = "vertical", ["aria-label"] = "Resize the rail" })
-	local page = kit.el(body, "page", "main", { class = "rhd-page", ["aria-label"] = labelOf(nav.entry) })
 	local p = project(nav.entry)
+	local page = kit.el(body, "page", "main", { class = "rhd-page", ["aria-label"] = labelOf(nav.entry), keys = if p then { p = "pause", s = "stop" } else nil, on = {
+		shortcut = function(ui2: PaneUI, ev: PaneEvent)
+			if p then
+				hotkey(ui2, ev, p)
+			end
+		end,
+	} })
 	if p then
 		projectPage(page, p)
 	elseif nav.entry == "needs" then
@@ -884,6 +1039,14 @@ local function draw(root0: any, ui: PaneUI)
 			kit.glyph(d, "icon", seg.icon)
 		end
 		kit.el(d, "text", "span", { text = seg.text })
+	end
+	kit.button(dock, "help", { class = "rhd-help-button", ["aria-label"] = "Keys", title = "Keys (?)", ["aria-haspopup"] = "dialog", ["aria-expanded"] = if help then "true" else "false", on = {
+		click = function(ui2: PaneUI, ev: PaneEvent)
+			toggleHelp(ui2, ev)
+		end,
+	} }, nil, "?")
+	if help then
+		helpPanel(root)
 	end
 end
 
@@ -927,6 +1090,59 @@ forms.init({
 	end,
 })
 
+-- Where an entry point asked the preview to open (window.luau's go: { seq, entry, tab?, sel?, confirm? }), followed once
+-- per seq, at mount or on an update: the entry (a project on tab, else the tab it was on), the row sel selected there with
+-- its sheet or item open (an issue revealed: what would hide it widened), or Stop's (confirm "stop") or Stop all's ("stop-all") strip
+-- open and focused. The window half has kept that navigation and asked for what it reads (an issue's detail, Add
+-- project's choices, the Settings page): following sends nothing. Returns whether it moved.
+local followed: number? = nil
+local function follow(g: any): boolean
+	if type(g) ~= "table" or type(g.seq) ~= "number" or g.seq == followed or type(g.entry) ~= "string" then
+		return false
+	end
+	followed = g.seq
+	nav.entry, confirm, want = g.entry, nil, nil
+	local sel = if type(g.sel) == "string" then g.sel else nil
+	local p = project(g.entry)
+	if p then
+		local known, kept = false, false
+		for _, t in p.tabs do
+			known = known or t.id == g.tab
+			kept = kept or t.id == nav.tab
+		end
+		nav.tab = if known then g.tab elseif kept then nav.tab else (p.tabs[1] and p.tabs[1].id or "sessions")
+		if sel and (nav.tab == "issues" or nav.tab == "board") then
+			local u = Issues.ui(p.dir)
+			u.sel, u.open, u.reveal = sel, true, sel
+		elseif sel and nav.tab == "sessions" then
+			local u = Sessions.ui(p.dir)
+			u.sel, u.open = sel, true
+		elseif sel and nav.tab == "needs" then
+			local u = Needs.ui(p.dir)
+			u.sel, u.open, u.filter = sel, true, "all"
+		end
+		if g.confirm == "stop" and asked(p.dir, "stop") then
+			confirm, want = { target = p.dir, act = "stop" }, "confirm"
+		end
+	elseif g.entry == "needs" and sel then
+		local u = Needs.ui("all")
+		u.sel, u.open, u.filter = sel, true, "all"
+	elseif g.entry == "settings" then
+		forms.enterSettings(nil, "", "global", true)
+	elseif g.entry == "overview" and g.confirm == "stop-all" and asked("*", "stop") then
+		confirm, want = { target = "*", act = "stop" }, "confirm"
+	end
+	return true
+end
+
+-- Focus after a go: the open strip (render's want), else the entry's rail button.
+local function landed(ui: PaneUI)
+	local key = railKey[nav.entry]
+	if not confirm and key then
+		ui.focus(key)
+	end
+end
+
 return {
 	mount = function(ui: PaneUI, m: any)
 		model = m
@@ -936,15 +1152,17 @@ return {
 			nav.tab = if type(saved.tab) == "string" and saved.tab ~= "" then saved.tab else nav.tab
 			nav.rail = if type(saved.rail) == "number" then math.clamp(saved.rail, RAIL_MIN, RAIL_MAX) else nav.rail
 		end
+		follow(m.go)
 		render(ui)
-		local key = railKey[nav.entry]
-		if key then
-			ui.focus(key)
-		end
+		landed(ui)
 	end,
 	update = function(ui: PaneUI, m: any)
 		model = m
+		local moved = follow(m.go)
 		render(ui)
+		if moved then
+			landed(ui)
+		end
 	end,
 	event = function(ui: PaneUI, ev: PaneEvent)
 		view.event(ui, ev)

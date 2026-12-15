@@ -38,6 +38,10 @@ test("shell: the Overview's figures, each project's card, page tiles, tabs and r
 	expect(towerView([], NOW, {}, {}).shell).toMatchObject({ stats: null, projects: [], needs: [], more: { projects: 0, needs: 0 } });
 	// the watcher's outage: its error in the head
 	expect(towerView([], NOW, {}, {}, "roundhouse tower --watch exited 1").shell.head.error).toBe("roundhouse tower --watch exited 1");
+	// a project's worktrees, whole however long (what a path an entry point names is matched to); its checkout is its dir
+	const tree = `/r/alpha/.worktrees/${"w".repeat(200)}`;
+	expect(towerView([{ ...running("/r/alpha", "alpha", []), dirs: ["/r/alpha", tree] }], NOW, {}, {}).shell.projects[0].dirs).toEqual([tree]);
+	expect(alpha.dirs).toEqual([]);
 });
 
 test("shell: each project's controls as its card offers them (Stop with its choices), its live slots, update and waiting, and the all-actions as counts", () => {

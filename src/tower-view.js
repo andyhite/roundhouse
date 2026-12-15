@@ -1165,7 +1165,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// the dashboard preview's model (shellOf): the Overview's figures, each project's card, page tiles, tabs and controls,
 	// and the all-actions, bounded
 	const shell = shellOf({ head, stats, bar, totals, all,
-		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
+		projects: sections.map((s) => ({ dir: s.dir, dirs: (s.dirs ?? []).filter((d) => d !== s.dir), name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
 			listed: s.listed, setup: s.setup, sync: s.sync,
 			main: s.card.main, meter: s.card.meter, queue: s.card.queue, check: s.card.check && { text: s.card.check.text, tone: s.card.check.tone }, stats: s.page.stats,
 			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
@@ -1231,7 +1231,8 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // What the roundhouse-sidebar package's dashboard preview (sidebar/dashboard.luau) draws, from the file host.luau writes on
 // each answer beside the sidebar's: head (towerView's: meta, updated, stale, error), stats (the Overview's tiles, null with no
 // project listed), bar (the dock's segments: key, icon, text, tone, side, as the block's), totals { loops, busy, slots, needs },
-// projects [{ dir, name (its scope label), path, detail (its rail's busy/slots · state), tone (its rail's), needs (its count),
+// projects [{ dir, dirs (its worktrees beside its checkout dir, whole: what a path an entry point names is matched to), name
+// (its scope label), path, detail (its rail's busy/slots · state), tone (its rail's), needs (its count),
 // badge ({ text, tone }: its state), main ({ text, tone } or null with no read), meter ({ busy, slots, text } or null), queue
 // (its loop's ready issues while it runs, else null), check ({ text, tone } or null), stats (its page's tiles), tabs ([{ id,
 // label, count }]: its Project mode's), sessions (its running sessions with a tab: { id, issue, title, role, state, tone,
@@ -1251,7 +1252,7 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024, SHELL_READ = 256 * 1024;
 const SHELL_TEXT = 120;
 const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || key === "check" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
-	: Array.isArray(v) ? v.map((x) => shellCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
+	: Array.isArray(v) ? v.map((x) => shellCap(x, key === "dirs" ? "dir" : undefined)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
 // A card button as the shell draws it: Stop's carries its confirm (its choices, each what it does), none of the flags a
 // control runs (the host's own section has those).
 const shellChoice = ({ act, label, what, danger, dirs }) => ({ act, label, what, danger: Boolean(danger), ...(dirs ? { count: dirs.length } : {}) });
