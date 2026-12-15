@@ -29,7 +29,7 @@ under load or when queued), with a failed test tried once more, because under lo
 and the test waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its
 own) and hands off on a pass; the full check (`bun test/check.js`, the smoke test included) runs at merge. A change to
 `styles.css`, `plugin.toml` or the layout of the view tree (`host.luau`'s `view`: rows, buttons, what the head row and the strips
-hold) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about 5 s); any
+hold) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about a minute); any
 other change to the plugin (`host.luau`, `window.luau`, `src/tower.js`, `towerView`) runs the Luau cases that cover it
 (`bun test/luau/run.js [filter]`).
 
@@ -91,7 +91,7 @@ can't sit beside one until it moves.
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
 plugin the user's own sessions run on. The smoke test (its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`) is the one
 real-Tern file: what a fake SDK can't show, that the installed copy loads and finds its tool and that the block draws each view
-at an ordinary and a narrow width, a shot each, with no head-row or confirm-strip button clipped. It starts its Tern through
+at an ordinary, an intermediate and a narrow width, a shot each, with no head-row or confirm-strip button clipped. It starts its Tern through
 `test/tern-harness.js` (its helpers too) and exercises a copy of the package (as `tern plugin install` leaves one) in it, with
 fake loop state in temp repos listed as its projects; `TERN_SHOTS=.evidence/<id>` keeps its shots. Everything else about the
 plugin is a Luau case. Keep it to one daemon and one serve: no test in it restarts either, and no other
