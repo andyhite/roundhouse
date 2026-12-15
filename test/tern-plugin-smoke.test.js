@@ -913,9 +913,10 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		const wide = width === "ordinary";
 		if ((nodes(".rhd-entry").length >= 3) !== wide) seen.push(`${width}: ${nodes(".rhd-entry").length} rail entries drawn`);
 		if ((nodes(".rhd-jump").length === 1) === wide) seen.push(`${width}: the jump menu ${wide ? "drawn" : "missing"}`);
-		const whole = () => {
+		// skip: nodes (an open sheet) whose own controls scroll with the tab's body, their sides checked on their own
+		const whole = (skip = []) => {
 			const b = nodes(".rhd")[0].rect;
-			for (const n of nodes(":is(.rhd-button, .rhd-jump, .rhd-entry, .rhd-tab, .rhd-card-top, .rhd-tile, .rhs-go, .rhd-step, .rhd-fold)")) if (!inside(n.rect, b)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview ${b}`);
+			for (const n of nodes(":is(.rhd-button, .rhd-jump, .rhd-entry, .rhd-tab, .rhd-card-top, .rhd-tile, .rhs-go, .rhd-step, .rhd-fold)")) if (!inside(n.rect, b) && !skip.some((s) => inside(n.rect, s.rect))) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview ${b}`);
 		};
 		whole();
 		if (nodes("[aria-label='All projects'] .rhd-button").length !== 4) seen.push(`${width}: the all-actions and Add project not drawn`);
@@ -1016,7 +1017,7 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 			seen.push(`${width}: the Board's sheet not in the columns' place under Back`);
 		}
 		ctl("wait", "300");
-		whole();
+		whole(nodes(".rhi-sheet"));
 		for (const n of nodes(".rhi-sheet :is(button, textarea, .rhi-sheet-title)")) if (n.rect[0] < b[0] || n.rect[0] + n.rect[2] > b[0] + b[2]) seen.push(`${width}: ${n.text} at ${n.rect} past the preview's sides ${b}`);
 		shot(`dashboard-${width}-board-sheet`);
 		if (!wide) {
