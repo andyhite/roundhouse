@@ -293,11 +293,23 @@ function Needs.draw(parent: any, c: any)
 		end
 		return rows
 	end
+	-- A group's key: its dir, or for a long one (a temp folder, a deep checkout) a short hash of it, so a row's key under
+	-- it (its id names the dir again, and its parts their own) stays within Tern's 128 bytes for a UI key.
+	local function groupKey(dir: string): string
+		if #dir <= 24 then
+			return "g " .. dir
+		end
+		local h = 5381
+		for i = 1, #dir do
+			h = (h * 33 + string.byte(dir, i)) % 4294967296
+		end
+		return string.format("g~%08x", h)
+	end
 	local group, last = list, nil
 	for _, r in rows do
 		if scope == "all" and r.dir ~= last then
 			last = r.dir
-			group = kit.el(list, "g " .. r.dir, "div", { class = "rhx-group", role = "group", ["aria-label"] = r.project })
+			group = kit.el(list, groupKey(r.dir), "div", { class = "rhx-group", role = "group", ["aria-label"] = r.project })
 			kit.el(group, "name", "div", { class = "rhs-title", text = r.project })
 		end
 		local it = r.item

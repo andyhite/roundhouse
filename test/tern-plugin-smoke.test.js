@@ -911,6 +911,7 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 	for (const [width, size] of [["ordinary", WIDTHS.ordinary], ["narrow", ["620", "800"]]]) {
 		ctl("resize", ...size);
 		ctl("wait", "300");
+		setNav("overview"); // each width from the Overview with nothing kept: the last one's selections and open sheets kept otherwise
 		toggle();
 		await until(`the preview at the ${width} width with the project and the question`, () => {
 			const t = nodes(":is(.rhd-card-top, .rhs-go, .rhd-entry)").map((n) => n.text).join(" ");
@@ -1151,3 +1152,113 @@ test("the dashboard preview's Add project, Set up and Settings draw their native
 	}
 	expect(seen).toEqual([]);
 }, 180_000);
+
+// The dashboard preview taking the entry points (sidebar/window.luau's goTo; test/luau/cases-dashboard-routes.luau and
+// cases-dashboard-restore.luau run it on the fake SDK) in a real Tern, its switch on, through the packaged copies: at an
+// ordinary and a narrow width, roundhouse's own palette commands (Open overview, Stop all, Settings, Add project…, handed
+// over across the two packages) and the sidebar's press on a running session open the preview on their target; its keys
+// help and Stop all's strip draw whole (a shot each, `routes-*.png`, and the help again in the dark theme); a draft typed in
+// Needs you comes back when the preview goes and opens again. (The right-click menus are Tern's own, drawn on the press the
+// Luau cases make: `tern ctl`'s right-click reaches no contextmenu binding in serve.)
+test("the dashboard preview takes the entry points: roundhouse's palette and the sidebar open it on their target, its help draws whole, and a draft comes back", async () => {
+	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
+	const a = await project("routealpha");
+	owner(a, 2);
+	board(a, {});
+	running(a, { runId: "r1", id: "r1", title: "Route the entry points", tab: "999" });
+	const at = new Date().toISOString();
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { rq: { short_id: "rq", title: "Pick a route", status: "open", labels: [], created_at: at,
+		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, comments: [{ author: "generator", body: "Which way?", created_at: at }] } } }));
+	setProjects(a.dir);
+	setNav("overview");
+	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	ctl("plugins", "fixtures");
+	if (ctl("state").tab_orientation !== "vertical") { // the sidebar's slot shows with vertical tabs
+		ctl("plugins", "run", "toggle_tab_orientation");
+		onEnd(() => ctl("plugins", "run", "toggle_tab_orientation"));
+	}
+	const mount = () => ctl("tree", "[data-plugin='roundhouse-sidebar'][data-ui='dashboard']").nodes[0] ?? null;
+	const nodes = (sel) => ctl("tree", `[data-ui='dashboard'] ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const toggle = () => ctl("plugins", "run", "plugin.roundhouse-sidebar.dashboard");
+	const take = () => ctl("plugins", "run", "plugin.roundhouse-sidebar.preview-entries");
+	take();
+	onEnd(() => { take(); if (mount()) toggle(); });
+	const why = () => `; the preview: ${JSON.stringify(mount())?.slice(0, 3000)}`;
+	// where the preview is: the rail's current entry, or the narrow jump menu's label
+	const where = () => (nodes(".rhd-entry[aria-current='page']")[0] ?? nodes(".rhd-jump")[0])?.text ?? "";
+	const seen = [];
+	for (const [width, size] of [["ordinary", WIDTHS.ordinary], ["narrow", ["620", "800"]]]) {
+		ctl("resize", ...size);
+		ctl("wait", "300");
+		const whole = (sel, what) => {
+			const b = nodes(".rhd")[0].rect;
+			for (const n of nodes(sel)) if (!inside(n.rect, b)) seen.push(`${width} ${what}: ${n.text} at ${n.rect} outside the preview ${b}`);
+		};
+		// roundhouse's palette: Open overview, then Stop all (its strip, in place), Settings and Add project…
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		await until(`Open overview opened the preview at the ${width} width`, () => mount() && where().startsWith("Overview") && nodes(".rhd-card-top").length === 1, 20_000, { why });
+		ctl("plugins", "run", "plugin.roundhouse.stop-all");
+		await until(`Stop all's strip at the ${width} width`, () => nodes(".rhd-confirm .rhd-button").length >= 2, 10_000, { why });
+		ctl("wait", "300");
+		whole(".rhd-confirm .rhd-button", "Stop all");
+		shot(`routes-${width}-stop-all`);
+		ctl("click", "[data-ui='dashboard'] .rhd-confirm .rhd-button");
+		await until("Cancel closed it", () => nodes(".rhd-confirm").length === 0, 10_000);
+		expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // nothing stopped
+		ctl("plugins", "run", "plugin.roundhouse.settings");
+		await until(`Settings at the ${width} width`, () => where().startsWith("Settings"), 10_000, { why });
+		ctl("plugins", "run", "plugin.roundhouse.add");
+		await until(`Add project at the ${width} width`, () => where().startsWith("Add project") && nodes("[aria-label='Add project']").length > 0, 10_000, { why });
+		// the keys help for the page shown, from the dock's ?; Escape closes it, the preview stays
+		ctl("plugins", "run", "plugin.roundhouse.loops");
+		await until("the Overview again", () => where().startsWith("Overview") && nodes(".rhd-card-top").length === 1, 10_000, { why });
+		ctl("click", "[data-ui='dashboard'] .rhd-dock [aria-label='Keys']");
+		await until(`the keys help at the ${width} width`, () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
+		ctl("wait", "300");
+		whole(".rhd-help :is(.rhd-help-row, .rhd-button)", "help");
+		shot(`routes-${width}-help`);
+		ctl("key", "Escape");
+		await until("Escape closed the help", () => nodes(".rhd-help").length === 0 && mount(), 10_000, { why });
+		toggle();
+		await until("closed", () => mount() === null, 10_000);
+		// the sidebar's press on the running session: the preview on its Sessions tab with it selected (its tab isn't open)
+		ctl("plugins", "run", "plugin.roundhouse-sidebar.toggle");
+		await until("the sidebar", () => ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.some((n) => n.text.includes("Route the entry points")), 20_000);
+		const row = ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.find((n) => n.text.includes("Route the entry points"));
+		ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
+		// selected: its card beside the inspector, or (narrow) the inspector in the cards' place under Back
+		await until(`the session selected in the preview at the ${width} width`, () => mount() && (width === "ordinary" ? nodes(".rhx-card[aria-selected='true']").some((n) => n.text.includes("Route the entry points"))
+			: nodes(".rhi-back").length === 1 && (nodes(".rhi-sheet")[0]?.text ?? "").includes("Route the entry points")), 20_000, { why: () => `; the tab: ${nodes(".rhd-tab[aria-selected='true']")[0]?.text}; its body: ${nodes(".rhd-tab-body")[0]?.text?.slice(0, 1500)}` });
+		ctl("wait", "300");
+		shot(`routes-${width}-session`);
+		toggle();
+		await until("closed", () => mount() === null, 10_000);
+		ctl("plugins", "run", "plugin.roundhouse-sidebar.toggle");
+	}
+	// a draft typed in Needs you, back when the preview goes and opens again; then the help in the dark theme
+	ctl("resize", ...WIDTHS.ordinary);
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the preview", () => mount() && nodes(".rhd-entry").length > 2, 20_000, { why });
+	ctl("click", "[data-ui='dashboard'] .rhd-entry:nth-child(2)");
+	await until("Needs you with rq", () => nodes(".rhn-item textarea").length === 1 || (nodes("[role='option']").some((n) => n.text.includes("Pick a route")) && (ctl("click", "[data-ui='dashboard'] [role='option']"), false)), 20_000, { why });
+	ctl("click", "[data-ui='dashboard'] .rhn-item textarea");
+	ctl("type", "Left-then-right");
+	ctl("wait", "300");
+	toggle();
+	await until("closed", () => mount() === null, 10_000);
+	toggle();
+	await until("the draft back in its field", () => (nodes(".rhn-item textarea")[0]?.value ?? nodes(".rhn-item textarea")[0]?.text ?? "").includes("Left-then-right"), 20_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item textarea")[0])}` });
+	const dark = ctl("state").theme_dark;
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the Overview", () => where().startsWith("Overview"), 10_000, { why });
+	ctl("click", "[data-ui='dashboard'] .rhd-dock [aria-label='Keys']");
+	await until("the keys help", () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
+	if (dark) {
+		ctl("prefs", "preview", String(dark));
+		ctl("wait", "400");
+		shot("routes-ordinary-help-dark");
+		ctl("prefs", "close");
+	}
+	expect(seen).toEqual([]);
+}, 240_000);

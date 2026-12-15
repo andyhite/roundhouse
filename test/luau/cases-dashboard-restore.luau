@@ -137,3 +137,28 @@ case("with nothing kept, the preview starts from the legacy dashboard's save: it
 	w.commands.dashboard.run(w.cx)
 	eq(w.mounts[DASH].node("shell/body/rail/needs").attrs["aria-current"], "page", "its own page")
 end, SIDEBAR)
+
+case("an entry point's go opens the preview where it names, reading that tab's file, whatever was kept or the legacy save says", function(w)
+	write(w, { busy = {}, failed = {}, slots = {}, needs = {}, legacy = { scope = "all", view = "projects", drafts = {}, cursors = {}, askAt = {} } })
+	w.paths[TOOL] = {}
+	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("indicator", false)
+	w.kv.set("shown", true)
+	w.kv.set("entries", true)
+	w.load("window")
+	w.flush()
+	local side = w.mounts.roundhouse
+	local key = nil
+	local function walk(n: any)
+		if not key and n.classes == "rhs-go" and string.find(n.key, "sessions/", 1, true) then
+			key = n.key
+		end
+		for _, c in n.children do
+			walk(c)
+		end
+	end
+	walk(side.node(""))
+	side.click(assert(key, "the session's row"))
+	local m = w.mounts[DASH]
+	eq(m.node("shell/body/page/tab/sessions/body/list/running/run r1").attrs["aria-selected"], "true", "its card, read and selected")
+end, SIDEBAR)

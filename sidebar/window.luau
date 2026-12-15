@@ -296,7 +296,7 @@ end
 -- (Needs you on its view needs), a listed project its page on that view's tab; the selection where that tab keeps one
 -- (an Issues or Board row's issue id); each draft where the preview keeps it (a Needs you row's by its id, a running
 -- session's answer by its project and row, an issue's comment by its project and id), its cursor a byte caret.
-local function migrate(shell: any, L: any, rail: number?): any
+local function migrate(shell: any, L: any): any
 	local entry, tab = "overview", ""
 	local function dirOf(scope: any): any
 		for _, p in (if shell then shell.projects else {}) do
@@ -348,7 +348,7 @@ local function migrate(shell: any, L: any, rail: number?): any
 			end
 		end
 	end
-	return { entry = entry, tab = tab, rail = rail, keep = keep }
+	return { entry = entry, tab = tab, keep = keep }
 end
 
 -- ── the preview's Issues tab and issue sheet ────────────────────────────────────────────────────────────────────────
@@ -729,13 +729,13 @@ end
 local function openDashboard(cx: WindowCx?)
 	local r = readShell()
 	local nav = savedNav(r.shell)
-	if not (nav and nav.keep) and r.shell and type(r.work) == "table" and type(r.work.legacy) == "table" then
-		nav = migrate(r.shell, r.work.legacy, nav and nav.rail)
+	if not nav and r.shell and type(r.work) == "table" and type(r.work.legacy) == "table" then
+		nav = migrate(r.shell, r.work.legacy)
 	end
-	-- the bundle opens a project on Sessions when nothing kept says otherwise (dashboard.luau's nav); a go keeps the issue
-	-- it selects (goTo)
-	here = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }
+	-- the bundle opens a project on Sessions when nothing kept says otherwise (dashboard.luau's nav); a go has set where it
+	-- opens and the issue it selects already (goTo), whatever was kept or migrated
 	if not goNow then
+		here = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }
 		local k = nav and nav.keep and type(nav.keep.issues) == "table" and nav.keep.issues[here.entry]
 		want = if (here.tab == "issues" or here.tab == "board") and type(k) == "table" and type(k.sel) == "string" then { dir = here.entry, issue = k.sel } else nil
 	end

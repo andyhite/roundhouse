@@ -318,6 +318,37 @@ case("roundhouse's window half opens the block while the preview doesn't take it
 	eq(w.files["/state/plugin-data/roundhouse/preview-go.json"], nil, "nothing handed over")
 end)
 
+case("long folders: every page draws within Tern's 128-byte UI keys (the Overview, Needs you grouped by project, each project tab) and an entry point still finds its row", function(w)
+	local f = decode(FIXTURES["route-long"])
+	for name, doc in f.files do
+		if name == "sidebar.json" or name == "shell.json" then
+			doc.at = fake.EPOCH + w.now // 1000
+		end
+		w.files[DATA .. name] = encode(doc)
+	end
+	w.paths[TOOL] = {}
+	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("indicator", false)
+	w.kv.set("entries", true)
+	w.load("window")
+	w.flush()
+	local a = f.answer.shell.projects[1].dir
+	handoff(w, "1", { "item", f.answer.shell.needs[1].id })
+	w.advance(250)
+	local d = w.mounts[DASH]
+	eq(current(d), "needs", "Needs you, its row found") -- the fake, as Tern, refuses a key past 128 bytes
+	for _, t in { "sessions", "needs", "issues", "board", "feed" } do
+		handoff(w, t, { "project", a })
+		w.advance(250)
+		d.click("shell/body/page/tabs/" .. t)
+		w.advance(2000)
+		eq(tab(d), t, t)
+	end
+	handoff(w, "back", { "back" })
+	w.advance(250)
+	eq(current(d), "overview", "the Overview")
+end, SIDEBAR)
+
 -- ---- the preview's own presses
 
 case("in the preview, a running session's row on a card with no tab open selects it on its project's Sessions tab; the preview stays", function(w)
