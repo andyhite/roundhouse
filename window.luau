@@ -237,7 +237,7 @@ tern.command({
 	icon = "repeat",
 	keys = { "ctrl+alt+shift+r" },
 	run = function(cx)
-		toBlock(cx, { ev = "action", act = "back" })
+		toBlock(cx, { ev = "action", act = "back" }, { "back" })
 	end,
 })
 

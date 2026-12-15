@@ -130,7 +130,8 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		ctl("click", "[data-ui='dashboard'] .rhd-card-top");
 		await until(`the project's page at the ${width} width`, () => nodes(".rhd-tab").length === 5, 10_000, { why });
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(1)");
-		await until(`its Sessions at the ${width} width`, () => nodes(".rhx-card").some((n) => n.text.includes("Alpha at work")), 20_000, { why });
+		// the inspector the first width left open is kept (selection and open sheet stay per project): narrow, it hides the cards, so Back first
+		await until(`its Sessions at the ${width} width`, () => nodes(".rhx-card").some((n) => n.text.includes("Alpha at work")) || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 20_000, { why });
 		settle();
 		overflow(at("sessions"), seen);
 		shot(`dashboard-${width}-sessions`);
@@ -160,22 +161,21 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		shot(`dashboard-${width}-needs-proposal`);
 		// Issues, under Priority: the tree, then a sheet (beside the list, or in its place under Back)
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(3)");
-		await until(`its Issues at the ${width} width`, () => nodes(".rhi-head").length === 1, 10_000, { why });
+		await until(`its Issues at the ${width} width`, () => nodes(".rhi-head").length === 1 || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 10_000, { why });
 		ctl("click", "[data-ui='dashboard'] .rhi-seg-b:nth-child(2)");
 		await until(`the tree at the ${width} width`, () => nodes(".rhi-row").some((n) => n.text.includes("Rework the parser")), 20_000, { why });
 		settle();
 		overflow(at("issues"), seen);
 		shot(`dashboard-${width}-issues`);
 		press(nodes(".rhi-row").find((n) => n.text.includes("Split the lexer out")) ?? nodes(".rhi-row")[0]);
-		await until(`the sheet at the ${width} width`, () => text(".rhi-detail").includes("Plan: move"), 30_000, { why });
+		await until(`the sheet at the ${width} width`, () => nodes(".rhi-comment").some((n) => n.text.includes("Plan: move")), 30_000, { why });
 		settle();
 		overflow(at("issue sheet"), seen);
 		if ((nodes(".rhi-list").length === 1) !== wide) seen.push(`${width}: the list ${wide ? "missing beside" : "drawn under"} the sheet`);
 		shot(`dashboard-${width}-issue`);
-		// Board: its columns (the open sheet hides them at the narrow width: the tab's text holds them), then Feed
+		// Board: its columns (narrow, an open sheet hides them: Back brings them), then Feed
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(4)");
-		await until(`its Board at the ${width} width`, () => (wide ? ctl("tree", "[data-ui='dashboard'] .rhb-col").nodes.length === 9 : text(".rhd-tab-body").includes("Blocked")), 10_000, { why });
-		if (!wide) { ctl("click", "[data-ui='dashboard'] .rhi-back"); await until("the Board's columns", () => nodes(".rhb-col").length === 9, 10_000, { why }); }
+		await until(`its Board at the ${width} width`, () => nodes(".rhb-col").length === 9 || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 10_000, { why });
 		settle();
 		overflow(at("board"), seen);
 		shot(`dashboard-${width}-board`);
@@ -457,7 +457,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 	// Go to project: the focused terminal pane's directory, a listed project's: its page opens
 	ctl("resize", ...DASH.ordinary);
 	settle();
-	ctl("type", `cd ${a.dir}`);
+	ctl("type", `"cd ${a.dir}"`);
 	ctl("key", "Enter");
 	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
 	command("open-project");
@@ -473,6 +473,11 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 	closeBlock();
 	await closed();
 	command("loops");
+	// Open overview shows the Overview; the draft is kept with its item on the project's Needs you page
+	await until("the Overview", () => where().startsWith("Overview") && nodes(".rhd-card-top").length === 1, 20_000, { why });
+	ctl("click", "[data-ui='dashboard'] .rhd-card-top");
+	await until("the project's page", () => nodes(".rhd-tab").length === 5, 10_000, { why });
+	ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
 	await until("the draft back in its field", () => (nodes(".rhn-item textarea")[0]?.value ?? nodes(".rhn-item textarea")[0]?.text ?? "").includes("Left-then-right"), 30_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item textarea")[0])}${why()}` });
 	const dark = ctl("state").theme_dark;
 	command("loops");

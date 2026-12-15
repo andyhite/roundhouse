@@ -315,9 +315,9 @@ case("palette: Answer waiting agent and Next waiting agent are offered only whil
 	w.advance(2000)
 	w.say(watcher, fx("eta stray"))
 	eq(w.commands.next.available(), false, "a waiting agent no loop session runs")
-	-- Open overview with no block shown (the scene's is parked: no tab) opens one beside
+	-- Open overview with no block shown (the scene's is parked: no tab) opens one beside, on the Overview whatever page it kept
 	w.commands.loops.run(w.cx)
-	same(w.newBlocks, { { kind = "roundhouse.loops", args = nil, how = "beside" } }, "the block it opens")
+	same(w.newBlocks, { { kind = "roundhouse.loops", args = { "back" }, how = "beside" } }, "the block it opens")
 	-- with the block in a tab of another Tern session: it shows that block, back on its Overview, and opens none
 	local pane = w.cx.session:panes()[1].pane
 	w.tabOf = { [pane] = 3 }
