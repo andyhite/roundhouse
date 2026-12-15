@@ -124,8 +124,8 @@ test("an issue for review whose branch main has, published, is skipped as the lo
 }, 60_000);
 
 // The pick order and the skips are the picks' (src/next.js), as --queue reads them: ready, review and rejected issues are
-// launched, review first within a priority; triage, blocked, building/reviewing and approved ones are not.
-test("launches ready, review and rejected issues, review first within a priority, and skips triage, blocked, building, reviewing and approved ones", async () => {
+// launched, in-flight ones (review, rejected) first within a priority; triage, blocked, building/reviewing and approved ones are not.
+test("launches ready, review and rejected issues, in-flight first within a priority, and skips triage, blocked, building, reviewing and approved ones", async () => {
 	const fx = await fixture();
 	seed(fx, [
 		issue("tri", { priority: 0, metadata: {} }),
@@ -138,7 +138,7 @@ test("launches ready, review and rejected issues, review first within a priority
 		issue("rev", { priority: 1, work: "review", created_at: "2026-01-03T00:00:00Z" }),
 	]);
 	const out = JSON.parse((await dryRun(fx, ["--slots", "9", "--json"])).out);
-	expect(out.launch.map((l) => [l.role, l.id])).toEqual([["evaluator", "rev"], ["generator", "rdy"], ["generator", "rej"]]);
+	expect(out.launch.map((l) => [l.role, l.id])).toEqual([["generator", "rej"], ["evaluator", "rev"], ["generator", "rdy"]]);
 	expect(Object.fromEntries(out.skipped.map((s) => [s.id, s.why]))).toEqual({
 		tri: "waiting for intake",
 		blk: "blocked: waiting on you",
