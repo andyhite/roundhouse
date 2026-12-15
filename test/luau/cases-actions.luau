@@ -290,9 +290,12 @@ case("a sidebar row's actions are in the palette, with their keys, only while fo
 	m.focus(rowKey(m, "question q1"))
 	same(labels(m), { "Roundhouse: Show in the dashboard (d)" }, "an item with no tab")
 	eq(m.press("t"), false, "no t there")
-	m.focus(rowKey(m, "alpha 1"))
-	same(labels(m), { "Roundhouse: Show in the dashboard (d)" }, "a project")
-	m.choose("Show in the dashboard")
+	-- projects are listed by the status bar's popover, not the panel
+	w.mounts["roundhouse-indicator"].click("ind")
+	local pop = w.mounts["roundhouse-popover"]
+	pop.focus(rowKey(pop, "alpha 1"))
+	same(labels(pop), { "Roundhouse: Show in the dashboard (d)" }, "a project")
+	pop.choose("Show in the dashboard")
 	same(w.newBlocks[#w.newBlocks].args, { "project", ALPHA }, "its page")
 	-- the row's tab gone from the summary: its Show tab goes with it
 	local summary = decode(FIXTURES.side).sidebar

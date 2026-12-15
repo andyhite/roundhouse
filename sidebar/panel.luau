@@ -9,10 +9,11 @@
 --   totals (loops running, busy/slots, how many need you), the tower's own freshness when it isn't "updated just now",
 --   and Dashboard. The panel has instead one warning line above the rows while the summary is stale (its age), the
 --   tower's own outage or staleness line when it reports one, and, with no summary, the "isn't connected" empty state.
--- - Then, with a summary: Needs you (each item's kind, issue id and title, its project and why), Sessions (each running
---   session's issue id and title, its project, role and state) and Projects (each one's name, busy/slots · state and its
---   needs-you count), each list's left-out rows as "N more in the dashboard". An item with a tab has a second button
---   that opens its dashboard selection instead. No summary: an empty state; no project listed: another.
+-- - Then, with a summary: Needs you (each item's kind, issue id and title, its project and why) and Sessions (each running
+--   session's issue id and title, its project, role and state); in the status bar popover also Projects (each one's name,
+--   busy/slots · state and its needs-you count), each list's left-out rows as "N more in the dashboard". An item with a tab
+--   has a second button that opens its dashboard selection instead. No summary: an empty state; the popover with no project
+--   listed, and the panel with no session and nothing needing you: another each.
 -- - Keys: every row is a button (Tab, ↵ and Space as ever); ↑/↓, Home and End move between rows. A row's actions also
 --   have keys of their own, labelled (ui.shortcut), so the command palette and Keyboard settings list them, with their
 --   keys, only while focus is in that row: t Show tab on a row whose item has a tab, d Show in the dashboard on every row.
@@ -175,8 +176,13 @@ local function draw(root0: any, model: any)
 	if head and (s.head.stale or s.head.error) then
 		kit.el(head, "updated", "div", { class = "rhs-updated", ["data-tone"] = "warning", text = s.head.error or s.head.updated })
 	end
-	if #s.projects == 0 then
-		kit.empty(root, "empty", {}, "No projects yet", "Add a project in the Roundhouse dashboard.", "repeat")
+	-- the panel lists work only; the popover keeps its Projects, which carry the loops' controls
+	if if pop then #s.projects == 0 else #s.needs == 0 and #s.sessions == 0 then
+		if pop then
+			kit.empty(root, "empty", {}, "No projects yet", "Add a project in the Roundhouse dashboard.", "repeat")
+		else
+			kit.empty(root, "empty", {}, "Nothing running", "Nothing needs you and no session is running.", "repeat")
+		end
 		return
 	end
 	local t = s.totals
@@ -209,15 +215,17 @@ local function draw(root0: any, model: any)
 			end
 		end)
 	end
-	section(body, "projects", "Projects", #s.projects + s.more.projects, s.more.projects, function(list)
-		for _, p in s.projects do
-			local head = { { p.name, "rhs-label" } }
-			if p.needs > 0 then
-				table.insert(head, { tostring(p.needs), "badge", "warning" })
+	if pop then
+		section(body, "projects", "Projects", #s.projects + s.more.projects, s.more.projects, function(list)
+			for _, p in s.projects do
+				local head = { { p.name, "rhs-label" } }
+				if p.needs > 0 then
+					table.insert(head, { tostring(p.needs), "badge", "warning" })
+				end
+				row(list, p.dir, "project " .. p.dir, head, p.detail, nil, p.controls, p.dir)
 			end
-			row(list, p.dir, "project " .. p.dir, head, p.detail, nil, if model.popover then p.controls else nil, p.dir)
-		end
-	end)
+		end)
+	end
 end
 
 local function render(ui: PaneUI, model: any)

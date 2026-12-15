@@ -73,6 +73,16 @@ local function row(m: any, want: string, section: string?): string
 	return assert(found, `no row holds {want}`)
 end
 
+-- The status bar's popover, opened (the sidebar panel lists no projects: their rows are the popover's).
+local function popover(w: any): any
+	if not w.mounts["roundhouse-indicator"] then
+		w.kv.set("indicator", true)
+		w.advance(2000)
+	end
+	w.mounts["roundhouse-indicator"].click("ind")
+	return w.mounts["roundhouse-popover"]
+end
+
 -- roundhouse's window half hands args over, as toPreview writes it, written `ago` seconds before now in window `key`.
 local function handoff(w: any, id: string, args: { string }, key: string?, ago: number?)
 	w.files[GO] = encode({ id = id, window = key or "", at = fake.EPOCH + w.now // 1000 - (ago or 0), args = args })
@@ -122,7 +132,8 @@ end
 -- ---- the sidebar and the popover
 
 case("a sidebar press on a project opens the preview on its page, not the dashboard block; the kept navigation follows", function(w)
-	local m = scene(w)
+	scene(w)
+	local m = popover(w)
 	m.click(row(m, "alpha", "projects"))
 	local d = w.mounts[DASH]
 	yes(d, "the preview mounted")
@@ -281,6 +292,7 @@ case("with preview mode off a sidebar press opens the dashboard block, as before
 	handoff(w, "1", { "project", ALPHA })
 	w.advance(2000)
 	eq(w.mounts[DASH], nil, "no preview")
+	m = popover(w)
 	m.click(row(m, "alpha", "projects"))
 	same(opened(w), { "roundhouse.loops" }, "the block")
 	same(w.newBlocks[1].args, { "project", ALPHA }, "on alpha")
@@ -298,11 +310,13 @@ case("in preview mode with its switch off the entry points open the block, as be
 	handoff(w, "1", { "project", ALPHA })
 	w.advance(500)
 	eq(w.mounts[DASH], nil, "a handoff isn't taken")
+	m = popover(w)
 	m.click(row(m, "alpha", "projects"))
 	same(opened(w), { "roundhouse.loops" }, "the block")
 	yes(w.commands["preview-entries"].available(), "the switch, offered in preview mode")
 	w.commands["preview-entries"].run(w.cx)
 	eq(w.files["/state/plugin-data/roundhouse-sidebar/entries"], "1", "on, said to roundhouse")
+	m = popover(w)
 	m.click(row(m, "alpha", "projects"))
 	eq(current(w.mounts[DASH]), A, "now the preview, on alpha")
 	same(opened(w), { "roundhouse.loops" }, "no other block")

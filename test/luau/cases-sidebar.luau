@@ -76,7 +76,7 @@ end
 
 -- ---- what it shows
 
-case("the sidebar shows each project's state and busy/slots, the running sessions and Needs you, each named by issue and project", function(w)
+case("the sidebar shows the running sessions and Needs you, each named by issue and project, and no Projects", function(w)
 	local m = scene(w, "side")
 	yes(m, "the sidebar is mounted")
 	eq(m.slot, "sidebar.panel", "its slot")
@@ -92,12 +92,12 @@ case("the sidebar shows each project's state and busy/slots, the running session
 		"question q1 Name the parser beta · Which name for q1?",
 		"asks you a1 Parse the config alpha · generator",
 		"working a2 Check the parser alpha · generator",
-		"alpha 1 2/2 · running",
-		"beta 1 0/? · stopped",
-	}, "Needs you, Sessions and Projects, in order")
-	for _, t in { "Needs you", "Sessions", "Projects" } do
+	}, "Needs you and Sessions, in order")
+	for _, t in { "Needs you", "Sessions" } do
 		has(text, t, "the sidebar")
 	end
+	lacks(text, "Projects", "no Projects section")
+	lacks(text, "alpha 1", "no project row")
 	lacks(text, "Dashboard", "no Dashboard button")
 	lacks(text, "Roundhouse", "no name")
 	eq(m.node("head"), nil, "no head row")
@@ -116,18 +116,24 @@ case("a list longer than the summary keeps says how many more the dashboard has"
 	eq(w.mounts.roundhouse.node("head"), nil, "no totals line: the status bar indicator counts them")
 end, SIDEBAR)
 
-case("no file says Roundhouse isn't connected; no project listed says so; the tower's own outage shows above the rows", function(w)
+case("no file says Roundhouse isn't connected; nothing running and nothing needing you says so, projects listed or not; the tower's own outage shows above the rows", function(w)
 	local m = scene(w, nil)
 	has(m.text(), "Roundhouse isn't connected", "the empty state with no file")
 	eq(#rows(m), 0, "rows with no file")
 	write(w, "side-empty")
 	w.advance(2000)
 	lacks(m.text(), "isn't connected", "once a summary is there")
-	has(m.text(), "No projects yet", "the empty state with none listed")
+	has(m.text(), "Nothing running", "the empty state with none listed")
+	local data = decode(FIXTURES.side)
+	data.sidebar.needs, data.sidebar.sessions = {}, {}
+	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, sidebar = data.sidebar })
+	w.advance(2000)
+	has(m.text(), "Nothing running", "the empty state with projects listed and no work")
+	lacks(m.text(), "alpha", "no project row")
 	write(w, "side-down")
 	w.advance(2000)
 	has(m.text(), "roundhouse tower --watch exited 1", "the outage's error above the rows")
-	eq(#rows(m), 3, "the outage's last rows still drawn: its two sessions and alpha")
+	eq(#rows(m), 2, "the outage's last rows still drawn: its two sessions")
 end, SIDEBAR)
 
 case("a summary the host half stopped writing shows how old it is after 35 s above the rows, and is live again once it writes", function(w)
@@ -136,7 +142,7 @@ case("a summary the host half stopped writing shows how old it is after 35 s abo
 	lacks(m.text(), "Not updated", "at 34 s")
 	w.advance(4000)
 	has(m.text(), "Not updated for 38 s", "at 38 s")
-	eq(#rows(m), 6, "its rows still drawn")
+	eq(#rows(m), 4, "its rows still drawn")
 	w.advance(60000)
 	has(m.text(), "Not updated for 1 min", "a minute and more")
 	write(w, "side")
@@ -234,19 +240,15 @@ case("a waiting agent's row shows its tab, switching Tern session; its dashboard
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "item", value = "run r2" } }, "the dashboard told the item")
 end, SIDEBAR)
 
-case("a question opens the dashboard on it, open or not; a project opens its page", function(w)
+case("a question opens the dashboard on it, open or not", function(w)
 	local m = scene(w, "side")
 	m.click(row(m, "question q1"))
 	same(w.newBlocks[1].args, { "item", "ask /r/beta#q1" }, "a closed dashboard opened on the question")
-	m.click(row(m, "beta 1"))
-	same(w.newBlocks[2].args, { "project", "/r/beta" }, "a closed dashboard opened on the project")
 	w.panes, w.tabOf[5] = { 5 }, 1
 	m.click(row(m, "question q1"))
 	same(w.events[#w.events].ev, { ev = "action", act = "item", value = "ask /r/beta#q1" }, "an open dashboard told the question")
-	m.click(row(m, "alpha 1"))
-	same(w.events[#w.events].ev, { ev = "action", act = "project", value = ALPHA }, "an open dashboard told the project")
 	lacks(m.text(), "Dashboard", "the panel has no Dashboard button")
-	eq(#w.newBlocks, 2, "no dashboard opened while one is open")
+	eq(#w.newBlocks, 1, "no dashboard opened while one is open")
 end, SIDEBAR)
 
 case("a session whose tab is gone opens its dashboard selection; with no roundhouse loaded that says so", function(w)
@@ -267,7 +269,7 @@ case("a press on an item the summary no longer lists says so, opens nothing and 
 	eq(w.focused, nil, "no tab shown")
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	eq(w.toasts[1].text, "That item is no longer listed", "the toast")
-	has(m.text(), "No projects yet", "redrawn at once")
+	has(m.text(), "Nothing running", "redrawn at once")
 end, SIDEBAR)
 
 -- ---- keys
@@ -488,6 +490,20 @@ case("a press opens the overview in the status bar's popover from the sidebar's 
 	eq(#w.children, children, "no watcher started")
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	eq(w.mounts.roundhouse, nil, "the sidebar panel isn't mounted by it")
+end, SIDEBAR)
+
+case("in the popover a project opens its page in the dashboard, open or not", function(w)
+	local ind = barScene(w, "side")
+	ind.click("ind")
+	local pop = w.mounts[POP]
+	pop.click(row(pop, "beta 1"))
+	same(w.newBlocks[1].args, { "project", "/r/beta" }, "a closed dashboard opened on the project")
+	w.panes, w.tabOf[5] = { 5 }, 1
+	ind.click("ind")
+	pop = w.mounts[POP]
+	pop.click(row(pop, "alpha 1"))
+	same(w.events[#w.events].ev, { ev = "action", act = "project", value = ALPHA }, "an open dashboard told the project")
+	eq(#w.newBlocks, 1, "no dashboard opened while one is open")
 end, SIDEBAR)
 
 case("Escape or a press outside gives focus back to the pane that had it; the indicator pressed again does the same", function(w)
