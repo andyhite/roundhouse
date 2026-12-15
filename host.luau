@@ -81,10 +81,10 @@
 -- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view; a
 -- selected row a poll no longer lists is dropped, its card with it.
 -- The selected session's sheet (towerView's target detail; sessionSheet) shows its facts, its lifecycle and its recent tool
--- steps, Evidence, Stop session and Open tab in its footer; Esc or its close button closes it, ↑/↓ move to the next
+-- steps, Evidence, Stop session and Show tab in its footer; Esc or its close button closes it, ↑/↓ move to the next
 -- session. Stop session asks in a modal, then closes the session's tab (`tern close`, as the loop does).
 -- A Needs you row's card shows, under its head, its Show tab, Evidence and Open issue buttons (every card has its action
--- row there), then its facts. ↵, Open tab, Show tab or a double-click on a running session shows its Tern tab:
+-- row there), then its facts. ↵, Show tab or a double-click on a running session shows its Tern tab:
 -- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
 -- Evidence opens the issue's .evidence/<id>/ in its worktree, `i` or Open issue opens kata's web UI on that issue (the URL
 -- `kata ui <id> --json` gives, in the repo's main checkout) in a Tern browser block beside the block, through

@@ -83,7 +83,7 @@ local function sheetTarget(state: any): any
 end
 
 -- What the one primary button is: "dialog" (an open overlay's own), "confirm", "send" (the selected reply or
--- answer field's), "sheet" (the session sheet's Open tab, while its session has a tab) or "start=<dir>" (the Start panel opened or stepped last); nil
+-- answer field's), "sheet" (the session sheet's Show tab, while its session has a tab) or "start=<dir>" (the Start panel opened or stepped last); nil
 -- leaves it to the selected project's card (towerView's buttons). An overlay (a confirm modal too) covers everything under it; the
 -- rest is rowPrimary's.
 local function primary(state: any): string?
@@ -961,8 +961,22 @@ end
 
 -- The selection's actions the command palette and Keyboard settings list: window.luau's commands of the same ids (the
 -- row menus' names, towerView's menuKeys) and labels. Each is its button's label, keys and click event, so a button, its
--- key and a palette choice run one dispatch; `can` is when it acts on the block as it stands now. None does while an
--- overlay (settings, Add project, Set up) or a confirm modal holds the keys: the palette keeps that modal scope.
+-- key, its key hint (actionHints) and a palette choice run one dispatch; `can` is when it acts on the block as it stands
+-- now. None does while an overlay (settings, Add project, Set up) or a confirm modal holds the keys: the palette keeps
+-- that modal scope. Retry's event is the Retry on show: the loops' read's, else the scope's issues read's (the Issues or
+-- Board view's error card), else the picked issue's sheet's.
+local function retryOf(state: any): string?
+	if state.error ~= nil then
+		return "retry"
+	end
+	local v = Issues.of(state)
+	if v and v.error and (state.view == "issues" or state.view == "board") then
+		return "issues-retry"
+	end
+	local r = Issues.picked(state)
+	local d = r and state.issueDetail and state.issueDetail[r.id]
+	return if d and d.error then "issue-retry" else nil
+end
 local ACTIONS: { any } = {
 	{ id = "show-tab", label = "Show tab", keys = { "enter" }, act = "reveal", can = function(state: any): boolean
 		local t = target(state)
@@ -975,8 +989,8 @@ local ACTIONS: { any } = {
 	{ id = "open-issue", label = "Open issue", keys = { "i" }, act = "issue", can = function(state: any): boolean
 		return target(state) ~= nil
 	end },
-	{ id = "retry", label = "Retry", keys = { "r" }, act = "retry", can = function(state: any): boolean
-		return state.error ~= nil
+	{ id = "retry", label = "Retry", keys = { "r" }, act = retryOf, can = function(state: any): boolean
+		return retryOf(state) ~= nil
 	end },
 }
 local function actionOf(id: any): any
@@ -1003,16 +1017,31 @@ local function actionsOf(state: any): { string }
 end
 
 -- The palette's action id, while it still acts on the block (a stale one, the selection moved or a modal opened since
--- the palette listed it, gives nil).
-local function paletteAction(state: any, id: any): any
-	return if table.find(actionsOf(state), id) then actionOf(id) else nil
+-- the palette listed it, gives nil), as the event its button sends.
+local function paletteAction(state: any, id: any): string?
+	if not table.find(actionsOf(state), id) then
+		return nil
+	end
+	local a = actionOf(id)
+	return if type(a.act) == "function" then a.act(state) else a.act
 end
 
--- Action id's button: its label, keys and click event, with props (key, size, variant, …).
-local function actionButton(id: string, props: { [string]: any }): any
+-- The hint bar's entries for the actions that act on the block now: each its first key (↵ for enter) and its label.
+local function actionHints(state: any): { any }
+	local out = {}
+	for _, id in actionsOf(state) do
+		local a = actionOf(id)
+		table.insert(out, { key = if a.keys[1] == "enter" then "↵" else a.keys[1], what = a.label })
+	end
+	return out
+end
+
+-- Action id's button: its label, keys and click event (act: which of Retry's, see retryOf), with props (key, size,
+-- variant, disabled, …).
+local function actionButton(id: string, props: { [string]: any }, act: string?): any
 	local a = actionOf(id)
 	local p = table.clone(props)
-	p.keys, p.actions = a.keys, { click = a.act }
+	p.keys, p.actions = a.keys, { click = act or a.act }
 	return tern.ui.button(a.label, p)
 end
 
@@ -1088,7 +1117,9 @@ H.openIssue = openIssue
 H.agent = agent
 H.rowKey = rowKey
 H.actionsOf = actionsOf
+H.actionHints = actionHints
 H.paletteAction = paletteAction
+H.retryOf = retryOf
 H.actionButton = actionButton
 H.shareActions = shareActions
 H.dropActions = dropActions

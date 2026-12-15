@@ -731,7 +731,7 @@ case("selecting the blocked run shows, in its sheet, its reason and the steps to
 	end
 	lacks(text, "Issue limit", "no issue limit configured")
 	lacks(text, "limit configured", "no limit configured")
-	same(buttonLabels(b), { "Stop", "", "Evidence", "Stop session", "Open tab" }, "the head's (Stop) and the sheet's buttons (a draining loop has no Pause), the sheet's close first")
+	same(buttonLabels(b), { "Stop", "", "Evidence", "Stop session", "Show tab" }, "the head's (Stop) and the sheet's buttons (a draining loop has no Pause), the sheet's close first")
 	same({ keyed(b, "button", "stop-session").p.disabled, keyed(b, "button", "reveal").p.disabled }, { "Its tab isn't open", "Its tab isn't open" }, "a blocked run has no tab to stop or show")
 end)
 
@@ -931,7 +931,7 @@ local function card(b: any): any
 	return keyed(b, "overlay", "sheet") or keyed(b, "card", "detail")
 end
 
-case("selecting the running session opens its sheet at the right: its facts under HOME with ~, its lifecycle, its history, its footer (Evidence, Stop session, Open tab), the row's model and the keys that act on it", function(w)
+case("selecting the running session opens its sheet at the right: its facts under HOME with ~, its lifecycle, its history, its footer (Evidence, Stop session, Show tab), the row's model and the keys that act on it", function(w)
 	local b = zeta(w)
 	local rows = agentsOf(b)
 	eq(#rows, 1, "zeta's rows")
@@ -964,7 +964,7 @@ case("selecting the running session opens its sheet at the right: its facts unde
 		table.insert(labels, x.p.text)
 		table.insert(variants, x.p.variant)
 	end
-	same({ labels, variants }, { { "Evidence", "Stop session", "Open tab" }, { "quiet", "danger", "primary" } }, "the footer: Evidence, Stop session (danger), Open tab (primary)")
+	same({ labels, variants }, { { "Evidence", "Stop session", "Show tab" }, { "quiet", "danger", "primary" } }, "the footer: Evidence, Stop session (danger), Show tab (primary)")
 	-- a path span: under HOME, with ~; the real path never shows
 	local path = nil
 	for _, s in spansOf(card(b)) do
@@ -1002,7 +1002,7 @@ case("a session whose agent waits for input shows what it asked and an answer fi
 	has(fake.text(c), "Which colour should it be?", "what it asked")
 	yes(fake.find(c, "editor", "answer"), "the answer field is in the sheet")
 	eq(keyed(b, "split", "sessions"), nil, "not under the list")
-	has(fake.text(c), "Open tab", "Open tab stays in the sheet")
+	has(fake.text(c), "Show tab", "Show tab stays in the sheet")
 	eq(bar(b), "⌘↵ reply Esc closes", "the field's keys")
 	lacks(b.text("main"), "Esc closes", "the keys are the bar's, not the card's")
 	w.say(watcher, fx("zeta working"))
@@ -1011,18 +1011,18 @@ case("a session whose agent waits for input shows what it asked and an answer fi
 	eq(fake.find(card(b), "editor", "answer"), nil, "the field is gone")
 end)
 
-case("↵, Open tab and a double-click on a running session show its tab: the block opens roundhouse://focus/<pane>", function(w)
+case("↵, Show tab and a double-click on a running session show its tab: the block opens roundhouse://focus/<pane>", function(w)
 	local b = zeta(w)
 	b.event({ ev = "select", item = "run z1" })
 	b.key("enter")
 	same(opened(w), { "roundhouse://focus/12" }, "↵")
 	b.press("layer", "reveal")
-	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12" }, "Open tab")
+	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12" }, "Show tab")
 	b.event({ ev = "activate", item = "run z1" })
 	same(opened(w), { "roundhouse://focus/12", "roundhouse://focus/12", "roundhouse://focus/12" }, "a double-click")
 	eq(#w.toasts, 0, "none of these toasted")
 	-- a running session's keys
-	eq(bar(b), "↵ show its tab e evidence i open issue " .. LOOP_KEYS, "the bar for a running session")
+	eq(bar(b), "↵ Show tab i Open issue " .. LOOP_KEYS, "the bar for a running session: no e, it has no evidence folder")
 end)
 
 case("e on a session with no evidence folder says so, its folder with ~; Evidence does the same; i and Open issue run kata ui <id> --json in zeta's checkout with no-op browser openers, then open roundhouse://browse/<its URL>", function(w)
@@ -1090,7 +1090,7 @@ case("Sessions' Recent section lists the finished sessions newest first as agent
 	eq(card(b), nil, "no sheet until a row is selected")
 	-- z0's card: its keys have no ↵
 	b.event({ ev = "action", act = "row", value = "done f1" })
-	eq(bar(b), "e evidence i open issue " .. LOOP_KEYS, "a Recent row's keys: no ↵")
+	eq(bar(b), "e Evidence i Open issue " .. LOOP_KEYS, "a Recent row's keys: no ↵")
 	local text = fake.text(card(b))
 	local spans = strings(card(b))
 	for _, t in { "z0", "Merged", "Outcome", "closed", "Ended", "Criteria", "2/3", "Commit", "01234567", "$1.25" } do
@@ -1208,7 +1208,7 @@ case("↓ from the last running row selects the first recent row and opens its s
 	for _, x in fake.find(card(b), "row", "foot").c do
 		table.insert(labels, x.p.text)
 	end
-	same(labels, { "Evidence", "Stop session", "Open tab" }, "Evidence is in its footer")
+	same(labels, { "Evidence", "Stop session", "Show tab" }, "Evidence is in its footer")
 	b.key("up")
 	eq(b.state.sel, "run m2", "↑ steps back through both sections as one list")
 end)
@@ -1868,7 +1868,7 @@ case("the block's answer field: an approval or a dialog (nothing reported) has n
 	end
 	eq(keyed(b, "editor", "answer"), nil, "no field without a draft")
 	has(b.text("layer"), "Its agent wants approval for a tool: answer it in its tab.", "the approval's card text")
-	has(b.text("layer"), "Open tab", "the tab stays reachable")
+	has(b.text("layer"), "Show tab", "the tab stays reachable")
 	b.key("enter", nil, { meta = true })
 	eq(#w.callsWith("answer"), 0, "still nothing sent")
 	-- a dialog, or an omp that reports nothing: its own text
@@ -2132,7 +2132,7 @@ case("a session whose agent waits for input shows its question as written and an
 	yes(plain, "a9's question as one plain string")
 	same(sends(b), { all = 1, inEditor = 1 }, "Send is inside that editor")
 	same(primaries(b), { "Send" }, "the one primary")
-	has(b.text("layer"), "Open tab", "the sheet's Open tab, beside the field")
+	has(b.text("layer"), "Show tab", "the sheet's Show tab, beside the field")
 	-- Needs you across the projects: one inbox, each item's detail acting on its kind
 	b.event({ ev = "action", act = "back" })
 	showView(b, "needs")

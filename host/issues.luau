@@ -633,7 +633,7 @@ function Issues.sheet(state: any): ({ any }?, any)
 	if d.error then
 		table.insert(body, tern.ui.node("row", { key = "error", gap = "sm", align = "center" }, {
 			tern.ui.node("text", { key = "why", spans = { tern.ui.span(d.error, "error") }, grow = 1, shrink = 1 }),
-			tern.ui.button("Retry", { key = "retry", size = "sm", actions = { click = "issue-retry" } }),
+			H.actionButton("retry", { key = "retry", size = "sm" }, "issue-retry"),
 		}))
 	elseif not v then
 		table.insert(body, tern.ui.node("skeleton", { key = "loading", shape = "rows", rows = 6 }))
@@ -831,7 +831,7 @@ local function issuesView(state: any): any
 	})
 	if v.error then
 		return tern.ui.node("col", { key = "issues", gap = "sm" }, { head, tern.ui.card({ tern.ui.span("Can't read the issues") }, {
-			tern.ui.button("Retry", { key = "end", actions = { click = "issues-retry" } }),
+			H.actionButton("retry", { key = "end" }, "issues-retry"),
 			tern.ui.code(v.error),
 		}, { key = "error", tone = "error", ["end"] = PAGE .. ".issues.error.end" }) })
 	end
@@ -885,7 +885,7 @@ function Issues.boardView(state: any): any
 	local v = Issues.of(state)
 	if v.error then
 		return tern.ui.node("col", { key = "board", gap = "sm" }, { tern.ui.card({ tern.ui.span("Can't read the issues") }, {
-			tern.ui.button("Retry", { key = "end", actions = { click = "issues-retry" } }),
+			H.actionButton("retry", { key = "end" }, "issues-retry"),
 			tern.ui.code(v.error),
 		}, { key = "error", tone = "error", ["end"] = PAGE .. ".board.error.end" }) })
 	end

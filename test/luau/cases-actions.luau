@@ -128,7 +128,7 @@ case("a palette choice runs what its button and key run, once each, and leaves a
 	b.key("enter")
 	eq(opened(w, "roundhouse://focus/8"), 2, "↵: once more")
 	b.press("layer", "reveal")
-	eq(opened(w, "roundhouse://focus/8"), 3, "Open tab: once more")
+	eq(opened(w, "roundhouse://focus/8"), 3, "Show tab: once more")
 	w.commands["open-issue"].run(w.cx)
 	w.flush()
 	eq(calls(w, "sh"), 1, "Open issue from the palette: one kata ui")
@@ -167,6 +167,36 @@ case("a confirm modal hides the selection's actions; a stale choice runs nothing
 	w.panes = {}
 	w.say(w.children[1], FIXTURES.act)
 	eq((w.kv.get("actions") or {})["5"], nil, "the closed block's entry")
+end)
+
+-- The selection's actions the ? card lists, by id, in its order.
+local function hinted(b: any): { string }
+	local out = {}
+	local dock = b.view().dock
+	local seg = dock and fake.find(dock, "seg", "keys")
+	local spans = if seg then seg.p.hovercard.p.spans else {}
+	for i = 2, #spans, 2 do
+		local what = (string.gsub(spans[i].t, "^%s*(.-)%s*$", "%1"))
+		for _, id in IDS do
+			if LABELS[id] == what then
+				table.insert(out, id)
+			end
+		end
+	end
+	return out
+end
+
+case("the ? card lists the palette's actions, under the same labels and the same conditions", function(w)
+	local b = scene(w)
+	same(hinted(b), listed(w), "nothing selected")
+	select(b, "run r2")
+	same(hinted(b), listed(w), "a working session")
+	same(hinted(b), { "show-tab", "open-issue" }, "no Evidence where there's no evidence folder")
+	has(fake.text(b.view().dock), "Show tab", "Show tab's label")
+	select(b, "run r1")
+	same(hinted(b), {}, "an open answer field takes ↵ and e as typing: the card lists its own keys")
+	select(b, "ask /r/beta#q1")
+	same(hinted(b), {}, "a question's reply field too")
 end)
 
 case("the error card's Retry is in the palette while it shows, and starts the watcher again as r does", function(w)

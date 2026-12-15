@@ -414,7 +414,7 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 				if (row) ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
 				ctl("wait", "200");
 			}
-			return within(sheet(), "sf-btn-label").some((n) => n.text === "Open tab");
+			return within(sheet(), "sf-btn-label").some((n) => n.text === "Show tab");
 		}, 10_000);
 		ctl("wait", "500"); // the sheet slides in
 		shot(`${width}-session-sheet`);
@@ -425,7 +425,7 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 			if (!inside(b.rect, card.rect)) seen.push(`${width}-session-sheet: ${label?.text ?? b.title ?? "?"} at ${b.rect} outside the sheet ${card.rect}`);
 			else if (label && !inside(label.rect, b.rect)) seen.push(`${width}-session-sheet: ${label.text}'s label at ${label.rect} outside its button at ${b.rect}`);
 		}
-		expect(within(card, "sf-btn-label").map((n) => n.text)).toEqual(["Evidence", "Stop session", "Open tab"]);
+		expect(within(card, "sf-btn-label").map((n) => n.text)).toEqual(["Evidence", "Stop session", "Show tab"]);
 		ctl("key", "Escape");
 		await until("the sheet closed", () => !sheet(), 5_000);
 		// the issue sheet: a click on alpha's Split the lexer out row opens its detail (roundhouse issue, on the fake kata),

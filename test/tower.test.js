@@ -1363,7 +1363,7 @@ test("a listed running loop's controls add Restart, naming its pid, session and 
 	expect([kept.sections.map((s) => s.listed), kept.all.start.dirs]).toEqual([[false], []]);
 });
 
-test("the bar's keys name only those that act on the selection: ↵ for a session with a tab, e and i for a row with a target, the loop keys for the loop they'd act on, then ⇥ for the views", async () => {
+test("the bar's keys name only those that act on the selection: the loop keys for the loop they'd act on, then ⇥ for the views (the selection's actions come from the block's ACTIONS)", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
@@ -1373,12 +1373,12 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
 	const keys = (list) => list.map((k) => `${k.key} ${k.what}`);
-	const loop = ["p pause / resume", "s stop"], tab = "⇥ views", acts = ["e evidence", "i open issue"];
+	const loop = ["p pause / resume", "s stop"], tab = "⇥ views";
 	let v = await tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop, tab]);
-	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
-	expect(keys(v.keys.rows["run r3"])).toEqual([...acts, ...loop, tab]); // blocked: no tab
-	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, tab]); // beta's finished session: beta has no loop, alpha's isn't its own
+	expect(keys(v.keys.rows["run r1"])).toEqual([...loop, tab]);
+	expect(keys(v.keys.rows["run r3"])).toEqual([...loop, tab]);
+	expect(keys(v.keys.rows["done f1"])).toEqual([tab]); // beta's finished session: beta has no loop, alpha's isn't its own
 	expect(texts(v.sections[0]).find((t) => t.startsWith("idle"))).toBe("idle free"); // one free slot, no reason given
 	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
 	expect(keys(v.keys.field)).toEqual(["⌘↵ reply", "Esc closes"]);
@@ -1388,14 +1388,14 @@ test("the bar's keys name only those that act on the selection: ↵ for a sessio
 	board(b, { draining: true });
 	v = await tower(a.dir, b.dir);
 	expect(keys(v.keys.none)).toEqual(["↑↓ select", tab]);
-	expect(keys(v.keys.rows["done f1"])).toEqual([...acts, "s stop", tab]);
-	expect(keys(v.keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, ...loop, tab]);
+	expect(keys(v.keys.rows["done f1"])).toEqual(["s stop", tab]);
+	expect(keys(v.keys.rows["run r1"])).toEqual([...loop, tab]);
 	board(a, { paused: true });
 	expect(keys((await tower(a.dir)).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
 	b.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 1 }); // beta's loop exited, unkept
 	expect(keys((await tower(b.dir)).keys.none)).toEqual(["↑↓ select", tab]);
 	board(a, { draining: true });
-	expect(keys((await tower(a.dir)).keys.rows["run r1"])).toEqual(["↵ show its tab", ...acts, "s stop", tab]);
+	expect(keys((await tower(a.dir)).keys.rows["run r1"])).toEqual(["s stop", tab]);
 	expect((await tower()).keys.none).toEqual([]); // nothing listed: nothing to select
 });
 

@@ -130,9 +130,14 @@ local function hint(state: any): any
 	local field = sel and (isQuestion(sel) or answering(state))
 	local row = not field and Issues.row(state, sel)
 	local list = if field then keys[picked and picked.inbox and picked.inbox.keys or "field"] elseif row and state.view == "board" and keys.board then keys.board[state.scope] elseif row and keys.issues then keys.issues[state.scope] else (sel and keys.rows[sel]) or (state.scope ~= "all" and keys.scoped[state.scope]) or keys.none
-	for i, k in list do
+	if not field then -- the selection's actions first, as the palette lists them (H.actionHints: ACTIONS' labels and gates)
+		for _, k in H.actionHints(state) do
+			add(k)
+		end
+	end
+	for _, k in list do
 		add(k)
-		if i == 1 and row and row.kids > 0 and state.view == "issues" then
+		if k.key == "↑↓" and row and row.kids > 0 and state.view == "issues" then
 			add(keys.fold) -- a parent's ←→ after ↑↓
 		end
 	end
@@ -271,7 +276,7 @@ end
 -- answer field, its lifecycle as a checklist (detail.lifecycle), its recent tool steps as a trace (detail.trace: none
 -- without a readable transcript), a running session's context and subagents (detail.live: a rule and a kv each, its
 -- running subagents as a trace), then its issue's history. Its footer: Evidence (e), Stop session (danger: asks in
--- a confirm modal, then closes its tab) and Open tab (↵, primary), the last two only while it has a tab.
+-- a confirm modal, then closes its tab) and Show tab (↵, primary), the last two only while it has a tab.
 local function sessionSheet(state: any, asking: any): any
 	local t = sheetTarget(state)
 	if not t then
@@ -331,8 +336,8 @@ local function sessionSheet(state: any, asking: any): any
 	table.insert(body, tern.ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {
 		H.actionButton("open-evidence", { key = "evidence", variant = "quiet" }),
 		tern.ui.button("Stop session", { key = "stop-session", icon = "stop", variant = "danger", disabled = if live then nil else "Its tab isn't open", actions = { click = "stop-session" } }),
-		tern.ui.button("Open tab", { key = "reveal", variant = if primary(state) == "sheet" then "primary" else "default", keys = { "enter" },
-			disabled = if live then nil else "Its tab isn't open", actions = { click = "reveal" } }),
+		H.actionButton("show-tab", { key = "reveal", variant = if primary(state) == "sheet" then "primary" else "default",
+			disabled = if live then nil else "Its tab isn't open" }),
 	}))
 	return tern.ui.node("overlay", { key = "sheet", side = "right", size = "md", head = { tern.ui.span("Session  ", "muted"), tern.ui.span(t.id, "code") }, ["end"] = "layer.sheet.close", foot = "layer.sheet.foot" }, body)
 end

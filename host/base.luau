@@ -86,7 +86,7 @@ end
 -- (roundhouse(), which runs it, is below errorLine.)
 
 -- Button icons. A button shows an icon or keycaps, never both: a keycap already marks it, and both crowd it. So the
--- buttons that take keys (Reply, Show tab, Evidence, Open tab, Retry, the dialogs' ↵ and Esc, a modal's default) have
+-- buttons that take keys (Reply, Show tab, Evidence, Open issue, Retry, the dialogs' ↵ and Esc, a modal's default) have
 -- none. LOOP_ICONS: a project's own buttons and its card menu's rows, by act (towerView's buttons and card.menu ids).
 local LOOP_ICONS = { start = "play", ["retry-start"] = "repeat", setup = "wrench", add = "plus", pause = "pause", resume = "play",
 	restart = "repeat", stop = "stop", slots = "sliders", open = "open", remove = "trash" }

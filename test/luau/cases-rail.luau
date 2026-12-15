@@ -373,7 +373,7 @@ case("rail: with the sheet open ↑↓ move to the next session and the sheet fo
 	eq(sheetOf(b), nil, "the close button closed it")
 end)
 
-case("rail: the sheet's Open tab shows its tab and Evidence its evidence; Stop session asks in a modal first: Cancel runs nothing, its Stop session closes the session's tab with tern close", function(w)
+case("rail: the sheet's Show tab shows its tab and Evidence its evidence; Stop session asks in a modal first: Cancel runs nothing, its Stop session closes the session's tab with tern close", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)
 	b.event({ ev = "action", act = "row", value = "run r2" })
@@ -382,9 +382,9 @@ case("rail: the sheet's Open tab shows its tab and Evidence its evidence; Stop s
 	for _, x in foot.c do
 		table.insert(labels, `{x.p.text}:{x.p.variant}`)
 	end
-	same(labels, { "Evidence:quiet", "Stop session:danger", "Open tab:primary" }, "the footer")
+	same(labels, { "Evidence:quiet", "Stop session:danger", "Show tab:primary" }, "the footer")
 	b.press("layer", "reveal")
-	same(w.events, { { pane = 5, open = "roundhouse://focus/12" } }, "Open tab shows its tab")
+	same(w.events, { { pane = 5, open = "roundhouse://focus/12" } }, "Show tab shows its tab")
 	b.press("layer", "evidence")
 	eq(w.toasts[#w.toasts].text, "a2 has no evidence folder", "Evidence says it has none")
 	-- Stop session: the modal asks; Cancel closes it and runs nothing
@@ -433,7 +433,7 @@ case("rail: Stop session runs tern by name, and finds it through the plugin's PA
 	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where tern lives")
 end)
 
-case("rail: a Stop session that fails toasts why; a blocked run's sheet offers no Stop session or Open tab", function(w)
+case("rail: a Stop session that fails toasts why; a blocked run's sheet offers no Stop session or Show tab", function(w)
 	local b = scene(w)
 	railPick(b, ALPHA)
 	w.respond(function(call)

@@ -700,7 +700,7 @@ case("main-b: the Overview is one card per project, none selected at first; the 
 			for _, bt in foot.c do
 				table.insert(labels, `{bt.p.text}{if bt.p.disabled then " (disabled)" else ""}`)
 			end
-			same(labels, { "Evidence", "Stop session (disabled)", "Open tab (disabled)" }, `{v[1]}'s sheet footer`)
+			same(labels, { "Evidence", "Stop session (disabled)", "Show tab (disabled)" }, `{v[1]}'s sheet footer`)
 		end
 	end
 	-- Needs you is an inbox: its list beside the selected item, side by side at any width

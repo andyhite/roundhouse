@@ -380,16 +380,17 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   session live: its context and subagents (liveOf: [{ title, facts, lines? }], [] until its omp has said) }.
 // - ids: { [row id]: true } for every row the block can select (rows, needs, dock and projects' rows, not disabled). A selection a
 //   restored block saved is kept only while its row is here.
-// - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection:
+// - keys: the key hints for the block's bar, each [{key, what}], naming only keys that act on the selection. The selection's
+//   actions (↵ Show tab, e Evidence, i Open issue, r Retry) are not here: the block puts them first from its own ACTIONS.
 //   none (nothing selected): ↑↓ select while there are rows, then the loop keys (scoped: { [dir]: the same in that
 //   project's Project mode, its own loop's keys }); field (an open reply or
-//   answer field): ⌘↵ send, Esc closes (proposal: Esc closes alone, for a proposal row with no question, where ⌘↵ sends nothing); rows: per row id, ↵ (a running session with a tab), e, o and i (a row with
-//   a target), then the loop keys. The loop keys are those of the loop p and s act on (the selected row's own
+//   answer field): ⌘↵ send, Esc closes (proposal: Esc closes alone, for a proposal row with no question, where ⌘↵ sends nothing); rows: per row id,
+//   the loop keys. The loop keys are those of the loop p and s act on (the selected row's own
 //   project's running loop, none when that project has none; a project's row: ↵ open, then its own loop only): p pause / resume, s stop (its modal, Stop now on ↵), as its
 //   controls and Stop's choices allow. none and rows end with ⇥ views while there's a section (the tabs show).
-//   issues: { [dir]: an Issues row's in that project: ↑↓, / filter, e, i, its loop's keys, ⇥ views }; fold: the ←→
+//   issues: { [dir]: an Issues row's in that project: ↑↓, / filter, its loop's keys, ⇥ views }; fold: the ←→
 //   hint the block puts after ↑↓ on a parent row. board: { [dir]: a Board card's: ↑↓ within its column, ←→ the next
-//   column's, e, i, its loop's keys, ⇥ views }.
+//   column's, its loop's keys, ⇥ views }.
 //   pages: the one hint ({key, what}) for ←→, which the block adds while its view has more than one page; more: the Feed's
 //   (←→ fewer or more), while it has more entries than a page; divider: Needs you's (⌥←→), while its split shows; back: Esc's
 //   on the page, to the rail; rail: { all | [dir]: the keys while the rail holds them: ↑↓ move, ↵ page, then the loop keys of
@@ -1169,24 +1170,24 @@ function carlyContext(loops) {
 const LOOP_KEYS = { pause: { key: "p", what: "pause / resume" }, resume: { key: "p", what: "pause / resume" }, "stop-now": { key: "s", what: "stop" } };
 // A loop state's dot in the Projects table.
 const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", stopped: "muted", failed: "error", "not set up": "warning", starting: "info", unknown: "muted", error: "error", "update ready": "warning" };
+// The keys each place takes, for the block's hint bar. The selection's actions (Show tab, Evidence, Open issue, Retry) are
+// not here: the block lists them ahead of these from its own ACTIONS (host/selection.luau), with the palette's labels and
+// gates, so the bar, the buttons and the palette never disagree.
 function hintKeys(sections, dock, targets, tabs) {
 	const loopKeys = (s) => (s ? s.controls.flatMap((c) => (c.confirm ? c.confirm.choices : [c]).map((x) => LOOP_KEYS[x.act]).filter(Boolean)) : []); // Restart has no key
 	const running = sections.filter((s) => s.controls.length);
 	const only = loopKeys(running.length === 1 ? running[0] : null);
-	const rowKeys = (id, loop) => {
-		const t = targets[id];
-		return [...(t?.pane != null ? [{ key: "↵", what: "show its tab" }] : []), ...(t ? [{ key: "e", what: "evidence" }, { key: "i", what: "open issue" }] : []), ...loop, ...views];
-	};
 	const views = tabs ? [{ key: "⇥", what: "views" }] : [];
+	const rowKeys = (loop) => [...loop, ...views];
 	const rows = {};
-	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(r.id, loopKeys(s));
+	for (const s of sections) for (const r of s.rows) if (!r.disabled) rows[r.id] = rowKeys(loopKeys(s));
 	// a project's row (the Overview's): ↵ opens its Project mode, then only its own loop's keys
 	for (const s of sections) rows[s.row.id] = [{ key: "↵", what: "open" }, ...loopKeys(s), ...views];
-	for (const r of dock) rows[r.id] = rowKeys(r.id, loopKeys(sections.find((s) => s.dir === r.dir)));
+	for (const r of dock) rows[r.id] = rowKeys(loopKeys(sections.find((s) => s.dir === r.dir)));
 	// an Issues row (the block adds ←→ on a parent): its project's, with its loop's keys
-	const issues = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, { key: "/", what: "filter" }, { key: "e", what: "evidence" }, { key: "i", what: "open issue" }, ...loopKeys(s), ...views]]));
+	const issues = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, { key: "/", what: "filter" }, ...loopKeys(s), ...views]]));
 	// a Board card: ↑↓ within its column, ←→ to the next column with a card
-	const board = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, { key: "←→", what: "column" }, { key: "e", what: "evidence" }, { key: "i", what: "open issue" }, ...loopKeys(s), ...views]]));
+	const board = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, { key: "←→", what: "column" }, ...loopKeys(s), ...views]]));
 	const any = Object.keys(targets).length > 0 || sections.length > 0;
 	// nothing selected in a project's Project mode: its own loop's keys, not the only running loop's
 	const scoped = Object.fromEntries(sections.map((s) => [s.dir, [{ key: "↑↓", what: "select" }, ...loopKeys(s), ...views]]));

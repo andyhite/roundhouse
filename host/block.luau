@@ -20,6 +20,24 @@ local restored = H.restored
 local section = H.section
 local agentsMoved = H.agentsMoved
 local retry = H.retry
+-- Retry's event act (its buttons', `r`'s and the palette's: H.retryOf picks the one on show): the loops' refresh, the
+-- scope's issues read (the watcher reads them again), or the picked issue's detail read.
+local function runRetry(state: any, cx: BlockCx, act: string?): boolean
+	if act == "retry" then
+		retry()
+	elseif act == "issues-retry" then
+		H.pollNow()
+	elseif act == "issue-retry" then
+		local r = Issues.picked(state)
+		if r then
+			Issues.read(state, cx, r)
+		end
+		cx:render()
+	else
+		return false
+	end
+	return true
+end
 local FIELD = H.FIELD
 local PROJECT_FIELD = H.PROJECT_FIELD
 local openSetup = H.openSetup
@@ -304,7 +322,7 @@ tern.block.define("loops", {
 		if state.error then
 			local key = if any then "error" else state.view
 			table.insert(nodes, tern.ui.card({ tern.ui.span("Can't read the loops") }, {
-				H.actionButton("retry", { key = "end" }),
+				H.actionButton("retry", { key = "end" }, "retry"),
 				tern.ui.code(state.error),
 			}, { key = key, tone = "error", ["end"] = `{PAGE}.{key}.end` }))
 		end
@@ -429,12 +447,12 @@ tern.block.define("loops", {
 		if ev.ev == "action" and ev.act == "palette" then
 			-- a palette command (window.luau's, or a chord bound to it in Keyboard settings): the event its button sends,
 			-- while it still acts on the block; a stale one (the selection moved, a modal opened since) runs nothing
-			local a = H.paletteAction(state, ev.value)
-			if not a then
+			local act = H.paletteAction(state, ev.value)
+			if not act then
 				cx:toast("info", "That action isn't available here now")
 				return
 			end
-			ev = { ev = "action", act = a.act } :: any
+			ev = { ev = "action", act = act } :: any
 		end
 		if state.settings then
 			settingsEvent(state, ev, cx)
@@ -555,15 +573,8 @@ tern.block.define("loops", {
 			Issues.ui(state).status = ev.value
 			dropHidden(state)
 			cx:render()
-		elseif ev.ev == "action" and ev.act == "issues-retry" then
-			H.pollNow() -- a failed issue read: the watcher reads them again
-		elseif ev.ev == "action" and ev.act == "issue-retry" then
-			-- the issue sheet's Retry: its detail read again
-			local r = Issues.picked(state)
-			if r then
-				Issues.read(state, cx, r)
-			end
-			cx:render()
+		elseif ev.ev == "action" and (ev.act == "issues-retry" or ev.act == "issue-retry") then
+			runRetry(state, cx, ev.act)
 		elseif ev.ev == "action" and ev.act == "comment-post" then
 			local r = Issues.picked(state)
 			if r then
@@ -933,9 +944,8 @@ tern.block.define("loops", {
 			elseif key.name == "enter" or key.name == "right" or key.name == "escape" then
 				state.railFocus = false
 				return true
-			elseif key.text == "r" and state.error then
-				retry()
-				return true
+			elseif key.text == "r" and H.retryOf(state) then
+				return runRetry(state, cx, H.retryOf(state))
 			end
 			return rowKey(state, cx, key.text or "")
 		end
@@ -1027,9 +1037,8 @@ tern.block.define("loops", {
 			at = if at == nil then (if key.name == "down" then 1 else #ids) else math.clamp(at + (if key.name == "down" then 1 else -1), 1, #ids)
 			state.sel = ids[at]
 			return true
-		elseif key.text == "r" and state.error then
-			retry() -- Retry on the error card
-			return true
+		elseif key.text == "r" and H.retryOf(state) then
+			return runRetry(state, cx, H.retryOf(state)) -- the Retry on show
 		end
 		return rowKey(state, cx, if key.name == "enter" then "enter" else key.text or "")
 	end,
