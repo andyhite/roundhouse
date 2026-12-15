@@ -1,26 +1,30 @@
 --!strict
--- The `dashboard` UI entry: the native dashboard shell's preview, drawn with tern.kit's keyed view from what window.luau hands
--- it (model: { rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
+-- The `dashboard` UI entry: the `roundhouse.loops` block's UI, drawn with tern.kit's keyed view from the model the host
+-- half builds (host/dashboard.luau): { v (the protocol version: any other than PROTOCOL below draws only a notice and
+-- sends nothing), rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
 -- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
 -- handed over and not yet seen there), issues (on a project's Issues or Board tab: { dir, view, detail }, issues.luau's
 -- and board.luau's), sessions (on its Sessions tab: { dir, view, acts }, sessions.luau's), feed (on its Feed tab:
 -- { dir, view, stale }, feed.luau's), needs (on a Needs you page: { scope, view }, needs.luau's),
--- nav (the saved navigation, at mount only) }). It reads nothing and runs nothing; what it sends is data window.luau checks:
+-- nav (the saved navigation, at mount only), go (an entry point's navigation, followed once per seq) }).
+-- It reads nothing and runs nothing; what it sends is data the host checks:
 -- - nav "<rail>\n<tab>\n<entry>": where it is now (the rail's share in basis points, the project page's tab, the entry:
---   overview, needs or a project's dir), sent on each move, for window.luau to keep for the next mount (any window's);
--- - open "<rev>\n<kind>\n<value>": a press on something Roundhouse lists (window.luau's openDash says what each opens);
+--   overview, needs or a project's dir), sent on each move, for the host to keep for the next mount (any window's);
+-- - open "<rev>\n<kind>\n<value>": a press on something Roundhouse lists (kind project or item);
 -- - retry "<rev>": Retry, on an offline, stale or failing answer;
+-- - acts "<JSON>": { [id]: { ev, value } } for the ids among show-tab, open-evidence, open-issue and retry that act on the
+--   current selection, each the send its key or button makes; sent after an event, when that changed (never from mount or update);
 -- - act "<rev>\n<kind>\n<dir>\n<arg>": a loop control, asked first here where it asks (kind ctl: arg pause, resume,
 --   restart, unwant or a Stop choice, stop-now or stop; all: dir "", arg start, restart, update or a Stop all choice;
 --   start: arg the slot count; retry-start; slots: arg a running loop's new count);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots, "" for none: an open Start or Slots panel's
 --   read-only preview, asked again on each step (a running loop's follows it: host/shell.luau).
--- - the Issues and Board tabs' and their issue sheet's (issues.luau, board.luau, issue-sheet.luau: window.luau's
---   issueEvent), the Sessions tab's and its session inspector's (sessions.luau, session-sheet.luau: window.luau's
---   sessionEvent), and the Needs you inbox's need (needs.luau: window.luau's needEvent).
--- rev is the model's it was pressed on: window.luau refuses an open, retry or act from a model it has since replaced.
+-- - the Issues and Board tabs' and their issue sheet's (issues.luau, board.luau, issue-sheet.luau: the host's
+--   issueEvent), the Sessions tab's and its session inspector's (sessions.luau, session-sheet.luau: the host's
+--   sessionEvent), and the Needs you inbox's need (needs.luau: the host's needEvent).
+-- rev is the model's it was pressed on: the host refuses an open, retry or act from a model it has since replaced.
 -- What it draws: a head (Roundhouse, the freshness badge, the head's meta and its updated line, the narrow layout's jump
--- menu and Dashboard), a banner for a stale or failing answer (with Retry), then the rail (Overview, Needs you and each
+-- menu), a banner for a stale or failing answer (with Retry), then the rail (Overview, Needs you and each
 -- project with its busy/slots · state, needs-you count and tone, as the dashboard's) beside the selected entry's page, a
 -- divider between them that a drag resizes (kit split), and the dock (towerView's bar). The pages: the Overview (its tiles,
 -- the all-actions: Start all, Restart all and Stop all…, the update notice with its Restart, the last all-action's
@@ -44,9 +48,10 @@
 -- [ and ] switch tabs from anywhere in the page. On mount, focus goes to the selected entry's rail button.
 -- The rail ends with Add project and Settings, and the Overview's head has Add project, as the dashboard's: their pages,
 -- a project page's management row (Sync now, Set up, Move up and down, Settings, Remove) and an unlisted loop's Add are
--- forms.luau's (its header says what they send: proj and pref, JSON a form's request, which window.luau checks against
+-- forms.luau's (its header says what they send: proj and pref, JSON a form's request, which the host checks against
 -- the file as it is now rather than the rev).
 local kit = tern.kit
+local PROTOCOL = 1 -- the model's `v` this UI speaks (host/dashboard.luau's); any other draws only a notice
 local json = require("json")
 
 -- The page modules load on first use, not with the entry: Tern loads a UI entry and every module it requires under one
@@ -352,21 +357,12 @@ local function confirmStrip(parent: any, target: string, c: any)
 	end
 end
 
--- What the open panel's preview says: the host's answer for this dir and count, else that it's being worked out (or, with
--- no dashboard open to run it, that and a button to open one).
+-- What the open panel's preview says: the host's answer for this dir and count, else that it's being worked out.
 local function previewLines(parent: any, dir: string, n: number)
 	local box = kit.el(parent, "preview", "div", { class = "rhd-preview", role = "status" })
 	local pv = work().preview
 	if not (pv and pv.dir == dir and pv.slots == n) then
 		kit.el(box, "wait", "div", { class = "rhd-what", text = "Working out what it would launch…" })
-		return
-	elseif pv.nohost then
-		kit.el(box, "nohost", "div", { class = "rhd-what", text = "Open Roundhouse's dashboard to see what it would launch." })
-		kit.button(box, "open", { class = "rhd-button", on = {
-			click = function(ui: PaneUI, ev: PaneEvent)
-				sendOpen(ui, ev.key, "dashboard", "")
-			end,
-		} }, nil, "Open the dashboard")
 		return
 	elseif pv.error then
 		kit.el(box, "error", "div", { class = "rhd-fail", text = `Can't tell what it would launch: {pv.error}` })
@@ -809,7 +805,7 @@ local function overview(page: any)
 end
 
 -- The Needs you inbox, the Overview's (scope "all") or a project's tab (its dir): needs.luau, on the model's needs while
--- it's this scope's (window.luau reads the file only while a Needs you page shows).
+-- it's this scope's (the host reads the file only while a Needs you page shows).
 local function needsPage(page: any, scope: string)
 	Needs.draw(page, {
 		needs = if model.needs and model.needs.scope == scope then model.needs else nil,
@@ -872,7 +868,7 @@ local function projectPage(page: any, p: any)
 		Feed.draw(body, {
 			feed = if model.feed and model.feed.dir == p.dir then model.feed else nil,
 			render = render,
-			-- the issue selected on the Issues tab with its sheet open, which then reads it (window.luau's issue event)
+			-- the issue selected on the Issues tab with its sheet open, which then reads it (the host's issue event)
 			openIssue = function(ui: PaneUI, key: string, issue: string)
 				local u = Issues.ui(p.dir)
 				u.sel, u.open = issue, true
@@ -921,14 +917,6 @@ local function retryButton(parent: any)
 	} }, nil, "Retry")
 end
 
-local function dashboardButton(parent: any, key: string, label: string)
-	kit.button(parent, key, { class = "rhd-button", on = {
-		click = function(ui: PaneUI, ev: PaneEvent)
-			sendOpen(ui, ev.key, "dashboard", "")
-		end,
-	} }, nil, label)
-end
-
 -- What a refresh leaves open: a strip while what it asks is still offered (else closed, saying so), a Start panel while
 -- Start is, a Slots panel while its loop runs live.
 local function settle()
@@ -953,6 +941,10 @@ local function settle()
 end
 
 local function draw(root0: any, ui: PaneUI)
+	if model.v ~= PROTOCOL then
+		kit.el(root0, "version", "div", { class = "rhd-banner", role = "alert", ["data-tone"] = "error", text = "This Roundhouse host runs a different version: reload the plugin (or restart Tern)" })
+		return
+	end
 	table.clear(rails)
 	table.clear(railKey)
 	if model.shell then
@@ -1004,11 +996,9 @@ local function draw(root0: any, ui: PaneUI)
 			end,
 		} }, nil, labelOf(nav.entry))
 	end
-	dashboardButton(head, "dashboard", "Dashboard")
 	if not s then
-		local actions = kit.empty(root, "offline", {}, "Roundhouse isn't connected", "This shows what the roundhouse plugin reports. Retry reads it again; its dashboard starts it.", "repeat")
+		local actions = kit.empty(root, "offline", {}, "Roundhouse isn't connected", "This shows what the roundhouse plugin reports. Retry reads it again.", "repeat")
 		retryButton(actions)
-		dashboardButton(actions, "open", "Open the dashboard")
 		return
 	end
 	if model.state == "stale" or s.head.error then
@@ -1032,7 +1022,7 @@ local function draw(root0: any, ui: PaneUI)
 		return
 	end
 	if not formPage and nav.entry ~= "overview" and nav.entry ~= "needs" and not project(nav.entry) then
-		nav.entry = "overview" -- its project is gone: window.luau drops it from what it keeps too
+		nav.entry = "overview" -- its project is gone: the host drops it from what it keeps too
 	end
 	local body = kit.el(root, "body", "div", { class = "rhd-body", split = { first = "rail", grip = "grip", second = "page", bp = nav.rail }, on = {
 		resize = function(ui2: PaneUI, ev: PaneEvent)
@@ -1115,7 +1105,7 @@ end
 
 function render(ui: PaneUI)
 	wantKey = nil
-	if model and model.shell then
+	if model and model.v == PROTOCOL and model.shell then
 		forms.begin()
 	end
 	view.render(ui, "", nil, function(root)
@@ -1153,10 +1143,10 @@ forms.init({
 	end,
 })
 
--- Where an entry point asked the preview to open (window.luau's go: { seq, entry, tab?, sel?, confirm? }), followed once
+-- Where an entry point asked the dashboard to open (the host's go: { seq, entry, tab?, sel?, confirm? }), followed once
 -- per seq, at mount or on an update: the entry (a project on tab, else the tab it was on), the row sel selected there with
 -- its sheet or item open (an issue revealed: what would hide it widened), or Stop's (confirm "stop") or Stop all's ("stop-all") strip
--- open and focused. The window half has kept that navigation and asked for what it reads (an issue's detail, Add
+-- open and focused. The host half has kept that navigation and asked for what it reads (an issue's detail, Add
 -- project's choices, the Settings page): following sends nothing. Returns whether it moved.
 local followed: number? = nil
 local function follow(g: any): boolean
@@ -1206,7 +1196,7 @@ local function landed(ui: PaneUI)
 	end
 end
 
--- What a reload keeps, beside the navigation (window.luau keeps it in kv `dashboard` with it, and hands it back in
+-- What a reload keeps, beside the navigation (the host keeps it in kv `dashboard` with it, and hands it back in
 -- model.nav.keep at the next mount, in any window): each page's selection, filters and open sheet, and every draft with
 -- its caret and the question it's bound to, but no draft whose request is on its way. Sent as keep (its JSON) after an
 -- event that changed it; restored before the first render, sending nothing. Tern 0.9.55's pane UI can't place a native
@@ -1236,6 +1226,57 @@ local function restore(t: any)
 	kept = json.encode(saved())
 end
 
+-- The acts the host's palette may offer now, on the current page's selection: show-tab, open-evidence and open-issue are
+-- the page modules' (what their keys and buttons act on, as drawn last), retry is the offline, stale or failing state's
+-- button. act id -> { event, value } to send.
+local PAGE_ACT = { ["show-tab"] = "show-tab", ["open-evidence"] = "evidence", ["open-issue"] = "open-issue" }
+local ACT_ORDER = { "show-tab", "open-evidence", "open-issue", "retry" }
+local function pageActs(): { [string]: { string } }
+	local out: { [string]: { string } } = {}
+	local s = model.shell
+	local from: { [string]: { string } } = {}
+	local p = project(nav.entry)
+	if p then
+		if nav.tab == "sessions" then
+			from = Sessions.acts()
+		elseif nav.tab == "needs" then
+			from = Needs.acts()
+		elseif nav.tab == "issues" then
+			from = Issues.acts()
+		elseif nav.tab == "board" then
+			from = Board.acts()
+		end
+	elseif nav.entry == "needs" and s then
+		from = Needs.acts()
+	end
+	for id, k in PAGE_ACT do
+		out[id] = from[k]
+	end
+	if not s or model.state == "stale" or s.head.error then
+		out.retry = { "retry", tostring(model.rev) }
+	end
+	return out
+end
+
+-- Tells the host which acts apply now (JSON { [id]: { ev, value } }: the send their key or button makes), when that
+-- changed since last told. Only called from the event hook, the one place a send is allowed.
+local sentActs: string?
+local function publish(ui: PaneUI)
+	local acts = pageActs()
+	local out = {}
+	for _, id in ACT_ORDER do
+		local a = acts[id]
+		if a then
+			out[id] = { ev = a[1], value = a[2] }
+		end
+	end
+	local text = json.encode(out)
+	if text ~= sentActs then
+		sentActs = text
+		ui.send("", "acts", text)
+	end
+end
+
 return {
 	mount = function(ui: PaneUI, m: any)
 		model = m
@@ -1246,13 +1287,16 @@ return {
 			nav.rail = if type(saved.rail) == "number" then math.clamp(saved.rail, RAIL_MIN, RAIL_MAX) else nav.rail
 		end
 		restore(if type(saved) == "table" then saved.keep else nil)
-		follow(m.go)
+		if m.v == PROTOCOL then
+			follow(m.go)
+		end
 		render(ui)
 		landed(ui)
 	end,
+	-- a pane UI may send only inside its event hook: nothing is sent from mount or update
 	update = function(ui: PaneUI, m: any)
 		model = m
-		local moved = follow(m.go)
+		local moved = m.v == PROTOCOL and follow(m.go)
 		render(ui)
 		if moved then
 			landed(ui)
@@ -1260,9 +1304,13 @@ return {
 	end,
 	event = function(ui: PaneUI, ev: PaneEvent)
 		view.event(ui, ev)
-		keep(ui, ev.key)
+		if model.v == PROTOCOL then
+			keep(ui, ev.key)
+			publish(ui)
+		end
 	end,
 	unmount = function(_ui: PaneUI)
+		sentActs = nil
 		view.reset()
 		confirm, want, dismissed = nil, nil, nil
 		table.clear(starts)

@@ -1,11 +1,11 @@
 --!strict
 -- The session inspector: one session's detail and its actions, drawn with tern.kit into a parent the caller declares (the
 -- dashboard preview's Sessions tab, sessions.luau). It reads nothing and runs nothing: what it draws is the sessions file's
--- row and target (towerView's shellSessions) and what the window half runs for it (act), and what it sends is data the
--- window half checks (window.luau's sessionEvent):
+-- row and target (towerView's shellSessions) and what the host half runs for it (act), and what it sends is data the
+-- host half checks (the host's sessionEvent):
 -- - answer "<dir>\n<id>\n<seq>\n<ask>\n<text>": Send (or ⌘↵) in the answer field, while its agent waits in an omp
 --   question. The draft is this session's own and is bound to the question showing when its first character was typed: a
---   different question since disables Send, saying so, until the draft is cleared. It stays until the window half says
+--   different question since disables Send, saying so, until the draft is cleared. It stays until the host half says
 --   that seq went through; a failure keeps it, saying why;
 -- - session-act "<dir>\n<id>\n<act>[\n<arg>]": Show tab and Stop session (while its tab is open), Evidence, Stop's
 --   confirmation (stop, arg the pane it was asked about) and the diagnostic report's Copy (copy, arg the text reviewed).
@@ -112,7 +112,7 @@ end
 local ATTEMPT_HEADS = { "#", "Role", "Started", "Ran", "Outcome", "Cost" }
 
 -- s: { dir, row (the sessions file's), target (its target, nil when none), running (a row of Sessions, not Recent), act
--- (what the window half runs for it: { stop, answer }), send (ui, key, ev, value), render (ui) }. Returns its node.
+-- (what the host half runs for it: { stop, answer }), send (ui, key, ev, value), render (ui) }. Returns its node.
 function Sheet.draw(parent: any, s: any): any
 	local r, t = s.row, s.target
 	local id = r.id

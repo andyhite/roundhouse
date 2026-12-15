@@ -29,40 +29,24 @@ local seen: any = nil
 -- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
--- The roundhouse-sidebar package's inputs (sidebar/window.luau reads them, one reader per window): towerView's bounded
+-- The roundhouse-sidebar package's input (sidebar/window.luau reads it, one reader per window): towerView's bounded
 -- `sidebar` and `at`, the os.time() it was written, as sidebar.json in this plugin's data folder (`<state>/plugin-data/
--- roundhouse/`, beside the sidebar's own), and towerView's bounded `shell` (its dashboard preview's), `work` (what the
--- preview's controls run here: H.shellWork, host/shell.luau) and `at` as shell.json there. Every answer and outage writes
--- them, and the backstop again unchanged (beat), so a reader tells a host half that stopped answering (its `at` too old)
--- from one with nothing new; a control the preview asked for writes them as it starts and as its preview answers. Each
--- listed project's Issues tab for the preview (towerView's shellIssues, by key) is issues-<key>.json there, written only
--- when it changed: its freshness is shell.json's; its Sessions tab (towerView's shellSessions, by the same key) is
--- sessions-<key>.json and its Feed tab (towerView's shellFeed) feed-<key>.json, the same way; its Needs you inbox
--- (towerView's shellNeeds, every project's) is needs.json.
+-- roundhouse/`, beside the sidebar's own). Every answer and outage writes it, and the backstop again unchanged (beat), so
+-- a reader tells a host half that stopped answering (its `at` too old) from one with nothing new. The dashboard block
+-- reads no file: its models are made from H.latest.data (towerView's whole answer: shell, shellIssues, shellSessions,
+-- shellFeed, shellNeeds) in memory, and every block is drawn again on each answer (publish).
 local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
-local SHELL_FILE = tern.plugin.data .. "/shell.json"
 local sidebar: any = nil
-local shell: any = nil
-local filesSent: { [string]: string } = {} -- each issues, sessions or feed file's text as last written, by its name
 local function beat()
 	if sidebar then
 		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
 	end
-	if shell then
-		pcall(tern.fs.write, SHELL_FILE, tern.json.encode({ at = os.time(), shell = shell, work = H.shellWork() }))
-	end
 end
-H.shellBeat = beat
-local function writeFiles(kind: string, all: any)
-	for key, v in (if type(all) == "table" then all else {}) do
-		if type(key) == "string" and string.match(key, "^%x+$") then
-			local name, text = `{kind}-{key}.json`, tern.json.encode(v)
-			-- shortcut: a project no longer listed keeps its files (nothing reads them: the reader checks the list first);
-			-- sweep the folder if projects come and go by the hundred
-			if filesSent[name] ~= text and pcall(tern.fs.write, `{tern.plugin.data}/{name}`, text) then
-				filesSent[name] = text
-			end
-		end
+-- The block's own state changed (a control started or ended, an answer went out, a form's outcome is in): every block
+-- draws its model again.
+function H.shellBeat()
+	for cx in blocks do
+		cx:render()
 	end
 end
 local function writeTower(data: any)
@@ -72,32 +56,10 @@ local function writeTower(data: any)
 	if not ok or tern.json.encode(held) ~= text then
 		tern.kv.set("tower", tower)
 	end
-	sidebar, shell = data.sidebar, data.shell
+	sidebar = data.sidebar
 	H.shellFollow(data)
 	beat()
-	writeFiles("issues", data.shellIssues)
-	writeFiles("sessions", data.shellSessions)
-	writeFiles("feed", data.shellFeed)
-	local text = tern.json.encode(data.shellNeeds or {})
-	if data.shellNeeds and filesSent["needs.json"] ~= text and pcall(tern.fs.write, `{tern.plugin.data}/needs.json`, text) then
-		filesSent["needs.json"] = text
-	end
 end
-
-
--- A restored block's saved selection, mode and view, checked against the first poll it gets: a row, project or view
--- that's gone is dropped without a word (settle).
-local function restored(state: any)
-	if not (state.restoring and state.data) then
-		return
-	end
-	state.restoring = nil
-	if state.sel and not state.data.ids[state.sel] then
-		state.sel = nil
-	end
-	H.settle(state)
-end
-
 
 local function section(state: any, dir: string): any
 	for _, s in (if state.data then state.data.sections else {}) do
@@ -120,16 +82,6 @@ local function choice(s: any, act: string): any
 	return nil
 end
 
--- Whether Stop all's modal offers choice act on some listed loop (towerView's all.stop).
-local function stopAllOffers(data: any, act: string): boolean
-	for _, x in data.all.stop.confirm.choices do
-		if x.act == act and #x.dirs > 0 then
-			return true
-		end
-	end
-	return false
-end
-
 -- Hands the last poll's answer (latest) to every open block; poll `at` is the one that produced it. Its toast
 -- (towerView's) shows once, through the first block, whatever the number open.
 local function publish(at: number)
@@ -139,17 +91,12 @@ local function publish(at: number)
 	end
 	local shown = if H.latest.error == nil then toast else nil
 	toast = nil
-	if next(blocks) ~= nil then -- previews only while a block can draw them
-		H.refreshLives(H.latest.data)
-	end
 	if H.latest.error == nil then
-		H.shellSettle(at) -- the preview's sent replies: shown again once a poll started after them answers
+		H.shellSettle(at) -- the Needs you answers: shown again once a poll started after them answers
 	end
 	for cx, state in blocks do
 		if panes[cx.pane] then
 			state.data, state.error = H.latest.data, H.latest.error
-			restored(state)
-			H.settle(state) -- a project removed from the list takes its Project mode with it
 			-- a running loop's Slots field goes back to following the loop once it runs the count asked for
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.live and state.liveSlots[s.dir] == s.live.slots and not state.running[s.dir] then
@@ -163,54 +110,7 @@ local function publish(at: number)
 						state.hidden[key] = nil
 					end
 				end
-				-- a selected row this answer doesn't list is dropped with its card, so nothing acts on it and typing edits
-				-- no hidden draft; a sent reply's or answer's row stays selected until a later poll
-				local sel = state.sel
-				if sel and not state.data.ids[sel] and not state.hidden[sel] then
-					state.sel = nil
-				end
-				-- Stop's modal closes once its loop no longer offers its ↵ choice: the loop stopped by itself, or drains;
-				-- Stop all's once no listed loop offers it; Stop session's once its session has no tab
-				local want = state.confirm
-				local t = want and want.session and state.data.targets[want.session]
-				if want and not (if want.all then stopAllOffers(state.data, want.act) elseif want.session then t and t.pane ~= nil else choice(section(state, want.dir), want.act)) then
-					state.confirm = nil
-				end
-				-- the diagnostic report's review closes once its session's report is gone or has changed: what's shown is what's copied
-				local reported = state.report and state.data.targets[state.report.key]
-				if state.report and not (reported and reported.report == state.report.text) then
-					state.report = nil
-				end
-				if state.pendingAll then -- a palette command that opened this block: now there's an answer to act on
-					local act = state.pendingAll
-					state.pendingAll = nil
-					H.allAction(state, cx, act)
-				end
-				if state.pendingProject then -- opened with a project (its argument, or the palette's Go to project)
-					local path = state.pendingProject
-					state.pendingProject = nil
-					H.openProject(state, cx, path)
-				end
-				if state.pendingItem then -- opened with an item (the sidebar package's)
-					local id = state.pendingItem
-					state.pendingItem = nil
-					H.openItem(state, cx, id)
-				end
-				if state.pendingIssue then -- opened with an issue (window.luau's Find… or a lens row)
-					local want = state.pendingIssue
-					state.pendingIssue = nil
-					H.showIssue(state, cx, want.path, want.id)
-				end
-				if state.pendingCtl then -- opened with a control (the sidebar package's)
-					local c = state.pendingCtl
-					state.pendingCtl = nil
-					H.ctlAction(state, cx, c.act, c.dir)
-				end
-				if state.pendingShell then -- opened with a request (the dashboard preview's)
-					local req = state.pendingShell
-					state.pendingShell = nil
-					H.shellAction(state, cx, req)
-				end
+				H.dashSettle(state, cx) -- a go waiting for this first answer, what is no longer listed
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)
 					shown = nil
@@ -228,7 +128,7 @@ local function publish(at: number)
 			cx:render()
 		else
 			blocks[cx] = nil
-			H.dropActions(cx.pane) -- the window's commands no longer act on it
+			H.dashEnd(state, cx.pane) -- the window's commands no longer act on it
 		end
 	end
 end
@@ -495,7 +395,18 @@ for name, by in EVENTS do
 	end)
 end
 
-H.restored = restored
+-- The key of project dir's per-project reads in H.latest.data (shellIssues, shellSessions and shellFeed are { [key]: … }):
+-- the one its shell project names (towerView's issuesKey), else nil while dir isn't listed or has none yet.
+function H.projectKey(dir: string): string?
+	local shell = if H.latest.data then H.latest.data.shell else nil
+	for _, p in (if shell then shell.projects else {}) do
+		if p.dir == dir and type(p.issues) == "string" and string.match(p.issues, "^%x+$") then
+			return p.issues
+		end
+	end
+	return nil
+end
+
 H.section = section
 H.choice = choice
 H.agentsMoved = agentsMoved

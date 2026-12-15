@@ -9,7 +9,8 @@
 --   tern.process.spawn returns a child the case drives: w.say(child, line) is a stdout line, w.exit(child, status)
 --   its end; child.writes holds what the plugin wrote to its stdin.
 -- - Blocks: w.open(pane) runs the `loops` block's init, b.view() its view, b.event / b.click / b.press / b.key its
---   events and keys as Tern would deliver them; cx:toast, cx:status, cx:frame and cx:copy (w.copies; w.copyFails makes it raise) are recorded.
+--   events and keys as Tern would deliver them; w.close(pane) ends one; cx:toast, cx:status, cx:frame and cx:copy (w.copies; w.copyFails makes it raise) are recorded.
+--   A block whose manifest [[blocks]] names a `ui` has `model` (not `view`) and draws in b.mount, a window mount's helpers (see w.open).
 -- - Window: the formatters (tern.chrome.status), commands, carly and routes are kept for the case to
 --   call; timers and events get w.cx, whose agents list is w.agents.
 --   The window's cx lists the open blocks in cx.session:panes() and records cx:pick in w.picks; w.kvReadOnly and
@@ -1130,14 +1131,9 @@ function M.world(sources: any)
 		end
 		w.mounts[m.id] = nil
 	end
-	local function uiMount(id: string, spec: any)
-		if context ~= "window" then
-			error("tern.ui.mount: window only", 2)
-		end
-		M.yes(string.match(id, "^[%w_%-]+$"), `tern.ui.mount: bad id {id}`)
-		if not table.find(SLOTS, spec.slot) then
-			error(`tern.ui.mount: slot {tostring(spec.slot)} is not a window slot`, 2)
-		end
+	-- Mounts the package's UI entry (spec.ui, else main) as instance `id`; the window's tern.ui.mount (uiMount, below) and a
+	-- block's pane body (w.open) both come here.
+	local function mountEntry(id: string, spec: any)
 		local name = spec.ui or "main"
 		local load = (sources.ui or {})[name]
 		if not load then
@@ -1460,6 +1456,16 @@ function M.world(sources: any)
 		m.program.mount(m.ui, spec.model)
 		m.settle()
 	end
+	local function uiMount(id: string, spec: any)
+		if context ~= "window" then
+			error("tern.ui.mount: window only", 2)
+		end
+		M.yes(string.match(id, "^[%w_%-]+$"), `tern.ui.mount: bad id {id}`)
+		if not table.find(SLOTS, spec.slot) then
+			error(`tern.ui.mount: slot {tostring(spec.slot)} is not a window slot`, 2)
+		end
+		mountEntry(id, spec)
+	end
 	local function uiUpdate(id: string, model: any)
 		if context ~= "window" then
 			error("tern.ui.update: window only", 2)
@@ -1558,16 +1564,21 @@ function M.world(sources: any)
 			panes = function(_self: any)
 				local out = {}
 				for _, p in w.panes do
-					table.insert(out, { pane = p, block = "roundhouse.loops" })
+					table.insert(out, { pane = p, block = if w.blocks[p] then w.blocks[p].kind else "roundhouse.loops" })
 				end
 				return out
 			end,
+			-- recorded in w.events; a UI block's def.event hears it, then renders
 			event = function(_self: any, pane: number, ev: any)
 				table.insert(w.events, { pane = pane, ev = ev })
+				local b = w.blocks[pane]
+				if b and b.mount then
+					b.event(ev)
+				end
 			end,
 			pane = function(_self: any, pane: number): any?
 				if table.find(w.panes, pane) then
-					return { pane = pane, block = "roundhouse.loops" }
+					return { pane = pane, block = if w.blocks[pane] then w.blocks[pane].kind else "roundhouse.loops" }
 				end
 				return w.paneInfo[pane]
 			end,
@@ -1844,20 +1855,84 @@ function M.world(sources: any)
 		end
 	end
 
-	-- Opens the `loops` block in `pane`, as Tern does: init with its args and saved state.
-	function w.open(pane: number, args: { string }?, saved: any?): any
-		local def = w.blockDefs.loops
-		M.yes(def, "fake: the host half defined no `loops` block")
+	-- Opens a block in `pane`, as Tern does: init with its args and saved state (the `loops` block, else the only one the
+	-- host defined). A block the manifest gives a `ui` is drawn by that UI entry (b.mount, a window mount's helpers, in the
+	-- pane's body slot), fed by `model`; one without draws `view` (b.view()). The render cycle of a UI block: after every
+	-- handler (init, event) and every cx:render() outside one, `model` runs and the entry's `update` gets it only when its
+	-- JSON differs from the last handed; the entry's ui.send (and the events of an entry with no `event`) reach
+	-- def.event(state, ev, cx), then a render. `save` runs in each render and on cx:save(): b.saved is its last result.
+	function w.open(pane: number, args: { string }?, saved: any?, blockId: string?): any
+		local id: any = blockId or if w.blockDefs.loops then "loops" else next(w.blockDefs)
+		local def = w.blockDefs[id]
+		M.yes(def, "fake: the host half defined no block")
+		local uiName: string? = (sources.blocks or {})[id] or nil
+		if uiName and not def.model then
+			error(`block {id} declares ui = "{uiName}", so it must define model{if def.view then ", not view" else ""}`, 2)
+		elseif not uiName and def.model then
+			error(`block {id} defines model but its manifest names no ui`, 2)
+		end
 		table.insert(w.panes, pane)
-		local b: any = { pane = pane, renders = 0 }
+		local b: any = { pane = pane, renders = 0, def = def, kind = `{sources.id or "roundhouse"}.{id}` }
+		w.blocks[pane] = b
+		local depth, last = 0, ""
+		local function handler(fn: (...any) -> (), ...: any)
+			depth += 1
+			local ok, err = pcall(fn, ...)
+			depth -= 1
+			b.render()
+			if not ok then
+				error(err, 0)
+			end
+		end
+		function b.render()
+			if b.closed then
+				return
+			end
+			if uiName then
+				local model = def.model(b.state, b.cx)
+				local json = jsonEncode(model)
+				local m = b.mount
+				if not m then
+					mountEntry(`pane-{pane}`, { slot = "pane.body", ui = uiName, model = model, event = b.onEvent })
+					b.mount = w.mounts[`pane-{pane}`]
+					last = json
+				elseif json ~= last then
+					last = json
+					m.model = model
+					m.updates = (m.updates or 0) + 1
+					if m.program.update then
+						m.program.update(m.ui, model)
+					end
+					m.settle()
+				end
+				if def.save then
+					b.saved = def.save(b.state)
+				end
+			end
+		end
+		function b.onEvent(ev: any)
+			handler(function()
+				if def.event then
+					def.event(b.state, ev, b.cx)
+				end
+			end)
+		end
 		local cx = strict({
 			pane = pane,
 			cols = 140,
 			rows = 40,
+			-- inside a handler the render after it covers it; anywhere else (a timer) it applies at once
 			render = function(_self: any)
 				b.renders += 1
+				if depth == 0 then
+					b.render()
+				end
 			end,
-			save = function(_self: any) end,
+			save = function(_self: any)
+				if def.save then
+					b.saved = def.save(b.state)
+				end
+			end,
 			toast = function(_self: any, level: string, text: string, sub: string?)
 				table.insert(w.toasts, { level = level, text = text, sub = sub })
 			end,
@@ -1878,18 +1953,30 @@ function M.world(sources: any)
 			end,
 		}, "BlockCx")
 		b.cx = cx
+		depth += 1
 		b.state = def.init(cx, args, saved)
+		depth -= 1
+		if uiName then
+			b.render()
+		end
 		-- Its view as Tern would draw it now: { main, dock, layer }.
 		function b.view(): any
 			return def.view(b.state, cx)
 		end
-		-- The text of a region ("main", "dock"), or of the whole view.
+		-- The text of a region ("main", "dock"), or of the whole view; a UI block's is its mount's.
 		function b.text(region: string?): string
+			if uiName then
+				return b.mount.text()
+			end
 			local v = b.view()
 			return M.text(if region then v[region] else v)
 		end
 		function b.event(ev: any)
-			def.event(b.state, ev, cx)
+			if uiName then
+				b.onEvent(ev)
+			else
+				def.event(b.state, ev, cx)
+			end
 		end
 		-- A click on a node whose `actions.click` is `action`: Tern splits "act=value" at the first "=".
 		function b.click(action: string)
@@ -1961,6 +2048,21 @@ function M.world(sources: any)
 		return b
 	end
 
+	-- Closes the block in `pane` as Tern does: its unmount, its UI entry's, and the pane is gone (w.open(pane, args, b.saved) reopens it).
+	function w.close(pane: number)
+		local b = w.blocks[pane]
+		M.yes(b, `fake: no block open in pane {pane}`)
+		if b.def.unmount then
+			b.def.unmount(b.state, b.cx)
+		end
+		b.closed = true
+		if b.mount then
+			endInstance(b.mount)
+		end
+		table.remove(w.panes, table.find(w.panes, pane) :: number)
+		w.blocks[pane] = nil
+	end
+
 	-- A case ends with nothing left unanswered: a process.run no responder or reply answered fails it.
 	function w.finish()
 		for _, c in w.calls do
@@ -1975,11 +2077,12 @@ end
 
 -- ---------------------------------------------------------------- the runner
 
-local cases: { { name: string, run: (any) -> (), package: string? } } = {}
+local cases: { { name: string, run: (any) -> (), package: string?, file: string } } = {}
+M.file = "" -- the case file being loaded (run.js sets it): a filter matches it too
 -- A case runs in a world of roundhouse's halves, or with `package`, of that test package's (sources.packages[package],
 -- a package under test/luau/ that run.js bundles: its id, window half and UI entries).
 function M.case(name: string, run: (any) -> (), package: string?)
-	table.insert(cases, { name = name, run = run, package = package })
+	table.insert(cases, { name = name, run = run, package = package, file = M.file })
 end
 
 -- Runs every case (or those whose name contains filter) in a fresh world each, printing `(pass) name` or
@@ -1988,7 +2091,7 @@ function M.run(sources: any, filter: string?): number
 	M.sources = sources -- a case that runs two packages' worlds (fake.world(fake.sources.packages[id]))
 	local passed, failed = 0, 0
 	for _, c in cases do
-		if not filter or string.find(c.name, filter, 1, true) then
+		if not filter or string.find(c.name, filter, 1, true) or string.find(c.file, filter, 1, true) then
 			local trace = ""
 			local ok, err = xpcall(function()
 				local w = M.world(if c.package then assert(sources.packages[c.package], `no test package {c.package}`) else sources)

@@ -1,5 +1,4 @@
-// The tower answers the dashboard preview's Board cases draw, each computed by towerView: { shell (as host.luau writes
-// shell.json), files ({ [key]: the project's issues file, towerView's shellIssues }) }:
+// The tower answers the dashboard block's Board cases draw, each computed by towerView (the watcher's whole answer):
 //   brd:       /r/alpha running with its own board.columns: Inbox (triage), Ready (ready), Doing (building, review) and
 //              Stuck (rejected, none), doneDays 3. Its issues: p1 (P1, ready) holding c1 (building, its session r1 on tab 7,
 //              an evidence folder) and acceptance child a1 (no card); c2 (ready, the loop's first pick); u1 (triage, the
@@ -55,10 +54,7 @@ function cut() {
 	return { ...alpha(), issues: issueTree(open, [], { ready: [], notReady: [] }, NOW, 3) };
 }
 
-const answer = (repos) => {
-	const v = towerView(repos, NOW, { 7: "working" }, {});
-	return JSON.stringify({ shell: v.shell, files: v.shellIssues });
-};
+const answer = (repos) => JSON.stringify(towerView(repos, NOW, { 7: "working" }, {}));
 
 export function fixtures() {
 	return {

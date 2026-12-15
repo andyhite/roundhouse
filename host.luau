@@ -1,49 +1,16 @@
 --!strict
 -- Host half (runs in the daemon). It hands the projects the block lists and the window's agent states (tern.kv
 -- `agents`, written by window.luau) to one long-lived `roundhouse tower --watch` (src/tower.js, beside this plugin; see
--- "the tower watcher" below), which answers at once when Tern reports a change to a loop session (EVENTS below), the
--- window says its agents changed (and they differ from what the watcher last got), a block opens, or an action or Start
--- runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the backstop for
--- what neither shows. What it answers feeds:
--- - the `roundhouse.loops` blocks: a resizable rail (towerView's rail: Overview, Needs you with its count, then each
---   project with its busy/slots · state, needs-you count and tone, Add project and Settings at its bottom) beside the page of the
---   entry selected; a block narrower than RAIL_COLS shows a dropdown of the same entries at its top instead. The
---   Overview's page: a head row (the name, towerView's head meta and freshness, and at its right Restart all as a split
---   button whose menu holds Start all and Stop all, then Add project), the update notice and the stats strip under it
---   (towerView's all and stats, none while no project is listed), then one card per project (towerView's sections' card:
---   its state, needs you, slot meter, main, queue, check time and running sessions as agent rows; see projectsView). Needs
---   you's page: the inbox (inboxView), its head its count and filter (All, Questions, Proposals, Approvals: towerView's
---   inbox), then every project's questions, proposals, waiting agents, alerts and blocked runs (and a project that
---   can't be read, as unknown) in a list beside the selected item, answered in place (the divider a drag or ⌥←/⌥→ moves, kept
---   in kv for every block; a page too narrow for both shows the list, or the selected item under Back). ↵ on a selected card, a click on its
---   summary or a session row, or Open in its menu opens a project's page (as do its rail entry, the block's project
---   argument, or window.luau's Go to project):
---   its name, state badge, path and freshness, its own buttons at the right, its stats strip (towerView's section page),
---   then its tabs, each with only that project's rows (towerView's views and scoped lists): Sessions, its sessions,
---   idle slots, waits and blocked runs as a card each, a head line over a second line (sessionRow), its held-back issues
---   as one muted line, then under a Recent head and its count the project's latest finished sessions as cards of the
---   same look (towerView's recent: an outcome badge, how long each ran, its cost, when it ended; a range pager under
---   them); Needs you, its own inbox; Issues, its head row (the filter field, the
---   sort: Queue, Priority, Updated, Created; the status: All or one; closed issues: Hide or Last <doneDays> days, none with 0), then the
---   project's issues as a tree, each child's node nested in its parent's (towerView's scoped issues: Queue numbers
---   the loop's picks in its order and mutes the rest, why after their title); a parent's chevron, ←/→ and a double-click
---   close and open it, and the parents closed, the sort, the controls and the selection outlive a poll;
---   Board, a column per board.columns entry with its count (towerView's scoped issues' board: by default Triage … Blocked, then Done,
---   which doneDays 0 removes), each open
---   issue's card in its status's column, scrolling sideways when they don't fit (Issues.boardView); its head says how many open issues no column shows; ↑/↓ move within a
---   column, ←/→ to the next column with a card, and the selected card's column is kept in view, a poll moving it too;
---   Feed, its head row (the filter field and the level filter: All, Warn+, Landed), the landed heatmap of the last 7 days
---   by hour and today's bars by hour, then its loop's feed entries newest first as a timeline under a rule per day, a Show more row
---   under them. A selected session (Sessions: a running or a recent one) opens its sheet at the right (sessionSheet), a
---   selected issue (Issues, or a Board card) its own (Issues.sheet; in a narrow block in the page's place); another selected
---   row's card stacks under its list (none while nothing is selected); Needs you's selected item is beside its list.
---   Tab/⇧Tab, [ and ] or
---   a click switch tabs; ↑/↓ step through both Sessions sections as one list, ←/→ page Recent while a row in it is selected (dropping a selected row the new page doesn't show), and show more or fewer of
---   the Feed; `/` there and in Issues opens a one-line filter (a row's `find` text, or an issue's id and title, holds what's typed, ignoring case; the pager counts
---   the matches; Esc clears it and closes the field; a tab change clears it too); a click in the field opens it
---   too. Esc, where nothing else takes it, gives the rail (or dropdown)
---   the keys: ↑/↓ show the entry before or after, ↵, → or Esc give them back to the page. A status bar pinned under
---   the view (the view's dock, towerView's bar) shows the loops' live status, and its ? the keys that act on the selection (towerView's keys);
+-- "the tower watcher" in host/watcher.luau), which answers at once when Tern reports a change to a loop session (EVENTS
+-- there), the window says its agents changed (and they differ from what the watcher last got), a block opens, or an action
+-- or Start runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the
+-- backstop for what neither shows. What it answers feeds:
+-- - the `roundhouse.loops` blocks. A block's pane mounts the package's `dashboard` UI (plugin.toml, ui/dashboard.luau, the
+--   native dashboard: rail, Overview, Needs you, each project's Sessions, Issues, Board and Feed, the forms and Settings),
+--   which draws a model the host hands it and sends back what was pressed. The watcher's answer (H.latest.data: towerView's
+--   whole answer, the shell and its per-project reads, in memory) and what the host runs for the UI (H.shellWork,
+--   host/shell.luau) make that model (host/dashboard.luau's `model`); each answer and each change of what runs draws every
+--   block again. host/block.luau is the block itself, thin: `init`, `model`, `event`, `save`, `title`, `unmount`.
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, in pane order, which Next waiting agent picks from: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), `carly`
@@ -53,109 +20,49 @@
 --   answer and outage and again each backstop, for the roundhouse-sidebar package (sidebar/; host/watcher.luau).
 -- - the command lenses for `roundhouse next --queue` and `roundhouse waiting` (host/lens.luau), whose rows open an issue
 --   through roundhouse://issue, as Find… does: the block's `issue` action (or its init args { "issue", path, id })
---   opens that project's Issues tab with the issue selected (H.showIssue).
+--   opens that project's Issues tab with the issue selected.
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
--- What to show, in what order, what each row's actions act on, which row ↑/↓ and the loop keys reach, which button is
--- primary and what deserves a toast are decided there (towerView's select and toast), where `bun test` covers it. A
--- watcher that exits, or an answer that can't be drawn, runs `roundhouse tower --outage` (not when env found no bun: that
--- would fail the same way): its kept snapshot drawn stale (towerView's head, rows and status-line segments) until the
--- watcher, started again, answers. If that fails too the old answer stays with the error card (Retry or `r` starts it at
--- once); a process killed at its timeout says so (failureText). With nothing to draw the view's place is a
--- skeleton until the first answer, an empty state with Add project while no project is listed, or that error
--- card; each view's table says what's missing with no rows (towerView's views' `empty`).
+-- What to show, in what order, what each row's actions act on and what deserves a toast are decided in towerView, where
+-- `bun test` covers it. A watcher that exits, or an answer that can't be drawn, runs `roundhouse tower --outage` (not when
+-- env found no bun: that would fail the same way): its kept snapshot drawn stale (towerView's head, rows and status-line
+-- segments) until the watcher, started again, answers. If that fails too the old answer stays with the error (Retry starts
+-- the watcher at once); a process killed at its timeout says so (failureText). With nothing to draw the dashboard shows a
+-- skeleton until the first answer, an empty state with Add project while no project is listed, or that error.
 --
--- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown
--- whether or not their loop runs. Add project opens an overlay in the block's layer: a filter over
--- `roundhouse project candidates`, grouped, with Other folder… last, which swaps the filter for a path
--- field; Add on a loop it doesn't list adds that repo, and either goes through `project add` (which binds kata first). Set up
--- opens one with the check and the kata Project (towerView's suggestions filled in; Project read-only when .kata.toml
--- binds one, Tab moves between them) and runs `project setup` (roundhouse init, --project the Project), then lists what
--- it wrote and says to commit it; init's refusal of a name another checkout uses opens the overlay again with the
--- refusal, Project focused. Remove only drops the entry. An overlay never takes the
--- keyboard: while one is open (state.dialog) every key goes to it, as typing goes to the drafts. Its fields edit at
--- a caret that ←/→, Home, End and a click move.
+-- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown whether or not
+-- their loop runs. Adding one (`project add`, which binds kata first), Set up (`project setup`: roundhouse init with the
+-- check and the kata Project), Remove (only drops the entry), Sync now (`roundhouse sync`) and a move in the list are
+-- requests the dashboard sends (host/shell.luau's proj, host/projects.luau).
 --
--- Start (a listed, set-up, stopped project) opens a panel in its card: the slot count (the project's
--- kv entry keeps the last one used; else 2) in a stepper field, and `roundhouse --dry-run --json` for that
--- count, rerun on each change. Start loop keeps the count and marks the project to keep running: the host half runs its
--- loop headless, with no tab or pane of its own, and keeps it running (see "keeping loops running" below).
--- Its row and card show it starting (Cancel start drops the mark until the loop's process is launched; from then on
--- it's stopped, not cancelled), then running or the loop's startup error.
+-- Start (a listed, set-up, stopped project) keeps the slot count (the project's kv entry keeps the last one used; else 2)
+-- and marks the project to keep running: the host half runs its loop headless, with no tab or pane of its own, and keeps
+-- it running (see "keeping loops running" in host/supervisor.luau). The dashboard's launch preview is `roundhouse
+-- --dry-run --json` for a count (H.shellWork's preview). Its row and card show it starting (Cancel start drops the mark
+-- until the loop's process is launched; from then on it's stopped, not cancelled), then running or the loop's startup error.
 --
--- Row actions: a click selects a row (each view keeps its own selection), ↑/↓ move it within the active view; a
--- selected row a poll no longer lists is dropped, its card with it.
--- The selected session's sheet (towerView's target detail; sessionSheet) shows its facts, its lifecycle and its recent tool
--- steps, Evidence, Stop session and Show tab in its footer; Esc or its close button closes it, ↑/↓ move to the next
--- session. Stop session asks in a modal, then closes the session's tab (`tern close`, as the loop does).
--- A Needs you row's card shows, under its head, its Show tab, Evidence and Open issue buttons (every card has its action
--- row there), then its facts. ↵, Show tab or a double-click on a running session shows its Tern tab:
--- focusing is window-only, so the block opens roundhouse://focus/<pane>, which window.luau claims. `e` or
--- Evidence opens the issue's .evidence/<id>/ in its worktree, `i` or Open issue opens kata's web UI on that issue (the URL
--- `kata ui <id> --json` gives, in the repo's main checkout) in a Tern browser block beside the block, through
--- roundhouse://browse/<url>, which window.luau claims. Needs you's items and Feed rows name each issue by its title, its id after it.
--- A right-click on a row offers towerView's menu for it (the actions that can run
--- there); a choice selects the row and runs what its key runs (menuKeys, rowKey), Reply only selecting it.
--- Show tab, Evidence, Open issue and Retry are palette commands too (window.luau): each block writes which act on it now
--- to tern.kv `actions` as it draws (selection.luau's ACTIONS, which its buttons draw from), and a command sends the
--- block `palette` with the id, run as that button's event only while it still acts there.
+-- A running loop's controls (towerView's `controls`): Pause or Resume, Restart (a listed project's loop) and Stop, each
+-- running `roundhouse <flags>` in the repo (host/selection.luau's control) after the dashboard asked its own questions
+-- (Stop now or Let them finish: the choice arrives chosen). A loop stopped from here stays shown, as stopped, until it
+-- runs again (`--keep`). Restart runs `--stop --now`, then keeps the project running with the loop's slots and session
+-- (keepRunning); the supervisor starts the next loop once the detached one is gone. The head's Start all, Stop all and
+-- Restart all, the update notice's Restart and the palette's commands (window.luau) run one project's action on each
+-- listed project towerView's `all` names (allAction); the head lists the projects whose action failed. A running loop that
+-- isn't draining (towerView's `live`) has its Slots changed by `roundhouse --slots N` in the repo (setSlots), and the
+-- project's kv entry follows the count the loop runs, so a restart keeps it.
 --
--- Selecting an issue waiting on you in Needs you shows, beside the list, the session's message and a reply field, focused.
--- Keys typed while one is selected edit its draft at its caret, which a click places; typing over Tern's own selection
--- arrives as an `edit` event (the block's `edit` feature). Reply (or ⌘↵) runs `roundhouse reply <id> -m <draft>` in the
--- repo, which posts it as yours and puts the issue back in the queue. A failed reply keeps the draft and shows the
--- error; sending again never posts twice (reply's own rule). A sent issue stays hidden until a poll started after it,
--- which drops it from towerView's needs once its needs-human label is gone, and the next item is selected in its place.
--- A structured question (work.question) is a `questions` of its options, the recommended one marked: a click picks
--- one, Something else… takes a typed answer instead, and its Reply sends the answer picked or typed the same way.
--- A question (towerView's target `unblock`, its project's count of questions) also has Unblock with agent and, from two,
--- Walk me through all N: `roundhouse unblock <id>` (or `--all`) in the repo opens an omp tab that walks you through them
--- (src/unblock.js), which the block then shows (roundhouse://focus/<block>); a failure toasts why. A tracker ticket's
--- mirror (towerView's target `plan`) has Plan with agent in their place: `roundhouse plan <id>` (src/plan.js) the same way.
+-- Needs you answers run through host/selection.luau (send, decide, agent): a reply runs `roundhouse reply <id> -m <text>`
+-- in the repo, an omp question's answer `roundhouse answer <run> --ask <ask> -m <text>` (no interrupt: its omp takes the
+-- answer as a queued message), a proposal's Approve and Reject `roundhouse approve`; Unblock with agent and Plan with agent
+-- open an omp tab. The palette's Answer waiting agent… sends the same command through the block's `answer-live` action (or
+-- its init args).
 --
--- A project with a source (towerView's section `sync`) shows in its page's head the last sync's state (under its name)
--- and Sync now (first of its buttons), which runs `roundhouse sync` in its checkout (loop running or not): disabled,
--- reading Syncing…, until it ends, then a poll draws the new state; a failure toasts its error. One run per project at
--- a time in a block (its state.syncing).
--- An issue with a pending proposed change to the guarded files (276f) is an item of kind proposal: it shows its files,
--- branch and author, its diff, a reason field, Approve (`roundhouse approve <id>`, ⌘↵ while no question comes with it)
--- and Reject (`roundhouse approve <id> --reject -m <draft>`, the draft being the reason; disabled while it's empty). An
--- error shows under it and keeps the item; a success toasts the command's message and hides it as a sent reply does.
---
--- A running loop's card head has its controls (towerView's `controls`, among its `buttons`): Pause or Resume, Restart
--- (a listed project's loop) and Stop, each running `roundhouse <flags>` in the repo; `p` does the same for the selected row's loop. Stop asks
--- first in a modal over the block, saying how many of its sessions run: Stop now (`--stop --now`, the default on ↵:
--- they run on and its next start picks them up), Let them finish (`--stop`) and Cancel. Stop and `s` open it; Esc or
--- Cancel closes it, and so does its loop stopping by itself or its project's removal. A loop
--- stopped from here stays shown, as stopped, until it runs again (`--keep`). Restart runs `--stop --now`, then keeps
--- the project running with the loop's slots and session (keepRunning); the supervisor starts the next loop once the
--- detached one is gone. The head row's Start all, Stop all and Restart all, the update notice's Restart and the
--- palette's commands (window.luau) run one project's action on each listed project towerView's `all` names
--- (allAction), Stop all through the same modal; the head lists the projects whose action failed.
--- A running loop that isn't draining (towerView's `live`) has Slots… in its Overview card's menu, which opens in the card a Slots stepper that only changes the
--- field; Apply runs `roundhouse --slots N` in the repo once (enabled while the field differs from the count the loop
--- runs), Revert puts it back, Close or Esc closes it, and the project's kv entry follows the count the loop runs, so a restart
--- keeps it. Under it, read-only, what the loop would launch now and why the rest is skipped: `roundhouse
--- --dry-run --json` at the loop's own slots, rerun whenever live.key changes (a slot change, Pause or Resume,
--- a session starting or ending). It claims nothing and calls no model, so it can't run clash detection.
--- Selecting a session whose agent waits shows what towerView's `input` says it waits for (kv `asked`, from window.luau, says
--- what it asked): an omp question (kind ask) shows that above an answer field in its card, edited the same way, whose Send
--- runs `roundhouse answer <run> --ask <ask> -m <text>` in the repo (no interrupt: its omp takes the answer as a queued
--- message). A draft is bound to the question it was started on (state.askAt) and kept, unsent, when that question is gone or
--- another replaced it; an approval or a dialog (kind approval, unknown) shows what to do in its tab, with Show tab only.
--- The palette's Answer waiting agent… sends the same command through the block's `answer-live` action (or its init args).
---
--- Selecting a blocked run shows in its card why it's blocked and the steps to clear it (clearSteps in src/core.js);
--- a session the loop's watch alerts about, what the alert says.
--- A loop's alerts toast once, as error toasts naming the project, like the other notices (towerView's toast: notices
--- new at once share one, at the most severe one's level), but for a live approval Tern lists as waiting: Tern announces it.
---
--- One button on screen is primary (the design guide's rule; primary below): an open overlay's (a confirm modal's too), else
--- the selected field's Send, else Start loop on the panel opened or stepped last, else the selected project's
--- Start or Set up. The rest draw default. ↵ on a project's card in the Overview opens its Project mode (Start loop while its
--- Start panel's button is the primary).
--- A plugin reload or Tern restart starts each open block again from what its save returned: its drafts (not
--- one being sent) and their cursors, its mode, view and selected row. Its first poll drops a selection or project that's gone.
--- A Tern restart runs a loop session's omp again on its own session (reopen: the `--session-id` it started with dropped).
+-- Window-only effects go through routes window.luau claims: roundhouse://focus/<pane> shows a Tern tab,
+-- roundhouse://browse/<url> opens kata's web UI in a browser block beside the block. A loop's alerts toast once, as error
+-- toasts naming the project, like the other notices (towerView's toast: notices new at once share one, at the most severe
+-- one's level), but for a live approval Tern lists as waiting: Tern announces it.
+-- A plugin reload or Tern restart starts each open block again from what its save returned: its navigation. Its first
+-- answer drops a selection or project that's gone. A Tern restart runs a loop session's omp again on its own session
+-- (reopen: the `--session-id` it started with dropped).
 --
 -- The host half is the modules under host/, required here in order: each one's header says what it holds. base comes
 -- first (what they share, and how); block last (the block itself, over the rest).
@@ -166,9 +73,8 @@ require("./host/reopen")
 require("./host/projects")
 require("./host/start")
 require("./host/selection")
-require("./host/views")
-require("./host/issues")
 require("./host/settings")
 require("./host/shell")
+require("./host/dashboard")
 require("./host/lens")
 require("./host/block")

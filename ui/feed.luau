@@ -1,6 +1,6 @@
 --!strict
 -- The dashboard preview's Feed tab: a project's loop events, newest first under a heading per day, with the landed charts
--- over them, drawn with tern.kit into the tab's body. What it draws is the model's `feed` (sidebar/window.luau: { dir,
+-- over them, drawn with tern.kit into the tab's body. What it draws is the model's `feed` (host/dashboard.luau: { dir,
 -- view (the project's feed file: towerView's shellFeed entry), stale (the view is the last good read) }); what it sends is
 -- an entry's issue opened (c.openIssue: dashboard.luau selects it on the Issues tab). It reads and runs nothing.
 -- The head: the text filter (`/` focuses it, Esc clears it, ↓ goes to the entries) and the level filter (All, Warn+,
@@ -15,7 +15,7 @@
 -- the same), the issue's title, its text and its further lines. An entry is keyed by its id in the list's scope and
 -- placed under its day's group, so polling, a page added and a day rolling over at midnight move it without drawing it
 -- again. Keys in the list: ↑/↓, Home and End move between the entries drawn. The filters, the pages shown and the
--- selection are kept per project while the preview is open, whatever polling brings; a selected entry that leaves the
+-- selection are kept per project while the dashboard is open, whatever polling brings; a selected entry that leaves the
 -- file, or that the filters hide, is dropped.
 local kit = tern.kit
 
@@ -36,7 +36,7 @@ function Feed.ui(dir: string): any
 	return u
 end
 
--- Forgets every project's state: the preview went.
+-- Forgets every project's state: the pane went.
 function Feed.reset()
 	table.clear(uis)
 end

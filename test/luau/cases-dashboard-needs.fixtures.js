@@ -1,5 +1,4 @@
-// The tower answers the dashboard preview's Needs you cases draw, each computed by towerView: { shell (as host.luau writes
-// shell.json), needs (needs.json: towerView's shellNeeds) }:
+// The tower answers the dashboard's Needs you cases draw, each computed by towerView (whole, as the watcher prints it):
 //   need:          /r/alpha running: q1 a structured question (sync or pull, sync recommended), p1 a prose one, a1 a
 //                  proposal to AGENTS.md, s1 a tracker ticket's mirror (PROJ-1: Plan with agent), r7 a session whose agent
 //                  asks call-1 "Which config format?" (tab 32), o5 a session wanting approval (alert, tab 31), o6 a blocked
@@ -9,10 +8,9 @@
 //   need-gone:     alpha's q1 answered elsewhere: no longer listed
 //   need-cut:      a1's proposal past the preview's cut (Open stored proposal)
 //   need-big:      120 questions with long bodies across two projects: past NEED_BYTES
-// and need-whole (the whole answer, as the watcher prints it, for the host half) and need-limits, the bounds.
 import { clearSteps } from "../../src/core.js";
 import { previewPatch } from "../../src/patch.js";
-import { NEED_BYTES, NEED_READ, towerView } from "../../src/tower-view.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -56,8 +54,7 @@ const beta = (n = 0) => ({
 
 const AGENTS = { 31: "waiting_input", 32: "waiting_input" };
 const answer = (repos, asked = { 32: "Which config format?" }) => {
-	const v = towerView(repos, NOW, AGENTS, asked);
-	return JSON.stringify({ shell: v.shell, needs: v.shellNeeds });
+	return JSON.stringify(towerView(repos, NOW, AGENTS, asked));
 };
 const huge = `diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1,40 @@\n same\n${Array.from({ length: 39 }, (_, i) => `+line ${i}`).join("\n")}\n`;
 
@@ -69,7 +66,5 @@ export function fixtures() {
 		"need-gone": answer([alpha({ gone: true }), beta()]),
 		"need-cut": answer([alpha({ a1: huge, limit: { bytes: 64 * 1024, lines: 10 } }), beta()]),
 		"need-big": answer([alpha(), beta(120)]),
-		"need-whole": JSON.stringify(towerView([alpha(), beta()], NOW, AGENTS, { 32: "Which config format?" })),
-		"need-limits": JSON.stringify({ bytes: NEED_BYTES, read: NEED_READ }),
 	};
 }

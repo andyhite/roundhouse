@@ -1,10 +1,10 @@
 --!strict
--- The dashboard preview's forms (a module of the `dashboard` entry): Add project, a project's management (Sync now, Set
+-- The dashboard's forms (a module of the `dashboard` entry): Add project, a project's management (Sync now, Set
 -- up, Move up/down, Settings, Remove) and the Settings page, drawn with tern.kit's native controls (kit.field inputs,
--- kit.select, kit.switch, kit.tooltip) on what window.luau hands the entry: towerView's shell (each project's listed,
+-- kit.select, kit.switch, kit.tooltip) on what the host hands the entry: towerView's shell (each project's listed,
 -- setup and sync) and roundhouse's host half's work (adding, added, setups, syncing, syncFailed, ops and settings: the
 -- page it last read, each row's control, warning and saving; host/shell.luau). It writes nothing itself: each submit is
--- data, `proj` or `pref` as JSON ({ op, … }), which window.luau checks against the file as it is now and hands to the
+-- data, `proj` or `pref` as JSON ({ op, … }), which the host checks against the file as it is now and hands to the
 -- host half, where roundhouse's own commands run it (`roundhouse project`, `roundhouse config`, the project list).
 -- - Drafts: what's typed in a field is kept here by field (drafts) from its first keystroke, so a model update (a poll)
 --   never takes it back; a submit sends it and keeps it until the host half's answer shows it took (the row reads its
@@ -14,7 +14,7 @@
 --   (init's refusal of a kata project name, `roundhouse config`'s refusal, a kv write that failed) shows the same way,
 --   focus moving to its field once, as it arrives.
 -- - Duplicate submits: a submit's button reads busy and sends nothing while it's on its way (model.pending, what
---   window.luau handed over) or running (work), and window.luau refuses the same request twice.
+--   the host handed over) or running (work), and the host refuses the same request twice.
 -- - Inheritance: a settings row shows the value it falls back to (towerView's defaultLabel: Default or Global), as its
 --   field's placeholder too, a Set here badge while its scope's file sets it, and Reset (back to that) then. A choice
 --   whose value its schema doesn't list (an older or newer roundhouse wrote it) keeps it as an option, marked current.
@@ -26,7 +26,7 @@ local kit = tern.kit
 local F = {}
 local ctx: any = nil -- the entry's: model(), project(dir), render(ui), go(ui, key, id)
 
-local VALUE, NAME = 4096, 200 -- window.luau's bounds
+local VALUE, NAME = 4096, 200 -- the host's bounds
 local OTHER = "\0other" -- Add project's Other folder… (no path is that)
 local UNSET = "\0unset" -- a choice's Not set (the menu's "" is a dismissal)
 
@@ -541,7 +541,7 @@ function F.row(id: string): any
 end
 
 -- Opens the Settings page on dir's page (nil: the page it was on, Global while none is listed), reading it; quiet: not
--- read (an entry point's go, whose read the window half asks itself: an update can't send).
+-- read (an entry point's go, whose read the host half asks itself: an update can't send).
 function F.enterSettings(ui: PaneUI?, key: string, dir: string?, quiet: boolean?)
 	if dir and dir ~= page then
 		filter = ""

@@ -1,8 +1,8 @@
 --!strict
 -- The dashboard preview's Issues tab: a project's issues as a tree, with the shared issue sheet (issue-sheet.luau) beside
--- the selected one, drawn with tern.kit into the tab's body. What it draws is the model's `issues` (sidebar/window.luau:
--- { dir, view (the project's issues file: towerView's shellIssues entry), detail }); what it sends is data the window half
--- checks: issue "<dir>\n<id>" as the selection moves (the window half reads its detail), issue-act "<dir>\n<id>\n<act>"
+-- the selected one, drawn with tern.kit into the tab's body. What it draws is the model's `issues` (host/dashboard.luau:
+-- { dir, view (the project's issues file: towerView's shellIssues entry), detail }); what it sends is data the host half
+-- checks: issue "<dir>\n<id>" as the selection moves (the host half reads its detail), issue-act "<dir>\n<id>\n<act>"
 -- from a row's menu, and the sheet's (issue-sheet.luau).
 -- Its controls, kept per project for as long as the preview is open, whatever polling brings: the filter (`/` focuses it,
 -- Esc clears it, ↓ goes to the list), the sort (towerView's orders: Queue, Priority, Updated, Created), the status (All or
@@ -75,7 +75,7 @@ function Issues.restore(t: any)
 			end
 			u.sel = if type(x.sel) == "string" then x.sel else nil
 			u.open = x.open == true
-			u.reveal = u.sel -- shown however the controls came back (a legacy save brings no sort)
+			u.reveal = u.sel -- shown however the controls came back (an older save brings no sort)
 		end
 	end
 end
@@ -123,8 +123,15 @@ local function rowOf(view: any, id: string?): any
 	return nil
 end
 
+-- What the dashboard's palette can do on the selected issue now, as drawn last: act id -> { event, value } to send.
+local cur: { [string]: { string } } = {}
+function Issues.acts(): { [string]: { string } }
+	return cur
+end
+
 -- c: { issues (the model's), project (the shell's), send (ui, key, ev, value), render (ui) }.
 function Issues.draw(parent: any, c: any)
+	cur = {}
 	local m = c.issues
 	local view = m and m.view
 	if not view then
@@ -164,6 +171,18 @@ function Issues.draw(parent: any, c: any)
 			session[x.issue] = true
 		end
 	end
+	for _, x in shown do
+		if x.row.issue == u.sel then
+			local r, base = x.row, `{dir}\n{u.sel}\n`
+			if session[r.issue] then
+				cur["show-tab"] = { "issue-act", base .. "show-tab" }
+			end
+			if r.evidence then
+				cur.evidence = { "issue-act", base .. "evidence" }
+			end
+			cur["open-issue"] = { "issue-act", base .. "open-issue" }
+		end
+	end
 
 	local box = kit.el(parent, "issues", "div", { class = "rhi", ["data-open"] = if u.open and u.sel then "true" else nil, keys = { ["/"] = "search" }, on = {
 		shortcut = function(ui: PaneUI, ev: PaneEvent)
@@ -177,7 +196,7 @@ function Issues.draw(parent: any, c: any)
 	local function rowKey(id: string): string
 		return `{listKey}/{(string.gsub(id, "[/%%]", { ["/"] = "%2F", ["%"] = "%25" }))}`
 	end
-	-- selects issue id (it's drawn: the list moves focus to it), telling the window half
+	-- selects issue id (it's drawn: the list moves focus to it), telling the host half
 	local function pick(ui: PaneUI, key: string, id: string, focus: boolean?)
 		if u.sel ~= id then
 			u.sel = id

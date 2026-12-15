@@ -1,5 +1,4 @@
-// The tower answers the dashboard preview's Sessions cases draw, each computed by towerView: { shell (as host.luau writes
-// shell.json), files ({ [key]: the project's sessions file, towerView's shellSessions }) }:
+// The tower answers the dashboard block's Sessions cases draw, each towerView's whole output (what the watcher prints):
 //   ses:         /r/alpha running 4 slots: a1 (generator, its agent asks call-1 "Which config format?", a very long model
 //                that fell back to another), a2 (evaluator, working, its tool steps, its context and subagents with one
 //                estimate), one idle slot, a3 blocked with the steps that clear it, m1 merging (no slot), a4 held back;
@@ -10,10 +9,14 @@
 //                finished one (f24) gone
 //   ses-report:  f0's report changed (a later read of its log)
 //   ses-big:     alpha with 120 finished sessions whose titles are long and many-byte: past SESSION_BYTES
-// and ses-limits, the bounds (towerView's SESSION_*).
+//   rep:         /r/gamma, stopped, with six finished sessions: f1 a crash whose notes, handoff and last comment hold synthetic
+//                secrets, paths and terminal escapes; f2 a crash the log kept almost nothing of; f3 a crash with a huge last
+//                comment; f4 a closed tab; f5 a session that landed; f6 one that handed off with a blocker
+//   rep-changed: the same with f1's notes changed (its report differs); rep-gone: without f1
+//   rep-secrets: the synthetic credentials and paths (JSON list) no report may hold
 import { clearSteps } from "../../src/core.js";
 import { contextOf, subagentsOf } from "../../src/session-details.js";
-import { issuesKey, SESSION_BYTES, SESSION_READ, towerView } from "../../src/tower-view.js";
+import { towerView } from "../../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -55,10 +58,43 @@ function alpha({ ask = "call-1", ended = false, tab = "12", report, big = false 
 const beta = { dir: "/r/beta", name: "beta", listed: true, last: null, error: null, waiting: [], feed: [], status: { running: true, slots: 1, main: { status: "ok" }, pending: [], recent: [],
 	active: [{ runId: "b1", id: "b1", role: "generator", title: "Fresh session", state: "running", tab: "21", reported: { state: "waiting_input", since: iso(MIN), ask: { id: "call-9", since: iso(MIN) } } }] } };
 
-const answer = (repos, agents = { 11: "waiting_input", 12: "working", 13: "working", 21: "waiting_input" }) => {
-	const v = towerView(repos, NOW, agents, { 11: "Which config format?", 21: "Which branch?" });
-	return JSON.stringify({ shell: v.shell, files: v.shellSessions });
+const answer = (repos, agents = { 11: "waiting_input", 12: "working", 13: "working", 21: "waiting_input" }) =>
+	JSON.stringify(towerView(repos, NOW, agents, { 11: "Which config format?", 21: "Which branch?" }));
+
+const SECRETS = {
+	github: `ghp_${"a1B2c3D4e5".repeat(4)}`,
+	anthropic: `sk-ant-api03-${"Zy9".repeat(12)}`,
+	bearer: "tok_1234567890abcdefXYZ",
+	password: "hunter2hunter2",
+	url: "s3cr3tpw",
+	key: "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+	home: "/Users/zed",
 };
+const PEM = `${["-----BEGIN", "PRIVATE", "KEY-----"].join(" ")}\n${SECRETS.key}\n${["-----END", "PRIVATE", "KEY-----"].join(" ")}`;
+const SECRET_TEXTS = [SECRETS.github, SECRETS.anthropic, SECRETS.bearer, SECRETS.password, SECRETS.url, SECRETS.key, SECRETS.home, "\u001b", "\u0007"];
+const crashed = (id, over) => ({ runId: `${id}r`, id, role: "generator", title: `Session ${id}`, start: iso(60 * MIN), end: iso(50 * MIN), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...over });
+const reports = (notes) => [
+	crashed("f1", {
+		title: "Crash with secrets", model: "openai-codex/gpt-6-astra:high", exit: 1, omp: { session: "0f2a9a53-7d2c-4c43-9d4e-1b5b6f6f0a11", cost: 0.4 },
+		notes: ["exited 1", ...notes, `its tab and ${SECRETS.home}/Code/gamma/.worktrees/f1 stay for you to read`, `GITHUB_TOKEN=${SECRETS.github}`],
+		handoff: { reported: null, commit: "c".repeat(40), message: `precheck failed; used ${SECRETS.anthropic}`, acceptance: { closed: 0, total: 0 },
+			unverified: { lastComment: { author: "generator", at: iso(51 * MIN), body: [
+				"bun test failed", `Authorization: Bearer ${SECRETS.bearer}`, "\u001b[31mFAIL\u001b[0m test/x.test.js \u001b]0;pwned\u0007",
+				`password=${SECRETS.password}`, `postgres://admin:${SECRETS.url}@db.internal/app`,
+				PEM,
+				`open ${SECRETS.home}/.ssh/id_rsa`, "1 fail",
+			].join("\n") } } },
+	}),
+	crashed("f2", { title: undefined, exit: 2, start: undefined }),
+	crashed("f3", { exit: 1, handoff: { reported: null, commit: "d".repeat(40), message: null, acceptance: { closed: 0, total: 0 },
+		unverified: { lastComment: { author: "generator", at: iso(51 * MIN), body: `${Array.from({ length: 60_000 }, (_, i) => `noise line ${i}`).join("\n")}\nthe last line ${SECRETS.github}` } } } }),
+	crashed("f4", { exit: -1 }),
+	crashed("f5", { status: "closed", landed: true, work: "approved", handoff: { reported: null, commit: "e".repeat(40) } }),
+	crashed("f6", { work: "review", handoff: { reported: { commit: "f".repeat(40), acceptance: [], evidence: [], blocker: "needs the staging key" }, commit: "f".repeat(40) }, }),
+];
+const gamma = (recent) => ({ dir: "/r/gamma", name: "gamma", listed: true, last: null, error: null, waiting: [], feed: [], evidence: () => false,
+	status: { running: false, slots: null, main: {}, pending: [], active: [], recent } });
+const tower = (recent) => JSON.stringify(towerView([gamma(recent)], NOW, {}, {}));
 
 export function fixtures() {
 	return {
@@ -67,8 +103,9 @@ export function fixtures() {
 		"ses-ended": answer([alpha({ ended: true, tab: "13" }), beta]),
 		"ses-report": answer([alpha({ report: "the agent's tab was closed after an hour" }), beta]),
 		"ses-big": answer([alpha({ big: true })]),
-		// the whole answer, as the watcher prints it, for the host half's write
-		"ses-whole": JSON.stringify(towerView([alpha(), beta], NOW, { 11: "waiting_input", 12: "working", 21: "waiting_input" }, {})),
-		"ses-limits": JSON.stringify({ bytes: SESSION_BYTES, read: SESSION_READ, alpha: issuesKey("/r/alpha"), beta: issuesKey("/r/beta"), model: LONG_MODEL }),
+		rep: tower(reports([])),
+		"rep-changed": tower(reports(["a later note"])),
+		"rep-gone": tower(reports([]).filter((r) => r.id !== "f1")),
+		"rep-secrets": JSON.stringify(SECRET_TEXTS),
 	};
 }

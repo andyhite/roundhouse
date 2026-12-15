@@ -59,9 +59,11 @@ case("fake window mounts: window only, a window slot, an entry the package has, 
 	fake.has(raises(function() w.mounts.probe.click("count") end), "count has no click binding", "an unbound node")
 end, PROBE)
 
-case("fake window mounts: the host half can't mount, and roundhouse's package has no UI entry", function(w)
+case("fake window mounts: the host half can't mount; roundhouse's package names its dashboard entry, and no other", function(w)
 	w.load("host")
 	fake.has(raises(function() w.tern.ui.mount("x", { slot = "overlay.modal" }) end), "window only", "from the host half")
 	w.load("window")
-	fake.has(raises(function() w.tern.ui.mount("x", { slot = "overlay.modal" }) end), "has no UI entry main", "roundhouse's own package")
+	fake.has(raises(function() w.tern.ui.mount("x", { slot = "overlay.modal" }) end), "has no UI entry main", "no entry named by default")
+	w.tern.ui.mount("d", { ui = "dashboard", slot = "overlay.modal", model = { v = 1, nav = {} } })
+	yes(w.mounts.d, "the dashboard entry mounts in a window slot")
 end)

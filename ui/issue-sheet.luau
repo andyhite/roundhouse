@@ -1,14 +1,14 @@
 --!strict
 -- The issue sheet: one issue's detail and its editing, drawn with tern.kit into a parent the caller declares, for the
 -- dashboard preview's Issues tab (issues.luau) and its Board. It reads nothing and runs nothing: what it draws is the
--- issues file's row (sidebar/window.luau hands it over) and the window half's detail (`roundhouse issue <id> --json`,
--- bounded), and what it sends is data the window half checks (window.luau's issueEvent):
+-- issues file's row (host/dashboard.luau hands it over) and the host half's detail (`roundhouse issue <id> --json`,
+-- bounded), and what it sends is data the host half checks (the host's issueEvent):
 -- - issue-retry "<dir>\n<id>": Retry on a failed read;
--- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵ in the field); the draft stays until the window half says that
+-- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵ in the field); the draft stays until the host half says that
 --   seq was posted, and a failure keeps it, saying why under the field;
 -- - label "<dir>\n<id>\n<seq>\n<add|rm>\n<name>": a chip's remove control, or Add label's ↵/Add (the suggestion
 --   highlighted with ↑/↓, else what's typed); a locked label (LOCKED) has no remove control, and typing one is refused
---   with its reason; the field closes once the window half says that seq added it;
+--   with its reason; the field closes once the host half says that seq added it;
 -- - labels "<dir>": the project's label names, asked for as Add label opens;
 -- - issue-act "<dir>\n<id>\n<act>[\n<arg>]": Show tab (while a session runs on it), Evidence (when it has a folder),
 --   Open issue, and an attachment's row (arg: its id).
@@ -78,7 +78,7 @@ local function suggest(names: { string }?, have: { [string]: boolean }, typed: s
 	return out
 end
 
--- s: { dir, row (the issues file's row), detail (the window half's, or nil before its first answer), session (whether a
+-- s: { dir, row (the issues file's row), detail (the host half's, or nil before its first answer), session (whether a
 -- session with a tab runs on it), listed (id -> whether the list has that issue), go (ui, id), send (ui, key, ev, value),
 -- render (ui) }. Returns the sheet's node.
 function Sheet.draw(parent: any, s: any): any
@@ -89,7 +89,7 @@ function Sheet.draw(parent: any, s: any): any
 	local shut = if r.closed then Sheet.SHUT else nil
 	local was = sent[k] or {}
 	sent[k] = was
-	-- what the window half says of what was sent: a posted comment's draft goes, an added label's field closes
+	-- what the host half says of what was sent: a posted comment's draft goes, an added label's field closes
 	if d and d.post and d.post.seq == was.post and d.post.state == "done" then
 		drafts[k], was.post = nil, nil
 	end

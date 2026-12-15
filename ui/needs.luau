@@ -1,8 +1,8 @@
 --!strict
 -- The dashboard preview's Needs you inbox: the Overview's page (every project's items, grouped under each project's name)
 -- and a project's Needs you tab (its own), drawn with tern.kit into the caller's parent. What it draws is the model's
--- `needs` (sidebar/window.luau: { scope ("all" or the project's dir), view (needs.json: towerView's shellNeeds) }), and
--- `work.needs` and `pending` for what's on its way; what it sends is data the window half checks against needs.json as it
+-- `needs` (host/dashboard.luau: { scope ("all" or the project's dir), view (needs.json: towerView's shellNeeds) }), and
+-- `work.needs` and `pending` for what's on its way; what it sends is data the host half checks against needs.json as it
 -- is now: need, a JSON { op, id, text?, digest?, ask? }. show-tab, evidence, open-issue and open-patch run there; reply,
 -- approve, reject, unblock, walk and plan are handed to roundhouse's dashboard, which runs them with its own inbox code
 -- (host/shell.luau, host/selection.luau's send, decide and agent).
@@ -61,7 +61,7 @@ local function plain(v: any): string
 	return table.concat(out)
 end
 
--- Forgets every scope's state: the preview went.
+-- Forgets every scope's state: the pane went.
 function Needs.reset()
 	table.clear(uis)
 	table.clear(drafts)
@@ -122,7 +122,7 @@ function Needs.restore(t: any)
 	end
 end
 
--- What's on its way for row id: "busy" (sent from here and no newer model yet, pending in the window half, or running in
+-- What's on its way for row id: "busy" (sent from here and no newer model yet, pending in the host half, or running in
 -- roundhouse's dashboard), "sent" (it went; its row hides until a later poll), else nil.
 local function onWay(c: any, id: string): string?
 	local w = c.work and c.work.needs and c.work.needs[id]
@@ -134,8 +134,15 @@ local function onWay(c: any, id: string): string?
 	return nil
 end
 
+-- What the dashboard's palette can do on the selected item now, as drawn last: act id -> { event, value } to send.
+local cur: { [string]: { string } } = {}
+function Needs.acts(): { [string]: { string } }
+	return cur
+end
+
 -- c: { needs (the model's), work, pending, rev, send (ui, key, ev, value), render (ui) }.
 function Needs.draw(parent: any, c: any)
+	cur = {}
 	local m = c.needs
 	local view = m and m.view
 	if not view then
@@ -175,6 +182,19 @@ function Needs.draw(parent: any, c: any)
 		end
 		u.sel = nextId
 		u.open = u.open and nextId ~= nil
+	end
+	local tg = if u.sel and byId[u.sel] then view.targets[u.sel] else nil
+	if tg then
+		local function can(op: string)
+			cur[op] = { "need", encode({ op = op, id = u.sel }) }
+		end
+		if type(tg.pane) == "number" then
+			can("show-tab")
+		end
+		if tg.hasEvidence then
+			can("evidence")
+		end
+		can("open-issue")
 	end
 	u.order = order
 

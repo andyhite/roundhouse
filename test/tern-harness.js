@@ -60,8 +60,7 @@ const env = {
 	// roundhouse tower's per-read deadlines (3 s for `status --json`) ×10: the check's workers run beside this Tern, and
 	// a healthy read that runs late would show the repo stale (as tower.test.js does)
 	ROUNDHOUSE_DEADLINE_SCALE: "10",
-	// the sidebar package's dashboard preview (sidebar/window.luau offers it only with this): exercised here alone
-	ROUNDHOUSE_PREVIEW: "1",
+	// no ROUNDHOUSE_PREVIEW and no capability grants: the block's pane mounts the native dashboard with none
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve;
@@ -327,14 +326,14 @@ const setProjects = (...dirs) => {
 	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
 	writeFileSync(file, JSON.stringify({ ...kv, projects: dirs.map((path) => ({ path })) }));
 };
-// The dashboard preview's kept navigation (the roundhouse-sidebar package's kv `dashboard`, as a move in it keeps it):
-// the next mount opens on entry.
-const setNav = (entry) => {
-	const file = join(tmp, "config/plugin-data/roundhouse-sidebar/kv.json");
+// The block's kept navigation (the roundhouse package's kv `dashboard`, as a move in a block keeps it): the next block
+// opens on entry.
+const setNav = (entry, tab = "sessions") => {
+	const file = join(tmp, "config/plugin-data/roundhouse/kv.json");
 	mkdirSync(join(file, ".."), { recursive: true });
 	let kv = {};
 	try { kv = JSON.parse(readFileSync(file, "utf8")); } catch {}
-	writeFileSync(file, JSON.stringify({ ...kv, dashboard: { entry, tab: "sessions", rail: 2400 } }));
+	writeFileSync(file, JSON.stringify({ ...kv, dashboard: { entry, tab, rail: 2400 } }));
 };
 const owner = (r, slots) => r.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots });
 const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...b });

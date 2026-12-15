@@ -9,7 +9,9 @@ description = "A control tower for the loops running on this machine."
 icon = "repeat"
 host = "host.luau"
 window = "window.luau"
-styles = ["styles.css"]
+# package-wide, scoped in the sheet to this package's dashboard mount: a [ui.<name>] entry's own `styles` don't reach
+# `tern serve`'s fixture packages, where the smoke test draws it
+styles = ["ui/dashboard.css"]
 
 [[blocks]]
 id = "loops"
@@ -17,6 +19,13 @@ title = "Roundhouse"
 icon = "repeat"
 palette = false
 fullscreen = true
+ui = "dashboard"
+
+[ui.dashboard]
+entry = "ui/dashboard.luau"
+# the Issues tab, the Board tab and the issue sheet they share, the Sessions tab and its session inspector, the Needs you
+# inbox, the project and Settings forms, the Feed tab and the JSON encoder they share, required by file stem
+modules = ["ui/issues.luau", "ui/board.luau", "ui/issue-sheet.luau", "ui/sessions.luau", "ui/session-sheet.luau", "ui/needs.luau", "ui/forms.luau", "ui/feed.luau", "ui/json.luau"]
 
 # Read-only commands whose JSON output the host draws as a navigable table (host/lens.luau). Exact forms only: no other
 # command, flag or argument (run, --claim, a mutation) is claimed.

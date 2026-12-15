@@ -1,7 +1,7 @@
 --!strict
 -- The dashboard preview's Board tab: a project's issues as columns of cards, with the shared issue sheet
 -- (issue-sheet.luau) beside the selected one, drawn with tern.kit into the tab's body. What it draws is the model's
--- `issues` (sidebar/window.luau: { dir, view (the project's issues file: towerView's shellIssues entry, its `board`,
+-- `issues` (host/dashboard.luau: { dir, view (the project's issues file: towerView's shellIssues entry, its `board`,
 -- `hidden` and `doneDays`), detail }), the same file and detail the Issues tab draws; what it sends is the Issues tab's
 -- (issues.luau): issue "<dir>\n<id>" as the selection moves, issue-act "<dir>\n<id>\n<act>" from a card's menu or keys,
 -- and the sheet's. The selection and the open sheet are the Issues tab's (Issues.ui), one per project, as in the
@@ -113,8 +113,15 @@ local function rowOf(view: any, id: string?): any
 	return nil
 end
 
+-- What the dashboard's palette can do on the selected card now, as drawn last: act id -> { event, value } to send.
+local cur: { [string]: { string } } = {}
+function Board.acts(): { [string]: { string } }
+	return cur
+end
+
 -- c: { issues (the model's), project (the shell's), send (ui, key, ev, value), render (ui), tab (ui, key, tab id) }.
 function Board.draw(parent: any, c: any)
+	cur = {}
 	table.clear(cardKeys)
 	local m = c.issues
 	local view = m and m.view
@@ -135,12 +142,23 @@ function Board.draw(parent: any, c: any)
 			session[x.issue] = true
 		end
 	end
+	local sr = rowOf(view, u.sel)
+	if sr then
+		local base = `{dir}\n{u.sel}\n`
+		if session[sr.issue] then
+			cur["show-tab"] = { "issue-act", base .. "show-tab" }
+		end
+		if sr.evidence then
+			cur.evidence = { "issue-act", base .. "evidence" }
+		end
+		cur["open-issue"] = { "issue-act", base .. "open-issue" }
+	end
 	local ci = Board.at(cols, u.sel)
 	local spot = if ci then `{u.sel} {cols[ci].id}` else nil
 	local moved = spot ~= revealed[dir] -- its card is new, or a poll moved it to another column: scrolled into view
 	revealed[dir] = spot
 
-	-- selects issue id, telling the window half; focus moves to its card
+	-- selects issue id, telling the host half; focus moves to its card
 	local function pick(ui: PaneUI, key: string, id: string, focus: boolean?)
 		if u.sel ~= id then
 			u.sel = id

@@ -1,11 +1,10 @@
 # The Roundhouse sidebar: a second package in the roundhouse repo (install it as github.com/andyhite/roundhouse/sidebar),
-# because under Tern 0.9.55 a package with any [ui.<name>] entry moves every one of its blocks onto a UI entry, and
-# roundhouse's own `loops` block is a view. It has a window half and four UI entries, no host half and no blocks: it draws
-# the summary roundhouse's host half writes (`sidebar`, in the sidebar; `overview`, the same program in the status bar's
-# popover, an entry of its own so the sheet can place that mount; `indicator`, the status bar's button), and opens
-# roundhouse's `loops` block for anything more; `dashboard` is the native dashboard shell's preview, on the model the host
-# half writes beside the summary, offered only while ROUNDHOUSE_PREVIEW=1. It declares no capabilities. The manifest keys
-# are the schema's (an unknown one fails the whole manifest).
+# because under Tern 0.9.55 a package with any [ui.<name>] entry makes every one of its blocks mount a UI entry, so UI
+# entries and roundhouse's host half can't share a package. (The dashboard now lives in roundhouse's own package as the `loops` block's UI.) It has a
+# window half and four UI entries, no host half and no blocks: it draws the summary roundhouse's host half writes
+# (`sidebar`, in the sidebar; `overview`, the same program in the status bar's popover, an entry of its own so the sheet
+# can place that mount; `indicator`, the status bar's button), and opens roundhouse's `loops` block for anything more. It
+# declares no capabilities. The manifest keys are the schema's (an unknown one fails the whole manifest).
 schema = 1
 id = "roundhouse-sidebar"
 name = "Roundhouse sidebar"
@@ -14,8 +13,8 @@ description = "Roundhouse's loops, sessions and what needs you, in Tern's sideba
 icon = "repeat"
 window = "window.luau"
 # package-wide, scoped in the sheet to this package's mounts: a [ui.<name>] entry's own `styles` don't reach `tern
-# serve`'s fixture packages, where the smoke test draws it
-styles = ["panel.css", "dashboard.css"]
+# serve`'s fixture packages
+styles = ["panel.css"]
 
 [ui.sidebar]
 entry = "panel.luau"
@@ -25,9 +24,3 @@ entry = "indicator.luau"
 
 [ui.overview]
 entry = "panel.luau"
-
-[ui.dashboard]
-entry = "dashboard.luau"
-# the Issues tab, the Board tab and the issue sheet they share, the Sessions tab and its session inspector, the Needs you
-# inbox, the project and Settings forms, the Feed tab and the JSON encoder they share, required by file stem
-modules = ["issues.luau", "board.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau", "json.luau"]

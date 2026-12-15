@@ -202,6 +202,8 @@ async function allFixtures() {
 const manifest = (dir) => Bun.TOML.parse(readFileSync(join(root, dir, "plugin.toml"), "utf8"));
 const uiEntries = (dir, m = manifest(dir)) => Object.fromEntries(Object.entries(m.ui ?? {}).map(([name, e]) => [name, join(dir, e.entry)]));
 const uiModules = (dir, m = manifest(dir)) => Object.fromEntries(Object.entries(m.ui ?? {}).map(([name, e]) => [name, (e.modules ?? []).map((f) => join(dir, f))]));
+// A package's [[blocks]], { id: the UI entry it names or false }: what the fake checks a block's definition against.
+const blocksOf = (m) => Object.fromEntries((m.blocks ?? []).map((b) => [b.id, b.ui ?? false]));
 
 // The plugin's Luau files, { path from the repo root: text }: host.luau, the host modules it requires (host/*.luau),
 // window.luau and its UI entries' files.
@@ -211,20 +213,21 @@ export function pluginSources() {
 }
 
 // The packages the cases run with no roundhouse in it (fake.case's `package`, its id): the repo's second package, sidebar/
-// (the roundhouse sidebar), and each folder under test/luau/ holding a plugin.toml (ui-probe/): [{ id, name, window: path
-// or null, ui: { name: path }, modules: { name: [path] } }], paths from the repo root. They have no host half.
+// (the roundhouse sidebar), and each folder under test/luau/ holding a plugin.toml (ui-probe/, block-probe/): [{ id, name,
+// host: path or null, window: path or null, ui: { name: path }, modules: { name: [path] }, blocks: { id: ui or false } }],
+// paths from the repo root. A host is one file (block-probe's), with no host modules.
 export function testPackages() {
 	const dirs = ["sidebar", ...readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).map((d) => `test/luau/${d.name}`).sort()];
 	return dirs.map((dir) => {
 		const m = manifest(dir);
-		if (m.host ?? m.service) throw new Error(`${dir}/plugin.toml: a package the cases run has no host half`);
-		return { id: m.id, name: m.name, window: m.window ? join(dir, m.window) : null, ui: uiEntries(dir, m), modules: uiModules(dir, m) };
+		if (m.service) throw new Error(`${dir}/plugin.toml: \`service\` is not a key the cases know; a package's host half is \`host\``);
+		return { id: m.id, name: m.name, host: m.host ? join(dir, m.host) : null, window: m.window ? join(dir, m.window) : null, ui: uiEntries(dir, m), modules: uiModules(dir, m), blocks: blocksOf(m) };
 	});
 }
 
 // The test packages' Luau files, { path from the repo root: text }.
 export function testPackageSources() {
-	const files = testPackages().flatMap((p) => [...(p.window ? [p.window] : []), ...Object.values(p.ui), ...Object.values(p.modules).flat()]);
+	const files = testPackages().flatMap((p) => [...(p.host ? [p.host] : []), ...(p.window ? [p.window] : []), ...Object.values(p.ui), ...Object.values(p.modules).flat()]);
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
@@ -280,16 +283,17 @@ function bundle(sources, filter, fx) {
 		}
 	};
 	addUi("SOURCES.ui", uiEntries(""), uiModules(""));
-	lines.push("SOURCES.packages = {}");
+	lines.push(`SOURCES.blocks = {${Object.entries(blocksOf(manifest(""))).map(([id, ui]) => ` [${luauString(id)}] = ${ui ? luauString(ui) : "false"},`).join("")} }`, "SOURCES.packages = {}");
 	for (const p of testPackages()) {
 		const target = `SOURCES.packages[${luauString(p.id)}]`;
-		lines.push(`${target} = { id = ${luauString(p.id)}, name = ${luauString(p.name)} }`);
+		lines.push(`${target} = { id = ${luauString(p.id)}, name = ${luauString(p.name)}, blocks = {${Object.entries(p.blocks).map(([id, ui]) => ` [${luauString(id)}] = ${ui ? luauString(ui) : "false"},`).join("")} } }`);
+		if (p.host) add(p.host, `${target}.host = function(tern, os)`, sources[p.host], "end");
 		if (p.window) add(p.window, `${target}.window = function(tern, os)`, sources[p.window], "end");
 		addUi(`${target}.ui`, p.ui, p.modules);
 	}
 	add("test/luau/fake-tern.luau", "local fake = (function()", readFileSync(join(here, "fake-tern.luau"), "utf8"), "end)()");
 	lines.push(`local FIXTURES = { ${Object.entries(fx).map(([k, v]) => `[${luauString(k)}] = ${luauString(v)}`).join(", ")} }`);
-	for (const f of caseFiles()) add(f.name, "do local function cases(...)", readFileSync(f.path, "utf8"), "end cases(fake, FIXTURES) end");
+	for (const f of caseFiles()) add(f.name, `fake.file = ${luauString(f.name)} do local function cases(...)`, readFileSync(f.path, "utf8"), "end cases(fake, FIXTURES) end");
 	lines.push(`fake.run(SOURCES, ${filter ? luauString(filter) : "nil"})`);
 	return { text: lines.join("\n") + "\n", spans };
 }

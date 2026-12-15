@@ -1,46 +1,40 @@
 --!strict
--- The dashboard preview's controls and what it's told of them. The roundhouse-sidebar package's `dashboard` entry draws
--- towerView's shell (its controls included) and asks first itself (Stop's and Stop all's choices, the Start panel's slot
--- count); its window half checks each request against shell.json and hands it to an open block as action `shell` (its
--- JSON), or to a new one as its argument { "shell", <JSON> }. A request: { kind, dir?, act?, slots? }:
--- - ctl: act on dir's loop: pause, resume, restart, a Stop choice (stop-now, stop) or unwant (Cancel start), run here as
---   the block's own button or modal choice runs it (control: one at a time per loop, Restart kept running by the supervisor);
+-- The dashboard's controls and what it's told of them. The block's UI (ui/dashboard.luau) draws towerView's shell (its
+-- controls included) and asks first itself (Stop's and Stop all's choices, the Start panel's slot count); host/dashboard.luau
+-- hands each request to H.shellAction as { kind, dir?, act?, slots? }:
+-- - ctl: act on dir's loop: pause, resume, restart, a Stop choice (stop-now, stop) or unwant (Cancel start), run by
+--   control (selection.luau: one at a time per loop, Restart kept running by the supervisor);
 -- - all: one of the head's all-actions (start, restart, update, or a Stop all choice), as allAction runs it, failures by
 --   project in state.all;
--- - start (Start loop with slots, kept in the project's entry as the block's Start panel does) and retry-start;
--- - slots: a running loop's `roundhouse --slots N`, as its Slots panel's Apply;
+-- - start (Start loop with slots, kept in the project's entry) and retry-start;
+-- - slots: a running loop's `roundhouse --slots N`;
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
---   shell shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
--- - proj: project management, as the block's own Add project, Set up and project buttons run it (host/projects.luau):
---   op candidates (Add project's choices), add (path, label: `project add`, then the kv list), setup (dir, check,
---   project: `project setup`, its outcome in the block's setups; init's refusal of the name names its field instead of
---   opening the block's overlay), setup-done (dir: its outcome dismissed), remove (dir), sync (dir: Sync now) and move
---   (dir, by -1 or 1: one place up or down the list);
--- - pref: the Settings page, as the block's own runs it (host/settings.luau): op read (page: "global" or a listed dir:
---   `roundhouse config view` of it, kept here with its rows' argv), set (id, value: the row's own write, its `swaps`
---   choice, a choice's Not set its unset, the Name row a rename), reset (id: its unset, or the folder's name again) and
---   act (id, drafts: an action row, its `needs` filled from drafts: restart, restart-all, route-on, route-off,
---   task-add, task-remove, task-run). A write runs in its page's repo (Global's in HOME), then the page is read again;
---   a refusal is the row's warning.
--- - need: the Needs you inbox's answers, run by selection.luau's own send, decide and agent on the preview's inbox state
---   (inbox below: its drafts, sends, failures and the rows a sent answer hides, apart from every block's), so their
---   commands, checks and outcomes are the block's: op reply (id, text: `roundhouse reply`, or a waiting agent's `roundhouse
---   answer` with ask, the question it was typed on), approve (id, digest: the patch shown), reject (id, digest, text: the
---   reason), unblock, walk (Walk me through all) and plan (id).
--- Each checks the block's own answer first: what its section no longer offers says so and runs nothing. Before the
--- block's first answer it waits for it (pendingShell, publish).
--- H.shellWork is what host/watcher.luau writes beside the shell (shell.json's `work`): busy ({ [dir]: the control
--- running there }), failed ({ [dir]: its last control's failure }), all (the last all-action's failures: { label, failed:
--- [{ dir, text }] }, null with none), slots ({ [dir]: the count a Start keeps, Start's default }), preview ({ dir, slots,
--- key, busy, error, plan: { slots, paused, inUse, launch: [{ role, id, title }], skipped: [{ id, why }], more } }, null
--- with none), adding (Add project's choices: { busy, items: [{ path, name, group, detail }], error }), added (the last
--- add: { busy, path, dir, name, warning, kata, already, error }), setups ({ [dir]: Set up's run: { busy } or { wrote,
--- notes, warnings, next, error, field } }), syncing ({ [dir]: true }), syncFailed ({ [dir]: why }), ops ({ ["remove
--- <dir>" | "move <dir>"]: { error } }), settings (the page read: { page, busy, error, lead, disabled, sections: [{ id,
--- title, rows: [{ id, label, hint, changed, defaultLabel, control, disabled, draft, needs, confirm, task, reset, warning,
--- saving, running }] }] }: no argv, which stays here) and needs ({ [row id]: { busy } while its answer runs, { sent } once
--- it went until a poll started after it answers, { error } when it failed }) and legacy (an open block's save, H.saveOf:
--- the preview starts from its navigation and drafts while it keeps none of its own), every list and text bounded.
+--   dashboard shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
+-- - proj: project management (host/projects.luau): op candidates (Add project's choices), add (path, label: `project
+--   add`, then the kv list), setup (dir, check, project: `project setup`, its outcome in the block's setups; init's
+--   refusal of the name names its field), setup-done (dir: its outcome dismissed), remove (dir), sync (dir: Sync now)
+--   and move (dir, by -1 or 1: one place up or down the list);
+-- - pref: the Settings page (host/settings.luau): op read (page: "global" or a listed dir: `roundhouse config view` of
+--   it, kept here with its rows' argv), set (id, value: the row's own write, its `swaps` choice, a choice's Not set its
+--   unset, the Name row a rename), reset (id: its unset, or the folder's name again) and act (id, drafts: an action row,
+--   its `needs` filled from drafts: restart, restart-all, route-on, route-off, task-add, task-remove, task-run). A write
+--   runs in its page's repo (Global's in HOME), then the page is read again; a refusal is the row's warning.
+-- - need: the Needs you inbox's answers, run by selection.luau's own send, decide and agent on the inbox state below (its
+--   drafts, sends, failures and the rows a sent answer hides, apart from every block's): op reply (id, text: `roundhouse
+--   reply`, or a waiting agent's `roundhouse answer` with ask, the question it was typed on), approve (id, digest: the
+--   patch shown), reject (id, digest, text: the reason), unblock, walk (Walk me through all) and plan (id).
+-- Each checks the block's own answer first: what its section no longer offers says so and runs nothing.
+-- H.shellWork is what the block's model carries as `work`: busy ({ [dir]: the control running there }), failed ({ [dir]:
+-- its last control's failure }), all (the last all-action's failures: { label, failed: [{ dir, text }] }, null with
+-- none), slots ({ [dir]: the count a Start keeps, Start's default }), preview ({ dir, slots, key, busy, error, plan: {
+-- slots, paused, inUse, launch: [{ role, id, title }], skipped: [{ id, why }], more } }, null with none), adding (Add
+-- project's choices: { busy, items: [{ path, name, group, detail }], error }), added (the last add: { busy, path, dir,
+-- name, warning, kata, already, error }), setups ({ [dir]: Set up's run: { busy } or { wrote, notes, warnings, next,
+-- error, field } }), syncing ({ [dir]: true }), syncFailed ({ [dir]: why }), ops ({ ["remove <dir>" | "move <dir>"]: {
+-- error } }), settings (the page read: { page, busy, error, lead, disabled, sections: [{ id, title, rows: [{ id, label,
+-- hint, changed, defaultLabel, control, disabled, draft, needs, confirm, task, reset, warning, saving, running }] }] }:
+-- no argv, which stays here) and needs ({ [row id]: { busy } while its answer runs, { sent } once it went until a poll
+-- started after it answers, { error } when it failed }), every list and text bounded.
 local H = require("./base")
 local blocks = H.blocks
 
@@ -51,15 +45,15 @@ local added: any = nil -- the last add: { busy, path, dir, name, warning, kata, 
 local ops: { [string]: any } = {} -- "remove <dir>", "move <dir>": { error }
 -- The Settings page read: { page, seq, busy, error, lead, disabled, sections (config view's, argv kept), warn, saving, runs }
 local prefs: any = nil
--- The preview's Needs you answers, in the shape selection.luau's send, decide and agent take a block's state: data (the
--- latest answer), drafts (what a request names), askAt (the question a waiting agent's answer was typed on), sending,
--- failed and hidden (a sent row, by the poll it went before), and after (an outcome is in: written beside the shell at
--- once); nothing selected, on no page, so nothing moves a selection.
-local inbox: any = { data = nil, drafts = {}, cursors = {}, picks = {}, askAt = {}, sending = {}, failed = {}, hidden = {}, sel = nil, view = "", scope = "all",
+-- The Needs you answers, in the shape selection.luau's send, decide and agent take a block's state: data (the latest
+-- answer), drafts (what a request names), askAt (the question a waiting agent's answer was typed on), sending, failed and
+-- hidden (a sent row, by the poll it went before), and after (an outcome is in: every block draws it at once); nothing
+-- selected, on no page, so nothing moves a selection.
+local inbox: any = { data = nil, drafts = {}, picks = {}, askAt = {}, sending = {}, failed = {}, hidden = {}, sel = nil,
 	after = function()
 		H.shellBeat()
 	end }
-local REPLY = 32 * 1024 -- the longest answer a request sends (sidebar/window.luau's bound)
+local REPLY = 32 * 1024 -- the longest answer a request sends
 
 local function cap(s: any, n: number?): string?
 	if type(s) ~= "string" then
@@ -138,35 +132,6 @@ local function settingsOf(): any
 	return { page = prefs.page, busy = prefs.busy == true, error = cap(prefs.error, LINE), lead = cap(prefs.lead, LINE), disabled = cap(prefs.disabled, LINE), sections = sections }
 end
 
--- What a block keeps across a reload or a Tern restart (its `save`): its drafts (not one being sent: it may go out
--- before the reload ends) with their cursors and the questions they're bound to, its scope, view and selection.
-function H.saveOf(state: any): any
-	local drafts, cursors, askAt = {}, {}, {}
-	for key, d in state.drafts do
-		if d ~= "" and not state.sending[key] then
-			drafts[key], cursors[key], askAt[key] = d, state.cursors[key], state.askAt[key]
-		end
-	end
-	return { drafts = drafts, cursors = cursors, askAt = askAt, scope = state.scope, view = state.view, sel = state.sel }
-end
-
--- The legacy dashboard's navigation and drafts, for the preview to start from while it keeps none of its own: an open
--- block's save (the first one's), each draft at most REPLY bytes and LIST of them.
-local function legacyOf(): any
-	for _, state in blocks do
-		local s = H.saveOf(state)
-		local drafts, n = {}, 0
-		for key, d in s.drafts do
-			if #d <= REPLY and n < LIST then
-				drafts[key], n = d, n + 1
-			end
-		end
-		s.drafts = drafts
-		return s
-	end
-	return nil
-end
-
 function H.shellWork(): any
 	local busy, failed, all, setups, syncing, syncFailed = {}, {}, nil, {}, {}, {}
 	for _, state in blocks do
@@ -223,10 +188,10 @@ function H.shellWork(): any
 		preview = p and { dir = p.dir, slots = p.slots, key = p.key, busy = p.busy == true, error = cap(p.error), plan = planOf(p.plan) },
 		adding = adding and { busy = adding.busy == true, items = items, error = cap(adding.error, LINE) },
 		added = added and { busy = added.busy == true, path = added.path, dir = added.dir, name = cap(added.name), warning = cap(added.warning, LINE), kata = cap(added.kata), already = added.already == true, error = cap(added.error, LINE) },
-		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf(), needs = needs, legacy = legacyOf() }
+		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf(), needs = needs }
 end
 
--- A poll started after `at` answered: the rows the preview's answers hid show again if they still wait (as a block's do),
+-- A poll started after `at` answered: the rows the Needs you answers hid show again if they still wait (as a block's do),
 -- and what's kept for a row no longer listed goes.
 function H.shellSettle(at: number)
 	inbox.data = H.latest.data
@@ -294,7 +259,7 @@ local function needAction(state: any, cx: BlockCx, req: any)
 	inbox.data = state.data
 	local why = needRefusal(req)
 	if why then
-		cx:toast("info", why, "The dashboard preview shows what Roundhouse lists now")
+		cx:toast("info", why, "The dashboard shows what Roundhouse lists now")
 		return
 	end
 	local key, op = req.id, req.op
@@ -357,7 +322,7 @@ end
 -- ── project management (proj) ───────────────────────────────────────────────────────────────────────────────────────
 
 local function said(cx: BlockCx, text: string)
-	cx:toast("info", text, "The dashboard preview shows what Roundhouse offers now")
+	cx:toast("info", text, "The dashboard shows what Roundhouse offers now")
 end
 
 local function projAction(state: any, cx: BlockCx, req: any)
@@ -385,7 +350,7 @@ local function projAction(state: any, cx: BlockCx, req: any)
 		end
 	elseif op == "setup" and s and s.setup and type(req.check) == "string" and H.trim(req.check) ~= "" then
 		local bound = s.setup.bound == true
-		H.setup(state, cx, { dir = s.dir, text = req.check, project = if not bound and type(req.project) == "string" then req.project else "", bound = bound, shell = true })
+		H.setup(state, s.dir, { text = req.check, project = if not bound and type(req.project) == "string" then req.project else "", bound = bound })
 	elseif op == "setup-done" and s then
 		for _, st in blocks do
 			if not (st.setups[s.dir] and st.setups[s.dir].busy) then
@@ -393,10 +358,10 @@ local function projAction(state: any, cx: BlockCx, req: any)
 			end
 		end
 	elseif op == "remove" and s and s.listed then
-		local why = H.remove(cx, s.dir, true)
+		local why = H.remove(s.dir)
 		ops["remove " .. s.dir] = if why then { error = cap(why, LINE) } else nil
 	elseif op == "sync" and s and s.sync then
-		H.sync(state, cx, s.dir, true)
+		H.sync(state, s.dir)
 	elseif op == "move" and s and s.listed and (req.by == 1 or req.by == -1) then
 		local ok, list = pcall(tern.kv.get, H.PROJECTS)
 		local at = nil
@@ -536,7 +501,7 @@ local function prefAction(state: any, cx: BlockCx, req: any)
 			st.drafts[need] = d
 		end
 		if c.act == "restart" then
-			H.press(state, cx, dir :: string, "restart")
+			H.control(state, cx, dir :: string, "restart")
 		elseif c.act == "restart-all" then
 			H.allAction(state, cx, "restart")
 		elseif c.act == "task-run" and type(r.task) == "string" then
@@ -552,7 +517,7 @@ end
 
 function H.shellAction(state: any, cx: BlockCx, req: any)
 	if not state.data then
-		state.pendingShell = req
+		cx:toast("info", "Roundhouse hasn't answered yet", "Try again in a moment")
 		return
 	end
 	local kind, dir, act = req.kind, req.dir, req.act
@@ -574,20 +539,19 @@ function H.shellAction(state: any, cx: BlockCx, req: any)
 		elseif H.choice(s, act) then
 			H.control(state, cx, s.dir, act)
 		else
-			no() -- Stop itself: the shell sends the choice it asked for
+			no() -- Stop itself: the dashboard sends the choice it asked for
 		end
 	elseif kind == "all" and type(act) == "string" then
-		if act == "stop" or act == "stop-now" then
-			state.confirm = { all = true, act = act } -- the shell asked, as Stop all's modal does
-		end
 		H.allAction(state, cx, act)
 	elseif (kind == "start" or kind == "retry-start") and s then
 		local n = if kind == "start" then count(req.slots) else H.slotsOf(s.dir)
 		if not (n and offers(s, kind)) then
 			no()
-		else
+		elseif kind == "start" then
 			state.starts[s.dir] = { slots = n }
 			H.start(state, cx, s.dir)
+		else
+			H.retryStart(state, cx, s.dir)
 		end
 	elseif kind == "slots" and s then
 		local n = count(req.slots)
@@ -609,5 +573,4 @@ function H.shellAction(state: any, cx: BlockCx, req: any)
 		no() -- a project no longer listed, or a request of no known kind
 	end
 	H.shellBeat()
-	cx:render()
 end

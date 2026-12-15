@@ -1,8 +1,8 @@
 --!strict
 -- The dashboard preview's Sessions tab: a project's sessions as cards, its Recent ones a page at a time, and the session
 -- inspector (session-sheet.luau) beside the selected one, drawn with tern.kit into the tab's body. What it draws is the
--- model's `sessions` (sidebar/window.luau: { dir, view (the project's sessions file: towerView's shellSessions entry),
--- acts (what the window half runs for each row) }); what it sends is data the window half checks: session-act
+-- model's `sessions` (host/dashboard.luau: { dir, view (the project's sessions file: towerView's shellSessions entry),
+-- acts (what the host half runs for each row) }); what it sends is data the host half checks: session-act
 -- "<dir>\n<id>\n<act>" (e Evidence, t Show tab, and the inspector's) and the inspector's answer.
 -- Cards, each keyed by its row's id so a card keeps its place and focus when the list reorders: running sessions, a
 -- placeholder per idle slot, checks and waits for verification, blocked runs and merging issues (towerView's rows, in its
@@ -34,7 +34,7 @@ function Sessions.ui(dir: string): any
 	return u
 end
 
--- Forgets every project's state: the preview went.
+-- Forgets every project's state: the pane went.
 function Sessions.reset()
 	table.clear(uis)
 end
@@ -135,8 +135,15 @@ local function card(parent: any, r: any, selected: boolean, on: any): any
 	return el
 end
 
+-- What the dashboard's palette can do on the selected session now, as drawn last: act id -> { event, value } to send.
+local cur: { [string]: { string } } = {}
+function Sessions.acts(): { [string]: { string } }
+	return cur
+end
+
 -- c: { sessions (the model's), send (ui, key, ev, value), render (ui) }.
 function Sessions.draw(parent: any, c: any)
+	cur = {}
 	local m = c.sessions
 	local view = m and m.view
 	if not view then
@@ -309,6 +316,13 @@ function Sessions.draw(parent: any, c: any)
 	-- the inspector of the selected session
 	local p = picked(view, u.sel)
 	if p then
+		local t, base = (view.targets or {})[p.row.id], `{dir}\n{p.row.id}\n`
+		if t and not p.recent and type(t.pane) == "number" then
+			cur["show-tab"] = { "session-act", base .. "show-tab" }
+		end
+		if t and t.hasEvidence then
+			cur.evidence = { "session-act", base .. "evidence" }
+		end
 		local function back(ui: PaneUI)
 			u.open = false
 			c.render(ui)
