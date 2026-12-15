@@ -32,27 +32,29 @@
 .rhs-notice {
 	padding: 6px 10px 2px;
 }
-/* a kind's or state's badge in its tone (towerView's tones) */
-.badge[data-tone] {
+/* a kind's or state's badge, or the panel row's icon, in its tone (towerView's tones) */
+:is(.badge, .rhs-ico)[data-tone] {
 	color: var(--rhs-tone);
+}
+.badge[data-tone] {
 	background: color-mix(in srgb, var(--rhs-tone) 14%, transparent);
 }
-.badge[data-tone="success"] {
+:is(.badge, .rhs-ico)[data-tone="success"] {
 	--rhs-tone: var(--sf-c-success, currentColor);
 }
-.badge:is([data-tone="warning"], [data-tone="pending"]) {
+:is(.badge, .rhs-ico):is([data-tone="warning"], [data-tone="pending"]) {
 	--rhs-tone: var(--sf-c-warning, currentColor);
 }
-.badge[data-tone="error"] {
+:is(.badge, .rhs-ico)[data-tone="error"] {
 	--rhs-tone: var(--sf-c-error, currentColor);
 }
-.badge[data-tone="info"] {
+:is(.badge, .rhs-ico)[data-tone="info"] {
 	--rhs-tone: var(--sf-c-info, currentColor);
 }
-.badge[data-tone="accent"] {
+:is(.badge, .rhs-ico)[data-tone="accent"] {
 	--rhs-tone: var(--sf-c-accent, currentColor);
 }
-.badge[data-tone="muted"] {
+:is(.badge, .rhs-ico)[data-tone="muted"] {
 	--rhs-tone: var(--sf-c-muted, currentColor);
 }
 .rhs-body {
@@ -115,8 +117,22 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.rhs-line > .badge {
+.rhs-line > :is(.badge, .rhs-ico) {
 	flex: none;
+}
+/* line 2: the id, then the why or role, which takes the rest of the width and is cut with an ellipsis */
+.rhs-meta {
+	display: flex;
+	gap: 6px;
+}
+.rhs-meta > * {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhs-why {
+	min-width: 0;
+	flex: 1;
 }
 .rhs-label {
 	min-width: 0;

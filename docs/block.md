@@ -124,10 +124,8 @@ The Roundhouse sidebar is a second package in the same repository, installed on 
 
 It shows, with the dashboard closed or open:
 
-- how many loops run, the busy/slots across them and how many things need you
-- **Needs you**: each item's kind (`question`, `agent asks`, `approval`, …), its issue id and title, its project and why
-- **Sessions**: each running session's state, issue id and title, its project and role
-- **Projects**: each listed project's name, busy/slots and loop state, and how many of its items need you
+- one section per project that has something to show (a project with no running session and nothing needing you isn't listed, loop running or not), titled with the project's name and its row count, in the order the dashboard lists projects
+- in each section, first what needs you, then its running sessions. A row is two lines: a small icon, toned like the state, then the title, which takes the rest of the width (cut with `…`); and, muted, the issue id then why it needs you (an item) or its role (a session). The icon says the item's kind (`question`, `agent asks`, `approval`, …) or the session's state (`working`, `asks you`, …); the word itself is in the row's tooltip and its accessible name
 
 Each list shows its first 20 rows and says how many more the dashboard has. A click (or ↵ or Space) on a session, or on an agent waiting in its tab, shows that tab, switching Tern session if needed; the button at its right opens the dashboard on it instead. A question, a proposal or a blocked run opens the dashboard's Needs you with that item selected, and a project opens its page; with no dashboard open, one opens. **Dashboard** opens its Overview. ↑ and ↓ move between rows, Home and End to the first and last.
 

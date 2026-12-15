@@ -88,11 +88,11 @@ case("the sidebar groups Needs you items and running sessions under their projec
 		table.insert(list, r.text)
 	end
 	same(list, {
-		"agent asks a1 Parse the config Proceed with the rename?",
-		"asks you a1 Parse the config generator",
-		"working a2 Check the parser generator",
-		"question q1 Name the parser Which name for q1?",
-	}, "alpha's needs then its sessions, then beta's")
+		"Parse the config a1 Proceed with the rename?",
+		"Parse the config a1 generator",
+		"Check the parser a2 generator",
+		"Name the parser q1 Which name for q1?",
+	}, "alpha's needs then its sessions, then beta's: title, then id and why or role")
 	local at = { string.find(text, "alpha", 1, true), string.find(text, "beta", 1, true) }
 	yes(at[1] and at[2] and at[1] < at[2], "one section per project, in the summary's project order")
 	has(text, "alpha 3", "its section's count")
@@ -106,6 +106,25 @@ case("the sidebar groups Needs you items and running sessions under their projec
 	lacks(text, "more in the dashboard", "lists that fit")
 end, SIDEBAR)
 
+case("a row is two lines: a toned status icon then the title, then the id and the role or why; the state or kind word is in its tooltip and aria-label, not its text", function(w)
+	local m = scene(w, "side")
+	local function parts(want: string): (any, any)
+		local node = m.node(row(m, want))
+		return node.children[1], node.children[2]
+	end
+	local line, meta = parts("a2 generator")
+	same({ #line.children, line.children[1].icon, line.children[1].attrs["data-tone"], line.children[2].text }, { 2, "play", "success", "Check the parser" }, "a working session: icon, tone, title")
+	same({ meta.children[1].text, meta.children[2].text }, { "a2", "generator" }, "line 2: id, role")
+	eq(m.node(row(m, "a2 generator")).attrs.title, "working · generator", "the tooltip names the state")
+	eq(m.node(row(m, "a2 generator")).attrs["aria-label"], "working, Check the parser, a2, generator", "the aria-label names it too")
+	line, meta = parts("a1 Proceed")
+	same({ line.children[1].icon, line.children[1].attrs["data-tone"], line.children[2].text }, { "message", "warning", "Parse the config" }, "an agent's question: its kind's icon")
+	same({ meta.children[1].text, meta.children[2].text }, { "a1", "Proceed with the rename?" }, "line 2: id, why")
+	eq(m.node(row(m, "a1 Proceed")).attrs["aria-label"], "agent asks, Parse the config, a1, Proceed with the rename?", "the kind in the aria-label")
+	lacks(m.text(), "working", "no state word drawn")
+	lacks(m.text(), "agent asks", "no kind word drawn")
+end, SIDEBAR)
+
 case("a project with no session and nothing needing you has no section, even with its loop running", function(w)
 	local m = scene(w, "side-idle")
 	lacks(m.text(), "alpha", "the running project with no rows is not shown")
@@ -117,7 +136,7 @@ case("a list longer than the summary keeps says how many more the dashboard has"
 	local m = scene(w, "side-many")
 	local needs = 0
 	for _, r in rows(m) do
-		needs += if string.find(r.text, "^question") then 1 else 0
+		needs += if string.find(r.text, "^Waiting") then 1 else 0
 	end
 	eq(needs, 20, "Needs you rows drawn")
 	has(m.text(), "5 more in the dashboard", "the left-out count")
@@ -233,16 +252,16 @@ case("a waiting agent's row shows its tab, switching Tern session; its dashboard
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "loops", current = false, tabs = { 3 } } }
 	w.tabOf[7] = 3
 	local m = scene(w, "side")
-	m.click(row(m, "agent asks a1"))
+	m.click(row(m, "a1 Proceed"))
 	eq(w.focused, 7, "the agent's pane focused")
 	yes(w.sessionList[2].current, "its Tern session shown")
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	-- no dashboard open: one opens with the item as its argument
-	m.click(dash(m, "agent asks a1"))
+	m.click(dash(m, "a1 Proceed"))
 	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "item", "run r1" }, how = "beside" }, "the dashboard opened on the item")
 	-- one open: it's shown and told
 	w.panes, w.tabOf[5] = { 5 }, 1
-	m.click(dash(m, "working a2"))
+	m.click(dash(m, "a2 generator"))
 	eq(#w.newBlocks, 1, "no second dashboard")
 	eq(w.focused, 5, "the dashboard shown")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "item", value = "run r2" } }, "the dashboard told the item")
@@ -250,10 +269,10 @@ end, SIDEBAR)
 
 case("a question opens the dashboard on it, open or not", function(w)
 	local m = scene(w, "side")
-	m.click(row(m, "question q1"))
+	m.click(row(m, "q1 Which"))
 	same(w.newBlocks[1].args, { "item", "ask /r/beta#q1" }, "a closed dashboard opened on the question")
 	w.panes, w.tabOf[5] = { 5 }, 1
-	m.click(row(m, "question q1"))
+	m.click(row(m, "q1 Which"))
 	same(w.events[#w.events].ev, { ev = "action", act = "item", value = "ask /r/beta#q1" }, "an open dashboard told the question")
 	lacks(m.text(), "Dashboard", "the panel has no Dashboard button")
 	eq(#w.newBlocks, 1, "no dashboard opened while one is open")
@@ -261,17 +280,17 @@ end, SIDEBAR)
 
 case("a session whose tab is gone opens its dashboard selection; with no roundhouse loaded that says so", function(w)
 	local m = scene(w, "side")
-	m.click(row(m, "working a2")) -- w.tabOf has no pane 8
+	m.click(row(m, "a2 generator")) -- w.tabOf has no pane 8
 	same(w.newBlocks[1].args, { "item", "run r2" }, "the dashboard opened on the session")
 	w.noBlock = true
-	m.click(row(m, "working a2"))
+	m.click(row(m, "a2 generator"))
 	eq(w.toasts[#w.toasts].text, "Roundhouse is not loaded on this host", "the toast")
 end, SIDEBAR)
 
 case("a press on an item the summary no longer lists says so, opens nothing and redraws", function(w)
 	w.tabOf[7] = 3
 	local m = scene(w, "side")
-	local stale = row(m, "agent asks a1")
+	local stale = row(m, "a1 Proceed")
 	write(w, "side-empty") -- written since the last read: the rows on screen are gone
 	m.click(stale)
 	eq(w.focused, nil, "no tab shown")
@@ -307,7 +326,7 @@ end, SIDEBAR)
 
 case("a redraw keeps a row's node and its place; a row gone takes its focus with it", function(w)
 	local m = scene(w, "side")
-	local key = row(m, "working a2")
+	local key = row(m, "a2 generator")
 	local node = m.node(key)
 	m.focus(key)
 	write(w, "side-down")
@@ -365,7 +384,7 @@ case("what the host half writes is what the sidebar draws", function(w)
 	side.kv.set("shown", true)
 	side.load("window")
 	side.flush()
-	has(side.mounts.roundhouse.text(), "agent asks a1 Parse the config", "the sidebar")
+	has(side.mounts.roundhouse.text(), "Parse the config a1 Proceed", "the sidebar")
 end)
 
 case("the dashboard opened with an item selects it once the answer is in: a waiting agent in Needs you, a session in its project's Sessions", function(w)

@@ -9,8 +9,9 @@
 --   totals (loops running, busy/slots, how many need you), the tower's own freshness when it isn't "updated just now",
 --   and Dashboard. The panel has instead one warning line above the rows while the summary is stale (its age), the
 --   tower's own outage or staleness line when it reports one, and, with no summary, the "isn't connected" empty state.
--- - Then, with a summary: in the panel, one section per project that has rows (its scope label and count), its Needs you
---   items (each item's kind, issue id, title and why) then its running sessions (issue id, title and role); a project
+-- - Then, with a summary: in the panel, one section per project that has rows (its scope label and count), its Needs
+--   you items then its running sessions, each row two lines: a status icon (its kind's or state's, toned; the word is in
+--   the tooltip and aria-label) and the title, then, muted, the issue id and the why (items) or role (sessions); a project
 --   with neither isn't shown. The status bar popover keeps flat Needs you (each item's kind, issue id and title, its project and
 --   why), Sessions (issue id and title, project, role and state) and Projects (each one's name, busy/slots · state and its
 --   needs-you count). Each list's left-out rows are "N more in the dashboard". An item with a tab
@@ -49,9 +50,33 @@ local function claim(ui: PaneUI)
 	claimed, wanted = wanted, {}
 end
 
+local function join(parts: { string? }, sep: string?): string
+	local out = {}
+	for _, p in parts do
+		if p and p ~= "" then
+			table.insert(out, p)
+		end
+	end
+	return table.concat(out, sep or " · ")
+end
+
+-- One icon per session state and per Needs you kind (names Tern's icons already have); a state with no icon of its own
+-- takes its tone's. The word itself stays in the row's tooltip and aria-label.
+local KIND_ICON = { question = "help", proposal = "file-code", ["agent asks"] = "message", approval = "shield-alert", waiting = "app-window", alert = "warn", blocked = "lock", unknown = "slash-circle" }
+local STATE_ICON = { working = "play", idle = "pause", ["asks you"] = "message", ["wants approval"] = "shield-alert", ["needs you"] = "app-window", ["looks stuck"] = "warn", ["provider failing"] = "warn", retrying = "repeat", ["usage limit"] = "clock", ["waiting for verification"] = "clock", checking = "check" }
+local TONE_ICON = { success = "play", error = "x-circle", warning = "warn", info = "clock", muted = "pause" }
+
+-- A row's icon part: the state's word may end in " (stale)" or " (partial)".
+local function stateIcon(word: string, tone: string): { any }
+	return { STATE_ICON[string.match(word, "^(.-) %(") or word] or TONE_ICON[tone] or "info", "icon", tone, word }
+end
+
 -- A row: a button that sends `open <target>`; its first line `head` parts, its second `sub` (muted). dash: the item's
--- id when it has a tab (its row's button shows the tab, a second one its dashboard selection).
-local function row(list: any, key: string, target: string, head: { { any } }, sub: string, dash: string?, controls: { any }?, dir: string?)
+-- id when it has a tab (its row's button shows the tab, a second one its dashboard selection). A head that starts with an
+-- icon part ({ name, "icon", tone, word }) is the panel's two-line row: line 1 the icon and the title, line 2 `id` then
+-- `sub`; the word is in its tooltip and aria-label.
+local function row(list: any, key: string, target: string, head: { { any } }, sub: string, dash: string?, controls: { any }?, dir: string?, id: string?)
+	local ico = if head[1][2] == "icon" then head[1] else nil
 	local r = kit.el(list, key, "div", { class = "rhs-row", on = {
 		shortcut = function(ui: PaneUI, ev: PaneEvent)
 			ui.send(ev.key, "open", ev.value)
@@ -63,7 +88,8 @@ local function row(list: any, key: string, target: string, head: { { any } }, su
 	local b = kit.el(r, "go", "button", {
 		class = "rhs-go",
 		type = "button",
-		title = sub,
+		title = if ico then join({ ico[4], sub }) else sub,
+		["aria-label"] = if ico then join({ ico[4], head[2][1], id, sub }, ", ") else nil,
 		on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				ui.send(ev.key, "open", target)
@@ -78,11 +104,21 @@ local function row(list: any, key: string, target: string, head: { { any } }, su
 	for i, p in head do
 		if p[2] == "badge" then
 			kit.badge(line, i, p[1], p[3])
+		elseif p[2] == "icon" then
+			kit.el(line, i, "span", { class = "rhs-ico", icon = p[1], ["data-tone"] = p[3], ["aria-hidden"] = "true" })
 		else
 			kit.el(line, i, "span", { class = p[2], text = p[1] })
 		end
 	end
-	kit.el(b, "sub", "span", { class = "rhs-sub", text = sub })
+	if ico then
+		local meta = kit.el(b, "sub", "span", { class = "rhs-sub rhs-meta" })
+		if id then
+			kit.el(meta, "id", "span", { class = "rhs-id", text = id })
+		end
+		kit.el(meta, "why", "span", { class = "rhs-why", text = sub })
+	else
+		kit.el(b, "sub", "span", { class = "rhs-sub", text = sub })
+	end
 	if dash then
 		kit.button(r, "dash", {
 			class = "rhs-dash",
@@ -119,16 +155,6 @@ local function section(root: any, key: string, title: string, count: number, mor
 	if more > 0 then
 		kit.el(box, "more", "div", { class = "rhs-more", text = `{more} more in the dashboard` })
 	end
-end
-
-local function join(parts: { string? }): string
-	local out = {}
-	for _, p in parts do
-		if p and p ~= "" then
-			table.insert(out, p)
-		end
-	end
-	return table.concat(out, " · ")
 end
 
 local function plural(n: number, one: string, many: string?): string
@@ -202,15 +228,10 @@ local function draw(root0: any, model: any)
 		for _, g in s.groups do
 			section(body, g.dir, g.name, #g.needs + #g.sessions + g.more, g.more, function(list)
 				for _, x in g.needs do
-					local head = { { x.kind, "badge", x.tone } }
-					if x.issue then
-						table.insert(head, { x.issue, "rhs-id" })
-					end
-					table.insert(head, { x.title, "rhs-label" })
-					row(list, "need " .. x.id, "item " .. x.id, head, x.why or "", if x.pane then x.id else nil)
+					row(list, "need " .. x.id, "item " .. x.id, { { KIND_ICON[x.kind] or "info", "icon", x.tone, x.kind }, { x.title, "rhs-label" } }, x.why or "", if x.pane then x.id else nil, nil, nil, x.issue)
 				end
 				for _, x in g.sessions do
-					row(list, "session " .. x.id, "item " .. x.id, { { x.state, "badge", x.tone }, { x.issue, "rhs-id" }, { x.title, "rhs-label" } }, x.role or "", x.id)
+					row(list, "session " .. x.id, "item " .. x.id, { stateIcon(x.state, x.tone), { x.title, "rhs-label" } }, x.role or "", x.id, nil, nil, x.issue)
 				end
 			end)
 		end

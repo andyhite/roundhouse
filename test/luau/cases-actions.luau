@@ -293,7 +293,7 @@ case("a sidebar row's actions are in the palette, with their keys, only while fo
 	local m = sidebar(w)
 	same(labels(m), {}, "focus outside the sidebar")
 	eq(m.press("t"), false, "t outside the sidebar")
-	local agent = rowKey(m, "agent asks a1")
+	local agent = rowKey(m, "a1 Proceed")
 	m.focus(agent)
 	same(labels(m), { "Roundhouse: Show in the dashboard (d)", "Roundhouse: Show tab (t)" }, "an item with a tab")
 	m.choose("Show tab")
@@ -304,7 +304,7 @@ case("a sidebar row's actions are in the palette, with their keys, only while fo
 	eq(#m.sent, sent + 1, "t: once")
 	m.choose("Show in the dashboard")
 	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "item", "run r1" }, how = "beside" }, "its dashboard selection")
-	m.focus(rowKey(m, "question q1"))
+	m.focus(rowKey(m, "q1 Which"))
 	same(labels(m), { "Roundhouse: Show in the dashboard (d)" }, "an item with no tab")
 	eq(m.press("t"), false, "no t there")
 	-- projects are listed by the status bar's popover, not the panel

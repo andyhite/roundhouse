@@ -335,6 +335,11 @@ test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, st
 		const box = sidebar(), rows = ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes;
 		if (rows.length < 2) seen.push(`${width}: ${rows.length} rows`);
 		for (const b of [...rows, ...ctl("tree", "[data-ui='sidebar'] .rhs-line > *").nodes]) if (!inside(b.rect, box.rect)) seen.push(`${width}: ${b.text} at ${b.rect} outside the sidebar ${box.rect}`);
+		// line 1 is the status icon and the title, which takes the rest of the width: readable, not squeezed out by a badge and id
+		const titles = ctl("tree", "[data-ui='sidebar'] .rhs-line > .rhs-label").nodes, icons = ctl("tree", "[data-ui='sidebar'] .rhs-line > .rhs-ico").nodes;
+		if (titles.length !== rows.length || icons.length !== rows.length) seen.push(`${width}: ${titles.length} titles and ${icons.length} icons for ${rows.length} rows`);
+		for (const t of titles) if (t.rect[2] < 100) seen.push(`${width}: the title ${t.text} is only ${t.rect[2]} px wide`);
+		for (const i of icons) if (i.rect[2] < 6) seen.push(`${width}: an icon ${i.rect[2]} px wide`);
 		shot(`sidebar-${width}`);
 	}
 	expect(seen).toEqual([]);
