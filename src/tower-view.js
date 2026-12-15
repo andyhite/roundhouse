@@ -1161,10 +1161,11 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
 			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x), issues: issuesKey(s.dir) })),
 		needs: sideNeeds.map((n) => ({ ...n, project: labelOf(sections.find((s) => s.dir === n.dir)) })) });
-	// each listed project's Issues tab for the preview's native tree (shellIssuesOf), by its file's key
+	// each listed project's Issues and Sessions tabs for the preview's native pages (shellIssuesOf, shellSessionsOf), by its files' key
 	const shellIssues = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellIssuesOf(issueViews[s.dir])]));
+	const shellSessions = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellSessionsOf(scoped[s.dir], own(dock, s.dir), targets)]));
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, find };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, shellSessions, find };
 }
 
 // What the window's Roundhouse: Find… picks from (towerView's find, kv tower's): every listed project in the block's
@@ -1223,7 +1224,7 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // pane }), more (sessions left out), waiting (its sessions whose agent waits for input), update (an installed update waits
 // for its Restart), collapsed (its card folds to its head: no loop and no session), live (the section's: { slots, paused,
 // key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }),
-// issues (its Issues file's key: shellIssuesOf) }], all (the head's all-actions, as counts: { start, stop, restart: { label,
+// issues (its Issues and Sessions files' key: shellIssuesOf, shellSessionsOf) }], all (the head's all-actions, as counts: { start, stop, restart: { label,
 // count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update: { text, sub, label,
 // count } or null }) and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
@@ -1284,6 +1285,42 @@ function shellIssuesOf(view) {
 	};
 	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);
 	while (n > 0 && Buffer.byteLength(JSON.stringify(out)) > ISSUE_BYTES) out = keep(n = Math.floor(n * 0.9));
+	return out;
+}
+
+// A listed project's Sessions tab as the dashboard preview's native page and session inspector draw it
+// (sidebar/sessions.luau, sidebar/session-sheet.luau), written as sessions-<key>.json beside shell.json (key: issuesKey of
+// its dir, shell.projects[].issues). rows: its Sessions rows in order (running sessions, a card per idle slot, checks and
+// waits for verification, blocked runs, merging issues), each { id, disabled (why nothing acts on it, else absent), agent,
+// cols } as the block's cards draw them; held: the issues clash detection holds back, one line, else null; recent: { size
+// (a page), rows (its finished sessions, newest first, as rows), more (left out) }; targets: by row id, what its inspector
+// shows and acts on ({ issue, pane (its tab, else null), hasEvidence, evidence (the folder), input ({ kind: ask | approval
+// | unknown, run, ask } while its agent waits, else null), asked (what a waiting agent asked), alert, reason, clear (a
+// blocked run's steps), report (a failed, blocked or tab-closed run's diagnostic report, whole: what Copy copies), detail
+// (towerView's: head, meta, sub, tone, facts, stage, lifecycle, trace, live, history) }). Each text its first SESSION_TEXT
+// characters (ids, paths and the report whole); a file over SESSION_BYTES of JSON drops recent rows (and their targets)
+// from the end, counted in recent.more. The window half reads a file at most SESSION_READ bytes.
+export const SESSION_BYTES = 192 * 1024, SESSION_READ = 768 * 1024;
+const SESSION_TEXT = 1000;
+const SESSION_WHOLE = new Set(["id", "dir", "evidence", "report", "run", "ask"]);
+const sessionCap = (v, key) => (typeof v === "string" ? (SESSION_WHOLE.has(key) || v.length <= SESSION_TEXT ? v : `${v.slice(0, SESSION_TEXT - 1)}…`)
+	: Array.isArray(v) ? v.map((x) => sessionCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, sessionCap(x, k)])) : v ?? null);
+function shellSessionsOf(scoped, recent, targets) {
+	const row = ({ id, disabled, agent, cols }) => ({ id, ...(disabled ? { disabled } : {}), agent, cols });
+	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, report, detail }) => ({ issue: id, pane, hasEvidence, evidence, input, asked, alert, reason, clear,
+		report: report ?? null, detail: { head: detail.head, meta: detail.meta, sub: detail.sub, tone: detail.tone, facts: detail.facts, stage: detail.stage, lifecycle: detail.lifecycle,
+			trace: detail.trace ?? [], live: detail.live ?? [], history: detail.history ?? [] } });
+	const rows = scoped.rows.map(row), done = recent.map(row);
+	const out = sessionCap({ rows, held: scoped.held ?? null, recent: { size: DOCK_PAGE, rows: done, more: 0 },
+		targets: Object.fromEntries([...rows, ...done].filter((r) => targets[r.id]).map((r) => [r.id, target(targets[r.id])])) });
+	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
+	let over = bytes(out) - SESSION_BYTES;
+	while (over > 0 && out.recent.rows.length) {
+		const r = out.recent.rows.pop();
+		over -= bytes(r) + (out.targets[r.id] ? bytes(out.targets[r.id]) + r.id.length + 4 : 0);
+		delete out.targets[r.id];
+		out.recent.more++;
+	}
 	return out;
 }
 

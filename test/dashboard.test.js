@@ -4,7 +4,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, SESSION_BYTES, SESSION_READ, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { fixtures as sessionFixtures } from "./luau/cases-dashboard-sessions.fixtures.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const root = join(import.meta.dir, "..");
@@ -121,10 +122,47 @@ test("shellIssues: a large project keeps its first rows in the tree's order with
 	for (const c of f.board) for (const k of c.cards) expect(k.at).toBeLessThanOrEqual(f.rows.length);
 });
 
+test("shellSessions: each listed project's Sessions tab by its file's key: every kind of row in order, the held line, Recent newest first, and each row's inspector target", () => {
+	const f = sessionFixtures(), key = issuesKey("/r/alpha");
+	const s = JSON.parse(f.ses).files[key];
+	expect(s.rows.map((r) => [r.id, r.disabled ? "disabled" : "", r.cols.state?.text ?? null])).toEqual([
+		["run r1", "", "asks you"], ["run r2", "", null], ["idle /r/alpha 1", "disabled", null], ["run r3", "", "blocked"], ["merging /r/alpha m1", "disabled", "waiting for review"]]);
+	expect(s.held).toBe("1 held back: a4 waits for a1 (both touch the parser)");
+	expect(s.recent).toMatchObject({ size: 20, more: 0 });
+	expect(s.recent.rows.map((r) => r.id).slice(0, 2)).toEqual(["done f0", "done f1"]);
+	expect(s.recent.rows).toHaveLength(25);
+	for (const r of [...s.rows, ...s.recent.rows]) expect(Object.keys(r).filter((k) => k === "cells" || k === "menu")).toEqual([]);
+	// what each inspector acts on: the live question, the tab, a blocked run's steps, a failed run's report, the evidence
+	expect(s.targets["run r1"]).toMatchObject({ issue: "a1", pane: 11, input: { kind: "ask", run: "r1", ask: "call-1" }, asked: "Which config format?", report: null });
+	expect(s.targets["run r1"].detail.facts.find((x) => x[0] === "Model")[1][0].t).toContain("→ gpt-6-astra");
+	expect(s.targets["run r2"].detail.trace.map((l) => l.status)).toEqual(["error", "done", "running"]);
+	expect(s.targets["run r2"].detail.live.map((p) => p.title)).toEqual(["Context", "Subagents"]);
+	expect(s.targets["run r3"].clear.steps.length).toBeGreaterThan(0);
+	expect(s.targets["done f0"].report).toContain("Outcome: tab closed");
+	expect(s.targets["done f1"]).toMatchObject({ hasEvidence: true, evidence: "/r/alpha/.worktrees/z1/.evidence/z1" });
+	expect(s.targets["idle /r/alpha 1"]).toBeUndefined();
+	// nothing known reads unknown, never 0
+	const b = JSON.parse(f.ses).files[issuesKey("/r/beta")];
+	expect(b.rows[0].agent.stats).toEqual({});
+	expect(b.targets["run b1"].detail.facts.filter((x) => ["Model", "Cost", "Started"].includes(x[0])).map((x) => x[1][0].t)).toEqual(["unknown", "unknown", "unknown"]);
+});
+
+test("shellSessions: a project with many long finished sessions stays within SESSION_BYTES, dropping Recent from its oldest, each left out counted", () => {
+	const s = JSON.parse(sessionFixtures()["ses-big"]).files[issuesKey("/r/alpha")];
+	const bytes = Buffer.byteLength(JSON.stringify(s));
+	expect(bytes).toBeLessThanOrEqual(SESSION_BYTES);
+	expect(bytes * 3).toBeLessThanOrEqual(SESSION_READ);
+	expect(s.recent.more).toBeGreaterThan(0);
+	expect(s.recent.rows.length + s.recent.more).toBe(100); // towerView's dock: the latest 100 finished sessions
+	expect(s.rows).toHaveLength(5); // the running rows are never dropped
+	for (const r of s.recent.rows) expect(s.targets[r.id]).toBeDefined();
+	expect(Object.keys(s.targets)).toHaveLength(3 + s.recent.rows.length);
+});
+
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau"] });
+	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);

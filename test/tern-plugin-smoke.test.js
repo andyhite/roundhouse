@@ -867,9 +867,9 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 // ordinary width its rail beside the Overview, a card's head opening the project's page with its tabs; at a narrow one the
 // head's jump menu in the rail's place; each with its controls whole inside the preview and the preview inside the window
 // (a shot each): the all-actions, the card's loop controls, Stop's strip in place (Cancel sends nothing: the loop's
-// still there) and the Slots panel with its stepper; its Issues tab's tree and an issue's sheet (read through `roundhouse
-// issue` on the fake kata: beside the list at the ordinary width, in its place under Back at the narrow one); and Escape
-// dismissing it.
+// still there) and the Slots panel with its stepper; its Sessions tab's cards and a session's inspector, and its Issues
+// tab's tree and an issue's sheet (read through `roundhouse issue` on the fake kata), each beside its list at the ordinary
+// width and in its place under Back at the narrow one; and Escape dismissing it.
 test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and its issues and dismisses on Escape", async () => {
 	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
@@ -936,6 +936,24 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		ctl("wait", "300");
 		whole();
 		shot(`dashboard-${width}-project`);
+		// its Sessions tab: d1's card, then its inspector (beside the cards at the ordinary width, in their place under Back
+		// at the narrow one)
+		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(1)");
+		await until(`its Sessions tab at the ${width} width`, () => nodes(".rhx-card").some((n) => n.text.includes("Dashboard at work")), 20_000, { why: () => `; the tab: ${nodes(".rhd-tab-body")[0]?.text}` });
+		ctl("wait", "300");
+		whole();
+		for (const n of nodes(":is(.rhx-card, .rhx-pager .rhd-button)")) if (!inside(n.rect, nodes(".rhd")[0].rect)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview`);
+		shot(`dashboard-${width}-sessions`);
+		ctl("click", "[data-ui='dashboard'] .rhx-group .rhx-card:first-child");
+		await until(`d1's inspector at the ${width} width`, () => nodes(".rhi-sheet .rhx-facts").length > 0 && nodes(".rhi-sheet .rhx-trace").length > 0, 10_000, { why: () => `; the tab: ${nodes(".rhd-tab-body")[0]?.text}` });
+		ctl("wait", "300");
+		{
+			const b = nodes(".rhd")[0].rect;
+			for (const n of nodes(".rhi-sheet :is(button, .rhi-sheet-title, .rhx-facts)")) if (n.rect[0] < b[0] || n.rect[0] + n.rect[2] > b[0] + b[2]) seen.push(`${width}: ${n.text} at ${n.rect} past the preview's sides ${b}`);
+			if ((nodes(".rhx-list").length === 1) !== wide) seen.push(`${width}: the cards ${wide ? "missing beside" : "drawn under"} the inspector`);
+			if ((nodes(".rhi-back").length === 1) === wide) seen.push(`${width}: Back ${wide ? "drawn" : "missing"}`);
+		}
+		shot(`dashboard-${width}-session`);
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
 		await until(`its Needs you tab at the ${width} width`, () => (nodes(".rhd-tab-body")[0]?.text ?? "").includes("Name the shell"), 10_000);
 		shot(`dashboard-${width}-needs`);

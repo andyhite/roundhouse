@@ -2,8 +2,9 @@
 -- The `dashboard` UI entry: the native dashboard shell's preview, drawn with tern.kit's keyed view from what window.luau hands
 -- it (model: { rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
 -- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
--- handed over and not yet seen there), issues (on a project's Issues tab: { dir, view, detail }, issues.luau's), nav (the
--- saved navigation, at mount only) }). It reads nothing and runs nothing; what it sends is data window.luau checks:
+-- handed over and not yet seen there), issues (on a project's Issues tab: { dir, view, detail }, issues.luau's), sessions
+-- (on its Sessions tab: { dir, view, acts }, sessions.luau's), nav (the saved navigation, at mount only) }). It reads
+-- nothing and runs nothing; what it sends is data window.luau checks:
 -- - nav "<rail>\n<tab>\n<entry>": where it is now (the rail's share in basis points, the project page's tab, the entry:
 --   overview, needs or a project's dir), sent on each move, for window.luau to keep for the next mount (any window's);
 -- - open "<rev>\n<kind>\n<value>": a press on something Roundhouse lists (window.luau's openDash says what each opens);
@@ -13,7 +14,8 @@
 --   start: arg the slot count; retry-start; slots: arg a running loop's new count);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots, "" for none: an open Start or Slots panel's
 --   read-only preview, asked again on each step (a running loop's follows it: host/shell.luau).
--- - the Issues tab's and its issue sheet's (issues.luau, issue-sheet.luau: window.luau's issueEvent).
+-- - the Issues tab's and its issue sheet's (issues.luau, issue-sheet.luau: window.luau's issueEvent), and the Sessions
+--   tab's and its session inspector's (sessions.luau, session-sheet.luau: window.luau's sessionEvent).
 -- rev is the model's it was pressed on: window.luau refuses an open, retry or act from a model it has since replaced.
 -- What it draws: a head (Roundhouse, the freshness badge, the head's meta and its updated line, the narrow layout's jump
 -- menu and Dashboard), a banner for a stale or failing answer (with Retry), then the rail (Overview, Needs you and each
@@ -23,8 +25,9 @@
 -- failures by project with Dismiss, then a card per project: its fold toggle and head (name, state, needs, update; a
 -- press opens its page), then, unless folded (a card with no loop and no session starts folded), its facts (slots,
 -- main, queue, check, waiting, update), its controls and its running sessions); Needs you (every item); a project's (its
--- head with its controls, its tiles, then its tabs: Sessions and Needs you drawn here, Issues by issues.luau with the
--- issue sheet, Board and Feed each its count and a button opening it in the dashboard). No answer yet: an offline state with Retry; no project listed: an
+-- head with its controls, its tiles, then its tabs: Sessions by sessions.luau with the session inspector, Needs you drawn
+-- here, Issues by issues.luau with the issue sheet, Board and Feed each its count and a button opening it in the
+-- dashboard). No answer yet: an offline state with Retry; no project listed: an
 -- empty state. Below 640 px (a container query, dashboard.css) the rail and the divider give way to the head's jump menu.
 -- A project's controls are its towerView buttons: Start opens a panel (a slot stepper from the count its last start
 -- kept, Start loop, Cancel, and under them the read-only preview), Stop asks in a strip in place (its choices, Stop now
@@ -38,6 +41,7 @@
 -- [ and ] switch tabs from anywhere in the page. On mount, focus goes to the selected entry's rail button.
 local kit = tern.kit
 local Issues = require("issues")
+local Sessions = require("sessions")
 
 local view = kit.view()
 local model: any = nil
@@ -643,13 +647,13 @@ local function projectPage(page: any, p: any)
 		end
 	end
 	if nav.tab == "sessions" then
-		if #p.sessions == 0 then
-			kit.empty(body, "empty", {}, "Nothing is running", "Its running sessions show here.", "repeat")
-		else
-			section(body, "sessions", "Sessions", #p.sessions + p.more, p.more, function(list)
-				sessionRows(list, p.sessions)
-			end)
-		end
+		Sessions.draw(body, {
+			sessions = if model.sessions and model.sessions.dir == p.dir then model.sessions else nil,
+			send = function(ui: PaneUI, key: string, ev: string, value: string)
+				ui.send(key, ev, value)
+			end,
+			render = render,
+		})
 	elseif nav.tab == "needs" then
 		needsPage(body, mine, 0)
 	elseif nav.tab == "issues" then
@@ -885,5 +889,6 @@ return {
 		table.clear(starts)
 		table.clear(drafts)
 		table.clear(notes)
+		Sessions.reset()
 	end,
 }

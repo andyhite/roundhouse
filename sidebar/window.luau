@@ -44,7 +44,9 @@
 --   with it as its argument), which runs it as its own buttons do; the same one again while it's on its way is refused
 --   (asked). A preview ask goes to an open block only (a read-only dry run there); with none, the preview says so.
 --   Its Issues tab and issue sheet read the shown project's issues file and run `roundhouse issue` there (see "the
---   preview's Issues tab" below): the only processes this half starts, and only on what the tab shows or a press in it.
+--   preview's Issues tab" below); its Sessions tab and session inspector read the shown project's sessions file and run
+--   `tern close`, `roundhouse answer` or the evidence opener there on a press (see "the preview's Sessions tab"): the only
+--   processes this half starts, and only on what a tab shows or a press in it.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -336,18 +338,22 @@ local function projectIn(shell: any, dir: string): any
 	return nil
 end
 
--- dir's issues file as it is now (nil: none yet, torn or past the bound), and its project (nil: not listed).
-local function readIssues(shell: any, dir: string): (any, any)
+-- dir's `kind` file (issues or sessions) as it is now (nil: none yet, torn or past max), and its project (nil: not listed).
+local function readProjectFile(shell: any, dir: string, kind: string, max: number, field: string): (any, any)
 	local p = projectIn(shell, dir)
 	if not (p and type(p.issues) == "string" and string.match(p.issues, "^%x+$")) then
 		return nil, nil
 	end
-	local ok, text = pcall(tern.fs.read, `{DATA}/roundhouse/issues-{p.issues}.json`, ISSUE_READ)
+	local ok, text = pcall(tern.fs.read, `{DATA}/roundhouse/{kind}-{p.issues}.json`, max)
 	local okJson, v = false, nil
 	if ok then
 		okJson, v = pcall(tern.json.decode, text)
 	end
-	return if okJson and type(v) == "table" and type(v.rows) == "table" then v else nil, p
+	return if okJson and type(v) == "table" and type(v[field]) == "table" then v else nil, p
+end
+
+local function readIssues(shell: any, dir: string): (any, any)
+	return readProjectFile(shell, dir, "issues", ISSUE_READ, "rows")
 end
 
 local function rowOf(view: any, issue: string): any
@@ -440,7 +446,50 @@ local function issuesModel(shell: any): any
 	end
 	return m
 end
+-- ── the preview's Sessions tab and session inspector ─────────────────────────────────────────────────────────────────
+-- What the Sessions tab draws is its project's sessions-<key>.json (towerView's shellSessions, beside the issues file),
+-- read on the same timer only while the preview is on that tab, at most SESSION_READ bytes (a bigger or torn file reads as
+-- none). What it runs, each only on a press there and checked against that file as it is now (sessionEvent): `tern close
+-- <pane>` for a confirmed Stop session (as the block's), `roundhouse answer <run> --ask <ask> -m <text>` for a live answer
+-- (the block's command: it checks the question again), the evidence folder's opener, a session's tab shown, and the
+-- clipboard for a reviewed diagnostic report.
+local SESSION_READ = 768 * 1024 -- towerView's SESSION_READ
+-- what this half runs for a session, by dir .. "\n" .. row id: stop ({ state: busy | failed, error }), answer ({ seq (the
+-- entry's), state: busy | done | failed, error })
+local acts: { [string]: any } = {}
 
+local function readSessions(shell: any, dir: string): (any, any)
+	return readProjectFile(shell, dir, "sessions", SESSION_READ, "rows")
+end
+
+-- The Sessions tab's part of the model, while the preview is on a listed project's: { dir, view (its file, nil when none
+-- reads), acts (by row id: what runs for it here, acts') }.
+local function sessionsModel(shell: any): any
+	if here.tab ~= "sessions" or type(here.entry) ~= "string" then
+		return nil
+	end
+	local view, p = readSessions(shell, here.entry)
+	if not p then
+		return nil
+	end
+	local listed = {}
+	for _, x in (if view then view.rows else {}) do
+		listed[x.id] = true
+	end
+	for _, x in (if view and type(view.recent) == "table" then view.recent.rows else {}) do
+		listed[x.id] = true
+	end
+	local mine = {}
+	for k, a in table.clone(acts) do
+		local dir, id = string.match(k, "^(.-)\n(.*)$")
+		if dir == p.dir and view and not listed[id] then
+			acts[k] = nil -- its session is gone from both lists: what ran for it is over
+		elseif dir == p.dir then
+			mine[id] = a
+		end
+	end
+	return { dir = p.dir, view = view, acts = mine }
+end
 
 -- Requests handed to roundhouse's dashboard and not yet seen there: { [target .. " " .. act]: os.time() }, target a dir or
 -- "*" for an all-action. One is dropped once the model changes (the host took it, or it ran) or after ASKED_S; while it's
@@ -451,8 +500,8 @@ local ASKED_S = 10
 local noHost: any = nil
 
 -- The preview's model: the read's state and age, the shell, work (with noHost's preview in place of the host's) and, unless
--- bare, pending ({ [target]: act }: what asked holds) and issues (the Issues tab's: window-local, so not in the bare
--- model whose change drops what asked holds).
+-- bare, pending ({ [target]: act }: what asked holds), issues (the Issues tab's) and sessions (the Sessions tab's): window-
+-- local, so not in the bare model whose change drops what asked holds.
 local function dashModelOf(r: any, bare: boolean?): any
 	local pending = {}
 	for k in (if bare then {} else asked) do
@@ -466,7 +515,8 @@ local function dashModelOf(r: any, bare: boolean?): any
 		work = table.clone(work or {})
 		work.preview = noHost
 	end
-	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending, issues = if bare then nil else issuesModel(r.shell) }
+	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending,
+		issues = if bare then nil else issuesModel(r.shell), sessions = if bare then nil else sessionsModel(r.shell) }
 end
 
 local dashBase: string? = nil -- the last read's model without pending: a change drops what asked holds
@@ -506,7 +556,8 @@ end
 local function openDashboard()
 	local r = readShell()
 	local nav = savedNav(r.shell)
-	here, want = { entry = nav and nav.entry, tab = nav and nav.tab }, nil
+	-- the bundle opens a project on Sessions when nothing kept says otherwise (dashboard.luau's nav)
+	here, want = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }, nil
 	local model = dashModelOf(r)
 	dashSent, dashBase = tern.json.encode(model), tern.json.encode(dashModelOf(r, true))
 	rev += 1
@@ -940,6 +991,110 @@ end
 
 local ISSUE_EVENTS = { issue = true, ["issue-retry"] = true, comment = true, label = true, labels = true, ["issue-act"] = true }
 
+-- The Sessions tab's and inspector's events, each "<dir>\n<row id>\n…", checked against the project's sessions file as it
+-- is now (its project listed, the row in its Sessions or Recent rows) before anything runs, and only in that project:
+-- - session-act "<dir>\n<id>\n<act>[\n<arg>]": show-tab (its tab shown, and the preview goes), evidence (its folder
+--   opened), stop (arg: the pane the confirm was asked on; only a running row whose tab is still that pane: `tern close
+--   <pane>`, one at a time per session) or copy (arg: the report reviewed; copied only while the file's report for that
+--   row is that exact text, so what's shown is what's copied);
+-- - answer "<dir>\n<id>\n<seq>\n<ask>\n<text>": the text answers the question its draft was typed on (ask), only while the
+--   row's agent still asks that one, one at a time per session (acts' answer: its seq and state).
+local SESSION_EVENTS = { ["session-act"] = true, answer = true }
+local function sessionEvent(name: string, v: string, cx: WindowCx)
+	local dir, id, tail = string.match(v, "^([^\n]+)\n([^\n]+)\n?(.*)$")
+	if not dir then
+		return
+	end
+	local view, p = readSessions(readShell().shell, dir)
+	if not p then
+		cx:toast("info", "That project is no longer listed")
+		return
+	end
+	local r, running = nil, false
+	for _, x in (if view then view.rows else {}) do
+		if x.id == id then
+			r, running = x, true
+		end
+	end
+	for _, x in (if view and not r and type(view.recent) == "table" then view.recent.rows else {}) do
+		r = if x.id == id then x else r
+	end
+	local t = if r and type(view.targets) == "table" then view.targets[id] else nil
+	if not t then
+		cx:toast("info", "That session is no longer listed", "The Sessions tab shows what Roundhouse lists now")
+		return
+	end
+	local k = dir .. "\n" .. id
+	local a = acts[k] or {}
+	acts[k] = a
+	if name == "answer" then
+		local seq, ask, text = string.match(tail, "^(%d+)\n([^\n]+)\n(.*)$")
+		if not seq or trim(text) == "" or (a.answer and a.answer.state == "busy") then
+			return
+		end
+		local n, i = tonumber(seq), t.input
+		if not (running and type(i) == "table" and i.kind == "ask" and i.ask == ask and type(i.run) == "string") then
+			a.answer = { seq = n, state = "failed", error = "Its agent isn't asking that question now: nothing was sent" }
+			dashSync()
+			return
+		end
+		a.answer = { seq = n, state = "busy" }
+		tool({ "answer", i.run, "--ask", ask, "-m", trim(text) }, dir, 20000, function(res: any)
+			a.answer = if res.status == 0 then { seq = n, state = "done" } else { seq = n, state = "failed", error = failureText(res, "roundhouse answer", 20000) }
+			dashSync()
+		end)
+		dashSync()
+		return
+	end
+	local act, arg = string.match(tail, "^([%w%-]+)\n?(.*)$")
+	if act == "show-tab" then
+		if type(t.pane) == "number" and focus(cx, t.pane) then
+			closeDash()
+		else
+			cx:toast("info", `{t.issue}'s tab isn't open`)
+		end
+	elseif act == "evidence" then
+		if t.hasEvidence and type(t.evidence) == "string" then
+			opener(cx, t.evidence, `Can't open {t.issue}'s evidence folder`)
+		else
+			cx:toast("info", `{t.issue} has no evidence folder`)
+		end
+	elseif act == "stop" then
+		if a.stop and a.stop.state ~= "failed" then
+			cx:toast("info", "That's already on its way", "The session's card shows it until it's gone")
+			return
+		elseif not (running and type(t.pane) == "number" and tostring(t.pane) == arg) then
+			cx:toast("info", "That session's tab changed before your click", "Nothing was stopped")
+			return
+		end
+		a.stop = { state = "busy" }
+		local ok, err = pcall(tern.process.run, { "tern", "close", tostring(t.pane) }, { cwd = dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(res: any, cx2: WindowCx)
+			if res.status == 0 then
+				a.stop = { state = "done" } -- until its row goes: the loop records it as tab closed
+				cx2:toast("success", `Stopped {t.issue}'s session`)
+			else
+				a.stop = { state = "failed", error = failureText(res, "tern close", 15000) }
+			end
+			dashSync()
+		end)
+		if not ok then
+			a.stop = { state = "failed", error = tostring(err) }
+		end
+		dashSync()
+	elseif act == "copy" then
+		if type(t.report) ~= "string" or t.report ~= arg then
+			cx:toast("warning", "That report changed or its session is gone", "Nothing was copied")
+			return
+		end
+		local ok, err = pcall(cx.copy, cx, arg)
+		if ok then
+			cx:toast("success", "Copied the diagnostic report", "Paste it where it's needed")
+		else
+			cx:toast("error", "Can't copy the report", tostring(err))
+		end
+	end
+end
+
 -- The first open dashboard block's pane, with no focus change (a parked one too): what a request is handed to.
 local function blockPane(cx: WindowCx): number?
 	for _, p in cx.session:panes() do
@@ -1036,12 +1191,15 @@ local function previewRequest(cx: WindowCx, v: string)
 end
 
 -- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>", retry "<rev>", act
--- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none) and the Issues
--- tab's (issueEvent). Anything else, or a malformed one, does nothing.
+-- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none), the Issues
+-- tab's (issueEvent) and the Sessions tab's (sessionEvent). Anything else, or a malformed one, does nothing.
 local function dashEvent(ev: any, cx: WindowCx)
 	local v = if type(ev.value) == "string" then ev.value else ""
 	if ISSUE_EVENTS[ev.ev] then
 		issueEvent(ev.ev, v, cx)
+		return
+	elseif SESSION_EVENTS[ev.ev] then
+		sessionEvent(ev.ev, v, cx)
 		return
 	end
 	if ev.ev == "nav" then

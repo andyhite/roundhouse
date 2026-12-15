@@ -18,7 +18,8 @@
 --   <folder>/bun, or <folder>\bun.exe) unless w.noBun.
 --   Window cx also has the agents' transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
 --   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx:new_block (w.newBlocks), cx:prompt
---   (w.prompts, like w.picks) and session:surface of an open block (w.blocks[pane]); b.key takes modifiers as a third argument.
+--   (w.prompts, like w.picks), cx:copy (w.copies, w.copyFails as a block's) and session:surface of an open block
+--   (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
 -- so a call this fake doesn't cover fails the case instead of passing as nil. The members match the pinned SDK
 -- snapshot (test/luau/tern-0.9.55.d.luau); run.js checks the plugin's own tern.* calls against it.
@@ -1377,6 +1378,12 @@ function M.world(sources: any)
 		end,
 		toast = function(_self: any, level: string, text: string, sub: string?)
 			table.insert(w.toasts, { level = level, text = text, sub = sub })
+		end,
+		copy = function(_self: any, text: string)
+			if w.copyFails then
+				error(w.copyFails, 2)
+			end
+			table.insert(w.copies, { text = text })
 		end,
 		pick = function(_self: any, opts: any)
 			local rec = { opts = opts }
