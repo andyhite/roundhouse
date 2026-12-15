@@ -869,7 +869,8 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 // (a shot each): the all-actions, the card's loop controls, Stop's strip in place (Cancel sends nothing: the loop's
 // still there) and the Slots panel with its stepper; its Sessions tab's cards and a session's inspector, and its Issues
 // tab's tree and an issue's sheet (read through `roundhouse issue` on the fake kata), each beside its list at the ordinary
-// width and in its place under Back at the narrow one; and Escape dismissing it.
+// width and in its place under Back at the narrow one; its Feed tab's charts and entries whole, Show more keeping the
+// reader's place, an entry's issue opening its sheet on the Issues tab; and Escape dismissing it.
 test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and its issues and dismisses on Escape", async () => {
 	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
@@ -880,6 +881,11 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 	owner(a, 2);
 	board(a, {});
 	running(a, { runId: "d1", id: "d1", title: "Dashboard at work on a title far too long for a narrow card to show whole", tab: "999" });
+	// sixty-one feed entries over the last hour (a page and more), dq's among them, and two landings for the charts
+	const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+	a.put("feed.jsonl", [...Array.from({ length: 60 }, (_, i) => ({ time: ago(62 - i), level: i % 9 ? "info" : "warn", issue: i % 2 ? "dq" : null, text: `step ${i} of the dashboard's loop` })),
+		{ time: ago(1), level: "info", issue: "dq", text: "dq landed at 0ec731b3: checked none (no open issue is tied to it) · updated none" }].map((e) => JSON.stringify(e)).join("\n") + "\n");
+	for (const [n, min] of [[1, 2], [2, 26 * 60]]) a.put(`published/${String(n).padStart(40, "0")}.json`, { sha: String(n).padStart(40, "0"), branch: `roundhouse/d${n}`, at: ago(min), remote: "origin", push: "pushed" });
 	const at = new Date().toISOString();
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { dq: { short_id: "dq", title: "Name the shell", status: "open", labels: [], created_at: at,
 		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, comments: [{ author: "generator", body: "Decision: left or right?", created_at: at }] } } }));
@@ -974,6 +980,31 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		if ((nodes(".rhi-list").length === 1) !== wide) seen.push(`${width}: the list ${wide ? "missing beside" : "drawn under"} the sheet`);
 		if ((nodes(".rhi-back").length === 1) === wide) seen.push(`${width}: Back ${wide ? "drawn" : "missing"}`);
 		shot(`dashboard-${width}-issue`);
+		// its Feed tab: the charts and the entries whole in the preview; Show more keeps the last entry read where it was;
+		// an entry's issue opens its sheet on the Issues tab
+		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(5)");
+		await until(`its Feed tab at the ${width} width`, () => nodes(".rhfd-entry").length === 50 && nodes(".rhfd-canvas").length === 2, 20_000, { why: () => `; the preview: ${JSON.stringify(mount())?.slice(0, 3000)}` });
+		ctl("wait", "300");
+		// the entries run past the preview's height (it scrolls): only their sides are checked
+		{
+			const b = nodes(".rhd")[0].rect;
+			for (const n of nodes(":is(.rhfd-chart, .rhfd-head, .rhfd-rule, .rhfd-entry .rhfd-line)")) if (n.rect[0] < b[0] || n.rect[0] + n.rect[2] > b[0] + b[2]) seen.push(`${width}: ${n.text.slice(0, 40)} at ${n.rect} past the preview's sides ${b}`);
+			const [heat, today] = nodes(".rhfd-canvas");
+			if (Math.round(heat.rect[2]) !== 370 || Math.round(heat.rect[3]) !== 112 || Math.round(today.rect[2]) !== 288 || Math.round(today.rect[3]) !== 70) seen.push(`${width}: the charts drawn at ${heat.rect} and ${today.rect}`);
+		}
+		shot(`dashboard-${width}-feed`);
+		// the reader at the end of the page: Show more in view, then pressed
+		ctl("a11y", "scroll-into-view", ".rhfd-more");
+		ctl("wait", "300");
+		const last = () => nodes(".rhfd-entry").find((n) => n.text.includes("step 11 of"))?.rect;
+		const before = last();
+		ctl("click", "[data-ui='dashboard'] .rhfd-more");
+		await until(`Show more at the ${width} width`, () => nodes(".rhfd-entry").length === 61, 10_000);
+		ctl("wait", "300");
+		if (!before || !last() || Math.abs(last()[1] - before[1]) > 60) seen.push(`${width}: Show more moved the last entry read from ${before} to ${last()}`);
+		shot(`dashboard-${width}-feed-more`);
+		ctl("click", "[data-ui='dashboard'] .rhfd-issue");
+		await until(`dq's sheet from the Feed at the ${width} width`, () => nodes(".rhd-tab[aria-selected='true']")[0]?.text.startsWith("Issues") && (nodes(".rhi-detail")[0]?.text ?? "").includes("Decision: left or right?"), 30_000, { why: () => `; the tab: ${nodes(".rhd-tab-body")[0]?.text}` });
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
 		await until(`its Needs you tab again at the ${width} width`, () => (nodes(".rhd-tab-body")[0]?.text ?? "").includes("Name the shell") && nodes(".rhi-head").length === 0, 10_000);
 		ctl("a11y", "focus", ".rhd-tab"); // Tern dismisses a modal mount on Escape while focus is in it
@@ -989,7 +1020,7 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		await until("closed", () => mount() === null, 10_000);
 	}
 	expect(seen).toEqual([]);
-}, 120_000);
+}, 180_000);
 
 // The dashboard preview's forms (sidebar/forms.luau; test/luau/cases-forms.luau runs them on the fake SDK) in a real Tern,
 // with roundhouse's dashboard open to run what they ask: at an ordinary and a narrow width, Add project (its choices as

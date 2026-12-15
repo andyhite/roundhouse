@@ -701,7 +701,15 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			if (e.level === "alert") alerted.push({ key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`, sub: titles.has(e.issue) && !e.text.includes(titles.get(e.issue)) ? titles.get(e.issue) : "", ...(native(e) && { quiet: true }) });
 		}
 		// a timeline line per entry (feedRow): its kind's icon and tone, the issue and its title, its time and day
-		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: feedRow(e, `feed ${dir} ${i}`, dir, titles.get(e.issue), now) }));
+		// keyed by its time and its place among the entries of the same time, counted from the oldest, so a new entry never
+		// renames an older one (the preview's native rows keep their elements: shellFeedOf)
+		const sameTime = new Map(), keys = [];
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const t = typeof entries[i].time === "string" ? entries[i].time : "undated", n = sameTime.get(t) ?? 0;
+			sameTime.set(t, n + 1);
+			keys[i] = n ? `${t}#${n}` : t;
+		}
+		entries.forEach((e, i) => fed.push({ at: Date.parse(e.time), row: { ...feedRow(e, `feed ${dir} ${i}`, dir, titles.get(e.issue), now), key: keys[i] } }));
 		const waitingItems = waiting.map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: carlyCap(i.why || "waiting on you"), question: carlyCap(i.question?.body) }));
 		const loopOf = (busy, sessionItems) => listed && carly.push({ project: name, dir, state: loopState, busy, slots: s?.slots ?? null, needsYou: [...sessionItems, ...waitingItems] });
 		// the loop's clock ("14:32  ") leads most entries; the age says it, first, so a cut cell keeps it.
@@ -1162,11 +1170,13 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
 			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x), issues: issuesKey(s.dir) })),
 		needs: sideNeeds.map((n) => ({ ...n, project: labelOf(sections.find((s) => s.dir === n.dir)) })) });
-	// each listed project's Issues and Sessions tabs for the preview's native pages (shellIssuesOf, shellSessionsOf), by its files' key
+	// each listed project's Issues, Sessions and Feed tabs for the preview's native pages (shellIssuesOf, shellSessionsOf,
+	// shellFeedOf), by its files' key
 	const shellIssues = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellIssuesOf(issueViews[s.dir])]));
 	const shellSessions = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellSessionsOf(scoped[s.dir], own(dock, s.dir), targets)]));
+	const shellFeed = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellFeedOf(feed.rows[s.dir], feed.charts[s.dir], issueViews[s.dir].rows)]));
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, shellSessions, find };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, shellSessions, shellFeed, find };
 }
 
 // What the window's Roundhouse: Find… picks from (towerView's find, kv tower's): every listed project in the block's
@@ -1323,6 +1333,37 @@ function shellSessionsOf(scoped, recent, targets) {
 		over -= bytes(r) + (out.targets[r.id] ? bytes(out.targets[r.id]) + r.id.length + 4 : 0);
 		delete out.targets[r.id];
 		out.recent.more++;
+	}
+	return out;
+}
+
+// A listed project's Feed tab as the dashboard preview's native page draws it (sidebar/feed.luau), written as
+// feed-<key>.json beside shell.json (key: issuesKey of its dir). size: how many entries each Show more adds (FEED_PAGE);
+// rows: its feed entries newest first (a bad date last), each { id (stable while the entry is listed: its time, and #n
+// after the first of the same time), day (its rule: Today, Yesterday, a date, Undated), clock (HH:MM, else null), words,
+// tone and icon (its kind's: feedRow's), status (error or done), issue (the one it names, else null), linked (that issue
+// is in the project's Issues tab), title (the issue's: a read's, else its Issues tab's), text (its first line), detail
+// (its further lines, else null), warn (Warn+ keeps it), landed (Landed keeps it), find (what the text filter searches,
+// lower case) }, each text its first FEED_TEXT characters; more: entries left out; charts: landedCharts' { heat, today }
+// (each heat cell rounded to a hundredth, one with any landing at least 0.01), null with none. A file over FEED_BYTES of
+// JSON drops entries from the oldest, counted in more. The window half reads a file at most FEED_READ bytes.
+export const FEED_BYTES = 128 * 1024, FEED_READ = 512 * 1024;
+const FEED_TEXT = 1000;
+function shellFeedOf(rows, charts, issueRows) {
+	const cap = (s) => (typeof s === "string" && s.length > FEED_TEXT ? `${s.slice(0, FEED_TEXT - 1)}…` : s ?? null);
+	const known = new Map(issueRows.map((r) => [r.issue, r.title]));
+	const share = (x) => (x > 0 ? Math.max(0.01, Math.round(x * 100) / 100) : 0);
+	const out = { size: FEED_PAGE, more: 0, charts: charts && { heat: { ...charts.heat, cells: charts.heat.cells.map((d) => d.map(share)) }, today: charts.today },
+		rows: rows.map((r) => {
+			const k = FEED_KIND[r.kind], title = r.title ?? known.get(r.issue) ?? null;
+			return { id: r.key, day: r.day, clock: r.clock, words: k.words, tone: k.tone, icon: k.icon, status: r.line.status, issue: r.issue, linked: known.has(r.issue),
+				title: cap(title), text: cap(r.line.target), detail: cap(r.line.detail), warn: r.warn, landed: r.landed,
+				find: cap(r.title || !title ? r.find : `${r.find} ${title.toLowerCase()}`) };
+		}) };
+	let over = Buffer.byteLength(JSON.stringify(out)) - FEED_BYTES;
+	while (over > 0 && out.rows.length) {
+		over -= Buffer.byteLength(JSON.stringify(out.rows.pop())) + 1;
+		out.more++;
 	}
 	return out;
 }
@@ -1509,7 +1550,8 @@ function feedRow(e, id, dir, title, now) {
 	const parts = [d && [`${pad2(d.getHours())}:${pad2(d.getMinutes())}`, "muted"], k.words && [k.words, k.tone], e.issue && [e.issue, "code"], title && [title, "strong"]].filter(Boolean);
 	const t = new Date(now), day = !d ? "Undated" : dayKey(d) === dayKey(t) ? "Today"
 		: dayKey(d) === dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1)) ? "Yesterday" : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-	return { id, dir, find: findText(e.issue, title, e.text), day, warn: ["warn", "error", "alert"].includes(e.level), landed: kind === "landed", line: {
+	return { id, dir, find: findText(e.issue, title, e.text), day, warn: ["warn", "error", "alert"].includes(e.level), landed: kind === "landed", kind, issue: e.issue ?? null, title: title ?? null,
+		clock: d && `${pad2(d.getHours())}:${pad2(d.getMinutes())}`, line: {
 		id, icon: k.icon, title: parts.map(([s, tone], i) => ({ t: i ? `  ${s}` : s, s: tone })), target: first.replace(/^[▶✓✗⏸→↺↻⚑]\s*/u, "").replace(/\s+/g, " "),
 		...(lines.length > 1 ? { detail: lines.slice(1).map((l) => l.replace(/^·\s*/, "")).join(" · ") } : {}), status: k.status ?? "done" } };
 }

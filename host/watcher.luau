@@ -37,12 +37,12 @@ local seen: any = nil
 -- from one with nothing new; a control the preview asked for writes them as it starts and as its preview answers. Each
 -- listed project's Issues tab for the preview (towerView's shellIssues, by key) is issues-<key>.json there, written only
 -- when it changed: its freshness is shell.json's; its Sessions tab (towerView's shellSessions, by the same key) is
--- sessions-<key>.json, the same way.
+-- sessions-<key>.json and its Feed tab (towerView's shellFeed) feed-<key>.json, the same way.
 local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
 local SHELL_FILE = tern.plugin.data .. "/shell.json"
 local sidebar: any = nil
 local shell: any = nil
-local filesSent: { [string]: string } = {} -- each issues or sessions file's text as last written, by its name
+local filesSent: { [string]: string } = {} -- each issues, sessions or feed file's text as last written, by its name
 local function beat()
 	if sidebar then
 		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
@@ -76,6 +76,7 @@ local function writeTower(data: any)
 	beat()
 	writeFiles("issues", data.shellIssues)
 	writeFiles("sessions", data.shellSessions)
+	writeFiles("feed", data.shellFeed)
 end
 
 

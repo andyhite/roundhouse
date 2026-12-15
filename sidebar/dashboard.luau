@@ -3,8 +3,8 @@
 -- it (model: { rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
 -- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
 -- handed over and not yet seen there), issues (on a project's Issues tab: { dir, view, detail }, issues.luau's), sessions
--- (on its Sessions tab: { dir, view, acts }, sessions.luau's), nav (the saved navigation, at mount only) }). It reads
--- nothing and runs nothing; what it sends is data window.luau checks:
+-- (on its Sessions tab: { dir, view, acts }, sessions.luau's), feed (on its Feed tab: { dir, view, stale }, feed.luau's),
+-- nav (the saved navigation, at mount only) }). It reads nothing and runs nothing; what it sends is data window.luau checks:
 -- - nav "<rail>\n<tab>\n<entry>": where it is now (the rail's share in basis points, the project page's tab, the entry:
 --   overview, needs or a project's dir), sent on each move, for window.luau to keep for the next mount (any window's);
 -- - open "<rev>\n<kind>\n<value>": a press on something Roundhouse lists (window.luau's openDash says what each opens);
@@ -26,8 +26,9 @@
 -- press opens its page), then, unless folded (a card with no loop and no session starts folded), its facts (slots,
 -- main, queue, check, waiting, update), its controls and its running sessions); Needs you (every item); a project's (its
 -- head with its controls, its tiles, then its tabs: Sessions by sessions.luau with the session inspector, Needs you drawn
--- here, Issues by issues.luau with the issue sheet, Board and Feed each its count and a button opening it in the
--- dashboard). No answer yet: an offline state with Retry; no project listed: an
+-- here, Issues by issues.luau with the issue sheet, Feed by feed.luau (an entry's issue opens it on the Issues tab:
+-- selected, its sheet open, as the tree's press does), Board its count and a button opening it in the dashboard). No
+-- answer yet: an offline state with Retry; no project listed: an
 -- empty state. Below 640 px (a container query, dashboard.css) the rail and the divider give way to the head's jump menu.
 -- A project's controls are its towerView buttons: Start opens a panel (a slot stepper from the count its last start
 -- kept, Start loop, Cancel, and under them the read-only preview), Stop asks in a strip in place (its choices, Stop now
@@ -46,6 +47,7 @@
 local kit = tern.kit
 local Issues = require("issues")
 local Sessions = require("sessions")
+local Feed = require("feed")
 local forms = require("forms")
 
 local view = kit.view()
@@ -679,6 +681,25 @@ local function projectPage(page: any, p: any)
 		})
 	elseif nav.tab == "needs" then
 		needsPage(body, mine, 0)
+	elseif nav.tab == "feed" then
+		Feed.draw(body, {
+			feed = if model.feed and model.feed.dir == p.dir then model.feed else nil,
+			render = render,
+			-- the issue selected on the Issues tab with its sheet open, which then reads it (window.luau's issue event)
+			openIssue = function(ui: PaneUI, key: string, issue: string)
+				local u = Issues.ui(p.dir)
+				u.sel, u.open = issue, true
+				nav.tab = "issues"
+				sendNav(ui, key)
+				ui.send(key, "issue", `{p.dir}\n{issue}`)
+				render(ui)
+				for i, t in p.tabs do
+					if t.id == "issues" and tabKeys[i] then
+						ui.focus(tabKeys[i])
+					end
+				end
+			end,
+		})
 	elseif nav.tab == "issues" then
 		Issues.draw(body, {
 			issues = if model.issues and model.issues.dir == p.dir then model.issues else nil,
@@ -947,6 +968,7 @@ return {
 		table.clear(drafts)
 		table.clear(notes)
 		Sessions.reset()
+		Feed.reset()
 		forms.reset()
 	end,
 }

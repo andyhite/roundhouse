@@ -55,7 +55,7 @@ case("fake window mounts: window only, a window slot, an entry the package has, 
 	fake.has(raises(function() ui.mount("x", { ui = "probe", slot = "pane.body" }) end), "slot pane.body is not a window slot", "a pane slot")
 	fake.has(raises(function() ui.update("x", {}) end), "no mount x", "an unknown id")
 	w.commands.show.run(w.cx)
-	fake.has(raises(function() w.mounts.probe.ui.canvas("count", {}) end), "fake PaneUI has no member canvas", "a PaneUI call the fake lacks")
+	fake.has(raises(function() w.mounts.probe.ui.svg("count", "<svg/>") end), "fake PaneUI has no member svg", "a PaneUI call the fake lacks")
 	fake.has(raises(function() w.mounts.probe.click("count") end), "count has no click binding", "an unbound node")
 end, PROBE)
 

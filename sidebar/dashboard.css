@@ -1162,6 +1162,168 @@ button.rhi-chip {
 .rhd-what[data-tone="error"] {
 	color: var(--sf-c-error, currentColor);
 }
+/* The Feed tab (feed.luau's rhfd- classes): the head's filters, the landed charts (kit canvases a fixed size in px, their
+   items drawn in theme tokens; a hidden text list for each), then the entries under a heading per day. Below 600 px of its
+   own width the charts stack and an entry's title takes its own line. */
+.rhfd {
+	container: rhfd / inline-size;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.rhfd-count {
+	margin-left: auto;
+	font-size: 12px;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhfd-charts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px 24px;
+	min-width: 0;
+}
+.rhfd-chart {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 0;
+	min-width: 0;
+	max-width: 100%;
+	overflow-x: auto;
+}
+.rhfd-chart-head {
+	font-size: 12px;
+	font-weight: 600;
+}
+.rhfd-canvas {
+	flex: none;
+}
+/* LABEL_W + 24 × (CELL + GAP) by 7 × (CELL + GAP) + TICK_H; 24 × (BAR_W + BAR_GAP) by BAR_H + TICK_H (feed.luau) */
+.rhfd-heat .rhfd-canvas {
+	width: 370px;
+	height: 112px;
+}
+.rhfd-today .rhfd-canvas {
+	width: 288px;
+	height: 70px;
+}
+.rhfd-readout {
+	min-height: 1.3em;
+	font-size: 12px;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhfd-sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+.rhfd-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.rhfd-day {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.rhfd-rule {
+	margin: 4px 0 2px;
+	padding-bottom: 2px;
+	font-size: 12px;
+	font-weight: 600;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.35);
+}
+.rhfd-entry {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	min-width: 0;
+	font-size: 13px;
+	cursor: pointer;
+}
+.rhfd-entry:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.rhfd-entry[aria-selected="true"] {
+	background: color-mix(in srgb, var(--accent, currentColor) 16%, transparent);
+}
+.rhfd-entry:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhfd-entry[data-status="error"] {
+	box-shadow: inset 2px 0 0 var(--sf-c-error, var(--bad, currentColor));
+}
+.rhfd-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.rhfd-icon {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.rhfd-entry[data-tone="success"] .rhfd-icon { color: var(--sf-c-success, currentColor); }
+.rhfd-entry[data-tone="warning"] .rhfd-icon { color: var(--sf-c-warning, currentColor); }
+.rhfd-entry[data-tone="error"] .rhfd-icon { color: var(--sf-c-error, currentColor); }
+.rhfd-entry[data-tone="info"] .rhfd-icon { color: var(--accent, currentColor); }
+.rhfd-clock {
+	flex: none;
+	font-size: 12px;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhfd-issue {
+	all: unset;
+	cursor: pointer;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.rhfd-issue:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.rhfd-title {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+}
+.rhfd-text,
+.rhfd-detail {
+	overflow-wrap: anywhere;
+}
+.rhfd-detail {
+	font-size: 12px;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhfd-more {
+	align-self: flex-start;
+}
+@container rhfd (width < 600px) {
+	.rhfd-charts {
+		flex-direction: column;
+	}
+	.rhfd-title {
+		flex-basis: 100%;
+		white-space: normal;
+	}
+}
 @container rhd (width < 640px) {
 	.rhd-rail,
 	.rhd-grip {

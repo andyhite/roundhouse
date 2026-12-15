@@ -484,10 +484,26 @@ end
 -- ui.layer when it changes) and anchor (ui.anchor when it changes), every other named prop an attribute (true "true",
 -- false or nil unset, a number its text). view.event calls the handler the node's `on` names, as handler(ui, ev, node).
 -- kit.place keys a node in one scope under another parent, kit.key names a key, and
--- kit.select, kit.switch, kit.field and kit.tooltip are Tern's own (their source, on these). A prop or member the fake
--- lacks raises, naming it.
-local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true, split = true, value = true, layer = true, anchor = true }
-local KIT_UNSUPPORTED = { svg = true, debounce = true, drag = true, motion = true, swipe = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, slider = true }
+-- kit.select, kit.switch, kit.field and kit.tooltip are Tern's own (their source, on these). canvas (the drawing's items)
+-- sends ui.canvas only when the items differ from the last sent. A prop or member the fake lacks raises, naming it.
+local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true, split = true, value = true, layer = true, anchor = true, canvas = true }
+local KIT_UNSUPPORTED = { svg = true, debounce = true, drag = true, motion = true, swipe = true, vlist = true, fragment = true, embed = true, follow = true, slider = true }
+local function deepSame(a: any, b: any): boolean
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	for k, x in a do
+		if not deepSame(x, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
 local KIT_UNBOUND = { shortcut = true, swipe = true, menu = true, confirm = true, follow = true, resize = true, hit = true, hover = true, step = true, change = true }
 local KIT_HEARD = { input = true, submit = true, blur = true } -- events whose value is what the field now shows
 local function kitPart(k: any): string
@@ -576,6 +592,10 @@ function M.kit(): any
 					n.value = p.value
 					ui.field(k, p.value)
 				end
+			end
+			if p.canvas ~= nil and not deepSame(p.canvas, n.canvas) then
+				n.canvas = p.canvas
+				ui.canvas(k, p.canvas)
 			end
 			if p.layer ~= nil and p.layer ~= n.layer then
 				n.layer = p.layer
@@ -1216,6 +1236,39 @@ function M.world(sources: any)
 				M.yes(bp >= 0 and bp <= 10000, "PaneUI.split: basis points run 0 to 10000")
 				n.split = { first = first, grip = grip, second = second, bp = bp, column = column }
 				n.binds.resize = true
+			end,
+			-- a retained drawing on the node (node.canvas: its items, node.canvases: how many times it was sent), checked as
+			-- Tern checks it (each item a known kind with its numbers, its inks theme tokens, currentColor or #hex, a hit a
+			-- string); its hit regions' press and hover reach it as `hit` and `hover`
+			canvas = function(key: string, items: { any })
+				local n = at(key)
+				local function check(list: { any }, depth: number)
+					M.yes(depth <= 8, "PaneUI.canvas: nested at most 8 deep")
+					for _, it in list do
+						local kind = it[1]
+						M.yes(kind == "rect" or kind == "path" or kind == "text" or kind == "image" or kind == "clip" or kind == "transform", `PaneUI.canvas: unknown item {tostring(kind)}`)
+						if kind == "rect" or kind == "clip" then
+							for i = 2, 5 do
+								M.yes(type(it[i]) == "number", `PaneUI.canvas: {kind} takes x, y, w, h`)
+							end
+						elseif kind == "text" then
+							M.yes(type(it[2]) == "number" and type(it[3]) == "number" and type(it[4]) == "string", "PaneUI.canvas: text takes x, baselineY, text")
+						end
+						for _, f in { "fill", "stroke", "ink" } do
+							local ink = it[f]
+							M.yes(ink == nil or (type(ink) == "string" and (string.match(ink, "^%-%-[%w%-]+$") or ink == "currentColor" or string.match(ink, "^#%x+$"))), `PaneUI.canvas: bad ink {tostring(ink)}`)
+						end
+						M.yes(it.hit == nil or type(it.hit) == "string", "PaneUI.canvas: a hit is a name")
+						if kind == "clip" then
+							check(it[6], depth + 1)
+						elseif kind == "transform" then
+							check(it[3], depth + 1)
+						end
+					end
+				end
+				check(items, 1)
+				n.canvas, n.canvases = items, (n.canvases or 0) + 1
+				n.binds.hit, n.binds.hover = true, true
 			end,
 			-- a host-drawn menu on the node, open until m.pick answers it
 			menu = function(key: string, rows: { any }, opts: any?)

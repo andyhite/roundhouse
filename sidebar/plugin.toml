@@ -28,6 +28,6 @@ entry = "panel.luau"
 
 [ui.dashboard]
 entry = "dashboard.luau"
-# the Issues tab and the issue sheet it shares with Board, the Sessions tab and its session inspector, and the project and
-# Settings forms, required by file stem
-modules = ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "forms.luau"]
+# the Issues tab and the issue sheet it shares with Board, the Sessions tab and its session inspector, the project and
+# Settings forms, and the Feed tab, required by file stem
+modules = ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "forms.luau", "feed.luau"]

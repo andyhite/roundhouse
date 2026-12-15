@@ -4,7 +4,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, SESSION_BYTES, SESSION_READ, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { FEED_BYTES, FEED_READ, ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, SESSION_BYTES, SESSION_READ, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { fixtures as feedFixtures } from "./luau/cases-dashboard-feed.fixtures.js";
 import { fixtures as sessionFixtures } from "./luau/cases-dashboard-sessions.fixtures.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
@@ -159,10 +160,57 @@ test("shellSessions: a project with many long finished sessions stays within SES
 	expect(Object.keys(s.targets)).toHaveLength(3 + s.recent.rows.length);
 });
 
+test("shellFeed: each listed project's Feed tab by its file's key: entries newest first, keyed stably, linked to its Issues tab, with the landed charts", () => {
+	const f = feedFixtures(), a = issuesKey("/r/alpha"), b = issuesKey("/r/beta");
+	const v = JSON.parse(f.feed).files[a];
+	expect(v.size).toBe(50);
+	expect(v.rows.map((r) => [r.day, r.clock, r.words, r.issue, r.linked, r.title, r.warn, r.landed])).toEqual([
+		["Today", "14:55", "Landed", "a1", true, "Parse the config", false, true], ["Today", "14:40", "Error", "a1", true, "Parse the config", true, false],
+		["Today", "14:20", "Check passed", null, false, null, false, false], ["Today", "14:00", "Loop restarted", null, false, null, false, false],
+		["Today", "14:00", "Loop restarted", null, false, null, false, false], ["Today", "13:00", "Warning", null, false, null, true, false],
+		["Yesterday", "19:00", "Claimed", "a2", false, null, false, false]]);
+	expect(v.rows[5]).toMatchObject({ text: "Draining:", detail: "no new sessions", tone: "warning", icon: "warn" });
+	expect(v.rows[0].find).toContain("parse the config"); // the Issues tab's title is searched too
+	// two entries of the same time: the later one is #1, so a new entry renames neither
+	expect(v.rows[3].id).toBe(`${v.rows[4].id}#1`);
+	const after = JSON.parse(f["feed-new"]).files[a];
+	expect(after.rows.slice(1).map((r) => r.id)).toEqual(v.rows.map((r) => r.id));
+	// the charts: seven days by 24 hours, a landing's cell never rounded away, today's bars
+	expect(v.charts.heat.rows).toEqual(["Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Today"]);
+	expect(v.charts.heat.cells[6][9]).toBe(1);
+	expect(v.charts.heat.cells[6][14]).toBe(0.5);
+	expect(v.charts.today.summary).toBe("3 issues landed today");
+	// beta: no history, no landings read
+	expect(JSON.parse(f.feed).files[b]).toEqual({ size: 50, more: 0, charts: null, rows: [] });
+	// a share too small to round to a hundredth still shows
+	const many = Array.from({ length: 300 }, () => new Date(2026, 10, 30, 9).toISOString());
+	const repo = { dir: "/r/a", name: "a", listed: true, last: null, error: null, waiting: [], feed: [], issues: [],
+		status: { running: false, slots: null, main: {}, pending: [], active: [], recent: [], landings: [...many, new Date(2026, 10, 30, 10).toISOString()] } };
+	expect(towerView([repo], new Date(2026, 10, 30, 15).getTime(), {}, {}).shellFeed[issuesKey("/r/a")].charts.heat.cells[6][10]).toBe(0.01);
+});
+
+test("shellFeed: midnight moves an entry from Today to Yesterday under the same id", () => {
+	const f = feedFixtures(), a = issuesKey("/r/alpha");
+	const late = JSON.parse(f["feed-late"]).files[a].rows, early = JSON.parse(f["feed-early"]).files[a].rows;
+	expect(late.map((r) => [r.id, r.day])).toEqual(early.map((r) => [r.id, "Today"]));
+	expect(early.map((r) => r.day)).toEqual(["Yesterday", "Yesterday"]);
+});
+
+test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entries, each left out counted", () => {
+	const v = JSON.parse(feedFixtures()["feed-big"]).files[issuesKey("/r/alpha")];
+	const bytes = Buffer.byteLength(JSON.stringify(v));
+	expect(bytes).toBeLessThanOrEqual(FEED_BYTES);
+	expect(bytes * 3).toBeLessThanOrEqual(FEED_READ);
+	expect(v.more).toBeGreaterThan(0);
+	expect(v.rows.length + v.more).toBe(200); // readFeed's newest 200
+	expect(v.rows[0].text.length).toBeLessThanOrEqual(1000);
+	expect(v.rows[0].clock).toBeDefined();
+});
+
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "forms.luau"] });
+	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "forms.luau", "feed.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);

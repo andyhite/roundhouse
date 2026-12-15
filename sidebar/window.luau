@@ -46,7 +46,8 @@
 --   Its Issues tab and issue sheet read the shown project's issues file and run `roundhouse issue` there (see "the
 --   preview's Issues tab" below); its Sessions tab and session inspector read the shown project's sessions file and run
 --   `tern close`, `roundhouse answer` or the evidence opener there on a press (see "the preview's Sessions tab"): the only
---   processes this half starts, and only on what a tab shows or a press in it.
+--   processes this half starts, and only on what a tab shows or a press in it. Its Feed tab reads the shown project's feed
+--   file (see "the preview's Feed tab") and runs nothing: an entry's issue opens on its Issues tab, as a selection there.
 --   Its forms (Add project, a project's management, Settings: forms.luau) send proj and pref, a request as JSON, which is
 --   checked against the file as it is now (projRefusal, prefRefusal: what's listed, set up or synced; the settings row
 --   the host last read, its control's kind, choices and range) rather than the rev, and handed over the same way; a read,
@@ -496,6 +497,30 @@ local function sessionsModel(shell: any): any
 	return { dir = p.dir, view = view, acts = mine }
 end
 
+-- ── the preview's Feed tab ──────────────────────────────────────────────────────────────────────────────────────────
+-- What the Feed tab draws is its project's feed-<key>.json (towerView's shellFeed, beside the issues file), read on the
+-- same timer only while the preview is on that tab, at most FEED_READ bytes. A read that fails (torn mid-write, past
+-- FEED_READ) hands over the project's last good one marked stale, so the tab keeps what it showed and says so until a
+-- read succeeds again; with none yet it reads as none.
+local FEED_READ = 512 * 1024 -- towerView's FEED_READ
+local feedKept: { [string]: any } = {} -- each project's last good feed file, by dir, while the preview is open
+
+-- The Feed tab's part of the model, while the preview is on a listed project's: { dir, view (its file, nil when none
+-- reads), stale (the view is the last good read, not this one) }.
+local function feedModel(shell: any): any
+	if here.tab ~= "feed" or type(here.entry) ~= "string" then
+		return nil
+	end
+	local view, p = readProjectFile(shell, here.entry, "feed", FEED_READ, "rows")
+	if not p then
+		return nil
+	elseif view then
+		feedKept[p.dir] = view
+		return { dir = p.dir, view = view }
+	end
+	return { dir = p.dir, view = feedKept[p.dir], stale = if feedKept[p.dir] then true else nil }
+end
+
 -- Requests handed to roundhouse's dashboard and not yet seen there: { [target .. " " .. act]: os.time() }, target a dir or
 -- "*" for an all-action. One is dropped once the model changes (the host took it, or it ran) or after ASKED_S; while it's
 -- held the same request is refused and the preview draws its button busy.
@@ -505,8 +530,8 @@ local ASKED_S = 10
 local noHost: any = nil
 
 -- The preview's model: the read's state and age, the shell, work (with noHost's preview in place of the host's) and, unless
--- bare, pending ({ [target]: act }: what asked holds), issues (the Issues tab's) and sessions (the Sessions tab's): window-
--- local, so not in the bare model whose change drops what asked holds.
+-- bare, pending ({ [target]: act }: what asked holds), issues (the Issues tab's), sessions (the Sessions tab's) and feed
+-- (the Feed tab's): window-local, so not in the bare model whose change drops what asked holds.
 local function dashModelOf(r: any, bare: boolean?): any
 	local pending = {}
 	for k in (if bare then {} else asked) do
@@ -521,7 +546,7 @@ local function dashModelOf(r: any, bare: boolean?): any
 		work.preview = noHost
 	end
 	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending,
-		issues = if bare then nil else issuesModel(r.shell), sessions = if bare then nil else sessionsModel(r.shell) }
+		issues = if bare then nil else issuesModel(r.shell), sessions = if bare then nil else sessionsModel(r.shell), feed = if bare then nil else feedModel(r.shell) }
 end
 
 local dashBase: string? = nil -- the last read's model without pending: a change drops what asked holds
@@ -556,6 +581,7 @@ local function closeDash()
 	end
 	dashMounted, dashSent, dashBase, noHost, want = false, nil, nil, nil, nil
 	table.clear(asked)
+	table.clear(feedKept)
 end
 
 local function openDashboard()
@@ -570,6 +596,7 @@ local function openDashboard()
 	dashMounted = mount(DASH, "dashboard", "overlay.modal", model, function(_reason: string, _cx: WindowCx)
 		dashMounted, dashSent, dashBase, noHost, want = false, nil, nil, nil, nil
 		table.clear(asked)
+		table.clear(feedKept)
 	end)
 	if not dashMounted then
 		dashSent, dashBase = nil, nil
