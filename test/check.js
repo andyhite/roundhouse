@@ -5,7 +5,8 @@
 // Tern SDK, no Tern) as a group of their own, both beside one `bun test --parallel=N` of every other file: N workers,
 // min(4, half the cores), each file in one; any group failing fails the check, and each group's own run time prints
 // beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every bun test file serially in
-// one bun test, as before, beside the Luau cases. Arguments (files, filters) pass through to a single bun test; one
+// one bun test, as before, beside the Luau cases. The precheck uses the same worker count without the other groups.
+// Arguments (files, filters) pass through to a single bun test; one
 // naming an existing path is resolved from the caller's directory. Every runner runs in this file's repo (the folder
 // above it), whatever directory the check starts in; with more than one, each line a runner prints starts with its
 // label ([smoke], [luau], [workers]).
@@ -26,6 +27,9 @@ if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(pa
 }
 
 // Let Bun own argument parsing, filtering and shared output files; only split an unfiltered full check.
+// A suite with just path exclusions and optional retries (the precheck) can use the same workers.
+const filters = args.filter((a) => !a.startsWith("--retry="));
+if (parallel > 1 && filters.length === 2 && filters[0] === "--path-ignore-patterns") args.unshift(`--parallel=${parallel}`);
 const smoke = { name: "the Tern smoke test", label: "smoke", args: [join(import.meta.dir, "tern-plugin-smoke.test.js")] };
 const luau = { name: "the Luau plugin cases", label: "luau", cmd: [process.execPath, join(import.meta.dir, "luau/run.js")] };
 const groups = args.length ? [{ name: "one bun test", args }] : parallel === 1 ? [{ name: "one bun test", label: "bun test", args }, luau] : [

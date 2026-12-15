@@ -79,12 +79,21 @@ const run = (argv) => {
 	const p = Bun.spawnSync(argv, { env, cwd: ws, timeout: Math.round(patient(20_000)) });
 	return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() + (p.exitedDueToTimeout ? `\n${argv.join(" ")}: timed out` : "") };
 };
+// Synchronous assertions share a tree read. Every command, wait or yield starts a fresh snapshot.
+const trees = new Map();
 const ctl = (...args) => {
+	const tree = args[0] === "tree";
+	if (!tree) trees.clear();
+	else if (trees.has(args[1])) return trees.get(args[1]);
 	const argv = ["tern", "ctl", "--control", control, ...args];
 	let r = run(argv);
 	if (r.code === 0 && !r.out) r = run(argv);
 	const reply = JSON.parse(r.out || "{}");
 	if (!reply.ok) throw new Error(`tern ctl ${args.join(" ")}: ${r.out}${r.err}`);
+	if (tree) {
+		if (!trees.size) queueMicrotask(() => trees.clear());
+		trees.set(args[1], reply);
+	}
 	return reply;
 };
 // serve keeps app time, and the plugin's halves in it run their timers on it (the host's polls and supervise
@@ -222,15 +231,16 @@ const place = () => {
 // redraw is about to move: such a click is lost, so goTo repeats it, where its target is now, until the page shows. With
 // the dropdown it opens the menu, then picks the entry's option.
 const goTo = async (label) => {
-	let clicked = 0;
+	let clicked = 0, pickedOption = false;
 	await until(`the ${label} page`, () => {
 		if (place() === label) return true;
-		if (Date.now() - clicked < 1_000) return false;
 		const item = railItems().find((n) => labelOf(n)?.text?.trim() === label);
 		const j = item ? null : jump();
 		const option = j && within(j, "sf-select-opt").find((o) => within(o, "sf-select-text")[0]?.text?.trim() === label);
 		const target = item ? labelOf(item) : option ?? (j && within(j, "sf-select-btn")[0]);
-		if (target) {
+		// Opening the dropdown and picking its option are distinct clicks. Throttle only retries.
+		if (target && (Boolean(option) !== pickedOption || Date.now() - clicked >= 1_000)) {
+			pickedOption = Boolean(option);
 			click(target);
 			clicked = Date.now();
 		}

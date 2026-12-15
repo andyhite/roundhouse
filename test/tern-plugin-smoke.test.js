@@ -39,13 +39,22 @@ const regions = () => {
 	if (!main?.children?.length || !dock) throw new Error("the focused pane shows no Roundhouse block");
 	const byId = (id) => {
 		const [hit] = ctl("tree", `[data-id='${id}']`).nodes;
+		if (!hit) return null;
 		const all = [];
 		const walk = (n) => { all.push(n); (n.children ?? []).forEach(walk); };
 		walk(main);
-		return hit ? all.find((n) => n.class === hit.class && String(n.rect) === String(hit.rect)) ?? null : null;
+		return all.find((n) => n.class === hit.class && String(n.rect) === String(hit.rect)) ?? null;
 	};
-	return { main, head: byId("main.frame.page.head"), rail: byId("main.frame.rail"), answer: byId("main.frame.page.needs.split.answer"), dock,
-		issuesHead: byId("main.frame.page.issues.head"), issuesList: byId("main.frame.page.issues.list"), boardCols: byId("main.frame.page.board.cols") };
+	// Each selector starts another tern ctl process. Read only the regions this assertion needs.
+	return {
+		main, dock,
+		get head() { return byId("main.frame.page.head"); },
+		get rail() { return byId("main.frame.rail"); },
+		get answer() { return byId("main.frame.page.needs.split.answer"); },
+		get issuesHead() { return byId("main.frame.page.issues.head"); },
+		get issuesList() { return byId("main.frame.page.issues.list"); },
+		get boardCols() { return byId("main.frame.page.board.cols"); },
+	};
 };
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
 // The Sessions page's cards (host.luau's sessionRow, running and finished), from the full tree: each a column of two

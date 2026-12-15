@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { cleanup, cli, concurrent as test, exited, fixture, setKata, startLoop, status, waitFor } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
 import { runCommand } from "../src/command.js";
+import { lockOwner, signalLoop } from "../src/core.js";
 
 afterAll(() => cleanup());
 
@@ -54,6 +55,8 @@ test("a ticket is mirrored, planned into two children that land, and closed done
 	expect(await plan("s1", "Header row for T-1")).toBe("s2");
 	expect(await plan("s1", "Quoted fields for T-1")).toBe("s3");
 	await run(["reply", "s1", "-m", "Planned as s2, s3."]);
+	// A reply to a mirror doesn't wake the loop. Trigger its next admission without waiting for the minute tick.
+	signalLoop(join(fx.repo, ".git/roundhouse"), lockOwner(fx.lockDir), "SIGUSR2");
 	await waitFor(fx, "both children landed and closed", () => issues().s2.status === "closed" && issues().s3.status === "closed", 90_000);
 	await waitFor(fx, "both evaluators finalized", () => fx.jsonl().filter((r) => r.role === "evaluator").length === 2);
 	expect(fx.jsonl().map((r) => [r.id, r.role, r.exit]).sort()).toEqual([["s2", "evaluator", 0], ["s2", "generator", 0], ["s3", "evaluator", 0], ["s3", "generator", 0]]);

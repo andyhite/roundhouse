@@ -11,11 +11,11 @@ import { concurrent as test, exitOf, onCleanup, patient, until } from "./loop-fi
 
 // Scratch tests: tern-plugin-smoke.test.js ("smoke"), other.test.js ("other") and one more file per name in `more` (a
 // path under test/). Each logs "<name> start"/"<name> end" to events and "<name> <pid> <ppid>" to procs, and writes
-// <name>.started. overlap: smoke and other each wait for the other's .started; hang: each then sleeps on; git: each
+// <name>.started. overlap: named files wait for each other's .started; hang: each then sleeps on; git: each
 // records `git config` of core.fsmonitor and roundhouse.preset in <name>.git. env: added to the suite's env, which
 // starts with no GIT_CONFIG_COUNT entries (this test's own check gave it some). The Luau cases' runner
 // (test/luau/run.js) is a stub that logs "ran" to luau, and fails a case named "luau" when fail is "luau".
-async function suite({ overlap = false, fail = null, hang = false, git = false, more = [], env: extra = {} } = {}) {
+async function suite({ overlap = [], fail = null, hang = false, git = false, more = [], env: extra = {} } = {}) {
 	const cwd = mkdtempSync("/tmp/roundhouse-check-"); // not tmpdir(): see the fixtures' base in test/loop-fixture.js
 	onCleanup(() => rmSync(cwd, { recursive: true, force: true }));
 	const parent = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)));
@@ -28,7 +28,7 @@ async function suite({ overlap = false, fail = null, hang = false, git = false, 
 	const base = { smoke: "tern-plugin-smoke.test.js", other: "other.test.js" };
 	const files = { ...base, ...Object.fromEntries(more.map((name) => [name, `${name}.test.js`])) };
 	for (const [name, file] of Object.entries(files)) {
-		const peers = Object.keys(base).filter((n) => n !== name), path = join(cwd, "test", file), flat = name.replaceAll("/", "-");
+		const peers = overlap.filter((n) => n !== name), path = join(cwd, "test", file), flat = name.replaceAll("/", "-");
 		mkdirSync(dirname(path), { recursive: true });
 		writeFileSync(path, `
 import { test, expect } from "bun:test";
@@ -39,7 +39,7 @@ test(${JSON.stringify(name)}, async () => {
   ${git ? `const { runCommand } = await import(${JSON.stringify(join(import.meta.dir, "../src/command.js"))});
   writeFileSync(${JSON.stringify(flat + ".git")}, (await Promise.all(["core.fsmonitor", "roundhouse.preset"].map(async (k) => (await runCommand(["git", "config", "--get", k])).out))).join(" "));` : ""}
   writeFileSync(${JSON.stringify(flat + ".started")}, String(process.pid));
-  ${overlap && name in base ? `const until = Date.now() + ${patient(10_000)};
+  ${overlap.includes(name) ? `const until = Date.now() + ${patient(10_000)};
   const all = () => ${JSON.stringify(peers)}.every((p) => existsSync(p + ".started"));
   while (!all() && Date.now() < until) await Bun.sleep(10);
   expect(all()).toBe(true);` : hang ? "await Bun.sleep(600_000);" : "await Bun.sleep(200);"}
@@ -73,7 +73,7 @@ ${fail === "luau" ? 'console.error("error: intentional failure"); console.error(
 }
 
 test("parallel check runs the smoke file and the Luau cases in runners of their own beside the worker suite, and prints each one's run time", async () => {
-	const fx = await suite({ overlap: true });
+	const fx = await suite({ overlap: ["smoke", "other"] });
 	const result = await fx.run(2);
 	expect(result.code).toBe(0);
 	const events = fx.events();
@@ -86,6 +86,16 @@ test("parallel check runs the smoke file and the Luau cases in runners of their 
 	const lines = result.err.split("\n").filter((l) => l && !l.startsWith("check: "));
 	expect(lines.filter((l) => !/^\[(smoke|luau|workers)\] /.test(l))).toEqual([]);
 	expect(new Set(lines.map((l) => l.slice(0, l.indexOf("]") + 1)))).toEqual(new Set(["[smoke]", "[luau]", "[workers]"]));
+});
+
+test("the precheck overlaps files, skips Tern and Luau, and reports a retried pass", async () => {
+	const { fx } = await retrySuite(["flaky"], { more: ["third"], overlap: ["other", "third"] });
+	const result = await fx.run(2, "--retry=1", "--path-ignore-patterns", "**/tern-plugin*.test.js");
+	expect(result.code).toBe(0);
+	expect(fx.events().slice(0, 2).sort()).toEqual(["other start", "third start"]);
+	expect(fx.events().slice(2).sort()).toEqual(["other end", "third end"]);
+	expect(fx.luau()).toEqual([]);
+	expect(retried(result)).toEqual(["check: retried: 1 test", "check: retried: test/retry.test.js > flaky"]);
 });
 
 test("serial fallback finishes one file before starting the next, beside the Luau cases", async () => {
@@ -108,8 +118,8 @@ test("a name filter can select only the non-smoke suite without manufacturing an
 });
 
 // A scratch file whose "flaky" test fails its first try (a marker file says it ran), "bad" always fails, "fine" passes.
-async function retrySuite(tests) {
-	const fx = await suite();
+async function retrySuite(tests, options) {
+	const fx = await suite(options);
 	writeFileSync(join(fx.cwd, "test", "retry.test.js"), `
 import { test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
