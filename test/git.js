@@ -3,7 +3,7 @@
 // stdout and throws, naming the command and git's stderr, on a failure.
 // git(cwd, ...args) runs with gitEnv(): the parent's env, git's own config shut out, a fixed identity, fsmonitor off.
 // gitIn(fx, ...args) runs in a loop fixture's repo (test/loop-fixture.js) with the fixture's env, whose PATH holds its fakes.
-import { runCommand } from "../src/command.js";
+import { runCommand } from "../src/runtime/command.js";
 
 // core.fsmonitor off for every git a test runs, whatever the developer's or machine's git config says, added to
 // (never replacing) any GIT_CONFIG_COUNT entries the env already has: on, a git status in a test's temp repo starts a

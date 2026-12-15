@@ -9,7 +9,7 @@
 //   feed-big:    alpha with 200 long many-byte entries: past FEED_BYTES
 //   feed-late, feed-early: alpha at 23:59 and, two minutes later, 00:01 the next day, the same entries
 // and feed-limits, the bounds (towerView's FEED_*) and the projects' keys.
-import { FEED_BYTES, issuesKey, issueTree, towerView } from "../../src/tower-view.js";
+import { FEED_BYTES, issuesKey, issueTree, towerView } from "../../src/tower/tower-view.js";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const NOW = new Date(2026, 10, 30, 15).getTime();

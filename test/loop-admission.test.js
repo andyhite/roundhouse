@@ -4,14 +4,14 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { startLoop as start } from "../src/loop.js";
-import { GUARDED, LOCK_TOOL_NEXT, localTime, NO_LOCK_TOOL, runEnvFile } from "../src/core.js";
-import { fileLock } from "../src/verify.js";
+import { startLoop as start } from "../src/loop/loop.js";
+import { GUARDED, LOCK_TOOL_NEXT, localTime, NO_LOCK_TOOL, runEnvFile } from "../src/loop/core.js";
+import { fileLock } from "../src/publish/verify.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { feed, JUDGE, probedOnce, until } from "./loop-helpers.js";
 import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, refuseFileLinks, runsDir, scratchDir, setKata, until as poll, waitFor } from "./loop-fixture.js";
-import { writeCopy } from "../src/links.js";
+import { writeCopy } from "../src/integrations/links.js";
 
 afterAll(() => cleanup());
 
@@ -227,7 +227,7 @@ describe("worker model", () => {
 
 	test("with no prompts under HOME the loop links them to this tool at start and says so in the feed; a later start keeps them and says nothing", async () => {
 		const fx = await fixture({});
-		const next = join(fx.env.HOME, ".omp/agent/prompts/roundhouse-next.md"), tool = join(import.meta.dir, "../prompts/roundhouse-next.md");
+		const next = join(fx.env.HOME, ".omp/agent/prompts/roundhouse-next.md"), tool = join(import.meta.dir, "../omp/prompts/roundhouse-next.md");
 		expect(existsSync(next)).toBe(false);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
@@ -944,7 +944,7 @@ describe("evaluator guard", () => {
 		await gitIn(fx, "checkout", "-q", "main");
 		setKata(fx, (s) => Object.assign(s.issues.g1, { metadata: { "intake.done": "done", "work.status": "review", "work.branch": "g1-branch" } }));
 	};
-	const tool = join(import.meta.dir, "../omp/kata.js");
+	const tool = join(import.meta.dir, "../omp/extensions/kata.js");
 	const worktreeWith = async (fx, plant) => {
 		const wt = join(fx.repo, ".worktrees/g1"), ext = join(wt, ".omp/extensions/kata.js");
 		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
@@ -1216,7 +1216,7 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 }, 60_000);
 
-// ── watching sessions: what each session's omp reports (omp/one-shot.js's state file) ───────
+// ── watching sessions: what each session's omp reports (omp/extensions/one-shot.js's state file) ───────
 describe("watch", () => {
 	// g1 launched, its agent lingering so the clock can pass many minutes; where its omp reports its state.
 	const launched = async (fx) => {
@@ -1322,7 +1322,7 @@ describe("watch", () => {
 		await finish(fx, next);
 	}, 90_000);
 
-	// what omp/one-shot.js reports while omp retries a failing provider: retrying since `min` minutes ago, the last
+	// what omp/extensions/one-shot.js reports while omp retries a failing provider: retrying since `min` minutes ago, the last
 	// event `activity` minutes ago
 	const retrying = (fx, file, { min, activity = min }) => writeFileSync(file, JSON.stringify({ state: "retrying", since: ago(fx, min), activity: ago(fx, activity), tool: null,
 		retry: { attempt: 3, maxAttempts: 10, error: "429 Rate limit exceeded: too many requests", model: "anthropic/claude-x" } }));
@@ -1398,7 +1398,7 @@ describe("watch", () => {
 		expect((await cli(fx, ["history"])).out).toMatch(/generator g1 .*model gen\/A → gen\/A2/);
 	}, 60_000);
 
-	// what omp/one-shot.js reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
+	// what omp/extensions/one-shot.js reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
 	const limited = (fx, file, usageLimit) => writeFileSync(file, JSON.stringify({ state: "usage_limit", since: ago(fx, 0), activity: ago(fx, 0), tool: null, usageLimit: { model: "anthropic/claude-x", error: "usage limit reached", ...usageLimit } }));
 	const counted = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).infra : 0; };
 	const told = (inboxFile) => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
@@ -1497,7 +1497,7 @@ describe("a session's tab program", () => {
 			const envFile = runEnvFile(readRecord(fx, fx.records()[0]).configFile), vars = JSON.parse(readFileSync(envFile, "utf8"));
 			expect(vars.PATH).toBe(`${join(tool, "bin")}${platform === "win32" ? ";" : ":"}${fx.env.PATH}`);
 			expect(cmd.slice(0, omp)).toEqual(platform === "win32"
-				? [process.execPath, join(tool, "src/launch.js"), envFile]
+				? [process.execPath, join(tool, "src/runtime/launch.js"), envFile]
 				: ["env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`)]);
 			expect(fx.lines("omp-g1.argv")).toEqual(cmd.slice(omp + 1));
 			expect(readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[1]).toBe("1"); // ROUNDHOUSE_MANAGED

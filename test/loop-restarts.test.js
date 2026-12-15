@@ -5,8 +5,8 @@ import { afterAll, describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { stepLines } from "../src/core.js";
-import { main as towerMain } from "../src/tower.js";
+import { stepLines } from "../src/loop/core.js";
+import { main as towerMain } from "../src/tower/tower.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { feed, until } from "./loop-helpers.js";
 import { checksFile, claimRecord, cleanup, exited, concurrent as test, owned, readRecord, runsDir, setKata, waitFor } from "./loop-fixture.js";
@@ -360,7 +360,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect(loop.err).toBe("");
 	}, 60_000);
 
-	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir): src/tower.js's
+	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir): src/tower/tower.js's
 	// main on the fixture's fakes and clock. A tower with `broken` has a git that can't read main, so its status read
 	// fails; the loop's own git (fx.loopRun) is the model's, unbroken.
 	const towerIn = (fx, dataDir) => async (args, { broken = false } = {}) => {

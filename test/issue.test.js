@@ -1,6 +1,6 @@
-// roundhouse issue <id> --json (src/issue.js), in-process on a fake kata: what the block's issue sheet reads.
+// roundhouse issue <id> --json (src/issues/issue.js), in-process on a fake kata: what the block's issue sheet reads.
 import { expect, test } from "bun:test";
-import { main } from "../src/issue.js";
+import { main } from "../src/issues/issue.js";
 
 const ref = (id, status = "open") => ({ short_id: id, status });
 // kata show --json as kata 0.24 gives it: the issue, its children, its links (blocks: from blocks to) and comments

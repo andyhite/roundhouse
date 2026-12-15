@@ -1,10 +1,10 @@
 import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../src/core.js";
-import { main as doctorMain } from "../src/doctor.js";
-import { main as initMain } from "../src/init.js";
-import { writeCopy } from "../src/links.js";
+import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../src/loop/core.js";
+import { main as doctorMain } from "../src/projects/doctor.js";
+import { main as initMain } from "../src/projects/init.js";
+import { writeCopy } from "../src/integrations/links.js";
 import { answer, repoWorld } from "./repo-world.js";
 import { concurrent as test, refuseFileLinks, scratchDir } from "./loop-fixture.js";
 
@@ -31,7 +31,7 @@ function fixture({ commit = false, platform = "darwin", env = {}, symlink, name 
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
 	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo, platform, env, ...(symlink && { symlink }) }); return { code: o.code, out: o.out + o.err }; };
-	// tern-kata's lanes file as src/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
+	// tern-kata's lanes file as src/projects/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
 	const lanes = { darwin: join(home, "Library/Application Support/tern-kata/lanes.toml"), linux: join(home, ".config/tern-kata/lanes.toml") }[platform];
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
 	return { w, r, repo, init, lanes, seed, bin: w.bin, kata: (p) => { projects = p; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
@@ -163,11 +163,11 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", budget: { issue: 10, run: 50 }, push: false });
-	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/kata.js"));
+	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../omp/extensions/kata.js"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header
 	expect(f.r.status().join("\n")).not.toContain(".omp");
-	for (const name of readdirSync(join(import.meta.dir, "../prompts"))) expect(readlinkSync(join(f.userNext, "..", name))).toBe(join(import.meta.dir, "../prompts", name));
+	for (const name of readdirSync(join(import.meta.dir, "../omp/prompts"))) expect(readlinkSync(join(f.userNext, "..", name))).toBe(join(import.meta.dir, "../omp/prompts", name));
 
 	const again = (await f.init("--check", "make test", "--project", "repo", "--worktrees", "../repo-loop"));
 	expect(again.code).toBe(0);
@@ -287,14 +287,14 @@ test("a link left pointing nowhere is relinked; a project's own kata.js is kept 
 	writeFileSync(f.projectKata, "old copy");
 	const r = (await f.init("--check", "make test"));
 	expect(r.code).toBe(0);
-	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../prompts/roundhouse-next.md"));
+	expect(readlinkSync(f.userNext)).toBe(join(import.meta.dir, "../omp/prompts/roundhouse-next.md"));
 	expect(readFileSync(f.projectKata, "utf8")).toBe("old copy");
 	expect(r.out).toContain("Replace .omp/extensions/kata.js");
 });
 
 test("a link to other content is relinked saying what it was; a link to a byte-identical copy and a plain file are kept", async () => {
 	const f = (await fixture());
-	const src = join(import.meta.dir, "../prompts/roundhouse-next.md");
+	const src = join(import.meta.dir, "../omp/prompts/roundhouse-next.md");
 	const old = join(f.repo, "..", "old-checkout.md");
 	mkdirSync(join(f.userNext, ".."), { recursive: true });
 	writeFileSync(old, "an old prompt");
@@ -327,13 +327,13 @@ test("a project's own /roundhouse-next is left to override the shared one", asyn
 test("on Windows with symlinks refused: init copies kata.js and every prompt with the tool's bytes; doctor fails a copy of an older prompt, naming it, until init refreshes it; a prompt of the user's own is kept and doctor says so", async () => {
 	const symlink = refuseFileLinks();
 	const f = await fixture({ platform: "win32", symlink });
-	const prompts = join(import.meta.dir, "../prompts"), names = readdirSync(prompts).filter((n) => n.endsWith(".md"));
+	const prompts = join(import.meta.dir, "../omp/prompts"), names = readdirSync(prompts).filter((n) => n.endsWith(".md"));
 	const doctor = async () => JSON.parse((await f.w.main(doctorMain, ["doctor", "--json"], { cwd: f.repo, platform: "win32" })).out).findings.filter((x) => x.area === "links");
 	const r = await f.init("--check", "make test");
 	expect(r.code).toBe(0);
 	expect(r.out).not.toContain("Replace .omp/extensions/kata.js");
 	expect(lstatSync(f.projectKata).isSymbolicLink()).toBe(false);
-	expect(readFileSync(f.projectKata)).toEqual(readFileSync(join(import.meta.dir, "../omp/kata.js")));
+	expect(readFileSync(f.projectKata)).toEqual(readFileSync(join(import.meta.dir, "../omp/extensions/kata.js")));
 	for (const name of names) {
 		expect(lstatSync(join(f.userNext, "..", name)).isSymbolicLink()).toBe(false);
 		expect(readFileSync(join(f.userNext, "..", name))).toEqual(readFileSync(join(prompts, name)));

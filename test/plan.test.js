@@ -1,10 +1,10 @@
-// roundhouse plan (src/plan.js) in-process on test/repo-world.js: the exit codes (0 a tab opened, 1 a refusal or a failure,
+// roundhouse plan (src/issues/plan.js) in-process on test/repo-world.js: the exit codes (0 a tab opened, 1 a refusal or a failure,
 // 2 a bad invocation), the tab's command line and each refusal's message. `tern new tab` is the world's override, answering
 // a block id; the issues are the world's fake kata (fake-kata.json in the repo). What the tab's agent does is the prompt's.
 import { expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../src/plan.js";
+import { main } from "../src/issues/plan.js";
 import { concurrent as test } from "./loop-fixture.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
 

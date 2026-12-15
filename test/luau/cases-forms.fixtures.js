@@ -1,6 +1,6 @@
 // The tower answers and settings pages the dashboard block's form cases draw (cases-forms.luau): each tower answer a whole
 // towerView answer (the host's watcher prints it), each settings page what `roundhouse config view` prints (settingsView
-// on real config reports, src/config.js's reportKeys):
+// on real config reports, src/config/config.js's reportKeys):
 //   form:          /r/alpha listed, set up, stopped, its source synced 2 min ago; /r/beta listed, not set up (Set up
 //                  suggests check `bun test`, kata project beta); /r/gamma a loop found running, not listed (Add)
 //   form-bound:    the same with beta's kata project bound by .kata.toml (beta-kata)
@@ -11,9 +11,9 @@
 //   view:          config view of the user config and alpha: the user config sets keepAwake to a value its schema doesn't
 //                  list (hibernate), a generator preset and the MCP servers; alpha's sets its check, an evaluator preset
 //                  and limits.rounds 4
-import { reportKeys } from "../../src/config.js";
-import { settingsView } from "../../src/settings.js";
-import { towerView } from "../../src/tower-view.js";
+import { reportKeys } from "../../src/config/config.js";
+import { settingsView } from "../../src/config/settings.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const repo = (dir, name, status, over = {}) => ({ dir, name, listed: true, last: null, error: null, waiting: [], feed: [], status, ...over });

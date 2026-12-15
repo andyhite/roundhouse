@@ -3,9 +3,9 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { edited, main as configMain, fromText, leaf, reportKeys, SCHEMA } from "../src/config.js";
-import { settingsView } from "../src/settings.js";
-import { bashRefusal, mergeConfig } from "../src/core.js";
+import { edited, main as configMain, fromText, leaf, reportKeys, SCHEMA } from "../src/config/config.js";
+import { settingsView } from "../src/config/settings.js";
+import { bashRefusal, mergeConfig } from "../src/loop/core.js";
 import { cli, fixture, gitIn as fakeGit, status } from "./loop-harness.js";
 import { cleanup, concurrent as test } from "./loop-fixture.js";
 import { gitIn } from "./git.js";

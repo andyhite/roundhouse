@@ -4,9 +4,9 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_BUN, MIN_TERN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings, userConfigFile } from "../src/core.js";
-import { main } from "../src/doctor.js";
-import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/leftovers.js";
+import { LOCK_TOOL_NEXT, MIN_BUN, MIN_TERN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, clearSteps, loadConfig, makeChecks, stepLines, toolFindings, userConfigFile } from "../src/loop/core.js";
+import { main } from "../src/projects/doctor.js";
+import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../src/projects/leftovers.js";
 import { TOOL_DIR, answer, repoWorld } from "./repo-world.js";
 import { git } from "./git.js";
 import { concurrent, scratchDir } from "./loop-fixture.js";
@@ -27,9 +27,9 @@ function healthy() {
 	const sha = r.commit();
 	r.remote("origin", join(w.base, "nowhere.git")); // never contacted
 	mkdirSync(join(r.dir, ".omp/extensions"), { recursive: true });
-	symlinkSync(join(TOOL_DIR, "omp/kata.js"), join(r.dir, ".omp/extensions/kata.js"));
+	symlinkSync(join(TOOL_DIR, "omp/extensions/kata.js"), join(r.dir, ".omp/extensions/kata.js"));
 	mkdirSync(join(w.home, ".omp/agent/prompts"), { recursive: true });
-	for (const name of readdirSync(join(TOOL_DIR, "prompts"))) symlinkSync(join(TOOL_DIR, "prompts", name), join(w.home, ".omp/agent/prompts", name));
+	for (const name of readdirSync(join(TOOL_DIR, "omp/prompts"))) symlinkSync(join(TOOL_DIR, "omp/prompts", name), join(w.home, ".omp/agent/prompts", name));
 	const state = join(r.common, "roundhouse");
 	mkdirSync(join(state, "loop.lock"), { recursive: true });
 	mkdirSync(join(state, "runs"), { recursive: true });
@@ -786,7 +786,7 @@ concurrent("doctor fails a prompt link whose target's content differs from the t
 	expect(bad.next).toContain("Run roundhouse init");
 
 	rmSync(next);
-	writeFileSync(join(old, "roundhouse-next.md"), readFileSync(join(TOOL_DIR, "prompts/roundhouse-next.md")));
+	writeFileSync(join(old, "roundhouse-next.md"), readFileSync(join(TOOL_DIR, "omp/prompts/roundhouse-next.md")));
 	symlinkSync(join(old, "roundhouse-next.md"), next);
 	const copy = await doctor(w);
 	expect(copy.find("links", /roundhouse-next\.md/)[0].status).toBe("ok");

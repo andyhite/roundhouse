@@ -10,12 +10,12 @@
 // files under a running loop, supervise, lock takeover from a dead process, a Tern relaunch across restarts.
 // What the loop decides is tested in-process in test/loop-*.test.js, on test/loop-harness.js, which starts no process.
 import { afterAll, describe, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive } from "../src/core.js";
+import { pidAlive } from "../src/loop/core.js";
 import { checksFile, cleanup, cli, concurrent as test, exited, exitOf, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
-import { runCommand } from "../src/command.js";
+import { runCommand } from "../src/runtime/command.js";
 
 const bun = process.execPath;
 
@@ -445,9 +445,9 @@ describe("updates", () => {
 		const pid = fx.loopPid();
 		expect(await update()).toBeNull();
 
-		const f = join(fx.tool, "src/loop.js");
+		const f = join(fx.tool, "src/loop/loop.js");
 		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
-		for (const d of ["bin", "omp", "prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
+		for (const d of ["bin", "omp/extensions", "omp/prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
 		expect(await update()).toBe("installed; Restart runs it"); // a listed project's loop: the block's Restart
 		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue g2", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 		fx.release(); // g1's generator ends: this loop finalizes it and admits g2 (and g1's evaluator)
@@ -468,8 +468,8 @@ describe("updates", () => {
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
 
-	// process: the loop's modules (src/loop.js's parts in files of their own) are code the running loop loaded at start, as src/loop.js is
-	test("a change to any of the loop's modules under a running loop shows the update, as a change to src/loop.js does", async () => {
+	// process: the loop's modules (src/loop/loop.js's parts in files of their own) are code the running loop loaded at start, as src/loop/loop.js is
+	test("a change to any of the loop's modules under a running loop shows the update, as a change to src/loop/loop.js does", async () => {
 		const fx = await fixture({}, { ownTool: true });
 		const update = async () => {
 			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
@@ -479,7 +479,7 @@ describe("updates", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(await update()).toBeNull();
-		for (const m of ["intake", "landings", "main-check", "pulls", "waiting", "worktrees"]) {
+		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees"]) {
 			const f = join(fx.tool, `src/${m}.js`), was = readFileSync(f, "utf8");
 			writeFileSync(f, `${was}\n// changed\n`);
 			expect([m, await update()]).toEqual([m, "installed; Restart runs it"]);
@@ -550,6 +550,41 @@ test("--dry-run with a subcommand is a usage error", async () => {
 	expect(fx.count("kata.log", /./)).toBe(0);
 }, 30_000);
 
+// process: an installed copy reached through a symlink in another folder (as ~/.local/bin/roundhouse is), run from a
+// project, finds its own version, help, commands, prompts and extensions, never the checkout the tests run from
+test("an installed copy run through a symlink elsewhere resolves itself: version, help, init's links, doctor, and a session's extensions and prompt", async () => {
+	const fx = await fixture({}, { ownTool: true });
+	const link = join(fx.dir, "local-bin/roundhouse");
+	mkdirSync(join(fx.dir, "local-bin"));
+	symlinkSync(join(fx.tool, "bin/roundhouse"), link);
+	const rh = (...args) => runCommand([bun, link, ...args], { cwd: fx.repo, env: fx.env });
+	const version = readFileSync(join(fx.tool, "plugin.toml"), "utf8").match(/^version = "(.+)"$/m)[1];
+	expect(await rh("--version")).toMatchObject({ code: 0, out: version });
+	expect((await rh("--help")).out).toEndWith(`roundhouse ${version}`);
+	writeFileSync(join(fx.repo, ".kata.toml"), `[project]\nname = "repo"\n`); // bound already: this fake kata has no init
+	const init = await rh("init", "--check", "exit 0");
+	expect([init.code, init.err]).toEqual([0, ""]);
+	const prompts = readdirSync(join(fx.tool, "omp/prompts")).filter((n) => n.endsWith(".md")).sort();
+	expect(prompts).toContain("roundhouse-next.md");
+	const agent = join(fx.env.HOME, ".omp/agent/prompts");
+	for (const n of prompts) expect(readlinkSync(join(agent, n))).toBe(join(fx.tool, "omp/prompts", n));
+	expect(readlinkSync(join(fx.repo, ".omp/extensions/kata.js"))).toBe(join(fx.tool, "omp/extensions/kata.js"));
+	const links = async () => JSON.parse((await rh("doctor", "--json")).out).findings.filter((f) => f.area === "links");
+	expect((await links()).filter((f) => f.status !== "ok")).toEqual([]); // setup and doctor agree
+	rmSync(join(agent, "roundhouse-plan.md"));
+	expect((await links()).filter((f) => f.status !== "ok").map((f) => f.data?.path ?? f.text)).toEqual([join(agent, "roundhouse-plan.md")]);
+
+	const loop = startLoop(fx);
+	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
+	const argv = readFileSync(fx.f("omp-g1.argv"), "utf8").split("\n").filter(Boolean);
+	expect(argv.filter((a, i) => argv[i - 1] === "-e")).toEqual([join(fx.tool, "omp/extensions/one-shot.js"), join(fx.tool, "omp/extensions/verify.js")]);
+	expect(argv.at(-1)).toStartWith("/roundhouse-next generator g1");
+	for (const n of prompts) expect(readlinkSync(join(agent, n))).toBe(join(fx.tool, "omp/prompts", n)); // the loop relinked the missing one
+	loop.stop();
+	fx.release();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);
+
 // ── roundhouse tower's arguments, as the Tern plugin's host passes them ──────────────────────
 // process: bin/roundhouse exits with tower's usage error (2) and prints its usage on stderr, as the host sees them
 test("tower --project, --keep or --wanted with no value is a usage error: exit 2, usage on stderr, nothing drawn", async () => {
@@ -581,7 +616,7 @@ test.skipIf(process.platform === "win32")("a value with spaces, quotes, = and no
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
 // arguments and --restore, without the env or the prompt; the --session-id the loop started it with is dropped (the
 // plugin's reopen filter: omp refuses it beside --restore) and names the session restored. The loop adopts it: the session goes on there,
-// managed again (the env omp/one-shot.js reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
+// managed again (the env omp/extensions/one-shot.js reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
 // exits with. (A restarted loop adopting a session's tab is in-process: test/loop-*.test.js.)
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH

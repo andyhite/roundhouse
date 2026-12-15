@@ -39,7 +39,7 @@ local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (ui/d
 -- The detail handed over is bounded: its body's first DETAIL_BODY bytes, its last DETAIL_COMMENTS comments (earlier: how
 -- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments.
 local DETAIL_BODY, DETAIL_COMMENT, DETAIL_COMMENTS, DETAIL_FILES = 16 * 1024, 2 * 1024, 24, 100
-local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue label` refuses too (src/issue.js's)
+local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue label` refuses too (src/issues/issue.js's)
 	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
 	source = "source marks a tracker ticket's mirror: the sync sets it",
 }

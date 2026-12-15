@@ -11,7 +11,7 @@
 // and dash-limits, the bounds the cases hold the shell to (towerView's SHELL_*), and dash-manifest, whether the package's
 // [ui.dashboard] entry declares capabilities (read from plugin.toml).
 import { readFileSync } from "node:fs";
-import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../../src/tower-view.js";
+import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const at = new Date(NOW - MIN).toISOString();

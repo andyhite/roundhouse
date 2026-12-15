@@ -378,7 +378,7 @@ describe("waiting and reply from another terminal", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	// roundhouse unblock: the block's Unblock with agent (src/unblock.js)
+	// roundhouse unblock: the block's Unblock with agent (src/issues/unblock.js)
 	const unblockTab = (fx) => fx.lines("tern.log").filter((l) => l.startsWith("tern new tab --cwd")).at(-1).split(" ");
 	test("unblock opens an omp tab outside the loop's session running /roundhouse-unblock on the issue; the loop's slots, counters and sessions don't change, and the tab's reply unblocks the issue as the block's does", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
@@ -423,7 +423,7 @@ describe("waiting and reply from another terminal", () => {
 		const r = await cli(fx, ["unblock", "g1"], undefined, undefined, "win32");
 		expect([r.code, r.err]).toEqual([0, ""]);
 		const cmd = fx.lines(`cmd-${JSON.parse(r.out).block}`), tool = join(import.meta.dir, "..");
-		expect(cmd.slice(0, 2)).toEqual([process.execPath, join(tool, "src/launch.js")]);
+		expect(cmd.slice(0, 2)).toEqual([process.execPath, join(tool, "src/runtime/launch.js")]);
 		expect(cmd.slice(3)).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "/roundhouse-unblock g1"]);
 		expect(JSON.parse(readFileSync(cmd[2], "utf8"))).toEqual({ PATH: `${join(tool, "bin")};${fx.env.PATH}` });
 		rmSync(dirname(cmd[2]), { recursive: true });
@@ -458,7 +458,7 @@ describe("asking you", () => {
 		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: "idle" } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
 		expect(launched(fx)).not.toMatch(/ (-p|--print|--mode)[ =]/); // interactive omp: what it does with background jobs at its end (docs/files.md) is the interactive mode's
-		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
+		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/extensions/one-shot.js's compaction context
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one"]]);
 		await fx.assertQuiet(16, "an alert", () => alerts(fx).length === 0); // past the watch's 15 min

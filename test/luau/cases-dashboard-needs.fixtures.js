@@ -8,9 +8,9 @@
 //   need-gone:     alpha's q1 answered elsewhere: no longer listed
 //   need-cut:      a1's proposal past the preview's cut (Open stored proposal)
 //   need-big:      120 questions with long bodies across two projects: past NEED_BYTES
-import { clearSteps } from "../../src/core.js";
-import { previewPatch } from "../../src/patch.js";
-import { towerView } from "../../src/tower-view.js";
+import { clearSteps } from "../../src/loop/core.js";
+import { previewPatch } from "../../src/publish/patch.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();

@@ -1,4 +1,4 @@
-// roundhouse merge in-process: src/merge.js's startMerge on fakes, for the tests of what merge decides
+// roundhouse merge in-process: src/publish/merge.js's startMerge on fakes, for the tests of what merge decides
 // (test/merge.test.js). A world is one repo with no git in it: git is answered from its model (commits with their
 // parents and .roundhouse.json, branches, worktrees, branch.main.remote), the publish lock is a map, roundhouse verify
 // is a check the world's onCheck(c) ends (c.exit(code); by default it passes at once), and the push goes to a remote
@@ -14,9 +14,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { startMerge } from "../src/merge.js";
-import { main as pushMain } from "../src/push.js";
-import { main as statusMain } from "../src/status.js";
+import { startMerge } from "../src/publish/merge.js";
+import { main as pushMain } from "../src/publish/push.js";
+import { main as statusMain } from "../src/status/status.js";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
 import { testPlatform } from "./verify-harness.js";

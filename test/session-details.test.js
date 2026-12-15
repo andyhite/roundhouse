@@ -1,11 +1,11 @@
-// src/session-details.js: the context and subagents a session's omp publishes for its sheet, on a fake clock and timers
-// and fake omp calls the test answers when it likes; and omp/one-shot.js carrying them in the real state file.
+// src/integrations/session-details.js: the context and subagents a session's omp publishes for its sheet, on a fake clock and timers
+// and fake omp calls the test answers when it likes; and omp/extensions/one-shot.js carrying them in the real state file.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contextOf, makeSessionDetails, subagentsOf } from "../src/session-details.js";
-import oneShot from "../omp/one-shot.js";
+import { contextOf, makeSessionDetails, subagentsOf } from "../src/integrations/session-details.js";
+import oneShot from "../omp/extensions/one-shot.js";
 
 const breakdownOf = (used, over = {}) => ({
 	model: { id: "m", apiKey: "secret" }, contextWindow: 200_000, usedTokens: used, autoCompactBufferTokens: 20_000, freeTokens: 200_000 - used - 20_000, thresholdTokens: 180_000,

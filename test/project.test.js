@@ -4,7 +4,7 @@
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main, tempFolders } from "../src/project.js";
+import { main, tempFolders } from "../src/projects/project.js";
 import { answer, repoWorld, TOOL_DIR } from "./repo-world.js";
 import { concurrent as test, exitOf } from "./loop-fixture.js";
 

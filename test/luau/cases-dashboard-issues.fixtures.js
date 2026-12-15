@@ -8,7 +8,7 @@
 //   iss-nopicks: alpha with open issues and nothing the loop would pick
 //   iss-context: orph (ready) whose parent old closed 30 days ago, past doneDays: old is its muted context row
 // and iss-limits, the bounds (towerView's ISSUE_*).
-import { ISSUE_BYTES, ISSUE_ROWS, issueTree, towerView } from "../../src/tower-view.js";
+import { ISSUE_BYTES, ISSUE_ROWS, issueTree, towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();

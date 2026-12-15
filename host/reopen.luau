@@ -1,5 +1,5 @@
 --!strict
--- A loop session's omp across a Tern restart. The loop starts it with `--session-id <uuid>` (src/loop.js launch), and
+-- A loop session's omp across a Tern restart. The loop starts it with `--session-id <uuid>` (src/loop/loop.js launch), and
 -- Tern runs the pane's own command again with `--restore <session>` after it, which omp refuses beside --session-id.
 -- The `reopen` filter drops that pair when the session Tern restores is the one the id names, so the run goes on in its
 -- own transcript; for any other session the command stays as it was and omp refuses it, never opening a transcript

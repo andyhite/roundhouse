@@ -7,10 +7,10 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { runCommand } from "../src/command.js";
-import { toolVersion } from "../src/core.js";
-import { main as doctorMain } from "../src/doctor.js";
-import { main as initMain } from "../src/init.js";
+import { runCommand } from "../src/runtime/command.js";
+import { toolVersion } from "../src/loop/core.js";
+import { main as doctorMain } from "../src/projects/doctor.js";
+import { main as initMain } from "../src/projects/init.js";
 
 const tool = join(import.meta.dir, "..");
 const bin = join(tool, "bin");
@@ -67,7 +67,7 @@ test.skipIf(process.platform !== "win32")("Windows only, for real: init in a tem
 		out.length = 0;
 		await doctorMain({ ...deps, argv: ["doctor", "--json"] });
 		const links = JSON.parse(out.join("\n")).findings.filter((f) => f.area === "links").map((f) => [basename(f.data?.path ?? ""), f.status, f.text]);
-		const prompts = readdirSync(join(import.meta.dir, "../prompts")).filter((n) => n.endsWith(".md")).sort();
+		const prompts = readdirSync(join(import.meta.dir, "../omp/prompts")).filter((n) => n.endsWith(".md")).sort();
 		expect(links.map(([name, status]) => [name, status])).toEqual(["kata.js", ...prompts].map((name) => [name, "ok"]));
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);

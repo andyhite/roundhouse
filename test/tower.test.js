@@ -5,11 +5,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { homePath, localTime, mins, toolHash } from "../src/core.js";
-import { patchDigest } from "../src/patch.js";
-import { fitCell, inertMarkdown, issuesKey, SIDEBAR_ROWS, towerView } from "../src/tower-view.js";
-import { main as nextMain } from "../src/next.js";
-import { main as towerMain } from "../src/tower.js";
+import { homePath, localTime, mins, toolHash } from "../src/loop/core.js";
+import { patchDigest } from "../src/publish/patch.js";
+import { fitCell, inertMarkdown, issuesKey, SIDEBAR_ROWS, towerView } from "../src/tower/tower-view.js";
+import { main as nextMain } from "../src/loop/next.js";
+import { main as towerMain } from "../src/tower/tower.js";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
 
@@ -989,7 +989,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 test("a session whose merge found its commit already on main shows on main, already published, with no push warning", async () => {
 	const r = root(), a = await repo(r, "alpha"), sha = "f".repeat(40);
 	a.put("log.jsonl", JSON.stringify(logged("f1", "a1", 5, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: sha, acceptance: { closed: 1, total: 1 } } })) + "\n");
-	// roundhouse merge's record of a no-op merge (src/merge.js: push "already")
+	// roundhouse merge's record of a no-op merge (src/publish/merge.js: push "already")
 	a.put(`published/${sha}.json`, { sha, branch: "roundhouse/a1", at: "2026-01-01T00:00:00Z", push: "already" });
 	const v = await tower(a.dir);
 	expect(v.targets["done f1"].detail.facts.find((f) => f[0] === "Commit")[1].map((s) => s.t).join("")).toBe("ffffffff already there");
@@ -1435,7 +1435,7 @@ test("the Overview's Queue column counts each running loop's ready issues, none 
 	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Parse the config", state: "running", start: now });
 	board(a, {
 		ready: [
-			{ role: "generator", id: "a2", title: "Config loader", priority: 1, held: { with: "a1", why: "both change src/config.js" } },
+			{ role: "generator", id: "a2", title: "Config loader", priority: 1, held: { with: "a1", why: "both change src/config/config.js" } },
 			{ role: "evaluator", id: "a3", title: "Review the cache", priority: 2, held: null },
 			{ role: "generator", id: "a4", title: "Docs", priority: 3, held: null },
 		],
@@ -1649,7 +1649,7 @@ test("an active row shows its issue's last recorded event and its age; one with 
 	expect(v.notices).toEqual([]);
 });
 
-// What a session's omp reports (omp/one-shot.js's state file) is current, so it shows instead of the feed's last
+// What a session's omp reports (omp/extensions/one-shot.js's state file) is current, so it shows instead of the feed's last
 // event; a run without a readable report (an older loop's, or a torn file) falls back to the feed.
 test("an active row shows its session's reported state; one without a readable report shows its feed event", async () => {
 	const r = root(), now = NOW;
@@ -1962,7 +1962,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		result("c1", "bash", 49, { isError: true, details: { exitCode: 101 } }),
 		call("c2", "verify", {}, 40, "Running the precheck"),
 		result("c2", "verify", 30, { isError: true, content: [{ type: "text", text: "the precheck failed\n 2 fail\n 10 pass" }] }),
-		call("c3", "read", { path: "src/core.js:1-50" }, 20),
+		call("c3", "read", { path: "src/loop/core.js:1-50" }, 20),
 		result("c3", "read", 19),
 		call("c4", "edit", { input: "PUT ..." }, 10, "Patching core"),
 	]));
@@ -1980,7 +1980,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		expect(d("r1").tools).toEqual({
 			count: 4, current: { name: "edit", target: "Patching core", ran: 10_000 },
 			recent: [
-				{ name: "read", target: "src/core.js:1-50", ok: true, note: null, ms: 1000 },
+				{ name: "read", target: "src/loop/core.js:1-50", ok: true, note: null, ms: 1000 },
 				{ name: "verify", target: "Running the precheck", ok: false, note: "2 failed", ms: 10_000 },
 				{ name: "bash", target: "bun test test/x.test.js", ok: false, note: "exit 101", ms: 1000 },
 			],
@@ -1993,7 +1993,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		expect(d("r1").trace).toEqual([
 			{ id: "s0", icon: "terminal", title: "Ran", target: "bun test test/x.test.js", status: "error", took: 1000, detail: "exit 101" },
 			{ id: "s1", icon: "check", title: "Checked", target: "Running the precheck", status: "error", took: 10_000, detail: "2 failed" },
-			{ id: "s2", icon: "doc", title: "Read", target: "src/core.js:1-50", status: "done", took: 1000 },
+			{ id: "s2", icon: "doc", title: "Read", target: "src/loop/core.js:1-50", status: "done", took: 1000 },
 			{ id: "now", icon: "pen", title: "Editing", target: "Patching core", status: "running", age: 10_000 },
 		]);
 		expect(d("r4").trace).toEqual([]);

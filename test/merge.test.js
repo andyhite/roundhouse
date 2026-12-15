@@ -1,10 +1,10 @@
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { runCommand } from "../src/command.js";
-import { LOCK_TOOLS } from "../src/core.js";
-import { startMerge } from "../src/merge.js";
-import { fileLock } from "../src/verify.js";
+import { runCommand } from "../src/runtime/command.js";
+import { LOCK_TOOLS } from "../src/loop/core.js";
+import { startMerge } from "../src/publish/merge.js";
+import { fileLock } from "../src/publish/verify.js";
 import { fakeClock } from "./loop-harness.js";
 import { git } from "./git.js";
 import { concurrent as test, exitOf, fakeOmpBin, isolatedEnv, needs, onCleanup, scratchDir, until } from "./loop-fixture.js";

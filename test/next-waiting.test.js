@@ -1,6 +1,6 @@
 // The waiting loop sessions Next waiting agent goes through: towerView's list, which the window (window.luau) picks from.
 import { expect, test } from "bun:test";
-import { towerView } from "../src/tower-view.js";
+import { towerView } from "../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000;
 

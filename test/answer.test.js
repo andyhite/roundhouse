@@ -1,9 +1,9 @@
-// roundhouse answer: sends only to a session still asking that very question, then waits for omp's receipt (src/answer.js).
+// roundhouse answer: sends only to a session still asking that very question, then waits for omp's receipt (src/issues/answer.js).
 import { expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main } from "../src/answer.js";
+import { main } from "../src/issues/answer.js";
 
 // A real git repo (its common dir holds the run records), one run with a state file and an inbox, a fake clock whose
 // sleep advances it and runs `onSleep`, standing in for omp's poller.

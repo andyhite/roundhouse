@@ -7,7 +7,7 @@
 //   ctl-slots-3:  the same with alpha running 3 slots
 //   ctl-gone:     alpha and gamma: beta no longer listed
 //   ctl-failed:   the same as ctl with beta's last start failed (Retry in Start's place)
-import { towerView } from "../../src/tower-view.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const run = (runId, id, title, tab) => ({ runId, id, role: "generator", title, state: "running", start: NOW - 12 * MIN, tab });

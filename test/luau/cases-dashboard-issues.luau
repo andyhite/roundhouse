@@ -19,7 +19,7 @@ local DETAIL = SHEET .. "/issue"
 local LIMITS = decode(FIXTURES["iss-limits"])
 
 
--- `roundhouse issue <id> --json`'s answer for id, as src/issue.js prints it, with over's fields.
+-- `roundhouse issue <id> --json`'s answer for id, as src/issues/issue.js prints it, with over's fields.
 local function detail(id: string, over: any?): string
 	local d: any = { id = id, title = "Port the rows", status = "building", owner = "generator", priority = 2, labels = { "urgent", "source" },
 		created = "2026-11-01T10:00:00Z", updated = "2026-12-01T10:00:00Z",

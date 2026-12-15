@@ -1,8 +1,8 @@
-// The tower answers test/luau/cases-find.luau draws: real towerView output (src/tower-view.js), each project's issues read
-// as roundhouse tower reads them (issueTree over kata's open list and next --queue's answer, src/next.js queue).
+// The tower answers test/luau/cases-find.luau draws: real towerView output (src/tower/tower-view.js), each project's issues read
+// as roundhouse tower reads them (issueTree over kata's open list and next --queue's answer, src/loop/next.js queue).
 import { readFileSync } from "node:fs";
-import { queue } from "../../src/next.js";
-import { issueTree, towerView } from "../../src/tower-view.js";
+import { queue } from "../../src/loop/next.js";
+import { issueTree, towerView } from "../../src/tower/tower-view.js";
 
 // plugin.toml's [[lenses]], and which one claims each command line (Tern's rule: the first lens in manifest order with a
 // glob matching the program and its arguments joined by spaces; `*` any run, `?` one character), "none" for none

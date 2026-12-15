@@ -3,8 +3,8 @@
 import { expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main as cleanup } from "../src/cleanup.js";
-import { main as doctor } from "../src/doctor.js";
+import { main as cleanup } from "../src/projects/cleanup.js";
+import { main as doctor } from "../src/projects/doctor.js";
 import { git } from "./git.js";
 import { concurrent, scratchDir } from "./loop-fixture.js";
 

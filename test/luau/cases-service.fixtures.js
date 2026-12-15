@@ -1,4 +1,4 @@
-// The tower answers (towerView, src/tower-view.js) and the `roundhouse config view` answers (settingsView, src/settings.js)
+// The tower answers (towerView, src/tower/tower-view.js) and the `roundhouse config view` answers (settingsView, src/config/settings.js)
 // cases-service.luau and cases-dashboard-more.luau draw, for hand-built repos, the way test/tower.test.js builds them.
 // Paths are made up; HOME while zeta is built is a folder of this file's, so a path under it shows with ~ and a worktree
 // that exists is told from one that doesn't. Each toast comes from towerView itself, given the `seen` of the answer
@@ -8,10 +8,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reportKeys, reportTasks } from "../../src/config.js";
-import { clearSteps, mergeConfig } from "../../src/core.js";
-import { towerView } from "../../src/tower-view.js";
-import { settingsView } from "../../src/settings.js";
+import { reportKeys, reportTasks } from "../../src/config/config.js";
+import { clearSteps, mergeConfig } from "../../src/loop/core.js";
+import { towerView } from "../../src/tower/tower-view.js";
+import { settingsView } from "../../src/config/settings.js";
 
 // ── "service …": the Overview, zeta (a running session, finished ones, then the notices that toast), eta (agents that
 // wait), epsilon (a question of 5000 characters) and phi (what the block tells Tern) ────────────────────────────────

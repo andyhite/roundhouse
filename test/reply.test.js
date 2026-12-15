@@ -1,11 +1,11 @@
-// roundhouse waiting and roundhouse reply (src/reply.js) in-process on test/repo-world.js: the exit codes (0, 1 a failure,
+// roundhouse waiting and roundhouse reply (src/issues/reply.js) in-process on test/repo-world.js: the exit codes (0, 1 a failure,
 // 2 a bad invocation or refusal), what each refusal says and what a success prints and writes. kata is the world's fake: its
 // state is fake-kata.json in the repo, its log fake-kata.log beside it. What a running loop does with a reply (it wakes, launches
 // the issue again) is test/loop-*.test.js's.
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../src/reply.js";
+import { main } from "../src/issues/reply.js";
 import { concurrent as test } from "./loop-fixture.js";
 import { answer, repoWorld } from "./repo-world.js";
 
@@ -239,7 +239,7 @@ test("a reply signals the lock's pid only while its command line is a loop's: a 
 	let r = await f.cli(["reply", "h1", "-m", "the first"], { kill, platform: "darwin" });
 	expect([r.code, r.out]).toEqual([0, "Posted your reply on h1; answered. It's back in the queue: no loop is running, so the next loop picks it up.\n"]);
 	expect(sent).toEqual([]);
-	command = "/opt/bun /x/roundhouse/src/loop.js run --session s";
+	command = "/opt/bun /x/roundhouse/src/loop/loop.js run --session s";
 	r = await f.cli(["reply", "h2", "-m", "red"], { kill, platform: "darwin" });
 	expect(r.out).toBe("Posted your reply on h2; answered. It's back in the queue: the running loop picks it up now.\n");
 	expect(sent).toEqual([[process.pid, "SIGUSR2"]]);

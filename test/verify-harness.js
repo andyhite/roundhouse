@@ -1,4 +1,4 @@
-// roundhouse verify in-process: src/verify.js's startVerify with every effect a fake, on a fake clock, for the tests
+// roundhouse verify in-process: src/publish/verify.js's startVerify with every effect a fake, on a fake clock, for the tests
 // of what verify decides and what it signs and reuses (test/verify.test.js), and for the loop's main check in
 // test/loop-harness.js.
 //
@@ -21,9 +21,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { verifyState } from "../src/core.js";
-import { main as statusMain } from "../src/status.js";
-import { startVerify } from "../src/verify.js";
+import { verifyState } from "../src/loop/core.js";
+import { main as statusMain } from "../src/status/status.js";
+import { startVerify } from "../src/publish/verify.js";
 import { gitModel } from "./git-model.js";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";

@@ -1,8 +1,8 @@
-// The loop in-process: src/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
+// The loop in-process: src/loop/loop.js's startLoop with fake commands and a fake clock, for the tests of what the
 // loop decides (test/loop-*.test.js). It starts no process. A fixture is test/loop-fixture.js's (its temp repo and fake
 // dir), its repo made in a git model (test/git-model.js) instead of by git, plus: fx.clock, the loop's fake clock;
 // fx.loopRun and fx.loopSpawn, the loop's commands. kata runs
-// test/fake-loop-kata.js on the fixture's files (so does roundhouse next, src/next.js, which the loop runs in-process);
+// test/fake-loop-kata.js on the fixture's files (so does roundhouse next, src/loop/next.js, which the loop runs in-process);
 // tern, omp, ioreg and caffeinate are answered here as the fixture's fake commands answer them, a tab's command running its fake agent in-process
 // on the fake clock; `tern events` is a stream fx.event(e) writes to (the fake tern's new and close write theirs, and
 // a pane_closed written there closes that tab) and fx.breakEvents() ends; each `tern wait` is a child that answers
@@ -18,18 +18,18 @@
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { runCommand } from "../src/command.js";
-import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites, statusWrites } from "../src/core.js";
-import { main as dryMain } from "../src/dry-run.js";
-import { startLoop as start } from "../src/loop.js";
-import { main as nextMain } from "../src/next.js";
-import { main as replyMain } from "../src/reply.js";
-import { main as approveMain } from "../src/approve.js";
-import { main as configMain } from "../src/config.js";
-import { main as statusMain } from "../src/status.js";
-import { main as towerMain } from "../src/tower.js";
-import { main as unblockMain } from "../src/unblock.js";
-import { main as taskMain } from "../src/tasks.js";
+import { runCommand } from "../src/runtime/command.js";
+import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites, statusWrites } from "../src/loop/core.js";
+import { main as dryMain } from "../src/loop/dry-run.js";
+import { startLoop as start } from "../src/loop/loop.js";
+import { main as nextMain } from "../src/loop/next.js";
+import { main as replyMain } from "../src/issues/reply.js";
+import { main as approveMain } from "../src/publish/approve.js";
+import { main as configMain } from "../src/config/config.js";
+import { main as statusMain } from "../src/status/status.js";
+import { main as towerMain } from "../src/tower/tower.js";
+import { main as unblockMain } from "../src/issues/unblock.js";
+import { main as taskMain } from "../src/loop/tasks.js";
 import { fakeGateway } from "./fake-gateway.js";
 import { kataCall } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
@@ -137,9 +137,9 @@ async function ompWorktree(fx, git, argv) {
 }
 
 // The variables a tab's command sets and omp's own arguments: `env K=V … omp …`, or on Windows the launcher's
-// `<bun> <tool>/src/launch.js <env file> omp …` (core tabProgram), whose variables are that file's.
+// `<bun> <tool>/src/runtime/launch.js <env file> omp …` (core tabProgram), whose variables are that file's.
 function tabEnv(command) {
-	if (command[1]?.endsWith("src/launch.js")) return { vars: JSON.parse(readFileSync(command[2], "utf8")), argv: command.slice(4) };
+	if (command[1]?.endsWith("src/runtime/launch.js")) return { vars: JSON.parse(readFileSync(command[2], "utf8")), argv: command.slice(4) };
 	const vars = {};
 	let i = command[0] === "env" ? 1 : 0;
 	for (; /^[A-Z_]+=/.test(command[i]); i++) { const [k, ...v] = command[i].split("="); vars[k] = v.join("="); }
@@ -152,8 +152,8 @@ function tabEnv(command) {
 // Its sidecar names the --session-id it was started with, as omp's does (s-<id> without one); no-sidecar-<id>: it writes
 // none, sidecar-id-<id>: it names that file's id instead (another omp's). omp-<id>.record: the run's record as it was
 // on disk when the agent started.
-// ask-<id>: first it asks you that file's text, as prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
-// above 0 it reports waiting_input (omp/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
+// ask-<id>: first it asks you that file's text, as omp/prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
+// above 0 it reports waiting_input (omp/extensions/one-shot.js's state file, its ask tool running) and waits up to its --config overlay's
 // ask.timeout seconds of the clock for answer-<id>. Answered, it saves the answer in omp-<id>.answer and goes on as above;
 // unanswered, or at 0, it comments the question, blocks the issue (work.attention needs-human) and exits 0.
 // Its exit is the tab's: exited-<block> holds the status, and tern events says pane_exited.
@@ -411,7 +411,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 	fx.loopRun = (cmd, opts = {}) => (cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "verify" ? verify(cmd.slice(3), opts) : track((async () => {
 		const env = opts.env ?? fx.env;
 		if (fx.programs.has(cmd[0])) return fx.programs.get(cmd[0])(cmd.slice(1), opts);
-		// a worktree task's publish (src/tasks.js): the real roundhouse merge, as cli's merge is, on a realGit fixture only
+		// a worktree task's publish (src/loop/tasks.js): the real roundhouse merge, as cli's merge is, on a realGit fixture only
 		if (realGit && cmd[1]?.endsWith("bin/roundhouse") && cmd[2] === "merge") return runCommand(cmd, opts);
 		switch (basename(cmd[0])) {
 			case "git": { // answered a turn later, as a spawned git's answer comes on an event of its own
@@ -437,7 +437,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 			// in fx.loopPids (a loop's lock it wrote) reads as a loop too. No verify of the harness has a real pid.
 			case "ps": case "powershell": {
 				const pid = Number(basename(cmd[0]) === "ps" ? cmd.at(-1) : /ProcessId=(\d+)/.exec(cmd.at(-1))?.[1]);
-				const loop = `${process.execPath} ${join(import.meta.dir, "../src/loop.js")} run --session pane`;
+				const loop = `${process.execPath} ${join(import.meta.dir, "../src/loop/loop.js")} run --session pane`;
 				if (fx.loopPids.has(pid)) return result(0, loop);
 				if (pid !== process.pid) return result(1);
 				return result(0, fx.inproc.some((l) => l.handle.code === undefined) ? loop : process.argv.join(" "));
@@ -567,7 +567,7 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {
-		// bin/roundhouse refuses a bare `roundhouse` itself; src/loop.js takes everything else
+		// bin/roundhouse refuses a bare `roundhouse` itself; src/loop/loop.js takes everything else
 		const a = parseArgs(args);
 		if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { err.push(`${paneless}\n`); code = 2; }
 		else code = await fx.track(within(start({ ...deps, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {} }).exited, ms, args.join(" ")));

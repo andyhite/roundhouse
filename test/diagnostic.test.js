@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { diagnosticReport, REPORTED, sanitize } from "../src/diagnostic.js";
-import { towerView } from "../src/tower-view.js";
+import { diagnosticReport, REPORTED, sanitize } from "../src/status/diagnostic.js";
+import { towerView } from "../src/tower/tower-view.js";
 
 const HOME = "/Users/zed";
 // Synthetic credentials: the shapes the sanitizer knows, none of them real.
@@ -30,7 +30,7 @@ test("sanitize replaces every credential shape and the value of a secret-named s
 });
 
 test("sanitize keeps what is not a secret: a commit sha, an author, a relative path with a line, a URL", () => {
-	const text = "commit c0ffee1234567890c0ffee1234567890c0ffee12 author: andyhite at src/loop.js:42 see https://example.com/a/b and 2026/12/14 and/or";
+	const text = "commit c0ffee1234567890c0ffee1234567890c0ffee12 author: andyhite at src/loop/loop.js:42 see https://example.com/a/b and 2026/12/14 and/or";
 	expect(clean(text)).toBe(text);
 });
 

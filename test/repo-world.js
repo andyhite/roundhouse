@@ -11,7 +11,7 @@
 // undefined to fall through), for a command failing or timing out. w.main(main, argv, opts) runs a command's main on the world.
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { MIN_TERN, TOOLS } from "../src/core.js";
+import { MIN_TERN, TOOLS } from "../src/loop/core.js";
 import { fakeKata } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
 import { scratchDir } from "./loop-fixture.js";

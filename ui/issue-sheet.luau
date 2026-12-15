@@ -21,7 +21,7 @@ local kit = tern.kit
 
 local Sheet = {}
 
--- The labels roundhouse sets itself (src/issue.js's LOCKED_LABELS): no remove control, and typing one is refused.
+-- The labels roundhouse sets itself (src/issues/issue.js's LOCKED_LABELS): no remove control, and typing one is refused.
 Sheet.LOCKED = {
 	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
 	source = "source marks a tracker ticket's mirror: the sync sets it",

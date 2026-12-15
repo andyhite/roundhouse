@@ -1,10 +1,10 @@
-// roundhouse supervise (src/supervise.js) in-process on test/repo-world.js: its exit codes (0 an answer for every project, 2 a bad
+// roundhouse supervise (src/projects/supervise.js) in-process on test/repo-world.js: its exit codes (0 an answer for every project, 2 a bad
 // invocation), what it answers for each project and why (start, running, stopped, failed, retry), and that a loop that keeps exiting
 // within seconds with no output is restarted four times on the doubling delay, then answered `failed` with the text status --json shows.
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../src/supervise.js";
+import { main } from "../src/projects/supervise.js";
 import { answer, repoWorld } from "./repo-world.js";
 import { concurrent as test } from "./loop-fixture.js";
 

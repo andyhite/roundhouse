@@ -5,8 +5,8 @@
 import { expect } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pidAlive } from "../src/core.js";
-import { runCommand } from "../src/command.js";
+import { pidAlive } from "../src/loop/core.js";
+import { runCommand } from "../src/runtime/command.js";
 import { concurrent as test, exitOf, onCleanup, patient, until } from "./loop-fixture.js";
 
 // Scratch tests: tern-plugin-smoke.test.js ("smoke"), other.test.js ("other") and one more file per name in `more` (a
@@ -36,7 +36,7 @@ import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 test(${JSON.stringify(name)}, async () => {
   appendFileSync("events", ${JSON.stringify(name + " start\n")});
   appendFileSync("procs", ${JSON.stringify(name)} + " " + process.pid + " " + process.ppid + "\\n");
-  ${git ? `const { runCommand } = await import(${JSON.stringify(join(import.meta.dir, "../src/command.js"))});
+  ${git ? `const { runCommand } = await import(${JSON.stringify(join(import.meta.dir, "../src/runtime/command.js"))});
   writeFileSync(${JSON.stringify(flat + ".git")}, (await Promise.all(["core.fsmonitor", "roundhouse.preset"].map(async (k) => (await runCommand(["git", "config", "--get", k])).out))).join(" "));` : ""}
   writeFileSync(${JSON.stringify(flat + ".started")}, String(process.pid));
   ${overlap.includes(name) ? `const until = Date.now() + ${patient(10_000)};

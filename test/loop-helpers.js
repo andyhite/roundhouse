@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "bun:test";
-import { resolveModels } from "../src/core.js";
+import { resolveModels } from "../src/loop/core.js";
 import { cli, status } from "./loop-harness.js";
 import { setKata, until as poll } from "./loop-fixture.js";
 

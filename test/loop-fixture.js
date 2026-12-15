@@ -7,12 +7,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { findShell, signalLoop } from "../src/core.js";
+import { findShell, signalLoop } from "../src/loop/core.js";
 import { withKata } from "./fake-loop-kata.js";
 import { backstop, patient, slack } from "./patience.js";
 export { backstop, patient, slack };
 import { gitIn, noFsmonitor } from "./git.js";
-import { runCommand, zombieWatch } from "../src/command.js";
+import { runCommand, zombieWatch } from "../src/runtime/command.js";
 
 const bun = process.execPath;
 const windows = process.platform === "win32";
@@ -233,7 +233,7 @@ if [ "$1" = -p ]; then
 	exit 1
 fi
 # --session-id: its session's id, written to the sidecar as omp does (else s-<id>); beside --restore omp refuses it (omp 19.x).
-# As Tern restarted it (--restore, no env): the env omp/one-shot.js reads back as it loads (restoredEnv), here through
+# As Tern restarted it (--restore, no env): the env omp/extensions/one-shot.js reads back as it loads (restoredEnv), here through
 # test/fake-omp-env.js, since this omp loads no extension; its issue is then the env's, the last argument being its
 # session, whose file name ends in _<its id>.jsonl.
 sid=; prev=; for a; do [ "$prev" = --session-id ] && sid=$a; prev=$a; done
@@ -338,7 +338,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		linkExe(`${path}.exe`);
 	};
 	const tool = ownTool ? join(dir, "tool") : join(import.meta.dir, "..");
-	if (ownTool) for (const d of ["bin", "src", "omp", "prompts"]) cpSync(join(import.meta.dir, "..", d), join(tool, d), { recursive: true });
+	if (ownTool) { for (const d of ["bin", "src", "omp"]) cpSync(join(import.meta.dir, "..", d), join(tool, d), { recursive: true }); cpSync(join(import.meta.dir, "../plugin.toml"), join(tool, "plugin.toml")); }
 	put(join(bin, "kata"), fakeKata);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
@@ -350,7 +350,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	// Windows: the variables Windows programs (bun, git, powershell) can't start without, and its user folders in the
-	// fixture's home, so roundhouse's %APPDATA% and %LOCALAPPDATA% defaults (src/core.js) are the fixture's.
+	// fixture's home, so roundhouse's %APPDATA% and %LOCALAPPDATA% defaults (src/loop/core.js) are the fixture's.
 	const winEnv = windows ? {
 		...Object.fromEntries(["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP"].map((k) => [k, process.env[k]]).filter(([, v]) => v)),
 		USERPROFILE: join(dir, "home"), APPDATA: join(dir, "home", "AppData", "Roaming"), LOCALAPPDATA: join(dir, "home", "AppData", "Local"),
@@ -388,7 +388,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		// bin/roundhouse is a wrapper: a hard kill has to reach the loop it runs, which holds the lock.
 		kill9(loop) { try { process.kill(fx.loopPid(), "SIGKILL"); } catch {} loop.p.kill("SIGKILL"); },
 		jsonl: () => { const f = join(repo, ".git/roundhouse/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
-		// What shows something didn't happen, without a fixed sleep: n of the loop's rounds of `name` (src/loop.js
+		// What shows something didn't happen, without a fixed sleep: n of the loop's rounds of `name` (src/loop/loop.js
 		// round(): admit, status, pause, window, main) that started after `from` (a fx.mark()) have finished.
 		mark: () => fx.lines("rounds.log").length,
 		rounds: (name, n = 1, from = fx.mark()) => waitFor(fx, `${n} ${name} round(s) of the loop`, () => {
@@ -438,7 +438,7 @@ export async function within(promise, ms, what) {
 	try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
 }
 // A Bun.spawn child's exit code (128 + n for signal n, as p.exited gives it): on p.exited, or, since that can go missing
-// under load as node's exit event can (src/command.js), once p shows a status, or once zombieWatch (src/command.js) reaps
+// under load as node's exit event can (src/runtime/command.js), once p shows a status, or once zombieWatch (src/runtime/command.js) reaps
 // a child bun lost outright.
 export function exitOf(p) {
 	return new Promise((resolve) => {

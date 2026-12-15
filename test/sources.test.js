@@ -1,12 +1,12 @@
-// What roundhouse sync decides (src/sources.js), run in-process: main() on the fixture's fake kata (test/fake-loop-kata.js's
+// What roundhouse sync decides (src/issues/sources.js), run in-process: main() on the fixture's fake kata (test/fake-loop-kata.js's
 // kataCall, answered in this process on a temp kata.json) and a fake source command answered here; no process starts
 // and nothing waits on real time. A kata write is any logged call but list and show.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main as replyMain } from "../src/reply.js";
-import { main as syncMain, ticketHash } from "../src/sources.js";
+import { main as replyMain } from "../src/issues/reply.js";
+import { main as syncMain, ticketHash } from "../src/issues/sources.js";
 import { kataCall } from "./fake-loop-kata.js";
 
 const dirs = [];

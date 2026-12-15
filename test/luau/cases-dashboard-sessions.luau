@@ -200,7 +200,7 @@ case("the inspector: lifecycle, cost, model and fallback, recent tool activity, 
 	has(textOf(m.node(DETAIL .. "/lifecycle")), "✓ Claimed from kata", "its lifecycle")
 	eq(m.node(DETAIL .. "/lifecycle/evaluator").attrs["aria-current"], "step", "the step it's at")
 	has(textOf(m.node(DETAIL .. "/lifecycle/main")), "○ On main", "one still to come")
-	has(textOf(m.node(DETAIL .. "/steps")), "src/loop.js", "its recent tool steps")
+	has(textOf(m.node(DETAIL .. "/steps")), "src/loop/loop.js", "its recent tool steps")
 	has(textOf(m.node(DETAIL .. "/steps")), "▲", "a failed one marked")
 	has(textOf(m.node(DETAIL .. "/steps")), "2 failed", "with its note")
 	has(textOf(m.node(DETAIL .. "/live Context")), "Used 42k of 200k (21%)", "its context")

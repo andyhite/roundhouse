@@ -1,11 +1,11 @@
-// The tower answers (towerView, src/tower-view.js) the sidebar cases draw and write, every answer computed:
+// The tower answers (towerView, src/tower/tower-view.js) the sidebar cases draw and write, every answer computed:
 //   side:       /r/alpha (listed as alpha) running 2 slots, r1 (a1, tab 7) whose agent asks a question and r2 (a2,
 //               tab 8) working; /r/beta stopped, an issue (q1) waiting on your reply
 //   side-many:  beta alone, with 25 issues waiting on you: more than the sidebar lists
 //   side-empty: nothing listed
 //   side-idle:  alpha running with no session, beta with the one question: alpha has no rows
 //   side-down:  alpha as the watcher's outage draws it (its error kept)
-import { towerView } from "../../src/tower-view.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const at = new Date(NOW - MIN).toISOString();

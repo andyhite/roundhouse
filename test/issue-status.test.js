@@ -1,6 +1,6 @@
-// issueStatus, statusUnderHold and releasedStatus (src/core.js): an issue's one status from its work.status metadata.
+// issueStatus, statusUnderHold and releasedStatus (src/loop/core.js): an issue's one status from its work.status metadata.
 import { expect, test } from "bun:test";
-import { issueStatus, releasedStatus, statusUnderHold } from "../src/core.js";
+import { issueStatus, releasedStatus, statusUnderHold } from "../src/loop/core.js";
 
 const row = (meta = {}, { labels = [], status = "open" } = {}) => ({ short_id: "a1", status, labels, metadata: meta });
 const st = (s, more = {}) => row({ "intake.done": "done", "work.status": s, ...more });

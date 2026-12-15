@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { killTree, onExit, runCommand } from "../src/command.js";
+import { killTree, onExit, runCommand } from "../src/runtime/command.js";
 import { slack, until } from "./loop-fixture.js";
 // The kill's own 2 s, not the harness's patience: the test's 5 s timeout bounds it.
 const gone = (child) => until(`pid ${child} killed`, () => { try { process.kill(child, 0); return false; } catch { return true; } }, 2000, { every: 20, scale: (t) => t });
@@ -133,7 +133,7 @@ test("an abort stops an unbounded command and its child, and resolves with the k
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 }, 15_000);
 
-// A task's command (src/tasks.js) runs with grace: its abort TERMs the group first, as a check's checks.timeout does.
+// A task's command (src/loop/tasks.js) runs with grace: its abort TERMs the group first, as a check's checks.timeout does.
 test("with grace an abort TERMs the command first; one that ignores TERM is KILLed grace ms later", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "roundhouse-grace-")), ready = join(dir, "ready");
 	const started = (f) => until("the command to run", () => { try { return readFileSync(f, "utf8") === "y"; } catch { return false; } }, 5000, { every: 20, scale: (t) => t });

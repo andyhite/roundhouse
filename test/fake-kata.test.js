@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runCommand } from "../src/command.js";
+import { runCommand } from "../src/runtime/command.js";
 import { kataCall } from "./fake-loop-kata.js";
 
 const issue = (short_id, over = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, metadata: {}, comments: [], ...over });

@@ -1,11 +1,11 @@
-// omp/verify.js against stand-ins for bin/roundhouse (its `tool` seam takes the bin and the grace): what a call
+// omp/extensions/verify.js against stand-ins for bin/roundhouse (its `tool` seam takes the bin and the grace): what a call
 // reports when roundhouse verify itself couldn't run the check, and how an aborted call ends. test/verify.test.js
 // drives the tool against the real roundhouse verify.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tool } from "../omp/verify.js";
-import { pidAlive } from "../src/core.js";
+import { tool } from "../omp/extensions/verify.js";
+import { pidAlive } from "../src/loop/core.js";
 import { slack } from "./patience.js";
 
 const scratch = [];

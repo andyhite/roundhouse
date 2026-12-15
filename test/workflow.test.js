@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MIN_BUN } from "../src/core.js";
+import { MIN_BUN } from "../src/loop/core.js";
 
 const root = join(import.meta.dir, "..");
 const text = (path) => readFileSync(join(root, path), "utf8");

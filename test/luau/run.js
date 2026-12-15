@@ -12,7 +12,7 @@
 //   `tern plugin types` of that Tern into a temp folder): a renamed SDK call fails here, named, not only in a real Tern.
 // - The other packages (testPackages(): the repo's sidebar/ and test/luau/<dir>/plugin.toml, as ui-probe/) are bundled
 //   beside the plugin, each a world of its own for the cases that name it (fake.case's third argument).
-// - The tower answers the cases draw are real towerView output (src/tower-view.js), computed here and handed in as FIXTURES:
+// - The tower answers the cases draw are real towerView output (src/tower/tower-view.js), computed here and handed in as FIXTURES:
 //   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()` (sync or
 //   async), if it has one; a fixture name two of them define fails the run.
 // - The cases are every test/luau/cases*.luau, in name order, each given (fake, FIXTURES).
@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { towerView } from "../../src/tower-view.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const here = import.meta.dir;
 const root = join(here, "../..");

@@ -1,4 +1,4 @@
-// roundhouse verify (src/verify.js): the repo's verification lock and signed check reuse, in three parts.
+// roundhouse verify (src/publish/verify.js): the repo's verification lock and signed check reuse, in three parts.
 // 1. What verify decides (who is next in line, what a waiter is told, when a wait gives up, what a signal and
 //    checks.timeout do, what a queued check reuses): startVerify in this process with every effect a fake, on a fake
 //    clock (verifyWorld in test/verify-harness.js). No process starts and no real time passes, so machine load can't
@@ -14,9 +14,9 @@
 import { expect } from "bun:test";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, pidAlive, readTimes, SHELL_NEXT, TIMES_CAP, timesFile, verifyState } from "../src/core.js";
-import { fileLock, startVerify } from "../src/verify.js";
-import { main as statusMain } from "../src/status.js";
+import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, pidAlive, readTimes, SHELL_NEXT, TIMES_CAP, timesFile, verifyState } from "../src/loop/core.js";
+import { fileLock, startVerify } from "../src/publish/verify.js";
+import { main as statusMain } from "../src/status/status.js";
 import { git as realGit } from "./git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";
 import { bothPlatforms, verifyWorld } from "./verify-harness.js";
@@ -72,7 +72,7 @@ decision("a dead waiter's ticket holds no place in line", async () => {
 	expect(ticket(r, 4_999_999)).toBe(false); // the next verify to start prunes it
 });
 
-// roundhouse merge's check (src/merge.js asks for `verify --main --for "merge <branch>"`) lands work: it goes ahead of
+// roundhouse merge's check (src/publish/merge.js asks for `verify --main --for "merge <branch>"`) lands work: it goes ahead of
 // waiting session checks, never ahead of the holder.
 const mergeCheck = (w, r, branch) => w.verify(r, `merge-${branch}`, { args: ["--main", "--for", `merge ${branch}`] });
 
@@ -972,7 +972,7 @@ for (const tool of LOCK_TOOLS.filter((n) => Bun.which(n)))
 	test(`with ${tool}: a lock another process holds is 75, and free once that process is SIGKILLed`, async () => {
 		const dir = scratchDir("roundhouse-lock-"), file = join(dir, "lock"), taken = join(dir, "taken");
 		const holder = Bun.spawn([process.execPath, "-e", `
-			const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/verify.js"))});
+			const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/publish/verify.js"))});
 			const r = await fileLock(${JSON.stringify(file)}, (n) => (n === ${JSON.stringify(tool)} ? Bun.which(n) : null));
 			require("node:fs").writeFileSync(${JSON.stringify(taken)}, String(r.code));
 			setInterval(() => {}, 60_000);`], { stdout: "ignore", stderr: "inherit" });
@@ -1152,7 +1152,7 @@ test("as processes: a check whose child ignores TERM is gone, its whole group, w
 	expect((await r.status()).verify).toMatchObject({ holders: [], waiting: [] });
 });
 
-// omp/verify.js, the sessions' verify tool, driven as omp drives it: its factory gets a stand-in pi, its execute an
+// omp/extensions/verify.js, the sessions' verify tool, driven as omp drives it: its factory gets a stand-in pi, its execute an
 // AbortSignal and onUpdate. It runs the real roundhouse verify with this process's env, so the env is set per test.
 async function verifyTool(env) {
 	const saved = { ...process.env };
@@ -1160,7 +1160,7 @@ async function verifyTool(env) {
 	Object.assign(process.env, isolatedEnv(env));
 	const chain = () => ({ optional: chain, describe: chain });
 	let tool = null;
-	try { (await import("../omp/verify.js")).default({ zod: { object: (o) => o, boolean: chain }, registerTool: (t) => { tool = t; } }); }
+	try { (await import("../omp/extensions/verify.js")).default({ zod: { object: (o) => o, boolean: chain }, registerTool: (t) => { tool = t; } }); }
 	finally { if (!tool) restore(saved); }
 	return tool && { tool, restore: () => restore(saved) };
 }
@@ -1288,7 +1288,7 @@ const pidsIn = (dir, names) => names.map((n) => Number(readFileSync(join(dir, n)
 onWindows("on Windows, for real: of two processes asking for one lock the second gets 75, and once the holder is killed outright the next asker gets it within 2 s (Windows only, skipped elsewhere: powershell's byte-range lock)", async () => {
 	const dir = scratchDir("roundhouse-lock-"), file = join(dir, "lock"), taken = join(dir, "taken");
 	const holder = Bun.spawn([process.execPath, "-e", `
-		const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/verify.js"))});
+		const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/publish/verify.js"))});
 		const r = await fileLock(${JSON.stringify(file)});
 		require("node:fs").writeFileSync(${JSON.stringify(taken)}, String(r.code));
 		setInterval(() => {}, 60_000);`], { stdout: "ignore", stderr: "inherit" });

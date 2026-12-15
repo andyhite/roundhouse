@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { cli, fixture } from "./loop-harness.js";
 import { cleanup, concurrent as test, setKata } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
-import { patchDigest } from "../src/patch.js";
+import { patchDigest } from "../src/publish/patch.js";
 
 afterAll(() => cleanup());
 

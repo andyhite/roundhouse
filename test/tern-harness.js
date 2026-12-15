@@ -23,7 +23,7 @@
 // removed, since nothing reads it and it runs to megabytes a shot.
 import { test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { pidAlive } from "../src/core.js";
+import { pidAlive } from "../src/loop/core.js";
 import { git } from "./git.js";
 import { backstop, exitOf, patient, until as fixtureUntil } from "./loop-fixture.js";
 import { join, resolve } from "node:path";

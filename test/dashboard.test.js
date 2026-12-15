@@ -1,10 +1,10 @@
 // The shell model towerView hands the block's dashboard (`shell` and the per-project `shellIssues`, `shellSessions`,
-// `shellFeed` and `shellNeeds`, src/tower-view.js; ui/*.luau draws them, test/luau/cases-dashboard*.luau drive it on the
+// `shellFeed` and `shellNeeds`, src/tower/tower-view.js; ui/*.luau draws them, test/luau/cases-dashboard*.luau drive it on the
 // fake SDK), their documented bounds, and the entry's bundle bound, Tern's 256 KiB for an entry with its modules.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { FEED_BYTES, ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree, NEED_BYTES, SESSION_BYTES, SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { FEED_BYTES, ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree, NEED_BYTES, SESSION_BYTES, SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower/tower-view.js";
 import { fixtures as feedFixtures } from "./luau/cases-dashboard-feed.fixtures.js";
 import { fixtures as needFixtures } from "./luau/cases-dashboard-needs.fixtures.js";
 import { fixtures as sessionFixtures } from "./luau/cases-dashboard-sessions.fixtures.js";

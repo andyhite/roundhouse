@@ -1,4 +1,4 @@
-// roundhouse push (src/push.js), in-process on test/merge-harness.js's fake git, remotes and clock.
+// roundhouse push (src/publish/push.js), in-process on test/merge-harness.js's fake git, remotes and clock.
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

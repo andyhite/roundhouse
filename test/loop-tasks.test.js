@@ -1,4 +1,4 @@
-// What the loop decides about a project's tasks (src/tasks.js), run in-process: when each runs (every, at, a missed
+// What the loop decides about a project's tasks (src/loop/tasks.js), run in-process: when each runs (every, at, a missed
 // occurrence once at startup), its if, its headless rules (a changed worktree fails and is put back), its failures and
 // timeout in the feed and to notify, config refusals, `roundhouse task run` with no loop, and worktree tasks (what a
 // committing command's run publishes, refuses or keeps). Run on test/loop-harness.js (startLoop with the fixture's fake
@@ -7,8 +7,8 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runCommand } from "../src/command.js";
-import { userConfigFile } from "../src/core.js";
+import { runCommand } from "../src/runtime/command.js";
+import { userConfigFile } from "../src/loop/core.js";
 import { cli, fixture, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { cleanup, exited, concurrent as test, setKata, waitFor } from "./loop-fixture.js";
 

@@ -14,9 +14,9 @@
 //                comment; f4 a closed tab; f5 a session that landed; f6 one that handed off with a blocker
 //   rep-changed: the same with f1's notes changed (its report differs); rep-gone: without f1
 //   rep-secrets: the synthetic credentials and paths (JSON list) no report may hold
-import { clearSteps } from "../../src/core.js";
-import { contextOf, subagentsOf } from "../../src/session-details.js";
-import { towerView } from "../../src/tower-view.js";
+import { clearSteps } from "../../src/loop/core.js";
+import { contextOf, subagentsOf } from "../../src/integrations/session-details.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -27,7 +27,7 @@ const a1 = (ask) => ({ runId: "r1", id: "a1", role: "generator", title: "Parse t
 	reported: { state: "waiting_input", since: iso(MIN), ask: { id: ask, since: iso(MIN) }, context: null, subagents: null } });
 const a2 = (tab) => ({ runId: "r2", id: "a2", role: "evaluator", title: "Check the parser", state: "running", start: NOW - 5 * MIN, tab, model: "anthropic/claude-sonnet-5-5:low",
 	steps: { count: 7, current: { name: "bash", target: "bun test test/loop.test.js", at: NOW - 8000 },
-		recent: [{ name: "edit", target: "src/loop.js", ok: true, note: null, ms: 900 }, { name: "bash", target: "bun test test/loop.test.js", ok: false, note: "2 failed", ms: 41_000 }] },
+		recent: [{ name: "edit", target: "src/loop/loop.js", ok: true, note: null, ms: 900 }, { name: "bash", target: "bun test test/loop.test.js", ok: false, note: "2 failed", ms: 41_000 }] },
 	reported: { state: "working", since: iso(MIN), activity: iso(5000), tool: null,
 		context: contextOf({ contextWindow: 200_000, usedTokens: 42_000, freeTokens: 138_000, autoCompactBufferTokens: 20_000, categories: [{ id: "messages", label: "Messages", tokens: 32_800 }] }),
 		subagents: subagentsOf({ running: [{ id: "j1", type: "task", status: "running", agentId: "ParserTests", startTime: NOW - 3 * MIN, completionPercent: 40 }, { id: "j2", type: "task", status: "running", agentId: "DocsPass", startTime: NOW - MIN }] }, 1) } });

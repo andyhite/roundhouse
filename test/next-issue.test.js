@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main, nextRun, picks, queue as listing } from "../src/next.js";
-import { main as replyMain } from "../src/reply.js";
+import { main, nextRun, picks, queue as listing } from "../src/loop/next.js";
+import { main as replyMain } from "../src/issues/reply.js";
 
-// roundhouse next (src/next.js) in this process against an in-memory fake kata answered through run: no process
+// roundhouse next (src/loop/next.js) in this process against an in-memory fake kata answered through run: no process
 // starts and no real time passes. Nothing touches the real tracker.
 
 const result = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
@@ -548,7 +548,7 @@ test("--queue lists a source issue in notReady with why its children say", async
 
 // The issue as kata now shows it: its ready row with the fake's meta writes over it.
 const live = (f, id) => { const i = (Array.isArray(f.ready) ? f.ready : f.ready.issues).find((x) => x.short_id === id); return { ...i, owner: f.owner.get(id) ?? null, metadata: { ...i.metadata, ...f.meta[id] } }; };
-// roundhouse reply <id> -m <text> (src/reply.js), as andy, on f's fake kata: whoami, show, comment and git answered here;
+// roundhouse reply <id> -m <text> (src/issues/reply.js), as andy, on f's fake kata: whoami, show, comment and git answered here;
 // afterWrite(args) runs after each of its kata meta writes.
 async function reply(f, id, text, afterWrite = async () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "rh-next-reply-")), err = [];

@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import oneShot from "../omp/one-shot.js";
-import { GUARDED, parseHandoff } from "../src/core.js";
+import oneShot from "../omp/extensions/one-shot.js";
+import { GUARDED, parseHandoff } from "../src/loop/core.js";
 import { git } from "./git.js";
 import { exitOf, isolatedEnv } from "./loop-fixture.js";
 
-// The handoff tool (omp/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
+// The handoff tool (omp/extensions/one-shot.js) end to end: the real extension, a real git repo, a fake `kata` on PATH that
 // serves `show` from show.json, records every other call, and applies work.status writes to show.json as kata would.
 // With failAt n, the nth write fails once (unrecorded), as a kata that went away mid-handoff.
 const scratch = [];
