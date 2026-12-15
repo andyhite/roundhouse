@@ -785,7 +785,7 @@ describe("pull requests", () => {
 		expect(s.active).toEqual([]);
 		expect(s.idle).toMatchObject({ slots: 1 });
 		const tower = JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out);
-		expect(JSON.stringify(tower.rows.find((r) => r.id.startsWith("merging ")))).toContain(`pull request #7 · alice can approve · ${URL}`);
+		expect(JSON.stringify(tower.sections[0].rows.find((r) => r.id.startsWith("merging ")))).toContain(`pull request #7 · alice can approve · ${URL}`);
 		expect(await toasts(fx)).toContain("info repo: Issue one waits for review");
 		const before = writes(fx).length, reviewed = () => fx.lines("hook.log").filter((l) => l.includes("waits for review")).length;
 		await fx.assertQuiet(120, "a kata write or a second review notice", () => writes(fx).length === before && reviewed() <= 1);

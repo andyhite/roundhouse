@@ -23,7 +23,7 @@ test("shell: the Overview's figures, each project's card, page tiles, tabs and r
 	expect(s.head).toEqual({ meta: "2 projects · 1 loop running", updated: "updated just now", stale: false, error: null });
 	expect(s.totals).toEqual(v.sidebar.totals);
 	expect(s.stats.map((t) => t.label)).toEqual(["Busy", "Needs you", "Main", "Spent today"]);
-	expect(s.bar.map((b) => b.key)).toEqual(v.bar.map((b) => b.key));
+	expect(s.bar.map((b) => b.key)).toEqual(["loops", "needs", "spent", "updated"]);
 	const [alpha, beta] = s.projects;
 	expect(alpha).toMatchObject({ dir: "/r/alpha", name: "alpha", detail: "1/2 · running", badge: { text: "running" }, main: { text: "ok", tone: "success" }, meter: { busy: 1, slots: 2 }, queue: 0, more: 0 });
 	expect(alpha.tabs.map((t) => [t.id, t.count])).toEqual([["sessions", 1], ["needs", 0], ["issues", 0], ["board", 0], ["feed", 0]]);

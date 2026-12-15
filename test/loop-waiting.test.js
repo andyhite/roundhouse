@@ -443,9 +443,8 @@ describe("asking you", () => {
 	};
 	const launched = (fx) => fx.lines("tern.log").find((l) => l.startsWith("tern new "));
 	const overlay = (fx) => JSON.parse(readFileSync(fx.f("omp-g1.overlay"), "utf8")); // the --config overlay g1's omp got
-	// the block's Needs you rows as [kind, issue cell's text (its title, then its id)], with Tern reporting agents (by pane) as given
-	const text = (c) => [c].flat().map((s) => s.t ?? s).join("").trim();
-	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).needs.map((row) => [text(row.cells[0].text), text(row.cells[1])]);
+	// the block's Needs you rows as [kind, its label], with Tern reporting agents (by pane) as given
+	const needs = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out).shellNeeds.rows.map((row) => [row.item.kind, row.item.label]);
 	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
 	const untouched = (fx) => {
 		expect(fx.issue().metadata).not.toMatchObject({ "work.attention": "needs-human" });
@@ -461,7 +460,7 @@ describe("asking you", () => {
 		expect(launched(fx)).not.toMatch(/ (-p|--print|--mode)[ =]/); // interactive omp: what it does with background jobs at its end (docs/files.md) is the interactive mode's
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/one-shot.js's compaction context
 		untouched(fx);
-		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
+		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one"]]);
 		await fx.assertQuiet(16, "an alert", () => alerts(fx).length === 0); // past the watch's 15 min
 		untouched(fx);
 		loop.stop(); // drain: no evaluator after it
@@ -481,14 +480,14 @@ describe("asking you", () => {
 		expect(overlay(fx)).toEqual({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: "idle" } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
 		untouched(fx);
-		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one  g1"]]);
+		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([["agent asks", "Issue one"]]);
 		await waitFor(fx, "the question to come to you", () => fx.issue().metadata["work.attention"] === "needs-human");
 		expect(fx.clock.now() - since).toBeGreaterThanOrEqual(600_000);
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", question]]);
 		await waitFor(fx, "the session to be finalized", () => fx.jsonl().length === 1);
 		expect(fx.jsonl()[0]).toMatchObject({ id: "g1", exit: 0, work: "blocked" });
 		expect(JSON.parse((await cli(fx, ["waiting"])).out)).toMatchObject([{ id: "g1", question: { author: "generator", body: question } }]);
-		expect(await needs(fx)).toEqual([["question", "Issue one  g1"]]);
+		expect(await needs(fx, {})).toEqual([["question", "Issue one"]]);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
@@ -517,8 +516,8 @@ describe("asking you", () => {
 		expect(fx.issue().comments.map((c) => [c.author, c.body])).toEqual([["generator", "Decision: Should the new command be called sync or pull?\n\n1. sync: matches the other tools' verb\n2. pull: matches git's verb\n\nRecommended: sync. the README already says sync\n\nBoth names are free.\n\nReply with one of these answers, or your own."]]);
 		const [entry] = JSON.parse((await cli(fx, ["waiting"])).out);
 		expect(entry).toMatchObject({ id: "g1", question: { author: "generator" }, reason: null, ask: q });
-		const rows = JSON.parse((await cli(fx, ["tower", "--agents", "{}", "--project", fx.repo])).out).needs;
-		expect(rows.map((r) => [text(r.cells[0].text), text(r.cells[2].text ?? r.cells[2])])).toEqual([["question", q.decision]]);
+		const rows = JSON.parse((await cli(fx, ["tower", "--agents", "{}", "--project", fx.repo])).out).shellNeeds.rows;
+		expect(rows.map((r) => [r.item.kind, r.item.detail.endsWith(q.decision)])).toEqual([["question", true]]);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);

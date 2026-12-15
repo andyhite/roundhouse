@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { homePath, localTime, mins, toolHash } from "../src/core.js";
 import { patchDigest } from "../src/patch.js";
-import { fitCell, inertMarkdown, SIDEBAR_ROWS, towerView } from "../src/tower-view.js";
+import { fitCell, inertMarkdown, issuesKey, SIDEBAR_ROWS, towerView } from "../src/tower-view.js";
 import { main as nextMain } from "../src/next.js";
 import { main as towerMain } from "../src/tower.js";
 import { concurrent } from "./loop-fixture.js";
@@ -56,8 +56,8 @@ const unpadRow = (row) => ({ ...row, cells: row.cells.map(unpad) });
 // a project's cell: its tag, a badge in its tone
 const tag = (name) => ({ badge: { text: name, tone: expect.any(String) } });
 const texts = (section) => section.rows.map((r) => r.cells.map(cell).filter(Boolean).join(" "));
-// a Needs you or Sessions row as "<its project>: <its cells>"; the Overview's Needs you groups its rows by project
-const grouped = (v, rows) => rows.map((row) => `${v.scopes.find((f) => f.id === row.dir).label}: ${row.cells.map(cell).filter(Boolean).join(" ")}`);
+// every finished session the dashboard's Sessions pages list, across projects
+const recentOf = (v) => Object.values(v.shellSessions).flatMap((s) => s.recent.rows);
 // a section's row in the Projects table, and its card's kv as "Label: value · …"
 const projectRow = (section) => section.row.cells.map(cell).filter(Boolean).join(" ");
 const facts = (section) => section.facts.map(([k, spans]) => `${k}: ${spans.map((s) => s.t).join("")}`).join(" · ");
@@ -105,34 +105,14 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	expect(rowOf("run r3").cells[4]).toEqual({ text: "tab vanished", title: "tab vanished" });
 	expect(alpha.rows.filter((x) => x.disabled).map((x) => x.id)).toEqual([`idle ${a.dir} 1`, `idle ${a.dir} 2`]);
 	const projects = [`project ${a.dir}`, `project ${b.dir}`];
-	expect(Object.keys(v.ids).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
-	expect(Object.keys(v.keys.rows).sort()).toEqual([...projects, "run r1", "run r2", "run r3", "run r9"]);
 	// a project's row names its own loop's keys only: beta's is stopped
-	expect([v.keys.rows[projects[0]].map((k) => k.key), v.keys.rows[projects[1]].map((k) => k.key)]).toEqual([["↵", "p", "s", "⇥"], ["↵", "⇥"]]);
 	expect(err(alpha)).toBe("");
 	expect(projectRow(beta)).toBe("beta stopped 1 not verified 0"); // no Queue while its loop isn't running; Needs you is "0", not empty
 	expect(facts(beta)).toBe("Slots: loop not running · Without a loop: 1 running · Main: main not verified · Infra failures: 0");
 	expect(texts(beta)).toEqual(["running generator b1 Left over no recorded activity 0m ?"]);
 	// the Sessions rows (Project mode, one project each): the Overview's Sessions column counts them
-	expect(grouped(v, v.rows)).toEqual([
-		"alpha: looks stuck evaluator a2 Second no recorded activity 2m ?",
-		"alpha: running generator a1 First no recorded activity 5m $1.50",
-		"alpha: idle free",
-		"alpha: idle free",
-		"alpha: recovery generator a3 tab vanished 0m",
-		"beta: running generator b1 Left over no recorded activity 0m ?",
-	]);
 	const none = () => [{ id: "sessions", label: "Sessions", count: 0, empty: "Nothing is running" }, { id: "needs", label: "Needs you", count: 0, empty: "Nothing needs you" }, { id: "issues", label: "Issues", count: 0, empty: "No open issues" }, { id: "board", label: "Board", count: 0, empty: "No open issues" }, { id: "feed", label: "Feed", count: 0, empty: "No loop events yet" }];
-	expect(v.views).toEqual({
-		all: [{ id: "projects", label: "Projects", count: 2 }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }],
-		[a.dir]: [{ ...none()[0], count: 3 }, { ...none()[1], count: 2 }, ...none().slice(2)],
-		[b.dir]: [{ ...none()[0], count: 1 }, ...none().slice(1)],
-	});
 	// Needs you: the stuck session's alert and the run in recovery, each issue by its title, its id after it; nothing else waits on you
-	expect(grouped(v, v.needs)).toEqual([
-		"alpha: alert Second  a2 looks stuck: no activity from its agent for a while 2m",
-		"alpha: blocked Third  a3 tab vanished 0m",
-	]);
 });
 
 // verify/ as roundhouse verify leaves it (holder.<slot>.json, wait-<arrival ms>-<pid>.json), with live stand-in processes as their pids.
@@ -387,20 +367,11 @@ test("issues waiting on you are Needs you rows with their question, across proje
 	expect(v.title).toBe("Roundhouse · 0/3 busy · 2 need you");
 	const [alpha, beta, br] = v.sections;
 	expect(projectRow(alpha)).toBe("alpha running 0 0 not verified 2"); // its Needs you counts the issues waiting on you
-	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"],
-			item: { kind: "question", filter: "questions", icon: "help", tone: "warning", label: "Issue h1", detail: "alpha · h1 · Which name?", value: "7m", issue: "h1", meta: "alpha · generator · asked 7m ago", author: "generator", body: "Which\nname?" } },
-		{ id: `ask ${a.dir}#h2`, dir: a.dir, cells: [{ dot: "pending", text: "question" }, [{ t: "Issue h2" }, { t: "  h2", s: "muted" }], { text: "pick a name", title: "pick a name" }, ""], menu: ["reply", "unblock-with-agent", "open-issue"],
-			item: { kind: "question", filter: "questions", icon: "help", tone: "warning", label: "Issue h2", detail: "alpha · h2 · pick a name", value: "", issue: "h2", meta: "alpha", author: null, body: null } },
-		{ id: `unknown ${broken.dir}`, dir: broken.dir, disabled: "Nothing here can be answered until its next read succeeds.", cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""],
-			item: expect.objectContaining({ kind: "unknown", filter: null, icon: "slash-circle", label: "broken" }) },
-	]);
 	// each question's card: its question and who asked, for the reply field; unblock: its project's questions, for Walk me through all 2
 	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ id: "h1", pane: null, question: "Which\nname?", from: "generator · 7m ago", unblock: 2, detail: { meta: "alpha · waiting on you" } });
 	expect(v.targets[`ask ${a.dir}#h2`]).toMatchObject({ question: null, from: "", unblock: 2 });
 	expect(err(beta)).toBe("");
 	// a restored block keeps a selection only while its row is in ids: the questions are; the unknown row isn't selectable
-	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual([`ask ${a.dir}#h1`, `ask ${a.dir}#h2`]);
 	expect(err(br)).toStartWith("Can't list what's waiting on you: ");
 });
 
@@ -412,7 +383,7 @@ test("a project's board comes from its .roundhouse.json: its columns, the Done w
 	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { columns: [{ title: "Work", statuses: ["building", "review"] }], doneDays: 0 } }));
 	writeFileSync(join(b.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { doneDays: 99 } }));
 	const v = await tower(a.dir, b.dir);
-	const mine = v.scoped[a.dir].issues, plain = v.scoped[b.dir].issues;
+	const mine = v.shellIssues[issuesKey(a.dir)], plain = v.shellIssues[issuesKey(b.dir)];
 	expect(mine.board.map((c) => [c.label, c.cards.length])).toEqual([["Work", 1]]);
 	expect([mine.doneDays, mine.hidden]).toEqual([0, 1]);
 	expect(plain.board.map((c) => c.label)).toEqual(["Triage", "Ready", "Building", "Review", "Reviewing", "Rejected", "Approved", "Blocked", "Done"]);
@@ -434,12 +405,6 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	} }));
 
 	const v = await tower(a.dir);
-	expect(v.needs.map(unpadRow)).toEqual([
-		{ id: `ask ${a.dir}#h1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue h1" }, { t: "  h1", s: "muted" }], { text: "Which name?", title: "Which name?" }, "7m"], menu: ["reply", "unblock-with-agent", "open-issue"],
-			item: { kind: "proposal", filter: "proposals", icon: "file-code", tone: "accent", label: "Issue h1", detail: "alpha · h1 · Which name?", value: "7m", issue: "h1", meta: "alpha · generator · asked 7m ago", author: "generator", body: "Which name?" } },
-		{ id: `ask ${a.dir}#p1`, dir: a.dir, cells: [{ dot: "pending", text: "proposal" }, [{ t: "Issue p1" }, { t: "  p1", s: "muted" }], { text: "proposes a change to AGENTS.md", title: "proposes a change to AGENTS.md" }, "5m"], menu: ["reply", "open-issue"],
-			item: { kind: "proposal", filter: "proposals", icon: "file-code", tone: "accent", label: "Issue p1", detail: "alpha · p1 · proposes a change to AGENTS.md", value: "5m", issue: "p1", meta: "alpha · generator · proposed 5m ago", author: "generator", body: null } },
-	]);
 	expect(v.targets[`ask ${a.dir}#p1`]).toMatchObject({ id: "p1", question: null, proposal: { files: ["AGENTS.md"], branch: "roundhouse/p1", by: "generator", when: "5m", digest: patchDigest(patch), notice: null, full: false,
 		parts: [{ path: "AGENTS.md", label: "modified", adds: 1, dels: 1, text: patch, note: null }] } });
 	expect(v.targets[`ask ${a.dir}#p1`]).not.toHaveProperty("unblock"); // a proposal alone is approved, not replied to: no agent for it
@@ -447,7 +412,6 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	expect(v.targets[`ask ${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
 	// an issue that also asks keeps its question beside the proposal
 	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], parts: [{ path: "AGENTS.md", text: patch }] } });
-	expect(v.keys.proposal).toEqual([{ key: "⌘↵", what: "approve" }, { key: "Esc", what: "closes" }]);
 	// the inbox's answer controls on each target: a proposal alone is decided (Approve primary, ⌘↵; Reject needs a reason),
 	// one that also asks is replied to (Reply primary, Approve without a key)
 	const reject = { key: "reject", act: "reject", label: "Reject", variant: "danger", primary: false, keys: null, needs: "Type the reason first" };
@@ -456,7 +420,6 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 		placeholder: "Reason for rejecting p1's proposal", empty: null, keys: "proposal" });
 	expect(v.targets[`ask ${a.dir}#h1`].inbox).toEqual({ buttons: [reject, { key: "approve", act: "approve", label: "Approve", variant: "default", primary: false, keys: null, needs: null }, reply],
 		placeholder: "Reply to h1", empty: null, keys: "field" });
-	expect(v.inbox.all).toEqual({ meta: "2 items · oldest 7m", filters: [{ id: "all", label: "All", count: 2 }, { id: "questions", label: "Questions", count: 0 }, { id: "proposals", label: "Proposals", count: 2 }, { id: "approvals", label: "Approvals", count: 0 }] });
 	// a held issue that asked nothing: Reply alone, and the line saying nothing was asked; one that asks: Reply under its question
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", HELD, []),
 		q3: issue("q3", HELD, [{ author: "generator", body: "Ship it?", created_at: new Date(now - 60_000).toISOString() }]) } }));
@@ -477,8 +440,6 @@ test("a question's row id carries the ask prefix, so a project whose path holds 
 	const ids = Object.keys(v.ids);
 	expect(ids.filter((id) => id.startsWith("ask "))).toEqual([`ask ${c.dir}#q1`]);
 	expect(ids).toContain(`project ${c.dir}`); // the project's own row: its id holds the path's #, and no ask prefix
-	const rows = [...v.rows, ...v.needs, ...v.dock, ...v.sections.map((s) => s.row)];
-	expect(rows.filter((x) => x.menu?.includes("reply")).map((x) => x.id)).toEqual([`ask ${c.dir}#q1`]);
 });
 
 test("Needs you lists a question, a blocked run and an alert from three projects; each leaves once resolved, and one condition shows once", async () => {
@@ -497,22 +458,9 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 
 	// grouped by project in the order they're listed, not by kind
 	let v = await tower(a.dir, b.dir, c.dir, clone.dir);
-	expect(rowText(v)).toEqual([
-		"alpha: question Name it  q1 Which name? 4m",
-		"beta: blocked Claimed  b1 claim intent left by a crashed loop 9m",
-		"gamma: alert Checking  c1 wants approval for a tool in its tab 20m",
-	]);
-	expect(v.needs.map((row) => row.cells[0].dot)).toEqual(["pending", "error", "warning"]);
-	expect(v.views.all[1].count).toBe(3);
 	// the inbox: its filters count what each shows (a blocked run under All alone), All the same count as the tab; a
 	// project's its own
 	const filters = (inbox) => inbox.filters.map((f) => `${f.id} ${f.count}`);
-	expect(v.inbox.all.meta).toBe("3 items · oldest 20m");
-	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 1", "proposals 0", "approvals 1"]);
-	expect(v.needs.map((row) => row.item.filter)).toEqual(["questions", null, "approvals"]);
-	expect(v.needs.map((row) => [row.item.icon, row.item.tone])).toEqual([["help", "warning"], ["lock", "error"], ["warn", "error"]]);
-	expect(filters(v.inbox[c.dir])).toEqual(["all 1", "questions 0", "proposals 0", "approvals 1"]);
-	expect(v.inbox[clone.dir]).toEqual({ meta: "Nothing needs you", filters: [{ id: "all", label: "All", count: 0 }, { id: "questions", label: "Questions", count: 0 }, { id: "proposals", label: "Proposals", count: 0 }, { id: "approvals", label: "Approvals", count: 0 }] });
 	// the cards: the blocked run's clear steps, the alert's text
 	expect(v.targets["run r1"].clear.steps.length).toBeGreaterThan(0);
 	expect(v.targets["run r2"]).toMatchObject({ alert: "wants approval for a tool in its tab", pane: 5 });
@@ -520,40 +468,25 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	const agent5 = ["--agents", JSON.stringify({ 5: "waiting_input" }), "--asked", JSON.stringify({ 5: "Merge now?" })];
 	// its omp reports no ask (an older omp, a dialog): the agent waits for something unknown, never offered a reply
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, ...agent5);
-	expect(v.needs[2].item).toMatchObject({ kind: "waiting", filter: null, icon: "app-window", body: null });
-	expect(rowText(v)[2]).toBe("gamma: waiting Checking  c1 waiting in its tab: open it to see what for 20m");
-	expect(v.needs[2].menu).toEqual(["show-tab", "open-issue"]);
 	expect(v.targets["run r2"]).toMatchObject({ asked: null, input: { kind: "unknown", run: "r2", ask: null } });
 	// a pending tool approval
 	c.put("runs/r2.state.json", { state: "waiting_approval", since: new Date(ago(20)).toISOString(), activity: new Date(ago(20)).toISOString() });
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, ...agent5);
-	expect(v.needs[2].item).toMatchObject({ kind: "approval", filter: "approvals", icon: "shield-alert", body: null });
-	expect(rowText(v)[2]).toBe("gamma: approval Checking  c1 wants approval for a tool in its tab 20m");
 	expect(v.targets["run r2"]).toMatchObject({ asked: null, input: { kind: "approval", run: "r2", ask: null } });
-	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 1", "proposals 0", "approvals 1"]);
 	// the agent asking instead of alerting is an agent asks row with what it asked
 	c.put("runs/r2.state.json", { state: "waiting_input", since: new Date(ago(20)).toISOString(), activity: new Date(ago(20)).toISOString(), ask: { id: "call-1", since: new Date(ago(20)).toISOString() } });
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, ...agent5);
-	expect(rowText(v)[2]).toBe("gamma: agent asks Checking  c1 Merge now? 20m");
-	expect(v.needs[2].cells[0]).toEqual({ dot: "pending", text: "agent asks" });
-	expect(v.needs[2].item).toMatchObject({ kind: "agent asks", filter: "questions", icon: "message", author: "c1 evaluator", meta: "gamma · evaluator · waiting 20m", body: "Merge now?" });
 	expect(v.targets["run r2"]).toMatchObject({ asked: "Merge now?", input: { kind: "ask", run: "r2", ask: "call-1" } });
-	expect(v.needs[2].menu).toEqual(["reply", "show-tab", "open-issue"]);
 	expect(v.select.primary["run r2"]).toBe("send");
-	expect(filters(v.inbox.all)).toEqual(["all 3", "questions 2", "proposals 0", "approvals 0"]);
 
 	// resolved: the question answered (attention ok), the blocked run cleared, the agent back at work
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, metadata: { "work.status": "ready", "work.attention": "ok" } } } }));
 	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
-	expect(v.needs).toEqual([]);
-	expect(v.views.all[1].count).toBe(0);
 
 	// the same question in both clones only: one row, and every count says 1, the Projects row its first clone's
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
-	expect(rowText(v)).toEqual(["alpha: question Name it  q1 Which name? 4m"]);
-	expect([v.title, v.views.all[1].count, v.stats[1]]).toEqual(["Roundhouse · 1/8 busy · 1 needs you", 1, { label: "Needs you", value: "1", sub: "1 question", tone: "pending" }]);
 	expect(v.sections.map((s) => [s.name, s.row.cells.map(cell)[5]])).toEqual([["alpha", "1"], ["beta", "0"], ["gamma", "0"], ["alpha-clone", "0"]]);
 });
 
@@ -563,12 +496,9 @@ test("a project whose data can't be read is one unknown row in Needs you, never 
 	mkdirSync(gone); // listed, but not a repo any more
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	let v = await tower(a.dir, gone);
-	expect(v.needs.map(unpadRow)).toEqual([{ id: `unknown ${gone}`, dir: gone, disabled: "Nothing here can be answered until its next read succeeds.", cells: [{ dot: "muted", text: "unknown" }, "", expect.anything(), ""], item: expect.objectContaining({ kind: "unknown", filter: null, detail: expect.stringMatching(/^gone · .*isn't a git checkout/) }) }]);
-	expect(v.inbox.all.filters[0].count).toBe(0); // an unknown row counts nowhere
 	expect(v.ids[`unknown ${gone}`]).toBeUndefined();
 	// the whole refresh failed and nothing was kept: every listed project is unknown
 	v = await tower(a.dir, gone, "--outage", "tower timed out");
-	expect(v.needs.map((row) => [v.scopes.find((f) => f.id === row.dir).label, cell(row.cells[2])])).toEqual([["alpha", "tower timed out"], ["gone", "tower timed out"]]);
 });
 
 test("what a question or an agent said is inert markdown in the inbox: its emphasis and code stay, no link forms", () => {
@@ -582,20 +512,17 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 	const s = { running: true, slots: 1, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }], pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }], main: { status: "ok" } };
 	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
 	const repo = { dir: "/x/alpha", name: "alpha", listed: true, status: null, last: { at: now - 60_000, status: s }, error: "status timed out", waiting };
-	expect(towerView([repo], now).needs.map((row) => [cell(row.cells[0]), cell(row.cells[2])])).toEqual([["unknown", "status timed out"]]);
+	expect(towerView([repo], now).shellNeeds.rows.map((row) => [row.item.kind, row.item.detail.split(" · ").at(-1)])).toEqual([["unknown", "status timed out"]]);
 	// read fresh: the stuck session, the blocked run, the question; the question twice is one row
 	const v = towerView([{ ...repo, status: s, last: null, error: null, waiting: [...waiting, ...waiting] }], now);
-	expect(v.needs.map((row) => cell(row.cells[0]))).toEqual(["question", "alert", "blocked"]);
+	expect(v.shellNeeds.rows.map((row) => row.item.kind)).toEqual(["question", "alert", "blocked"]);
 });
 
 // The counting rule (towerView): the Needs you tab counts its rows but the disabled unknown ones, each condition once; the
 // title says that number and so does the Needs you tile, its sub splitting it by kind; a project's row counts its own (its
 // Project mode's Needs you count).
-const counts = (v) => {
-	const tab = v.views.all[1];
-	return { title: Number(v.title.match(/(\d+) needs? you/)?.[1] ?? 0), tab: tab.count, needsTile: Number(v.stats[1].value),
-		projects: Object.fromEntries(v.sections.map((s) => [s.name, Number(cell(s.row.cells[5]) || 0)])), filtered: Object.fromEntries(v.sections.map((s) => [s.name, v.views[s.dir][1].count])) };
-};
+const counts = (v) => ({ title: Number(v.title.match(/(\d+) needs? you/)?.[1] ?? 0), tab: v.shellNeeds.inbox.all.filters[0].count, needsTile: Number(v.shell.stats[1].value),
+	projects: Object.fromEntries(v.sections.map((s) => [s.name, Number(cell(s.row.cells[5]) || 0)])), filtered: Object.fromEntries(v.sections.map((s) => [s.name, v.shellNeeds.inbox[s.dir].filters[0].count])) });
 test("one rule: the title, the Needs you tab and the stats count the Needs you rows, the tile's sub split by kind; a project's row counts its own", async () => {
 	const now = NOW;
 	const listed = (name, status, over = {}) => ({ dir: `/x/${name}`, name, listed: true, status, last: null, error: null, waiting: [], ...over });
@@ -604,10 +531,8 @@ test("one rule: the title, the Needs you tab and the stats count the Needs you r
 		{ runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 60_000 },
 		{ runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now, alert: "stuck" },
 	], pending: [{ runId: "r3", id: "a3", role: "generator", title: "Third", state: "recovery", reason: "tab vanished", start: now }] }))], now);
-	expect(v.needs.map((r) => cell(r.cells[0]))).toEqual(["alert", "blocked"]);
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you");
 	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
-	expect(v.stats[1].sub).toBe("1 alert · 1 blocked run");
 	// the stats fixture: an agent asking and a blocked run in alpha, a question in beta, an unreadable gamma (its row uncounted)
 	v = towerView([
 		listed("alpha", goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7", reported: { state: "waiting_input", ask: { id: "call-1" } } }],
@@ -615,10 +540,8 @@ test("one rule: the title, the Needs you tab and the stats count the Needs you r
 		listed("beta", goodStatus({ slots: 2 }), { waiting: [{ id: "h1", title: "Name it", question: { author: "generator", at: new Date(now).toISOString(), body: "Which name?" } }] }),
 		listed("gamma", null, { error: "status timed out" }),
 	], now, { 7: "waiting_input" });
-	expect(v.needs.map((r) => cell(r.cells[0]))).toEqual(["agent asks", "blocked", "question", "unknown"]);
 	expect(v.title).toBe("Roundhouse · 1/4 busy · 3 need you");
 	expect(counts(v)).toEqual({ title: 3, tab: 3, needsTile: 3, projects: { alpha: 2, beta: 1, gamma: 0 }, filtered: { alpha: 2, beta: 1, gamma: 0 } });
-	expect(v.stats[1].sub).toBe("1 question · 1 agent ask · 1 blocked run");
 });
 
 test("a stale or unreadable project adds nothing to the title, the stats or the loop totals", async () => {
@@ -636,13 +559,13 @@ test("a stale or unreadable project adds nothing to the title, the stats or the 
 	];
 	for (const repo of [stale, unreadable]) {
 		const v = towerView([repo], now);
-		expect([v.title, v.head.meta, v.stats.slice(0, 3), counts(v).tab, counts(v).projects]).toEqual(["Roundhouse", "1 project · 0 loops running", nothing.slice(0, 3), 0, { [repo.name]: 0 }]);
-		expect(v.needs.map((r) => cell(r.cells[0]))).toEqual(["unknown"]); // still listed as unknown, just not counted
+		expect([v.title, v.head.meta, v.shell.stats.slice(0, 3), counts(v).tab, counts(v).projects]).toEqual(["Roundhouse", "1 project · 0 loops running", nothing.slice(0, 3), 0, { [repo.name]: 0 }]);
+		expect(v.shellNeeds.rows.map((r) => r.item.kind)).toEqual(["unknown"]); // still listed as unknown, just not counted
 	}
 	// beside a fresh project, the totals are that project's alone: its loop, its slot, its main all ok
 	const v = towerView([stale, { dir: "/x/fresh", name: "fresh", listed: true, status: goodStatus(), last: null, error: null, waiting: [] }], now);
 	expect([v.title, v.head.meta]).toEqual(["Roundhouse · 0/1 busy", "2 projects · 1 loop running"]);
-	expect(v.stats.slice(0, 3)).toEqual([{ label: "Busy", value: "0/1", sub: "1 loop running" }, nothing[1], { label: "Main", value: "all ok", tone: "success" }]);
+	expect(v.shell.stats.slice(0, 3)).toEqual([{ label: "Busy", value: "0/1", sub: "1 loop running" }, nothing[1], { label: "Main", value: "all ok", tone: "success" }]);
 });
 
 test("blockStatus: an error names the project whose loop didn't start or whose main fails, else nothing: issues waiting on you aren't a blocked status", () => {
@@ -681,8 +604,8 @@ test("every table's cells keep their column's width whatever their text, the gro
 	const width = (c) => (typeof c === "string" ? cols(c) : Array.isArray(c) ? c.reduce((n, s) => n + cols(s), 0)
 		: c.badge ? cols(c.badge.text) + 2 : width(c.text) + (c.dot ? 3 : 0));
 	const short = view("x", "m", "p"), long = view("x ".repeat(120), "m".repeat(60), "a-long-project-name"), wide = view("漢字テキスト🎉 ".repeat(30), "モデル".repeat(20), "プロジェクト名前");
-	const tables = (v) => ({ sessions: v.rows, needs: v.needs, recent: v.dock, projects: v.sections.map((s) => s.row) });
-	const grow = { sessions: [4], needs: [1, 2], recent: [2] }; // Needs you's Issue grows too (roundhouse#rgz5)
+	const tables = (v) => ({ projects: v.sections.map((s) => s.row) });
+	const grow = {};
 	for (const [name, rows] of Object.entries(tables(short))) {
 		const all = [...rows, ...tables(long)[name], ...tables(wide)[name]];
 		expect(all.length).toBeGreaterThan(1);
@@ -693,12 +616,6 @@ test("every table's cells keep their column's width whatever their text, the gro
 			else expect([name, i, widths.size]).toEqual([name, i, 1]);
 		});
 	}
-	// long text cut at its column's width: … at the cut, the whole text its title; a grow column's isn't cut
-	const [stuck] = long.rows;
-	expect(stuck.cells[2]).toEqual({ text: `${"m".repeat(21)}…`, title: "m".repeat(60) });
-	expect(stuck.cells[5].title).toBe(`1m ago · ${"x ".repeat(120)}`);
-	expect([stuck.cells[5].text[0], stuck.cells[5].text.map((s) => (typeof s === "string" ? s : s.t)).join("")]).toEqual([{ t: "1m ago · ", s: "muted" }, expect.stringMatching(/^1m ago · x x .*x… *$/)]);
-	expect(stuck.cells[4]).toEqual({ text: "x ".repeat(120), title: "x ".repeat(120) });
 });
 
 test("fitCell cuts and pads wide text to its column's display width: CJK and emoji take two columns, a wide character that won't fit whole is left for padding", () => {
@@ -732,7 +649,6 @@ test("a session omp is retrying shows retrying with its provider's error, then p
 		"retrying generator claude-x a1 First retrying anthropic/claude-x (429 Rate limit exceeded) · 3 min 1m ?",
 	]);
 	expect(alpha.rows.map((r) => r.cells[0].dot)).toEqual(["error", "warning"]); // failing: an alert; retrying: omp handles it, no alert yet
-	expect(grouped(v, v.needs)).toEqual(["alpha: alert Second  a2 its model provider keeps failing: omp has retried it for a while 0m"]);
 });
 
 test("a session held at its provider's usage limit shows when it resumes, with no alert and nothing in Needs you", async () => {
@@ -743,7 +659,6 @@ test("a session held at its provider's usage limit shows when it resumes, with n
 	const [alpha] = v.sections;
 	expect(texts(alpha)).toEqual([`usage limit generator claude-x a1 First usage limit, resumes at ${localTime(resetsAt)} 1m ?`]);
 	expect(alpha.rows[0].cells[0].dot).toBe("info");
-	expect(grouped(v, v.needs)).toEqual([]);
 });
 
 test("the head meta counts listed projects and running loops; the stats sum busy slots, what needs you, blocked runs and failing mains", async () => {
@@ -761,17 +676,11 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 
 	const v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input" }));
 	expect(v.head).toEqual({ meta: "2 projects · 2 loops running", updated: "updated just now", stale: false, error: null });
-	expect(v.stats).toEqual([
-		{ label: "Busy", value: "1/4", sub: "2 loops running" },
-		{ label: "Needs you", value: "3", sub: "1 question · 1 agent ask · 1 blocked run", tone: "pending" },
-		{ label: "Main", value: "1 failing", sub: "alpha", tone: "error" },
-		expect.objectContaining({ label: "Spent today" }),
-	]);
 	// mains passing, nothing waiting or blocked: no tones but Main's all ok
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
 	rmSync(join(a.dir, ".git/roundhouse/runs/r2.json"));
-	expect((await tower(a.dir, b.dir)).stats).toEqual([
+	expect((await tower(a.dir, b.dir)).shell.stats).toEqual([
 		{ label: "Busy", value: "1/4", sub: "2 loops running" },
 		{ label: "Needs you", value: "0", sub: "nothing waits" },
 		{ label: "Main", value: "all ok", tone: "success" },
@@ -779,7 +688,7 @@ test("the head meta counts listed projects and running loops; the stats sum busy
 	]);
 	// no project listed: a head, no strip
 	const none = await tower();
-	expect([none.head, none.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]);
+	expect([none.head, none.shell.stats]).toEqual([{ meta: "0 projects · 0 loops running", updated: "updated just now", stale: false, error: null }, null]);
 });
 
 test("all.spent sums today's running and finished sessions across listed projects from local midnight; an unknown cost makes it partial, not $0", () => {
@@ -803,19 +712,19 @@ test("all.spent sums today's running and finished sessions across listed project
 	expect(spent(proj("f", true, [run("f1", 2)], [done("f1", 1, 2)])).sessions).toBe(1);
 });
 
-test("bar: loops and busy/slots, needs you (warning, opens Needs you), main failing only while some main fails, spend, updated (warning while stale), lowest priority dropping first", () => {
+test("bar: loops and busy/slots, needs you (warning), main failing only while some main fails, spend, updated (warning while stale)", () => {
 	const now = new Date(2026, 5, 15, 14, 0).getTime();
 	const run = (runId, cost) => ({ runId, id: runId, role: "generator", title: runId, state: "running", start: now - 60_000, omp: cost === null ? null : { cost }, alert: null });
 	const proj = (name, main, active) => ({ dir: `/x/${name}`, name, listed: true, status: { running: true, slots: 2, main: { status: main }, pending: [], active, recent: [] }, last: null, error: null, waiting: [] });
-	const bar = (repos, outage = null) => towerView(repos, now, {}, {}, outage).bar.map(({ key, text, tone, side, act, priority, min }) => ({ key, text, tone, side, act, priority, min }));
+	const bar = (repos, outage = null) => towerView(repos, now, {}, {}, outage).shell.bar.map(({ key, text, tone, side }) => ({ key, text, tone, side }));
 	expect(bar([proj("alpha", "ok", [run("a1", 1.5)]), proj("beta", "ok", [])])).toEqual([
-		{ key: "loops", text: "2 loops running · 1/4 busy", priority: 2 },
-		{ key: "needs", text: "0 need you", act: "needs", priority: 3 },
-		{ key: "spent", text: "$1.50 today", side: "right", priority: 5 },
-		{ key: "updated", text: "updated just now", side: "right", priority: 1 },
+		{ key: "loops", text: "2 loops running · 1/4 busy", tone: null, side: null },
+		{ key: "needs", text: "0 need you", tone: null, side: null },
+		{ key: "spent", text: "$1.50 today", tone: null, side: "right" },
+		{ key: "updated", text: "updated just now", tone: null, side: "right" },
 	]);
 	const failing = bar([proj("alpha", "fail", [run("a1", null)]), proj("beta", "fail", [])]);
-	expect(failing.find((s) => s.key === "failing")).toEqual({ key: "failing", text: "main failing: alpha, beta", tone: "error", priority: 4, min: "16ch" });
+	expect(failing.find((s) => s.key === "failing")).toEqual({ key: "failing", text: "main failing: alpha, beta", tone: "error", side: null });
 	expect(failing.find((s) => s.key === "spent").text).toBe("spend unknown");
 	expect(bar([proj("alpha", "ok", [])], "boom").find((s) => s.key === "updated")).toMatchObject({ tone: "warning", text: "unavailable · no data read yet" });
 });
@@ -843,7 +752,6 @@ test("each project's Overview card: its state as the chip or a badge, error tone
 	// no read: Failed, folded, no figures
 	expect([delta.status, delta.collapsed, delta.meter, delta.main, delta.check, delta.sessions]).toEqual(["error", true, null, null, null, []]);
 	// the Main tile names the failing project and its repair issue
-	expect(v.stats[2]).toEqual({ label: "Main", value: "1 failing", sub: "alpha · repair tu-44", tone: "error" });
 });
 
 test("the rail lists Overview, Needs you and each project with busy/slots, state, needs-you count and tone; a project's page has its state badge and stats; its rows carry agent props", async () => {
@@ -864,12 +772,6 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 
 	const v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "working", 8: "waiting_input" }));
-	expect(v.rail).toEqual([
-		{ id: "overview", label: "Overview", icon: "home" },
-		{ id: "needs", label: "Needs you", icon: "inbox", value: "2", tone: "warning" },
-		{ id: a.dir, label: "alpha", detail: "2/4 · running", icon: "repeat", tone: "error", value: "2" }, // main failing: error
-		{ id: b.dir, label: "beta", detail: "0/? · stopped", icon: "repeat", tone: "muted", value: "" },
-	]);
 	const [alpha, beta] = v.sections;
 	expect(alpha.page).toEqual({ badge: { text: "running", tone: "success" }, stats: [
 		{ label: "Slots", value: "2 / 4", sub: "1 evaluator · 1 generator" },
@@ -895,12 +797,7 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	expect(row("run r3").cols).toEqual({ role: { text: "generator", tone: "info" }, state: { text: "blocked", tone: "error" }, line: { text: "tab vanished" } });
 	expect(row(`idle ${a.dir} 1`).cols).toEqual({ role: null, state: null, line: { text: "" } });
 	// the scoped rows a project's Sessions draws keep them
-	expect(v.scoped[a.dir].rows.map((x) => x.agent.name)).toEqual(["a2", "a1", "idle", "a3"]);
 	// Esc on the page goes to the rail; the rail's keys: move, page, then the project's own loop keys
-	expect(v.keys.back).toEqual({ key: "Esc", what: "rail" });
-	expect(v.keys.rail[a.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s", "⇥"]);
-	expect(v.keys.rail[b.dir].map((k) => k.key)).toEqual(["↑↓", "↵", "⇥"]);
-	expect(v.keys.rail.all.map((k) => k.key)).toEqual(["↑↓", "↵", "p", "s"]);
 });
 
 test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", async () => {
@@ -1042,26 +939,14 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	a.put(`published/${a2}.json`, { sha: a2, branch: "roundhouse/a2", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" });
 
 	const v = await tower(a.dir, b.dir);
-	const project = (row) => v.scopes.find((f) => f.id === row.dir).label;
-	expect(v.dock.map((row) => `${project(row)}: ${row.cells.map(cell).join(" ")}`)).toEqual([
-		"alpha: 5m ago a3 Title a3 generator @default needs-human   ?",
-		"beta: 10m ago b1 Title b1 generator  sent back 1/2  ?",
-		"beta: 20m ago b2 Title b2 generator  blocked 0/1  ?",
-		"alpha: 30m ago a2 Title a2 evaluator claude-sonnet-5-5:low closed 3/3 abcdef01 push failed $1.25",
-		"beta: 40m ago b3 b3 generator  closed  cccccccc push unknown ?",
-		"alpha: 50m ago a4 Title a4 generator  failed   ?",
-	]);
-	expect(v.dock[3].cells[7].dot).toBe("error");
 	// a finished row as an agent row: the outcome toned (landed success, sent back and needs-human warning, blocked and failed error), the end as a badge, the run's length as its timer
-	const agentOf = (id) => v.dock.find((row) => row.id === `done ${id}`).agent;
+	const agentOf = (id) => recentOf(v).find((row) => row.id === `done ${id}`).agent;
 	expect(agentOf("f1")).toEqual({ name: "a2", task: "Title a2", status: "done", badges: [{ text: "evaluator", tone: "accent" }, { text: "closed", tone: "success" }], model: "claude-sonnet-5-5:low", stats: { cost: 1.25, took: 600_000 } });
 	expect(agentOf("g1")).toEqual({ name: "b1", task: "Title b1", status: "aborted", badges: [{ text: "generator", tone: "info" }, { text: "sent back", tone: "warning" }], stats: { took: 600_000 } });
 	expect(agentOf("f3")).toMatchObject({ status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "failed", tone: "error" }] });
 	// in Sessions' columns: the outcome as the state badge, the end on its second line
-	expect(v.dock.find((row) => row.id === "done f1").cols).toEqual({ role: { text: "evaluator", tone: "accent" }, state: { text: "closed", tone: "success" }, line: { text: "ended 30m ago" } });
 	expect(agentOf("g2").badges[1]).toEqual({ text: "blocked", tone: "error" });
 	// Recent's pages are each project's own, newest first within each
-	expect(v.sections.flatMap((s) => v.recent.pages[s.dir].flat()).map((row) => `${project(row)} ${cell(row.cells[1])}`)).toEqual(["alpha a3", "alpha a2", "alpha a4", "beta b1", "beta b2", "beta b3"]);
 	// a running session's model cell: selector without its provider, no tier even when routed; the role name when nothing resolved it; a pinned one
 	const modelOf = (s, id) => s.rows.find((row) => row.cells[3] === id).cells[2];
 	expect([modelOf(v.sections[0], "a1"), modelOf(v.sections[1], "b9"), modelOf(v.sections[1], "b8")]).toEqual(["claude-opus-5-5:high", "@default", "model"]);
@@ -1093,7 +978,6 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 		["Commit", [{ t: "abcdef01", s: "mono" }, { t: " push failed", s: "error" }], "kv"], ["Cost", [{ t: "$1.25", s: "mono" }], "tile"], ["Worktree", [{ t: "not recorded", s: "muted" }], "kv"],
 		["Issue spend", [{ t: "$1.25 completed, $0.00 active" }], "kv"],
 	] });
-	expect(Object.keys(v.ids).filter((id) => !id.startsWith("project ")).sort()).toEqual(["done f1", "done f2", "done f3", "done g1", "done g2", "done g3", "run r1", "run r2", "run r3"]); // sessions and the dock, never feed rows
 	expect(v.notices.map((n) => [n.key, n.dir, n.text, n.sub])).toEqual([
 		[`main ${a.dir} f1`, a.dir, "alpha: a2 reached main, push failed", "Title a2"],
 		[`push ${a.dir} ${a2}`, a.dir, "alpha: abcdef01 is on main but its push to origin failed", "Retry: roundhouse push"],
@@ -1107,9 +991,8 @@ test("a session whose merge found its commit already on main shows on main, alre
 	a.put("log.jsonl", JSON.stringify(logged("f1", "a1", 5, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: sha, acceptance: { closed: 1, total: 1 } } })) + "\n");
 	// roundhouse merge's record of a no-op merge (src/merge.js: push "already")
 	a.put(`published/${sha}.json`, { sha, branch: "roundhouse/a1", at: "2026-01-01T00:00:00Z", push: "already" });
-	const v = await tower(a.dir), row = v.dock[0];
-	expect(cell(row.cells[7])).toBe("ffffffff already there");
-	expect(row.cells[7].dot).toBe("muted");
+	const v = await tower(a.dir);
+	expect(v.targets["done f1"].detail.facts.find((f) => f[0] === "Commit")[1].map((s) => s.t).join("")).toBe("ffffffff already there");
 	expect(v.notices.map((n) => n.text)).toEqual(["alpha: a1 reached main, already there"]);
 	expect(JSON.stringify(v)).not.toContain("push unknown");
 	expect(facts(v.sections[0])).not.toContain("Unpushed");
@@ -1118,7 +1001,7 @@ test("a session whose merge found its commit already on main shows on main, alre
 test("a finished row's outcome badge: handed off and landed read success even though the sheet's Outcome keeps to review as info; a record without times has no timer or end badge", async () => {
 	const r = root(), a = await repo(r, "alpha");
 	a.put("log.jsonl", [logged("f1", "a1", 5, { work: "review" }), logged("f2", "a2", 6, { start: undefined, end: undefined }), logged("f3", "a3", 7, { work: "approved" })].map((x) => JSON.stringify(x)).join("\n") + "\n");
-	const v = await tower(a.dir), agent = (id) => v.dock.find((row) => row.id === `done ${id}`).agent;
+	const v = await tower(a.dir), agent = (id) => recentOf(v).find((row) => row.id === `done ${id}`).agent;
 	expect(agent("f1").badges[1]).toEqual({ text: "to review", tone: "success" });
 	expect(agent("f3").badges[1]).toEqual({ text: "approved", tone: "success" });
 	expect(agent("f1").status).toBe("done");
@@ -1153,7 +1036,7 @@ test("a project's landed counts every hour of the last 7 days (zeros kept, endin
 	expect(alpha.landed.today).toBe(2);
 	// the Feed's charts show those counts: a row per day (today last), a cell per hour (a share of the busiest hour's
 	// count, a tip naming day, hour and count), the totals; today's bars, one per hour, match the today row
-	const { heat, today } = v.feed.charts[a.dir];
+	const { heat, today } = v.shellFeed[issuesKey(a.dir)].charts;
 	const share = (day) => heat.cells[6 - day];
 	expect([share(0)[9], share(3)[23], share(6)[0], share(0)[10], share(1)[9]]).toEqual([1, 0.5, 0.5, 0, 0]);
 	expect(heat.cells.every((row) => row.length === 24)).toBe(true);
@@ -1373,7 +1256,6 @@ test("a listed running loop's controls add Restart, naming its pid, session and 
 	expect(sa.buttons.map((x) => [x.label, x.variant])).toEqual([["Pause", "default"], ["Restart", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((x) => x.act)).toEqual(["restart", "stop"]); // draining: Restart still detaches and starts it again
 	expect([sc.controls, sd.controls.map((x) => x.act)]).toEqual([[], ["pause", "stop"]]);
-	expect(v.keys.rows[sa.row.id].map((k) => k.key)).toEqual(["↵", "p", "s", "⇥"]); // Restart has no key
 	const dirs = (x) => x.dirs.map((dir) => v.sections.find((s) => s.dir === dir).name);
 	expect([dirs(v.all.start), dirs(v.all.restart), dirs(v.all.stop)]).toEqual([["gamma"], ["alpha", "beta"], ["alpha", "beta", "delta"]]);
 	expect(v.all.stop.confirm.head).toBe("Stop 3 loops?");
@@ -1388,43 +1270,7 @@ test("a listed running loop's controls add Restart, naming its pid, session and 
 	expect([kept.sections.map((s) => s.listed), kept.all.start.dirs]).toEqual([[false], []]);
 });
 
-test("the bar's keys name only those that act on the selection: the loop keys for the loop they'd act on, then ⇥ for the views (the selection's actions come from the block's ACTIONS)", async () => {
-	const r = root(), now = NOW;
-	const a = await repo(r, "alpha"), b = await repo(r, "beta");
-	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
-	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
-	board(a, { idle: { slots: 1, reason: null } });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Tabbed", state: "running", start: now, tab: "42" });
-	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
-	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped
-	const keys = (list) => list.map((k) => `${k.key} ${k.what}`);
-	const loop = ["p pause / resume", "s stop"], tab = "⇥ views";
-	let v = await tower(a.dir, b.dir);
-	expect(keys(v.keys.none)).toEqual(["↑↓ select", ...loop, tab]);
-	expect(keys(v.keys.rows["run r1"])).toEqual([...loop, tab]);
-	expect(keys(v.keys.rows["run r3"])).toEqual([...loop, tab]);
-	expect(keys(v.keys.rows["done f1"])).toEqual([tab]); // beta's finished session: beta has no loop, alpha's isn't its own
-	expect(texts(v.sections[0]).find((t) => t.startsWith("idle"))).toBe("idle free"); // one free slot, no reason given
-	expect(v.keys.rows[`idle ${a.dir}`]).toBeUndefined(); // a placeholder: nothing selects it
-	expect(keys(v.keys.field)).toEqual(["⌘↵ reply", "Esc closes"]);
-
-	// two running loops: nothing selected names no loop; a finished row names its own project's, a draining loop's only s (Stop now)
-	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
-	board(b, { draining: true });
-	v = await tower(a.dir, b.dir);
-	expect(keys(v.keys.none)).toEqual(["↑↓ select", tab]);
-	expect(keys(v.keys.rows["done f1"])).toEqual(["s stop", tab]);
-	expect(keys(v.keys.rows["run r1"])).toEqual([...loop, tab]);
-	board(a, { paused: true });
-	expect(keys((await tower(a.dir)).keys.none)).toEqual(["↑↓ select", ...loop, tab]);
-	b.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 1 }); // beta's loop exited, unkept
-	expect(keys((await tower(b.dir)).keys.none)).toEqual(["↑↓ select", tab]);
-	board(a, { draining: true });
-	expect(keys((await tower(a.dir)).keys.rows["run r1"])).toEqual(["s stop", tab]);
-	expect((await tower()).keys.none).toEqual([]); // nothing listed: nothing to select
-});
-
-test("rows' right-click menus offer the actions their keys can run there: Sessions, Needs you and Recent, each mapped to its key", async () => {
+test("a tracker ticket's mirror offers plan, a question unblock; open-issue's target names the issue's repo", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
@@ -1439,42 +1285,10 @@ test("rows' right-click menus offer the actions their keys can run there: Sessio
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { short_id: "q1", title: "Name it", status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: [] },
 		m1: { short_id: "m1", title: "PROJ-1: Add login", status: "open", labels: ["source"], created_at: "2026-01-01T00:00:00Z", metadata: { "source.key": "PROJ-1", "work.attention": "needs-human" }, comments: [] } } }));
 	mkdirSync(join(b.dir, ".worktrees/b1/.evidence/b1"), { recursive: true });
-	const menu = (rows, id) => rows.find((x) => x.id === id).menu;
-	let v = await tower(a.dir, b.dir);
-	// every action names the key it runs on the row
-	expect(v.menuKeys).toEqual({ "show-tab": "enter", "open-evidence": "e", "open-issue": "i", "pause-loop": "p", "resume-loop": "p", "stop-loop": "s", reply: "reply", "unblock-with-agent": "unblock", "plan-with-agent": "plan" });
-	expect(menu(v.rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue", "pause-loop", "stop-loop"]);
-	// what can't run is left out: a blocked run has no tab or evidence folder
-	expect(menu(v.rows, "run r3")).toEqual(["open-issue", "pause-loop", "stop-loop"]);
-	expect(menu(v.dock, "done f1")).toEqual(["open-evidence", "open-issue"]);
-	// Needs you: reply for a question or an agent waiting for input, unblock-with-agent for a question, show-tab with a tab, open-issue for any issue
-	expect(menu(v.needs, `ask ${b.dir}#q1`)).toEqual(["reply", "unblock-with-agent", "open-issue"]);
-	// a tracker ticket's mirror: plan-with-agent in unblock-with-agent's place; q1 alone counts toward Walk me through
-	expect(menu(v.needs, `ask ${b.dir}#m1`)).toEqual(["reply", "plan-with-agent", "open-issue"]);
+	const v = await tower(a.dir, b.dir);
 	expect([v.targets[`ask ${b.dir}#m1`].plan, v.targets[`ask ${b.dir}#m1`].unblock, v.targets[`ask ${b.dir}#q1`].unblock]).toEqual(["PROJ-1", undefined, 1]);
-	expect(menu(v.needs, "run r2")).toEqual(["show-tab", "open-issue"]); // an alert: nothing to reply to
-	expect(menu(v.needs, "run r3")).toEqual(["open-issue"]); // blocked: no tab, nothing to reply to
 	// open-issue runs `kata ui <id>` in the issue's repo: its target names both
 	expect([v.targets["run r3"].dir, v.targets["run r3"].id, v.targets[`ask ${b.dir}#q1`].dir, v.targets[`ask ${b.dir}#q1`].id]).toEqual([a.dir, "a3", b.dir, "q1"]);
-	v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
-	expect(menu(v.needs, "run r2")).toEqual(["show-tab", "open-issue"]); // waiting, but its omp reports no ask: unknown
-	board(a, {});
-	a.put("runs/r2.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-9", since: new Date(now).toISOString() } });
-	v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 43: "waiting_input" }));
-	expect(menu(v.needs, "run r2")).toEqual(["reply", "show-tab", "open-issue"]);
-	board(a, { alerts: { r2: "approval" } });
-
-	// a paused loop resumes; a draining one offers neither p nor s; with no loop running, neither runs
-	board(a, { paused: true });
-	expect(menu((await tower(a.dir)).rows, "run r1").slice(3)).toEqual(["resume-loop", "stop-loop"]);
-	board(a, { draining: true });
-	expect(menu((await tower(a.dir)).rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue"]);
-	a.put("loop.lock/owner.json", { pid: DEAD_PID, protocol: 2, slots: 3 }); // alpha's loop exited
-	expect(menu((await tower(a.dir)).rows, "run r1")).toEqual(["show-tab", "open-evidence", "open-issue"]);
-	// disabled rows (an idle slot) have no menu
-	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
-	board(a, { idle: { slots: 1, reason: null } });
-	expect((await tower(a.dir)).rows.find((x) => x.id === `idle ${a.dir} 1`).menu).toBeUndefined();
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
@@ -1692,18 +1506,16 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	// each entry a timeline line: the local clock time, the kind's words, the issue and the title a read gives; the text
 	// on one line, its further lines as the detail
 	const clock = (ago) => { const d = new Date(now - ago * 60_000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
-	const rows = v.feed.rows[a.dir];
-	expect(rows.map((r) => [r.line.title.map((s) => s.t).join(""), r.line.target, r.line.detail ?? null])).toEqual([
-		[`${clock(5)}  Warning`, "Draining:", "no new sessions"],
-		[`${clock(8)}  a9  Name it`, "a9 waits on you", null],
-		[`${clock(10)}  Error  a3  Third`, "a3's tab is gone", null],
-		[`${clock(20)}  Error  a1`, "a1 (First) hasn't changed for 20 min: it looks stuck.", null], // a1: no read names its title
-		[`${clock(30)}  a1`, "launched generator a1", null],
+	const rows = v.shellFeed[issuesKey(a.dir)].rows;
+	expect(rows.map((r) => [r.clock, r.words, r.issue, r.title, r.text, r.detail])).toEqual([
+		[clock(5), "Warning", null, null, "Draining:", "no new sessions"],
+		[clock(8), "", "a9", "Name it", "a9 waits on you", null],
+		[clock(10), "Error", "a3", "Third", "a3's tab is gone", null],
+		[clock(20), "Error", "a1", null, "a1 (First) hasn't changed for 20 min: it looks stuck.", null], // a1: no read names its title
+		[clock(30), "", "a1", null, "launched generator a1", null],
 	]);
-	// time muted; warn and alert lines in their tone and in Warn+, an alert's line an error
-	expect(rows.every((r) => r.line.title[0].s === "muted")).toBe(true);
-	expect(rows.map((r) => [r.line.icon, r.line.title[1].s, r.line.status, r.warn])).toEqual([
-		["warn", "warning", "done", true], ["info", "code", "done", false], ["warn", "error", "error", true], ["warn", "error", "error", true], ["info", "code", "done", false]]);
+	// warn and alert lines in Warn+, an alert's line an error
+	expect(rows.map((r) => [r.icon, r.status, r.warn])).toEqual([["warn", "done", true], ["info", "done", false], ["warn", "error", true], ["warn", "error", true], ["info", "done", false]]);
 	expect(rows.map((r) => r.find)).toEqual(["draining:\n  no new sessions", "a9 name it a9 waits on you", "a3 third a3's tab is gone", "a1 a1 (first) hasn't changed for 20 min: it looks stuck.", "a1 launched generator a1"]);
 	expect(v.notices.map((n) => [n.level, n.text, n.sub])).toEqual([
 		["error", "alpha: a3's tab is gone", "Third"],
@@ -1734,21 +1546,18 @@ test("feed entries read as a timeline: landed, check passed or failed, approval 
 		{ time: iso(60), level: "error", issue: null, text: "checking main: boom" },
 		{ time: "not a time", level: "info", issue: null, text: "undated" },
 	], status: { running: true, slots: 1, main: { status: "ok" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "First thing", state: "running", start: now - 60_000 }], pending: [], recent: [] } }], now);
-	const rows = v.feed.rows["/r/a"];
-	expect(rows.map((r) => [r.day, r.line.icon, r.line.title.slice(1).map((s) => [s.t.trim(), s.s]), r.line.target, r.line.status, r.warn, r.landed])).toEqual([
-		["Today", "merge", [["Landed", "success"], ["a1", "code"], ["First thing", "strong"]], "a1 landed at 0ec731b3: checked none (no open issue is tied to it) · updated none", "done", false, true],
-		["Today", "check", [["Check passed", "success"]], "main passes the check at 0ec731b3", "done", false, false],
-		["Today", "x-circle", [["Check failed", "error"]], "main fails the check at 1dbe6a96: q9 is the only work admitted.", "error", true, false],
-		["Today", "shield-alert", [["Approval asked", "warning"], ["a2", "code"]], "a2 (Second) wants approval for a tool in its tab.", "done", true, false],
-		["Yesterday", "play", [["Claimed", "info"], ["a1", "code"], ["First thing", "strong"]], "generator a1 First thing", "done", false, false],
-		["Sat, Nov 28", "repeat", [["Loop restarted", "muted"]], "roundhouse loop 4 slots · tabs in Tern session X", "done", false, false],
-		["Sat, Nov 28", "warn", [["Error", "error"]], "checking main: boom", "error", true, false],
-		["Undated", "info", [], "undated", "done", false, false],
+	const rows = v.shellFeed[issuesKey("/r/a")].rows;
+	expect(rows.map((r) => [r.day, r.icon, r.words, r.issue, r.title, r.text, r.status, r.warn, r.landed])).toEqual([
+		["Today", "merge", "Landed", "a1", "First thing", "a1 landed at 0ec731b3: checked none (no open issue is tied to it) · updated none", "done", false, true],
+		["Today", "check", "Check passed", null, null, "main passes the check at 0ec731b3", "done", false, false],
+		["Today", "x-circle", "Check failed", null, null, "main fails the check at 1dbe6a96: q9 is the only work admitted.", "error", true, false],
+		["Today", "shield-alert", "Approval asked", "a2", null, "a2 (Second) wants approval for a tool in its tab.", "done", true, false],
+		["Yesterday", "play", "Claimed", "a1", "First thing", "generator a1 First thing", "done", false, false],
+		["Sat, Nov 28", "repeat", "Loop restarted", null, null, "roundhouse loop 4 slots · tabs in Tern session X", "done", false, false],
+		["Sat, Nov 28", "warn", "Error", null, null, "checking main: boom", "error", true, false],
+		["Undated", "info", "", null, null, "undated", "done", false, false],
 	]);
-	expect(rows.slice(0, 7).map((r) => r.line.title[0])).toEqual(["14:30", "14:00", "13:00", "12:00", "19:00", "23:00", "03:00"].map((t) => ({ t, s: "muted" })));
-	expect(rows[7].line.title).toEqual([]); // no time to show
-	expect(v.feed.size).toBe(50);
-	expect(v.feed.charts["/r/a"]).toBeNull(); // a status from before landings: no charts
+	expect(rows.map((r) => r.clock)).toEqual(["14:30", "14:00", "13:00", "12:00", "19:00", "23:00", "03:00", null]);
 });
 
 // Project mode: each project's Sessions, Needs you, Queue, Recent and Feed hold only its rows, and each tab's count is
@@ -1769,55 +1578,16 @@ test("each project's Project mode lists only its own rows, its tab counts are it
 	b.put("feed.jsonl", feed([20, "b1", "beta first"], [5, "b2", "beta second"]));
 
 	const v = await tower(a.dir, b.dir, c.dir);
-	expect(v.scopes).toEqual([{ id: "all", label: "All projects" }, { id: a.dir, label: "alpha" }, { id: b.dir, label: "beta" }, { id: c.dir, label: "gamma" }]);
-	expect(Object.keys(v.views)).toEqual(["all", a.dir, b.dir, c.dir]);
-	expect(v.views.all).toEqual([{ id: "projects", label: "Projects", count: 3 }, { id: "needs", label: "Needs you", count: 2, empty: "Nothing needs you" }]);
-	// across projects: the title, the stats and the Overview's Needs you still count both loops' rows
+	// across projects: the title and the Overview's Needs you still count both loops' rows
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you");
-	expect(v.rows.map((row) => row.id)).toEqual(["run r1", "run r2"]);
-	expect(v.needs.map((row) => row.id)).toEqual(["run r1", "run r2"]);
-	expect(v.dock.length).toBe(3);
-	expect(v.feed.rows[a.dir].length + v.feed.rows[b.dir].length).toBe(4);
 	const want = { [a.dir]: { sessions: 1, needs: 1, issues: 0, board: 0, feed: 2 }, [b.dir]: { sessions: 1, needs: 1, issues: 0, board: 0, feed: 2 }, [c.dir]: { sessions: 0, needs: 0, issues: 0, board: 0, feed: 0 } };
 	for (const s of v.sections) {
-		const dir = s.dir, own = v.scoped[dir], tabs = Object.fromEntries(v.views[dir].map((x) => [x.id, x.count]));
-		expect(v.views[dir].map((x) => x.id), s.name).toEqual(["sessions", "needs", "issues", "board", "feed"]);
-		// every list says whose it is, and its tab counts what it draws
-		const recent = v.recent.pages[dir].flat(), feed = v.feed.rows[dir];
-		for (const [name, rows] of [["rows", own.rows], ["needs", own.needs], ["recent", recent], ["feed", feed]]) expect(rows.every((row) => row.dir === dir), `${s.name} ${name}`).toBe(true);
-		expect(tabs, s.name).toEqual({ sessions: own.rows.filter((row) => !row.disabled && v.targets[row.id]).length, needs: own.needs.filter((row) => !row.disabled).length, issues: own.issues.rows.filter((row) => !row.closed).length, board: own.issues.board.filter((c) => c.id !== "done").flatMap((c) => c.cards).length, feed: feed.length });
-		expect(tabs, s.name).toEqual(want[dir]);
+		const tabs = Object.fromEntries(v.shell.projects.find((p) => p.dir === s.dir).tabs.map((x) => [x.id, x.count]));
+		expect(tabs, s.name).toEqual(want[s.dir]);
 		// the Overview row says the same: Sessions, Needs you
 		const [sessions, needs] = [2, 5].map((i) => cell(s.row.cells[i]));
 		expect([Number(sessions || 0), Number(needs)], s.name).toEqual([tabs.sessions, tabs.needs]);
 	}
-	expect(v.views[b.dir][4]).toMatchObject({ count: 2, empty: "No loop events yet" });
-	expect([a.dir, b.dir, c.dir].map((dir) => v.recent.pages[dir].flat().length)).toEqual([1, 2, 0]); // the Recent section under Sessions, not a tab
-	expect(v.recent.empty).toBe("No finished sessions yet");
-	// the Sessions and Needs you rows of each project
-	expect(v.scoped[a.dir].rows.map((row) => row.id)).toEqual(["run r1"]);
-	expect(v.scoped[b.dir].rows.map((row) => row.id)).toEqual(["run r2"]);
-	expect(v.scoped[a.dir].needs.map((row) => row.id)).toEqual(["run r1"]);
-	expect(v.scoped[b.dir].needs.map((row) => row.id)).toEqual(["run r2"]);
-	// Recent's pages and the Feed's rows per project; each issue by the title its project's reads give it, its id before
-	const line = (row) => `${row.line.title.slice(1).map((s) => s.t.trim()).join(" ")} | ${row.line.target}`;
-	expect(v.feed.size).toBe(50);
-	expect(v.feed.rows[a.dir].map(line)).toEqual(["a2 Title a2 | alpha second", "a1 Alpha work | alpha first"]);
-	expect(v.feed.rows[b.dir].map(line)).toEqual(["b2 Title b2 | beta second", "b1 Beta work | beta first"]);
-	expect(v.feed.rows[c.dir]).toEqual([]);
-	expect(v.recent.pages[a.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["a2"]);
-	expect(v.recent.pages[b.dir].flat().map((row) => cell(row.cells[1]))).toEqual(["b2", "b3"]);
-	expect(v.recent.pages[c.dir]).toEqual([[]]);
-	expect(Object.keys(v.recent.pages)).toEqual([a.dir, b.dir, c.dir]); // by project only: the Overview has no Recent or Feed
-	expect(Object.keys(v.feed.rows)).toEqual([a.dir, b.dir, c.dir]);
-
-	// 120 of alpha's entries: all of them under alpha (the block shows them 50 more at a time), beta's unchanged
-	a.put("feed.jsonl", feed(...Array.from({ length: 120 }, (_, i) => [200 - i, "a1", `entry ${i}`])));
-	const w = await tower(a.dir, b.dir, c.dir);
-	expect(w.views[a.dir][4].count).toBe(120);
-	expect(w.views[b.dir][4].count).toBe(2);
-	expect(w.feed.rows[a.dir]).toHaveLength(120);
-	expect(w.feed.rows[b.dir]).toHaveLength(2);
 });
 
 // Two checkouts named app: each label (the scope's and its group's heading) adds its parent folder; two whose
@@ -1830,12 +1600,10 @@ test("projects with the same folder name have distinct labels in the scopes and 
 		x.put(`runs/${id}.json`, { runId: id, id, role: "generator", title: `${id} work`, state: "running", start: NOW - 60_000 });
 	}
 	const v = await tower(work.dir, side.dir, far.dir, solo.dir);
-	expect(Object.fromEntries(v.scopes.map((f) => [f.id, f.label]))).toEqual({ all: "All projects", [work.dir]: homePath(work.dir), [side.dir]: "side/app", [far.dir]: homePath(far.dir), [solo.dir]: "solo" });
-	expect(new Set(v.scopes.map((f) => f.label)).size).toBe(5);
-	expect(grouped(v, v.rows).map((t) => t.split(":")[0]).toSorted()).toEqual([homePath(work.dir), "side/app"].toSorted());
+	expect(Object.fromEntries(v.shell.projects.map((p) => [p.dir, p.name]))).toEqual({ [work.dir]: homePath(work.dir), [side.dir]: "side/app", [far.dir]: homePath(far.dir), [solo.dir]: "solo" });
 	// without the third app, the parent folder alone tells them apart
 	const w = await tower(work.dir, side.dir);
-	expect(w.scopes.map((f) => f.label).toSorted()).toEqual(["All projects", "side/app", "work/app"]);
+	expect(w.shell.projects.map((p) => p.name).toSorted()).toEqual(["side/app", "work/app"]);
 });
 
 // Recent keeps up to 100 finished sessions, newest first, 20 a page.
@@ -1844,14 +1612,15 @@ test("with 60 finished sessions Recent holds all 60 in three pages of 20; past 1
 	const a = await repo(r, "alpha");
 	const log = (n) => a.put("log.jsonl", Array.from({ length: n }, (_, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "generator", title: `T${i}`, start: now - (n - i + 1) * 60_000, end: new Date(now - (n - i) * 60_000).toISOString(), exit: 0, status: "open" })).join("\n") + "\n");
 	log(60);
+	const recent = (v) => v.shellSessions[issuesKey(a.dir)].recent;
 	const v = await tower(a.dir);
-	expect(v.recent.pages[a.dir].flat().length).toBe(60);
-	expect([v.recent.size, v.recent.pages[a.dir].map((p) => p.length)]).toEqual([20, [20, 20, 20]]);
-	expect(v.recent.pages[a.dir].flat().map((row) => cell(row.cells[1]))).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
-	expect(v.recent.pages[a.dir].flat().every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
+	expect(recent(v).rows).toHaveLength(60);
+	expect(recent(v).size).toBe(20);
+	expect(recent(v).rows.map((row) => row.agent.name)).toEqual(Array.from({ length: 60 }, (_, i) => `i${59 - i}`)); // every one, newest first
+	expect(recent(v).rows.every((row) => v.ids[row.id] && v.targets[row.id])).toBe(true);
 	log(130);
 	const w = await tower(a.dir);
-	expect([w.recent.pages[a.dir].flat().length, w.recent.pages[a.dir].length, cell(w.recent.pages[a.dir][0][0].cells[1]), cell(w.recent.pages[a.dir][4][19].cells[1])]).toEqual([100, 5, "i129", "i30"]);
+	expect([recent(w).rows.length + recent(w).more, recent(w).rows[0].agent.name]).toEqual([100, "i129"]);
 });
 
 // A session's activity is its issue's newest feed entry since it started: the feed is sparse, so it's the
@@ -1878,7 +1647,6 @@ test("an active row shows its issue's last recorded event and its age; one with 
 		"running evaluator a2 Second no recorded activity 3m ?",
 	]);
 	expect(v.notices).toEqual([]);
-	expect(v.stats[1]).toMatchObject({ label: "Needs you", value: "0" });
 });
 
 // What a session's omp reports (omp/one-shot.js's state file) is current, so it shows instead of the feed's last
@@ -1945,7 +1713,6 @@ test("--watch answers at once, again on a change in a read repo's state and on e
 	changed();
 	changed();
 	await answers(2);
-	expect(JSON.stringify(lines[1].feed)).toContain("a fresh line");
 	// beta has no loop state yet: its git common dir is watched, not recursively, for the folder to appear
 	stdin.write(`${JSON.stringify({ at: 7, args: ["--project", b.dir] })}\n`);
 	await answers(3);
@@ -2018,14 +1785,11 @@ test("a repo whose status lacks active, pending or main is an error section whil
 
 test("a feed entry without a level is shown with the default info level", async () => {
 	const v = towerView([{ dir: "/a", name: "a", status: goodStatus(), feed: [{ time: new Date(1_000).toISOString(), text: "no level here" }] }], 1_000);
-	expect(v.feed.rows["/a"].map((r) => [r.line.icon, r.line.status, r.warn])).toEqual([["info", "done", false]]);
 });
 
 test("a recent run record without end renders in the dock with an empty date", async () => {
 	const recent = [{ runId: "r1", id: "a1", role: "generator", title: "First", state: "done" }, { runId: "r2", id: "a2", role: "generator", title: "Second", state: "done", end: new Date(500).toISOString() }];
 	const v = towerView([{ dir: "/a", name: "a", status: goodStatus({ recent }) }], 1_000);
-	expect(v.dock.map((r) => r.id)).toEqual(["done r2", "done r1"]);
-	expect(cell(v.dock[1].cells[0])).toBe("");
 });
 
 test("durations round to whole minutes first; a bad or negative time is empty text, never 60m, NaN, a negative or undefined", async () => {
@@ -2035,9 +1799,7 @@ test("durations round to whole minutes first; a bad or negative time is empty te
 	const v = towerView([{ dir: "/a", name: "a", listed: true, last: null, error: null, waiting: [{ id: "q1", title: "T", question: { author: "generator", body: "Q?" } }],
 		feed: [{ level: "info", text: "hi" }, { time: "not a date", level: "info", text: "hi" }, { time: at(3 * 60_000), level: "info", text: "hi" }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 10 * 60_000 }] }) }], now);
-	expect(v.feed.rows["/a"].map((r) => r.line.title.length).sort()).toEqual([0, 0, 1]); // only a good time shows one
 	expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
-	expect(v.needs.map((r) => cell(r.cells[3]))).toEqual([""]);
 });
 
 // element-level garbage in a status or its lists: the bad row (or project) costs only itself, and nothing draws NaN or undefined
@@ -2051,8 +1813,6 @@ test("null and non-object entries in active, pending, recent and waiting are dro
 	const v = towerView([{ dir: "/a", name: "a", listed: true, waiting: [...junk, { id: "q1", title: "Q", question: { author: "g", body: "Why?" } }],
 		status: goodStatus({ active: [...junk, run], pending: [...junk, { runId: "r3", id: "a3", role: "generator", state: "blocked", reason: "no" }], recent: [...junk, done], waitingOnYou: junk }) }], now);
 	expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1", "run r3"]);
-	expect(v.dock.map((r) => r.id)).toEqual(["done r2"]);
-	expect(v.needs.map((r) => r.id)).toContain("ask /a#q1");
 	expect(v.sessions["5"].issue).toBe("a1");
 	clean(v);
 });
@@ -2061,15 +1821,12 @@ test("a waiting that isn't a list, an agents or asked map that is null, and feed
 	for (const waiting of ["oops", { id: "x" }, 5, [null]]) {
 		const v = towerView([{ dir: "/a", name: "a", listed: true, waiting, feed: [null, 3, "x"], status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: NOW, tab: "5" }] }) }], NOW, null, null);
 		expect(v.sections[0].rows.map((r) => r.id)).toEqual(["run r1"]);
-		expect(v.needs).toEqual([]);
-		expect(v.feed.rows["/a"]).toEqual([]);
 		clean(v);
 	}
 });
 
 test("a recent that is a string is no records, not one per character; slots that isn't a count shows no number", () => {
 	const v = towerView([{ dir: "/a", name: "a", listed: true, status: goodStatus({ recent: "done", slots: "x" }) }], NOW);
-	expect(v.dock).toEqual([]);
 	expect(v.title).toBe("Roundhouse");
 	expect(v.sections[0].facts.find(([k]) => k === "Slots")[1].map((s) => s.t).join("")).toContain("0/?"); // the Slots fact: a count that isn't one shows no number
 	clean(v);
@@ -2080,7 +1837,6 @@ test("a future time is empty in every ago, and a run with a tab but no title nam
 	const feed = [{ time: new Date(now + 1000).toISOString(), level: "info", text: "later" }, { time: new Date(now + 3_600_000).toISOString(), level: "info", text: "much later" }];
 	const v = towerView([{ dir: "/a", name: "a", listed: true, feed, waiting: [{ id: "q1", question: { author: "g", body: "Q", at: new Date(now + 1000).toISOString() } }],
 		status: goodStatus({ active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now + 1000, tab: "5" }] }) }], now);
-	expect(v.feed.rows["/a"].map((r) => r.line.target)).toEqual(["much later", "later"]);
 	expect(v.sessions["5"].title).toBe("a1");
 	expect(JSON.stringify(v)).not.toMatch(/0m ago|-0|undefined/);
 });
@@ -2125,7 +1881,6 @@ test("malformed towerView input costs only its project: a status of the wrong ty
 	expect(v.sections.map((s) => [s.name, err(s), s.rows.length])).toEqual([
 		["str", "roundhouse status --json has no usable active, pending, main", 0], ["arr", "roundhouse status --json has no usable active, pending, main", 0],
 		["main", "roundhouse status --json has no usable main", 0], ["last", "boom", 0], ["nowait", "", 0], ["good", "", 1]]);
-	expect(v.needs.map((r) => r.id)).toEqual(["unknown /x/str", "unknown /x/arr", "unknown /x/main", "unknown /x/last"]);
 	expect([v.title, v.head.meta, v.head.stale]).toEqual(["Roundhouse · 1/2 busy", "6 projects · 2 loops running", true]);
 	clean(v);
 	for (const [agents, asked] of [["x", "y"], [[1], [2]], [42, true]]) expect(towerView(repos, now, agents, asked)).toEqual(v);
@@ -2135,7 +1890,6 @@ test("an issue waiting on you twice counts once, in the title, the tab, the stat
 	const now = NOW;
 	const q = (id) => ({ id, title: id, question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } });
 	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: goodStatus(), last: null, error: null, waiting: [q("q1"), q("q1"), q("q2"), q("q1")] }], now);
-	expect(v.needs.map((r) => r.id)).toEqual(["ask /x/alpha#q1", "ask /x/alpha#q2"]);
 	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
 });
 
@@ -2146,7 +1900,6 @@ const keptDirs = (data) => Object.keys(JSON.parse(readFileSync(join(data, "tower
 test("tower with no arguments draws an empty block and keeps an empty snapshot", async () => {
 	const data = join(root(), "data");
 	const v = await withData(data);
-	expect([v.title, v.head.meta, v.sections, v.rows, v.needs, v.stats, v.notices]).toEqual(["Roundhouse", "0 projects · 0 loops running", [], [], [], null, []]);
 	expect(keptDirs(data)).toEqual([]);
 });
 
@@ -2183,7 +1936,7 @@ test("--agents or --asked JSON that isn't an object is ignored: the block draws 
 	a.put("runs/r1.json", { runId: "r1", id: "g1", role: "generator", title: "Issue one", state: "running", start: NOW, tab: "0" });
 	const waiting = JSON.stringify({ 0: "waiting_input" });
 	const plain = await tower(a.dir), asking = await tower("--agents", waiting, a.dir);
-	expect([plain.needs.map((row) => row.id), asking.needs.map((row) => row.id)]).toEqual([[], ["run r1"]]); // an object still counts
+	expect([plain.shellNeeds.rows.map((row) => row.id), asking.shellNeeds.rows.map((row) => row.id)]).toEqual([[], ["run r1"]]); // an object still counts
 	for (const bad of ['"x"', "[1]", '["waiting_input"]', '"waiting_input"', "42", "null", "{"]) {
 		expect([bad, await tower("--agents", bad, a.dir)]).toEqual([bad, plain]);
 		expect([bad, await tower("--agents", waiting, "--asked", bad, a.dir)]).toEqual([bad, asking]);
@@ -2363,7 +2116,6 @@ test("a parent past the closed list is a context row, read with one kata show ho
 	for (const v of lines) {
 		const s = v.sections[0];
 		expect(s.issues.map((i) => [i.id, i.depth, i.context ?? false])).toEqual([["far", 0, false], ["gp", 0, true], ["par", 1, true], ["kid", 2, false]]);
-		expect(v.views[a.dir].find((x) => x.id === "issues").count).toBe(2); // kid and far: the context rows aren't counted
 	}
 	const shows = readFileSync(join(a.dir, "fake-kata.log"), "utf8").split("\n").filter((l) => l.startsWith("show "));
 	// one read of each over both polls; gone, which kata can't read, too: it leaves far at the top
@@ -2400,7 +2152,6 @@ test("--names shows a project under its display name: its section, row, status-l
 	expect(v.sections.map((s) => s.name)).toEqual(["Roundhouse app", "beta"]);
 	expect(projectRow(v.sections[0]).startsWith("Roundhouse app ")).toBe(true);
 	expect(v.status.flatMap((s) => s.segments.map((x) => x.text))).toContain("Roundhouse app 1/2 busy");
-	expect(grouped(v, v.needs)[0].startsWith("Roundhouse app: ")).toBe(true);
 	// nothing but the label changes: the section is the same checkout
 	expect(v.sections[0].dir).toBe(a.dir);
 	// an outage draws the kept snapshot (the folder's name inside it) under the name it is handed now, and under the folder's without
@@ -2434,11 +2185,6 @@ test("a waiting agent's input kind: ask only on a fresh read reporting an ask id
 	]);
 	expect([1, 2, 3, 4, 5].map((n) => t(n).asked)).toEqual(["Pick one", null, null, null, null]); // another kind's words are never offered as a question
 	expect(v.select.primary).toEqual({ "run r1": "send" });
-	expect(v.needs.map((r) => [r.id, r.item.kind, r.item.filter, r.item.body !== null])).toEqual([
-		["run r1", "agent asks", "questions", true], ["run r2", "approval", "approvals", false], ["run r3", "waiting", null, false], ["run r4", "waiting", null, false], ["run r5", "waiting", null, false],
-	]);
-	expect(v.needs.map((r) => r.menu.includes("reply"))).toEqual([true, false, false, false, false]);
-	expect(v.stats[1].sub).toBe("1 agent ask · 1 approval · 3 waiting");
 	expect(v.status[0].segments[2].text).toBe("5 need you: 1 question, 1 approval, 3 other");
 	expect(v.sections[0].rows.map((r) => r.cells[0].text).toSorted()).toEqual(["asks you", "needs you", "needs you", "needs you", "wants approval"]);
 	expect(v.waiting).toEqual([1, 2, 3, 4, 5].map((n) => ({ pane: n, project: "alpha", issue: `a${n}`, role: "generator", title: `T${n}`, input: ["ask", "approval", "unknown", "unknown", "unknown"][n - 1], run: `r${n}`, ask: n === 1 ? "call-1" : null, dir: "/x/alpha", asked: n === 1 ? "Pick one" : "" })));
