@@ -158,7 +158,7 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	has(textOf(m.node("shell/body/page/tab")), "agent asks a1 Parse the config", "its own needs")
 	lacks(textOf(m.node("shell/body/page/tab")), "q1", "not beta's")
 	m.click("shell/body/page/tabs/issues")
-	has(textOf(m.node("shell/body/page/tab")), "Issues: 0 This preview doesn't draw it yet", "a tab drawn by the dashboard alone")
+	has(textOf(m.node("shell/body/page/tab")), "Reading the issues…", "the native Issues tab, before its file is written")
 	same(decode(w.store.dashboard), { entry = ALPHA, tab = "issues", rail = 2400 }, "kept")
 	w.commands.dashboard.run(w.cx)
 	w.commands.dashboard.run(w.cx)

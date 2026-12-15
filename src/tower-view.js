@@ -2,6 +2,7 @@
 // board, the session, inbox and feed rows, the charts, the toasts and the key hints. Pure: it reads the repos' status answers
 // handed to it and touches no file, process or clock of its own. src/tower.js is its one runtime caller.
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { ago, BOARD, dur, homePath, homeText, inLine, landedOf, LIFE_AT, LIFECYCLE, MAIN_CHECK, median, mins, modelShown, outcomeOf, parseHandoff, PUSH_RETRY, repoPrefix, reportedText, retry, STATUSES, stepLook, tally, usage, usageLimitOf, usd, verifyHeld, verifyTime } from "./core.js";
@@ -161,7 +162,8 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // the issues under it: never a card, never counted, never a match of the block's filters), closed (true for a closed one), status (work.status),
 // title, note (a closed one's `closed: <reason>`), badge (the status cell: `blocked` in error, `blocked by <ids>` its
 // tooltip, while an open issue blocks it; closed muted; else its status), owner, priority
-// (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent), evidence, updated
+// (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent), queue (an open
+// issue's place in the loop's picks, 1 the next), held (why the loop holds an open issue back, --queue's), evidence, updated
 // (updated_at: the issue sheet reads it again when it changes), menu (its right-click actions) }; absent fields are
 // empty. orders: { queue (the loop's picks alone, in pick order: the Issues tab's flat Queue list), priority, updated,
 // created: every row's place, each child under its parent, siblings open first, then by priority (none last), updated
@@ -192,6 +194,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}), ...(closed ? { closed, note: i.closed?.reason ? `closed: ${i.closed.reason}` : "closed" } : {}),
 			...(i.status ? { status: i.status } : {}), title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(since ? { age: since } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
+			...(i.queue != null ? { queue: i.queue } : {}), ...(i.held ? { held: i.held.why } : {}),
 			...(ev ? { evidence: ev } : {}), ...(i.updated ? { updated: i.updated } : {}), menu: [...(ev ? ["open-evidence"] : []), "open-issue"] };
 	});
 	const byParent = Map.groupBy(rows.map((r, n) => ({ r, at: n + 1, i: list[n] })), (x) => x.r.up ?? 0);
@@ -428,6 +431,8 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 // - sidebar: the bounded summary the roundhouse-sidebar package draws (sidebarOf, below), which host.luau writes to a file.
 // - shell: the bounded model the roundhouse-sidebar package's dashboard preview draws (shellOf, below), which host.luau
 //   writes to a file of its own.
+// - shellIssues: { [key]: each listed project's Issues tab for the preview's native tree (shellIssuesOf, below) }, which
+//   host.luau writes to a file each, named by its key.
 // - find: what the window's Roundhouse: Find… picks from (findOf, below), which host.luau hands over in kv tower.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
@@ -1154,10 +1159,12 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
 			main: s.card.main, meter: s.card.meter, queue: s.card.queue, check: s.card.check && { text: s.card.check.text, tone: s.card.check.tone }, stats: s.page.stats,
 			waiting: s.waiting, update: s.update, collapsed: s.card.collapsed, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
-			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x) })),
+			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x), issues: issuesKey(s.dir) })),
 		needs: sideNeeds.map((n) => ({ ...n, project: labelOf(sections.find((s) => s.dir === n.dir)) })) });
+	// each listed project's Issues tab for the preview's native tree (shellIssuesOf), by its file's key
+	const shellIssues = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellIssuesOf(issueViews[s.dir])]));
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, find };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, find };
 }
 
 // What the window's Roundhouse: Find… picks from (towerView's find, kv tower's): every listed project in the block's
@@ -1215,10 +1222,10 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 // label, count }]: its Project mode's), sessions (its running sessions with a tab: { id, issue, title, role, state, tone,
 // pane }), more (sessions left out), waiting (its sessions whose agent waits for input), update (an installed update waits
 // for its Restart), collapsed (its card folds to its head: no loop and no session), live (the section's: { slots, paused,
-// key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }) }],
-// all (the head's all-actions, as counts: { start, stop, restart: { label, count, none }, stop's confirm { head, lead,
-// choices: [{ act, label, what, danger, count }] }, update: { text, sub, label, count } or null }) and needs (the counted
-// Needs you rows, as the sidebar's, with project). Projects and
+// key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }),
+// issues (its Issues file's key: shellIssuesOf) }], all (the head's all-actions, as counts: { start, stop, restart: { label,
+// count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update: { text, sub, label,
+// count } or null }) and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
 // characters (ids and dirs whole: they're what an event names), more counting what each leaves out; a model still over
 // SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then needs, then projects from the end until it
@@ -1251,6 +1258,33 @@ function shellOf({ head, stats, bar, totals, all, projects, needs }) {
 	while (over > 0 && shell.needs.length) { over -= bytes(shell.needs.pop()) + 1; shell.more.needs++; }
 	while (over > 0 && shell.projects.length) { over -= bytes(shell.projects.pop()) + 1; shell.more.projects++; }
 	return shell;
+}
+
+// A listed project's Issues tab as the dashboard preview's native tree and issue sheet draw it (sidebar/issues.luau), from
+// issueView's: { statuses, doneDays, error (the issues read's, or absent), rows, orders, board, hidden, more }, written as
+// issues-<key>.json beside shell.json (key: issuesKey of its dir, which shell.projects[].issues names). A row is issueView's
+// without its id and menu (its issue is the key here, its project the file's), each text its first ISSUE_TEXT characters.
+// A project with more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a
+// row's parent comes before it, so every kept row's parent is kept), more counting the rest: orders and the board keep the
+// kept rows, each row's kids counts its kept children. The window half reads a file at most ISSUE_READ bytes.
+export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024, ISSUE_READ = 512 * 1024;
+const ISSUE_TEXT = 200;
+export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
+function shellIssuesOf(view) {
+	const cap = (s) => (typeof s === "string" && s.length > ISSUE_TEXT ? `${s.slice(0, ISSUE_TEXT - 1)}…` : s);
+	const all = view.rows.map(({ id, menu, ...r }) => ({ ...r, title: cap(r.title), ...(r.note ? { note: cap(r.note) } : {}), ...(r.owner ? { owner: cap(r.owner) } : {}),
+		...(r.held ? { held: cap(r.held) } : {}), ...(r.badge?.title ? { badge: { ...r.badge, title: cap(r.badge.title) } } : {}) }));
+	const keep = (n) => {
+		const rows = all.slice(0, n).map((r) => ({ ...r, kids: 0 }));
+		for (const r of rows) if (r.up) rows[r.up - 1].kids++;
+		const kept = (list) => list.filter((at) => at <= n);
+		return { ...(view.error ? { error: view.error } : {}), statuses: view.statuses, doneDays: view.doneDays, rows,
+			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
+			board: view.board.map((c) => ({ ...c, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden, more: all.length - n };
+	};
+	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);
+	while (n > 0 && Buffer.byteLength(JSON.stringify(out)) > ISSUE_BYTES) out = keep(n = Math.floor(n * 0.9));
+	return out;
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

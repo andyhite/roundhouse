@@ -867,8 +867,10 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 // ordinary width its rail beside the Overview, a card's head opening the project's page with its tabs; at a narrow one the
 // head's jump menu in the rail's place; each with its controls whole inside the preview and the preview inside the window
 // (a shot each): the all-actions, the card's loop controls, Stop's strip in place (Cancel sends nothing: the loop's
-// still there) and the Slots panel with its stepper; and Escape dismissing it.
-test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and dismisses on Escape", async () => {
+// still there) and the Slots panel with its stepper; its Issues tab's tree and an issue's sheet (read through `roundhouse
+// issue` on the fake kata: beside the list at the ordinary width, in its place under Back at the narrow one); and Escape
+// dismissing it.
+test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and its issues and dismisses on Escape", async () => {
 	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
 	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
@@ -937,6 +939,25 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
 		await until(`its Needs you tab at the ${width} width`, () => (nodes(".rhd-tab-body")[0]?.text ?? "").includes("Name the shell"), 10_000);
 		shot(`dashboard-${width}-needs`);
+		// its Issues tab, under Priority (dq waits on you: it's no pick, so Queue's list is empty), then dq's sheet
+		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(3)");
+		await until(`its Issues tab at the ${width} width`, () => nodes(".rhi-head").length === 1, 10_000, { why: () => `; the preview: ${JSON.stringify(mount())}` });
+		ctl("click", "[data-ui='dashboard'] .rhi-seg-b:nth-child(2)");
+		await until(`the tree at the ${width} width`, () => nodes(".rhi-row").some((n) => n.text.includes("Name the shell")), 20_000, { why: () => `; the tab: ${nodes(".rhd-tab-body")[0]?.text}` });
+		ctl("wait", "300");
+		whole();
+		for (const n of nodes(":is(.rhi-row, .rhi-seg-b, .rhi-input)")) if (!inside(n.rect, nodes(".rhd")[0].rect)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview`);
+		shot(`dashboard-${width}-issues`);
+		ctl("click", "[data-ui='dashboard'] .rhi-row");
+		await until(`dq's sheet at the ${width} width`, () => (nodes(".rhi-detail")[0]?.text ?? "").includes("Decision: left or right?"), 30_000, { why: () => `; the sheet: ${nodes(".rhi-sheet")[0]?.text}` });
+		ctl("wait", "300");
+		const b = nodes(".rhd")[0].rect;
+		for (const n of nodes(".rhi-sheet :is(button, textarea, .rhi-sheet-title)")) if (n.rect[0] < b[0] || n.rect[0] + n.rect[2] > b[0] + b[2]) seen.push(`${width}: ${n.text} at ${n.rect} past the preview's sides ${b}`);
+		if ((nodes(".rhi-list").length === 1) !== wide) seen.push(`${width}: the list ${wide ? "missing beside" : "drawn under"} the sheet`);
+		if ((nodes(".rhi-back").length === 1) === wide) seen.push(`${width}: Back ${wide ? "drawn" : "missing"}`);
+		shot(`dashboard-${width}-issue`);
+		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
+		await until(`its Needs you tab again at the ${width} width`, () => (nodes(".rhd-tab-body")[0]?.text ?? "").includes("Name the shell") && nodes(".rhi-head").length === 0, 10_000);
 		ctl("a11y", "focus", ".rhd-tab"); // Tern dismisses a modal mount on Escape while focus is in it
 		ctl("key", "Escape");
 		await until(`Escape dismissed the preview at the ${width} width`, () => mount() === null, 10_000);

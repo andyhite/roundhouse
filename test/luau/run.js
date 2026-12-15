@@ -197,14 +197,16 @@ async function allFixtures() {
 	return all;
 }
 
-// A package's [ui.<name>] entries, { name: path from the repo root }, from its plugin.toml in dir (from the repo root).
+// A package's [ui.<name>] entries, { name: path from the repo root }, from its plugin.toml in dir (from the repo root), and
+// each entry's modules, { name: [path from the repo root] }.
 const manifest = (dir) => Bun.TOML.parse(readFileSync(join(root, dir, "plugin.toml"), "utf8"));
 const uiEntries = (dir, m = manifest(dir)) => Object.fromEntries(Object.entries(m.ui ?? {}).map(([name, e]) => [name, join(dir, e.entry)]));
+const uiModules = (dir, m = manifest(dir)) => Object.fromEntries(Object.entries(m.ui ?? {}).map(([name, e]) => [name, (e.modules ?? []).map((f) => join(dir, f))]));
 
 // The plugin's Luau files, { path from the repo root: text }: host.luau, the host modules it requires (host/*.luau),
 // window.luau and its UI entries' files.
 export function pluginSources() {
-	const files = ["host.luau", ...readdirSync(join(root, "host")).filter((f) => f.endsWith(".luau")).sort().map((f) => `host/${f}`), "window.luau", ...Object.values(uiEntries(""))];
+	const files = ["host.luau", ...readdirSync(join(root, "host")).filter((f) => f.endsWith(".luau")).sort().map((f) => `host/${f}`), "window.luau", ...Object.values(uiEntries("")), ...Object.values(uiModules("")).flat()];
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
@@ -216,13 +218,13 @@ export function testPackages() {
 	return dirs.map((dir) => {
 		const m = manifest(dir);
 		if (m.host ?? m.service) throw new Error(`${dir}/plugin.toml: a package the cases run has no host half`);
-		return { id: m.id, name: m.name, window: m.window ? join(dir, m.window) : null, ui: uiEntries(dir, m) };
+		return { id: m.id, name: m.name, window: m.window ? join(dir, m.window) : null, ui: uiEntries(dir, m), modules: uiModules(dir, m) };
 	});
 }
 
 // The test packages' Luau files, { path from the repo root: text }.
 export function testPackageSources() {
-	const files = testPackages().flatMap((p) => [...(p.window ? [p.window] : []), ...Object.values(p.ui)]);
+	const files = testPackages().flatMap((p) => [...(p.window ? [p.window] : []), ...Object.values(p.ui), ...Object.values(p.modules).flat()]);
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
@@ -265,17 +267,25 @@ function bundle(sources, filter, fx) {
 	add("host.luau", "local require = requireFrom(\"\")", sources["host.luau"], "end");
 	add("window.luau", "SOURCES.window = function(tern, os)", sources["window.luau"], "end");
 	// a UI entry's file returns its program; the fake runs it anew for each instance, with the entry's own `tern` (its kit)
-	const addUi = (target, entries) => {
-		lines.push(`${target} = {}`);
-		for (const [name, path] of Object.entries(entries)) add(path, `${target}[${luauString(name)}] = function(tern)`, sources[path], "end");
+	// and `require`, which loads the entry's modules by file stem, once per instance (target.mods[name][stem])
+	const addUi = (target, entries, modules) => {
+		lines.push(`${target} = {}`, `${target}_mods = {}`);
+		for (const [name, path] of Object.entries(entries)) {
+			add(path, `${target}[${luauString(name)}] = function(tern, require)`, sources[path], "end");
+			lines.push(`${target}_mods[${luauString(name)}] = {}`);
+			for (const m of modules[name] ?? []) {
+				const stem = m.replace(/^.*\//, "").replace(/\.luau$/, "");
+				add(m, `${target}_mods[${luauString(name)}][${luauString(stem)}] = function(tern, require)`, sources[m], "end");
+			}
+		}
 	};
-	addUi("SOURCES.ui", uiEntries(""));
+	addUi("SOURCES.ui", uiEntries(""), uiModules(""));
 	lines.push("SOURCES.packages = {}");
 	for (const p of testPackages()) {
 		const target = `SOURCES.packages[${luauString(p.id)}]`;
 		lines.push(`${target} = { id = ${luauString(p.id)}, name = ${luauString(p.name)} }`);
 		if (p.window) add(p.window, `${target}.window = function(tern, os)`, sources[p.window], "end");
-		addUi(`${target}.ui`, p.ui);
+		addUi(`${target}.ui`, p.ui, p.modules);
 	}
 	add("test/luau/fake-tern.luau", "local fake = (function()", readFileSync(join(here, "fake-tern.luau"), "utf8"), "end)()");
 	lines.push(`local FIXTURES = { ${Object.entries(fx).map(([k, v]) => `[${luauString(k)}] = ${luauString(v)}`).join(", ")} }`);

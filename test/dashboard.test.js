@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const root = join(import.meta.dir, "..");
@@ -85,11 +85,48 @@ test("shell: a large answer stays under SHELL_BYTES of JSON, each list and text 
 	expect(s.needs[0].title).toEndWith("…");
 });
 
+test("shellIssues: each listed project's Issues tab by its file's key, rows without their id and menu, queue places and held reasons kept", () => {
+	const issue = (id, extra = {}) => ({ short_id: id, title: id, status: "open", priority: 2, labels: [], created_at: new Date(NOW - 60 * MIN).toISOString(), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, ...extra });
+	const rows = issueTree([issue("p", { child_counts: { open: 1, total: 1 } }), issue("k", { parent: { short_id: "p" } }), issue("h")], [], { ready: [{ id: "k" }], notReady: [{ id: "h", why: "someday" }] }, NOW);
+	const v = towerView([{ ...running("/r/alpha", "alpha", []), issues: rows }], NOW, {}, {});
+	const key = issuesKey("/r/alpha");
+	expect(v.shell.projects[0].issues).toBe(key);
+	const f = v.shellIssues[key];
+	expect(f.rows.map((r) => [r.issue, r.up ?? null, r.kids, r.queue ?? null, r.held ?? null])).toEqual([["p", null, 1, null, null], ["k", 1, 0, 1, null], ["h", null, 0, null, "someday"]]);
+	for (const r of f.rows) expect(Object.keys(r).filter((k) => k === "id" || k === "menu")).toEqual([]);
+	expect(f.orders.queue).toEqual([2]);
+	expect(f.more).toBe(0);
+});
+
+test("shellIssues: a large project keeps its first rows in the tree's order within ISSUE_ROWS and ISSUE_BYTES, each kept row's parent with it, the rest counted", () => {
+	const long = (i) => `Ünïcödé 🚀 rewrite ${i} `.repeat(12);
+	const issue = (id, extra = {}) => ({ short_id: id, title: long(id), status: "open", priority: 2, labels: [], created_at: new Date(NOW - 60 * MIN).toISOString(), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, ...extra });
+	const open = [];
+	for (let p = 0; p < 40; p++) {
+		open.push(issue(`e${p}`, { child_counts: { open: 14, total: 14 } }));
+		for (let c = 0; c < 14; c++) open.push(issue(`e${p}k${c}`, { parent: { short_id: `e${p}` } }));
+	}
+	const f = Object.values(towerView([{ ...running("/r/alpha", "alpha", []), issues: issueTree(open, [], { ready: open.slice(0, 50).map((i) => ({ id: i.short_id })), notReady: [] }, NOW) }], NOW, {}, {}).shellIssues)[0];
+	const bytes = Buffer.byteLength(JSON.stringify(f));
+	expect(bytes).toBeLessThanOrEqual(ISSUE_BYTES);
+	expect(bytes * 3).toBeLessThanOrEqual(ISSUE_READ);
+	expect(f.rows.length).toBeLessThanOrEqual(ISSUE_ROWS);
+	expect(f.rows.length + f.more).toBe(600);
+	f.rows.forEach((r, n) => {
+		if (r.up) expect(r.up).toBeLessThan(n + 1);
+		expect(r.kids).toBe(f.rows.filter((x) => x.up === n + 1).length);
+		expect(r.title.length).toBeLessThanOrEqual(200);
+	});
+	for (const list of Object.values(f.orders)) for (const at of list) expect(at).toBeLessThanOrEqual(f.rows.length);
+	for (const c of f.board) for (const k of c.cards) expect(k.at).toBeLessThanOrEqual(f.rows.length);
+});
+
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau" });
+	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
+	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);
 	expect(bytes).toBeLessThanOrEqual(256 * 1024);
 	// the styles, package-wide, within Tern's 256 KiB for a package's sheets

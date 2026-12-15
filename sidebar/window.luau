@@ -5,7 +5,7 @@
 --   this package's, `<state>/plugin-data/roundhouse/`) on every tower answer and outage, and again on its backstop
 --   (host/watcher.luau): towerView's bounded `sidebar` summary and `at`, when it was written. Each window reads it on one
 --   timer (READ_MS), whatever is mounted, and hands a mount a new model only when what it would draw changed; nothing
---   here starts a process, polls per mount or supervises a loop.
+--   here polls per mount or supervises a loop, and only the preview's Issues tab starts a process (below).
 -- - What the entries show (the model's `state`): "live"; "stale", when the file's `at` is older than STALE_S (the host half
 --   stopped answering: Tern quit, roundhouse unloaded) and still drawn, saying how old; "missing", with no readable file
 --   (roundhouse isn't installed or hasn't answered yet). An outage or partial read the tower itself reports is its head's.
@@ -43,7 +43,8 @@
 --   offers now (refusal) and handed to roundhouse's dashboard (request: an open block's `shell` action, else a new block
 --   with it as its argument), which runs it as its own buttons do; the same one again while it's on its way is refused
 --   (asked). A preview ask goes to an open block only (a read-only dry run there); with none, the preview says so.
---   Nothing here runs a process.
+--   Its Issues tab and issue sheet read the shown project's issues file and run `roundhouse issue` there (see "the
+--   preview's Issues tab" below): the only processes this half starts, and only on what the tab shows or a press in it.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -239,6 +240,208 @@ local function savedNav(shell: any): any
 	}
 end
 
+-- ── the preview's Issues tab and issue sheet ────────────────────────────────────────────────────────────────────────
+-- What the Issues tab draws is its project's issues-<key>.json (towerView's shellIssues, which roundhouse's host half
+-- writes beside shell.json for each listed project; shell.json's project names its key), read on the same timer only
+-- while the preview is on that tab, at most ISSUE_READ bytes (a bigger or torn file reads as none). The sheet's detail and
+-- its writes run `roundhouse issue` (the block's sheet's command, with its validation: a locked label, an empty comment)
+-- in that project's folder: read (`<id> --json`, again whenever the file shows the issue updated since; an answer older
+-- than the last read asked of it is dropped), `comment -m`, `label add|rm` and `--labels`. The tool is roundhouse's own:
+-- the sibling package's bin (as DATA is its data's sibling), else, from a checkout, the repo's. Nothing here reads the
+-- queue or claims anything: the rows, their queue places and held reasons are the host half's file.
+local ISSUE_READ = 512 * 1024 -- towerView's ISSUE_READ
+-- The detail handed over is bounded: its body's first DETAIL_BODY bytes, its last DETAIL_COMMENTS comments (earlier: how
+-- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments.
+local DETAIL_BODY, DETAIL_COMMENT, DETAIL_COMMENTS, DETAIL_FILES = 16 * 1024, 2 * 1024, 24, 100
+local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue label` refuses too (src/issue.js's)
+	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
+	source = "source marks a tracker ticket's mirror: the sync sets it",
+}
+local here: any = {} -- where the open preview is ({ entry, tab }: its nav), which says what file it reads
+local want: any = nil -- { dir, issue }: the issue selected in its Issues tab
+-- by dir .. "\n" .. issue: { seq (reads asked), busy, updated (the row's when asked), data, error, post, label }; post and
+-- label are the last comment's and label change's { seq (the entry's), state: busy | done | failed, error }
+local details: { [string]: any } = {}
+local labelNames: { [string]: { string } } = {} -- each project's label names, once Add label asked for them
+local dashSync: (r: any?) -> ()
+
+local function trim(s: string): string
+	return string.match(s, "^%s*(.-)%s*$") or ""
+end
+
+-- The daemon's PATH isn't the login shell's: bun's and kata's usual homes first (as roundhouse's host half's, shortened).
+local PATH = (function(): string
+	local windows = tern.runtime.os == "windows"
+	local sep, slash = if windows then ";" else ":", if windows then "\\" else "/"
+	local home = tern.getenv(if windows then "USERPROFILE" else "HOME") or ""
+	local dirs = { `{home}{slash}.bun{slash}bin` }
+	if not windows then
+		table.insert(dirs, home .. "/.local/bin")
+	end
+	table.insert(dirs, tern.getenv("PATH") or "")
+	if not windows then
+		table.insert(dirs, "/opt/homebrew/bin")
+		table.insert(dirs, "/usr/local/bin")
+	end
+	return table.concat(dirs, sep)
+end)()
+
+-- Why process result r (what, run with a timeout of ms) failed: killed at its timeout, else its stderr, else its status.
+local function failureText(r: any, what: string, ms: number): string
+	if r.timed_out then
+		return `{what} timed out after {math.round(ms / 1000)} s`
+	end
+	return trim(if (r.stderr or "") ~= "" then r.stderr else `{what} exited {r.status}`)
+end
+
+-- roundhouse's tool: the sibling package's bin, else (a checkout, where this package is its sidebar/) the repo's.
+local function toolPath(): string?
+	local parent = string.match(tern.plugin.dir, "^(.*)[/\\][^/\\]+[/\\]?$") or "."
+	for _, p in { parent .. "/roundhouse/bin/roundhouse", tern.plugin.dir .. "/../bin/roundhouse" } do
+		local ok, there = pcall(tern.fs.exists, p)
+		if ok and there then
+			return p
+		end
+	end
+	return nil
+end
+
+-- Runs `bun <roundhouse> <args>` in dir; done hears the process result, or (on the next tick) why it couldn't start.
+local function tool(args: { string }, dir: string, ms: number, done: (any) -> ())
+	local bin = toolPath()
+	local why = if bin then nil else "roundhouse isn't installed beside the sidebar"
+	if bin then
+		local argv = { "bun", bin }
+		for _, a in args do
+			table.insert(argv, a)
+		end
+		local ok, err = pcall(tern.process.run, argv, { cwd = dir, env = { PATH = PATH }, timeout_ms = ms }, function(r: any)
+			done(r)
+		end)
+		why = if ok then nil else tostring(err)
+	end
+	if why then
+		tern.timer(0, function()
+			done({ status = 127, stdout = "", stderr = why })
+		end)
+	end
+end
+
+local function projectIn(shell: any, dir: string): any
+	for _, p in (if shell then shell.projects else {}) do
+		if p.dir == dir then
+			return p
+		end
+	end
+	return nil
+end
+
+-- dir's issues file as it is now (nil: none yet, torn or past the bound), and its project (nil: not listed).
+local function readIssues(shell: any, dir: string): (any, any)
+	local p = projectIn(shell, dir)
+	if not (p and type(p.issues) == "string" and string.match(p.issues, "^%x+$")) then
+		return nil, nil
+	end
+	local ok, text = pcall(tern.fs.read, `{DATA}/roundhouse/issues-{p.issues}.json`, ISSUE_READ)
+	local okJson, v = false, nil
+	if ok then
+		okJson, v = pcall(tern.json.decode, text)
+	end
+	return if okJson and type(v) == "table" and type(v.rows) == "table" then v else nil, p
+end
+
+local function rowOf(view: any, issue: string): any
+	for _, r in (if view then view.rows else {}) do
+		if r.issue == issue then
+			return r
+		end
+	end
+	return nil
+end
+
+-- s's first n bytes, never splitting a character, an ellipsis saying it was cut.
+local function cut(s: any, n: number): string
+	if type(s) ~= "string" then
+		return ""
+	elseif #s <= n then
+		return s
+	end
+	local i = n
+	while i > 0 and bit32.band(string.byte(s, i + 1) or 0, 0xC0) == 0x80 do
+		i -= 1
+	end
+	return string.sub(s, 1, i) .. "…"
+end
+
+-- `roundhouse issue --json`'s answer, bounded for the model.
+local function bounded(v: any): any
+	local out = table.clone(v)
+	local comments = if type(v.comments) == "table" then v.comments else {}
+	local from = math.max(1, #comments - DETAIL_COMMENTS + 1)
+	out.comments = {}
+	for i = from, #comments do
+		local c = comments[i]
+		if type(c) == "table" then
+			table.insert(out.comments, { author = c.author, at = c.at, body = cut(c.body, DETAIL_COMMENT) })
+		end
+	end
+	out.earlier, out.body = from - 1, cut(v.body, DETAIL_BODY)
+	local files = if type(v.attachments) == "table" then v.attachments else {}
+	out.attachments = table.move(files, 1, math.min(#files, DETAIL_FILES), 1, {})
+	return out
+end
+
+-- Reads issue's detail in dir again (its row's updated, as asked); what's shown stays while it reads, a failure
+-- replaces it with why.
+local function readDetail(dir: string, issue: string, updated: any)
+	local k = dir .. "\n" .. issue
+	local d = details[k] or { seq = 0 }
+	details[k] = d
+	d.seq += 1
+	local seq = d.seq
+	d.busy, d.updated, d.error = true, updated, nil
+	tool({ "issue", issue, "--json" }, dir, 30000, function(res: any)
+		if d.seq ~= seq then
+			return -- a later read was asked since: this answer is stale
+		end
+		d.busy = false
+		local ok, v = pcall(tern.json.decode, res.stdout or "")
+		if res.status == 0 and ok and type(v) == "table" then
+			d.data = bounded(v)
+		else
+			d.data, d.error = nil, failureText(res, "roundhouse issue", 30000)
+		end
+		dashSync()
+	end)
+end
+
+-- The Issues tab's part of the model, while the preview is on a listed project's: { dir, view (its file, nil when none
+-- reads), detail (the selected issue's, while its row is listed: { issue, busy, data, error, post, label, names }) }.
+-- A selected issue's detail is read when it isn't yet, or its row shows it updated since.
+local function issuesModel(shell: any): any
+	if here.tab ~= "issues" or type(here.entry) ~= "string" then
+		return nil
+	end
+	local view, p = readIssues(shell, here.entry)
+	if not p then
+		return nil
+	end
+	local m: any = { dir = p.dir, view = view }
+	local r = if want and want.dir == p.dir then rowOf(view, want.issue) else nil
+	if r then
+		local k = p.dir .. "\n" .. r.issue
+		local d = details[k]
+		-- read when it isn't yet, or the row shows it updated since it was asked (even mid-read: that answer may predate it)
+		if not (d and d.updated == r.updated and (d.busy or d.data or d.error)) then
+			readDetail(p.dir, r.issue, r.updated)
+			d = details[k]
+		end
+		m.detail = { issue = r.issue, busy = d.busy, data = d.data, error = d.error, post = d.post, label = d.label, names = labelNames[p.dir] }
+	end
+	return m
+end
+
+
 -- Requests handed to roundhouse's dashboard and not yet seen there: { [target .. " " .. act]: os.time() }, target a dir or
 -- "*" for an all-action. One is dropped once the model changes (the host took it, or it ran) or after ASKED_S; while it's
 -- held the same request is refused and the preview draws its button busy.
@@ -248,7 +451,8 @@ local ASKED_S = 10
 local noHost: any = nil
 
 -- The preview's model: the read's state and age, the shell, work (with noHost's preview in place of the host's) and, unless
--- bare, pending ({ [target]: act }: what asked holds).
+-- bare, pending ({ [target]: act }: what asked holds) and issues (the Issues tab's: window-local, so not in the bare
+-- model whose change drops what asked holds).
 local function dashModelOf(r: any, bare: boolean?): any
 	local pending = {}
 	for k in (if bare then {} else asked) do
@@ -262,13 +466,13 @@ local function dashModelOf(r: any, bare: boolean?): any
 		work = table.clone(work or {})
 		work.preview = noHost
 	end
-	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending }
+	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending, issues = if bare then nil else issuesModel(r.shell) }
 end
 
 local dashBase: string? = nil -- the last read's model without pending: a change drops what asked holds
 
 -- Hands the preview what it would draw now, when that changed, under the next rev.
-local function dashSync(r: any?)
+function dashSync(r: any?)
 	if not dashMounted then
 		return
 	end
@@ -295,18 +499,20 @@ local function closeDash()
 	if dashMounted then
 		tern.ui.unmount(DASH)
 	end
-	dashMounted, dashSent, dashBase, noHost = false, nil, nil, nil
+	dashMounted, dashSent, dashBase, noHost, want = false, nil, nil, nil, nil
 	table.clear(asked)
 end
 
 local function openDashboard()
 	local r = readShell()
+	local nav = savedNav(r.shell)
+	here, want = { entry = nav and nav.entry, tab = nav and nav.tab }, nil
 	local model = dashModelOf(r)
 	dashSent, dashBase = tern.json.encode(model), tern.json.encode(dashModelOf(r, true))
 	rev += 1
-	model.rev, model.nav = rev, savedNav(r.shell)
+	model.rev, model.nav = rev, nav
 	dashMounted = mount(DASH, "dashboard", "overlay.modal", model, function(_reason: string, _cx: WindowCx)
-		dashMounted, dashSent, dashBase, noHost = false, nil, nil, nil
+		dashMounted, dashSent, dashBase, noHost, want = false, nil, nil, nil, nil
 		table.clear(asked)
 	end)
 	if not dashMounted then
@@ -529,6 +735,211 @@ local function openDash(cx: WindowCx, kind: string, value: string): boolean
 	return false
 end
 
+-- Opens a file or folder with the OS's own opener (an argv, no shell); a failure toasts why under title. explorer exits 1
+-- even when it opened the path, so on Windows only a failed spawn is a failure. (roundhouse's Issues.opener.)
+local function opener(cx: WindowCx, path: string, title: string)
+	local os = tern.runtime.os
+	local argv = if os == "macos" then { "open", path } elseif os == "windows" then { "explorer", path } else { "xdg-open", path }
+	local ok, err = pcall(tern.process.run, argv, { env = { PATH = PATH }, timeout_ms = 15000 }, function(r: any, cx2: WindowCx)
+		if r.status ~= 0 and os ~= "windows" then
+			cx2:toast("error", title, failureText(r, argv[1], 15000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", title, tostring(err))
+	end
+end
+
+-- An attachment of issue in dir: downloaded (`kata docbank attachments get`) to <temp>/roundhouse-attachments/<issue>/<id>/
+-- <name>, a folder outside every repo, replacing an earlier download, then opened with the OS's opener; one download of a
+-- file at a time, a failure of either step toasting why. (roundhouse's Issues.download.)
+local getting: { [string]: boolean } = {}
+local function download(cx: WindowCx, dir: string, issue: string, file: any)
+	local key = `{dir}\n{issue}\n{file.id}`
+	if getting[key] then
+		return
+	end
+	local title = `Can't open {tostring(file.name or file.id)}`
+	local function plain(s: any): string -- names are kata's: only plain characters reach the path
+		return (string.gsub(tostring(s), "[^%w%._%- ]", "_"))
+	end
+	local windows = tern.runtime.os == "windows"
+	local slash = if windows then "\\" else "/"
+	local tmp = tern.getenv(if windows then "TEMP" else "TMPDIR") or (if windows then "C:\\Windows\\Temp" else "/tmp")
+	local folder = table.concat({ (string.gsub(tmp, "[/\\]+$", "")), "roundhouse-attachments", plain(issue), plain(file.id) }, slash)
+	local path = `{folder}{slash}{(string.gsub(plain(file.name or file.id), "^%.+", "_"))}`
+	local made, why = pcall(tern.fs.mkdir, folder)
+	if not made then
+		cx:toast("error", title, tostring(why))
+		return
+	end
+	getting[key] = true
+	local ok, err = pcall(tern.process.run, { "kata", "docbank", "attachments", "get", issue, file.id, "-o", path, "--force" }, { cwd = dir, env = { PATH = PATH }, timeout_ms = 120000 }, function(res: any, cx2: WindowCx)
+		getting[key] = nil
+		if res.status == 0 then
+			opener(cx2, path, title)
+		else
+			cx2:toast("error", title, failureText(res, "kata docbank attachments get", 120000))
+		end
+	end)
+	if not ok then
+		getting[key] = nil
+		cx:toast("error", title, tostring(err))
+	end
+end
+
+-- `kata ui <id> --json` prints its web UI's URL for the issue; kata has no switch to skip opening the system browser, so it
+-- runs with no-op `open`/`xdg-open` first on its PATH (roundhouse's KATA_URL). The URL opens in a browser block beside.
+local KATA_URL = [[d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT
+for b in open xdg-open; do printf '#!/bin/sh\n' >"$d/$b"; chmod +x "$d/$b"; done
+PATH="$d:$PATH" "$0" "$@" --json]]
+local function openIssue(cx: WindowCx, dir: string, issue: string)
+	local ok, err = pcall(tern.process.run, { "sh", "-c", KATA_URL, "kata", "ui", issue }, { cwd = dir, env = { PATH = PATH }, timeout_ms = 30000 }, function(r: any, cx2: WindowCx)
+		local okJson, v = pcall(tern.json.decode, r.stdout or "")
+		if r.status == 0 and okJson and type(v) == "table" and type(v.url) == "string" and string.match(v.url, "^https?://") then
+			cx2.browser:call({ op = "open", url = v.url, how = "beside" }):next(function(res: any, why: any, cx3: WindowCx)
+				local failed = why or (res and res.error and res.error.message)
+				if failed then
+					cx3:toast("error", "Can't open kata's web UI", tostring(failed))
+				end
+			end)
+		else
+			cx2:toast("error", `Can't open {issue}`, failureText(r, "kata ui", 30000))
+		end
+	end)
+	if not ok then
+		cx:toast("error", `Can't open {issue}`, tostring(err))
+	end
+end
+
+-- The Issues tab's and sheet's events, each "<dir>\n…", checked against the files as they are now (its project listed, the
+-- issue in its rows; a write not on a closed issue) before anything runs, and only in that project's folder:
+-- - issue "<dir>\n<id>": that issue selected (its detail read and handed over); "<dir>\n" selects none;
+-- - issue-retry "<dir>\n<id>": its detail read again;
+-- - comment "<dir>\n<id>\n<seq>\n<text>": the text posted as your comment, one at a time per issue (post: its seq, state);
+-- - label "<dir>\n<id>\n<seq>\n<add|rm>\n<name>": that label attached or detached, one change at a time; a locked one
+--   refused with its reason, no command;
+-- - labels "<dir>": the project's label names read, for Add label;
+-- - issue-act "<dir>\n<id>\n<act>[\n<arg>]": show-tab (the tab of the session running on it, and the preview goes),
+--   evidence (its folder opened), open-issue (kata's web UI in a browser block, and the preview goes) or attachment
+--   (arg: its id, in the detail read: downloaded and opened).
+local function issueEvent(name: string, v: string, cx: WindowCx)
+	local dir, rest = string.match(v, "^([^\n]+)\n?(.*)$")
+	if not dir then
+		return
+	end
+	local shell = readShell().shell
+	local view, p = readIssues(shell, dir)
+	if not p then
+		cx:toast("info", "That project is no longer listed")
+		return
+	end
+	if name == "labels" then
+		tool({ "issue", "--labels" }, dir, 20000, function(res: any)
+			local ok, names = pcall(tern.json.decode, res.stdout or "")
+			if res.status == 0 and ok and type(names) == "table" then
+				local list = {}
+				for _, n in names do
+					if type(n) == "string" then
+						table.insert(list, n)
+					end
+				end
+				labelNames[dir] = list
+				dashSync()
+			end
+		end)
+		return
+	end
+	local issue, tail = string.match(rest, "^([^\n]*)\n?(.*)$")
+	if name == "issue" and issue == "" then
+		want = nil
+		dashSync()
+		return
+	end
+	local r = if issue then rowOf(view, issue) else nil
+	if not r then
+		cx:toast("info", "That issue is no longer listed", "The Issues tab shows what Roundhouse lists now")
+		return
+	end
+	local k = dir .. "\n" .. r.issue
+	if name == "issue" then
+		want = { dir = dir, issue = r.issue }
+		dashSync()
+	elseif name == "issue-retry" then
+		readDetail(dir, r.issue, r.updated)
+		dashSync()
+	elseif name == "comment" or name == "label" then
+		local seq, body = string.match(tail, "^(%d+)\n(.*)$")
+		if not seq then
+			return
+		elseif r.closed then
+			cx:toast("info", "This issue is closed", "Its comments and labels can't change")
+			return
+		end
+		local d = details[k] or { seq = 0 }
+		details[k] = d
+		local n = tonumber(seq)
+		local function finished(field: string, res: any)
+			d[field] = if res.status == 0 then { seq = n, state = "done" } else { seq = n, state = "failed", error = failureText(res, "roundhouse issue", 30000) }
+			readDetail(dir, r.issue, r.updated)
+			dashSync()
+		end
+		if name == "comment" then
+			if (d.post and d.post.state == "busy") or trim(body) == "" then
+				return
+			end
+			d.post = { seq = n, state = "busy" }
+			tool({ "issue", r.issue, "comment", "-m", body }, dir, 30000, function(res: any)
+				finished("post", res)
+			end)
+		else
+			local op, label = string.match(body, "^(%a+)\n(.*)$")
+			label = trim(label or "")
+			if not (op == "add" or op == "rm") or label == "" or (d.label and d.label.state == "busy") then
+				return
+			elseif LOCKED[label] then
+				d.label = { seq = n, state = "failed", error = LOCKED[label] }
+				dashSync()
+				return
+			end
+			d.label = { seq = n, state = "busy" }
+			tool({ "issue", r.issue, "label", op, label }, dir, 30000, function(res: any)
+				finished("label", res)
+			end)
+		end
+		dashSync()
+	elseif name == "issue-act" then
+		local act, arg = string.match(tail, "^([%w%-]+)\n?(.*)$")
+		if act == "show-tab" then
+			local s = find(p, "sessions", "issue", r.issue)
+			if s and type(s.pane) == "number" and focus(cx, s.pane) then
+				closeDash()
+			else
+				cx:toast("info", `No session runs on {r.issue} now`)
+			end
+		elseif act == "evidence" then
+			if type(r.evidence) == "table" and type(r.evidence.path) == "string" then
+				opener(cx, r.evidence.path, `Can't open {r.issue}'s evidence folder`)
+			else
+				cx:toast("info", `{r.issue} has no evidence folder`)
+			end
+		elseif act == "open-issue" then
+			openIssue(cx, dir, r.issue)
+			closeDash()
+		elseif act == "attachment" then
+			local d = details[k]
+			local file = if d and d.data then find(d.data, "attachments", "id", arg) else nil
+			if file then
+				download(cx, dir, r.issue, file)
+			else
+				cx:toast("info", "That file is no longer listed")
+			end
+		end
+	end
+end
+
+local ISSUE_EVENTS = { issue = true, ["issue-retry"] = true, comment = true, label = true, labels = true, ["issue-act"] = true }
+
 -- The first open dashboard block's pane, with no focus change (a parked one too): what a request is handed to.
 local function blockPane(cx: WindowCx): number?
 	for _, p in cx.session:panes() do
@@ -625,14 +1036,22 @@ local function previewRequest(cx: WindowCx, v: string)
 end
 
 -- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>", retry "<rev>", act
--- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request) and preview "<dir>\n<slots>" (or "" for none).
--- Anything else, or a malformed one, does nothing.
+-- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none) and the Issues
+-- tab's (issueEvent). Anything else, or a malformed one, does nothing.
 local function dashEvent(ev: any, cx: WindowCx)
 	local v = if type(ev.value) == "string" then ev.value else ""
+	if ISSUE_EVENTS[ev.ev] then
+		issueEvent(ev.ev, v, cx)
+		return
+	end
 	if ev.ev == "nav" then
 		local rail, tab, entry = string.match(v, "^(%d+)\n([%w%-]*)\n(.+)$")
 		if rail and listedEntry(readShell().shell, entry) then
 			pcall(tern.kv.set, "dashboard", { entry = entry, tab = tab, rail = math.clamp(tonumber(rail) :: number, RAIL_MIN, RAIL_MAX) })
+			if here.entry ~= entry or here.tab ~= tab then
+				here = { entry = entry, tab = tab }
+				dashSync()
+			end
 		end
 		return
 	elseif ev.ev == "preview" then

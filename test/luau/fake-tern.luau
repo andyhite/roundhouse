@@ -476,13 +476,14 @@ end
 -- past 128 bytes an error, a key declared twice in a pass an error); a pass declares the whole tree and sends only what
 -- changed (ui.el for a new node, ui.text / classes / attr / unset / icon / bind / shortcut for what differs), puts
 -- children in the declared order (ui.insert) and removes what it left out (ui.remove at the topmost); props are class,
--- text, icon, on (handlers by event, bound on first use; shortcut is never bound), keys (chord -> action) and split
--- ({ first, grip, second, bp, column }: children this pass declares, bound with ui.split once the pass has placed them,
--- again when the basis or the slots change), every other named prop an attribute (true "true", false or nil unset, a
--- number its text). view.event calls the handler the node's `on` names, as handler(ui, ev, node). A prop or member the
--- fake lacks raises, naming it.
-local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true, split = true }
-local KIT_UNSUPPORTED = { svg = true, value = true, debounce = true, drag = true, motion = true, swipe = true, layer = true, anchor = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, slider = true }
+-- text, icon, value (a field's text: ui.field when it differs from the field's, never echoing what was typed: an
+-- `input` event sets what the field holds), on (handlers by event, bound on first use; shortcut is never bound), keys
+-- (chord -> action) and split ({ first, grip, second, bp, column }: children this pass declares, bound with ui.split once
+-- the pass has placed them, again when the basis or the slots change), every other named prop an attribute (true "true",
+-- false or nil unset, a number its text). view.event calls the handler the node's `on` names, as handler(ui, ev, node). A
+-- prop or member the fake lacks raises, naming it.
+local KIT_PROPS = { class = true, text = true, icon = true, value = true, on = true, keys = true, split = true }
+local KIT_UNSUPPORTED = { svg = true, debounce = true, drag = true, motion = true, swipe = true, layer = true, anchor = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, slider = true }
 local KIT_UNBOUND = { shortcut = true, swipe = true, menu = true, confirm = true, follow = true, resize = true, hit = true, hover = true, step = true, change = true }
 local function kitPart(k: any): string
 	if type(k) == "number" then
@@ -541,6 +542,11 @@ function M.kit(): any
 			if p.icon ~= nil and p.icon ~= n.icon then
 				n.icon = p.icon
 				ui.icon(k, p.icon)
+			end
+			if p.value ~= nil and p.value ~= n.value then
+				assert(type(p.value) == "string", "value takes a string")
+				n.value = p.value
+				ui.field(k, p.value)
 			end
 			for ev in p.on or {} do
 				if not n.binds[ev] and not KIT_UNBOUND[ev] then
@@ -643,6 +649,9 @@ function M.kit(): any
 		end
 		function v.event(u: any, ev: any): boolean
 			local n = nodes[ev.key] or (if ev.key == "" then root else nil)
+			if n and ev.ev == "input" then
+				n.value = ev.value -- what the field holds now: a pass declaring it again doesn't echo it back
+			end
 			local f = n and n.on and n.on[ev.ev]
 			if not f then
 				return false
@@ -964,6 +973,12 @@ function M.world(sources: any)
 			text = function(key: string, value: string)
 				at(key).text = value
 			end,
+			-- a field's text (node.value): what an input or textarea shows, the caret where the user left it
+			field = function(key: string, value: string)
+				local n = at(key)
+				n.value = value
+				n.fields = (n.fields or 0) + 1 -- each time the program set it
+			end,
 			classes = function(key: string, classes: string)
 				at(key).classes = classes
 			end,
@@ -1046,8 +1061,11 @@ function M.world(sources: any)
 			walk(nodes[""])
 			return table.concat(out, " ")
 		end
-		local function deliver(key: string, ev: string, value: string?)
-			local event = { key = key, ev = ev, value = value or "", target = key, shift = false, alt = false, primary = false, secondary = false, clicks = if ev == "click" then 1 else 0, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 }
+		local function deliver(key: string, ev: string, value: string?, target: string?)
+			if ev == "input" then
+				nodes[key].value = value -- the field holds what was typed before the program hears it
+			end
+			local event = { key = key, ev = ev, value = value or "", target = target or key, shift = false, alt = false, primary = false, secondary = false, clicks = if ev == "click" then 1 else 0, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 }
 			if m.program.event then
 				local was = inEvent -- an update the event's own send caused can deliver a focus inside it
 				inEvent = true
@@ -1069,10 +1087,16 @@ function M.world(sources: any)
 				m.focus(to)
 			end
 		end
-		function m.event(key: string, ev: string, value: string?)
+		-- target: the innermost keyed node under the pointer (key itself unless given)
+		function m.event(key: string, ev: string, value: string?, target: string?)
 			M.yes(w.mounts[id] == m, `mount {id} is gone`)
 			M.yes(nodes[key] and nodes[key].binds[ev], `{key} has no {ev} binding`)
-			deliver(key, ev, value)
+			deliver(key, ev, value, target)
+		end
+		-- Typing into field key until it holds text: an `input` event with the field's text.
+		function m.type(key: string, text: string)
+			M.yes(nodes[key] and nodes[key].attrs.disabled == nil, `{key} is disabled`)
+			m.event(key, "input", text)
 		end
 		-- The menu open on key answered with row id ("" cancels), as Tern sends it: { ev = "menu", value = id }.
 		function m.pick(key: string, id: string)
@@ -1087,6 +1111,7 @@ function M.world(sources: any)
 			deliver(key, "menu", id)
 		end
 		function m.click(key: string)
+			M.yes(nodes[key] == nil or nodes[key].attrs.disabled == nil, `{key} is disabled`)
 			m.event(key, "click")
 		end
 		function m.focus(key: string)
@@ -1136,7 +1161,22 @@ function M.world(sources: any)
 			end
 			error(`the palette lists no {label} here`)
 		end
-		m.program = load(strict({ kit = M.kit() }, "tern (UI entry)"))
+		-- the entry's `require`: its manifest's modules by file stem, each loaded once per instance with the same `tern`
+		local entryTern = strict({ kit = M.kit() }, "tern (UI entry)")
+		local mods, loaded = (sources.ui_mods or {})[name] or {}, {}
+		local function require(stem: string): any
+			if loaded[stem] == nil then
+				local f = mods[stem]
+				if not f then
+					error(`require: {stem} is not one of the entry's modules`, 2)
+				end
+				loaded[stem] = false
+				loaded[stem] = f(entryTern, require)
+			end
+			assert(loaded[stem] ~= false, `require cycle at {stem}`)
+			return loaded[stem]
+		end
+		m.program = load(entryTern, require)
 		w.mounts[id] = m
 		m.program.mount(m.ui, spec.model)
 		m.settle()

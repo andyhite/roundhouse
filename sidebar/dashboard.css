@@ -451,6 +451,309 @@
 .rhd-seg[data-tone="error"] {
 	color: var(--sf-c-error, currentColor);
 }
+/* The Issues tab (issues.luau's rhi- classes) and the issue sheet (issue-sheet.luau): the head's controls over the list
+   beside the sheet; below 600 px of its own width (a container query) the sheet takes the list's place while it's open
+   (data-open), with Back. A row's owner and age drop first as the list narrows. */
+.rhi {
+	container: rhi / inline-size;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	min-height: 0;
+}
+.rhi-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.rhi-input {
+	min-width: 0;
+	padding: 4px 8px;
+	font: inherit;
+	font-size: 12px;
+	color: inherit;
+	background: transparent;
+	border: 1px solid rgba(128, 128, 128, 0.45);
+	border-radius: 6px;
+}
+.rhi-input:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhi-search {
+	flex: 1 1 16ch;
+}
+.rhi-seg {
+	display: inline-flex;
+	border: 1px solid rgba(128, 128, 128, 0.45);
+	border-radius: 6px;
+	overflow: hidden;
+}
+.rhi-seg-b {
+	all: unset;
+	padding: 3px 8px;
+	font-size: 12px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.rhi-seg-b[aria-pressed="true"] {
+	background: color-mix(in srgb, var(--accent, currentColor) 18%, transparent);
+	font-weight: 600;
+}
+.rhi-seg-b:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhi-body {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	min-width: 0;
+}
+.rhi-body.sheeted {
+	grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+.rhi-list {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.rhi-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 6px;
+	border-radius: 6px;
+	min-width: 0;
+	cursor: pointer;
+	font-size: 13px;
+}
+.rhi-row:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.rhi-row[aria-selected="true"] {
+	background: color-mix(in srgb, var(--accent, currentColor) 16%, transparent);
+}
+.rhi-row:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhi-row[data-muted] {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhi-row.d1 { padding-left: 22px; }
+.rhi-row.d2 { padding-left: 38px; }
+.rhi-row.d3 { padding-left: 54px; }
+.rhi-chev {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	transition: transform 120ms ease;
+}
+.rhi-chev.open {
+	transform: rotate(90deg);
+}
+.rhi-row > .rhs-id,
+.rhi-row > .badge {
+	flex: none;
+}
+.rhi-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhi-row > .rhi-title {
+	flex: 0 1 auto;
+}
+.rhi-note {
+	flex: 0 1000 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+}
+.rhi-held {
+	color: var(--sf-c-warning, currentColor);
+}
+.rhi-col {
+	flex: none;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhi-owner {
+	margin-left: auto;
+	width: 9ch;
+}
+.rhi-age {
+	width: 7ch;
+	text-align: right;
+}
+.rhi-prio {
+	width: 3ch;
+}
+.rhi-prio[data-tone="P0"] {
+	color: var(--sf-c-error, currentColor);
+	font-weight: 600;
+}
+.rhi-prio[data-tone="P1"] {
+	color: var(--sf-c-warning, currentColor);
+}
+.rhi-more {
+	align-self: flex-start;
+	margin-top: 6px;
+}
+.rhi-sheet {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	padding-left: 10px;
+	border-left: 1px solid rgba(128, 128, 128, 0.25);
+}
+.rhi-sheet:focus-visible {
+	outline: none;
+}
+.rhi-back {
+	display: none;
+	align-self: flex-start;
+}
+.rhi-detail {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.rhi-sheet-head {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+.rhi-sheet-title {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.rhi-labels {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+}
+.rhi-chip {
+	all: unset;
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 1px 7px;
+	font-size: 12px;
+	border: 1px solid rgba(128, 128, 128, 0.4);
+	border-radius: 999px;
+	cursor: default;
+}
+button.rhi-chip {
+	cursor: pointer;
+}
+.rhi-chip[aria-selected="true"] {
+	background: color-mix(in srgb, var(--accent, currentColor) 18%, transparent);
+}
+.rhi-chip-x {
+	all: unset;
+	display: inline-flex;
+	width: 14px;
+	height: 14px;
+	cursor: pointer;
+	border-radius: 4px;
+}
+.rhi-chip:focus-visible,
+.rhi-chip-x:focus-visible,
+.rhi-rel:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhi-rel {
+	all: unset;
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	padding: 3px 6px;
+	border-radius: 6px;
+	min-width: 0;
+	cursor: pointer;
+	font-size: 13px;
+}
+.rhi-rel:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.rhi-rel[disabled] {
+	cursor: default;
+	opacity: 0.6;
+}
+.rhi-rel > .rhi-title {
+	flex: 1;
+}
+.rhi-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: 13px;
+}
+.rhi-comment {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px 0;
+	border-top: 1px solid rgba(128, 128, 128, 0.2);
+}
+.rhi-compose {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 6px;
+}
+.rhi-compose > textarea {
+	align-self: stretch;
+	resize: vertical;
+}
+.rhi-error {
+	color: var(--sf-c-error, currentColor);
+	font-size: 12px;
+}
+.rhi-foot {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+@container rhi (width < 720px) {
+	.rhi-owner,
+	.rhi-age {
+		display: none;
+	}
+	.rhi-prio {
+		margin-left: auto;
+	}
+}
+@container rhi (width < 600px) {
+	.rhi-body.sheeted {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.rhi-sheet {
+		padding-left: 0;
+		border-left: none;
+	}
+	.rhi-back {
+		display: inline-flex;
+	}
+	.rhi[data-open="true"] .rhi-list,
+	.rhi[data-open="true"] .rhi-head,
+	.rhi:not([data-open="true"]) .rhi-sheet {
+		display: none;
+	}
+}
 @container rhd (width < 640px) {
 	.rhd-rail,
 	.rhd-grip {

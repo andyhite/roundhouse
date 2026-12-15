@@ -34,11 +34,14 @@ local seen: any = nil
 -- roundhouse/`, beside the sidebar's own), and towerView's bounded `shell` (its dashboard preview's), `work` (what the
 -- preview's controls run here: H.shellWork, host/shell.luau) and `at` as shell.json there. Every answer and outage writes
 -- them, and the backstop again unchanged (beat), so a reader tells a host half that stopped answering (its `at` too old)
--- from one with nothing new; a control the preview asked for writes them as it starts and as its preview answers.
+-- from one with nothing new; a control the preview asked for writes them as it starts and as its preview answers. Each
+-- listed project's Issues tab for the preview (towerView's shellIssues, by key) is issues-<key>.json there, written only
+-- when it changed: its freshness is shell.json's.
 local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
 local SHELL_FILE = tern.plugin.data .. "/shell.json"
 local sidebar: any = nil
 local shell: any = nil
+local issuesSent: { [string]: string } = {} -- each issues file's text as last written
 local function beat()
 	if sidebar then
 		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
@@ -48,6 +51,18 @@ local function beat()
 	end
 end
 H.shellBeat = beat
+local function writeIssues(all: any)
+	for key, v in (if type(all) == "table" then all else {}) do
+		if type(key) == "string" and string.match(key, "^%x+$") then
+			local text = tern.json.encode(v)
+			-- shortcut: a project no longer listed keeps its file (nothing reads it: the reader checks the list first);
+			-- sweep the folder if projects come and go by the hundred
+			if issuesSent[key] ~= text and pcall(tern.fs.write, `{tern.plugin.data}/issues-{key}.json`, text) then
+				issuesSent[key] = text
+			end
+		end
+	end
+end
 local function writeTower(data: any)
 	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly, find = data.find }
 	local text = tern.json.encode(tower)
@@ -58,6 +73,7 @@ local function writeTower(data: any)
 	sidebar, shell = data.sidebar, data.shell
 	H.shellFollow(data)
 	beat()
+	writeIssues(data.shellIssues)
 end
 
 
