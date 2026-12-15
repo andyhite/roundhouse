@@ -1229,7 +1229,7 @@ test("the dashboard preview takes the entry points: roundhouse's palette and the
 		ctl("click", String(row.rect[0] + row.rect[2] / 2), String(row.rect[1] + row.rect[3] / 2));
 		// selected: its card beside the inspector, or (narrow) the inspector in the cards' place under Back
 		await until(`the session selected in the preview at the ${width} width`, () => mount() && (width === "ordinary" ? nodes(".rhx-card[aria-selected='true']").some((n) => n.text.includes("Route the entry points"))
-			: nodes(".rhi-back").length === 1 && (nodes(".rhi-sheet")[0]?.text ?? "").includes("Route the entry points")), 20_000, { why: () => `; the tab: ${nodes(".rhd-tab[aria-selected='true']")[0]?.text}; its body: ${nodes(".rhd-tab-body")[0]?.text?.slice(0, 1500)}` });
+			: nodes(".rhi-back").length === 1 && (nodes(".rhi-sheet")[0]?.text ?? "").includes("Route the entry points")), 20_000, { why: () => `; the tab: ${nodes(".rhd-tab[aria-selected='true']")[0]?.text}; its body: ${nodes(".rhd-tab-body")[0]?.text?.slice(0, 1500)}${why()}` });
 		ctl("wait", "300");
 		shot(`routes-${width}-session`);
 		toggle();

@@ -31,7 +31,7 @@
 -- in the list or the item move the divider 500 bp (kept per scope, within the drag's 25-70%). A right-click on a row
 -- selects it and offers its item's actions (Approve… and Reject… open the in-place strip, sending nothing themselves).
 local kit = tern.kit
-local encode = require("forms").encode
+local encode = require("json").encode
 
 local Needs = {}
 

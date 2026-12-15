@@ -47,16 +47,18 @@
 -- forms.luau's (its header says what they send: proj and pref, JSON a form's request, which window.luau checks against
 -- the file as it is now rather than the rev).
 local kit = tern.kit
-local forms = require("forms")
+local json = require("json")
 
 -- The page modules load on first use, not with the entry: Tern loads a UI entry and every module it requires under one
 -- 50 ms budget, and with them all this bundle went past it under load (the mount then fails with "error converting Lua
 -- nil to table"). Each is a stand-in with the members this file calls (the bundle has no setmetatable): until its module
--- loads, what restore hands it is held and given back by saved, reset drops that, and reveal has nothing to reveal;
--- loading one first loads the modules it requires (deps), so a restore reaches the copy they use.
+-- loads, what init and restore hand it are held (init's given it first as it loads, restore's after) and saved gives the
+-- latter back, reset drops it, begin does nothing, and focus and reveal have nothing to give; loading one first loads
+-- the modules it requires (deps), so a restore reaches the copy they use.
 local function lazy(name: string, members: { string }, deps: { any }?): any
 	local m: any = nil
 	local held: any = nil
+	local ctx: any = nil
 	local proxy: any = {}
 	function proxy.load(): any
 		if not m then
@@ -64,6 +66,9 @@ local function lazy(name: string, members: { string }, deps: { any }?): any
 				d.load()
 			end
 			m = require(name)
+			if ctx ~= nil then
+				m.init(ctx)
+			end
 			if held ~= nil then
 				m.restore(held)
 				held = nil
@@ -72,6 +77,9 @@ local function lazy(name: string, members: { string }, deps: { any }?): any
 		return m
 	end
 	local idle = {
+		init = function(c: any)
+			ctx = c
+		end,
 		saved = function(): any
 			return held
 		end,
@@ -80,6 +88,10 @@ local function lazy(name: string, members: { string }, deps: { any }?): any
 		end,
 		reset = function()
 			held = nil
+		end,
+		begin = function() end,
+		focus = function(): any
+			return nil
 		end,
 		reveal = function(): any
 			return nil
@@ -102,6 +114,8 @@ local Board = lazy("board", { "draw", "reveal", "reset" }, { Issues, IssueSheet 
 local Sessions = lazy("sessions", { "draw", "ui", "saved", "restore", "reset" }, { SessionSheet })
 local Feed = lazy("feed", { "draw", "saved", "restore", "reset" })
 local Needs = lazy("needs", { "draw", "ui", "saved", "restore", "reset" })
+local forms = lazy("forms", { "init", "begin", "focus", "saved", "restore", "reset", "enterSettings", "enterAdd", "openSetup", "addListed",
+	"manage", "addPage", "settingsPage" })
 
 local view = kit.view()
 local model: any = nil
@@ -1203,7 +1217,7 @@ local function saved(): any
 end
 local kept: string? = nil
 local function keep(ui: PaneUI, key: string)
-	local text = forms.encode(saved())
+	local text = json.encode(saved())
 	if text ~= kept then
 		kept = text
 		ui.send(key, "keep", text)
@@ -1219,7 +1233,7 @@ local function restore(t: any)
 		Feed.restore(t.feed)
 		forms.restore(t.forms)
 	end
-	kept = forms.encode(saved())
+	kept = json.encode(saved())
 end
 
 return {

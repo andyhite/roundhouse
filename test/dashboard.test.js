@@ -251,7 +251,7 @@ test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "board.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau"] });
+	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "board.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau", "json.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);
