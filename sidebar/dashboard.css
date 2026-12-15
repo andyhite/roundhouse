@@ -1,0 +1,324 @@
+/* The dashboard preview's look (dashboard.luau's rhd- classes; its rows, sections, badges and head reuse panel.css's rhs-
+   ones), package-wide like panel.css and confined to the `dashboard` entry's mounts. A modal card sized to the window; the
+   rail beside the page, the dock under them. Below 640 px of its own width (a container query) the rail and its divider
+   give way to the head's jump menu, the tiles and cards wrap to one column. */
+.plugin-mount[data-plugin="roundhouse-sidebar"][data-ui="dashboard"] {
+.rhd {
+	container: rhd / inline-size;
+	display: flex;
+	flex-direction: column;
+	width: min(1100px, 94vw);
+	height: min(720px, 86vh);
+	min-width: 0;
+	overflow: hidden;
+}
+.rhd-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px 8px;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+}
+.rhd-head > .rhs-name {
+	margin-right: 0;
+}
+.rhd-meta {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+	margin-right: auto;
+}
+.rhd-button,
+.rhd-jump {
+	flex: none;
+	padding: 3px 10px;
+	font-size: 12px;
+	border: 1px solid rgba(128, 128, 128, 0.45);
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.rhd-button:hover,
+.rhd-jump:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 8%, transparent);
+}
+.rhd-button:focus-visible,
+.rhd-jump:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhd-jump {
+	display: none;
+	max-width: 50%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhd-banner {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px;
+	font-size: 12px;
+}
+.rhd-banner[data-tone="warning"] {
+	color: var(--sf-c-warning, currentColor);
+	background: color-mix(in srgb, var(--sf-c-warning, currentColor) 10%, transparent);
+}
+.rhd-banner[data-tone="error"] {
+	color: var(--sf-c-error, currentColor);
+	background: color-mix(in srgb, var(--sf-c-error, currentColor) 10%, transparent);
+}
+.rhd-banner-text {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhd-body {
+	flex: 1;
+	display: flex;
+	min-height: 0;
+	min-width: 0;
+}
+.rhd-rail {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	padding: 6px 4px;
+	min-width: 0;
+	overflow-y: auto;
+}
+.rhd-entry {
+	all: unset;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	padding: 5px 8px;
+	border-radius: 6px;
+	cursor: pointer;
+	min-width: 0;
+}
+.rhd-entry:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.rhd-entry[aria-current="page"] {
+	background: color-mix(in srgb, var(--accent, currentColor) 16%, transparent);
+}
+.rhd-entry:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhd-entry[data-tone="error"] .rhs-sub {
+	color: var(--sf-c-error, currentColor);
+}
+.rhd-grip {
+	flex: none;
+	width: 5px;
+	cursor: col-resize;
+	border-left: 1px solid rgba(128, 128, 128, 0.25);
+}
+.rhd-page {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 10px 12px;
+	min-width: 0;
+	overflow-y: auto;
+}
+.rhd-tiles {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 8px;
+}
+.rhd-tile {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 8px 10px;
+	border: 1px solid rgba(128, 128, 128, 0.3);
+	border-radius: 8px;
+	min-width: 0;
+}
+.rhd-tile-label,
+.rhd-tile-sub,
+.rhd-fact-label,
+.rhd-path {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+}
+.rhd-tile-value {
+	font-size: 18px;
+	font-weight: 600;
+}
+.rhd-tile-label,
+.rhd-tile-value,
+.rhd-tile-sub,
+.rhd-path {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhd-tile[data-tone="error"] .rhd-tile-value,
+.rhd-fact[data-tone="error"] .rhd-fact-value {
+	color: var(--sf-c-error, currentColor);
+}
+.rhd-tile:is([data-tone="warning"], [data-tone="pending"]) .rhd-tile-value,
+.rhd-fact[data-tone="warning"] .rhd-fact-value {
+	color: var(--sf-c-warning, currentColor);
+}
+.rhd-tile[data-tone="success"] .rhd-tile-value,
+.rhd-fact[data-tone="success"] .rhd-fact-value {
+	color: var(--sf-c-success, currentColor);
+}
+.rhd-cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+	gap: 8px;
+}
+.rhd-card {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px;
+	border: 1px solid rgba(128, 128, 128, 0.3);
+	border-radius: 8px;
+	min-width: 0;
+}
+.rhd-card[data-tone="error"] {
+	border-color: var(--sf-c-error, currentColor);
+}
+.rhd-card-top {
+	all: unset;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	cursor: pointer;
+	border-radius: 6px;
+	padding: 2px;
+}
+.rhd-card-top:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhd-card-name,
+.rhd-page-name {
+	font-weight: 600;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhd-card-top > .badge {
+	flex: none;
+}
+.rhd-facts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+	font-size: 12px;
+}
+.rhd-fact {
+	display: inline-flex;
+	gap: 4px;
+}
+.rhd-page-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.rhd-tabs {
+	display: flex;
+	gap: 2px;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+	overflow-x: auto;
+}
+.rhd-tab {
+	all: unset;
+	display: inline-flex;
+	align-items: baseline;
+	gap: 5px;
+	padding: 5px 10px;
+	cursor: pointer;
+	white-space: nowrap;
+	border-bottom: 2px solid transparent;
+}
+.rhd-tab[aria-selected="true"] {
+	border-bottom-color: var(--accent, currentColor);
+	font-weight: 600;
+}
+.rhd-tab:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhd-tab-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.rhd-dock {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 5px 12px;
+	font-size: 12px;
+	border-top: 1px solid rgba(128, 128, 128, 0.25);
+	white-space: nowrap;
+	overflow: hidden;
+}
+.rhd-seg {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhd-seg[data-side="right"] {
+	margin-left: auto;
+}
+.rhd-seg[data-side="right"] ~ .rhd-seg[data-side="right"] {
+	margin-left: 0;
+}
+.rhd-seg[data-tone="warning"] {
+	color: var(--sf-c-warning, currentColor);
+}
+.rhd-seg[data-tone="error"] {
+	color: var(--sf-c-error, currentColor);
+}
+@container rhd (width < 640px) {
+	.rhd-rail,
+	.rhd-grip {
+		display: none;
+	}
+	.rhd-jump {
+		display: block;
+	}
+	.rhd-page {
+		flex: 1 1 auto;
+	}
+	.rhd-tiles {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.rhd-cards {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+}
+/* its mount: Tern leaves an overlay.modal mount unplaced, so this puts it as a card in the middle of the window, over
+   everything, as the overview's popover is placed (panel.css) */
+.plugin-mount[data-plugin="roundhouse-sidebar"][data-ui="dashboard"] {
+	position: fixed;
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	z-index: 1000;
+	background: var(--pop-face, #f5f5f6);
+	color: var(--ink, inherit);
+	border: 1px solid rgba(128, 128, 128, 0.4);
+	border-radius: 12px;
+	box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.45);
+	overflow: hidden;
+}

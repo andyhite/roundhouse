@@ -476,11 +476,13 @@ end
 -- past 128 bytes an error, a key declared twice in a pass an error); a pass declares the whole tree and sends only what
 -- changed (ui.el for a new node, ui.text / classes / attr / unset / icon / bind / shortcut for what differs), puts
 -- children in the declared order (ui.insert) and removes what it left out (ui.remove at the topmost); props are class,
--- text, icon, on (handlers by event, bound on first use; shortcut is never bound) and keys (chord -> action), every other
--- named prop an attribute (true "true", false or nil unset, a number its text). view.event calls the handler the node's
--- `on` names, as handler(ui, ev, node). A prop or member the fake lacks raises, naming it.
-local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true }
-local KIT_UNSUPPORTED = { svg = true, value = true, debounce = true, drag = true, motion = true, swipe = true, layer = true, anchor = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, split = true, slider = true }
+-- text, icon, on (handlers by event, bound on first use; shortcut is never bound), keys (chord -> action) and split
+-- ({ first, grip, second, bp, column }: children this pass declares, bound with ui.split once the pass has placed them,
+-- again when the basis or the slots change), every other named prop an attribute (true "true", false or nil unset, a
+-- number its text). view.event calls the handler the node's `on` names, as handler(ui, ev, node). A prop or member the
+-- fake lacks raises, naming it.
+local KIT_PROPS = { class = true, text = true, icon = true, on = true, keys = true, split = true }
+local KIT_UNSUPPORTED = { svg = true, value = true, debounce = true, drag = true, motion = true, swipe = true, layer = true, anchor = true, vlist = true, fragment = true, embed = true, follow = true, canvas = true, slider = true }
 local KIT_UNBOUND = { shortcut = true, swipe = true, menu = true, confirm = true, follow = true, resize = true, hit = true, hover = true, step = true, change = true }
 local function kitPart(k: any): string
 	if type(k) == "number" then
@@ -559,6 +561,7 @@ function M.kit(): any
 				end
 			end
 			n.keys = p.keys
+			n.split = p.split
 		end
 		function v.declare(parent: any, key: any, tag: string, props: any?): any
 			assert(ui, "UI nodes are declared inside a render pass")
@@ -627,6 +630,14 @@ function M.kit(): any
 			order(root)
 			for _, n in nodes do
 				order(n)
+			end
+			for k, n in nodes do
+				local s = n.split
+				local want = if s then `{s.first}\0{s.grip}\0{s.second}\0{s.bp}\0{s.column == true}` else nil
+				if want and want ~= n.splitSent then
+					ui.split(k, n.prefix .. kitPart(s.first), n.prefix .. kitPart(s.grip), n.prefix .. kitPart(s.second), s.bp, s.column == true)
+				end
+				n.splitSent = want
 			end
 			ui = nil
 		end
@@ -897,9 +908,11 @@ function M.world(sources: any)
 	-- hears it as a `shortcut`, false when none does. m.palette() is what the command palette and Keyboard settings list
 	-- from the instance now: each labelled chord at or above focus that no inner node claims, { label, category, chord },
 	-- by label (none without focus here); m.choose(label) chooses one there, sending what its chord's press sends.
-	-- A ui.focus the program asks for moves m.focused once its hook
-	-- returns. w.dismiss(id) is Escape: the instance ends and `closed` hears "dismissed". A PaneUI member the fake
-	-- lacks raises, naming it. The entry's own `tern` holds only `kit` (makeKit).
+	-- A ui.split puts the divider on its node (node.split: first, grip, second, bp, column) and binds its `resize`
+	-- (m.event(key, "resize", fraction) is a drag's release); a ui.menu stays open in m.menus[key] ({ rows, opts }) until
+	-- m.pick(key, id) answers it ("" cancels). A ui.focus the program asks for (in mount, update or an event) moves
+	-- m.focused once its hook returns. w.dismiss(id) is Escape: the instance ends and `closed` hears "dismissed". A PaneUI
+	-- member the fake lacks raises, naming it. The entry's own `tern` holds only `kit` (makeKit).
 	local SLOTS = { "sidebar.panel", "statusbar.widget", "statusbar.popover", "overlay.modal", "context.menu", "inline.lens" }
 	w.mounts = {}
 	local function endInstance(m: any)
@@ -999,7 +1012,24 @@ function M.world(sources: any)
 					withCx(spec.event)({ key = key, ev = name, value = value })
 				end
 			end,
+			-- a divider between three of the node's children: recorded on it (n.split), and its drags reach it as `resize`
+			split = function(key: string, first: string, grip: string, second: string, bp: number, column: boolean)
+				local n = at(key)
+				for _, c in { first, grip, second } do
+					M.yes(nodes[c] and nodes[c].parent == key, `PaneUI.split: {c} is not a child of {key}`)
+				end
+				M.yes(bp >= 0 and bp <= 10000, "PaneUI.split: basis points run 0 to 10000")
+				n.split = { first = first, grip = grip, second = second, bp = bp, column = column }
+				n.binds.resize = true
+			end,
+			-- a host-drawn menu on the node, open until m.pick answers it
+			menu = function(key: string, rows: { any }, opts: any?)
+				at(key)
+				M.yes(#rows <= 64, "PaneUI.menu: at most 64 rows")
+				m.menus[key] = { rows = rows, opts = opts }
+			end,
 		}, "PaneUI")
+		m.menus = {}
 		function m.node(key: string): any?
 			return nodes[key]
 		end
@@ -1019,15 +1049,20 @@ function M.world(sources: any)
 		local function deliver(key: string, ev: string, value: string?)
 			local event = { key = key, ev = ev, value = value or "", target = key, shift = false, alt = false, primary = false, secondary = false, clicks = if ev == "click" then 1 else 0, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 }
 			if m.program.event then
+				local was = inEvent -- an update the event's own send caused can deliver a focus inside it
 				inEvent = true
 				local ok, err = pcall(m.program.event, m.ui, event)
-				inEvent = false
+				inEvent = was
 				if not ok then
 					error(err, 0)
 				end
 			elseif spec.event then
 				withCx(spec.event)(event)
 			end
+			m.settle()
+		end
+		-- A ui.focus the program asked for (in a hook: mount, update or an event's) moves focus once the hook returns.
+		function m.settle()
 			local to = m.focusTo
 			m.focusTo = nil
 			if to and nodes[to] and w.mounts[id] == m then
@@ -1038,6 +1073,18 @@ function M.world(sources: any)
 			M.yes(w.mounts[id] == m, `mount {id} is gone`)
 			M.yes(nodes[key] and nodes[key].binds[ev], `{key} has no {ev} binding`)
 			deliver(key, ev, value)
+		end
+		-- The menu open on key answered with row id ("" cancels), as Tern sends it: { ev = "menu", value = id }.
+		function m.pick(key: string, id: string)
+			local menu = m.menus[key]
+			M.yes(menu, `no menu open on {key}`)
+			m.menus[key] = nil
+			local found = id == ""
+			for _, r in menu.rows do
+				found = found or (type(r) == "table" and r.id == id and not r.disabled)
+			end
+			M.yes(found, `the menu on {key} has no row {id}`)
+			deliver(key, "menu", id)
 		end
 		function m.click(key: string)
 			m.event(key, "click")
@@ -1092,6 +1139,7 @@ function M.world(sources: any)
 		m.program = load(strict({ kit = M.kit() }, "tern (UI entry)"))
 		w.mounts[id] = m
 		m.program.mount(m.ui, spec.model)
+		m.settle()
 	end
 	local function uiUpdate(id: string, model: any)
 		if context ~= "window" then
@@ -1105,6 +1153,7 @@ function M.world(sources: any)
 		m.updates = (m.updates or 0) + 1 -- each tern.ui.update it got
 		M.yes(m.program.update, `fake: UI entry {m.entry} has no update`)
 		m.program.update(m.ui, model)
+		m.settle()
 	end
 	local function uiUnmount(id: string): boolean
 		if context ~= "window" then

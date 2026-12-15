@@ -426,6 +426,8 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   [{ kind: session | issue, issue, title, why (a session's: asks a question, wants approval, waiting in its tab, or its alert's), question (what it asked: only for a live ask, else null), role?, pane? }] }. why and
 //   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
 // - sidebar: the bounded summary the roundhouse-sidebar package draws (sidebarOf, below), which host.luau writes to a file.
+// - shell: the bounded model the roundhouse-sidebar package's dashboard preview draws (shellOf, below), which host.luau
+//   writes to a file of its own.
 // - find: what the window's Roundhouse: Find… picks from (findOf, below), which host.luau hands over in kv tower.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
@@ -1141,11 +1143,19 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const find = findOf(sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, sessions: own(sideSessions, s.dir), issues: issueLists[s.dir] ?? [] })));
 	// the sidebar package's summary (sidebarOf): every list and text bounded, so the file host.luau writes stays small
 	const reasons = new Map([...needed.values()].map((n) => [n.row.id, n.reason]));
-	const sidebar = sidebarOf({ head, totals: { loops, busy, slots, needs: needN }, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
+	const sideNeeds = needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null }));
+	const totals = { loops, busy, slots, needs: needN };
+	const sidebar = sidebarOf({ head, totals, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls.filter((c) => SIDEBAR_CONTROLS.includes(c.act)).map((c) => ({ act: c.act, label: c.label })) })),
-		sessions: sideSessions, needs: needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null })) });
+		sessions: sideSessions, needs: sideNeeds });
+	// the dashboard preview's model (shellOf): the Overview's figures, each project's card, page tiles and tabs, bounded
+	const shell = shellOf({ head, stats, bar, totals,
+		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
+			main: s.card.main, meter: s.card.meter, queue: s.card.queue, check: s.card.check && { text: s.card.check.text, tone: s.card.check.tone }, stats: s.page.stats,
+			tabs: views[s.dir].map(({ id, label, count }) => ({ id, label, count })), sessions: own(sideSessions, s.dir).map(({ dir, ...x }) => x) })),
+		needs: sideNeeds.map((n) => ({ ...n, project: labelOf(sections.find((s) => s.dir === n.dir)) })) });
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, find };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, find };
 }
 
 // What the window's Roundhouse: Find… picks from (towerView's find, kv tower's): every listed project in the block's
@@ -1192,6 +1202,37 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 	const withProject = (r) => ({ ...r, project: label(r.dir) });
 	return { head: { updated: head.updated, stale: head.stale, error: sideCap(head.error ?? null) }, totals, projects: list(projects), sessions: list(sessions.map(withProject)), needs: list(needs.map(withProject)),
 		more: { projects: Math.max(0, projects.length - SIDEBAR_ROWS), sessions: Math.max(0, sessions.length - SIDEBAR_ROWS), needs: Math.max(0, needs.length - SIDEBAR_ROWS) } };
+}
+
+// What the roundhouse-sidebar package's dashboard preview (sidebar/dashboard.luau) draws, from the file host.luau writes on
+// each answer beside the sidebar's: head (towerView's: meta, updated, stale, error), stats (the Overview's tiles, null with no
+// project listed), bar (the dock's segments: key, icon, text, tone, side, as the block's), totals { loops, busy, slots, needs },
+// projects [{ dir, name (its scope label), path, detail (its rail's busy/slots · state), tone (its rail's), needs (its count),
+// badge ({ text, tone }: its state), main ({ text, tone } or null with no read), meter ({ busy, slots, text } or null), queue
+// (its loop's ready issues while it runs, else null), check ({ text, tone } or null), stats (its page's tiles), tabs ([{ id,
+// label, count }]: its Project mode's), sessions (its running sessions with a tab: { id, issue, title, role, state, tone,
+// pane }), more (sessions left out) }] and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
+// needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
+// characters (ids and dirs whole: they're what an event names), more counting what each leaves out; a model still over
+// SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then needs, then projects from the end until it
+// fits, counted the same. The window half reads the file at most SHELL_READ bytes: room for the model whatever the host's
+// JSON encoder makes of those characters (\u escapes at most triple them), and no more.
+export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024, SHELL_READ = 256 * 1024;
+const SHELL_TEXT = 120;
+const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
+	: Array.isArray(v) ? v.map((x) => shellCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
+function shellOf({ head, stats, bar, totals, projects, needs }) {
+	const shell = shellCap({ head: { meta: head.meta, updated: head.updated, stale: head.stale, error: head.error ?? null }, stats, bar: bar.map(({ key, icon, text, tone, side }) => ({ key, icon, text, tone, side })), totals,
+		projects: projects.slice(0, SHELL_ROWS).map((p) => ({ ...p, sessions: p.sessions.slice(0, SHELL_SESSIONS), more: Math.max(0, p.sessions.length - SHELL_SESSIONS) })),
+		needs: needs.slice(0, SHELL_ROWS), more: { projects: Math.max(0, projects.length - SHELL_ROWS), needs: Math.max(0, needs.length - SHELL_ROWS) } });
+	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
+	let over = bytes(shell) - SHELL_BYTES;
+	for (const p of [...shell.projects].reverse()) {
+		while (over > 0 && p.sessions.length) { over -= bytes(p.sessions.pop()) + 1; p.more++; }
+	}
+	while (over > 0 && shell.needs.length) { over -= bytes(shell.needs.pop()) + 1; shell.more.needs++; }
+	while (over > 0 && shell.projects.length) { over -= bytes(shell.projects.pop()) + 1; shell.more.projects++; }
+	return shell;
 }
 
 // One line for Carly; items past CARLY_MAX characters are cut, an ellipsis saying so.

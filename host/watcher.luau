@@ -29,15 +29,21 @@ local seen: any = nil
 -- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
--- The roundhouse-sidebar package's one input (sidebar/window.luau reads it, one reader per window): towerView's bounded
+-- The roundhouse-sidebar package's inputs (sidebar/window.luau reads them, one reader per window): towerView's bounded
 -- `sidebar` and `at`, the os.time() it was written, as sidebar.json in this plugin's data folder (`<state>/plugin-data/
--- roundhouse/`, beside the sidebar's own). Every answer and outage writes it, and the backstop again unchanged (beat), so
--- a sidebar tells a host half that stopped answering (its `at` too old) from one with nothing new.
+-- roundhouse/`, beside the sidebar's own), and towerView's bounded `shell` (its dashboard preview's) and `at` as shell.json
+-- there. Every answer and outage writes them, and the backstop again unchanged (beat), so a reader tells a host half that
+-- stopped answering (its `at` too old) from one with nothing new.
 local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
+local SHELL_FILE = tern.plugin.data .. "/shell.json"
 local sidebar: any = nil
+local shell: any = nil
 local function beat()
 	if sidebar then
 		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
+	end
+	if shell then
+		pcall(tern.fs.write, SHELL_FILE, tern.json.encode({ at = os.time(), shell = shell }))
 	end
 end
 local function writeTower(data: any)
@@ -47,7 +53,7 @@ local function writeTower(data: any)
 	if not ok or tern.json.encode(held) ~= text then
 		tern.kv.set("tower", tower)
 	end
-	sidebar = data.sidebar
+	sidebar, shell = data.sidebar, data.shell
 	beat()
 end
 

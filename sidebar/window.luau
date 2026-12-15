@@ -28,6 +28,17 @@
 --   new one given it as its argument; Dashboard opens its Overview. A project's Pause, Resume or Stop is that loop's
 --   control as the dashboard offers it: it's handed to the dashboard, which presses it as its own button does (it checks
 --   the loop still offers it, and Stop asks in its own modal), so nothing here confirms or stops a loop.
+-- - The dashboard preview (`dashboard` entry, slot overlay.modal): the native dashboard shell, offered only while
+--   ROUNDHOUSE_PREVIEW=1 (the isolated smoke harness sets it; until the dashboard moves to a UI entry, roundhouse's own
+--   `loops` block stays the dashboard). Roundhouse: Dashboard preview mounts it or takes it down. What it draws is shell.json,
+--   which roundhouse's host half writes beside sidebar.json (towerView's bounded `shell`), read on the same timer only while
+--   it's mounted, at most SHELL_READ bytes (a bigger file reads as none), and handed over with a rev, the count of models
+--   handed, only when what it would draw changed. Its navigation (entry, tab, rail width) is kept in tern.kv `dashboard`
+--   as it moves, checked against what's listed, and a mount (in any window) starts from it. What it sends is data, checked
+--   here (dashEvent): a nav naming nothing listed isn't kept; an open or a retry from a model since replaced (its rev
+--   isn't the last handed) is refused, saying so; an open checks its target against the file as it is now and does what
+--   the sidebar's press does (openDash), then the preview goes; Retry reads again and, still not live or failing, hands
+--   Retry to an open dashboard block, whose watcher starts again (none open: it says to open it). Nothing here runs a process.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -43,10 +54,20 @@ local DATA = string.match(tern.plugin.data, "^(.*)[/\\][^/\\]+[/\\]?$") or "."
 local FILE = DATA .. "/roundhouse/sidebar.json"
 local BEAT_FILE = tern.plugin.data .. "/indicator"
 local BLOCK = "roundhouse.loops"
+local DASH = "roundhouse-dashboard"
+local SHELL_FILE = DATA .. "/roundhouse/shell.json"
+-- towerView's SHELL_READ: the writer keeps the model under SHELL_BYTES (64 KiB of JSON; \u escapes at most triple it), so
+-- a file past this was never one
+local SHELL_READ = 256 * 1024
+local PREVIEW = tern.getenv("ROUNDHOUSE_PREVIEW") == "1"
+local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (dashboard.luau's)
 
 local panelMounted, panelFailed = false, false -- panelFailed: a mount that failed in this window: off until the next toggle
 local indMounted, indFailed = false, false
 local popMounted = false
+local dashMounted = false
+local dashSent: string? = nil -- the model last handed to the preview, without its rev
+local rev = 0 -- models handed to the preview: an event names the one it was pressed on
 local panelSent: string?, indSent: string?, popSent: string? = nil, nil, nil -- the models last handed to each mount
 local before: number? = nil -- the pane that had focus when the popover opened
 local beatAt = 0 -- os.time() of the last heartbeat written
@@ -56,18 +77,24 @@ local function get(key: string): any
 	return if ok then value else nil
 end
 
--- What the file says now: { state = "live" | "stale" | "missing", age (seconds since it was written), sidebar }.
-local function read(): any
-	local ok, text = pcall(tern.fs.read, FILE, MAX_BYTES)
+-- What a summary file says now: { state = "live" | "stale" | "missing", age (seconds since it was written), [field] }.
+local function readDoc(path: string, field: string, max: number): any
+	local ok, text = pcall(tern.fs.read, path, max)
 	local okJson, doc = false, nil
 	if ok then
 		okJson, doc = pcall(tern.json.decode, text)
 	end
-	if not okJson or type(doc) ~= "table" or type(doc.sidebar) ~= "table" or type(doc.at) ~= "number" then
+	if not okJson or type(doc) ~= "table" or type(doc[field]) ~= "table" or type(doc.at) ~= "number" then
 		return { state = "missing" }
 	end
 	local age = math.max(0, os.time() - doc.at)
-	return { state = if age > STALE_S then "stale" else "live", age = age, sidebar = doc.sidebar }
+	return { state = if age > STALE_S then "stale" else "live", age = age, [field] = doc[field] }
+end
+local function read(): any
+	return readDoc(FILE, "sidebar", MAX_BYTES)
+end
+local function readShell(): any
+	return readDoc(SHELL_FILE, "shell", SHELL_READ)
 end
 
 -- "5 s", "3 min", "2 h": how long ago the file was written, for a stale one.
@@ -179,8 +206,76 @@ local function openPopover(cx: WindowCx, r: any)
 	end
 end
 
+-- ── the dashboard preview ──────────────────────────────────────────────────────────────────────────────────────────
+-- Whether entry names something the preview can show in this shell: overview, needs or a listed project's dir.
+local function listedEntry(shell: any, entry: string): boolean
+	if entry == "overview" or entry == "needs" then
+		return true
+	end
+	for _, p in (if shell then shell.projects else {}) do
+		if p.dir == entry then
+			return true
+		end
+	end
+	return false
+end
+
+-- The kept navigation (kv `dashboard`) as it holds against shell: an entry no longer listed is the Overview.
+local function savedNav(shell: any): any
+	local n = get("dashboard")
+	if type(n) ~= "table" then
+		return nil
+	end
+	return {
+		entry = if type(n.entry) == "string" and listedEntry(shell, n.entry) then n.entry else "overview",
+		tab = if type(n.tab) == "string" then n.tab else "",
+		rail = if type(n.rail) == "number" then math.clamp(n.rail, RAIL_MIN, RAIL_MAX) else nil,
+	}
+end
+
+local function dashModelOf(r: any): any
+	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell }
+end
+
+-- Hands the preview what it would draw now, when that changed, under the next rev.
+local function dashSync(r: any?)
+	if not dashMounted then
+		return
+	end
+	local model = dashModelOf(r or readShell())
+	local text = tern.json.encode(model)
+	if text ~= dashSent then
+		dashSent = text
+		rev += 1
+		model.rev = rev
+		tern.ui.update(DASH, model)
+	end
+end
+
+local function closeDash()
+	if dashMounted then
+		tern.ui.unmount(DASH)
+	end
+	dashMounted, dashSent = false, nil
+end
+
+local function openDashboard()
+	local r = readShell()
+	local model = dashModelOf(r)
+	dashSent = tern.json.encode(model)
+	rev += 1
+	model.rev, model.nav = rev, savedNav(r.shell)
+	dashMounted = mount(DASH, "dashboard", "overlay.modal", model, function(_reason: string, _cx: WindowCx)
+		dashMounted, dashSent = false, nil
+	end)
+	if not dashMounted then
+		dashSent = nil
+	end
+end
+
 -- One read: each mount follows its switch (kv `shown`, kv `indicator`), and a mounted one gets its model when it changed.
 local function sync()
+	dashSync()
 	local wantPanel, wantInd = get("shown") == true, get("indicator") ~= false
 	if not wantPanel then
 		if panelMounted then
@@ -361,10 +456,105 @@ local function open(cx: WindowCx, kind: string, value: string): boolean
 	return false
 end
 
+-- What a preview press of `kind` on `value` does, checked against shell.json as it is now: true when it did something
+-- (so the preview goes), false when it said why it couldn't. kind item (a running session or a needs item by id: its tab
+-- when it has one, else its dashboard selection), project (by dir: its page in the dashboard) or dashboard (its Overview).
+local function openDash(cx: WindowCx, kind: string, value: string): boolean
+	if kind == "dashboard" then
+		dashboard(cx, { ev = "action", act = "back" }, {})
+		return true
+	end
+	local now = readShell().shell
+	if kind == "project" then
+		if find(now, "projects", "dir", value) then
+			dashboard(cx, { ev = "action", act = "project", value = value }, { "project", value })
+			return true
+		end
+		cx:toast("info", "That project is no longer listed")
+	elseif kind == "item" then
+		local x = find(now, "needs", "id", value)
+		for _, p in (if x or not now then {} else now.projects) do
+			x = x or find(p, "sessions", "id", value)
+		end
+		if not x then
+			cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
+		else
+			if not (type(x.pane) == "number" and focus(cx, x.pane)) then
+				dashboard(cx, { ev = "action", act = "item", value = value }, { "item", value })
+			end
+			return true
+		end
+	end
+	return false
+end
+
+-- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>" and retry "<rev>".
+-- Anything else, or a malformed one, does nothing.
+local function dashEvent(ev: any, cx: WindowCx)
+	local v = if type(ev.value) == "string" then ev.value else ""
+	if ev.ev == "nav" then
+		local rail, tab, entry = string.match(v, "^(%d+)\n([%w%-]*)\n(.+)$")
+		if rail and listedEntry(readShell().shell, entry) then
+			pcall(tern.kv.set, "dashboard", { entry = entry, tab = tab, rail = math.clamp(tonumber(rail) :: number, RAIL_MIN, RAIL_MAX) })
+		end
+		return
+	end
+	local at, rest = string.match(v, "^(%d+)(.*)$")
+	if (ev.ev ~= "open" and ev.ev ~= "retry") or not at then
+		return
+	end
+	if tonumber(at) ~= rev then
+		cx:toast("info", "That changed before your click", "The dashboard preview shows what Roundhouse lists now")
+		return
+	end
+	if ev.ev == "retry" then
+		local r = readShell()
+		dashSync(r)
+		if r.state ~= "live" or r.shell.head.error then
+			for _, p in cx.session:panes() do
+				if p.block == BLOCK then
+					pcall(cx.session.event, cx.session, p.pane, { ev = "action", act = "retry" })
+					return
+				end
+			end
+			cx:toast("info", "Roundhouse's dashboard isn't open", "Open it to start Roundhouse's watcher again")
+		end
+		return
+	end
+	local kind, value = string.match(rest, "^\n(%S+)\n(.*)$")
+	if kind and openDash(cx, kind, value) then
+		closeDash()
+	end
+end
+
+-- Roundhouse: Dashboard preview mounts the preview in a modal over the window (or takes it down); only while
+-- ROUNDHOUSE_PREVIEW=1.
+tern.command({
+	id = "dashboard",
+	title = "Roundhouse: Dashboard preview",
+	icon = "repeat",
+	available = function()
+		return PREVIEW
+	end,
+	run = function(_cx)
+		if not PREVIEW then
+			return
+		elseif dashMounted then
+			closeDash()
+		else
+			openDashboard()
+		end
+	end,
+})
+
 -- The entries' events: { ev = "open", value = "<kind> <value>" } from the sidebar and the popover (open says what each
--- does), and { ev = "toggle" } from the indicator: the popover, mounted with the summary as it is now or ended with
--- focus back where it was.
+-- does), { ev = "toggle" } from the indicator: the popover, mounted with the summary as it is now or ended with
+-- focus back where it was; and the preview's (dashEvent).
 function onEvent(from: string, ev: any, cx: WindowCx)
+	if from == DASH then
+		dashEvent(ev, cx)
+		return
+	end
 	if from == IND and ev.ev == "toggle" then
 		if popMounted then
 			closePopover(cx, true)

@@ -761,7 +761,7 @@ test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, st
 	expect(list.problems).toEqual([]);
 	const p = list.plugins.find((x) => x.id === "roundhouse-sidebar");
 	expect([p.status, p.window, p.blocks]).toEqual(["ready", true, []]);
-	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["indicator", []], ["overview", []], ["sidebar", []]]);
+	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["dashboard", []], ["indicator", []], ["overview", []], ["sidebar", []]]);
 	const a = await project("sidealpha");
 	owner(a, 2);
 	board(a, {});
@@ -860,4 +860,73 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 	ctl("key", "Escape"); // Cancel: nothing stops
 	await until("the modal gone", () => !modal(), 5_000);
 	expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // the loop's still there
+}, 120_000);
+
+// The dashboard preview (sidebar/, the `dashboard` entry in overlay.modal; test/luau/cases-dashboard.luau runs it on the fake
+// SDK) in a real Tern, on the model roundhouse's host half writes (shell.json): at an ordinary width its rail beside the
+// Overview, a card's head opening the project's page with its tabs; at a narrow one the head's jump menu in the rail's
+// place; each with its controls whole inside the preview and the preview inside the window (a shot each), and Escape
+// dismissing it.
+test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and dismisses on Escape", async () => {
+	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
+	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
+	expect(list.problems).toEqual([]);
+	expect(list.plugins.find((x) => x.id === "roundhouse-sidebar").ui_entries.find((e) => e.name === "dashboard").capabilities).toEqual([]);
+	const a = await project("dashalpha");
+	owner(a, 2);
+	board(a, {});
+	running(a, { runId: "d1", id: "d1", title: "Dashboard at work on a title far too long for a narrow card to show whole", tab: "999" });
+	const at = new Date().toISOString();
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { dq: { short_id: "dq", title: "Name the shell", status: "open", labels: [], created_at: at,
+		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, comments: [{ author: "generator", body: "Decision: left or right?", created_at: at }] } } }));
+	setProjects(a.dir);
+	onEnd(() => { try { ctl("close"); } catch {} setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	ctl("plugins", "fixtures");
+	const mount = () => ctl("tree", "[data-plugin='roundhouse-sidebar'][data-ui='dashboard']").nodes[0] ?? null;
+	const nodes = (sel) => ctl("tree", `[data-ui='dashboard'] ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const toggle = () => ctl("plugins", "run", "plugin.roundhouse-sidebar.dashboard");
+	onEnd(() => { if (mount()) toggle(); });
+	const seen = [];
+	for (const [width, size] of [["ordinary", WIDTHS.ordinary], ["narrow", ["620", "800"]]]) {
+		ctl("resize", ...size);
+		ctl("wait", "300");
+		toggle();
+		await until(`the preview at the ${width} width with the project and the question`, () => {
+			const t = nodes(":is(.rhd-card-top, .rhs-go, .rhd-entry)").map((n) => n.text).join(" ");
+			return t.includes("dashalpha") && t.includes("1 needs you") && t.includes("Dashboard at work");
+		}, 20_000, { why: () => `; the preview: ${JSON.stringify(mount())}` });
+		ctl("wait", "400");
+		const box = nodes(".rhd")[0], view = [0, 0, Number(size[0]), Number(size[1])];
+		if (!inside(box.rect, view)) seen.push(`${width}: the preview at ${box.rect} outside the window ${view}`);
+		const wide = width === "ordinary";
+		if ((nodes(".rhd-entry").length >= 3) !== wide) seen.push(`${width}: ${nodes(".rhd-entry").length} rail entries drawn`);
+		if ((nodes(".rhd-jump").length === 1) === wide) seen.push(`${width}: the jump menu ${wide ? "drawn" : "missing"}`);
+		const whole = () => {
+			const b = nodes(".rhd")[0].rect;
+			for (const n of nodes(":is(.rhd-button, .rhd-jump, .rhd-entry, .rhd-tab, .rhd-card-top, .rhd-tile, .rhs-go)")) if (!inside(n.rect, b)) seen.push(`${width}: ${n.text} at ${n.rect} outside the preview ${b}`);
+		};
+		whole();
+		shot(`dashboard-${width}`);
+		ctl("click", "[data-ui='dashboard'] .rhd-card-top");
+		await until(`the project's page at the ${width} width`, () => nodes(".rhd-tab").length === 5, 10_000, { why: () => `; the preview: ${JSON.stringify(mount())}` });
+		ctl("wait", "300");
+		whole();
+		shot(`dashboard-${width}-project`);
+		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
+		await until(`its Needs you tab at the ${width} width`, () => (nodes(".rhd-tab-body")[0]?.text ?? "").includes("Name the shell"), 10_000);
+		shot(`dashboard-${width}-needs`);
+		ctl("a11y", "focus", ".rhd-tab"); // Tern dismisses a modal mount on Escape while focus is in it
+		ctl("key", "Escape");
+		await until(`Escape dismissed the preview at the ${width} width`, () => mount() === null, 10_000);
+		toggle(); // reopened on the kept project page and tab, then back to the Overview for the next width
+		await until("the kept page", () => nodes(".rhd-tab").length === 5 && nodes(".rhd-tab[aria-selected='true']")[0]?.text.startsWith("Needs you"), 10_000);
+		if (wide) {
+			ctl("click", "[data-ui='dashboard'] .rhd-entry");
+			await until("the Overview again", () => nodes(".rhd-card-top").length === 1, 10_000);
+		}
+		toggle();
+		await until("closed", () => mount() === null, 10_000);
+	}
+	expect(seen).toEqual([]);
 }, 120_000);

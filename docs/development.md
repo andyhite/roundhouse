@@ -47,6 +47,43 @@ What 0.9.55's named UI entries (`[ui.<name>]`, `tern docs reference/manifest`) m
 - Each entry declares its own `capabilities`; none is granted until the user turns it on in Preferences › Plugins for that `<plugin>/<entry>`, and writes act only inside a click, key press or submit. Declare only what the entry reads, per entry.
 - An entry's `styles` are compiled into an `@scope` on its mounts (`tern plugin list --json` shows them). In `tern serve` 0.9.55 a window mount gets no entry styles (the package's `styles` reach it); the smoke test checks the compiled scope, not the drawn weight.
 
+### The dashboard preview and its cutover
+
+The native dashboard shell is previewed as the sidebar package's `[ui.dashboard]` entry (`sidebar/dashboard.luau`, styled by `sidebar/dashboard.css`), because a `[ui.<name>]` entry in roundhouse's own package would move the `loops` block onto a UI entry before it can draw there. Its window half (`sidebar/window.luau`) offers **Roundhouse: Dashboard preview** only while `ROUNDHOUSE_PREVIEW=1` (the smoke harness, `test/tern-harness.js`, sets it), and mounts it in `overlay.modal`; without it nothing changes for a user, and `roundhouse.loops` stays the dashboard.
+
+- **Where its parts live.** What it shows is decided in `src/` (towerView's `shell`, `shellOf` in `src/tower-view.js`). The host half's one watcher writes it as `shell.json` beside `sidebar.json` on every answer, outage and backstop (`host/watcher.luau`): no other watcher or process. The window half reads it on the sidebar's one 2 s timer only while the preview is mounted, hands it over only when it changed, under a `rev` that counts the models handed, and keeps the navigation (entry, tab, rail share) in its kv `dashboard`. The entry draws with `tern.kit`'s keyed view and sends data only: `nav`, `open` and `retry`, which the window half checks (a stale `rev`, a target the file no longer lists, a nav naming nothing listed) before doing what the sidebar's own presses do. It asks for no capability and offers no cross-project action.
+- **Bounds.** The entry with its modules stays within Tern's 256 KiB per entry; the package's sheets within 256 KiB. The model is at most `SHELL_ROWS` (30) projects and Needs you items, `SHELL_SESSIONS` (8) sessions per project and 120 characters per text (ids and dirs whole), then cut from the end to `SHELL_BYTES` (64 KiB of JSON), each left-out row counted in `more`; the window half reads at most `SHELL_READ` (256 KiB), room for that model whatever escapes the host's encoder writes, and a bigger file reads as not connected. `test/dashboard.test.js` holds both to a large answer (45 projects of 10 sessions with long many-byte titles, 60 questions); `test/luau/cases-dashboard.luau` draws it.
+- **Tests.** The Luau cases (`test/luau/cases-dashboard.luau`) cover mount, update, unmount, the kept navigation (one window and two sharing kv), the narrow jump menu, the rail's divider, keys, stale and malformed events, Retry and the offline, stale, failing and empty states; the smoke test mounts it at an ordinary and a narrow width (`TERN_SHOTS` keeps `dashboard-*.png`).
+
+Parity checklist for the cutover (the `loops` block onto a UI entry, the preview's shell becoming its `model`): each item is what the block does today (`host.luau`'s header and `window.luau`), and the preview's state.
+
+| Surface, shortcut or workflow | Today (`roundhouse.loops`) | Preview |
+| --- | --- | --- |
+| Rail: Overview, Needs you with count, each project with busy/slots · state, needs count and tone | yes | yes |
+| Rail's resizable divider; dropdown in a narrow block | `cx.cols` below `RAIL_COLS` | kit split; jump menu below 640 px (container query) |
+| Rail's Add project and Settings | yes | no (f7s4) |
+| Rail keys: Esc gives the rail the keys, ↑/↓ show the entry before or after, ↵/→/Esc give them back | yes | ↑/↓/Home/End move focus, ↵/Space open |
+| Overview head: meta, freshness, Restart all / Start all / Stop all, Add project, update notice | yes | meta and freshness; all-actions and update notice no (3f9v) |
+| Overview stats strip and project cards (state, needs, slot meter, main, queue, check, sessions) | yes | yes, read-only |
+| Card menus, Start panel, Slots stepper, Pause/Resume/Restart/Stop (modal), `p`/`s` | yes | no (3f9v) |
+| Needs you inbox: filters, questions with options, replies (⌘↵), proposals (Approve/Reject), Unblock/Walk me through/Plan, divider (⌥←/⌥→) | yes | list only; a press opens the item (kxtg) |
+| Project page head: name, badge, path, sync state, Sync now, its buttons | yes | name, badge, path, tiles; Sync now and buttons no (f7s4, 3f9v) |
+| Project tabs: Sessions, Needs you, Issues, Board, Feed; Tab/⇧Tab, [ and ] | yes | all five with counts; Sessions and Needs you drawn, the rest open the dashboard; ←/→, [ and ] |
+| Sessions cards, idle slots, waits, blocked runs, held line, Recent with pager (←/→) | yes | running sessions only (c4tt) |
+| Session sheet: facts, lifecycle, tool steps, Evidence (`e`), Show tab (↵), Stop session, diagnostic report, answer field | yes | a press shows its tab, else the dashboard (c4tt) |
+| Issues tree: filter (`/`), sort, status, closed window, folding (←/→, double-click), issue sheet, labels, comments, Open issue (`i`) | yes | no (83qf) |
+| Board columns, card sheet, ↑/↓ and ←/→ | yes | no (83qf) |
+| Feed: filter, levels, heatmap, hourly bars, Show more | yes | no (egbh) |
+| Right-click row menus (menuKeys) | yes | no |
+| Dock: loops, needs, main failing, spend, updated; `?` keys hint | yes | segments yes; `?` no |
+| Retry (`r`) on the error card; outage drawn stale | yes | Retry on offline/stale/failing (hands an open block its retry); stale and error banners |
+| Empty and skeleton states, each view's empty line | yes | offline, empty, Nothing needs you, Nothing is running |
+| Saved selection, mode, view and drafts across reload and restart (`save`) | yes | entry, tab and rail share in kv, checked against the list |
+| `cx:status`, toasts for notices and alerts | yes | no (stays the host half's) |
+| Palette: Open overview, Add project…, Settings, Go to project, Find…, Next waiting agent, Answer waiting agent…, the all-actions; `actions` kv for Show tab, Evidence, Open issue, Retry | yes | Dashboard preview only |
+| Block arguments (`project`, `item`, `issue`, `ctl`, `answer`, `all`) and `roundhouse://` focus/browse routes | yes | uses them through the block |
+| Lenses (`roundhouse next --queue`, `roundhouse waiting`) | yes | unchanged (not part of the dashboard) |
+
 The check takes no lock of its own: `roundhouse verify` queues it behind this repo's other checks, so run the full check that way; one file with `bun test/check.js test/cli.test.js` doesn't queue. Signals reach every runner. Bun's `--no-orphans` guard makes sure an early exit (including `--bail`) cannot leave temporary Tern or CLI processes running. Every git the tests start runs with `core.fsmonitor=false`, so no `git fsmonitor--daemon` outlives a test's temp repo.
 
 Tests that show something didn't happen wait on a positive signal, not a fixed sleep: `fx.rounds(name, n)` waits for n of the loop's rounds (an admission, a status read, a pause or window check; the loop logs them to `$ROUNDHOUSE_ROUNDS`).

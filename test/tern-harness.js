@@ -60,6 +60,8 @@ const env = {
 	// roundhouse tower's per-read deadlines (3 s for `status --json`) ×10: the check's workers run beside this Tern, and
 	// a healthy read that runs late would show the repo stale (as tower.test.js does)
 	ROUNDHOUSE_DEADLINE_SCALE: "10",
+	// the sidebar package's dashboard preview (sidebar/window.luau offers it only with this): exercised here alone
+	ROUNDHOUSE_PREVIEW: "1",
 };
 const control = join(tmp, "ctl.sock");
 let daemon, serve;
