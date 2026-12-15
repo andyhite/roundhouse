@@ -91,6 +91,26 @@ case("a reload brings back the page, its selection and its draft (with its caret
 	eq(#m2.sent, 0, "the mount sent nothing")
 end, SIDEBAR)
 
+-- The page modules load only when a page draws them (dashboard.luau's lazy): what's kept for a page not shown yet is
+-- written back unchanged by every event, and comes back once that page opens.
+case("a draft kept for a page not shown survives the events before it opens, and comes back there", function(w)
+	local m = scene(w)
+	m.click("shell/body/rail/needs")
+	m.click("shell/body/page/inbox/body/list/g %2Fr%2Fbeta/" .. (string.gsub(BQ1, "/", "%%2F")))
+	m.type(first(m, REPLY, "textarea"), "Call it parse")
+	local d = decode(w.store.dashboard)
+	d.entry = "overview" -- the next mount opens on the Overview, Needs you's draft only kept
+	local w2 = fake.world(fake.sources.packages[SIDEBAR])
+	local m2 = scene(w2, { store = { dashboard = encode(d) } })
+	eq(m2.node("shell/body/rail/overview").attrs["aria-current"], "page", "on the Overview")
+	m2.click("shell/body/rail/%2Fr%2Falpha") -- events on other pages write what's kept again
+	m2.click("shell/body/rail/overview")
+	eq(kept(w2).needs.drafts[BQ1].text, "Call it parse", "still kept after them")
+	m2.click("shell/body/rail/needs")
+	eq(m2.node(first(m2, REPLY, "textarea")).value, "Call it parse", "its draft back in its field")
+	eq(#w2.events, 0, "nothing handed to the dashboard")
+end, SIDEBAR)
+
 case("a draft whose answer went isn't kept: the next mount's field is empty and nothing is sent again", function(w)
 	local m = scene(w)
 	m.click("shell/body/rail/needs")

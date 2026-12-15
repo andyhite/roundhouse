@@ -148,7 +148,11 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	local m = scene(w, "dash")
 	m.click("shell/body/rail/needs")
 	has(m.text(), "Reading what needs you…", "Needs you's native inbox, before its file is written")
-	same(decode(w.store.dashboard), { entry = "needs", tab = "sessions", rail = 2400 }, "kept")
+	local function navOf(): any
+		local d = decode(w.store.dashboard)
+		return { entry = d.entry, tab = d.tab, rail = d.rail }
+	end
+	same(navOf(), { entry = "needs", tab = "sessions", rail = 2400 }, "kept")
 	m.click("shell/body/rail/%2Fr%2Falpha")
 	same(rail(m)[3], "alpha 1 2/2 · running *", "alpha current")
 	has(m.text(), "alpha running /r/alpha Pause Stop… Slots… Move up Move down Settings Remove… Slots 2 / 2 2 generators", "its head, controls, management and tiles")
@@ -159,7 +163,7 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	lacks(textOf(m.node("shell/body/page/tab")), "q1", "not beta's")
 	m.click("shell/body/page/tabs/issues")
 	has(textOf(m.node("shell/body/page/tab")), "Reading the issues…", "the native Issues tab, before its file is written")
-	same(decode(w.store.dashboard), { entry = ALPHA, tab = "issues", rail = 2400 }, "kept")
+	same(navOf(), { entry = ALPHA, tab = "issues", rail = 2400 }, "kept")
 	w.commands.dashboard.run(w.cx)
 	w.commands.dashboard.run(w.cx)
 	local m2 = w.mounts[DASH]

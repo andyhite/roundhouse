@@ -47,14 +47,61 @@
 -- forms.luau's (its header says what they send: proj and pref, JSON a form's request, which window.luau checks against
 -- the file as it is now rather than the rev).
 local kit = tern.kit
-local Issues = require("issues")
-local Board = require("board")
-local Sessions = require("sessions")
-local Feed = require("feed")
-local Needs = require("needs")
 local forms = require("forms")
-local IssueSheet = require("issue-sheet")
-local SessionSheet = require("session-sheet")
+
+-- The page modules load on first use, not with the entry: Tern loads a UI entry and every module it requires under one
+-- 50 ms budget, and with them all this bundle went past it under load (the mount then fails with "error converting Lua
+-- nil to table"). Each is a stand-in with the members this file calls (the bundle has no setmetatable): until its module
+-- loads, what restore hands it is held and given back by saved, reset drops that, and reveal has nothing to reveal;
+-- loading one first loads the modules it requires (deps), so a restore reaches the copy they use.
+local function lazy(name: string, members: { string }, deps: { any }?): any
+	local m: any = nil
+	local held: any = nil
+	local proxy: any = {}
+	function proxy.load(): any
+		if not m then
+			for _, d in deps or {} do
+				d.load()
+			end
+			m = require(name)
+			if held ~= nil then
+				m.restore(held)
+				held = nil
+			end
+		end
+		return m
+	end
+	local idle = {
+		saved = function(): any
+			return held
+		end,
+		restore = function(t: any)
+			held = t
+		end,
+		reset = function()
+			held = nil
+		end,
+		reveal = function(): any
+			return nil
+		end,
+	}
+	for _, k in members do
+		proxy[k] = function(...): any
+			if m == nil and idle[k] then
+				return idle[k](...)
+			end
+			return proxy.load()[k](...)
+		end
+	end
+	return proxy
+end
+local IssueSheet = lazy("issue-sheet", { "saved", "restore" })
+local SessionSheet = lazy("session-sheet", { "saved", "restore" })
+local Issues = lazy("issues", { "draw", "ui", "saved", "restore" }, { IssueSheet })
+local Board = lazy("board", { "draw", "reveal", "reset" }, { Issues, IssueSheet })
+local Sessions = lazy("sessions", { "draw", "ui", "saved", "restore", "reset" }, { SessionSheet })
+local Feed = lazy("feed", { "draw", "saved", "restore", "reset" })
+local Needs = lazy("needs", { "draw", "ui", "saved", "restore", "reset" })
 
 local view = kit.view()
 local model: any = nil

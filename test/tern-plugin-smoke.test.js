@@ -1248,7 +1248,7 @@ test("the dashboard preview takes the entry points: roundhouse's palette and the
 	toggle();
 	await until("closed", () => mount() === null, 10_000);
 	toggle();
-	await until("the draft back in its field", () => (nodes(".rhn-item textarea")[0]?.value ?? nodes(".rhn-item textarea")[0]?.text ?? "").includes("Left-then-right"), 20_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item textarea")[0])}` });
+	await until("the draft back in its field", () => (nodes(".rhn-item textarea")[0]?.value ?? nodes(".rhn-item textarea")[0]?.text ?? "").includes("Left-then-right"), 20_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item textarea")[0])}${why()}` });
 	const dark = ctl("state").theme_dark;
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	await until("the Overview", () => where().startsWith("Overview"), 10_000, { why });
