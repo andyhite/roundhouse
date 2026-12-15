@@ -6,7 +6,7 @@ import { acquireLock, appendOnce, askModel, atomicWrite, bashRefusal, budgetSumm
 import { ago, appendFeed, applyClears, checksProblem, committedChecks, excludeFromGit, guardedPath, inLine, intakeOutcome, loadConfig as loadConfigRaw, localTime, lockState, makeTernView, mins, ompSessionsDir, outcomeOf, parseNext, pathWithin, pendingClears, pidAlive, readFeed, readIntake, reportedText, requestClear, retryLabel, sessionAlert, stateDir, tabName, TERN_EVENTS, usageLimitOf, usageResetAt, userConfigFile, verifyDir, verifyHeld, verifyHolder, verifyState } from "../src/core.js";
 import { towerView } from "../src/tower-view.js";
 import { BOARD, checkTimes, dur, inhibitorCommand } from "../src/core.js";
-import { issueTree, issueView, missingParents, selection, toastOf } from "../src/tower-view.js";
+import { FIND_ROWS, findOf, issueTree, issueView, missingParents, selection, toastOf } from "../src/tower-view.js";
 import { concurrent as test, exitOf, patient, scratchDir, slack, until } from "./loop-fixture.js";
 import { git, gitEnv } from "./git.js";
 import { kataCall } from "./fake-loop-kata.js";
@@ -1291,6 +1291,20 @@ describe("loadConfig", () => {
 		const child = { short_id: "kid", qualified_id: "p#kid", title: "kid", status: "open", labels: [], parent: { short_id: "far", project: "other", qualified_id: "other#far", status: "closed" } };
 		expect(missingParents([child], [], NOW, 3)).toEqual([]);
 		expect(issueTree([child], [], { ready: [], notReady: [] }, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["kid", 0]]);
+	});
+	test("findOf lists held issues in --queue's notReady order with why, not the tree's; caps each text; counts sessions toward its row bound", () => {
+		const NOW = 1_800_000_000_000;
+		const issue = (id, priority) => ({ short_id: id, title: id, status: "open", priority, labels: [], created_at: "2026-01-01T00:00:00Z", child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" } });
+		// the tree orders siblings by priority (b before a); notReady's order (a, then b) is the one Find… keeps
+		const rows = issueTree([issue("a", 3), issue("b", 1), issue("c", 2)], [], { ready: [{ id: "c" }], notReady: [{ id: "a", why: "someday" }, { id: "b", why: "blocked by c" }] }, NOW);
+		expect(rows.map((r) => [r.id, r.queue, r.held ?? null])).toEqual([["b", null, { at: 2, why: "blocked by c" }], ["c", 1, null], ["a", null, { at: 1, why: "someday" }]]);
+		const long = "x".repeat(200);
+		const found = findOf([{ dir: "/r/p", name: "p", detail: "1/2", sessions: [{ id: "run 1", issue: "s1", title: long, role: "generator", state: "working", pane: 7 }], issues: rows }]);
+		expect(found.map((r) => `${r.kind} ${r.label.slice(0, 8)} | ${r.detail}`)).toEqual(["project p | 1/2", `session s1 xxxxx | p · generator · working`, "issue c c | p · #1 in queue", "issue a a | p · held: someday", "issue b b | p · held: blocked by c"]);
+		expect([found[1].label.length, found[1].label.endsWith("…")]).toEqual([120, true]);
+		const many = Array.from({ length: FIND_ROWS }, (_, n) => ({ id: `run ${n}`, issue: `s${n}`, title: "t", role: null, state: "working", pane: n }));
+		const capped = findOf([{ dir: "/r/p", name: "p", detail: "", sessions: many, issues: rows }]);
+		expect([capped.length, capped.at(-1)]).toEqual([FIND_ROWS + 2, { id: "more /r/p", kind: "more", dir: "/r/p", project: "p", label: "3 more in p", detail: "opens its Issues tab" }]);
 	});
 	test("authors is a list of kata actors, from the project or the user config; other shapes are refused", () => {
 		expect(loadConfig(at({ check: "x", authors: ["review-loop"] })).authors).toEqual(["review-loop"]);

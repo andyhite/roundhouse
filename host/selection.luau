@@ -766,6 +766,32 @@ function H.openProject(state: any, cx: BlockCx, path: string)
 	cx:render()
 end
 
+-- Opens the Issues tab of the project path is in (projectOf) with issue id selected (Issues.go: its ancestors opened, the
+-- controls widened when they'd hide it): window.luau's Roundhouse: Find… and its lenses' rows (roundhouse://issue).
+-- No id: the tab alone (Find…'s more row). A path in no listed project, or an id its Issues tab no longer lists (closed
+-- long ago, deleted), says so. Before the first answer it waits for it (pendingIssue, publish).
+function H.showIssue(state: any, cx: BlockCx, path: string, id: string?)
+	if not state.data then
+		state.pendingIssue = { path = path, id = id }
+		return
+	end
+	local dir = projectOf(state, path)
+	if not dir then
+		cx:toast("info", "No Roundhouse project here", path)
+	else
+		enter(state, dir)
+		switch(state, "issues")
+		local row = id and `issue {dir} {id}`
+		if row and Issues.row(state, row) then
+			Issues.go(state, row)
+			state.railFocus = false
+		elseif id then
+			cx:toast("info", "That issue is no longer listed", id)
+		end
+	end
+	cx:render()
+end
+
 -- Selects item id, an id the sidebar package names (towerView's sidebar: a Needs you row's, else a running session's
 -- Sessions row): Needs you with that row selected, else its project's Sessions with it selected. Before the first answer
 -- it waits for it (pendingItem, publish); one the answer no longer lists says so and leaves the page as it was.

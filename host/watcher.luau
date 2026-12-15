@@ -41,7 +41,7 @@ local function beat()
 	end
 end
 local function writeTower(data: any)
-	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly }
+	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly, find = data.find }
 	local text = tern.json.encode(tower)
 	local ok, held = pcall(tern.kv.get, "tower")
 	if not ok or tern.json.encode(held) ~= text then
@@ -154,6 +154,11 @@ local function publish(at: number)
 					local id = state.pendingItem
 					state.pendingItem = nil
 					H.openItem(state, cx, id)
+				end
+				if state.pendingIssue then -- opened with an issue (window.luau's Find… or a lens row)
+					local want = state.pendingIssue
+					state.pendingIssue = nil
+					H.showIssue(state, cx, want.path, want.id)
 				end
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)

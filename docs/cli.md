@@ -111,7 +111,7 @@ A failure on one file is reported and the rest carry on; the exit is 1 when any 
 
 ### `roundhouse waiting`
 
-JSON list of the issues waiting on you, each with its latest question (`question`; a loop escalation after it as `reason`) and, when the session left it in the fixed shape, `ask` (`decision`, `options` of `{answer, consequence}`, `recommended`, `why`, `context`; else `null`), and of the issues with a proposed change to `AGENTS.md`, `.roundhouse.json` or `.omp` to approve, each with a `proposal`: `files`, `diff` (the patch's first 1500 lines or 64 KiB, cut at a line), `branch`, `by`, `at`, `commit` (the handoff's), `digest` (the whole patch's sha256, `null` when the stored file holds no patch text), `path` (the stored file), `bytes` and `lines` (the whole patch's), `truncated` (`diff` is not all of it) and `stats` (`path`, `from`, `status` of `modified`, `added`, `deleted` or `renamed`, `binary`, `adds`, `dels` for every file of the patch, cut or not). A tracker ticket's mirror (labelled `source`) carries `source`, its ticket key.
+JSON list of the issues waiting on you, each with its latest question (`question`; a loop escalation after it as `reason`) and, when the session left it in the fixed shape, `ask` (`decision`, `options` of `{answer, consequence}`, `recommended`, `why`, `context`; else `null`), and of the issues with a proposed change to `AGENTS.md`, `.roundhouse.json` or `.omp` to approve, each with a `proposal`: `files`, `diff` (the patch's first 1500 lines or 64 KiB, cut at a line), `branch`, `by`, `at`, `commit` (the handoff's), `digest` (the whole patch's sha256, `null` when the stored file holds no patch text), `path` (the stored file), `bytes` and `lines` (the whole patch's), `truncated` (`diff` is not all of it) and `stats` (`path`, `from`, `status` of `modified`, `added`, `deleted` or `renamed`, `binary`, `adds`, `dels` for every file of the patch, cut or not). A tracker ticket's mirror (labelled `source`) carries `source`, its ticket key. In a Tern terminal the plugin draws it as a table whose rows open each issue in the block ([Command lenses](block.md#command-lenses)).
 
 ### `roundhouse unblock`
 
@@ -207,7 +207,7 @@ Issues intake hasn't marked yet (`triage`) are skipped. A claim takes a `ready` 
 
 `--exclude` skips an issue (repeatable: the ones other sessions already work); `--released` picks as if that issue's claim were already given back (repeatable: what `--dry-run` does for a dead loop's claims); `--only` asks about that one issue.
 
-`--queue` prints every pick in that order instead, as JSON (`ready`: role, id, title, priority; `notReady`: the open issues not picked yet, with why), claiming nothing: what the loop writes into its status for the Overview's Queue column; the block's Issues tab numbers its picks the same way.
+`--queue` prints every pick in that order instead, as JSON (`ready`: role, id, title, priority; `notReady`: the open issues not picked yet, with why), claiming nothing: what the loop writes into its status for the Overview's Queue column; the block's Issues tab numbers its picks the same way. In a Tern terminal, `roundhouse next --queue` alone is drawn as a table whose rows open each issue in the block ([Command lenses](block.md#command-lenses)).
 
 `--role` and `--run` shape a claim, so they need `--claim`; with `--queue` they, or `--claim`, are a usage error (exit 2).
 

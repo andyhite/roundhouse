@@ -192,6 +192,11 @@ tern.block.define("loops", {
 		if not saved and type(args) == "table" and args[1] == "item" and type(args[2]) == "string" then
 			state.pendingItem = args[2]
 		end
+		-- window.luau's Find… or a lens row ({ "issue", path, id? }): that project's Issues tab, the issue selected, once an
+		-- answer is in (publish)
+		if not saved and type(args) == "table" and args[1] == "issue" and type(args[2]) == "string" then
+			state.pendingIssue = { path = args[2], id = if type(args[3]) == "string" then args[3] else nil }
+		end
 		return state
 	end,
 	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
@@ -712,6 +717,12 @@ tern.block.define("loops", {
 			H.openProject(state, cx, ev.value) -- window.luau's Go to project, in a block open already
 		elseif ev.ev == "action" and ev.act == "item" and type(ev.value) == "string" then
 			H.openItem(state, cx, ev.value) -- the sidebar package's item, in a block open already
+		elseif ev.ev == "action" and ev.act == "issue" and type(ev.value) == "string" then
+			-- window.luau's Find… or a lens row, in a block open already: { path, id? } as JSON
+			local ok, want = pcall(tern.json.decode, ev.value)
+			if ok and type(want) == "table" and type(want.path) == "string" then
+				H.showIssue(state, cx, want.path, if type(want.id) == "string" then want.id else nil)
+			end
 		elseif ev.ev == "action" and ev.act == "add" then
 			addProject(state, cx) -- window.luau's Add project…, in a block open already
 		elseif ev.ev == "action" and ev.act == "send" and type(ev.value) == "string" then

@@ -706,6 +706,7 @@ function M.world(sources: any)
 		children = {}, -- every tern.process.spawn child
 		handlers = {} :: { [string]: { (...any) -> ...any } },
 		blockDefs = {},
+		lensDefs = {}, -- every tern.lens.define, by id
 		commands = {},
 		exports = {},
 		toasts = {},
@@ -1155,6 +1156,9 @@ function M.world(sources: any)
 		table = function(cols: any, rows: any, opts: any?)
 			return node("table", with(opts, { cols = cols, rows = rows }))
 		end,
+		overflow = function(hidden: number)
+			return node("overflow", { hidden = hidden })
+		end,
 		-- a plain HTML element (Tern's `el` kind: its tag among its props), as tern.ui.el builds it
 		el = function(tag: string, props: any?, children: any?)
 			return node("el", with(props, { tag = tag }), children)
@@ -1405,6 +1409,11 @@ function M.world(sources: any)
 				w.blockDefs[id] = def
 			end,
 		}, "tern.block"),
+		lens = strict({
+			define = function(id: string, def: any)
+				w.lensDefs[id] = def
+			end,
+		}, "tern.lens"),
 		ui = ui,
 		command = function(def: any)
 			w.commands[def.id] = def

@@ -46,10 +46,14 @@
 --   the view (the view's dock, towerView's bar) shows the loops' live status, and its ? the keys that act on the selection (towerView's keys);
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, in pane order, which Next waiting agent picks from: towerView's own),
---   `status` (each running loop's repo and worktree dirs, with its status-line segments) and `carly`
---   (towerView's context line and loops export for Carly), set only when kv holds something else.
+--   `status` (each running loop's repo and worktree dirs, with its status-line segments), `carly`
+--   (towerView's context line and loops export for Carly) and `find` (what window.luau's Find… picks from), set only
+--   when kv holds something else.
 -- - sidebar.json in this plugin's data folder: towerView's bounded `sidebar` summary, with when it was written, on every
 --   answer and outage and again each backstop, for the roundhouse-sidebar package (sidebar/; host/watcher.luau).
+-- - the command lenses for `roundhouse next --queue` and `roundhouse waiting` (host/lens.luau), whose rows open an issue
+--   through roundhouse://issue, as Find… does: the block's `issue` action (or its init args { "issue", path, id })
+--   opens that project's Issues tab with the issue selected (H.showIssue).
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
 -- What to show, in what order, what each row's actions act on, which row ↑/↓ and the loop keys reach, which button is
 -- primary and what deserves a toast are decided there (towerView's select and toast), where `bun test` covers it. A
@@ -165,4 +169,5 @@ require("./host/selection")
 require("./host/views")
 require("./host/issues")
 require("./host/settings")
+require("./host/lens")
 require("./host/block")

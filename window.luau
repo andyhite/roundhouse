@@ -9,6 +9,8 @@
 --   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one after the focused pane in kv `tower`'s waiting), cycling through the waiting ones;
 --   and, only while the focused pane is a Roundhouse block whose selection they act on, Show tab, Evidence, Open issue
 --   and Retry: that block's own buttons' actions (see ACTIONS below);
+-- - Roundhouse: Find… (ctrl+alt+shift+f): a picker over every listed project, its running sessions, its queued issues
+--   and the issues its loop holds back (see the command);
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
@@ -22,6 +24,8 @@
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
 --   - roundhouse://browse/<url>: opens <url> (kata's web UI on an issue) in a browser block beside the block (browser
 --     automation is window-only).
+--   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (host/lens.luau); opens the block on
+--     the Issues tab of the project <dir> is in, issue <id> selected, as Find… does.
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project and Set up ask inside the block (an overlay in its layer): no route here.
@@ -261,6 +265,62 @@ tern.command({
 	end,
 })
 
+-- Opens the block on the Issues tab of the project path is in, issue id selected (none: the tab alone); the block says so
+-- when it no longer lists it.
+local function openIssue(cx: WindowCx, path: string, id: string?)
+	local args = if id then { "issue", path, id } else { "issue", path }
+	toBlock(cx, { ev = "action", act = "issue", value = tern.json.encode({ path = path, id = id }) }, args)
+end
+
+-- Roundhouse: Find…: a picker over towerView's find (kv `tower`, as host.luau last left it): each listed project, its
+-- running sessions, its queue's picks in pick order and the issues it holds back with why, grouped by project, each
+-- row's detail leading with it (one id in two projects is two rows). Typing filters on a row's label: a project's
+-- name, an issue's or a session's id and title. The choice is looked up again in kv `tower` as it is then: a row gone
+-- since says so; a session shows its own tab (closed since: says so); a project opens its page, an issue its project's
+-- Issues tab with it selected, a more row that tab alone. Nothing listed: a toast, no empty picker. Dismissed: nothing.
+local function findRows(): { any }
+	return (get("tower") or {}).find or {}
+end
+
+tern.command({
+	id = "find",
+	title = "Roundhouse: Find…",
+	icon = "repeat",
+	keys = { "ctrl+alt+shift+f" },
+	run = function(cx)
+		local items: { PickItem } = {}
+		for _, r in findRows() do
+			table.insert(items, { label = r.label, detail = r.detail, group = r.project, key = r.id })
+		end
+		if #items == 0 then
+			cx:toast("info", "Nothing to find", "No Roundhouse project is listed yet")
+			return
+		end
+		cx:pick({ items = items, placeholder = "Find a project, issue or session…", icon = "repeat", action = "open" }):next(function(item, _, cx2)
+			if not item or not cx2 then
+				return
+			end
+			local r = nil
+			for _, x in findRows() do
+				if x.id == item.key then
+					r = x
+				end
+			end
+			if not r then
+				cx2:toast("info", "That's no longer listed", item.label)
+			elseif r.kind == "session" then
+				if not focus(cx2, r.pane) then
+					cx2:toast("error", "That session's tab is gone")
+				end
+			elseif r.kind == "project" then
+				toBlock(cx2, { ev = "action", act = "project", value = r.dir }, { "project", r.dir })
+			else
+				openIssue(cx2, r.dir, if r.kind == "issue" then r.issue else nil)
+			end
+		end)
+	end,
+})
+
 -- The loop sessions whose agent waits for input, by pane: { pane, project, issue, role, title, asked }, from the tower's
 -- answer (towerView's waiting): a waiting agent no loop session runs isn't one.
 local function waiting(): { any }
@@ -402,6 +462,16 @@ tern.route.link(function(req, cx)
 				cx2:toast("error", "Can't open kata's web UI", tostring(why))
 			end
 		end)
+		return { handled = true }
+	end
+	local dir, id = string.match(req.url, "^roundhouse://issue/([^/]+)/([^/]+)$")
+	if dir and id then
+		local function unescape(s: string): string
+			return (string.gsub(s, "%%(%x%x)", function(h: string): string
+				return string.char(tonumber(h, 16) :: number)
+			end))
+		end
+		openIssue(cx, unescape(dir), unescape(id))
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

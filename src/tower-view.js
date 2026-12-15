@@ -100,13 +100,15 @@ function problem(prefix, msg, dir, path = null) {
 // order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
 // one), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, parent (its
 // id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed
-// ({ at, reason } for a closed issue, else null) and queue (an open issue's place in the picks, 1 the next, else null) }.
+// ({ at, reason } for a closed issue, else null) and queue (an open issue's place in the picks, 1 the next, else null) },
+// and held ({ at: its place in --queue's notReady, why }) on an open issue the loop holds back.
 // Never a body or a comment.
 export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, context = []) {
 	const { all: listed, ctx } = treeIssues(open, closed, now, doneDays, context);
 	const aside = new Set(ctx), all = [...listed, ...ctx];
 	const key = issueKey, has = new Set(all.map(key));
 	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1]));
+	const held = new Map((queue.notReady ?? []).map((p, n) => [p.id, { at: n + 1, why: p.why }]));
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
 	const rows = [], reached = new Set();
@@ -119,7 +121,7 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, c
 			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
 			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, reason: i.closed_reason ?? null },
-			queue: isOpen ? pos.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}) });
+			queue: isOpen ? pos.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}), ...(isOpen && held.has(i.short_id) ? { held: held.get(i.short_id) } : {}) });
 		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1);
 	};
 	for (const i of kids.get(null) ?? []) add(i, 0);
@@ -421,6 +423,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   [{ kind: session | issue, issue, title, why (a session's: asks a question, wants approval, waiting in its tab, or its alert's), question (what it asked: only for a live ask, else null), role?, pane? }] }. why and
 //   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
 // - sidebar: the bounded summary the roundhouse-sidebar package draws (sidebarOf, below), which host.luau writes to a file.
+// - find: what the window's Roundhouse: Find… picks from (findOf, below), which host.luau hands over in kv tower.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
 const carlyCap = (s) => (!s ? null : s.length > CARLY_TEXT ? `${s.slice(0, CARLY_TEXT - 1)}…` : s);
@@ -545,8 +548,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	};
 	const unknown = [{ t: "unknown", s: "muted" }];
 	// each project's Issues tab (issueView), by dir: scoped's, apart from sections so the answer carries it once
-	const issueViews = {};
+	const issueViews = {}, issueLists = {};
 	const issuesOf = (repo, issues, error) => {
+		issueLists[repo.dir] = issues ?? [];
 		issueViews[repo.dir] = issueView(repo.dir, issues, error, (id) => {
 			const path = evidenceAt(repo, id);
 			return repo.evidence?.(id) ? { path, shown: homePath(path) } : null;
@@ -1127,13 +1131,41 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// Next waiting agent picks from it in this order. Tern's pane ids run to 1e13 and more: nothing here is sized by one.
 	const waiting = Object.entries(sessions).filter(([pane]) => agents[pane] === "waiting_input")
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, ...(wait[pane] ?? { input: "unknown", run: null, ask: null, dir: null }), asked: wait[pane]?.input === "ask" ? asked[pane] ?? "" : "" })).sort((a, b) => a.pane - b.pane);
+	// the window's Roundhouse: Find… list (findOf), handed over in kv tower
+	const find = findOf(sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, sessions: own(sideSessions, s.dir), issues: issueLists[s.dir] ?? [] })));
 	// the sidebar package's summary (sidebarOf): every list and text bounded, so the file host.luau writes stays small
 	const reasons = new Map([...needed.values()].map((n) => [n.row.id, n.reason]));
 	const sidebar = sidebarOf({ head, totals: { loops, busy, slots, needs: needN }, label: (dir) => labelOf(sections.find((s) => s.dir === dir)),
 		projects: sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length })),
 		sessions: sideSessions, needs: needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null })) });
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, find };
+}
+
+// What the window's Roundhouse: Find… picks from (towerView's find, kv tower's): every listed project in the block's
+// order (projects: { dir, name (its scope label), detail (its rail's), sessions (sideSessions'), issues (issueTree's rows) }),
+// each its project row, its running sessions with a tab, the loop's picks in pick order, then the open issues it holds
+// back in --queue's order with why. A row: { id, kind (project | session | issue | more), dir, project (its name: the
+// picker's group), label, detail, issue, pane (a session's tab) }. An issue row's id holds its project's dir and its
+// detail leads with the project's name, so one id in two projects is two rows told apart. Each project lists at most
+// FIND_ROWS sessions and issues, then a `more` row counting the rest (it opens the project's Issues tab); each text its
+// first FIND_TEXT characters.
+export const FIND_ROWS = 50;
+const FIND_TEXT = 120;
+export function findOf(projects) {
+	const cap = (s) => (s.length > FIND_TEXT ? `${s.slice(0, FIND_TEXT - 1)}…` : s);
+	return projects.flatMap(({ dir, name, detail, sessions, issues }) => {
+		const project = cap(name), open = issues.filter((i) => !i.context && i.state !== "closed");
+		const issueRow = (i, what) => ({ id: `issue ${dir} ${i.id}`, kind: "issue", dir, project, issue: i.id, label: cap(`${i.id} ${i.title ?? i.id}`), detail: cap(`${name} · ${what}`) });
+		const rows = [
+			...sessions.map((r) => ({ id: r.id, kind: "session", dir, project, issue: r.issue, pane: r.pane, label: cap(`${r.issue} ${r.title}`), detail: cap([name, r.role, r.state].filter(Boolean).join(" · ")) })),
+			...open.filter((i) => i.queue != null).sort((a, b) => a.queue - b.queue).map((i) => issueRow(i, `#${i.queue} in queue`)),
+			...open.filter((i) => i.held).sort((a, b) => a.held.at - b.held.at).map((i) => issueRow(i, `held: ${i.held.why}`)),
+		];
+		const more = rows.length - FIND_ROWS;
+		return [{ id: `project ${dir}`, kind: "project", dir, project, label: project, detail: cap(detail ?? "") }, ...rows.slice(0, FIND_ROWS),
+			...(more > 0 ? [{ id: `more ${dir}`, kind: "more", dir, project, label: `${more} more in ${project}`, detail: "opens its Issues tab" }] : [])];
+	});
 }
 
 // What the roundhouse-sidebar package (sidebar/) draws, from the one file host.luau writes on each answer: head { updated,

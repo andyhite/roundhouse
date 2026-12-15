@@ -17,3 +17,13 @@ title = "Roundhouse"
 icon = "repeat"
 palette = false
 fullscreen = true
+
+# Read-only commands whose JSON output the host draws as a navigable table (host/lens.luau). Exact forms only: no other
+# command, flag or argument (run, --claim, a mutation) is claimed.
+[[lenses]]
+id = "queue"
+match = ["roundhouse next --queue"]
+
+[[lenses]]
+id = "waiting"
+match = ["roundhouse waiting"]
