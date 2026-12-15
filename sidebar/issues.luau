@@ -40,6 +40,46 @@ function Issues.ui(dir: string): any
 	return u
 end
 
+-- What a reload keeps (dashboard.luau's keep): each project's controls (sort, status, closed window, filter, the parents
+-- folded), its selection and whether its sheet is open.
+function Issues.saved(): any
+	local out = {}
+	for dir, u in uis do
+		local shut = {}
+		for id, on in u.shut do
+			if on then
+				table.insert(shut, id)
+			end
+		end
+		table.sort(shut)
+		out[dir] = { sort = u.sort, status = u.status, closed = u.closed, q = u.q, shut = shut, sel = u.sel, open = u.open or nil }
+	end
+	return out
+end
+
+-- Takes back what saved kept, each field only of its type (a selection the file no longer lists is dropped as it draws).
+function Issues.restore(t: any)
+	for dir, x in (if type(t) == "table" then t else {}) do
+		if type(dir) == "string" and type(x) == "table" then
+			local u = Issues.ui(dir)
+			for _, s in Issues.SORTS do
+				u.sort = if x.sort == s.id then s.id else u.sort
+			end
+			u.status = if type(x.status) == "string" then x.status else u.status
+			u.closed = if x.closed == "recent" then "recent" else "hide"
+			u.q = if type(x.q) == "string" then x.q else ""
+			for _, id in (if type(x.shut) == "table" then x.shut else {}) do
+				if type(id) == "string" then
+					u.shut[id] = true
+				end
+			end
+			u.sel = if type(x.sel) == "string" then x.sel else nil
+			u.open = x.open == true
+			u.reveal = u.sel -- shown however the controls came back (a legacy save brings no sort)
+		end
+	end
+end
+
 local function upOf(u: any, r: any): number?
 	return if u.sort == "queue" then nil else r.up
 end

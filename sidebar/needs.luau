@@ -84,6 +84,44 @@ function Needs.ui(scope: string): any
 	return uiOf(scope)
 end
 
+-- What a reload keeps (dashboard.luau's keep): each scope's selection, filter and divider, and each row's draft with its
+-- caret, the question it's bound to and the option picked; not a draft whose answer is on its way from here (the window
+-- half drops one roundhouse is still running).
+function Needs.saved(): any
+	local u, d = {}, {}
+	for scope, x in uis do
+		u[scope] = { sel = x.sel, open = x.open or nil, filter = x.filter, share = x.share }
+	end
+	for id, x in drafts do
+		if not sending[id] and (x.text ~= "" or x.pick) then
+			d[id] = { text = x.text, pick = x.pick, ask = x.ask, caret = x.caret }
+		end
+	end
+	return { ui = u, drafts = d }
+end
+
+-- Takes back what saved kept (at mount, before the first render), each field only of its type; nothing is sent.
+function Needs.restore(t: any)
+	if type(t) ~= "table" then
+		return
+	end
+	for scope, x in (if type(t.ui) == "table" then t.ui else {}) do
+		if type(scope) == "string" and type(x) == "table" then
+			local u = uiOf(scope)
+			u.sel = if type(x.sel) == "string" then x.sel else nil
+			u.open = x.open == true
+			u.filter = if table.find(FILTERS, x.filter) then x.filter else "all"
+			u.share = if type(x.share) == "number" then math.clamp(x.share, 2500, 7000) else u.share
+		end
+	end
+	for id, x in (if type(t.drafts) == "table" then t.drafts else {}) do
+		if type(id) == "string" and type(x) == "table" and type(x.text) == "string" then
+			drafts[id] = { text = x.text, pick = if type(x.pick) == "number" then x.pick else nil, ask = if type(x.ask) == "string" then x.ask else nil,
+				caret = if type(x.caret) == "number" then x.caret else nil }
+		end
+	end
+end
+
 -- What's on its way for row id: "busy" (sent from here and no newer model yet, pending in the window half, or running in
 -- roundhouse's dashboard), "sent" (it went; its row hides until a later poll), else nil.
 local function onWay(c: any, id: string): string?
@@ -425,10 +463,10 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 	end
 
 	-- a structured question: its options, the recommended one marked, and Something else…
-	local function setDraft(ui: PaneUI, text: string, pickN: number?)
+	local function setDraft(ui: PaneUI, text: string, pickN: number?, caret: number?)
 		local was = drafts[id] or { text = "" }
 		local blank = trim(was.text) == "" and was.pick == nil
-		drafts[id] = { text = text, pick = pickN, ask = if run and trim(text) ~= "" then was.ask or (i and i.ask) else nil }
+		drafts[id] = { text = text, pick = pickN, ask = if run and trim(text) ~= "" then was.ask or (i and i.ask) else nil, caret = caret }
 		if blank ~= (trim(text) == "" and pickN == nil) or pickN ~= was.pick then
 			c.render(ui) -- only when Reply's state changes: a render per keystroke would fight an IME
 		end
@@ -449,7 +487,7 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 		end
 		kit.el(box, "other", "input", { class = "rhi-input", type = "text", placeholder = "Something else…", ["aria-label"] = "Something else", value = d.text, on = {
 			input = function(ui: PaneUI, ev: PaneEvent)
-				setDraft(ui, ev.value, if trim(ev.value) == "" then (drafts[id] or {}).pick else nil)
+				setDraft(ui, ev.value, if trim(ev.value) == "" then (drafts[id] or {}).pick else nil, ev.caret)
 			end,
 		} })
 		if type(q.context) == "string" and q.context ~= "" then
@@ -536,7 +574,7 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 			kit.el(box, "field", "textarea", { class = "rhi-input", rows = 3, placeholder = answer.placeholder, ["aria-label"] = answer.placeholder,
 				value = d.text, disabled = busy, keys = { ["cmd+enter"] = "send" }, on = {
 					input = function(ui: PaneUI, ev: PaneEvent)
-						setDraft(ui, ev.value, nil)
+						setDraft(ui, ev.value, nil, ev.caret)
 					end,
 					shortcut = function(ui: PaneUI, ev: PaneEvent)
 						if decideOnly then

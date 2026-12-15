@@ -210,16 +210,10 @@ tern.block.define("loops", {
 		end
 		return state
 	end,
-	-- What init rebuilds the block from. A draft being sent isn't kept: it may go out before the reload ends,
+	-- What init rebuilds the block from (H.saveOf). A draft being sent isn't kept: it may go out before the reload ends,
 	-- and one sent already is gone from drafts. Sending, failures and hidden rows start afresh.
 	save = function(state)
-		local drafts, cursors, askAt = {}, {}, {}
-		for key, d in state.drafts do
-			if d ~= "" and not state.sending[key] then
-				drafts[key], cursors[key], askAt[key] = d, state.cursors[key], state.askAt[key]
-			end
-		end
-		return { drafts = drafts, cursors = cursors, askAt = askAt, scope = state.scope, view = state.view, sel = state.sel }
+		return H.saveOf(state)
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"

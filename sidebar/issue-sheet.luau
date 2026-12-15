@@ -32,6 +32,28 @@ local drafts: { [string]: string } = {} -- each issue's comment draft, by dir ..
 local adds: { [string]: any } = {} -- each issue's open Add label field: { text, hi (the suggestion highlighted) }
 local sent: { [string]: any } = {} -- the last comment and label change sent: { post = seq, label = seq, labelOp }
 local seq = 0
+local carets: { [string]: number? } = {} -- each comment draft's caret, as its last input left it
+
+-- What a reload keeps (dashboard.luau's keep): each issue's comment draft with its caret, by dir .. "\n" .. id; not one
+-- whose comment is on its way.
+function Sheet.saved(): any
+	local out = {}
+	for k, t in drafts do
+		if t ~= "" and not (sent[k] and sent[k].post) then
+			out[k] = { text = t, caret = carets[k] }
+		end
+	end
+	return out
+end
+
+-- Takes back what saved kept, each field only of its type; nothing is sent.
+function Sheet.restore(t: any)
+	for k, d in (if type(t) == "table" then t else {}) do
+		if type(k) == "string" and type(d) == "table" and type(d.text) == "string" then
+			drafts[k], carets[k] = d.text, if type(d.caret) == "number" then d.caret else nil
+		end
+	end
+end
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
@@ -300,7 +322,7 @@ function Sheet.draw(parent: any, s: any): any
 			disabled = shut ~= nil or posting, title = shut, keys = { ["cmd+enter"] = "post" }, on = {
 				input = function(ui: PaneUI, ev: PaneEvent)
 					local empty = trim(drafts[k] or "") == ""
-					drafts[k] = ev.value
+					drafts[k], carets[k] = ev.value, ev.caret
 					if empty ~= (trim(ev.value) == "") then
 						s.render(ui) -- Comment's disabled state follows: no draw per key otherwise
 					end

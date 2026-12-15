@@ -31,10 +31,11 @@
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project and Set up ask inside the block (an overlay in its layer): no route here.
--- - while ROUNDHOUSE_PREVIEW=1 (the isolated smoke harness), every one of those that opens the block on something (the
---   palette's Open overview, Add project…, Settings, Go to project, Find…, the all-actions, the status-line segment's
---   command and roundhouse://issue) opens the roundhouse-sidebar package's dashboard preview on it instead (toBlock's
---   toPreview); Answer waiting agent… and the selection's actions still go to the block.
+-- - while the roundhouse-sidebar package's dashboard preview takes the entry points (ROUNDHOUSE_PREVIEW=1, the isolated
+--   smoke harness, and its Dashboard preview takes entry points on), every one of those that opens the block on something
+--   (the palette's Open overview, Add project…, Settings, Go to project, Find…, the all-actions, the status-line segment's
+--   command and roundhouse://issue) opens the preview on it instead (toBlock's toPreview); Answer waiting agent… and the
+--   selection's actions still go to the block.
 
 local TICK_MS = 2000
 -- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
@@ -206,11 +207,20 @@ end
 -- can't be shown), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which
 -- its init acts on once its first answer is in. The block is `fullscreen` (plugin.toml), so Tern opens it in a tab of its
 -- own whatever `where` says. Loops don't depend on it: they run in the host whatever blocks are open.
--- While ROUNDHOUSE_PREVIEW=1 (the isolated smoke harness: the dashboard preview stands in for the block) the same
--- argument goes to the roundhouse-sidebar package's preview instead (toPreview).
+-- While the dashboard preview takes the entry points (ROUNDHOUSE_PREVIEW=1, and the sidebar package's switch on: its data
+-- folder's `entries` file says "1") the same argument goes to the roundhouse-sidebar package's preview instead (toPreview).
 local PREVIEW = tern.getenv("ROUNDHOUSE_PREVIEW") == "1"
+local ENTRIES_FILE = (string.match(tern.plugin.data, "^(.*)[/\\][^/\\]+[/\\]?$") or ".") .. "/roundhouse-sidebar/entries"
 local GO_FILE = tern.plugin.data .. "/preview-go.json"
 local handed = 0
+
+local function previewTakes(): boolean
+	if not PREVIEW then
+		return false
+	end
+	local ok, text = pcall(tern.fs.read, ENTRIES_FILE, 8)
+	return ok and text == "1"
+end
 
 -- Hands args (the block's own arguments: { "back" }, { "add" }, { "settings" }, { "all", act }, { "project", path },
 -- { "issue", path, id? }) to the dashboard preview of this window: Tern's recursion guard keeps a plugin's handler from
@@ -226,7 +236,7 @@ local function toPreview(cx: WindowCx, args: { string })
 end
 
 local function toBlock(cx: WindowCx, ev: any?, args: { string }?)
-	if PREVIEW then
+	if previewTakes() then
 		toPreview(cx, args or { "back" })
 		return
 	end

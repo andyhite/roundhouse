@@ -43,6 +43,7 @@ local function scene(w: any, open: boolean?): any
 		w.panes = { 5 }
 	end
 	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("entries", true)
 	w.kv.set("indicator", false)
 	w.kv.set("shown", true)
 	w.load("window")
@@ -153,6 +154,7 @@ case("a Needs you row in the popover opens the preview's Needs you with it selec
 	write(w)
 	w.paths[TOOL] = {}
 	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("entries", true)
 	w.load("window")
 	w.flush()
 	w.mounts["roundhouse-indicator"].click("ind")
@@ -170,6 +172,7 @@ case("the popover's Stop opens the preview on its project with Stop's strip open
 	w.paths[TOOL] = {}
 	w.panes = { 5 }
 	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("entries", true)
 	w.load("window")
 	w.flush()
 	w.mounts["roundhouse-indicator"].click("ind")
@@ -228,6 +231,7 @@ case("another window's handoff, an old one and the one there at load are never a
 	handoff(w, "0", { "project", ALPHA })
 	w.paths[TOOL] = {}
 	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("entries", true)
 	w.kv.set("indicator", false)
 	w.load("window")
 	w.advance(1000)
@@ -282,6 +286,38 @@ case("with preview mode off a sidebar press opens the dashboard block, as before
 	same(w.newBlocks[1].args, { "project", ALPHA }, "on alpha")
 end, SIDEBAR)
 
+case("in preview mode with its switch off the entry points open the block, as before; the switch turns them over to the preview, and its file tells roundhouse's window half", function(w)
+	write(w)
+	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("indicator", false)
+	w.kv.set("shown", true)
+	w.load("window")
+	w.flush()
+	eq(w.files["/state/plugin-data/roundhouse-sidebar/entries"], "0", "off, said to roundhouse")
+	local m = w.mounts.roundhouse
+	handoff(w, "1", { "project", ALPHA })
+	w.advance(500)
+	eq(w.mounts[DASH], nil, "a handoff isn't taken")
+	m.click(row(m, "alpha", "projects"))
+	same(opened(w), { "roundhouse.loops" }, "the block")
+	yes(w.commands["preview-entries"].available(), "the switch, offered in preview mode")
+	w.commands["preview-entries"].run(w.cx)
+	eq(w.files["/state/plugin-data/roundhouse-sidebar/entries"], "1", "on, said to roundhouse")
+	m.click(row(m, "alpha", "projects"))
+	eq(current(w.mounts[DASH]), A, "now the preview, on alpha")
+	same(opened(w), { "roundhouse.loops" }, "no other block")
+end, SIDEBAR)
+
+case("roundhouse's window half opens the block while the preview doesn't take its entry points", function(w)
+	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.files["/state/plugin-data/roundhouse-sidebar/entries"] = "0"
+	w.load("window")
+	w.flush()
+	w.commands.loops.run(w.cx)
+	same(opened(w), { "roundhouse.loops" }, "the block")
+	eq(w.files["/state/plugin-data/roundhouse/preview-go.json"], nil, "nothing handed over")
+end)
+
 -- ---- the preview's own presses
 
 case("in the preview, a running session's row on a card with no tab open selects it on its project's Sessions tab; the preview stays", function(w)
@@ -301,6 +337,8 @@ end, SIDEBAR)
 local function roundhouse(w: any)
 	local v = decode(FIXTURES.route).answer
 	w.env.ROUNDHOUSE_PREVIEW = "1"
+	w.kv.set("entries", true)
+	w.files["/state/plugin-data/roundhouse-sidebar/entries"] = "1" -- the sidebar package takes the entry points
 	w.kv.set("tower", { find = v.find, waiting = v.waiting, status = v.status, carly = v.carly })
 	w.load("window")
 	w.flush()

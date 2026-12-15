@@ -1330,6 +1330,9 @@ function M.world(sources: any)
 				nodes[key].value = value -- the field holds what was typed before the program hears it
 			end
 			local event = { key = key, ev = ev, value = value or "", target = target or key, shift = false, alt = false, primary = false, secondary = false, clicks = if ev == "click" then 1 else 0, x = 0, y = 0, clientX = 0, clientY = 0, dx = 0, dy = 0 }
+			if ev == "input" then
+				event.caret, event.anchor = #(value or ""), #(value or "") -- typed: the caret at the end of what's typed, in bytes
+			end
 			if m.program.event then
 				local was = inEvent -- an update the event's own send caused can deliver a focus inside it
 				inEvent = true

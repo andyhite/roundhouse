@@ -54,11 +54,12 @@
 --   checked against the file as it is now (projRefusal, prefRefusal: what's listed, set up or synced; the settings row
 --   the host last read, its control's kind, choices and range) rather than the rev, and handed over the same way; a read,
 --   or a refresh of Add project's choices, already on its way is dropped quietly.
--- - Entry points, while preview mode is on: what would open roundhouse's dashboard on something opens the preview on it
---   instead (goTo, which resolves it against shell.json as it is now and hands the preview a `go`): the sidebar's and the
---   popover's presses, the preview's own presses on a project or an item with no tab, and what roundhouse's window half
---   hands over in preview-go.json (its palette commands, the status-line segment, roundhouse://issue links and the
---   lenses' rows: goTick). Its Dashboard button still opens roundhouse's own block. Without preview mode nothing changes.
+-- - Entry points, while the preview takes them (preview mode, and Roundhouse: Dashboard preview takes entry points on: kv
+--   `entries`): what would open roundhouse's dashboard on something opens the preview on it instead (goTo, which resolves
+--   it against shell.json as it is now and hands the preview a `go`): the sidebar's and the popover's presses, and what
+--   roundhouse's window half hands over in preview-go.json (its palette commands, the status-line segment,
+--   roundhouse://issue links and the lenses' rows: goTick). The preview's own presses on a project or an item with no tab
+--   move it in place either way; its Dashboard button still opens roundhouse's own block. Without them nothing changes.
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -95,6 +96,14 @@ local beatAt = 0 -- os.time() of the last heartbeat written
 local function get(key: string): any
 	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
 	return if ok then value else nil
+end
+
+-- Whether the preview takes the entry points (goTo): only in preview mode, while kv `entries` is on (Roundhouse: Dashboard
+-- preview takes entry points), so the isolated harness can try either. ENTRIES_FILE says so to roundhouse's window half,
+-- which hands its own entry points over only then (window.luau's toPreview).
+local ENTRIES_FILE = tern.plugin.data .. "/entries"
+local function routing(): boolean
+	return PREVIEW and get("entries") == true
 end
 
 -- What a summary file says now: { state = "live" | "stale" | "missing", age (seconds since it was written), [field],
@@ -242,7 +251,8 @@ local function listedEntry(shell: any, entry: string): boolean
 	return false
 end
 
--- The kept navigation (kv `dashboard`) as it holds against shell: an entry no longer listed is the Overview.
+-- The kept navigation (kv `dashboard`) as it holds against shell: an entry no longer listed is the Overview; keep, what
+-- the preview keeps beside it (dashboard.luau's keep: selections, filters, drafts), as it was sent.
 local function savedNav(shell: any): any
 	local n = get("dashboard")
 	if type(n) ~= "table" then
@@ -252,7 +262,93 @@ local function savedNav(shell: any): any
 		entry = if type(n.entry) == "string" and listedEntry(shell, n.entry) then n.entry else "overview",
 		tab = if type(n.tab) == "string" then n.tab else "",
 		rail = if type(n.rail) == "number" then math.clamp(n.rail, RAIL_MIN, RAIL_MAX) else nil,
+		keep = if type(n.keep) == "table" then n.keep else nil,
 	}
+end
+
+-- Writes kv `dashboard` with fields replacing their own, the rest as kept.
+local function setKept(fields: any)
+	local n = get("dashboard")
+	local t = if type(n) == "table" then table.clone(n) else {}
+	for k, v in fields do
+		t[k] = v
+	end
+	pcall(tern.kv.set, "dashboard", t)
+end
+
+-- A UTF-16 offset into text (the legacy block's cursors) as a byte offset (the preview's carets); past the end: nil.
+local function byteCaret(text: string, units: any): number?
+	if type(units) ~= "number" or units < 0 then
+		return nil
+	end
+	local n = 0
+	for at, cp in utf8.codes(text) do
+		if n >= units then
+			return at - 1
+		end
+		n += if cp >= 0x10000 then 2 else 1
+	end
+	return if n >= units then #text else nil
+end
+
+-- The legacy dashboard block's save (shell.json's work.legacy, host/shell.luau's H.saveOf: scope, view, sel, drafts,
+-- cursors, askAt) as the preview's kept navigation, for a preview that keeps none of its own yet: scope "all" the Overview
+-- (Needs you on its view needs), a listed project its page on that view's tab; the selection where that tab keeps one
+-- (an Issues or Board row's issue id); each draft where the preview keeps it (a Needs you row's by its id, a running
+-- session's answer by its project and row, an issue's comment by its project and id), its cursor a byte caret.
+local function migrate(shell: any, L: any, rail: number?): any
+	local entry, tab = "overview", ""
+	local function dirOf(scope: any): any
+		for _, p in (if shell then shell.projects else {}) do
+			if p.dir == scope then
+				return p
+			end
+		end
+		return nil
+	end
+	local p = dirOf(L.scope)
+	if L.scope == "all" and L.view == "needs" then
+		entry = "needs"
+	elseif p then
+		entry = p.dir
+		for _, t in p.tabs do
+			tab = if t.id == L.view then t.id else tab
+		end
+	end
+	local keep: any = { needs = { ui = {}, drafts = {} }, sessions = {}, answers = {}, issues = {}, comments = {} }
+	local sel = if type(L.sel) == "string" then L.sel else nil
+	if sel and entry == "needs" then
+		keep.needs.ui.all = { sel = sel, open = true, filter = "all" }
+	elseif sel and p and tab == "needs" then
+		keep.needs.ui[p.dir] = { sel = sel, open = true, filter = "all" }
+	elseif sel and p and tab == "sessions" then
+		keep.sessions[p.dir] = { sel = sel, open = true }
+	elseif sel and p and (tab == "issues" or tab == "board") then
+		local id = string.match(sel, "^issue .- (%S+)$")
+		keep.issues[p.dir] = if id then { sel = id, open = true } else nil
+	end
+	local cursors = if type(L.cursors) == "table" then L.cursors else {}
+	local askAt = if type(L.askAt) == "table" then L.askAt else {}
+	for key, text in (if type(L.drafts) == "table" then L.drafts else {}) do
+		if type(key) == "string" and type(text) == "string" and text ~= "" then
+			local caret, ask = byteCaret(text, cursors[key]), if type(askAt[key]) == "string" then askAt[key] else nil
+			local cdir, cid = string.match(key, "^comment issue (.-) (%S+)$")
+			if cdir then
+				keep.comments[cdir .. "\n" .. cid] = { text = text, caret = caret }
+			elseif string.sub(key, 1, 4) == "run " then
+				for _, q in (if shell then shell.projects else {}) do
+					for _, x in q.sessions do
+						if x.id == key then
+							keep.answers[q.dir .. "\n" .. key] = { text = text, caret = caret, ask = ask }
+						end
+					end
+				end
+			else
+				keep.needs.drafts[key] = { text = text, caret = caret, ask = ask }
+			end
+		end
+	end
+	return { entry = entry, tab = tab, rail = rail, keep = keep }
 end
 
 -- ── the preview's Issues tab and issue sheet ────────────────────────────────────────────────────────────────────────
@@ -284,6 +380,7 @@ local dashSync: (r: any?) -> ()
 local goNow: any = nil
 local goSeq = 0
 local goTo: (cx: WindowCx, args: { string }) -> ()
+local request: (cx: WindowCx, req: any) -> ()
 
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
@@ -626,12 +723,22 @@ local function closeDash()
 	table.clear(feedKept)
 end
 
-local function openDashboard()
+-- Mounts the preview on what's kept (savedNav; with nothing kept of its own yet, the legacy block's save migrated), the
+-- issue a kept selection names on an Issues or Board tab read; with cx (the command's), what a kept Add project or
+-- Settings page reads asked too, as their entries ask when they open (a mount can't send).
+local function openDashboard(cx: WindowCx?)
 	local r = readShell()
 	local nav = savedNav(r.shell)
+	if not (nav and nav.keep) and r.shell and type(r.work) == "table" and type(r.work.legacy) == "table" then
+		nav = migrate(r.shell, r.work.legacy, nav and nav.rail)
+	end
 	-- the bundle opens a project on Sessions when nothing kept says otherwise (dashboard.luau's nav); a go keeps the issue
 	-- it selects (goTo)
-	here, want = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }, if goNow then want else nil
+	here = { entry = nav and nav.entry, tab = if nav and nav.tab ~= "" then nav.tab else "sessions" }
+	if not goNow then
+		local k = nav and nav.keep and type(nav.keep.issues) == "table" and nav.keep.issues[here.entry]
+		want = if (here.tab == "issues" or here.tab == "board") and type(k) == "table" and type(k.sel) == "string" then { dir = here.entry, issue = k.sel } else nil
+	end
 	local model = dashModelOf(r)
 	dashSent, dashBase = tern.json.encode(model), tern.json.encode(dashModelOf(r, true))
 	rev += 1
@@ -643,6 +750,12 @@ local function openDashboard()
 	end)
 	if not dashMounted then
 		dashSent, dashBase = nil, nil
+	elseif cx and here.entry == "add" and not (type(r.work) == "table" and r.work.adding) then
+		request(cx, { kind = "proj", op = "candidates" })
+	elseif cx and here.entry == "settings" then
+		local f = nav and nav.keep and nav.keep.forms
+		local page = if type(f) == "table" and type(f.page) == "string" and (f.page == "global" or projectIn(r.shell, f.page)) then f.page else "global"
+		request(cx, { kind = "pref", op = "read", page = page })
 	end
 end
 
@@ -779,7 +892,7 @@ end
 -- Where a press opens the dashboard on args (the block's own arguments): the block, or while preview mode is on the
 -- preview, on the same target (goTo).
 local function dashboard(cx: WindowCx, ev: any, args: { string })
-	if PREVIEW then
+	if routing() then
 		goTo(cx, if #args > 0 then args else { "back" })
 	else
 		block(cx, ev, args)
@@ -1428,7 +1541,7 @@ end
 -- it as its own buttons do (host/shell.luau): an open one is told (action `shell`), with none one opens with it as its
 -- argument. A target with the same request on its way, or running there, refuses it (a read or a refresh of Add
 -- project's choices quietly: it's already coming).
-local function request(cx: WindowCx, req: any)
+function request(cx: WindowCx, req: any)
 	local r = readShell()
 	local why = if not r.shell then "Roundhouse isn't connected"
 		elseif req.kind == "proj" then projRefusal(r.shell, req)
@@ -1452,6 +1565,13 @@ local function request(cx: WindowCx, req: any)
 			return
 		end
 		asked[key] = os.time()
+		local n = get("dashboard")
+		local d = type(n) == "table" and type(n.keep) == "table" and type(n.keep.needs) == "table" and n.keep.needs.drafts
+		if req.kind == "need" and (req.op == "reply" or req.op == "reject") and type(d) == "table" and d[req.id] then
+			-- an answer on its way: its draft isn't kept, so a reload never brings back what went
+			d[req.id] = nil
+			setKept({ keep = n.keep })
+		end
 	end
 	dashSync(r)
 end
@@ -1500,7 +1620,8 @@ end
 -- shown; { "all", act } Stop all's strip on the Overview, Start all and Restart all handed over at once. What's no longer
 -- listed says so: a path in no project opens nothing, an issue or item gone opens its page without it.
 function goTo(cx: WindowCx, args: { string })
-	local shell = readShell().shell
+	local now = readShell()
+	local shell = now.shell
 	local kind, a, b = args[1], args[2], args[3]
 	local t: any = nil
 	if kind == "back" then
@@ -1567,15 +1688,14 @@ function goTo(cx: WindowCx, args: { string })
 			return false
 		end
 		local kept = savedNav(shell)
-		local now = if dashMounted then here.tab else kept and kept.tab
-		t.tab = if has(t.tab) then t.tab elseif has(now) then now else (p.tabs[1] and p.tabs[1].id or "sessions")
+		local cur = if dashMounted then here.tab else kept and kept.tab
+		t.tab = if has(t.tab) then t.tab elseif has(cur) then cur else (p.tabs[1] and p.tabs[1].id or "sessions")
 	end
 	goSeq += 1
 	goNow = { seq = goSeq, entry = t.entry, tab = t.tab, sel = t.sel, confirm = t.confirm }
 	local n = get("dashboard")
-	local rail = if type(n) == "table" and type(n.rail) == "number" then n.rail else nil
 	local tab = t.tab or (if type(n) == "table" and type(n.tab) == "string" then n.tab else "")
-	pcall(tern.kv.set, "dashboard", { entry = t.entry, tab = tab, rail = rail })
+	setKept({ entry = t.entry, tab = tab })
 	here = { entry = t.entry, tab = tab }
 	if t.tab == "issues" and t.sel then
 		want = { dir = t.entry, issue = t.sel }
@@ -1585,7 +1705,7 @@ function goTo(cx: WindowCx, args: { string })
 	else
 		openDashboard()
 	end
-	if t.entry == "add" then
+	if t.entry == "add" and not (type(now.work) == "table" and now.work.adding) then
 		request(cx, { kind = "proj", op = "candidates" })
 	elseif t.entry == "settings" then
 		request(cx, { kind = "pref", op = "read", page = "global" })
@@ -1615,8 +1735,8 @@ local function goTick(cx: WindowCx?)
 		return
 	end
 	goSeen = doc.id
-	if doc.window ~= cx:window_key() or type(doc.at) ~= "number" or os.time() - doc.at > GO_S then
-		return -- another window's, or written long ago
+	if not routing() or doc.window ~= cx:window_key() or type(doc.at) ~= "number" or os.time() - doc.at > GO_S then
+		return -- not taken, another window's, or written long ago
 	end
 	local args = {}
 	for i = 1, 3 do
@@ -1632,7 +1752,28 @@ local function goTick(cx: WindowCx?)
 end
 if PREVIEW then
 	tern.timer(0, goTick)
+	pcall(tern.fs.write, ENTRIES_FILE, if routing() then "1" else "0")
 end
+
+-- Roundhouse: Dashboard preview takes entry points turns goTo on or off for every entry point (kv `entries`, and its file
+-- for roundhouse's window half); only while ROUNDHOUSE_PREVIEW=1.
+tern.command({
+	id = "preview-entries",
+	title = "Roundhouse: Dashboard preview takes entry points",
+	icon = "repeat",
+	available = function()
+		return PREVIEW
+	end,
+	run = function(cx)
+		if not PREVIEW then
+			return
+		end
+		local on = not routing()
+		tern.kv.set("entries", on)
+		pcall(tern.fs.write, ENTRIES_FILE, if on then "1" else "0")
+		cx:toast("info", if on then "The dashboard preview takes the entry points" else "The entry points open the dashboard")
+	end,
+})
 
 -- The Needs you inbox's events: need, a JSON { op, id, text?, digest?, ask? } checked against needs.json as it is now
 -- (its row listed and not disabled; only those fields, each a string). show-tab (its session's tab, and the preview goes),
@@ -1679,6 +1820,32 @@ local function needEvent(v: string, cx: WindowCx)
 	end
 end
 
+-- What the preview keeps beside its navigation (keep: dashboard.luau's JSON), kept in kv `dashboard` for the next mount
+-- in any window: at most KEEP_READ bytes (a bigger one keeps nothing new), and no Needs you draft whose answer is on its
+-- way (asked here, or busy or sent in roundhouse's dashboard): a reload never brings back what went.
+local KEEP_READ = 256 * 1024
+local function keepEvent(v: string)
+	if #v > KEEP_READ then
+		return
+	end
+	local ok, body = pcall(tern.json.decode, v)
+	if not (ok and type(body) == "table") then
+		return
+	end
+	local needs = type(body.needs) == "table" and body.needs.drafts
+	if type(needs) == "table" then
+		local w = readShell().work
+		local running = if type(w) == "table" and type(w.needs) == "table" then w.needs else {}
+		for id in table.clone(needs) do
+			local on = asked[`need:{id} reply`] ~= nil or asked[`need:{id} reject`] ~= nil
+			if on or (type(running[id]) == "table" and (running[id].busy or running[id].sent)) then
+				needs[id] = nil
+			end
+		end
+	end
+	setKept({ keep = body })
+end
+
 -- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>", retry "<rev>", act
 -- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none), the Issues
 -- tab's (issueEvent) and the Sessions tab's (sessionEvent), and proj and pref, a form's request as JSON ({ op, dir?,
@@ -1697,12 +1864,15 @@ local function dashEvent(ev: any, cx: WindowCx)
 	if ev.ev == "nav" then
 		local rail, tab, entry = string.match(v, "^(%d+)\n([%w%-]*)\n(.+)$")
 		if rail and listedEntry(readShell().shell, entry) then
-			pcall(tern.kv.set, "dashboard", { entry = entry, tab = tab, rail = math.clamp(tonumber(rail) :: number, RAIL_MIN, RAIL_MAX) })
+			setKept({ entry = entry, tab = tab, rail = math.clamp(tonumber(rail) :: number, RAIL_MIN, RAIL_MAX) })
 			if here.entry ~= entry or here.tab ~= tab then
 				here = { entry = entry, tab = tab }
 				dashSync()
 			end
 		end
+		return
+	elseif ev.ev == "keep" then
+		keepEvent(v)
 		return
 	elseif ev.ev == "preview" then
 		previewRequest(cx, v)
@@ -1782,13 +1952,13 @@ tern.command({
 	available = function()
 		return PREVIEW
 	end,
-	run = function(_cx)
+	run = function(cx)
 		if not PREVIEW then
 			return
 		elseif dashMounted then
 			closeDash()
 		else
-			openDashboard()
+			openDashboard(cx)
 		end
 	end,
 })

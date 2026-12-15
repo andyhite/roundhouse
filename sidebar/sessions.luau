@@ -39,6 +39,27 @@ function Sessions.reset()
 	table.clear(uis)
 end
 
+-- What a reload keeps (dashboard.luau's keep): each project's selection, its Recent page and whether the inspector is open.
+function Sessions.saved(): any
+	local out = {}
+	for dir, u in uis do
+		out[dir] = { sel = u.sel, open = u.open or nil, page = u.page }
+	end
+	return out
+end
+
+-- Takes back what saved kept, each field only of its type (a selection the file no longer lists is dropped as it draws).
+function Sessions.restore(t: any)
+	for dir, x in (if type(t) == "table" then t else {}) do
+		if type(dir) == "string" and type(x) == "table" then
+			local u = Sessions.ui(dir)
+			u.sel = if type(x.sel) == "string" then x.sel else nil
+			u.open = x.open == true
+			u.page = if type(x.page) == "number" and x.page >= 1 then math.floor(x.page) else 1
+		end
+	end
+end
+
 local function find(list: { any }?, id: string?): (any, number?)
 	for i, r in (if id then list or {} else {}) do
 		if r.id == id then

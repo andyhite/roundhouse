@@ -53,6 +53,8 @@ local Sessions = require("sessions")
 local Feed = require("feed")
 local Needs = require("needs")
 local forms = require("forms")
+local IssueSheet = require("issue-sheet")
+local SessionSheet = require("session-sheet")
 
 local view = kit.view()
 local model: any = nil
@@ -1143,6 +1145,36 @@ local function landed(ui: PaneUI)
 	end
 end
 
+-- What a reload keeps, beside the navigation (window.luau keeps it in kv `dashboard` with it, and hands it back in
+-- model.nav.keep at the next mount, in any window): each page's selection, filters and open sheet, and every draft with
+-- its caret and the question it's bound to, but no draft whose request is on its way. Sent as keep (its JSON) after an
+-- event that changed it; restored before the first render, sending nothing. Tern 0.9.55's pane UI can't place a native
+-- field's caret, so a restored draft's caret is kept, not placed.
+local function saved(): any
+	return { needs = Needs.saved(), sessions = Sessions.saved(), answers = SessionSheet.saved(), issues = Issues.saved(), comments = IssueSheet.saved(),
+		feed = Feed.saved(), forms = forms.saved() }
+end
+local kept: string? = nil
+local function keep(ui: PaneUI, key: string)
+	local text = forms.encode(saved())
+	if text ~= kept then
+		kept = text
+		ui.send(key, "keep", text)
+	end
+end
+local function restore(t: any)
+	if type(t) == "table" then
+		Needs.restore(t.needs)
+		Sessions.restore(t.sessions)
+		SessionSheet.restore(t.answers)
+		Issues.restore(t.issues)
+		IssueSheet.restore(t.comments)
+		Feed.restore(t.feed)
+		forms.restore(t.forms)
+	end
+	kept = forms.encode(saved())
+end
+
 return {
 	mount = function(ui: PaneUI, m: any)
 		model = m
@@ -1152,6 +1184,7 @@ return {
 			nav.tab = if type(saved.tab) == "string" and saved.tab ~= "" then saved.tab else nav.tab
 			nav.rail = if type(saved.rail) == "number" then math.clamp(saved.rail, RAIL_MIN, RAIL_MAX) else nav.rail
 		end
+		restore(if type(saved) == "table" then saved.keep else nil)
 		follow(m.go)
 		render(ui)
 		landed(ui)
@@ -1166,6 +1199,7 @@ return {
 	end,
 	event = function(ui: PaneUI, ev: PaneEvent)
 		view.event(ui, ev)
+		keep(ui, ev.key)
 	end,
 	unmount = function(_ui: PaneUI)
 		view.reset()

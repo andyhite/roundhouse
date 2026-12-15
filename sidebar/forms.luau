@@ -48,25 +48,38 @@ local function trim(s: string): string
 	return (string.match(s, "^%s*(.-)%s*$") :: string)
 end
 
--- JSON of a flat table (strings, numbers, a nested table of strings): the bundle has no tern.json.
+-- JSON of a table (strings, numbers, booleans, nested tables; a table with a [1] an array), keys sorted so the same
+-- table always encodes the same: the bundle has no tern.json.
 local ESC = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 local function quote(s: string): string
 	return '"' .. (string.gsub(s, '[%c"\\]', function(c: string): string
 		return ESC[c] or string.format("\\u%04x", string.byte(c))
 	end)) .. '"'
 end
-local function encode(t: { [string]: any }): string
+local encode: (t: { [any]: any }) -> string
+local function value(v: any): string?
+	return if type(v) == "string" then quote(v) elseif type(v) == "number" then tostring(v) elseif type(v) == "boolean" then tostring(v)
+		elseif type(v) == "table" then encode(v) else nil
+end
+function encode(t: { [any]: any }): string
+	if t[1] ~= nil then
+		local items = {}
+		for _, v in ipairs(t) do
+			table.insert(items, value(v) or "null")
+		end
+		return "[" .. table.concat(items, ",") .. "]"
+	end
 	local parts = {}
 	for k, v in t do
-		local x = if type(v) == "string" then quote(v) elseif type(v) == "number" then tostring(v) elseif type(v) == "table" then encode(v) else nil
-		if x then
+		local x = value(v)
+		if x and type(k) == "string" then
 			table.insert(parts, quote(k) .. ":" .. x)
 		end
 	end
 	table.sort(parts)
 	return "{" .. table.concat(parts, ",") .. "}"
 end
-F.encode = encode -- the Needs you inbox's requests too (needs.luau)
+F.encode = encode -- the Needs you inbox's requests (needs.luau) and what the dashboard keeps (dashboard.luau) too
 
 local function work(): any
 	local m = ctx.model()
@@ -197,6 +210,33 @@ function F.reset()
 	table.clear(seen)
 	table.clear(setupOpen)
 	focusField, focusKey, removing, confirmRow, addPath, page, tipOpen, filter = nil, nil, nil, nil, nil, "global", nil, ""
+end
+
+-- What a reload keeps (dashboard.luau's keep): every field's draft by its key (not one whose submit is on its way), the
+-- Settings page shown and its filter.
+function F.saved(): any
+	local d = {}
+	for k, t in drafts do
+		if t ~= "" and not sent[k] then
+			d[k] = t
+		end
+	end
+	return { drafts = d, page = page, filter = filter }
+end
+
+-- Takes back what saved kept, each field only of its type (a page no longer listed falls back to Global as it draws);
+-- nothing is sent.
+function F.restore(t: any)
+	if type(t) ~= "table" then
+		return
+	end
+	for k, x in (if type(t.drafts) == "table" then t.drafts else {}) do
+		if type(k) == "string" and type(x) == "string" then
+			drafts[k] = x
+		end
+	end
+	page = if type(t.page) == "string" then t.page else page
+	filter = if type(t.filter) == "string" then t.filter else ""
 end
 
 function F.init(c: any)

@@ -28,6 +28,27 @@ local reviews: { [string]: string } = {} -- an open report review: the text it s
 local notes: { [string]: string } = {} -- why a confirmation or review closed by itself, until the next press there
 local seq = 0
 
+-- What a reload keeps (dashboard.luau's keep): each session's answer draft with its caret and the question it's bound
+-- to, by dir .. "\n" .. row id; not one sent and not yet answered.
+function Sheet.saved(): any
+	local out = {}
+	for k, d in drafts do
+		if not sent[k] and d.text ~= "" then
+			out[k] = { text = d.text, ask = d.ask, caret = d.caret }
+		end
+	end
+	return out
+end
+
+-- Takes back what saved kept, each field only of its type; nothing is sent.
+function Sheet.restore(t: any)
+	for k, d in (if type(t) == "table" then t else {}) do
+		if type(k) == "string" and type(d) == "table" and type(d.text) == "string" then
+			drafts[k] = { text = d.text, ask = if type(d.ask) == "string" then d.ask else nil, caret = if type(d.caret) == "number" then d.caret else nil }
+		end
+	end
+end
+
 local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
@@ -175,7 +196,7 @@ function Sheet.draw(parent: any, s: any): any
 						local was = drafts[k] or { text = "" }
 						local empty = trim(was.text) == ""
 						-- bound to the question on screen as it's typed; an emptied draft frees it
-						drafts[k] = { text = ev.value, ask = if trim(ev.value) == "" then nil else was.ask or input.ask }
+						drafts[k] = { text = ev.value, ask = if trim(ev.value) == "" then nil else was.ask or input.ask, caret = ev.caret }
 						if empty ~= (trim(ev.value) == "") then
 							s.render(ui)
 						end

@@ -39,7 +39,8 @@
 -- <dir>" | "move <dir>"]: { error } }), settings (the page read: { page, busy, error, lead, disabled, sections: [{ id,
 -- title, rows: [{ id, label, hint, changed, defaultLabel, control, disabled, draft, needs, confirm, task, reset, warning,
 -- saving, running }] }] }: no argv, which stays here) and needs ({ [row id]: { busy } while its answer runs, { sent } once
--- it went until a poll started after it answers, { error } when it failed }), every list and text bounded.
+-- it went until a poll started after it answers, { error } when it failed }) and legacy (an open block's save, H.saveOf:
+-- the preview starts from its navigation and drafts while it keeps none of its own), every list and text bounded.
 local H = require("./base")
 local blocks = H.blocks
 
@@ -137,6 +138,35 @@ local function settingsOf(): any
 	return { page = prefs.page, busy = prefs.busy == true, error = cap(prefs.error, LINE), lead = cap(prefs.lead, LINE), disabled = cap(prefs.disabled, LINE), sections = sections }
 end
 
+-- What a block keeps across a reload or a Tern restart (its `save`): its drafts (not one being sent: it may go out
+-- before the reload ends) with their cursors and the questions they're bound to, its scope, view and selection.
+function H.saveOf(state: any): any
+	local drafts, cursors, askAt = {}, {}, {}
+	for key, d in state.drafts do
+		if d ~= "" and not state.sending[key] then
+			drafts[key], cursors[key], askAt[key] = d, state.cursors[key], state.askAt[key]
+		end
+	end
+	return { drafts = drafts, cursors = cursors, askAt = askAt, scope = state.scope, view = state.view, sel = state.sel }
+end
+
+-- The legacy dashboard's navigation and drafts, for the preview to start from while it keeps none of its own: an open
+-- block's save (the first one's), each draft at most REPLY bytes and LIST of them.
+local function legacyOf(): any
+	for _, state in blocks do
+		local s = H.saveOf(state)
+		local drafts, n = {}, 0
+		for key, d in s.drafts do
+			if #d <= REPLY and n < LIST then
+				drafts[key], n = d, n + 1
+			end
+		end
+		s.drafts = drafts
+		return s
+	end
+	return nil
+end
+
 function H.shellWork(): any
 	local busy, failed, all, setups, syncing, syncFailed = {}, {}, nil, {}, {}, {}
 	for _, state in blocks do
@@ -193,7 +223,7 @@ function H.shellWork(): any
 		preview = p and { dir = p.dir, slots = p.slots, key = p.key, busy = p.busy == true, error = cap(p.error), plan = planOf(p.plan) },
 		adding = adding and { busy = adding.busy == true, items = items, error = cap(adding.error, LINE) },
 		added = added and { busy = added.busy == true, path = added.path, dir = added.dir, name = cap(added.name), warning = cap(added.warning, LINE), kata = cap(added.kata), already = added.already == true, error = cap(added.error, LINE) },
-		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf(), needs = needs }
+		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf(), needs = needs, legacy = legacyOf() }
 end
 
 -- A poll started after `at` answered: the rows the preview's answers hid show again if they still wait (as a block's do),

@@ -41,6 +41,30 @@ function Feed.reset()
 	table.clear(uis)
 end
 
+-- What a reload keeps (dashboard.luau's keep): each project's filters, how many pages it shows and the entry selected.
+function Feed.saved(): any
+	local out = {}
+	for dir, u in uis do
+		out[dir] = { level = u.level, q = u.q, pages = u.pages, sel = u.sel }
+	end
+	return out
+end
+
+-- Takes back what saved kept, each field only of its type.
+function Feed.restore(t: any)
+	for dir, x in (if type(t) == "table" then t else {}) do
+		if type(dir) == "string" and type(x) == "table" then
+			local u = Feed.ui(dir)
+			for _, l in Feed.LEVELS do
+				u.level = if x.level == l.id then l.id else u.level
+			end
+			u.q = if type(x.q) == "string" then x.q else ""
+			u.pages = if type(x.pages) == "number" and x.pages >= 1 then math.floor(x.pages) else 1
+			u.sel = if type(x.sel) == "string" then x.sel else nil
+		end
+	end
+end
+
 -- The entries the level and text filters keep, newest first.
 function Feed.rows(view: any, u: any): { any }
 	local q = string.lower(string.match(u.q, "^%s*(.-)%s*$") or "")
