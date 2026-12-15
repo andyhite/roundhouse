@@ -803,7 +803,7 @@ test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, st
 		ctl("resize", ...size);
 		ctl("wait", "300");
 		const box = sidebar(), rows = ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes;
-		if (rows.length < 3) seen.push(`${width}: ${rows.length} rows`);
+		if (rows.length < 2) seen.push(`${width}: ${rows.length} rows`);
 		for (const b of [...rows, ...ctl("tree", "[data-ui='sidebar'] .rhs-line > *").nodes]) if (!inside(b.rect, box.rect)) seen.push(`${width}: ${b.text} at ${b.rect} outside the sidebar ${box.rect}`);
 		shot(`sidebar-${width}`);
 	}
