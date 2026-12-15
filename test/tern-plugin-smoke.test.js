@@ -651,11 +651,13 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 		if (width === "narrow") ctl("resize", ...size);
 	}
 	// a block narrower still: the bar drops its lowest-priority segs first, keeping the ? and spend (full: the
-	// Overview's bar at the narrow width, where every seg shows)
+	// Overview's bar at the narrow width, where every seg shows). Every seg includes the freshness one (priority 1),
+	// which the bar leaves out while a poll has failed: a full taken then holds only the five that still fit at 520 px.
 	await showView("Projects");
+	await until("the full bar at the narrow width, its freshness seg too", () => segs().some((x) => x.priority === 1), 10_000, { why: () => `: shown ${JSON.stringify(segs().map((x) => x.text))}` });
 	const full = segs();
 	ctl("resize", "520", "800");
-	await until("the bar fitted at 520 px", () => segs().length < full.length, 10_000);
+	await until("the bar fitted at 520 px", () => segs().length < full.length, 10_000, { why: () => `: full ${JSON.stringify(full.map((x) => x.text))}, shown ${JSON.stringify(segs().map((x) => x.text))}` });
 	ctl("wait", "300");
 	shot("tight-bar");
 	seen.push(...barFaults(full).map((c) => `tight bar: ${c}`));
