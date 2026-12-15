@@ -4,6 +4,7 @@
 -- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
 -- handed over and not yet seen there), issues (on a project's Issues tab: { dir, view, detail }, issues.luau's), sessions
 -- (on its Sessions tab: { dir, view, acts }, sessions.luau's), feed (on its Feed tab: { dir, view, stale }, feed.luau's),
+-- needs (on a Needs you page: { scope, view }, needs.luau's),
 -- nav (the saved navigation, at mount only) }). It reads nothing and runs nothing; what it sends is data window.luau checks:
 -- - nav "<rail>\n<tab>\n<entry>": where it is now (the rail's share in basis points, the project page's tab, the entry:
 --   overview, needs or a project's dir), sent on each move, for window.luau to keep for the next mount (any window's);
@@ -14,8 +15,9 @@
 --   start: arg the slot count; retry-start; slots: arg a running loop's new count);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots, "" for none: an open Start or Slots panel's
 --   read-only preview, asked again on each step (a running loop's follows it: host/shell.luau).
--- - the Issues tab's and its issue sheet's (issues.luau, issue-sheet.luau: window.luau's issueEvent), and the Sessions
---   tab's and its session inspector's (sessions.luau, session-sheet.luau: window.luau's sessionEvent).
+-- - the Issues tab's and its issue sheet's (issues.luau, issue-sheet.luau: window.luau's issueEvent), the Sessions
+--   tab's and its session inspector's (sessions.luau, session-sheet.luau: window.luau's sessionEvent), and the Needs you
+--   inbox's need (needs.luau: window.luau's needEvent).
 -- rev is the model's it was pressed on: window.luau refuses an open, retry or act from a model it has since replaced.
 -- What it draws: a head (Roundhouse, the freshness badge, the head's meta and its updated line, the narrow layout's jump
 -- menu and Dashboard), a banner for a stale or failing answer (with Retry), then the rail (Overview, Needs you and each
@@ -24,11 +26,11 @@
 -- the all-actions: Start all, Restart all and Stop all…, the update notice with its Restart, the last all-action's
 -- failures by project with Dismiss, then a card per project: its fold toggle and head (name, state, needs, update; a
 -- press opens its page), then, unless folded (a card with no loop and no session starts folded), its facts (slots,
--- main, queue, check, waiting, update), its controls and its running sessions); Needs you (every item); a project's (its
--- head with its controls, its tiles, then its tabs: Sessions by sessions.luau with the session inspector, Needs you drawn
--- here, Issues by issues.luau with the issue sheet, Feed by feed.luau (an entry's issue opens it on the Issues tab:
--- selected, its sheet open, as the tree's press does), Board its count and a button opening it in the dashboard). No
--- answer yet: an offline state with Retry; no project listed: an
+-- main, queue, check, waiting, update), its controls and its running sessions); Needs you (every project's inbox,
+-- needs.luau); a project's (its head with its controls, its tiles, then its tabs: Sessions by sessions.luau with the
+-- session inspector, Needs you by needs.luau (its own items), Issues by issues.luau with the issue sheet, Feed by feed.luau
+-- (an entry's issue opens it on the Issues tab: selected, its sheet open, as the tree's press does), Board its count and a
+-- button opening it in the dashboard). No answer yet: an offline state with Retry; no project listed: an
 -- empty state. Below 640 px (a container query, dashboard.css) the rail and the divider give way to the head's jump menu.
 -- A project's controls are its towerView buttons: Start opens a panel (a slot stepper from the count its last start
 -- kept, Start loop, Cancel, and under them the read-only preview), Stop asks in a strip in place (its choices, Stop now
@@ -48,6 +50,7 @@ local kit = tern.kit
 local Issues = require("issues")
 local Sessions = require("sessions")
 local Feed = require("feed")
+local Needs = require("needs")
 local forms = require("forms")
 
 local view = kit.view()
@@ -187,17 +190,6 @@ local function row(list: any, key: string, kind: string, value: string, head: { 
 	kit.el(b, "sub", "span", { class = "rhs-sub", text = sub })
 end
 
-local function section(root: any, key: string, title: string, count: number, more: number, fill: (list: any) -> ())
-	local box = kit.el(root, key, "section", { class = "rhs-section" })
-	local head = kit.el(box, "head", "div", { class = "rhs-section-head" })
-	kit.el(head, "title", "span", { class = "rhs-title", text = title })
-	kit.el(head, "count", "span", { class = "rhs-count", text = tostring(count) })
-	fill(kit.el(box, "list", "div", { class = "rhs-list", role = "list" }))
-	if more > 0 then
-		kit.el(box, "more", "div", { class = "rhs-more", text = `{more} more in the dashboard` })
-	end
-end
-
 local function tiles(root: any, list: { any }?)
 	if not list then
 		return
@@ -216,17 +208,6 @@ end
 local function sessionRows(list: any, sessions: { any }, project: string?)
 	for _, x in sessions do
 		row(list, x.id, "item", x.id, { { x.state, "badge", x.tone }, { x.issue, "rhs-id" }, { x.title, "rhs-label" } }, join({ project, x.role }))
-	end
-end
-
-local function needRows(list: any, needs: { any })
-	for _, x in needs do
-		local head = { { x.kind, "badge", x.tone } }
-		if x.issue then
-			table.insert(head, { x.issue, "rhs-id" })
-		end
-		table.insert(head, { x.title, "rhs-label" })
-		row(list, x.id, "item", x.id, head, join({ x.project, x.why }))
 	end
 end
 
@@ -620,14 +601,19 @@ local function overview(page: any)
 	end
 end
 
-local function needsPage(page: any, needs: { any }, more: number)
-	if #needs == 0 then
-		kit.empty(page, "empty", {}, "Nothing needs you", "Questions, proposals and waiting agents show here.", "inbox")
-		return
-	end
-	section(page, "needs", "Needs you", #needs + more, more, function(list)
-		needRows(list, needs)
-	end)
+-- The Needs you inbox, the Overview's (scope "all") or a project's tab (its dir): needs.luau, on the model's needs while
+-- it's this scope's (window.luau reads the file only while a Needs you page shows).
+local function needsPage(page: any, scope: string)
+	Needs.draw(page, {
+		needs = if model.needs and model.needs.scope == scope then model.needs else nil,
+		work = model.work,
+		pending = model.pending,
+		rev = model.rev,
+		send = function(ui: PaneUI, key: string, ev: string, value: string)
+			ui.send(key, ev, value)
+		end,
+		render = render,
+	})
 end
 
 local function projectPage(page: any, p: any)
@@ -665,12 +651,6 @@ local function projectPage(page: any, p: any)
 		kit.el(b, "count", "span", { class = "rhs-count", text = tostring(t.count) })
 	end
 	local body = kit.el(page, "tab", "div", { class = "rhd-tab-body", role = "tabpanel" })
-	local mine = {}
-	for _, x in model.shell.needs do
-		if x.dir == p.dir then
-			table.insert(mine, x)
-		end
-	end
 	if nav.tab == "sessions" then
 		Sessions.draw(body, {
 			sessions = if model.sessions and model.sessions.dir == p.dir then model.sessions else nil,
@@ -680,7 +660,7 @@ local function projectPage(page: any, p: any)
 			render = render,
 		})
 	elseif nav.tab == "needs" then
-		needsPage(body, mine, 0)
+		needsPage(body, p.dir)
 	elseif nav.tab == "feed" then
 		Feed.draw(body, {
 			feed = if model.feed and model.feed.dir == p.dir then model.feed else nil,
@@ -885,7 +865,7 @@ local function draw(root0: any, ui: PaneUI)
 	if p then
 		projectPage(page, p)
 	elseif nav.entry == "needs" then
-		needsPage(page, s.needs, s.more.needs)
+		needsPage(page, "all")
 	elseif nav.entry == "add" then
 		forms.addPage(page)
 	elseif nav.entry == "settings" then
@@ -969,6 +949,7 @@ return {
 		table.clear(notes)
 		Sessions.reset()
 		Feed.reset()
+		Needs.reset()
 		forms.reset()
 	end,
 }

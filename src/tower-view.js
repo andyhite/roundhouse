@@ -433,6 +433,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   writes to a file of its own.
 // - shellIssues: { [key]: each listed project's Issues tab for the preview's native tree (shellIssuesOf, below) }, which
 //   host.luau writes to a file each, named by its key.
+// - shellNeeds: the preview's native Needs you inbox (shellNeedsOf, below), which host.luau writes to needs.json.
 // - find: what the window's Roundhouse: Find… picks from (findOf, below), which host.luau hands over in kv tower.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
@@ -1175,8 +1176,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const shellIssues = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellIssuesOf(issueViews[s.dir])]));
 	const shellSessions = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellSessionsOf(scoped[s.dir], own(dock, s.dir), targets)]));
 	const shellFeed = Object.fromEntries(sections.map((s) => [issuesKey(s.dir), shellFeedOf(feed.rows[s.dir], feed.charts[s.dir], issueViews[s.dir].rows)]));
+	// the preview's native Needs you inbox (shellNeedsOf): every scope's filters, the rows and what each one's item shows
+	const shellNeeds = shellNeedsOf(inbox, needList, targets, (dir) => labelOf(sections.find((s) => s.dir === dir)));
 	return { title, head, stats, all, bar, views, scopes, scoped, rows, needs: needList, inbox, sections, dock, recent, feed, targets, ids, menuKeys, keys: hintKeys(sections, dock, targets, sections.length > 0), notices: [...alerted, ...notices], toast: shown.toast, seen: shown.seen, rail,
-		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, shellSessions, shellFeed, find };
+		select: selection({ sections, rows, needs: needList, dock, scoped, recent, targets }), sessions, waiting, status, blockStatus, carly: { context: carlyContext(carly), loops: carly }, sidebar, shell, shellIssues, shellSessions, shellFeed, shellNeeds, find };
 }
 
 // What the window's Roundhouse: Find… picks from (towerView's find, kv tower's): every listed project in the block's
@@ -1363,6 +1366,38 @@ function shellFeedOf(rows, charts, issueRows) {
 	let over = Buffer.byteLength(JSON.stringify(out)) - FEED_BYTES;
 	while (over > 0 && out.rows.length) {
 		over -= Buffer.byteLength(JSON.stringify(out.rows.pop())) + 1;
+		out.more++;
+	}
+	return out;
+}
+
+// The Needs you inbox as the dashboard preview's native inbox draws it (sidebar/needs.luau), written as needs.json beside
+// shell.json: inbox (towerView's: each scope's meta and its filters with their counts, "all" and each listed dir), rows (the
+// Needs you rows in their order, grouped by project: { id, dir, project (its scope label), disabled (why nothing acts on an
+// unknown row, else absent), item (its inbox entry: kind, filter, icon, tone, label, detail, value, issue, meta, author,
+// body) }) and targets (by row id, what its item shows and acts on: { issue, pane, hasEvidence, evidence, input, asked,
+// alert, reason, clear, from, said, ask, proposal (proposalOf's, each file's diff text with it), plan, unblock, inbox (its
+// answer controls, inboxAnswer's), detail: { head, meta, facts } }). Each text its first NEED_TEXT characters (ids, paths,
+// the digest, a question's body and a proposal's diffs whole: what an event names, and what's answered or approved); a
+// file over NEED_BYTES of JSON drops rows (and their targets) from the end, counted in more. The window half reads it at
+// most NEED_READ bytes.
+export const NEED_BYTES = 384 * 1024, NEED_READ = 1536 * 1024;
+const NEED_TEXT = 2000;
+const NEED_WHOLE = new Set(["id", "dir", "evidence", "path", "digest", "body", "text", "run", "ask"]);
+const needCap = (v, key) => (typeof v === "string" ? (NEED_WHOLE.has(key) || v.length <= NEED_TEXT ? v : `${v.slice(0, NEED_TEXT - 1)}…`)
+	: Array.isArray(v) ? v.map((x) => needCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, needCap(x, k)])) : v ?? null);
+function shellNeedsOf(inbox, needList, targets, label) {
+	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask, proposal, plan, unblock, inbox: answer, detail }) => ({
+		issue: id, pane, hasEvidence, evidence, input: input ?? null, asked: asked ?? null, alert: alert ?? null, reason: reason ?? null, clear: clear ?? null, from: from ?? null, said: said ?? null,
+		ask: ask ?? null, proposal: proposal ?? null, plan: plan ?? null, unblock: unblock ?? null, inbox: answer ?? null, detail: detail ? { head: detail.head, meta: detail.meta, facts: detail.facts } : null });
+	const rows = needList.map(({ id, dir, disabled, item }) => ({ id, dir, project: label(dir), ...(disabled ? { disabled } : {}), item }));
+	const out = needCap({ inbox, rows, targets: Object.fromEntries(rows.filter((r) => targets[r.id]).map((r) => [r.id, target(targets[r.id])])), more: 0 });
+	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
+	let over = bytes(out) - NEED_BYTES;
+	while (over > 0 && out.rows.length) {
+		const r = out.rows.pop();
+		over -= bytes(r) + (out.targets[r.id] ? bytes(out.targets[r.id]) + r.id.length + 4 : 0);
+		delete out.targets[r.id];
 		out.more++;
 	}
 	return out;

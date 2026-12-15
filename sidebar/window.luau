@@ -45,9 +45,11 @@
 --   (asked). A preview ask goes to an open block only (a read-only dry run there); with none, the preview says so.
 --   Its Issues tab and issue sheet read the shown project's issues file and run `roundhouse issue` there (see "the
 --   preview's Issues tab" below); its Sessions tab and session inspector read the shown project's sessions file and run
---   `tern close`, `roundhouse answer` or the evidence opener there on a press (see "the preview's Sessions tab"): the only
---   processes this half starts, and only on what a tab shows or a press in it. Its Feed tab reads the shown project's feed
---   file (see "the preview's Feed tab") and runs nothing: an entry's issue opens on its Issues tab, as a selection there.
+--   `tern close`, `roundhouse answer` or the evidence opener there on a press (see "the preview's Sessions tab"); its Needs
+--   you inbox reads needs.json and opens a tab, an evidence folder, a stored proposal or kata's web UI on a press, handing
+--   its answers to roundhouse's dashboard (see "the preview's Needs you inbox"): the only processes this half starts, and
+--   only on what a tab shows or a press in it. Its Feed tab reads the shown project's feed file (see "the preview's Feed
+--   tab") and runs nothing: an entry's issue opens on its Issues tab, as a selection there.
 --   Its forms (Add project, a project's management, Settings: forms.luau) send proj and pref, a request as JSON, which is
 --   checked against the file as it is now (projRefusal, prefRefusal: what's listed, set up or synced; the settings row
 --   the host last read, its control's kind, choices and range) rather than the rev, and handed over the same way; a read,
@@ -496,6 +498,34 @@ local function sessionsModel(shell: any): any
 	end
 	return { dir = p.dir, view = view, acts = mine }
 end
+-- ── the preview's Needs you inbox ───────────────────────────────────────────────────────────────────────────────────
+-- What the inbox draws is needs.json (towerView's shellNeeds: every scope's filters, the rows and each one's target), which
+-- roundhouse's host half writes beside shell.json, read on the same timer only while the preview shows a Needs you page
+-- (the Overview's, or a project's tab: its scope), at most NEED_READ bytes (a bigger or torn file reads as none). What a
+-- press there does is checked against that file as it is now (needEvent): Show tab, Evidence and Open issue run here, as
+-- the Sessions tab's do; a reply, Approve, Reject, Unblock with agent, Walk me through all and Plan with agent are handed
+-- to roundhouse's dashboard as a `need` request (request, below), which runs them with the block's own code
+-- (host/shell.luau), their outcome back in shell.json's work.needs.
+local NEED_READ = 1536 * 1024 -- towerView's NEED_READ
+local NEED_FILE = DATA .. "/roundhouse/needs.json"
+local REPLY = 32 * 1024 -- the longest answer a request sends (host/shell.luau's bound)
+
+local function readNeeds(): any
+	local ok, text = pcall(tern.fs.read, NEED_FILE, NEED_READ)
+	local okJson, v = false, nil
+	if ok then
+		okJson, v = pcall(tern.json.decode, text)
+	end
+	return if okJson and type(v) == "table" and type(v.rows) == "table" and type(v.targets) == "table" and type(v.inbox) == "table" then v else nil
+end
+
+-- The Needs you page's part of the model, while the preview shows one: { scope ("all" or a listed project's dir), view
+-- (the file, nil when none reads) }.
+local function needsModel(shell: any): any
+	local scope = if here.entry == "needs" then "all" elseif here.tab == "needs" and type(here.entry) == "string" and projectIn(shell, here.entry) then here.entry else nil
+	return if scope then { scope = scope, view = readNeeds() } else nil
+end
+
 
 -- ── the preview's Feed tab ──────────────────────────────────────────────────────────────────────────────────────────
 -- What the Feed tab draws is its project's feed-<key>.json (towerView's shellFeed, beside the issues file), read on the
@@ -546,7 +576,8 @@ local function dashModelOf(r: any, bare: boolean?): any
 		work.preview = noHost
 	end
 	return { state = r.state, age = if r.state == "stale" then ago(r.age) else nil, shell = r.shell, work = work, pending = if bare then nil else pending,
-		issues = if bare then nil else issuesModel(r.shell), sessions = if bare then nil else sessionsModel(r.shell), feed = if bare then nil else feedModel(r.shell) }
+		issues = if bare then nil else issuesModel(r.shell), sessions = if bare then nil else sessionsModel(r.shell), feed = if bare then nil else feedModel(r.shell),
+		needs = if bare then nil else needsModel(r.shell) }
 end
 
 local dashBase: string? = nil -- the last read's model without pending: a change drops what asked holds
@@ -1177,6 +1208,52 @@ local function refusal(shell: any, req: any): string?
 	return "That isn't something the dashboard does"
 end
 
+-- The Needs you row with id in needs.json as it is now, and its target; nil when it's not listed (or can't be acted on).
+local function needOf(view: any, id: any): (any, any)
+	for _, r in (if view and type(id) == "string" then view.rows else {}) do
+		if r.id == id and not r.disabled then
+			return r, view.targets[id]
+		end
+	end
+	return nil, nil
+end
+
+-- nil when the need request req (op reply, approve, reject, unblock, walk or plan) is what its row offers in needs.json
+-- now, else why not: a reply where the item takes one (a waiting agent's only while it still asks the question the reply
+-- was typed on), Approve and Reject while the proposal is the patch shown (Approve only with patch text; Reject and a
+-- reply with text, at most REPLY bytes), Unblock with agent, Walk me through all (two or more) and Plan with agent where
+-- offered. host/shell.luau checks the same against the block's answer before it runs anything.
+local function needRefusal(req: any): string?
+	local r, t = needOf(readNeeds(), req.id)
+	local text = req.text or ""
+	if not (r and t) then
+		return "That item is no longer listed"
+	elseif (req.op == "reply" or req.op == "reject") and (trim(text) == "" or #text > REPLY) then
+		return if trim(text) == "" then "Type it first" else `At most {REPLY // 1024} KB can be sent`
+	elseif req.op == "reply" then
+		if string.sub(r.id, 1, 4) == "run " then
+			local i = t.input
+			return if type(i) == "table" and i.kind == "ask" and i.ask == req.ask then nil else "Its agent isn't asking that question now: nothing was sent"
+		end
+		local offered = t.inbox and t.ask ~= nil
+		for _, b in (if t.inbox then t.inbox.buttons else {}) do
+			offered = offered or b.act == "send"
+		end
+		return if offered then nil else "That item takes no reply"
+	elseif req.op == "approve" or req.op == "reject" then
+		local p = t.proposal
+		return if not p then "That item has no proposal now"
+			elseif (p.digest or "") ~= (req.digest or "") then "The proposal changed since it was shown: review it again"
+			elseif req.op == "approve" and not p.digest then "There is no patch to apply"
+			else nil
+	elseif req.op == "unblock" or req.op == "walk" then
+		return if type(t.unblock) == "number" and (req.op == "unblock" or t.unblock > 1) then nil else "That item has no agent to walk you through it now"
+	elseif req.op == "plan" then
+		return if t.plan then nil else "That item has nothing to plan now"
+	end
+	return "That isn't something the dashboard does"
+end
+
 -- ── the preview's forms: project management (proj) and Settings (pref) ──────────────────────────────────────────────
 -- What they send is checked here against shell.json as it is now (towerView's shell: what's listed, set up, synced;
 -- work.settings: the settings page roundhouse's host half last read, each row's control), then handed over as the
@@ -1305,6 +1382,9 @@ local function running(work: any, req: any): boolean
 	elseif req.kind == "pref" then
 		local r = if req.op == "read" then nil else prefRow(w, req.id)
 		return if r then r.saving or r.running else (on(w.settings, "busy") and on(w.settings, "page") == req.page)
+	elseif req.kind == "need" then
+		local n = on(w.needs, req.id)
+		return on(n, "busy") or on(n, "sent")
 	end
 	return on(w.busy, req.dir or "*")
 end
@@ -1316,6 +1396,8 @@ local function askedKey(req: any): string
 		return `proj:{req.op}:{req.dir or ""} {req.op}`
 	elseif req.kind == "pref" then
 		return `pref:{req.id or req.page} {req.op}`
+	elseif req.kind == "need" then
+		return `need:{req.id} {req.op}`
 	end
 	return `{req.dir or "*"} {req.act or req.kind}`
 end
@@ -1329,6 +1411,7 @@ local function request(cx: WindowCx, req: any)
 	local why = if not r.shell then "Roundhouse isn't connected"
 		elseif req.kind == "proj" then projRefusal(r.shell, req)
 		elseif req.kind == "pref" then prefRefusal(r.shell, r.work, req)
+		elseif req.kind == "need" then needRefusal(req)
 		else refusal(r.shell, req)
 	local key = askedKey(req)
 	if why then
@@ -1369,6 +1452,51 @@ local function previewRequest(cx: WindowCx, v: string)
 	dashSync()
 end
 
+-- The Needs you inbox's events: need, a JSON { op, id, text?, digest?, ask? } checked against needs.json as it is now
+-- (its row listed and not disabled; only those fields, each a string). show-tab (its session's tab, and the preview goes),
+-- evidence (its issue's folder opened), open-patch (a cut proposal's stored file opened) and open-issue (kata's web UI
+-- beside, and the preview goes) run here; the rest are requests (needRefusal, request).
+local function needEvent(v: string, cx: WindowCx)
+	local ok, body = pcall(tern.json.decode, v)
+	if not (ok and type(body) == "table" and type(body.op) == "string" and type(body.id) == "string") then
+		return
+	end
+	local req: any = { kind = "need", op = body.op, id = body.id }
+	for _, f in { "text", "digest", "ask" } do
+		req[f] = if type(body[f]) == "string" then body[f] else nil
+	end
+	if req.op ~= "show-tab" and req.op ~= "evidence" and req.op ~= "open-issue" and req.op ~= "open-patch" then
+		request(cx, req)
+		return
+	end
+	local r, t = needOf(readNeeds(), req.id)
+	if not (r and t) then
+		cx:toast("info", "That item is no longer listed", "The dashboard preview shows what Roundhouse lists now")
+	elseif req.op == "show-tab" then
+		if type(t.pane) == "number" and focus(cx, t.pane) then
+			closeDash()
+		else
+			cx:toast("info", `{t.issue}'s tab isn't open`)
+		end
+	elseif req.op == "evidence" then
+		if t.hasEvidence and type(t.evidence) == "string" then
+			opener(cx, t.evidence, `Can't open {t.issue}'s evidence folder`)
+		else
+			cx:toast("info", `{t.issue} has no evidence folder`)
+		end
+	elseif req.op == "open-patch" then
+		local p = t.proposal
+		if type(p) == "table" and p.full and type(p.path) == "string" then
+			opener(cx, p.path, "Can't open the stored proposal")
+		else
+			cx:toast("info", "That proposal isn't cut: it's all shown")
+		end
+	else
+		openIssue(cx, r.dir, t.issue)
+		closeDash()
+	end
+end
+
 -- The preview's events, which are data: nav "<rail>\n<tab>\n<entry>", open "<rev>\n<kind>\n<value>", retry "<rev>", act
 -- "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none), the Issues
 -- tab's (issueEvent) and the Sessions tab's (sessionEvent), and proj and pref, a form's request as JSON ({ op, dir?,
@@ -1396,6 +1524,9 @@ local function dashEvent(ev: any, cx: WindowCx)
 		return
 	elseif ev.ev == "preview" then
 		previewRequest(cx, v)
+		return
+	elseif ev.ev == "need" then
+		needEvent(v, cx)
 		return
 	elseif ev.ev == "proj" or ev.ev == "pref" then
 		local ok, body = pcall(tern.json.decode, v)

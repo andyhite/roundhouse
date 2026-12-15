@@ -37,7 +37,8 @@ local seen: any = nil
 -- from one with nothing new; a control the preview asked for writes them as it starts and as its preview answers. Each
 -- listed project's Issues tab for the preview (towerView's shellIssues, by key) is issues-<key>.json there, written only
 -- when it changed: its freshness is shell.json's; its Sessions tab (towerView's shellSessions, by the same key) is
--- sessions-<key>.json and its Feed tab (towerView's shellFeed) feed-<key>.json, the same way.
+-- sessions-<key>.json and its Feed tab (towerView's shellFeed) feed-<key>.json, the same way; its Needs you inbox
+-- (towerView's shellNeeds, every project's) is needs.json.
 local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
 local SHELL_FILE = tern.plugin.data .. "/shell.json"
 local sidebar: any = nil
@@ -77,6 +78,10 @@ local function writeTower(data: any)
 	writeFiles("issues", data.shellIssues)
 	writeFiles("sessions", data.shellSessions)
 	writeFiles("feed", data.shellFeed)
+	local text = tern.json.encode(data.shellNeeds or {})
+	if data.shellNeeds and filesSent["needs.json"] ~= text and pcall(tern.fs.write, `{tern.plugin.data}/needs.json`, text) then
+		filesSent["needs.json"] = text
+	end
 end
 
 
@@ -136,6 +141,9 @@ local function publish(at: number)
 	toast = nil
 	if next(blocks) ~= nil then -- previews only while a block can draw them
 		H.refreshLives(H.latest.data)
+	end
+	if H.latest.error == nil then
+		H.shellSettle(at) -- the preview's sent replies: shown again once a poll started after them answers
 	end
 	for cx, state in blocks do
 		if panes[cx.pane] then

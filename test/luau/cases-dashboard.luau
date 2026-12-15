@@ -147,7 +147,7 @@ end, SIDEBAR)
 case("the rail opens Needs you and a project's page, whose tabs switch; each move is kept and the next mount starts there", function(w)
 	local m = scene(w, "dash")
 	m.click("shell/body/rail/needs")
-	has(m.text(), "question q1 Name the parser beta · Which name for q1?", "Needs you lists every item")
+	has(m.text(), "Reading what needs you…", "Needs you's native inbox, before its file is written")
 	same(decode(w.store.dashboard), { entry = "needs", tab = "sessions", rail = 2400 }, "kept")
 	m.click("shell/body/rail/%2Fr%2Falpha")
 	same(rail(m)[3], "alpha 1 2/2 · running *", "alpha current")
@@ -155,7 +155,7 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	eq(m.node("shell/body/page/tabs/sessions").attrs["aria-selected"], "true", "Sessions first")
 	has(textOf(m.node("shell/body/page/tab")), "Reading the sessions…", "the native Sessions tab, before its file is written")
 	m.click("shell/body/page/tabs/needs")
-	has(textOf(m.node("shell/body/page/tab")), "agent asks a1 Parse the config", "its own needs")
+	has(textOf(m.node("shell/body/page/tab")), "Reading what needs you…", "its own Needs you inbox")
 	lacks(textOf(m.node("shell/body/page/tab")), "q1", "not beta's")
 	m.click("shell/body/page/tabs/issues")
 	has(textOf(m.node("shell/body/page/tab")), "Reading the issues…", "the native Issues tab, before its file is written")
@@ -262,7 +262,7 @@ end, SIDEBAR)
 
 -- ---- presses and what's checked
 
-case("a session's row shows its tab and the preview goes; a needs item opens its dashboard selection; Dashboard its Overview; a project's tab its page", function(w)
+case("a session's row shows its tab and the preview goes; Dashboard its Overview; a project's tab its page", function(w)
 	w.tabOf[7] = 3
 	local m = scene(w, "dash")
 	m.click(find(m, "asks you a1"))
@@ -270,19 +270,14 @@ case("a session's row shows its tab and the preview goes; a needs item opens its
 	eq(w.mounts[DASH], nil, "the preview gone")
 	w.commands.dashboard.run(w.cx)
 	m = w.mounts[DASH]
-	m.click("shell/body/rail/needs")
-	m.click(find(m, "question q1"))
-	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "item", "ask /r/beta#q1" }, how = "beside" }, "the dashboard opened on the question")
-	w.commands.dashboard.run(w.cx)
-	m = w.mounts[DASH]
 	m.click("shell/head/dashboard")
-	same(w.newBlocks[2].args, {}, "Dashboard: the Overview")
+	same(w.newBlocks[1].args, {}, "Dashboard: the Overview")
 	w.commands.dashboard.run(w.cx)
 	m = w.mounts[DASH]
 	m.click("shell/body/rail/%2Fr%2Falpha")
 	m.click("shell/body/page/tabs/board")
 	m.click(find(m, "Open in the dashboard"))
-	same(w.newBlocks[3].args, { "project", ALPHA }, "a tab the preview doesn't draw opens its project's page")
+	same(w.newBlocks[2].args, { "project", ALPHA }, "a tab the preview doesn't draw opens its project's page")
 end, SIDEBAR)
 
 case("an open or a retry from a model since replaced is refused, saying so, and does nothing", function(w)
@@ -379,8 +374,6 @@ case("a large answer's shell stays within its bounds and draws, saying how many 
 	end
 	local m = scene(w, "dash-big")
 	has(m.text(), `{s.more.projects} more projects in the dashboard`, "the projects left out")
-	m.click("shell/body/rail/needs")
-	has(m.text(), `{s.more.needs} more in the dashboard`, "the items left out")
 	eq(#m.node("shell/body/rail").children, 4 + #s.projects, "a rail entry per project shown, and Add project and Settings")
 end, SIDEBAR)
 

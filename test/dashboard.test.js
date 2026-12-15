@@ -4,8 +4,9 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { FEED_BYTES, FEED_READ, ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, SESSION_BYTES, SESSION_READ, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
+import { FEED_BYTES, FEED_READ, ISSUE_BYTES, ISSUE_READ, ISSUE_ROWS, issuesKey, issueTree, NEED_BYTES, NEED_READ, SESSION_BYTES, SESSION_READ, SHELL_BYTES, SHELL_READ, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower-view.js";
 import { fixtures as feedFixtures } from "./luau/cases-dashboard-feed.fixtures.js";
+import { fixtures as needFixtures } from "./luau/cases-dashboard-needs.fixtures.js";
 import { fixtures as sessionFixtures } from "./luau/cases-dashboard-sessions.fixtures.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
@@ -207,10 +208,41 @@ test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entrie
 	expect(v.rows[0].clock).toBeDefined();
 });
 
+test("shellNeeds: every project's Needs you rows in order with their project, each scope's filters, and what each item shows and acts on", () => {
+	const n = JSON.parse(needFixtures().need).needs;
+	expect(n.rows.map((r) => [r.id, r.project, r.item.kind])).toEqual([
+		["ask /r/alpha#q1", "alpha", "question"], ["ask /r/alpha#p1", "alpha", "question"], ["ask /r/alpha#a1", "alpha", "proposal"], ["ask /r/alpha#s1", "alpha", "question"],
+		["run r7", "alpha", "agent asks"], ["run o5", "alpha", "alert"], ["run o6", "alpha", "blocked"], ["ask /r/beta#q1", "beta", "question"], ["ask /r/beta#h2", "beta", "question"]]);
+	expect(n.inbox.all.filters.map((f) => [f.id, f.count])).toEqual([["all", 9], ["questions", 6], ["proposals", 1], ["approvals", 1]]);
+	expect(n.inbox["/r/beta"].filters[0].count).toBe(2);
+	expect(n.more).toBe(0);
+	const t = n.targets;
+	expect(t["ask /r/alpha#q1"]).toMatchObject({ issue: "q1", ask: { recommended: "sync" }, unblock: 2, inbox: { buttons: [] } });
+	expect(t["ask /r/alpha#a1"].proposal).toMatchObject({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), parts: [{ path: "AGENTS.md", adds: 1, dels: 1 }] });
+	expect(t["ask /r/alpha#a1"].proposal.parts[0].text).toContain("+new line");
+	expect(t["ask /r/alpha#s1"].plan).toBe("PROJ-1");
+	expect(t["run r7"]).toMatchObject({ pane: 32, input: { kind: "ask", run: "r7", ask: "call-1" }, asked: "Which config format?" });
+	expect(t["run o6"].clear.steps.length).toBeGreaterThan(0);
+	expect(t["ask /r/beta#q1"]).toMatchObject({ issue: "q1", unblock: 2 });
+	for (const r of n.rows) expect(Object.keys(r).filter((k) => k === "cells" || k === "menu")).toEqual([]);
+});
+
+test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the end, each left out counted", () => {
+	const n = JSON.parse(needFixtures()["need-big"]).needs;
+	const bytes = Buffer.byteLength(JSON.stringify(n));
+	expect(bytes).toBeLessThanOrEqual(NEED_BYTES);
+	expect(bytes * 3).toBeLessThanOrEqual(NEED_READ);
+	expect(n.more).toBeGreaterThan(0);
+	expect(n.rows.length + n.more).toBe(n.inbox.all.filters[0].count);
+	expect(n.rows[0].id).toBe("ask /r/alpha#q1"); // the first rows kept
+	for (const r of n.rows) if (r.id.startsWith("ask ")) expect(n.targets[r.id]).toBeDefined();
+	expect(Object.keys(n.targets).every((id) => n.rows.some((r) => r.id === id))).toBe(true);
+});
+
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "forms.luau", "feed.luau"] });
+	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);

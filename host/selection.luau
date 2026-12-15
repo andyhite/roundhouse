@@ -165,6 +165,9 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 		else
 			state.failed[key] = failureText(r, "roundhouse answer", 20000)
 		end
+		if state.after then
+			state.after() -- the dashboard preview's inbox: its outcome written beside the shell (host/shell.luau)
+		end
 		if blocks[cx] then
 			cx:render()
 		end
@@ -262,6 +265,9 @@ local function send(state: any, cx: BlockCx, key: string)
 		else
 			state.failed[key] = failureText(r, "roundhouse reply", 30000)
 		end
+		if state.after then
+			state.after()
+		end
 		if blocks[cx] then
 			cx:render()
 		end
@@ -296,6 +302,9 @@ local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 			end
 		else
 			state.failed[key] = if not r.timed_out and r.stderr == "" and r.stdout ~= "" then trim(r.stdout) else failureText(r, "roundhouse approve", 60000)
+		end
+		if state.after then
+			state.after()
 		end
 		if blocks[cx] then
 			cx:render()

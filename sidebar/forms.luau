@@ -62,6 +62,7 @@ local function encode(t: { [string]: any }): string
 	table.sort(parts)
 	return "{" .. table.concat(parts, ",") .. "}"
 end
+F.encode = encode -- the Needs you inbox's requests too (needs.luau)
 
 local function work(): any
 	local m = ctx.model()

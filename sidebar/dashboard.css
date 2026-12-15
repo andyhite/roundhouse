@@ -1324,6 +1324,127 @@ button.rhi-chip {
 		white-space: normal;
 	}
 }
+/* The Needs you inbox (needs.luau's rhn- classes, inside an rhi box so the list-and-sheet layout and its narrow Back
+   apply): the list beside the selected item, a divider between them (kit split); an item's options, file cards and their
+   diffs, a line each colored by its kind. Below 600 px the divider goes and one pane shows (the rhi rules). */
+.rhn-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.rhn-body {
+	display: flex;
+	min-width: 0;
+	min-height: 0;
+}
+.rhn-list {
+	gap: 2px;
+	padding-right: 6px;
+}
+.rhn-row {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 1px;
+	padding: 5px 8px;
+}
+.rhn-row > .rhs-line > .rhi-title {
+	flex: 1 1 auto;
+}
+.rhn-row[aria-disabled="true"] {
+	cursor: default;
+	opacity: 0.6;
+}
+.rhn-item {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.rhn-ask {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 0;
+	padding: 8px;
+	border: 1px solid rgba(128, 128, 128, 0.35);
+	border-radius: 8px;
+	min-width: 0;
+}
+.rhn-option {
+	all: unset;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 5px 8px;
+	border: 1px solid rgba(128, 128, 128, 0.35);
+	border-radius: 6px;
+	cursor: pointer;
+	font-size: 13px;
+}
+.rhn-option[aria-checked="true"] {
+	border-color: var(--accent, currentColor);
+	background: color-mix(in srgb, var(--accent, currentColor) 14%, transparent);
+}
+.rhn-option:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhn-answer {
+	font-weight: 600;
+}
+.rhn-file {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 8px;
+	border: 1px solid rgba(128, 128, 128, 0.35);
+	border-radius: 8px;
+	min-width: 0;
+}
+.rhn-add {
+	color: var(--sf-c-success, currentColor);
+	font-size: 12px;
+}
+.rhn-del {
+	color: var(--sf-c-error, currentColor);
+	font-size: 12px;
+}
+.rhn-diff {
+	margin: 0;
+	padding: 4px 0;
+	font-family: var(--mono, ui-monospace, monospace);
+	font-size: 12px;
+	line-height: 1.45;
+	white-space: pre;
+	overflow-x: auto;
+	max-height: 360px;
+	overflow-y: auto;
+}
+.rhn-line {
+	display: block;
+	padding: 0 6px;
+}
+.rhn-line[data-k="add"] {
+	color: var(--sf-c-success, currentColor);
+	background: color-mix(in srgb, var(--sf-c-success, currentColor) 10%, transparent);
+}
+.rhn-line[data-k="del"] {
+	color: var(--sf-c-error, currentColor);
+	background: color-mix(in srgb, var(--sf-c-error, currentColor) 10%, transparent);
+}
+.rhn-line[data-k="hunk"] {
+	color: var(--accent, currentColor);
+}
+.rhn-line[data-k="meta"] {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+@container rhi (width < 600px) {
+	.rhn-grip {
+		display: none;
+	}
+	.rhn-list,
+	.rhn-item {
+		flex: 1 1 auto;
+	}
+}
 @container rhd (width < 640px) {
 	.rhd-rail,
 	.rhd-grip {

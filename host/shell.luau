@@ -22,6 +22,11 @@
 --   act (id, drafts: an action row, its `needs` filled from drafts: restart, restart-all, route-on, route-off,
 --   task-add, task-remove, task-run). A write runs in its page's repo (Global's in HOME), then the page is read again;
 --   a refusal is the row's warning.
+-- - need: the Needs you inbox's answers, run by selection.luau's own send, decide and agent on the preview's inbox state
+--   (inbox below: its drafts, sends, failures and the rows a sent answer hides, apart from every block's), so their
+--   commands, checks and outcomes are the block's: op reply (id, text: `roundhouse reply`, or a waiting agent's `roundhouse
+--   answer` with ask, the question it was typed on), approve (id, digest: the patch shown), reject (id, digest, text: the
+--   reason), unblock, walk (Walk me through all) and plan (id).
 -- Each checks the block's own answer first: what its section no longer offers says so and runs nothing. Before the
 -- block's first answer it waits for it (pendingShell, publish).
 -- H.shellWork is what host/watcher.luau writes beside the shell (shell.json's `work`): busy ({ [dir]: the control
@@ -31,9 +36,10 @@
 -- with none), adding (Add project's choices: { busy, items: [{ path, name, group, detail }], error }), added (the last
 -- add: { busy, path, dir, name, warning, kata, already, error }), setups ({ [dir]: Set up's run: { busy } or { wrote,
 -- notes, warnings, next, error, field } }), syncing ({ [dir]: true }), syncFailed ({ [dir]: why }), ops ({ ["remove
--- <dir>" | "move <dir>"]: { error } }) and settings (the page read: { page, busy, error, lead, disabled, sections: [{ id,
+-- <dir>" | "move <dir>"]: { error } }), settings (the page read: { page, busy, error, lead, disabled, sections: [{ id,
 -- title, rows: [{ id, label, hint, changed, defaultLabel, control, disabled, draft, needs, confirm, task, reset, warning,
--- saving, running }] }] }: no argv, which stays here), every list and text bounded.
+-- saving, running }] }] }: no argv, which stays here) and needs ({ [row id]: { busy } while its answer runs, { sent } once
+-- it went until a poll started after it answers, { error } when it failed }), every list and text bounded.
 local H = require("./base")
 local blocks = H.blocks
 
@@ -44,6 +50,15 @@ local added: any = nil -- the last add: { busy, path, dir, name, warning, kata, 
 local ops: { [string]: any } = {} -- "remove <dir>", "move <dir>": { error }
 -- The Settings page read: { page, seq, busy, error, lead, disabled, sections (config view's, argv kept), warn, saving, runs }
 local prefs: any = nil
+-- The preview's Needs you answers, in the shape selection.luau's send, decide and agent take a block's state: data (the
+-- latest answer), drafts (what a request names), askAt (the question a waiting agent's answer was typed on), sending,
+-- failed and hidden (a sent row, by the poll it went before), and after (an outcome is in: written beside the shell at
+-- once); nothing selected, on no page, so nothing moves a selection.
+local inbox: any = { data = nil, drafts = {}, cursors = {}, picks = {}, askAt = {}, sending = {}, failed = {}, hidden = {}, sel = nil, view = "", scope = "all",
+	after = function()
+		H.shellBeat()
+	end }
+local REPLY = 32 * 1024 -- the longest answer a request sends (sidebar/window.luau's bound)
 
 local function cap(s: any, n: number?): string?
 	if type(s) ~= "string" then
@@ -163,12 +178,113 @@ function H.shellWork(): any
 			table.insert(items, { path = it.path, name = cap(it.name), group = cap(it.group), detail = cap(it.detail) })
 		end
 	end
+	local needs = {}
+	for key in inbox.sending do
+		needs[key] = { busy = true }
+	end
+	for key in inbox.hidden do
+		needs[key] = needs[key] or { sent = true }
+	end
+	for key, why in inbox.failed do
+		needs[key] = needs[key] or { error = cap(why, LINE) }
+	end
 	local p = preview
 	return { busy = busy, failed = failed, all = all, slots = slots,
 		preview = p and { dir = p.dir, slots = p.slots, key = p.key, busy = p.busy == true, error = cap(p.error), plan = planOf(p.plan) },
 		adding = adding and { busy = adding.busy == true, items = items, error = cap(adding.error, LINE) },
 		added = added and { busy = added.busy == true, path = added.path, dir = added.dir, name = cap(added.name), warning = cap(added.warning, LINE), kata = cap(added.kata), already = added.already == true, error = cap(added.error, LINE) },
-		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf() }
+		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf(), needs = needs }
+end
+
+-- A poll started after `at` answered: the rows the preview's answers hid show again if they still wait (as a block's do),
+-- and what's kept for a row no longer listed goes.
+function H.shellSettle(at: number)
+	inbox.data = H.latest.data
+	local targets = if inbox.data then inbox.data.targets else {}
+	local changed = false
+	for key, gen in table.clone(inbox.hidden) do
+		if gen < at then
+			inbox.hidden[key], changed = nil, true
+		end
+	end
+	for key in table.clone(inbox.failed) do
+		if not targets[key] then
+			inbox.failed[key], changed = nil, true
+		end
+	end
+	if changed then
+		H.shellBeat()
+	end
+end
+
+-- ── the Needs you inbox's answers (need) ────────────────────────────────────────────────────────────────────────────
+
+-- Why the need request req can't run on the answer the block holds now, else nil: its row listed with what it asks for
+-- (a reply to a question or a waiting agent still asking the question it was typed on; a proposal still the patch shown;
+-- an agent offered), and the same row's answer not already on its way.
+local function needRefusal(req: any): string?
+	local t = if type(req.id) == "string" then inbox.data.targets[req.id] else nil
+	local op, text = req.op, if type(req.text) == "string" then req.text else ""
+	local run = type(req.id) == "string" and string.sub(req.id, 1, 4) == "run "
+	if not (t and inbox.data.ids[req.id]) then
+		return "That item is no longer listed"
+	elseif inbox.sending[req.id] then
+		return "That's already on its way"
+	elseif inbox.hidden[req.id] then
+		return "That's already sent: it shows again after the next poll if it still waits"
+	elseif (op == "reply" or op == "reject") and (H.trim(text) == "" or #text > REPLY) then
+		return if H.trim(text) == "" then "Type it first" else "That's too long to send"
+	elseif op == "reply" then
+		local i = t.input
+		if run then
+			return if type(i) == "table" and i.kind == "ask" and i.ask == req.ask then nil else "Its agent isn't asking that question now: nothing was sent"
+		end
+		local offered = t.inbox and t.ask ~= nil
+		for _, b in (if t.inbox then t.inbox.buttons else {}) do
+			offered = offered or b.act == "send"
+		end
+		return if offered then nil else "That item takes no reply"
+	elseif op == "approve" or op == "reject" then
+		local p = t.proposal
+		if not p then
+			return "That item has no proposal now"
+		elseif (p.digest or "") ~= (req.digest or "") then
+			return "The proposal changed since it was shown: review it again"
+		end
+		return if op == "approve" and not p.digest then "There is no patch to apply" else nil
+	elseif op == "unblock" or op == "walk" then
+		return if t.unblock and (op == "unblock" or t.unblock > 1) then nil else "That item has no agent to walk you through it now"
+	elseif op == "plan" then
+		return if t.plan then nil else "That item has nothing to plan now"
+	end
+	return "That isn't something the dashboard does"
+end
+
+local function needAction(state: any, cx: BlockCx, req: any)
+	inbox.data = state.data
+	local why = needRefusal(req)
+	if why then
+		cx:toast("info", why, "The dashboard preview shows what Roundhouse lists now")
+		return
+	end
+	local key, op = req.id, req.op
+	inbox.failed[key] = nil
+	if op == "reply" or op == "reject" then
+		inbox.drafts[key] = req.text
+		inbox.askAt[key] = req.ask
+	end
+	if op == "reply" then
+		H.send(inbox, cx, key)
+	elseif op == "approve" or op == "reject" then
+		H.decide(inbox, cx, key, op == "reject")
+	else
+		inbox.sel = key
+		H.agent(inbox, cx, if op == "walk" then "unblock-all" else op)
+		inbox.sel = nil
+	end
+	if not inbox.sending[key] then
+		inbox.drafts[key], inbox.askAt[key] = nil, nil -- sent, or nothing ran: what it named isn't kept
+	end
 end
 
 -- Cancel start: a loop that's starting or waiting to restart isn't started again. Once this VM launched its process the
@@ -416,6 +532,8 @@ function H.shellAction(state: any, cx: BlockCx, req: any)
 	end
 	if kind == "proj" then
 		projAction(state, cx, req)
+	elseif kind == "need" then
+		needAction(state, cx, req)
 	elseif kind == "pref" then
 		prefAction(state, cx, req)
 	elseif kind == "ctl" and s and type(act) == "string" then
