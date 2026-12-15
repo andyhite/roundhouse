@@ -1,13 +1,14 @@
 // roundhouse next: prints the role and kata issue the next build session takes, such as "evaluator 4xr6", or
 // nothing when no issue is ready. /roundhouse-next and the loop both pick through it.
-// Highest priority first; within a priority, issues awaiting review come first. Owned issues, ones a session holds
+// Highest priority first; within a priority, issues a generator has already worked on (review, rejected) come before
+// untouched ones, the earliest started first (work.started_at, else created_at), then the oldest created_at. Owned issues, ones a session holds
 // (work.status building or reviewing), approved ones (published or a submitted pull request the loop follows), ones
 // intake hasn't admitted (triage), blocked ones, ones waiting on you (work.attention stuck or needs-human: a reply
 // clears it) and source ones (a tracker ticket's mirror: planned into child issues, never built) are skipped. kata's project is the one bound at the cwd.
 // --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
 // --only <id> asks what comes next for that one issue (the loop, between sessions);
 //   owned and building/reviewing issues are skipped for it too.
-// --claim takes the pick atomically (kata claim --if-unowned as that role, work.run, work.status building or
+// --claim takes the pick atomically (kata claim --if-unowned as that role, work.run, work.started_at (once: --if-absent, so a later claim leaves the first), work.status building or
 // reviewing on the condition that it is still what was picked, work.attention ok) and prints it. If another session
 // claimed it first, or its status moved since it was read (a lost race: the claim is given back), or its setup failed
 // and it was released, the next eligible issue is tried (exit 1 only if none was claimed and a setup failed; a release
@@ -32,11 +33,12 @@ export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id
 
 const lab = (i, l) => (i.labels ?? []).includes(l);
 const issues = (v) => (Array.isArray(v) ? v : v.issues);
-const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-// The pick order, the one both the picks and --queue use: highest priority first (none set: last), then issues
-// for review, then the oldest.
-const review = (i) => (issueStatus(i) === "review" ? 0 : 1);
-const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || review(a) - review(b) || cmp(a.created_at ?? "", b.created_at ?? "");
+// The pick order, the one both the picks and --queue use: highest priority first (none set: last), then in-flight
+// issues (review, rejected) before untouched ones, in-flight by work.started_at (the first claim; none: created_at),
+// untouched by created_at, oldest first.
+const inFlight = (i) => ["review", "rejected"].includes(issueStatus(i));
+const when = (i) => Date.parse((inFlight(i) && i.metadata?.["work.started_at"]) || i.created_at) || 0;
+const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || inFlight(b) - inFlight(a) || when(a) - when(b);
 
 // kata ready's issues -> every pick in order, [{role, id, title, priority}]; acceptance entries (status null) are never picked.
 export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
@@ -138,8 +140,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		// is conditional: refused (kata's 5), the issue moved since it was read, so the claim is given back and nothing
 		// more is written.
 		let set = true, moved = false, lost = false;
-		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ...claimed, ["meta", "set", id, "work.attention", "ok"]]) {
+		for (const a of [["meta", "set", id, "work.run", token || randomUUID()], ["meta", "set", id, "work.started_at", new Date().toISOString(), "--if-absent"], ...claimed, ["meta", "set", id, "work.attention", "ok"]]) {
 			const s = await as(...a);
+			if (s.code === 5 && a[3] === "work.started_at") continue; // already set by the first claim
 			if (s.code === 5 && a[3] === "work.status") { lost = true; set = false; break; }
 			if (s.code) { if (s.err?.trim()) stderr(s.err.trimEnd()); set = false; break; }
 			if (a[3] === "work.status") moved = true;

@@ -37,7 +37,7 @@ function fixture() {
         const move = key === "work.status";
         if (f.fail.has("meta") || (move && (f.fail.has("move") || f.fail.has(`move ${id}`))) || (key === "work.attention" && f.fail.has("attention"))) return result(1, "", "kata: meta set failed\n");
         if (move && at >= 0 && current(id, key) !== rest[at + 1]) return result(5, "", "kata: work.status changed");
-        if (move && rest.includes("--if-absent") && current(id, key) !== undefined) return result(5, "", "kata: work.status changed");
+        if (rest.includes("--if-absent") && current(id, key) !== undefined) return result(5, "", `kata: ${key} changed`);
         (f.meta[id] ??= {})[key] = value;
         return result();
       }
@@ -103,6 +103,22 @@ test("a null priority sorts after every set one", () => {
   expect(picks([issue("none", { priority: null, n: 1 }), issue("low", { priority: 4, n: 2 })]).map((p) => p.id)).toEqual(["low", "none"]);
 });
 
+test("in-flight issues (review, rejected) come before untouched ones of equal priority, earliest started first", async () => {
+  const f = fixture();
+  const started = (id, at, o) => issue(id, { ...o, metadata: { "intake.done": "done", "work.status": o.status, ...(at && { "work.started_at": at }) } });
+  const ready = [
+    issue("fresh", { n: 1 }),
+    started("rej", "2025-12-02T00:00:00Z", { status: "rejected", n: 5 }),
+    started("rev", "2025-12-01T00:00:00Z", { status: "review", n: 6 }),
+    started("legacy", null, { status: "rejected", n: 7 }), // no work.started_at: created_at
+    issue("p0", { priority: 0, n: 9 }),
+    started("low", "2026-01-01T00:00:00Z", { status: "review", priority: 3, n: 2 }),
+  ];
+  expect(picks(ready).map((p) => p.id)).toEqual(["p0", "rev", "rej", "legacy", "fresh", "low"]);
+  f.ready = ready;
+  expect(JSON.parse((await f.next("--queue")).out).ready.map((p) => p.id)).toEqual(["p0", "rev", "rej", "legacy", "fresh", "low"]);
+});
+
 test("--released picks an issue the caller already owns, as if its claim were given back", async () => {
   const f = fixture();
   f.ready = [issue("a1", { owner: "generator", status: "building" }), issue("b", { n: 2 })];
@@ -126,6 +142,7 @@ test("--claim owns the issue as its role, moves its status on the condition that
   expect(f.calls.slice(1)).toEqual([
     "--as evaluator claim rev --if-unowned",
     `--as evaluator meta set rev work.run ${f.meta.rev["work.run"]}`,
+    `--as evaluator meta set rev work.started_at ${f.meta.rev["work.started_at"]} --if-absent`,
     "--as evaluator meta set rev work.status reviewing --if-value review",
     "--as evaluator meta set rev work.status_by -- evaluator",
     "--as evaluator meta set rev work.attention ok",
@@ -148,6 +165,19 @@ test("each claim of an issue gets a fresh work.run token", async () => {
   f.owner.delete("a"); f.meta.a["work.status"] = "ready"; // released, e.g. after a crash
   expect((await f.next("--claim")).out).toBe("generator a\n");
   expect(f.meta.a["work.run"]).not.toBe(first);
+});
+
+test("work.started_at is set on the first claim and kept by every later claim", async () => {
+  const f = fixture();
+  f.ready = [issue("a")];
+  expect((await f.next("--claim")).out).toBe("generator a\n");
+  const first = f.meta.a["work.started_at"];
+  expect(first).toMatch(/^\d{4}-\d\d-\d\dT/);
+  f.owner.delete("a"); f.meta.a["work.status"] = "review"; f.ready = [issue("a", { status: "review" })]; // generator handed off
+  expect((await f.next("--claim")).out).toBe("evaluator a\n"); // evaluator claim
+  f.owner.delete("a"); f.meta.a["work.status"] = "rejected"; f.ready = [issue("a", { status: "rejected" })];
+  expect((await f.next("--claim")).out).toBe("generator a\n"); // re-claim after a rejection
+  expect(f.meta.a["work.started_at"]).toBe(first);
 });
 
 test("--claim conflict tries the next eligible issue, through every later pick", async () => {
@@ -285,6 +315,7 @@ test("--claim whose status moved after kata ready gives the claim back and write
   expect(f.calls.slice(1)).toEqual([
     "--as generator claim a --if-unowned",
     expect.stringMatching(/^--as generator meta set a work.run /),
+    expect.stringMatching(/^--as generator meta set a work.started_at /),
     "--as generator meta set a work.status building --if-value ready",
     "--as generator unassign a --expect-owner generator",
   ]);
@@ -414,7 +445,7 @@ test("--queue lists every pick in the order the picks come, with role, title and
   expect(f.calls.slice(0, 2)).toEqual(["ready --limit 0 --json", "list --limit 0 --json"]);
 });
 
-test("--queue and the pick take ready, review and rejected issues, review first within a priority, and skip triage, blocked, building, reviewing and approved ones", async () => {
+test("--queue and the pick take ready, review and rejected issues, in-flight (review, rejected) first within a priority, and skip triage, blocked, building, reviewing and approved ones", async () => {
   const f = fixture();
   f.ready = [
     issue("tri", { priority: 0, metadata: {} }),
@@ -428,7 +459,7 @@ test("--queue and the pick take ready, review and rejected issues, review first 
   ];
   f.list = f.ready;
   const q = await queue(f);
-  expect(q.ready.map((i) => [i.role, i.id])).toEqual([["evaluator", "rev"], ["generator", "rdy"], ["generator", "rej"]]);
+  expect(q.ready.map((i) => [i.role, i.id])).toEqual([["generator", "rej"], ["evaluator", "rev"], ["generator", "rdy"]]);
   expect(q.ready.map((i) => [i.role, i.id])).toEqual(await pickAll(f));
   expect(q.notReady.map((i) => i.id)).toEqual(["tri"]);
 });
