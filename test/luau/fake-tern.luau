@@ -1286,8 +1286,15 @@ function M.world(sources: any)
 			anchor = function(key: string, target: string, _opts: any?)
 				at(key).anchor = target
 			end,
+			-- the node scrolled into view: recorded in m.scrolled ({ key, align }, in order)
+			scroll_into_view = function(key: string, align: string?)
+				at(key)
+				M.yes(align == nil or align == "nearest" or align == "start" or align == "center" or align == "end", "PaneUI.scroll_into_view: bad align")
+				table.insert(m.scrolled, { key = key, align = align })
+			end,
 		}, "PaneUI")
 		m.menus = {}
+		m.scrolled = {}
 		function m.node(key: string): any?
 			return nodes[key]
 		end

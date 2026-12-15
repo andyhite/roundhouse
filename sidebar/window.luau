@@ -43,7 +43,7 @@
 --   offers now (refusal) and handed to roundhouse's dashboard (request: an open block's `shell` action, else a new block
 --   with it as its argument), which runs it as its own buttons do; the same one again while it's on its way is refused
 --   (asked). A preview ask goes to an open block only (a read-only dry run there); with none, the preview says so.
---   Its Issues tab and issue sheet read the shown project's issues file and run `roundhouse issue` there (see "the
+--   Its Issues and Board tabs and issue sheet read the shown project's issues file and run `roundhouse issue` there (see "the
 --   preview's Issues tab" below); its Sessions tab and session inspector read the shown project's sessions file and run
 --   `tern close`, `roundhouse answer` or the evidence opener there on a press (see "the preview's Sessions tab"); its Needs
 --   you inbox reads needs.json and opens a tab, an evidence folder, a stored proposal or kata's web UI on a press, handing
@@ -251,9 +251,9 @@ local function savedNav(shell: any): any
 end
 
 -- ── the preview's Issues tab and issue sheet ────────────────────────────────────────────────────────────────────────
--- What the Issues tab draws is its project's issues-<key>.json (towerView's shellIssues, which roundhouse's host half
--- writes beside shell.json for each listed project; shell.json's project names its key), read on the same timer only
--- while the preview is on that tab, at most ISSUE_READ bytes (a bigger or torn file reads as none). The sheet's detail and
+-- What the Issues and Board tabs draw is their project's issues-<key>.json (towerView's shellIssues, which roundhouse's
+-- host half writes beside shell.json for each listed project; shell.json's project names its key), read on the same timer
+-- only while the preview is on one of those tabs, at most ISSUE_READ bytes (a bigger or torn file reads as none). The sheet's detail and
 -- its writes run `roundhouse issue` (the block's sheet's command, with its validation: a locked label, an empty comment)
 -- in that project's folder: read (`<id> --json`, again whenever the file shows the issue updated since; an answer older
 -- than the last read asked of it is dropped), `comment -m`, `label add|rm` and `--labels`. The tool is roundhouse's own:
@@ -429,11 +429,12 @@ local function readDetail(dir: string, issue: string, updated: any)
 	end)
 end
 
--- The Issues tab's part of the model, while the preview is on a listed project's: { dir, view (its file, nil when none
--- reads), detail (the selected issue's, while its row is listed: { issue, busy, data, error, post, label, names }) }.
+-- The Issues and Board tabs' part of the model, while the preview is on one of a listed project's: { dir, view (its
+-- file, nil when none reads), detail (the selected issue's, while its row is listed: { issue, busy, data, error, post,
+-- label, names }) }.
 -- A selected issue's detail is read when it isn't yet, or its row shows it updated since.
 local function issuesModel(shell: any): any
-	if here.tab ~= "issues" or type(here.entry) ~= "string" then
+	if (here.tab ~= "issues" and here.tab ~= "board") or type(here.entry) ~= "string" then
 		return nil
 	end
 	local view, p = readIssues(shell, here.entry)

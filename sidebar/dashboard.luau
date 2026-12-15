@@ -2,9 +2,9 @@
 -- The `dashboard` UI entry: the native dashboard shell's preview, drawn with tern.kit's keyed view from what window.luau hands
 -- it (model: { rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
 -- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
--- handed over and not yet seen there), issues (on a project's Issues tab: { dir, view, detail }, issues.luau's), sessions
--- (on its Sessions tab: { dir, view, acts }, sessions.luau's), feed (on its Feed tab: { dir, view, stale }, feed.luau's),
--- needs (on a Needs you page: { scope, view }, needs.luau's),
+-- handed over and not yet seen there), issues (on a project's Issues or Board tab: { dir, view, detail }, issues.luau's
+-- and board.luau's), sessions (on its Sessions tab: { dir, view, acts }, sessions.luau's), feed (on its Feed tab:
+-- { dir, view, stale }, feed.luau's), needs (on a Needs you page: { scope, view }, needs.luau's),
 -- nav (the saved navigation, at mount only) }). It reads nothing and runs nothing; what it sends is data window.luau checks:
 -- - nav "<rail>\n<tab>\n<entry>": where it is now (the rail's share in basis points, the project page's tab, the entry:
 --   overview, needs or a project's dir), sent on each move, for window.luau to keep for the next mount (any window's);
@@ -15,9 +15,9 @@
 --   start: arg the slot count; retry-start; slots: arg a running loop's new count);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots, "" for none: an open Start or Slots panel's
 --   read-only preview, asked again on each step (a running loop's follows it: host/shell.luau).
--- - the Issues tab's and its issue sheet's (issues.luau, issue-sheet.luau: window.luau's issueEvent), the Sessions
---   tab's and its session inspector's (sessions.luau, session-sheet.luau: window.luau's sessionEvent), and the Needs you
---   inbox's need (needs.luau: window.luau's needEvent).
+-- - the Issues and Board tabs' and their issue sheet's (issues.luau, board.luau, issue-sheet.luau: window.luau's
+--   issueEvent), the Sessions tab's and its session inspector's (sessions.luau, session-sheet.luau: window.luau's
+--   sessionEvent), and the Needs you inbox's need (needs.luau: window.luau's needEvent).
 -- rev is the model's it was pressed on: window.luau refuses an open, retry or act from a model it has since replaced.
 -- What it draws: a head (Roundhouse, the freshness badge, the head's meta and its updated line, the narrow layout's jump
 -- menu and Dashboard), a banner for a stale or failing answer (with Retry), then the rail (Overview, Needs you and each
@@ -28,9 +28,9 @@
 -- press opens its page), then, unless folded (a card with no loop and no session starts folded), its facts (slots,
 -- main, queue, check, waiting, update), its controls and its running sessions); Needs you (every project's inbox,
 -- needs.luau); a project's (its head with its controls, its tiles, then its tabs: Sessions by sessions.luau with the
--- session inspector, Needs you by needs.luau (its own items), Issues by issues.luau with the issue sheet, Feed by feed.luau
--- (an entry's issue opens it on the Issues tab: selected, its sheet open, as the tree's press does), Board its count and a
--- button opening it in the dashboard). No answer yet: an offline state with Retry; no project listed: an
+-- session inspector, Needs you by needs.luau (its own items), Issues by issues.luau and Board by board.luau, each with
+-- the issue sheet, Feed by feed.luau (an entry's issue opens it on the Issues tab: selected, its sheet open, as the
+-- tree's press does)). No answer yet: an offline state with Retry; no project listed: an
 -- empty state. Below 640 px (a container query, dashboard.css) the rail and the divider give way to the head's jump menu.
 -- A project's controls are its towerView buttons: Start opens a panel (a slot stepper from the count its last start
 -- kept, Start loop, Cancel, and under them the read-only preview), Stop asks in a strip in place (its choices, Stop now
@@ -48,6 +48,7 @@
 -- the file as it is now rather than the rev).
 local kit = tern.kit
 local Issues = require("issues")
+local Board = require("board")
 local Sessions = require("sessions")
 local Feed = require("feed")
 local Needs = require("needs")
@@ -689,6 +690,20 @@ local function projectPage(page: any, p: any)
 			end,
 			render = render,
 		})
+	elseif nav.tab == "board" then
+		Board.draw(body, {
+			issues = if model.issues and model.issues.dir == p.dir then model.issues else nil,
+			project = p,
+			send = function(ui: PaneUI, key: string, ev: string, value: string)
+				ui.send(key, ev, value)
+			end,
+			render = render,
+			tab = function(ui: PaneUI, key: string, id: string)
+				nav.tab = id
+				sendNav(ui, key)
+				render(ui)
+			end,
+		})
 	else
 		local t = nil
 		for _, x in p.tabs do
@@ -891,6 +906,10 @@ function render(ui: PaneUI)
 	view.render(ui, "", nil, function(root)
 		draw(root, ui)
 	end)
+	local card = Board.reveal()
+	if card then
+		ui.scroll_into_view(card, "nearest")
+	end
 	if at and not table.find(rails, at) then
 		at = nil -- its entry is gone: ↑/↓ start again from the selected one
 	end
@@ -951,5 +970,6 @@ return {
 		Feed.reset()
 		Needs.reset()
 		forms.reset()
+		Board.reset()
 	end,
 }

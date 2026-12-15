@@ -870,8 +870,9 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 // still there) and the Slots panel with its stepper; its Sessions tab's cards and a session's inspector, its Needs you
 // inbox with a question's item (its reply field and Reply), and its Issues tab's tree and an issue's sheet (read through
 // `roundhouse issue` on the fake kata), each beside its list at the ordinary width and in its place under Back at the
-// narrow one; its Feed tab's charts and entries whole, Show more keeping the reader's place, an entry's issue opening its
-// sheet on the Issues tab; and Escape dismissing it.
+// narrow one; its Board's columns with that issue's card selected and scrolled into view, beside the shared sheet at the
+// ordinary width and under it (Back) at the narrow one; its Feed tab's charts and entries whole, Show more keeping the
+// reader's place, an entry's issue opening its sheet on the Issues tab; and Escape dismissing it.
 test("the dashboard preview mounts with roundhouse's overview, draws its rail or its narrow jump menu whole at an ordinary and a narrow width, opens a project's tabs and its issues and dismisses on Escape", async () => {
 	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
@@ -997,6 +998,35 @@ test("the dashboard preview mounts with roundhouse's overview, draws its rail or
 		if ((nodes(".rhi-list").length === 1) !== wide) seen.push(`${width}: the list ${wide ? "missing beside" : "drawn under"} the sheet`);
 		if ((nodes(".rhi-back").length === 1) === wide) seen.push(`${width}: Back ${wide ? "drawn" : "missing"}`);
 		shot(`dashboard-${width}-issue`);
+		// its Board: the default columns and Done, dq's card (Blocked, the last open column) selected, the sheet still open:
+		// beside the columns at the ordinary width (which then run past their box: dq's column scrolled into view), in
+		// their place at the narrow one, where Back shows the columns with dq's card in view
+		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(4)");
+		const columns = () => ctl("tree", "[data-ui='dashboard'] .rhb-col").nodes.length === 9;
+		// narrow, the open sheet hides the columns: the tab's text holds them
+		await until(`its Board at the ${width} width`, () => (wide ? columns() : (nodes(".rhd-tab-body")[0]?.text ?? "").includes("Blocked1")), 10_000, { why: () => `; the tab: ${nodes(".rhd-tab-body")[0]?.text}` });
+		await until(`dq's sheet beside the Board at the ${width} width`, () => (nodes(".rhi-detail")[0]?.text ?? "").includes("Decision: left or right?"), 30_000, { why: () => `; the tab: ${nodes(".rhd-tab-body")[0]?.text}` });
+		const cardInView = () => {
+			const cols = nodes(".rhb-cols")[0], card = nodes(".rhb-card[aria-selected='true']")[0];
+			return cols && card && card.text.includes("Name the shell") && card.rect[0] >= cols.rect[0] - 1 && card.rect[0] + card.rect[2] <= cols.rect[0] + cols.rect[2] + 1;
+		};
+		if (wide) {
+			await until(`dq's card scrolled into view at the ${width} width`, cardInView, 10_000, { why: () => `; the columns: ${JSON.stringify(nodes(".rhb-cols")[0]?.rect)}, the card: ${JSON.stringify(nodes(".rhb-card[aria-selected='true']")[0]?.rect)}` });
+		} else if (nodes(".rhb-cols").length !== 0 || nodes(".rhi-back").length !== 1) {
+			seen.push(`${width}: the Board's sheet not in the columns' place under Back`);
+		}
+		ctl("wait", "300");
+		whole();
+		for (const n of nodes(".rhi-sheet :is(button, textarea, .rhi-sheet-title)")) if (n.rect[0] < b[0] || n.rect[0] + n.rect[2] > b[0] + b[2]) seen.push(`${width}: ${n.text} at ${n.rect} past the preview's sides ${b}`);
+		shot(`dashboard-${width}-board-sheet`);
+		if (!wide) {
+			ctl("click", "[data-ui='dashboard'] .rhi-back");
+			await until(`the Board's columns again with dq's card in view at the ${width} width`, () => columns() && cardInView(), 10_000, { why: () => `; the columns: ${JSON.stringify(nodes(".rhb-cols")[0]?.rect)}, the card: ${JSON.stringify(nodes(".rhb-card[aria-selected='true']")[0]?.rect)}` });
+			ctl("wait", "300");
+			whole();
+			shot(`dashboard-${width}-board`);
+		}
+		for (const n of nodes(".rhb-col .rhs-section-head")) if (n.rect[2] < 40) seen.push(`${width}: a Board column head squeezed to ${n.rect[2]} px`);
 		// its Feed tab: the charts and the entries whole in the preview; Show more keeps the last entry read where it was;
 		// an entry's issue opens its sheet on the Issues tab
 		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(5)");

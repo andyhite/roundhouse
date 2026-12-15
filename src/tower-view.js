@@ -1277,13 +1277,15 @@ function shellOf({ head, stats, bar, totals, all, projects, needs }) {
 	return shell;
 }
 
-// A listed project's Issues tab as the dashboard preview's native tree and issue sheet draw it (sidebar/issues.luau), from
-// issueView's: { statuses, doneDays, error (the issues read's, or absent), rows, orders, board, hidden, more }, written as
-// issues-<key>.json beside shell.json (key: issuesKey of its dir, which shell.projects[].issues names). A row is issueView's
-// without its id and menu (its issue is the key here, its project the file's), each text its first ISSUE_TEXT characters.
-// A project with more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a
-// row's parent comes before it, so every kept row's parent is kept), more counting the rest: orders and the board keep the
-// kept rows, each row's kids counts its kept children. The window half reads a file at most ISSUE_READ bytes.
+// A listed project's Issues and Board tabs as the dashboard preview's native tree, columns and issue sheet draw them
+// (sidebar/issues.luau, sidebar/board.luau), from issueView's: { statuses, doneDays, error (the issues read's, or absent),
+// rows, orders, board, hidden, more }, written as issues-<key>.json beside shell.json (key: issuesKey of its dir, which
+// shell.projects[].issues names). A row is issueView's without its id and menu (its issue is the key here, its project the
+// file's), each text its first ISSUE_TEXT characters. A board column is issueView's with count, how many cards it has
+// before any cut. A project with more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the
+// tree's order (a row's parent comes before it, so every kept row's parent is kept), more counting the rest: orders and
+// the board's cards keep the kept rows, each row's kids counts its kept children. The window half reads a file at most
+// ISSUE_READ bytes.
 export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024, ISSUE_READ = 512 * 1024;
 const ISSUE_TEXT = 200;
 export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
@@ -1297,7 +1299,7 @@ function shellIssuesOf(view) {
 		const kept = (list) => list.filter((at) => at <= n);
 		return { ...(view.error ? { error: view.error } : {}), statuses: view.statuses, doneDays: view.doneDays, rows,
 			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
-			board: view.board.map((c) => ({ ...c, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden, more: all.length - n };
+			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden, more: all.length - n };
 	};
 	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);
 	while (n > 0 && Buffer.byteLength(JSON.stringify(out)) > ISSUE_BYTES) out = keep(n = Math.floor(n * 0.9));

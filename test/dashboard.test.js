@@ -101,7 +101,7 @@ test("shellIssues: each listed project's Issues tab by its file's key, rows with
 	expect(f.more).toBe(0);
 });
 
-test("shellIssues: a large project keeps its first rows in the tree's order within ISSUE_ROWS and ISSUE_BYTES, each kept row's parent with it, the rest counted", () => {
+test("shellIssues: a large project keeps its first rows in the tree's order within ISSUE_ROWS and ISSUE_BYTES, each kept row's parent with it, the rest counted, each board column its whole count", () => {
 	const long = (i) => `Ünïcödé 🚀 rewrite ${i} `.repeat(12);
 	const issue = (id, extra = {}) => ({ short_id: id, title: long(id), status: "open", priority: 2, labels: [], created_at: new Date(NOW - 60 * MIN).toISOString(), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, ...extra });
 	const open = [];
@@ -122,6 +122,11 @@ test("shellIssues: a large project keeps its first rows in the tree's order with
 	});
 	for (const list of Object.values(f.orders)) for (const at of list) expect(at).toBeLessThanOrEqual(f.rows.length);
 	for (const c of f.board) for (const k of c.cards) expect(k.at).toBeLessThanOrEqual(f.rows.length);
+	// the Board's columns keep their whole count past the cut: every issue is ready, so Ready counts all 600
+	const ready = f.board.find((c) => c.id === "ready");
+	expect(ready.count).toBe(600);
+	expect(ready.cards.length).toBe(f.rows.length);
+	expect(f.board.filter((c) => c.id !== "ready").map((c) => c.count)).toEqual(f.board.filter((c) => c.id !== "ready").map(() => 0));
 });
 
 test("shellSessions: each listed project's Sessions tab by its file's key: every kind of row in order, the held line, Recent newest first, and each row's inspector target", () => {
@@ -242,7 +247,7 @@ test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "sidebar/plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau"] });
+	expect(entry).toEqual({ entry: "dashboard.luau", modules: ["issues.luau", "board.luau", "issue-sheet.luau", "sessions.luau", "session-sheet.luau", "needs.luau", "forms.luau", "feed.luau"] });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, "sidebar", f)).size, 0);

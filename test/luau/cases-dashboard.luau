@@ -275,7 +275,7 @@ case("a session's row shows its tab and the preview goes; Dashboard its Overview
 	w.commands.dashboard.run(w.cx)
 	m = w.mounts[DASH]
 	m.click("shell/body/rail/%2Fr%2Falpha")
-	m.click("shell/body/page/tabs/board")
+	m.click("shell/body/page/tabs/feed")
 	m.click(find(m, "Open in the dashboard"))
 	same(w.newBlocks[2].args, { "project", ALPHA }, "a tab the preview doesn't draw opens its project's page")
 end, SIDEBAR)
