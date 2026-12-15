@@ -109,7 +109,22 @@ const shot = (name) => {
 	rmSync(join(shots, "serve", `${name}.layout.json`), { force: true });
 	return r;
 };
-const until = (what, ok, ms = 30_000, o = {}) => fixtureUntil(what, ok, ms, { every: 50, ...o });
+// A wait that times out also names the last few failures serve logged of a plugin (a hook or UI entry that raised, a
+// mount refused): a failed mount shows only its error's text, with nothing of where it was raised.
+const failures = () => {
+	let log = "";
+	try { log = readFileSync(join(env.STENCIL_LOG_DIR, "tern-serve.log"), "utf8"); } catch { return ""; }
+	const lines = log.split("\n").filter((l) => /\b(WARN|ERROR)\b/.test(l) && /plugin[^\n]*fail|fail[^\n]*plugin/i.test(l)).slice(-5);
+	return lines.length ? `\nTern's serve logged:\n${lines.join("\n")}` : "";
+};
+const until = async (what, ok, ms = 30_000, o = {}) => {
+	try {
+		return await fixtureUntil(what, ok, ms, { every: 50, ...o });
+	} catch (e) {
+		if (e.message.startsWith("timed out")) e.message += failures();
+		throw e;
+	}
+};
 // A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
 // whose block then opens beside it at half the width: so a failure closes the focused block (the failing test's, while
 // it ran) if it is a Roundhouse one, and empties the list.
