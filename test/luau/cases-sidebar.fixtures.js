@@ -3,6 +3,7 @@
 //               tab 8) working; /r/beta stopped, an issue (q1) waiting on your reply
 //   side-many:  beta alone, with 25 issues waiting on you: more than the sidebar lists
 //   side-empty: nothing listed
+//   side-idle:  alpha running with no session, beta with the one question: alpha has no rows
 //   side-down:  alpha as the watcher's outage draws it (its error kept)
 import { towerView } from "../../src/tower-view.js";
 
@@ -18,6 +19,7 @@ export function fixtures() {
 	return {
 		side: JSON.stringify(towerView([alpha(), beta([question("q1", "Name the parser")])], NOW, { 7: "waiting_input", 8: "working" }, { 7: "Proceed with the rename?" })),
 		"side-many": JSON.stringify(towerView([beta(Array.from({ length: 25 }, (_, i) => question(`w${i}`, `Waiting ${i}`)))], NOW, {}, {})),
+		"side-idle": JSON.stringify(towerView([{ ...alpha(), status: { ...alpha().status, active: [] } }, beta([question("q1", "Name the parser")])], NOW, {}, {})),
 		"side-empty": JSON.stringify(towerView([], NOW, {}, {})),
 		"side-down": JSON.stringify(towerView([alpha()], NOW, {}, {}, "roundhouse tower --watch exited 1")),
 	};

@@ -975,7 +975,15 @@ test("sidebar: each project's state, the running sessions with their tabs and th
 		[`ask ${b.dir}#h1`, "beta", "question", "h1", "Issue h1", null],
 	]);
 	expect(s.needs[0].why).toBe("Pick one");
-	expect(s.more).toEqual({ projects: 0, sessions: 0, needs: 0 });
+	expect(s.more).toEqual({ projects: 0, sessions: 0, needs: 0, groups: 0 });
+	// the panel's groups: one per project with rows, in project order, each its needs then its sessions, without dir and project
+	expect(s.groups.map((g) => [g.dir, g.name, g.needs.map((x) => x.id), g.sessions.map((x) => x.id), g.more])).toEqual([
+		[a.dir, "alpha", ["run r1", "run r3"], ["run r1", "run r3", "run r2"], 0],
+		[b.dir, "beta", [`ask ${b.dir}#h1`], [], 0],
+	]);
+	expect(s.groups[0].needs[0]).not.toHaveProperty("project");
+	expect(s.groups[0].needs[0]).not.toHaveProperty("dir");
+	expect(s.groups[0].sessions[0]).not.toHaveProperty("project");
 
 	// more items than SIDEBAR_ROWS, with titles far past its text bound: each list cut, how many it leaves out said
 	const many = Object.fromEntries(Array.from({ length: SIDEBAR_ROWS + 5 }, (_, i) => [`w${i}`, issue(`w${i}`, "x".repeat(500))]));
@@ -985,9 +993,25 @@ test("sidebar: each project's state, the running sessions with their tabs and th
 	expect(cut.more.needs).toBe(5);
 	expect(cut.needs[0].title).toHaveLength(120);
 	expect(cut.needs[0].title).toEndWith("…");
+	expect(cut.groups).toHaveLength(1);
+	expect(cut.groups[0].needs).toHaveLength(SIDEBAR_ROWS);
+	expect(cut.groups[0].more).toBe(5);
+	expect(cut.groups[0].needs[0].title).toEndWith("…");
+	// the rows are bounded in all, filled in project order: alpha's keep their share, and a project left with none has no group
+	const both = (await tower(a.dir, b.dir)).sidebar;
+	expect(both.groups.map((g) => [g.name, g.needs.length + g.sessions.length, g.more])).toEqual([["alpha", 4, 0], ["beta", SIDEBAR_ROWS - 4, 9]]);
+	expect(both.more.groups).toBe(0);
+	// a third project whose rows all fall past the bound has no group of its own: more.groups counts them
+	const c = await repo(r, "gamma");
+	writeFileSync(join(c.dir, ".roundhouse.json"), "{}");
+	c.put("checks.json", {});
+	writeFileSync(join(c.dir, "fake-kata.json"), JSON.stringify({ issues: { g1: issue("g1"), g2: issue("g2") } }));
+	const three = (await tower(a.dir, b.dir, c.dir)).sidebar;
+	expect(three.groups.map((g) => g.name)).toEqual(["alpha", "beta"]);
+	expect(three.more.groups).toBe(2);
 	expect(JSON.stringify(cut).length).toBeLessThan(16_000);
 	// nothing listed: empty lists
-	expect((await tower()).sidebar).toMatchObject({ projects: [], sessions: [], needs: [], totals: { loops: 0, needs: 0 } });
+	expect((await tower()).sidebar).toMatchObject({ projects: [], sessions: [], needs: [], groups: [], totals: { loops: 0, needs: 0 } });
 });
 
 // log.jsonl records as finalize writes them; end is minutes ago.

@@ -9,9 +9,11 @@
 --   totals (loops running, busy/slots, how many need you), the tower's own freshness when it isn't "updated just now",
 --   and Dashboard. The panel has instead one warning line above the rows while the summary is stale (its age), the
 --   tower's own outage or staleness line when it reports one, and, with no summary, the "isn't connected" empty state.
--- - Then, with a summary: Needs you (each item's kind, issue id and title, its project and why) and Sessions (each running
---   session's issue id and title, its project, role and state); in the status bar popover also Projects (each one's name,
---   busy/slots · state and its needs-you count), each list's left-out rows as "N more in the dashboard". An item with a tab
+-- - Then, with a summary: in the panel, one section per project that has rows (its scope label and count), its Needs you
+--   items (each item's kind, issue id, title and why) then its running sessions (issue id, title and role); a project
+--   with neither isn't shown. The status bar popover keeps flat Needs you (each item's kind, issue id and title, its project and
+--   why), Sessions (issue id and title, project, role and state) and Projects (each one's name, busy/slots · state and its
+--   needs-you count). Each list's left-out rows are "N more in the dashboard". An item with a tab
 --   has a second button that opens its dashboard selection instead. No summary: an empty state; the popover with no project
 --   listed, and the panel with no session and nothing needing you: another each.
 -- - Keys: every row is a button (Tab, ↵ and Space as ever); ↑/↓, Home and End move between rows. A row's actions also
@@ -177,7 +179,7 @@ local function draw(root0: any, model: any)
 		kit.el(head, "updated", "div", { class = "rhs-updated", ["data-tone"] = "warning", text = s.head.error or s.head.updated })
 	end
 	-- the panel lists work only; the popover keeps its Projects, which carry the loops' controls
-	if if pop then #s.projects == 0 else #s.needs == 0 and #s.sessions == 0 then
+	if if pop then #s.projects == 0 else #s.groups == 0 then
 		if pop then
 			kit.empty(root, "empty", {}, "No projects yet", "Add a project in the Roundhouse dashboard.", "repeat")
 		else
@@ -196,6 +198,27 @@ local function draw(root0: any, model: any)
 			end
 		end,
 	} })
+	if not pop then
+		for _, g in s.groups do
+			section(body, g.dir, g.name, #g.needs + #g.sessions + g.more, g.more, function(list)
+				for _, x in g.needs do
+					local head = { { x.kind, "badge", x.tone } }
+					if x.issue then
+						table.insert(head, { x.issue, "rhs-id" })
+					end
+					table.insert(head, { x.title, "rhs-label" })
+					row(list, "need " .. x.id, "item " .. x.id, head, x.why or "", if x.pane then x.id else nil)
+				end
+				for _, x in g.sessions do
+					row(list, "session " .. x.id, "item " .. x.id, { { x.state, "badge", x.tone }, { x.issue, "rhs-id" }, { x.title, "rhs-label" } }, x.role or "", x.id)
+				end
+			end)
+		end
+		if s.more.groups > 0 then
+			kit.el(body, "more", "div", { class = "rhs-more", text = `{s.more.groups} more in the dashboard` })
+		end
+		return
+	end
 	if #s.needs > 0 then
 		section(body, "needs", "Needs you", t.needs, s.more.needs, function(list)
 			for _, x in s.needs do

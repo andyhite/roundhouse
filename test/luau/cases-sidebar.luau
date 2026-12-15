@@ -76,7 +76,7 @@ end
 
 -- ---- what it shows
 
-case("the sidebar shows the running sessions and Needs you, each named by issue and project, and no Projects", function(w)
+case("the sidebar groups Needs you items and running sessions under their project, needs first, each row without the project's name, and no Projects", function(w)
 	local m = scene(w, "side")
 	yes(m, "the sidebar is mounted")
 	eq(m.slot, "sidebar.panel", "its slot")
@@ -88,21 +88,29 @@ case("the sidebar shows the running sessions and Needs you, each named by issue 
 		table.insert(list, r.text)
 	end
 	same(list, {
-		"agent asks a1 Parse the config alpha · Proceed with the rename?",
-		"question q1 Name the parser beta · Which name for q1?",
-		"asks you a1 Parse the config alpha · generator",
-		"working a2 Check the parser alpha · generator",
-	}, "Needs you and Sessions, in order")
-	for _, t in { "Needs you", "Sessions" } do
-		has(text, t, "the sidebar")
-	end
-	lacks(text, "Projects", "no Projects section")
-	lacks(text, "alpha 1", "no project row")
+		"agent asks a1 Parse the config Proceed with the rename?",
+		"asks you a1 Parse the config generator",
+		"working a2 Check the parser generator",
+		"question q1 Name the parser Which name for q1?",
+	}, "alpha's needs then its sessions, then beta's")
+	local at = { string.find(text, "alpha", 1, true), string.find(text, "beta", 1, true) }
+	yes(at[1] and at[2] and at[1] < at[2], "one section per project, in the summary's project order")
+	has(text, "alpha 3", "its section's count")
+	lacks(text, "Needs you", "no kind sections")
+	lacks(text, "Sessions", "no kind sections")
+	lacks(text, "alpha ·", "the project's name isn't repeated on its rows")
 	lacks(text, "Dashboard", "no Dashboard button")
 	lacks(text, "Roundhouse", "no name")
 	eq(m.node("head"), nil, "no head row")
 	eq(m.node("notice"), nil, "no notice on a live summary")
 	lacks(text, "more in the dashboard", "lists that fit")
+end, SIDEBAR)
+
+case("a project with no session and nothing needing you has no section, even with its loop running", function(w)
+	local m = scene(w, "side-idle")
+	lacks(m.text(), "alpha", "the running project with no rows is not shown")
+	has(m.text(), "beta", "the one with a row")
+	eq(#rows(m), 1, "its row")
 end, SIDEBAR)
 
 case("a list longer than the summary keeps says how many more the dashboard has", function(w)
@@ -125,7 +133,7 @@ case("no file says Roundhouse isn't connected; nothing running and nothing needi
 	lacks(m.text(), "isn't connected", "once a summary is there")
 	has(m.text(), "Nothing running", "the empty state with none listed")
 	local data = decode(FIXTURES.side)
-	data.sidebar.needs, data.sidebar.sessions = {}, {}
+	data.sidebar.needs, data.sidebar.sessions, data.sidebar.groups = {}, {}, {}
 	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, sidebar = data.sidebar })
 	w.advance(2000)
 	has(m.text(), "Nothing running", "the empty state with projects listed and no work")
@@ -282,7 +290,7 @@ case("↓ and ↑ move focus from row to row across the lists, Home and End to t
 	m.press("down")
 	eq(m.focused, list[2].key, "↓ from the first")
 	m.press("down")
-	eq(m.focused, list[3].key, "↓ again, into Sessions")
+	eq(m.focused, list[3].key, "↓ again, on to the third row")
 	m.press("up")
 	eq(m.focused, list[2].key, "↑")
 	m.press("end")

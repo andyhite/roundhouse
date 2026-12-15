@@ -299,8 +299,10 @@ case("a sidebar row's actions are in the palette, with their keys, only while fo
 	same(w.newBlocks[#w.newBlocks].args, { "project", ALPHA }, "its page")
 	-- the row's tab gone from the summary: its Show tab goes with it
 	local summary = decode(FIXTURES.side).sidebar
-	for _, x in summary.needs do
-		x.pane = nil
+	for _, g in summary.groups do
+		for _, x in g.needs do
+			x.pane = nil
+		end
 	end
 	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, sidebar = summary })
 	w.advance(2000)

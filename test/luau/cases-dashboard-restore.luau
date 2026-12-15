@@ -170,7 +170,7 @@ case("an entry point's go opens the preview where it names, reading that tab's f
 	local side = w.mounts.roundhouse
 	local key = nil
 	local function walk(n: any)
-		if not key and n.classes == "rhs-go" and string.find(n.key, "sessions/", 1, true) then
+		if not key and n.classes == "rhs-go" and string.find(n.key, "/session ", 1, true) then
 			key = n.key
 		end
 		for _, c in n.children do

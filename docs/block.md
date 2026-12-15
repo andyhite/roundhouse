@@ -125,13 +125,12 @@ The Roundhouse sidebar is a second package in the same repository, installed on 
 
 It shows, with the dashboard closed or open:
 
-- how many loops run, the busy/slots across them and how many things need you
-- **Needs you**: each item's kind (`question`, `agent asks`, `approval`, …), its issue id and title, its project and why
-- **Sessions**: each running session's state, issue id and title, its project and role
+- one section per project that has something to show (a project with no running session and nothing needing you isn't listed, loop running or not), titled with the project's name and its row count, in the order the dashboard lists projects
+- in each section, first what needs you (each item's kind (`question`, `agent asks`, `approval`, …), its issue id and title, and why), then its running sessions (state, issue id and title, and role)
 
 With nothing running and nothing needing you it says so. Each project's busy/slots and loop state, with its Pause and Stop, is in the [status bar's overview](#the-status-bar-indicator), not here.
 
-Each list shows its first 20 rows and says how many more the dashboard has. A click (or ↵ or Space) on a session, or on an agent waiting in its tab, shows that tab, switching Tern session if needed; the button at its right opens the dashboard on it instead. A question, a proposal or a blocked run opens the dashboard's Needs you with that item selected; with no dashboard open, one opens. ↑ and ↓ move between rows, Home and End to the first and last.
+The panel shows 20 rows in all, filling the sections in order, and says how many more the dashboard has where rows are cut. A click (or ↵ or Space) on a session, or on an agent waiting in its tab, shows that tab, switching Tern session if needed; the button at its right opens the dashboard on it instead. A question, a proposal or a blocked run opens the dashboard's Needs you with that item selected; with no dashboard open, one opens. ↑ and ↓ move between all the rows, across sections, Home and End to the first and last.
 
 While focus is in a row, its own keys also work, and the command palette and Keyboard settings list them under Roundhouse: `t` **Show tab** on a row whose item has a tab (as a click on it), `d` **Show in the dashboard** on every row (as the button at its right; on an item without a tab or a project, as a click). Choosing one there does exactly what its key does. Outside the rows they claim nothing and aren't listed.
 

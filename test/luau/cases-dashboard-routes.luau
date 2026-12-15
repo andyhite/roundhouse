@@ -51,7 +51,8 @@ local function scene(w: any, open: boolean?): any
 	return w.mounts.roundhouse
 end
 
--- The sidebar's row button whose text holds want, in its section (projects, sessions or needs) when named.
+-- The sidebar's row button whose text holds want, in the part of its key `section` names when given (the popover's
+-- "projects/", "needs/"; the panel's "/session ", its sessions' rows).
 local function row(m: any, want: string, section: string?): string
 	local found = nil
 	local function text(n: any): string
@@ -62,7 +63,7 @@ local function row(m: any, want: string, section: string?): string
 		return table.concat(parts, " ")
 	end
 	local function walk(n: any)
-		if not found and n.classes == "rhs-go" and string.find(text(n), want, 1, true) and (not section or string.find(n.key, section .. "/", 1, true)) then
+		if not found and n.classes == "rhs-go" and string.find(text(n), want, 1, true) and (not section or string.find(n.key, section, 1, true)) then
 			found = n.key
 		end
 		for _, c in n.children do
@@ -134,7 +135,7 @@ end
 case("a sidebar press on a project opens the preview on its page, not the dashboard block; the kept navigation follows", function(w)
 	scene(w)
 	local m = popover(w)
-	m.click(row(m, "alpha", "projects"))
+	m.click(row(m, "alpha", "projects/"))
 	local d = w.mounts[DASH]
 	yes(d, "the preview mounted")
 	eq(d.slot, "overlay.modal", "in its slot")
@@ -148,7 +149,7 @@ end, SIDEBAR)
 
 case("a session with no tab open opens the preview on its project's Sessions tab, it selected and its inspector open; one with a tab shows the tab", function(w)
 	local m = scene(w)
-	m.click(row(m, "c1", "sessions"))
+	m.click(row(m, "c1", "/session "))
 	local d = w.mounts[DASH]
 	eq(current(d), A, "alpha")
 	eq(tab(d), "sessions", "Sessions")
@@ -156,7 +157,7 @@ case("a session with no tab open opens the preview on its project's Sessions tab
 	yes(d.node("shell/body/page/tab/sessions/body/sheet/session"), "its inspector open")
 	w.dismiss(DASH)
 	w.tabOf[7] = 1
-	m.click(row(m, "c1", "sessions"))
+	m.click(row(m, "c1", "/session "))
 	eq(w.focused, 7, "its tab shown")
 	eq(w.mounts[DASH], nil, "no preview")
 end, SIDEBAR)
@@ -171,7 +172,7 @@ case("a Needs you row in the popover opens the preview's Needs you with it selec
 	w.mounts["roundhouse-indicator"].click("ind")
 	local pop = w.mounts["roundhouse-popover"]
 	yes(pop, "the popover")
-	pop.click(row(pop, "q1", "needs"))
+	pop.click(row(pop, "q1", "needs/"))
 	eq(w.mounts["roundhouse-popover"], nil, "the popover ended")
 	local d = w.mounts[DASH]
 	eq(current(d), "needs", "Needs you")
@@ -293,7 +294,7 @@ case("with preview mode off a sidebar press opens the dashboard block, as before
 	w.advance(2000)
 	eq(w.mounts[DASH], nil, "no preview")
 	m = popover(w)
-	m.click(row(m, "alpha", "projects"))
+	m.click(row(m, "alpha", "projects/"))
 	same(opened(w), { "roundhouse.loops" }, "the block")
 	same(w.newBlocks[1].args, { "project", ALPHA }, "on alpha")
 end, SIDEBAR)
@@ -311,13 +312,13 @@ case("in preview mode with its switch off the entry points open the block, as be
 	w.advance(500)
 	eq(w.mounts[DASH], nil, "a handoff isn't taken")
 	m = popover(w)
-	m.click(row(m, "alpha", "projects"))
+	m.click(row(m, "alpha", "projects/"))
 	same(opened(w), { "roundhouse.loops" }, "the block")
 	yes(w.commands["preview-entries"].available(), "the switch, offered in preview mode")
 	w.commands["preview-entries"].run(w.cx)
 	eq(w.files["/state/plugin-data/roundhouse-sidebar/entries"], "1", "on, said to roundhouse")
 	m = popover(w)
-	m.click(row(m, "alpha", "projects"))
+	m.click(row(m, "alpha", "projects/"))
 	eq(current(w.mounts[DASH]), A, "now the preview, on alpha")
 	same(opened(w), { "roundhouse.loops" }, "no other block")
 end, SIDEBAR)
