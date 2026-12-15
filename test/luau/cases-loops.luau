@@ -1041,7 +1041,7 @@ end)
 
 case("Start all asks supervise with each project's name in the block, none for a project under its folder's", function(w)
 	local S = fleetScene(w, "loops-fleet-stopped", { { path = RHO, slots = 2, name = "Rho Main" }, { path = SIGMA, slots = 3 }, { path = TAU, slots = 1, name = false }, { path = PHI } })
-	S.b.choose("main", "start")
+	S.press("all", "", "start")
 	w.flush()
 	same({ lastAsk(S, RHO).name, lastAsk(S, SIGMA).name, lastAsk(S, TAU).name }, { "Rho Main", nil, nil }, "the names supervise is asked with")
 end)

@@ -199,7 +199,8 @@ local function sidebar(w: any): any
 	return side
 end
 
--- The sidebar's row button whose text holds want, in its section (projects, sessions or needs) when named.
+-- The sidebar's row button whose text holds want, in the part of its key `section` names when given (the popover's
+-- "projects/", "needs/"; the panel's "/session ", its sessions' rows).
 local function row(m: any, want: string, section: string?): string
 	local found = nil
 	local function text(n: any): string
@@ -210,7 +211,7 @@ local function row(m: any, want: string, section: string?): string
 		return table.concat(parts, " ")
 	end
 	local function walk(n: any)
-		if not found and n.classes == "rhs-go" and string.find(text(n), want, 1, true) and (not section or string.find(n.key, section .. "/", 1, true)) then
+		if not found and n.classes == "rhs-go" and string.find(text(n), want, 1, true) and (not section or string.find(n.key, section, 1, true)) then
 			found = n.key
 		end
 		for _, c in n.children do
@@ -219,6 +220,12 @@ local function row(m: any, want: string, section: string?): string
 	end
 	walk(m.node(""))
 	return assert(found, `no row holds {want}`)
+end
+
+-- The status bar's popover, opened (the sidebar panel lists no projects: their rows are the popover's).
+local function popover(side: any): any
+	side.mounts["roundhouse-indicator"].click("ind")
+	return side.mounts["roundhouse-popover"]
 end
 
 -- A control button of the popover on alpha's project row.
@@ -239,8 +246,8 @@ end
 case("a sidebar press on a project opens a block on its page with the args it gives, or tells the open block; its row and a Needs you row likewise", function(w)
 	scene(w, "route")
 	local side = sidebar(w)
-	local m = side.mounts.roundhouse
-	m.click(row(m, "alpha", "projects"))
+	local m = popover(side)
+	m.click(row(m, "alpha", "projects/"))
 	same(opened(side), { BLOCK }, "no block open: one opens")
 	same(side.newBlocks[1].args, { "project", ALPHA }, "on alpha")
 	local b = w.open(5, side.newBlocks[1].args)
@@ -251,11 +258,13 @@ case("a sidebar press on a project opens a block on its page with the args it gi
 	eq(decode(w.store.dashboard).entry, ALPHA, "kept for the next block")
 	-- the block open: the press is an event for it, and the block moves
 	side.panes, side.tabOf[5] = { 5 }, 1
-	m.click(row(m, "beta", "projects"))
+	m = popover(side)
+	m.click(row(m, "beta", "projects/"))
 	same(side.events[1], { pane = 5, ev = { ev = "action", act = "project", value = BETA } }, "handed to the open block")
 	b.event(side.events[1].ev)
 	eq(current(b.mount), "%2Fr%2Fbeta", "beta's page")
-	m.click(row(m, "q1", "needs"))
+	m = popover(side)
+	m.click(row(m, "q1", "needs/"))
 	b.event(side.events[2].ev)
 	eq(current(b.mount), "needs", "Needs you")
 	eq(b.mount.node("shell/body/page/inbox/body/list/g %2Fr%2Fbeta/" .. (string.gsub(BQ1, "/", "%%2F"))).attrs["aria-selected"], "true", "q1 selected")
@@ -265,7 +274,7 @@ case("a session with no tab open opens its project's Sessions tab, it selected a
 	scene(w, "route")
 	local side = sidebar(w)
 	local m = side.mounts.roundhouse
-	m.click(row(m, "c1", "sessions"))
+	m.click(row(m, "c1", "/session "))
 	same(side.newBlocks[1].args[1], "item", "an item")
 	local b = w.open(5, side.newBlocks[1].args)
 	w.flush()
@@ -275,7 +284,7 @@ case("a session with no tab open opens its project's Sessions tab, it selected a
 	yes(b.mount.node("shell/body/page/tab/sessions/body/sheet/session"), "its inspector open")
 	side.tabOf[7] = 1
 	local blocks, events = #side.newBlocks, #side.events
-	m.click(row(m, "c1", "sessions"))
+	m.click(row(m, "c1", "/session "))
 	eq(side.focused, 7, "its tab shown")
 	eq(#side.newBlocks + #side.events, blocks + events, "no block opened or told")
 end)
@@ -310,8 +319,8 @@ end)
 case("a sidebar press on a project no longer listed says so and opens nothing", function(w)
 	scene(w, "route")
 	local side = sidebar(w)
-	local m = side.mounts.roundhouse
-	local key = row(m, "alpha", "projects")
+	local m = popover(side)
+	local key = row(m, "alpha", "projects/")
 	w.say(w.children[1], FIXTURES["route-long"]) -- another set of projects: alpha's folder is gone
 	m.click(key)
 	eq(side.toasts[#side.toasts].text, "That project is no longer listed", "said")
