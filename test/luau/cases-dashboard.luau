@@ -262,7 +262,7 @@ end, SIDEBAR)
 
 -- ---- presses and what's checked
 
-case("a session's row shows its tab and the preview goes; Dashboard its Overview; a project's tab its page", function(w)
+case("a session's row shows its tab and the preview goes; Dashboard its Overview", function(w)
 	w.tabOf[7] = 3
 	local m = scene(w, "dash")
 	m.click(find(m, "asks you a1"))
@@ -272,12 +272,6 @@ case("a session's row shows its tab and the preview goes; Dashboard its Overview
 	m = w.mounts[DASH]
 	m.click("shell/head/dashboard")
 	same(w.newBlocks[1].args, {}, "Dashboard: the Overview")
-	w.commands.dashboard.run(w.cx)
-	m = w.mounts[DASH]
-	m.click("shell/body/rail/%2Fr%2Falpha")
-	m.click("shell/body/page/tabs/feed")
-	m.click(find(m, "Open in the dashboard"))
-	same(w.newBlocks[2].args, { "project", ALPHA }, "a tab the preview doesn't draw opens its project's page")
 end, SIDEBAR)
 
 case("an open or a retry from a model since replaced is refused, saying so, and does nothing", function(w)

@@ -704,17 +704,6 @@ local function projectPage(page: any, p: any)
 				render(ui)
 			end,
 		})
-	else
-		local t = nil
-		for _, x in p.tabs do
-			t = if x.id == nav.tab then x else t
-		end
-		local actions = kit.empty(body, "elsewhere", {}, `{t and t.label or "This tab"}: {t and t.count or 0}`, "This preview doesn't draw it yet: the dashboard does.", "repeat")
-		kit.button(actions, "open", { class = "rhd-button", on = {
-			click = function(ui: PaneUI, ev: PaneEvent)
-				sendOpen(ui, ev.key, "project", p.dir)
-			end,
-		} }, nil, "Open in the dashboard")
 	end
 end
 
