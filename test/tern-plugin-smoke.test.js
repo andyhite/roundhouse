@@ -395,6 +395,7 @@ test("the block draws each page at an ordinary, an intermediate and a narrow wid
 						ctl("wait", "300");
 						return false;
 					}, 10_000);
+					ctl("wait", "500"); // let the selection's layout settle: measured at once, under load, Reject sat 2px past the region
 					const what = `${name}-${{ "Name the command": "question", "Fix the check wording": "proposal" }[item] ?? "mirror"}`;
 					shot(what);
 					seen.push(...clipped().map((c) => `${what}: ${c}`));
