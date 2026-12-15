@@ -1388,6 +1388,13 @@ case("Start all keeps every stopped project running at its kept slots (2 for one
 	eq(button(b, "main", "all-restart").p.disabled, nil, "Restart all once they run")
 end)
 
+case("Start all asks supervise with each project's name in the block, none for a project under its folder's", function(w)
+	local S = fleetScene(w, "loops-fleet-stopped", { { path = RHO, slots = 2, name = "Rho Main" }, { path = SIGMA, slots = 3 }, { path = TAU, slots = 1, name = false }, { path = PHI } })
+	S.b.choose("main", "start")
+	w.flush()
+	same({ lastAsk(S, RHO).name, lastAsk(S, SIGMA).name, lastAsk(S, TAU).name }, { "Rho Main", nil, nil }, "the names supervise is asked with")
+end)
+
 case("Restart on one project detaches its loop with --stop --now, keeps it running with the same slots and session, and starts the next loop only once supervise says the detached one is gone; the others are untouched", function(w)
 	local S = fleetScene(w, "loops-fleet-three", running(RHO, SIGMA, TAU))
 	local b = S.b

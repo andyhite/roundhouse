@@ -310,7 +310,7 @@ function F.addPage(page0: any)
 			submitAdd(ui, ev.key)
 		end })
 	end
-	field(box, "label", "add.label", "Name (optional)", "", { placeholder = "The folder's name", hint = "Shown in Roundhouse only: the kata project and the checkout keep theirs.", submit = function(ui, ev)
+	field(box, "label", "add.label", "Name (optional)", "", { placeholder = "The folder's name", hint = "Shown in Roundhouse and names the loop's Tern session: the kata project and the checkout keep theirs.", submit = function(ui, ev)
 		submitAdd(ui, ev.key)
 	end })
 	local actions = kit.el(box, "actions", "div", { class = "rhd-actions" })

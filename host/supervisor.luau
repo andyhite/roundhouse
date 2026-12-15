@@ -198,7 +198,7 @@ function supervise()
 	local ask, restarts = {}, {}
 	for _, p in want do
 		restarts[p.path] = p.restart or false
-		local a = { dir = p.path, slots = p.slots, session = p.session, own = procs[p.path] == true, exit = exits[p.path], since = p.since, restart = p.restart }
+		local a = { dir = p.path, slots = p.slots, session = p.session, name = if type(p.name) == "string" and p.name ~= "" then p.name else nil, own = procs[p.path] == true, exit = exits[p.path], since = p.since, restart = p.restart }
 		for k, v in books[p.path] or {} do
 			a[k] = v
 		end

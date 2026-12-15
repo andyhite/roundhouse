@@ -1,11 +1,11 @@
 // roundhouse supervise --projects JSON: what the Tern plugin (host.luau) does about each project it keeps
 // running, by supervision() in src/core.js, which says why, and bookkeeping(), which says how. JSON: [{ dir (the main
-// checkout), slots, session, own, exit, since, restart, and what the plugin keeps from the last answer's keep: backoff,
-// quick, due, retrying }] (see supervision(); session: the one a Restart keeps, else none). Reads each repo's loop lock, stopped.json and
+// checkout), slots, session, name, own, exit, since, restart, and what the plugin keeps from the last answer's keep: backoff,
+// quick, due, retrying }] (see supervision(); session: the one a Restart keeps, else none; name: the project's name in the block, else none). Reads each repo's loop lock, stopped.json and
 // start-error.json; a failure it finds on stderr is saved as start-error.json, so `status --json` (and the
 // block) show it like the loop's own. Prints { now (epoch ms), projects: [{ dir, act, delay?, error?, args?, keep, set?,
 // wake?, launch?, warn? }] }: keep, set, wake, launch and warn are bookkeeping()'s, what the plugin applies; args are what
-// follows bin/roundhouse for a start: run --session <the entry's session, else the Tern session holding a pane in the repo, else one named after it> --slots N.
+// follows bin/roundhouse for a start: run --session <the entry's session, else the Tern session holding a pane in the repo, else one named after the project (its name, else its folder's)> --slots N.
 // act "retry": git couldn't say where the repo's state is (timed out, or failed other than "not a git
 // repository"), so nothing is known; the plugin changes nothing and asks again next round. Also retry, with its
 // error: an entry without a dir, a project whose state couldn't be read or written (the others are still answered),
@@ -59,7 +59,8 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 		const list = await sessions();
 		if (!list) return { dir: p.dir, act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)" };
 		const held = list.find((s) => s.tabs?.some((t) => t.blocks?.some((b) => inside(b.cwd, p.dir, platform))));
-		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? (platform === "win32" ? win32 : posix).basename(p.dir), "--slots", String(p.slots ?? 2)] };
+		const named = typeof p.name === "string" && p.name.trim() ? p.name.trim() : (platform === "win32" ? win32 : posix).basename(p.dir);
+		return { dir: p.dir, ...answer, args: ["run", "--session", held?.name ?? named, "--slots", String(p.slots ?? 2)] };
 	};
 	const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message })).then((d) => bookkeeping(p, d, now))));
 	stdout(JSON.stringify({ now, projects: out }));

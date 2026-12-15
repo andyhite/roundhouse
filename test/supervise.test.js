@@ -118,18 +118,21 @@ test("a git that can't say where the state is: a missing folder or a non-reposit
 	expect(await ask(slow, { retrying: NOW - 3_600_000 })).toEqual({ dir: slow, act: "retry", error: `git rev-parse in ${slow} failed: git exited 1`, keep: retried(NOW - 3_600_000) });
 });
 
-test("a start runs in the entry's session; else in the Tern session holding a pane in the repo, else one named after the folder; Tern is asked once and only for a start", async () => {
+test("a start runs in the entry's session; else in the Tern session holding a pane in the repo, else one named after the project (its name, else its folder's); Tern is asked once and only for a start", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir, c = w.repo(join(w.base, "gamma")).dir, d = w.repo(join(w.base, "delta")).dir;
 	const block = (cwd) => ({ tabs: [{ blocks: [{ cwd }] }] });
 	w.tern = { sessions: [{ name: "elsewhere", ...block(`${a}-other`) }, { name: "S1", ...block(`${a}/src`) }, { name: "S2", ...block(`/private${b}`) }] };
 	const entry = (dir, p = {}) => ({ dir, own: false, since: null, ...p });
-	const out = await answers(w, [entry(a), entry(b), entry(c), entry(d, { session: "kept", slots: 3 })]);
+	const out = await answers(w, [entry(a), entry(b), entry(c), entry(d, { session: "kept", slots: 3 }), entry(c, { name: "Gamma Ray" }), entry(c, { name: " " }), entry(a, { name: "Alpha" })]);
 	expect(out.projects.map((p) => p.args)).toEqual([
 		["run", "--session", "S1", "--slots", "2"], // a pane under it (a sibling folder that shares its name's start doesn't count)
 		["run", "--session", "S2", "--slots", "2"], // as macOS's /private path
 		["run", "--session", "gamma", "--slots", "2"], // no pane: named after it
 		["run", "--session", "kept", "--slots", "3"],
+		["run", "--session", "Gamma Ray", "--slots", "2"], // no pane: named after its name in the block
+		["run", "--session", "gamma", "--slots", "2"], // a blank name is the folder's
+		["run", "--session", "S1", "--slots", "2"], // a pane's session wins over the name
 	]);
 	expect(ternCalls(w)).toBe(1);
 	// nothing to start: Tern isn't asked
