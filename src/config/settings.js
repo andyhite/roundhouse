@@ -1,4 +1,4 @@
-// settingsView(user, projects): the block's settings page (a Tern `prefs` node, host.luau's settingsNode), from what
+// settingsView(user, projects): the block's settings page (a Tern `prefs` node, tern/host/main.luau's settingsNode), from what
 // `roundhouse config --json` reports (src/config/config.js report): user is the --user report, projects [{ dir, name, label,
 // report }] for each listed project (name what it shows under, label the name the block gave it, if any), or [{ dir,
 // name, error }] for one that can't be read (its page disabled with the error).
@@ -14,8 +14,8 @@
 //   and where from. A page
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
 // A project's page then has a Project section: its Name row (id `name@<dir>`), the block's display name for it. That is
-//   no config key: host.luau keeps it in its project list (an empty one shows the folder's name, the placeholder).
-// Writes: a row carries the `roundhouse config` argv its action runs, scope flag and route JSON included; host.luau
+//   no config key: tern/host/main.luau keeps it in its project list (an empty one shows the folder's name, the placeholder).
+// Writes: a row carries the `roundhouse config` argv its action runs, scope flag and route JSON included; tern/host/main.luau
 // runs it as given (in the page's repo, Global's in HOME) and builds none itself. An argv element is a string, a part,
 // or a list of parts joined into one: a part is a string, { value: true } (the text the row's change carries, as typed)
 // or { draft: <row id> } (that draft row's text, trimmed; JSON-encoded with json: true). A leaf row's `set` is its

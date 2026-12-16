@@ -1,11 +1,12 @@
 --!strict
 -- The Settings page's reads and writes: `roundhouse config view` and the argv of a row's write. What the page shows is
--- settingsView's (src/config/settings.js); host/shell.luau keeps the page read and runs each write (pref).
-local H = require("./base")
-local trim = H.trim
-local Names = H.Names
-local failureText = H.failureText
-local roundhouse = H.roundhouse
+-- settingsView's (src/config/settings.js); shell.luau keeps the page read and runs each write (pref).
+local Base = require("./base")
+local Config: any = {}
+local trim = Base.trim
+local Names = Base.Names
+local failureText = Base.failureText
+local roundhouse = Base.roundhouse
 
 local HOME = tern.getenv("HOME") or "/"
 
@@ -61,6 +62,7 @@ function Settings.argv(st: any, argv: { any }, value: string?): { any }
 	return out
 end
 
-H.configView = configView
-H.Settings = Settings
-H.HOME = HOME
+Config.configView = configView
+Config.Settings = Settings
+Config.HOME = HOME
+return Config

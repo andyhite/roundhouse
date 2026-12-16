@@ -242,11 +242,8 @@ end)
 
 -- ---- the sidebar's rows
 
-local SIDEBAR = "roundhouse-sidebar"
-local FILE = "/state/plugin-data/roundhouse/sidebar.json"
-
 local function sidebar(w: any): any
-	w.files[FILE] = encode({ at = fake.EPOCH, sidebar = decode(FIXTURES.side).sidebar })
+	w.kv.set("summary", { at = fake.EPOCH, sidebar = decode(FIXTURES.side).sidebar })
 	w.kv.set("shown", true)
 	w.load("window")
 	w.flush()
@@ -321,10 +318,10 @@ case("a sidebar row's actions are in the palette, with their keys, only while fo
 			x.pane = nil
 		end
 	end
-	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, sidebar = summary })
+	w.kv.set("summary", { at = fake.EPOCH + w.now // 1000, sidebar = summary })
 	w.advance(2000)
 	m.focus(agent)
 	same(labels(m), { "Roundhouse: Show in the dashboard (d)" }, "the item, its tab gone")
 	m.focused = nil
 	same(labels(m), {}, "focus in another pane")
-end, SIDEBAR)
+end)

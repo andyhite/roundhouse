@@ -87,7 +87,7 @@ process.exit(r.code);
 // program. `relaunch <block>` is the fixture's own (tern has none): a Tern restart as it meets a running block, which
 // runs its omp again in the same block as tern 0.9.40 does: omp's own arguments, without the `env …`
 // before them or the prompt after, then `--restore` and a session file (named after the omp's --session-id, which it drops
-// as the plugin's reopen filter, host/reopen.luau, does for that session); it ends the events stream. events writes, from the same files, a
+// as the plugin's reopen filter, tern/host/reopen.luau, does for that session); it ends the events stream. events writes, from the same files, a
 // pane_closed line for each closed-<block> and a window's client_connected or client_left as no-window goes or
 // comes, until restart-tern exists (it removes it and exits, as a Tern restart ends the stream).
 const fakeTern = `#!/bin/sh

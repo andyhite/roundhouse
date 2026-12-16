@@ -1,24 +1,30 @@
 --!strict
--- The roundhouse sidebar (sidebar/, package roundhouse-sidebar) on the fake SDK: its window half mounting its `sidebar`
--- entry in sidebar.panel and drawing the summary roundhouse's host half writes (sidebar.json), the presses it acts on,
--- its states (stale, missing, empty), its one reader per window and its keys; and roundhouse's side: the host half
--- writing that file from the watcher's answers, and the dashboard's `item` argument and action. FIXTURES `side*` are
--- real towerView answers (cases-sidebar.fixtures.js).
+-- The sidebar, indicator and overview on the fake SDK: the window half (tern/window/surfaces.luau) mounting its
+-- `sidebar` entry in sidebar.panel and drawing the summary the host half sets in kv, the presses it acts on, its states
+-- (stale, missing, empty), its one reader per window and its keys; and the host half setting that summary from the
+-- watcher's answers, and the dashboard's `item` argument and action. FIXTURES `side*` are real towerView answers
+-- (cases-sidebar.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
--- roundhouse's data folder, the sidebar's sibling, as the fake names them (/state/plugin-data/<id>)
-local FILE = "/state/plugin-data/roundhouse/sidebar.json"
 local ALPHA = "/r/alpha"
 
--- The file as roundhouse's host half writes it: fixture's sidebar, written `ago` seconds before now.
+-- kv `summary` as roundhouse's host half sets it: fixture's sidebar, set `ago` seconds before now.
 local function write(w: any, fixture: string, ago: number?)
-	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000 - (ago or 0), sidebar = decode(FIXTURES[fixture]).sidebar })
+	w.kv.set("summary", { at = fake.EPOCH + w.now // 1000 - (ago or 0), sidebar = decode(FIXTURES[fixture]).sidebar })
 end
 
--- The sidebar's window half loaded with the file written from `fixture` (none: no file) and the sidebar on (kv shown).
+-- How many times the window half has read kv `summary`.
+local function summaryReads(w: any): number
+	local n = 0
+	for _, k in w.kvReads do
+		n += if k == "summary" then 1 else 0
+	end
+	return n
+end
+
+-- The window half loaded with the summary set from `fixture` (none: no summary) and the sidebar on (kv shown).
 local function scene(w: any, fixture: string?, opts: any?): any
 	local o = opts or {}
 	if fixture then
@@ -104,7 +110,7 @@ case("the sidebar groups Needs you items and running sessions under their projec
 	eq(m.node("head"), nil, "no head row")
 	eq(m.node("notice"), nil, "no notice on a live summary")
 	lacks(text, "more in the dashboard", "lists that fit")
-end, SIDEBAR)
+end)
 
 case("a row is two lines: a toned status icon then the title, then the id and the role or why; the state or kind word is in its tooltip and aria-label, not its text", function(w)
 	local m = scene(w, "side")
@@ -123,14 +129,14 @@ case("a row is two lines: a toned status icon then the title, then the id and th
 	eq(m.node(row(m, "a1 Proceed")).attrs["aria-label"], "agent asks, Parse the config, a1, Proceed with the rename?", "the kind in the aria-label")
 	lacks(m.text(), "working", "no state word drawn")
 	lacks(m.text(), "agent asks", "no kind word drawn")
-end, SIDEBAR)
+end)
 
 case("a project with no session and nothing needing you has no section, even with its loop running", function(w)
 	local m = scene(w, "side-idle")
 	lacks(m.text(), "alpha", "the running project with no rows is not shown")
 	has(m.text(), "beta", "the one with a row")
 	eq(#rows(m), 1, "its row")
-end, SIDEBAR)
+end)
 
 case("a list longer than the summary keeps says how many more the dashboard has", function(w)
 	local m = scene(w, "side-many")
@@ -141,19 +147,19 @@ case("a list longer than the summary keeps says how many more the dashboard has"
 	eq(needs, 20, "Needs you rows drawn")
 	has(m.text(), "5 more in the dashboard", "the left-out count")
 	eq(w.mounts.roundhouse.node("head"), nil, "no totals line: the status bar indicator counts them")
-end, SIDEBAR)
+end)
 
-case("no file says Roundhouse isn't connected; nothing running and nothing needing you says so, projects listed or not; the tower's own outage shows above the rows", function(w)
+case("no summary says Roundhouse isn't connected; nothing running and nothing needing you says so, projects listed or not; the tower's own outage shows above the rows", function(w)
 	local m = scene(w, nil)
-	has(m.text(), "Roundhouse isn't connected", "the empty state with no file")
-	eq(#rows(m), 0, "rows with no file")
+	has(m.text(), "Roundhouse isn't connected", "the empty state with no summary")
+	eq(#rows(m), 0, "rows with no summary")
 	write(w, "side-empty")
 	w.advance(2000)
 	lacks(m.text(), "isn't connected", "once a summary is there")
 	has(m.text(), "Nothing running", "the empty state with none listed")
 	local data = decode(FIXTURES.side)
 	data.sidebar.needs, data.sidebar.sessions, data.sidebar.groups = {}, {}, {}
-	w.files[FILE] = encode({ at = fake.EPOCH + w.now // 1000, sidebar = data.sidebar })
+	w.kv.set("summary", { at = fake.EPOCH + w.now // 1000, sidebar = data.sidebar })
 	w.advance(2000)
 	has(m.text(), "Nothing running", "the empty state with projects listed and no work")
 	lacks(m.text(), "alpha", "no project row")
@@ -161,9 +167,9 @@ case("no file says Roundhouse isn't connected; nothing running and nothing needi
 	w.advance(2000)
 	has(m.text(), "roundhouse tower --watch exited 1", "the outage's error above the rows")
 	eq(#rows(m), 2, "the outage's last rows still drawn: its two sessions")
-end, SIDEBAR)
+end)
 
-case("a summary the host half stopped writing shows how old it is after 35 s above the rows, and is live again once it writes", function(w)
+case("a summary the host half stopped setting shows how old it is after 35 s above the rows, and is live again once it sets it", function(w)
 	local m = scene(w, "side")
 	w.advance(34000)
 	lacks(m.text(), "Not updated", "at 34 s")
@@ -174,33 +180,33 @@ case("a summary the host half stopped writing shows how old it is after 35 s abo
 	has(m.text(), "Not updated for 1 min", "a minute and more")
 	write(w, "side")
 	w.advance(2000)
-	lacks(m.text(), "Not updated", "written again")
-end, SIDEBAR)
+	lacks(m.text(), "Not updated", "set again")
+end)
 
-case("an unreadable or oversized file reads as missing", function(w)
-	w.files[FILE] = "{ torn"
+case("a summary that isn't one (no sidebar, no time) reads as missing", function(w)
+	w.kv.set("summary", "torn")
 	local m = scene(w, nil)
-	has(m.text(), "isn't connected", "a torn file")
-	w.files[FILE] = encode({ at = fake.EPOCH, sidebar = decode(FIXTURES.side).sidebar, pad = string.rep("x", 300 * 1024) })
+	has(m.text(), "isn't connected", "not a table")
+	w.kv.set("summary", { at = fake.EPOCH })
 	w.advance(2000)
-	has(m.text(), "isn't connected", "a file past 256 KiB")
-end, SIDEBAR)
+	has(m.text(), "isn't connected", "no sidebar")
+	w.kv.set("summary", { sidebar = decode(FIXTURES.side).sidebar })
+	w.advance(2000)
+	has(m.text(), "isn't connected", "no time")
+end)
 
 -- ---- one reader, one mount
 
-case("each window reads the file once per 2 s whatever is mounted, and updates the mount only when what it draws changed", function(w)
+case("each window reads the summary once per 2 s whatever is mounted, and updates the mount only when what it draws changed", function(w)
 	local m = scene(w, "side")
-	local reads = #w.fileReads
+	local reads = summaryReads(w)
 	w.advance(10000)
-	eq(#w.fileReads - reads, 5, "reads in 10 s")
+	eq(summaryReads(w) - reads, 5, "reads in 10 s")
 	eq(m.updates, nil, "updates while nothing changed")
 	write(w, "side-many")
 	w.advance(2000)
 	eq(m.updates, 1, "updates once it changed")
-	for _, p in w.fileReads do
-		eq(p, FILE, "the one file read")
-	end
-end, SIDEBAR)
+end)
 
 case("Toggle sidebar hides and shows it in this window and every window's next read; toggling again and again keeps one mount and one reader", function(w)
 	local m = scene(w, "side")
@@ -213,9 +219,9 @@ case("Toggle sidebar hides and shows it in this window and every window's next r
 	end
 	w.commands.toggle.run(w.cx)
 	yes(w.mounts.roundhouse and w.mounts.roundhouse ~= m, "shown again, a new instance")
-	local reads = #w.fileReads
+	local reads = summaryReads(w)
 	w.advance(10000)
-	eq(#w.fileReads - reads, 5, "reads in 10 s after the toggles: one timer")
+	eq(summaryReads(w) - reads, 5, "reads in 10 s after the toggles: one timer")
 	-- another window turns it off: this one follows on its next read, then on again
 	w.kv.set("shown", false)
 	w.advance(2000)
@@ -223,7 +229,7 @@ case("Toggle sidebar hides and shows it in this window and every window's next r
 	w.kv.set("shown", true)
 	w.advance(2000)
 	yes(w.mounts.roundhouse, "mounted again on the next read")
-end, SIDEBAR)
+end)
 
 case("a window that opens or a reload mounts it while it's on, and not while it's off", function(w)
 	scene(w, "side", { shown = false })
@@ -233,7 +239,7 @@ case("a window that opens or a reload mounts it while it's on, and not while it'
 	w.kv.set("shown", true)
 	w.fire("window_start")
 	yes(w.mounts.roundhouse, "a window opening with it on")
-end, SIDEBAR)
+end)
 
 case("a mount that fails leaves the sidebar off in that window until the next toggle", function(w)
 	local m = scene(w, "side")
@@ -244,7 +250,7 @@ case("a mount that fails leaves the sidebar off in that window until the next to
 	w.commands.toggle.run(w.cx)
 	w.commands.toggle.run(w.cx)
 	yes(w.mounts.roundhouse, "mounted again by the toggle")
-end, SIDEBAR)
+end)
 
 -- ---- what a press does
 
@@ -265,7 +271,7 @@ case("a waiting agent's row shows its tab, switching Tern session; its dashboard
 	eq(#w.newBlocks, 1, "no second dashboard")
 	eq(w.focused, 5, "the dashboard shown")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "item", value = "run r2" } }, "the dashboard told the item")
-end, SIDEBAR)
+end)
 
 case("a question opens the dashboard on it, open or not", function(w)
 	local m = scene(w, "side")
@@ -276,16 +282,16 @@ case("a question opens the dashboard on it, open or not", function(w)
 	same(w.events[#w.events].ev, { ev = "action", act = "item", value = "ask /r/beta#q1" }, "an open dashboard told the question")
 	lacks(m.text(), "Dashboard", "the panel has no Dashboard button")
 	eq(#w.newBlocks, 1, "no dashboard opened while one is open")
-end, SIDEBAR)
+end)
 
-case("a session whose tab is gone opens its dashboard selection; with no roundhouse loaded that says so", function(w)
+case("a session whose tab is gone opens its dashboard selection; with no roundhouse plugin loaded that says so", function(w)
 	local m = scene(w, "side")
 	m.click(row(m, "a2 generator")) -- w.tabOf has no pane 8
 	same(w.newBlocks[1].args, { "item", "run r2" }, "the dashboard opened on the session")
 	w.noBlock = true
 	m.click(row(m, "a2 generator"))
-	eq(w.toasts[#w.toasts].text, "Roundhouse is not loaded on this host", "the toast")
-end, SIDEBAR)
+	eq(w.toasts[#w.toasts].text, "The roundhouse plugin is not loaded on this host", "the toast")
+end)
 
 case("a press on an item the summary no longer lists says so, opens nothing and redraws", function(w)
 	w.tabOf[7] = 3
@@ -297,7 +303,7 @@ case("a press on an item the summary no longer lists says so, opens nothing and 
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	eq(w.toasts[1].text, "That item is no longer listed", "the toast")
 	has(m.text(), "Nothing running", "redrawn at once")
-end, SIDEBAR)
+end)
 
 -- ---- keys
 
@@ -322,7 +328,7 @@ case("↓ and ↑ move focus from row to row across the lists, Home and End to t
 	eq(m.focused, list[1].key, "↑ at the first stays")
 	eq(m.press("down"), true, "a claimed key")
 	yes(m.node(list[2].key).binds.click, "a row is a button its click opens (↵ and Space press it)")
-end, SIDEBAR)
+end)
 
 case("a redraw keeps a row's node and its place; a row gone takes its focus with it", function(w)
 	local m = scene(w, "side")
@@ -336,9 +342,9 @@ case("a redraw keeps a row's node and its place; a row gone takes its focus with
 	w.advance(2000)
 	eq(m.node(key), nil, "the row removed")
 	eq(m.press("down"), false, "↓ with its row gone")
-end, SIDEBAR)
+end)
 
--- ---- roundhouse's side: the file and the dashboard's item
+-- ---- roundhouse's side: the summary and the dashboard's item
 
 -- Where the block is: its page's entry, its tab and the row it was sent to select.
 local function where(b: any): { any }
@@ -361,30 +367,36 @@ local function hostScene(w: any, fixture: string, open: boolean?): (any, any)
 	return watcher, b
 end
 
-case("the host half writes the sidebar summary on each answer and the outage, and again on each 10 s backstop", function(w)
+case("the host half sets kv summary on each answer that changes it and the outage, and again on each 10 s backstop", function(w)
 	local watcher = hostScene(w, "side")
-	local doc = decode(w.files[FILE])
+	local doc = w.kv.get("summary")
 	same(doc.sidebar, decode(FIXTURES.side).sidebar, "the answer's sidebar")
-	eq(doc.at, fake.EPOCH, "written now")
-	w.advance(10000)
-	eq(decode(w.files[FILE]).at, fake.EPOCH + 10, "written again by the backstop")
+	eq(doc.at, fake.EPOCH, "set now")
+	w.advance(5000)
+	w.say(watcher, FIXTURES.side)
+	eq(w.kv.get("summary").at, fake.EPOCH, "the same answer again doesn't set it")
+	w.advance(5000)
+	eq(w.kv.get("summary").at, fake.EPOCH + 10, "set again by the backstop, unchanged")
 	w.say(watcher, FIXTURES["side-many"])
-	same(decode(w.files[FILE]).sidebar, decode(FIXTURES["side-many"]).sidebar, "the next answer's")
-	-- a write that fails costs nothing else: the answer is still drawn
-	w.fsReadOnly = true
-	w.say(watcher, FIXTURES["side-empty"])
-	eq(decode(w.files[FILE]).sidebar.totals.needs, 25, "the old file stays")
+	same(w.kv.get("summary").sidebar, decode(FIXTURES["side-many"]).sidebar, "the next answer's")
+	w.say(watcher, FIXTURES["side-down"])
+	same(w.kv.get("summary").sidebar, decode(FIXTURES["side-down"]).sidebar, "the outage's")
 end)
 
-case("what the host half writes is what the sidebar draws", function(w)
+case("a summary over 256 KiB isn't set", function(w)
+	local watcher = hostScene(w, "side")
+	local data = decode(FIXTURES["side-many"])
+	data.sidebar.pad = string.rep("x", 300 * 1024)
+	w.say(watcher, encode(data))
+	same(w.kv.get("summary").sidebar, decode(FIXTURES.side).sidebar, "the earlier summary stays")
+end)
+
+case("what the host half sets is what the sidebar draws", function(w)
 	hostScene(w, "side")
-	local file = w.files[FILE]
-	local side = fake.world(fake.sources.packages[SIDEBAR])
-	side.files[FILE] = file
-	side.kv.set("shown", true)
-	side.load("window")
-	side.flush()
-	has(side.mounts.roundhouse.text(), "Parse the config a1 Proceed", "the sidebar")
+	w.kv.set("shown", true)
+	w.load("window")
+	w.flush()
+	has(w.mounts.roundhouse.text(), "Parse the config a1 Proceed", "the sidebar")
 end)
 
 case("the dashboard opened with an item selects it once the answer is in: a waiting agent in Needs you, a session in its project's Sessions", function(w)
@@ -415,8 +427,6 @@ end)
 -- ---- the status bar: the indicator and its popover
 
 local IND, POP = "roundhouse-indicator", "roundhouse-popover"
--- the heartbeat file the indicator's window half keeps, in the sidebar package's data folder
-local BEAT = "/state/plugin-data/roundhouse-sidebar/indicator"
 
 -- The mount's project control buttons (class rhs-ctl) in tree order: { key, text }.
 local function ctls(m: any): { any }
@@ -471,16 +481,16 @@ case("the indicator is one status bar button: busy/slots and a badge of how many
 	w.advance(2000 + 38000)
 	eq(ind.text(), "stale 2", "a summary nobody writes any more")
 	eq(ind.node("ind").attrs["data-tone"], "warning", "stale")
-end, SIDEBAR)
+end)
 
-case("with no file the indicator says Roundhouse isn't connected, and is live once the file is written", function(w)
+case("with no summary the indicator says Roundhouse isn't connected, and is live once it is set", function(w)
 	local ind = barScene(w, nil)
-	eq(ind.text(), "not connected", "no file")
+	eq(ind.text(), "not connected", "no summary")
 	eq(ind.node("ind").attrs["data-tone"], "muted", "muted")
 	write(w, "side")
 	w.advance(2000)
-	eq(ind.text(), "2/2 2", "written")
-end, SIDEBAR)
+	eq(ind.text(), "2/2 2", "set")
+end)
 
 case("the popover keeps its head: name, totals and Dashboard (the Overview), and its stale badge", function(w)
 	local ind = barScene(w, "side")
@@ -494,7 +504,7 @@ case("the popover keeps its head: name, totals and Dashboard (the Overview), and
 	w.panes, w.tabOf[5] = { 5 }, 1
 	w.mounts[POP].click("pop/head/top/dashboard")
 	same(w.events[#w.events].ev, { ev = "action", act = "back" }, "Dashboard: the Overview")
-end, SIDEBAR)
+end)
 
 case("a press opens the overview in the status bar's popover from the sidebar's rows and each project's own controls, starting nothing", function(w)
 	local ind = barScene(w, "side")
@@ -518,7 +528,7 @@ case("a press opens the overview in the status bar's popover from the sidebar's 
 	eq(#w.children, children, "no watcher started")
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	eq(w.mounts.roundhouse, nil, "the sidebar panel isn't mounted by it")
-end, SIDEBAR)
+end)
 
 case("in the popover a project opens its page in the dashboard, open or not", function(w)
 	local ind = barScene(w, "side")
@@ -532,7 +542,7 @@ case("in the popover a project opens its page in the dashboard, open or not", fu
 	pop.click(row(pop, "alpha 1"))
 	same(w.events[#w.events].ev, { ev = "action", act = "project", value = ALPHA }, "an open dashboard told the project")
 	eq(#w.newBlocks, 1, "no dashboard opened while one is open")
-end, SIDEBAR)
+end)
 
 case("Escape or a press outside gives focus back to the pane that had it; the indicator pressed again does the same", function(w)
 	local ind = barScene(w, "side")
@@ -551,15 +561,15 @@ case("Escape or a press outside gives focus back to the pane that had it; the in
 	w.focused, w.tabOf[3] = nil, nil
 	w.dismiss(POP)
 	eq(w.focused, nil, "a gone pane is left alone")
-end, SIDEBAR)
+end)
 
 case("the open popover is refreshed in place on the one read, not remounted", function(w)
 	local ind = barScene(w, "side")
 	ind.click("ind")
 	local pop = w.mounts[POP]
-	local reads = #w.fileReads
+	local reads = summaryReads(w)
 	w.advance(2000)
-	eq(#w.fileReads - reads, 1, "one read per 2 s with a popover open")
+	eq(summaryReads(w) - reads, 1, "one read per 2 s with a popover open")
 	eq(pop.updates, nil, "nothing changed, nothing sent")
 	write(w, "side-many")
 	w.advance(2000)
@@ -574,7 +584,7 @@ case("the open popover is refreshed in place on the one read, not remounted", fu
 	w.advance(2000)
 	eq(w.mounts[POP], nil, "the popover goes with its indicator")
 	eq(w.mounts[IND], nil, "the indicator off")
-end, SIDEBAR)
+end)
 
 case("a project's Pause and Stop are handed to the dashboard, which presses them: it's shown, or opened with the control, and the popover ends", function(w)
 	local ind = barScene(w, "side")
@@ -591,7 +601,7 @@ case("a project's Pause and Stop are handed to the dashboard, which presses them
 	eq(#w.newBlocks, 1, "no second dashboard")
 	eq(w.focused, 5, "the dashboard shown")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "ctl", value = "stop " .. ALPHA } }, "it's told Stop, whose modal is its own")
-end, SIDEBAR)
+end)
 
 case("a control, project or item the summary no longer lists says so, opens nothing and leaves the popover redrawn", function(w)
 	w.tabOf[7] = 3
@@ -612,7 +622,7 @@ case("a control, project or item the summary no longer lists says so, opens noth
 	pop.click(item)
 	eq(w.toasts[2].text, "That item is no longer listed", "an item that went too")
 	eq(w.focused, 3, "no tab shown")
-end, SIDEBAR)
+end)
 
 case("in the popover a session whose tab went opens its dashboard selection, and a tab that's there is shown", function(w)
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "loops", current = false, tabs = { 3 } } }
@@ -629,7 +639,7 @@ case("in the popover a session whose tab went opens its dashboard selection, and
 	eq(w.focused, 7, "its tab shown")
 	yes(w.sessionList[2].current, "in its Tern session")
 	eq(#w.newBlocks, 1, "no dashboard")
-end, SIDEBAR)
+end)
 
 case("Toggle status bar indicator takes the button away in every window's next read, and brings it back", function(w)
 	local ind = barScene(w, "side")
@@ -651,39 +661,23 @@ case("Toggle status bar indicator takes the button away in every window's next r
 	w.commands["toggle-indicator"].run(w.cx)
 	w.commands["toggle-indicator"].run(w.cx)
 	yes(w.mounts[IND], "mounted again by the toggles")
-end, SIDEBAR)
+end)
 
-case("a mounted indicator keeps a heartbeat file for roundhouse's status line, and clears it when it goes", function(w)
-	barScene(w, "side")
-	eq(tonumber(w.files[BEAT]), fake.EPOCH, "written as it mounts")
-	w.advance(8000)
-	eq(tonumber(w.files[BEAT]), fake.EPOCH, "not rewritten within its 10 s")
-	w.advance(2000)
-	eq(tonumber(w.files[BEAT]), fake.EPOCH + 10, "written again")
-	w.commands["toggle-indicator"].run(w.cx)
-	eq(w.files[BEAT], "0", "cleared when the indicator goes")
-	w.fsReadOnly = true -- a write that fails costs nothing
-	w.commands["toggle-indicator"].run(w.cx)
-	yes(w.mounts[IND], "still mounted")
-end, SIDEBAR)
-
-case("roundhouse's status-line segment steps aside while the indicator beats and is back once it stops", function(w)
+case("roundhouse's status-line segment is off while this window's indicator is mounted, and back once it's toggled off or its mount failed", function(w)
 	local data = decode(FIXTURES.side)
 	w.kv.set("tower", { sessions = data.sessions, status = data.status, carly = data.carly })
 	w.load("window")
 	w.flush()
-	yes(w.status({ pane = 3, cwd = ALPHA }), "the segment with no indicator")
-	w.files[BEAT] = tostring(fake.EPOCH + w.now // 1000)
-	w.advance(2000)
+	yes(w.mounts[IND], "the indicator is on by default")
 	eq(w.status({ pane = 3, cwd = ALPHA }), nil, "none while the indicator shows the loops")
-	w.files[BEAT] = tostring(fake.EPOCH + w.now // 1000)
-	w.advance(30000)
-	eq(w.status({ pane = 3, cwd = ALPHA }), nil, "still none while the beat is fresh (35 s)")
-	w.advance(10000)
-	yes(w.status({ pane = 3, cwd = ALPHA }), "back once the beat stops")
-	w.files[BEAT] = "0"
-	w.advance(2000)
-	yes(w.status({ pane = 3, cwd = ALPHA }), "back when the indicator says it's gone")
+	w.commands["toggle-indicator"].run(w.cx)
+	yes(w.status({ pane = 3, cwd = ALPHA }), "back once the indicator is toggled off")
+	w.commands["toggle-indicator"].run(w.cx)
+	eq(w.status({ pane = 3, cwd = ALPHA }), nil, "none again with it on")
+	local m = w.mounts[IND]
+	w.mounts[IND] = nil
+	m.spec.closed("failed", "boom", w.cx)
+	yes(w.status({ pane = 3, cwd = ALPHA }), "back when its mount failed")
 end)
 
 case("the dashboard presses the control it's told: Pause runs, Stop asks in its own modal, one its loop doesn't offer says so", function(w)
@@ -727,4 +721,4 @@ case("Roundhouse: Quick overview opens and closes the overview from the palette,
 	eq(w.focused, 3, "focus back on the pane that had it")
 	w.kv.set("indicator", false)
 	eq(w.commands.quick.available(), false, "not listed with the indicator off")
-end, SIDEBAR)
+end)

@@ -2,7 +2,7 @@
 -- The command lenses plugin.toml declares. Each claims one read-only command whose output is JSON, matched exactly
 -- (`roundhouse next --queue`, `roundhouse waiting`: no other flag, so `run`, `--claim` and every command that changes
 -- something stay plain terminal output), and draws it as a table whose rows open that issue in the block: a click
--- (or ↵ on a selected row) opens roundhouse://issue/<the shell's dir>/<id>, which window.luau claims. A lens only
+-- (or ↵ on a selected row) opens roundhouse://issue/<the shell's dir>/<id>, which tern/window/main.luau claims. A lens only
 -- reads what the command printed: the command, its stdout, exit code and pipes are Tern's and stay as they were (Tern
 -- lenses no pipeline and no redirected stdout). While it runs the view says it's reading; a failed command, or output
 -- that isn't the JSON expected, keeps the raw output (view nil). At most MAX_ROWS rows, then Tern's overflow line.

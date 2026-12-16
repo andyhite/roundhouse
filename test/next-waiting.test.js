@@ -1,4 +1,4 @@
-// The waiting loop sessions Next waiting agent goes through: towerView's list, which the window (window.luau) picks from.
+// The waiting loop sessions Next waiting agent goes through: towerView's list, which the window (tern/window/main.luau) picks from.
 import { expect, test } from "bun:test";
 import { towerView } from "../src/tower/tower-view.js";
 

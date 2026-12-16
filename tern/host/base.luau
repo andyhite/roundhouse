@@ -1,11 +1,12 @@
 --!strict
--- Shared by every host module (host.luau requires them in order; see it): H, the table they share, and what all of
--- them use: the tower watcher's periods, PATH and the roundhouse runner, the Names table the other modules add to, and
--- the state more than one of them reads.
--- How modules share: each imports the locals of earlier modules it uses at its top (local x = H.x) and exports at its
--- bottom (H.x = x) those later ones use. A name another module assigns (latest, gen), or one a module calls before the
--- module defining it has loaded (pollNow, allAction, dashSettle), is read through H at each use.
-local H: any = {}
+-- Shared by every host module (main.luau requires them; see it): the tower watcher's periods, PATH and the roundhouse
+-- runner, the Names table the other modules add to, and the state more than one of them reads or writes (latest, gen,
+-- blocks, kept: owned here, and read as Base.latest, Base.gen at each use, since the watcher reassigns them).
+-- How modules share: each requires the modules whose exports it uses (`local Watcher = require("./watcher")`) and returns
+-- its own exports, so no load order matters. Tern's require caches per VM and a cycle is an error, so where two modules call
+-- each other the later one sets a slot on the earlier one's table (Watcher.later, set by shell.luau and dashboard.luau;
+-- Supervisor.pollNow, set by watcher.luau), each commented where it is read.
+local Base: any = {}
 
 -- The tower watcher's periods (see "the tower watcher" in watcher.luau), scaled down by the tests (test/tern-harness.js) as
 -- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers, and every AGENTS_MS when the window's kv
@@ -17,7 +18,8 @@ local AGENTS_MS = 2000 * SCALE
 local RESTART_MS = 1000 * SCALE
 local RESTART_MAX_MS = 30000 * SCALE
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
--- later rename wins). Host (host.luau and its modules): projects, tower. Window (window.luau): agents, asked.
+-- later rename wins). Host (main.luau and its modules): projects, tower, summary. Window (tern/window/main.luau): agents,
+-- asked, shown, indicator.
 local PROJECTS = "projects"
 -- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
 -- process here gets bun's usual homes first, then the daemon's PATH, then the OS's usual system folders, the ones that exist
@@ -73,7 +75,7 @@ local PATH, NO_BUN = (function(): (string, string?)
 	end
 	return table.concat(dirs, sep), `bun not found in {if #dirs > 0 then table.concat(dirs, ", ") else "any folder on PATH"}`
 end)()
--- The plugin package is the whole repo, linked or installed, so the tool is always beside host.luau (tern.plugin.dir).
+-- The plugin package is the whole repo, linked or installed, so the tool is always beside main.luau (tern.plugin.dir).
 local BIN = tern.plugin.dir .. "/bin/roundhouse"
 -- The argv of `bun BIN <args>`; bun is found on PATH, so no /usr/bin/env (Windows has none).
 local function roundhouseArgv(args: { string }): { string }
@@ -117,28 +119,28 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 	end
 end
 
-H.latest = {} -- { data, error } from the watcher's last answer; every block shows it
-local blocks: { [BlockCx]: any } = {} -- each open block and its state (host/block.luau)
-H.gen = 0 -- inputs sent to the watcher (and its starts); a sent reply hides its issue until an answer to a later one
+Base.latest = {} -- { data, error } from the watcher's last answer; every block shows it
+local blocks: { [BlockCx]: any } = {} -- each open block and its state (block.luau)
+Base.gen = 0 -- inputs sent to the watcher (and its starts); a sent reply hides its issue until an answer to a later one
 
 -- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll
 -- shows it running again, when it's dropped. Removing the project drops it too, so its card goes.
 local kept: { [string]: boolean } = {}
 
-H.SCALE = SCALE
-H.BACKSTOP_MS = BACKSTOP_MS
-H.AGENTS_MS = AGENTS_MS
-H.RESTART_MS = RESTART_MS
-H.RESTART_MAX_MS = RESTART_MAX_MS
-H.PROJECTS = PROJECTS
-H.PATH = PATH
-H.NO_BUN = NO_BUN
-H.roundhouseArgv = roundhouseArgv
-H.trim = trim
-H.Names = Names
-H.failureText = failureText
-H.errorLine = errorLine
-H.roundhouse = roundhouse
-H.blocks = blocks
-H.kept = kept
-return H
+Base.SCALE = SCALE
+Base.BACKSTOP_MS = BACKSTOP_MS
+Base.AGENTS_MS = AGENTS_MS
+Base.RESTART_MS = RESTART_MS
+Base.RESTART_MAX_MS = RESTART_MAX_MS
+Base.PROJECTS = PROJECTS
+Base.PATH = PATH
+Base.NO_BUN = NO_BUN
+Base.roundhouseArgv = roundhouseArgv
+Base.trim = trim
+Base.Names = Names
+Base.failureText = failureText
+Base.errorLine = errorLine
+Base.roundhouse = roundhouse
+Base.blocks = blocks
+Base.kept = kept
+return Base

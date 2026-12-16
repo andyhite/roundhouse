@@ -118,6 +118,7 @@ local function windowScene(w: any, fixture: string, state: string)
 	local data = decode(FIXTURES[fixture])
 	w.kv.set("tower", { sessions = data.sessions, status = data.status, carly = data.carly })
 	w.agents = { { pane = 7, state = state, last_message = "Proceed?" } }
+	w.kv.set("indicator", false) -- the segment is off while this window's indicator is mounted, as it is by default
 	w.load("window")
 	w.flush()
 end

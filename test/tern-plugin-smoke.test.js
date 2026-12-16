@@ -1,10 +1,11 @@
 // What only a real Tern shows of the plugin, in the full check's one Tern (test/tern-harness.js: one `tern daemon`, one
-// `tern serve`): the installed copy loads with its block, its tool and the `dashboard` UI entry (no capabilities) and no
-// problems; the block's pane mounts the native dashboard (ui/dashboard.luau) with no grants, fresh and again after the
-// plugin reloads, and draws each page at an ordinary and a narrow width with no button outside its region; closing the
-// pane leaves no mount while the host keeps running; and the sidebar package's panel, status bar indicator and overview
-// open or act on the block. What a page shows and what a control runs are the Luau cases' (test/luau/cases-*.luau). Its
-// tests run in order and share one window (tests 2 to 4 share the block and its project).
+// `tern serve`): the installed copy loads as the one package, with its block, its tool and its four UI entries (dashboard,
+// indicator, overview, sidebar; no capabilities) and no problems; the block's pane mounts the native dashboard
+// (tern/ui/dashboard) with no grants, fresh and again after the plugin reloads (which leaves one status bar indicator and
+// no status-line segment), and draws each page at an ordinary, an intermediate and a narrow width with no button outside
+// its region; closing the pane leaves no mount while the host keeps running; and the same package's sidebar panel, status
+// bar indicator and overview open or act on the block. What a page shows and what a control runs are the Luau cases'
+// (test/luau/cases-*.luau). Its tests run in order and share one window (tests 2 to 4 share the block and its project).
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +18,7 @@ afterAll(stop);
 // The window's sizes. The dashboard's narrow one is a narrow block; the sidebar's and the overview's are Tern's.
 const WIDTHS = { ordinary: ["1280", "800"], narrow: ["860", "800"] };
 const DASH = { ordinary: WIDTHS.ordinary, narrow: ["620", "800"] };
+const DASH_MID = { ordinary: DASH.ordinary, mid: ["900", "800"], narrow: DASH.narrow }; // the dashboard's page test adds one between
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
 // A failure (or a test's end) closes the focused block only when it is a Roundhouse one: never a terminal's pane.
 const closeBlock = () => { try { if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close"); } catch {} };
@@ -77,7 +79,7 @@ const world = async (name) => {
 };
 let alpha; // tests 2 to 4's project
 
-test("tern plugin install of the package loads roundhouse ready, with its block, its tool and its dashboard UI entry, no capabilities and no problems", () => {
+test("tern plugin install of the package loads roundhouse ready, with its block, its tool and its four UI entries, no capabilities and no problems", () => {
 	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
 	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse"]));
@@ -91,7 +93,7 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	expect(p.status).toBe("ready");
 	expect(p.window).toBe(true);
 	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
-	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["dashboard", []]]);
+	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["dashboard", []], ["indicator", []], ["overview", []], ["sidebar", []]]);
 }, 30_000);
 
 // A fresh open (no kept navigation, nothing saved): Roundhouse: Open overview opens the block in a tab of its own; its
@@ -99,7 +101,7 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 // narrow width it draws Overview, Stop's strip, a project's Sessions (inspector open), Needs you (a question, then a
 // proposal selected), Issues (a sheet open), Board, Feed, Add project and Settings, a shot each, with no button outside
 // the dashboard; every fault of every page is named once at the end. It stays open (tests 3 and 4 go on from it).
-test("the block's pane mounts the native dashboard on a fresh open and draws each page at an ordinary and a narrow width, no button outside it", async () => {
+test("the block's pane mounts the native dashboard on a fresh open and draws each page at an ordinary, an intermediate and a narrow width, no button outside it", async () => {
 	alpha = await world("alpha");
 	setProjects(alpha.dir);
 	expect(data("kv.json")?.dashboard).toBeUndefined();
@@ -116,8 +118,8 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 	expect(tabs.filter((t) => t.active).map((t) => t.panes)).toEqual([1]);
 	expect(mount()).not.toBeNull();
 	const seen = [];
-	for (const [width, size] of Object.entries(DASH)) {
-		const wide = width === "ordinary";
+	for (const [width, size] of Object.entries(DASH_MID)) {
+		const wide = width !== "narrow"; // 900 px still draws the rail and the side-by-side lists
 		const at = (what) => `${width} ${what}`;
 		ctl("resize", ...size);
 		settle();
@@ -232,17 +234,35 @@ test("after the plugin reloads the block's pane mounts the dashboard again on th
 	await until("the draft back in its field", () => (nodes(".rhn-item .rhi-input")[0]?.value ?? nodes(".rhn-item .rhi-input")[0]?.text ?? "").includes("Sync-then-pull"), 20_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item .rhi-input")[0])}${why()}` });
 	expect(ctl("state").tabs.length).toBe(tabs); // the same pane, no new one
 	shot("dashboard-reloaded");
+	// one indicator in the status bar (the status line's segment is the next test's)
+	expect(ctl("tree", "[data-plugin='roundhouse'][data-ui='indicator']").nodes.length).toBe(1);
 }, 90_000);
 
-// Closing the pane leaves no mount, and the host (which the pane doesn't own) keeps running: its sidebar.json is written again.
+// Closing the pane leaves no mount, and the host (which the pane doesn't own) keeps running: kv's `summary` is set again.
 test("closing the block's pane leaves no mount and the host keeps running", async () => {
 	onEnd(() => setProjects());
-	const wrote = () => data("sidebar.json")?.at ?? 0;
+	const wrote = () => data("kv.json")?.summary?.at ?? 0;
 	const before = wrote();
 	closeBlock();
 	await until("no mount left", () => mount() === null, 10_000);
-	await until("sidebar.json written again", () => wrote() > before, 20_000);
+	await until("the summary set again", () => wrote() > before, 20_000);
 	expect(existsSync(join(alpha.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true);
+	// The status line's segment for a pane inside the running loop's repo is off while this window's indicator is mounted
+	// (the loops would show twice), on after Toggle status bar indicator, and off again with the indicator back.
+	ctl("widgets", "classic");
+	ctl("type", `"cd ${alpha.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(alpha.dir), 10_000);
+	const segs = () => ctl("tree", ".wg-status-text").nodes.map((n) => n.text);
+	const ind = () => ctl("tree", "[data-plugin='roundhouse'][data-ui='indicator']").nodes.length;
+	const why2 = () => `; segments: ${JSON.stringify(segs())}, indicators: ${ind()}`;
+	onEnd(() => { if (ind() === 0) ctl("plugins", "run", "plugin.roundhouse.toggle-indicator"); });
+	await until("one indicator mounted", () => ind() === 1, 10_000, { why: why2 });
+	const base = segs().length;
+	ctl("plugins", "run", "plugin.roundhouse.toggle-indicator");
+	await until("the segment on with the indicator off", () => ind() === 0 && segs().length > base, 20_000, { why: why2 });
+	ctl("plugins", "run", "plugin.roundhouse.toggle-indicator");
+	await until("the segment off and the indicator back", () => ind() === 1 && segs().length === base, 20_000, { why: why2 });
 }, 60_000);
 
 // A named UI entry (`[ui.<name>]`) in a real Tern, on the test package test/luau/ui-probe (test/luau/cases-ui-probe.luau
@@ -295,29 +315,27 @@ const verticalTabs = () => {
 		onEnd(() => ctl("plugins", "run", "toggle_tab_orientation"));
 	}
 };
-const installSidebar = () => {
-	expect(run(["tern", "plugin", "install", join(plugin, "sidebar")]).code).toBe(0);
-	onEnd(() => run(["tern", "plugin", "remove", "roundhouse-sidebar"]));
+const install = () => {
+	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
+	onEnd(() => run(["tern", "plugin", "remove", "roundhouse"]));
 	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
 	expect(list.problems).toEqual([]);
-	return list.plugins.find((x) => x.id === "roundhouse-sidebar");
+	return list.plugins.find((x) => x.id === "roundhouse");
 };
 
-// The roundhouse sidebar (sidebar/, package roundhouse-sidebar; test/luau/cases-sidebar.luau runs it on the fake SDK) in a
-// real Tern: it installs with no problems, three UI entries and no capabilities; in serve, beside roundhouse (whose host half
-// writes the summary it draws), with side tabs, Toggle sidebar mounts it with the running session and the question waiting on
-// you, a new tab leaves it there, its rows sit whole inside it (a title too long for it cut) at an ordinary and a narrow
-// window width (a shot each), a click on the question opens the block on Needs you with the question selected, and Toggle
-// sidebar unmounts it.
-test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, stays across a tab change, draws whole at an ordinary and a narrow width and opens the block on an item", async () => {
-	const p = installSidebar();
-	expect([p.status, p.window, p.blocks]).toEqual(["ready", true, []]);
-	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["indicator", []], ["overview", []], ["sidebar", []]]);
+// The sidebar (the `sidebar` entry of the one package; test/luau/cases-sidebar.luau runs it on the fake SDK) in a real
+// Tern, beside the host half that sets the summary it draws, with side tabs: Toggle sidebar mounts it with the running
+// session and the question waiting on you, a new tab leaves it there, its rows sit whole inside it (a title too long for
+// it cut) at an ordinary and a narrow window width (a shot each), a click on the question opens the block on Needs you
+// with the question selected, and Toggle sidebar unmounts it.
+test("the sidebar mounts in Tern's sidebar with roundhouse's summary, stays across a tab change, draws whole at an ordinary and a narrow width and opens the block on an item", async () => {
+	const p = install();
+	expect([p.status, p.window]).toEqual(["ready", true]);
 	await small("sidealpha", "s1", "Sidebar at work on a title far too long for the sidebar to show whole", "sq", "Name the sidebar");
 	ctl("plugins", "fixtures");
 	verticalTabs();
-	const sidebar = () => ctl("tree", "[data-plugin='roundhouse-sidebar'][data-ui='sidebar']").nodes[0] ?? null;
-	const command = (id) => ctl("plugins", "run", `plugin.roundhouse-sidebar.${id}`);
+	const sidebar = () => ctl("tree", "[data-plugin='roundhouse'][data-ui='sidebar']").nodes[0] ?? null;
+	const command = (id) => ctl("plugins", "run", `plugin.roundhouse.${id}`);
 	command("toggle");
 	onEnd(() => { if (sidebar()) command("toggle"); });
 	await until("the sidebar mounted with the session and the question", () => {
@@ -349,16 +367,16 @@ test("the sidebar package mounts in Tern's sidebar with roundhouse's summary, st
 	await until("Toggle sidebar unmounted it", () => sidebar() === null, 10_000);
 }, 90_000);
 
-// The status bar indicator and its overview (sidebar/, the `indicator` entry in statusbar.widget and `overview` in
+// The status bar indicator and its overview (the `indicator` entry in statusbar.widget and `overview` in
 // statusbar.popover; test/luau/cases-sidebar.luau runs them on the fake SDK) in a real Tern: the indicator shows the
 // running loop's busy/slots and the question waiting on you, a click opens the overview with its rows and each project's
 // Pause and Stop whole inside the window at an ordinary and a narrow width (a shot each), Escape and a click outside
 // dismiss it, and Stop in it opens the block on its own Stop strip (nothing stops).
 test("the status bar indicator shows the loops, opens an overview that draws whole at an ordinary and a narrow width, dismisses on Escape and outside, and opens the block's Stop strip", async () => {
-	installSidebar();
+	install();
 	const a = await small("baralpha", "b1", "Bar at work on a title far too long for the overview to show whole", "bq", "Name the bar");
 	ctl("plugins", "fixtures");
-	const pop = (ui) => ctl("tree", `[data-plugin='roundhouse-sidebar'][data-ui='${ui}']`).nodes[0] ?? null;
+	const pop = (ui) => ctl("tree", `[data-plugin='roundhouse'][data-ui='${ui}']`).nodes[0] ?? null;
 	await until("the indicator shows the running loop and the question", () => pop("indicator")?.text === "1/21", 20_000, { why: () => `; the indicator: ${JSON.stringify(pop("indicator"))}` });
 	expect(pop("overview")).toBeNull(); // merely having the indicator opens nothing
 	const seen = [];
@@ -406,7 +424,7 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 // comes back when the pane closes and the block opens again. (The right-click menus are Tern's own, drawn on the press the
 // Luau cases make: `tern ctl`'s right-click reaches no contextmenu binding in serve.)
 test("the block takes the entry points: roundhouse's palette and the sidebar open it on their target, its help draws, and a draft comes back", async () => {
-	installSidebar();
+	install();
 	const a = await small("routealpha", "r1", "Route the entry points", "rq", "Pick a route");
 	ctl("plugins", "fixtures");
 	verticalTabs();
@@ -459,7 +477,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		closeBlock();
 		await closed();
 		// the sidebar's press on the running session: the block on its Sessions tab with it selected
-		ctl("plugins", "run", "plugin.roundhouse-sidebar.toggle");
+		ctl("plugins", "run", "plugin.roundhouse.toggle");
 		await until("the sidebar", () => ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.some((n) => n.text.includes("Route the entry points")), 20_000);
 		press(ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.find((n) => n.text.includes("Route the entry points")));
 		await until(`the session selected in the block at the ${width} width`, () => mount() && (width === "ordinary" ? nodes(".rhx-card[aria-selected='true']").some((n) => n.text.includes("Route the entry points"))
@@ -468,7 +486,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		shot(`routes-${width}-session`);
 		closeBlock();
 		await closed();
-		ctl("plugins", "run", "plugin.roundhouse-sidebar.toggle");
+		ctl("plugins", "run", "plugin.roundhouse.toggle");
 	}
 	// Go to project: the focused terminal pane's directory, a listed project's: its page opens
 	ctl("resize", ...DASH.ordinary);

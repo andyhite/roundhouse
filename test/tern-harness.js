@@ -13,7 +13,7 @@
 // - `tern serve` (the headless window) always runs an ephemeral in-process session: it attaches to no
 //   daemon and loads no installed plugin. It loads the same copy through the `plugins fixtures`
 //   dev command instead, from a fixture root whose crates/plugins/fixtures/roundhouse links to it (ui-probe to its
-//   test package test/luau/ui-probe, the smallest named UI entry, and roundhouse-sidebar to its sidebar/ package).
+//   test package test/luau/ui-probe, the smallest named UI entry).
 //
 // Its shells are zsh with HOME in the temp dir, so the user's own rc files stay out. The block finds
 // loops only in the projects it lists (setProjects below); $HOME/.bun/bin goes first on its PATH, so
@@ -192,9 +192,8 @@ const start = async () => {
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // bin/roundhouse is run directly
 	}
 	symlinkSync(plugin, join(tmp, "ws/crates/plugins/fixtures/roundhouse"));
-	// the test package with a named UI entry (test/luau/ui-probe), and the repo's second package, the sidebar, from the same copy
+	// the test package with a named UI entry (test/luau/ui-probe)
 	symlinkSync(join(plugin, "test/luau/ui-probe"), join(tmp, "ws/crates/plugins/fixtures/ui-probe"));
-	symlinkSync(join(plugin, "sidebar"), join(tmp, "ws/crates/plugins/fixtures/roundhouse-sidebar"));
 	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
 	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
 	// plain waits: there is no serve to press Reload in yet
@@ -231,7 +230,7 @@ const project = async (name) => {
 	await git(r.dir, "commit", "-qm", "set up");
 	return r;
 };
-// The plugin's data folder (its kv.json, the host's sidebar.json): a file read as JSON, or null while it isn't there.
+// The plugin's data folder (its kv.json, where the host's `summary` is): a file read as JSON, or null while it isn't there.
 const dataFile = (name) => join(tmp, "config/plugin-data/roundhouse", name);
 const data = (name) => { try { return JSON.parse(readFileSync(dataFile(name), "utf8")); } catch { return null; } };
 // Merges keys into kv.json (both halves reread it when it changes).

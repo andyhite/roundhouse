@@ -248,7 +248,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 // issuesError | null, board: the project's config board ({ columns, doneDays }; BOARD without one) }], dirs
 // being every spelling of the repo's folder and its worktrees' that a pane may report; agents = { [pane]: state }
 // as Tern's cx.agents:list() gives it (working, waiting_input, idle, exited), matched to a run by its tab, and
-// asked = { [pane]: what a waiting agent asked } (window.luau; used only for a live ask, see input kinds below); outage = why the whole refresh failed (tower
+// asked = { [pane]: what a waiting agent asked } (tern/window/main.luau; used only for a live ask, see input kinds below); outage = why the whole refresh failed (tower
 // run again from its kept snapshot, every repo `last` only), else null. A repo whose status can't be read this
 // time but was before (last) is drawn from that status, stale: its error kept, its meta saying how old it is,
 // its rows' state dots muted and a stale segment on its status line. A status that is partial (an error or
@@ -321,7 +321,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   and Run budget only with a run limit configured; with no read, Slots "?" and Main unknown). `rail`: its rail
 //   entry's { detail: "busy/slots · state" (the state alone with no read), tone: error while main fails, else the state's dot }.
 // - needs come grouped by project, in section order, each project's rows in their own order: the Overview's inbox lists
-//   them so, each item naming its project (host.luau), so they (rows and dock too) carry no project cell.
+//   them so, each item naming its project (tern/host/main.luau), so they (rows and dock too) carry no project cell.
 // - rows: the Sessions view's rows: every section's, under state, role, model, issue, title, activity, time, cost.
 // - needs: the Needs you view's rows, every condition waiting on you, each project's by rank, under kind (a dot:
 //   question and agent asks pending, approval and waiting (an agent waiting in its tab for something unknown) pending, alert warning,
@@ -332,7 +332,7 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 //   unknown row per project that can't be read (no fresh status: none of its stale rows show; a partial read or
 //   failed waiting list: beside what was read). Each condition is listed once (one issue in two clones of its
 //   kata project too) and only while its source says it holds.
-//   Each row carries `item`, its inbox entry (the Needs you page's list, host.luau): { kind, filter (questions: a
+//   Each row carries `item`, its inbox entry (the Needs you page's list, tern/host/main.luau): { kind, filter (questions: a
 //   question or an agent asking; proposals; approvals: an alert; null for a blocked run or unknown row, shown under All
 //   alone), icon, tone, label, detail (project · issue · reason), value (its age), issue, meta (project · who · when),
 //   author (whose words the item shows) }.
@@ -399,22 +399,22 @@ export function issueView(dir, issues, error, evidence = () => null, board = BOA
 // under any of dirs: loop, main, who needs you ("2 need you: 1 question, 1 approval": after the count, among the sessions that need you, N question(s) (a live ask),
 // N approval(s) (a waiting approval, or the watch's approval alert) and N other, the nonzero parts), then `updated just now` (muted; `partly read`, warning, for a
 // partial status), or while stale the muted loop and `stale · updated <age> ago` (warning).
-// - blockStatus: what the block reports to Tern (cx:status; host.luau passes it on and clears it when null): { state: "error",
+// - blockStatus: what the block reports to Tern (cx:status; tern/host/main.luau passes it on and clears it when null): { state: "error",
 //   msg } naming each project whose loop exited at startup or whose main fails its check (the issues waiting on your
 //   reply counted after them), else null. Never `blocked`: Tern pushes "An agent needs you" to a paired phone for a blocked
 //   block, every time it opens, and no agent waits. Never `working`; agents waiting for input are Tern's own to report.
-// - carly: what window.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
+// - carly: what tern/window/main.luau hands Carly. context: `N loops running; M need you: <project issue, …>` over the
 //   listed projects, cut to CARLY_MAX characters. loops (the `loops` export): per listed project { project, dir,
 //   state (running, paused, draining, stopped, failed, starting, not set up, unknown, error), busy, slots, needsYou:
 //   [{ kind: session | issue, issue, title, why (a session's: asks a question, wants approval, waiting in its tab, or its alert's), question (what it asked: only for a live ask, else null), role?, pane? }] }. why and
 //   question are kata's or an agent's text, which another model reads: only their first CARLY_TEXT characters.
-// - sidebar: the bounded summary the roundhouse-sidebar package draws (sidebarOf, below), which host.luau writes to a file.
-// - shell: the bounded model the `loops` block's dashboard (ui/dashboard.luau) draws (shellOf, below), which
-//   host/dashboard.luau hands it from the watcher's last answer in memory.
+// - sidebar: the bounded summary the sidebar, indicator and overview draw (sidebarOf, below), which the host sets in kv `summary`.
+// - shell: the bounded model the `loops` block's dashboard (tern/ui/dashboard/main.luau) draws (shellOf, below), which
+//   tern/host/dashboard.luau hands it from the watcher's last answer in memory.
 // - shellIssues: { [key]: each listed project's Issues and Board tabs (shellIssuesOf, below) }, by its key.
 // - shellSessions, shellFeed: { [key]: each listed project's Sessions and Feed tabs (shellSessionsOf, shellFeedOf) }.
 // - shellNeeds: the dashboard's Needs you inbox (shellNeedsOf, below).
-// - find: what the window's Roundhouse: Find… picks from (findOf, below), which host.luau hands over in kv tower.
+// - find: what the window's Roundhouse: Find… picks from (findOf, below), which tern/host/main.luau hands over in kv tower.
 const CARLY_MAX = 400;
 const CARLY_TEXT = 200;
 const carlyCap = (s) => (!s ? null : s.length > CARLY_TEXT ? `${s.slice(0, CARLY_TEXT - 1)}…` : s);
@@ -457,7 +457,7 @@ export function toastOf(notices, sections, seen) {
 	const subs = fresh.map((n) => n.sub).filter(Boolean);
 	return { toast: { level: fresh[0].level, text: fresh.map((n) => n.text).join(" · "), sub: subs.length ? subs.join(" · ") : null }, seen: now };
 }
-// What the block's selection rules give each row, looked up by host.luau (Luau can't call into here, and a process per
+// What the block's selection rules give each row, looked up by tern/host/main.luau (Luau can't call into here, and a process per
 // key would lag): from towerView's lists.
 // - loops: { [row id]: the dir of the running loop p, s and ⇧S act on with that row selected, false for none }: its own
 //   project's (a session's, a Needs you, Recent or Issues row's, a project's row), none while that project's loop isn't running.
@@ -507,7 +507,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const targets = {}, finished = [], fed = [], notices = [], alerted = [], sessions = {}, status = [], carly = [], sideSessions = [];
 	const ranToday = { running: [], finished: [] }; // the listed projects' sessions, for spentToday
 	// the Needs you view: one { rank, at, row } per condition key, the first kept, so a condition shows once. A row's
-	// `item` is the inbox list's entry (host.luau): its kind and the filter that shows it (none: All only), icon, tone,
+	// `item` is the inbox list's entry (tern/host/main.luau): its kind and the filter that shows it (none: All only), icon, tone,
 	// label (the issue's title, else its id, else the project), detail (project · issue · reason), value (its age), and
 	// the selected item's head: issue (its id), meta (project · who · when) and author (who wrote what it shows), and body:
 	// what it shows as markdown (an issue's question, what a waiting agent said; inertMarkdown: untrusted, so no link), else null.
@@ -875,7 +875,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const idleRows = Array.from({ length: s.idle?.slots > 0 ? s.idle.slots : 0 }, (_, i) => ({ id: `idle ${dir} ${i + 1}`, disabled: IDLE_TIP,
 			cells: [{ dot: "muted", text: "idle" }, "", "", "", full(idleReason ?? "free"), "", "", ""],
 			agent: { name: "idle", task: idleReason ?? "Waiting for a ready issue", status: "idle" }, cols: { role: null, state: null, line: { text: "" } } }));
-		// Each row also as an `agent` node's props (an Overview card draws them, host.luau): its issue id, its role and, unless
+		// Each row also as an `agent` node's props (an Overview card draws them, tern/host/main.luau): its issue id, its role and, unless
 		// it is plain working, its state as badges, its title as the task, model, tool count, cost and age (the age counting
 		// on while it runs) and the tool it runs now; its state's dot gives the glyph. And as a project's Sessions draws it,
 		// in columns (cols): its role and state badges (null: none) and its second line (line: { tool } the tool a plain
@@ -1013,7 +1013,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.map((f) => f.why).join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
 		{ label: "Spent today", value: spent.text, sub: spentSub },
 	] : null;
-	// what the block tells Tern (host.luau's cx:status): an error, nothing otherwise. Never `blocked` (Tern reads it as an
+	// what the block tells Tern (tern/host/main.luau's cx:status): an error, nothing otherwise. Never `blocked` (Tern reads it as an
 	// agent needing you and pushes that to a paired phone) and never `working` (Tern asks before closing a working or
 	// blocked pane, and the headless loops outlive the block). Issues waiting on your reply are the block's Needs you.
 	const broken = [...startFailed.map((n) => `${n}: the loop exited at startup`), ...failing.map((f) => `${f.name}: main fails its check`)];
@@ -1101,7 +1101,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		.map(([pane, s]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, ...(wait[pane] ?? { input: "unknown", run: null, ask: null, dir: null }), asked: wait[pane]?.input === "ask" ? asked[pane] ?? "" : "" })).sort((a, b) => a.pane - b.pane);
 	// the window's Roundhouse: Find… list (findOf), handed over in kv tower
 	const find = findOf(sections.map((s) => ({ dir: s.dir, name: labelOf(s), detail: s.rail.detail, sessions: own(sideSessions, s.dir), issues: issueLists[s.dir] ?? [] })));
-	// the sidebar package's summary (sidebarOf): every list and text bounded, so the file host.luau writes stays small
+	// the sidebar's summary (sidebarOf): every list and text bounded, so the kv value the host sets stays small
 	const reasons = new Map([...needed.values()].map((n) => [n.row.id, n.reason]));
 	const sideNeeds = needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null }));
 	const totals = { loops, busy, slots, needs: needN };
@@ -1154,7 +1154,7 @@ export function findOf(projects) {
 	});
 }
 
-// What the roundhouse-sidebar package (sidebar/) draws, from the one file host.luau writes on each answer: head { updated,
+// What the sidebar, indicator and overview draw, from the kv `summary` the host sets on each change: head { updated,
 // stale, error } (towerView's head), totals { loops, busy, slots, needs }, projects [{ dir, name (its scope label), detail
 // (its rail's busy/slots · state), tone, needs, controls ([{ act, label }]: its loop's pause or resume and stop, as the dashboard
 // offers them now; Restart isn't one)], sessions (each running session with a tab: { id (its Sessions row's id),
@@ -1188,7 +1188,7 @@ function sidebarOf({ head, totals, label, projects, sessions, needs }) {
 		more: { projects: Math.max(0, projects.length - SIDEBAR_ROWS), sessions: Math.max(0, sessions.length - SIDEBAR_ROWS), needs: Math.max(0, needs.length - SIDEBAR_ROWS), groups: hidden } };
 }
 
-// What the `loops` block's dashboard (ui/dashboard.luau) draws, handed over by host/dashboard.luau on each answer:
+// What the `loops` block's dashboard (tern/ui/dashboard/main.luau) draws, handed over by tern/host/dashboard.luau on each answer:
 // head (towerView's: meta, updated, stale, error), stats (the Overview's tiles, null with no
 // project listed), bar (the dock's segments: key, icon, text, tone, side, as the block's), totals { loops, busy, slots, needs },
 // projects [{ dir, dirs (its worktrees beside its checkout dir, whole: what a path an entry point names is matched to), name
@@ -1237,8 +1237,8 @@ function shellOf({ head, stats, bar, totals, all, projects, needs }) {
 	return shell;
 }
 
-// A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (ui/issues.luau,
-// ui/board.luau), from issueView's: { statuses, doneDays, error (the issues read's, or absent), rows, orders, board,
+// A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (tern/ui/dashboard/issues.luau,
+// board.luau), from issueView's: { statuses, doneDays, error (the issues read's, or absent), rows, orders, board,
 // hidden, more }, under its key in shellIssues (issuesKey of its dir, which shell.projects[].issues names). A row is
 // issueView's without its id and menu (its issue is the key here, its project the view's), each text its first
 // ISSUE_TEXT characters. A board column is issueView's with count, how many cards it has before any cut. A project with
@@ -1265,8 +1265,8 @@ function shellIssuesOf(view) {
 	return out;
 }
 
-// A listed project's Sessions tab as the dashboard's page and session inspector draw it (ui/sessions.luau,
-// ui/session-sheet.luau), under its key in shellSessions (issuesKey of its dir, shell.projects[].issues). rows: its
+// A listed project's Sessions tab as the dashboard's page and session inspector draw it (tern/ui/dashboard/sessions.luau,
+// session-sheet.luau), under its key in shellSessions (issuesKey of its dir, shell.projects[].issues). rows: its
 // Sessions rows in order (running sessions, a card per idle slot, checks and
 // waits for verification, blocked runs, merging issues), each { id, disabled (why nothing acts on it, else absent), agent,
 // cols } as the block's cards draw them; held: the issues clash detection holds back, one line, else null; recent: { size
@@ -1301,7 +1301,7 @@ function shellSessionsOf(scoped, recent, targets) {
 	return out;
 }
 
-// A listed project's Feed tab as the dashboard's page draws it (ui/feed.luau), under its key in shellFeed (issuesKey of
+// A listed project's Feed tab as the dashboard's page draws it (tern/ui/dashboard/feed.luau), under its key in shellFeed (issuesKey of
 // its dir). size: how many entries each Show more adds (FEED_PAGE);
 // rows: its feed entries newest first (a bad date last), each { id (stable while the entry is listed: its time, and #n
 // after the first of the same time), day (its rule: Today, Yesterday, a date, Undated), clock (HH:MM, else null), words,
@@ -1332,7 +1332,7 @@ function shellFeedOf(rows, charts, issueRows) {
 	return out;
 }
 
-// The Needs you inbox as the dashboard's inbox draws it (ui/needs.luau), towerView's shellNeeds: inbox (towerView's:
+// The Needs you inbox as the dashboard's inbox draws it (tern/ui/dashboard/needs.luau), towerView's shellNeeds: inbox (towerView's:
 // each scope's meta and its filters with their counts, "all" and each listed dir), rows (the
 // Needs you rows in their order, grouped by project: { id, dir, project (its scope label), disabled (why nothing acts on an
 // unknown row, else absent), item (its inbox entry: kind, filter, icon, tone, label, detail, value, issue, meta, author,
@@ -1426,7 +1426,7 @@ export const inertMarkdown = (md) => md.replace(/\](\s*)([(:])/g, "]$1\\$2").rep
 // as it was); a grow column's cells only padded, past that cap.
 // ponytail: leans on Tern's undocumented estimate; a Col width (or min/max) would replace it.
 const DOT = 3, BADGE = 2, GROW = 40;
-// Each table's column widths in characters, in host.luau's column order: [n, DOT | BADGE] for a column whose cells
+// Each table's column widths in characters, in tern/host/main.luau's column order: [n, DOT | BADGE] for a column whose cells
 // carry one (a cell without it gets that many more spaces), GROW for its grow column, null for one left as it is:
 // Projects' names, which change only as projects are added or removed, not from poll to poll.
 const SESSION_W = [[24, DOT], [9, BADGE], 22, 5, GROW, 28, 7, 7];
@@ -1479,7 +1479,7 @@ const fitRow = (cells, widths) => cells.map((c, i) => fitCell(c, widths[i]));
 // What the Feed's filter searches in a row, lower case (the block lowers what's typed): the issue's id and title and
 // the row's text, whole (the cells are cut to their columns).
 const findText = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
-// A Feed entry as its timeline draws it (host.luau): { id, dir, find, day (the rule it sits under: Today, Yesterday, else
+// A Feed entry as its timeline draws it (tern/host/main.luau): { id, dir, find, day (the rule it sits under: Today, Yesterday, else
 // its local date; Undated for a bad time), warn (level warn, error or alert: the Warn+ filter), landed (the Landed
 // filter), line: a `trace` line { id, icon, title: spans (the local clock time muted, the kind's words in its tone, the
 // issue id and its title), target (the text's first line, the loop's clock and a leading status glyph cut), detail (its

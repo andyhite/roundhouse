@@ -1,41 +1,45 @@
 --!strict
--- The dashboard service of a `loops` block: what its native UI (ui/dashboard.luau) draws and what it may do. The block's
--- `model` is H.dashModel, its `event` H.dashEvent; the block keeps the shell handlers' own state (running, setups, ...)
+-- The dashboard service of a `loops` block: what its native UI (tern/ui/dashboard/main.luau) draws and what it may do. The block's
+-- `model` is Dashboard.dashModel, its `event` Dashboard.dashEvent; the block keeps the shell handlers' own state (running, setups, ...)
 -- and this file adds state.dash beside it: nav (entry, tab, rail, keep), go, rev, asked, palette and the shown project's
 -- detail reads.
--- - Data is the watcher's last answer in memory (H.latest.data: `shell`, and by project key `shellIssues`,
---   `shellSessions`, `shellFeed`; `shellNeeds`) and H.shellWork() (what the controls run, host/shell.luau). The model's
+-- - Data is the watcher's last answer in memory (Base.latest.data: `shell`, and by project key `shellIssues`,
+--   `shellSessions`, `shellFeed`; `shellNeeds`) and Shell.shellWork() (what the controls run, shell.luau). The model's
 --   `state` is "missing" before the first answer, "stale" while the latest answer is an outage snapshot or none usable
 --   arrived for STALE_S, "live" otherwise; `age` says how long it has been stale.
 -- - What the UI sends is data, checked here against the answer as it is now (listedEntry, refusal, projRefusal,
---   prefRefusal, needRefusal, the rows an event names) before anything runs; a request goes to H.shellAction, which runs
+--   prefRefusal, needRefusal, the rows an event names) before anything runs; a request goes to Shell.shellAction, which runs
 --   it as the block's own buttons do. An open, a retry or an act from a model since replaced (its rev isn't the last
 --   handed) is refused, saying so. A request with the same one on its way, or running, is refused (asked, running).
 -- - Navigation is kept in state.dash.nav and tern.kv `dashboard` as the UI moves, so a block reopened (save) or a new one
 --   in any window starts there. An entry point (the window's and the sidebar's `action` events, the block's init
 --   args) becomes `go`, resolved against the shell as it is now (goTo); before the first answer it waits for it.
 -- - `rev` counts changes of the model without rev, nav and go; the UI applies nav at mount only. v is the protocol
---   version: ui/dashboard.luau's PROTOCOL says the same. A pane UI can send only inside its event hook, so the model has no
+--   version: tern/ui/dashboard/main.luau's PROTOCOL says the same. A pane UI can send only inside its event hook, so the model has no
 --   command: the UI reports what acts and the host replays that send.
 -- - The processes it starts are the shown project's `roundhouse issue` and `roundhouse answer`, `tern close`, the OS
 --   opener, `kata docbank` and `kata ui`, each only on a press there. Effects on the window go through cx:open
 --   (roundhouse://focus/<pane>, roundhouse://browse/<url>).
 -- - tern.kv `actions` ({ [pane]: ids }): which of show-tab, open-evidence, open-issue and retry act on the pane's
---   selection, as its `acts` event (JSON { [id]: { ev, value } }) says, for window.luau's palette commands; state.dash.palette
+--   selection, as its `acts` event (JSON { [id]: { ev, value } }) says, for tern/window/main.luau's palette commands; state.dash.palette
 --   keeps each id's send, and a palette command replays it through dashEvent. dashEnd drops the pane's entry.
-local H = require("./base")
-local blocks = H.blocks
-local trim = H.trim
-local failureText = H.failureText
-local PATH = H.PATH
+local Base = require("./base")
+local Watcher = require("./watcher")
+local Selection = require("./selection")
+local Shell = require("./shell")
+local Dashboard: any = {}
+local blocks = Base.blocks
+local trim = Base.trim
+local failureText = Base.failureText
+local PATH = Base.PATH
 
 local PROTOCOL = 1
 -- Scaled down with roundhouse's own periods by the tests (ROUNDHOUSE_TIME_SCALE).
-local READ_MS = 2000 * H.SCALE
+local READ_MS = 2000 * Base.SCALE
 -- Three of the watcher's 10 s backstops, and a little: an answer older than this came from a watcher that stopped.
-local STALE_S = 35 * H.SCALE
+local STALE_S = 35 * Base.SCALE
 local ASKED_S = 10
-local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (ui/dashboard.luau's)
+local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (tern/ui/dashboard/main.luau's)
 -- The detail handed over is bounded: its body's first DETAIL_BODY bytes, its last DETAIL_COMMENTS comments (earlier: how
 -- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments.
 local DETAIL_BODY, DETAIL_COMMENT, DETAIL_COMMENTS, DETAIL_FILES = 16 * 1024, 2 * 1024, 24, 100
@@ -43,8 +47,8 @@ local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue l
 	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
 	source = "source marks a tracker ticket's mirror: the sync sets it",
 }
-local REPLY = 32 * 1024 -- the longest answer a request sends (host/shell.luau's bound)
-local VALUE = 4096 -- the longest text a form sends (host/shell.luau's bound)
+local REPLY = 32 * 1024 -- the longest answer a request sends (shell.luau's bound)
+local VALUE = 4096 -- the longest text a form sends (shell.luau's bound)
 local NAME = 200 -- a display name's or a kata project name's
 local KEEP_READ = 256 * 1024 -- the most a `keep` event keeps
 local ACTIONS_KV = "actions"
@@ -82,13 +86,13 @@ local function rerender(cx: BlockCx)
 end
 
 -- ── what the watcher last answered ───────────────────────────────────────────────────────────────────────────────────
-local seenLatest: any = nil -- the H.latest last looked at (a new answer or failure replaces the table)
+local seenLatest: any = nil -- the Base.latest last looked at (a new answer or failure replaces the table)
 local goodAt = 0 -- os.time() when the last answer without an error arrived (the first one seen, before any)
 
 local function touch()
-	if H.latest ~= seenLatest then
-		seenLatest = H.latest
-		if H.latest.error == nil or goodAt == 0 then
+	if Base.latest ~= seenLatest then
+		seenLatest = Base.latest
+		if Base.latest.error == nil or goodAt == 0 then
 			goodAt = os.time()
 		end
 	end
@@ -97,24 +101,24 @@ end
 -- { state = "missing", error? (why the watcher failed) } before the first answer, else { state, age (seconds stale), shell, data }.
 local function read(): any
 	touch()
-	local data = H.latest.data
+	local data = Base.latest.data
 	if type(data) ~= "table" or type(data.shell) ~= "table" then
-		return { state = "missing", error = if type(H.latest.error) == "string" then H.latest.error else nil }
+		return { state = "missing", error = if type(Base.latest.error) == "string" then Base.latest.error else nil }
 	end
 	local age = math.max(0, os.time() - goodAt)
-	local stale = H.latest.error ~= nil or age > STALE_S
+	local stale = Base.latest.error ~= nil or age > STALE_S
 	return { state = if stale then "stale" else "live", age = age, shell = data.shell, data = data }
 end
 
 local function shellNow(): any
 	touch()
-	local data = H.latest.data
+	local data = Base.latest.data
 	return if type(data) == "table" then data.shell else nil
 end
 
 -- The block's own state sees the same answer the shell handlers check against.
 local function sync(state: any)
-	state.data, state.error = H.latest.data, H.latest.error
+	state.data, state.error = Base.latest.data, Base.latest.error
 end
 
 local function find(from: any, list: string, field: string, value: string): any
@@ -137,7 +141,7 @@ local function projectFile(shell: any, kind: string, dir: string): (any, any)
 	if not (p and type(p.issues) == "string" and string.match(p.issues, "^%x+$")) then
 		return nil, nil
 	end
-	local all = if type(H.latest.data) == "table" then H.latest.data[kind] else nil
+	local all = if type(Base.latest.data) == "table" then Base.latest.data[kind] else nil
 	local v = if type(all) == "table" then all[p.issues] else nil
 	return if type(v) == "table" and type(v.rows) == "table" then v else nil, p
 end
@@ -153,7 +157,7 @@ end
 
 -- towerView's shellNeeds: every scope's filters, the rows and each one's target; nil when none answered.
 local function needsView(): any
-	local v = if type(H.latest.data) == "table" then H.latest.data.shellNeeds else nil
+	local v = if type(Base.latest.data) == "table" then Base.latest.data.shellNeeds else nil
 	return if type(v) == "table" and type(v.rows) == "table" and type(v.targets) == "table" and type(v.inbox) == "table" then v else nil
 end
 
@@ -188,7 +192,7 @@ end
 -- ── tools ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Runs `bun <roundhouse> <args>` in dir; done hears the process result, or (on the next tick) why it couldn't start.
 local function tool(args: { string }, dir: string, ms: number, done: (any) -> ())
-	local ok, err = pcall(H.roundhouse, args, dir, ms, done)
+	local ok, err = pcall(Base.roundhouse, args, dir, ms, done)
 	if not ok then
 		tern.timer(0, function()
 			done({ status = 127, stdout = "", stderr = tostring(err) })
@@ -441,14 +445,14 @@ local function modelOf(state: any, r: any, bare: boolean?): any
 			pending[target] = act
 		end
 	end
-	local work = if r.data then H.shellWork() else nil
+	local work = if r.data then Shell.shellWork() else nil
 	return { v = PROTOCOL, state = r.state, age = if r.state == "stale" then ago(r.age) else nil, error = cut(r.error, 500), shell = r.shell, work = work,
 		pending = if bare then nil else pending,
 		issues = if bare then nil else issuesModel(state, r.shell), sessions = if bare then nil else sessionsModel(state, r.shell),
 		feed = if bare then nil else feedModel(state, r.shell), needs = if bare then nil else needsModel(state, r.shell) }
 end
 
-function H.dashModel(state: any, _cx: BlockCx): any
+function Dashboard.dashModel(state: any, _cx: BlockCx): any
 	local d = state.dash
 	local r = read()
 	local base = tern.json.encode(modelOf(state, r, true))
@@ -524,7 +528,7 @@ end
 -- not: a reply where the item takes one (a waiting agent's only while it still asks the question the reply was typed on),
 -- Approve and Reject while the proposal is the patch shown (Approve only with patch text; Reject and a reply with text, at
 -- most REPLY bytes), Unblock with agent, Walk me through all (two or more) and Plan with agent where offered.
--- host/shell.luau checks the same against the block's answer before it runs anything.
+-- shell.luau checks the same against the block's answer before it runs anything.
 local function needRefusal(req: any): string?
 	local r, t = needOf(needsView(), req.id)
 	local text = req.text or ""
@@ -662,7 +666,7 @@ local function prefRefusal(shell: any, work: any, req: any): string?
 	return if textOf(v, VALUE, true) then nil else `At most {VALUE} bytes`
 end
 
--- Whether the block runs req's target now (H.shellWork).
+-- Whether the block runs req's target now (Shell.shellWork).
 local function running(work: any, req: any): boolean
 	local w = if type(work) == "table" then work else {}
 	local function on(t: any, k: any): any
@@ -698,11 +702,11 @@ local function askedKey(req: any): string
 end
 
 -- A request the UI pressed, checked against the answer as it is now and run by the block's own handlers
--- (H.shellAction). A target with the same request on its way, or running, refuses it (a read or a refresh of Add
+-- (Shell.shellAction). A target with the same request on its way, or running, refuses it (a read or a refresh of Add
 -- project's choices quietly: it's already coming).
 local function request(state: any, cx: BlockCx, req: any)
 	local r = read()
-	local work = if r.data then H.shellWork() else nil
+	local work = if r.data then Shell.shellWork() else nil
 	local why = if not r.shell then "Roundhouse isn't connected"
 		elseif req.kind == "proj" then projRefusal(r.shell, req)
 		elseif req.kind == "pref" then prefRefusal(r.shell, work, req)
@@ -718,7 +722,7 @@ local function request(state: any, cx: BlockCx, req: any)
 		end
 	else
 		sync(state)
-		H.shellAction(state, cx, req)
+		Shell.shellAction(state, cx, req)
 		d.asked[key] = os.time()
 		local n = get("dashboard")
 		local drafts = type(n) == "table" and type(n.keep) == "table" and type(n.keep.needs) == "table" and n.keep.needs.drafts
@@ -738,7 +742,7 @@ local function previewRequest(state: any, cx: BlockCx, v: string)
 	local p = if dir then projectIn(shellNow(), dir) else nil
 	local n = tonumber(slots)
 	sync(state)
-	H.shellAction(state, cx, if p and n and n >= 1 and n <= 999 then { kind = "preview", dir = dir, slots = n } else { kind = "preview" })
+	Shell.shellAction(state, cx, if p and n and n >= 1 and n <= 999 then { kind = "preview", dir = dir, slots = n } else { kind = "preview" })
 end
 
 -- ── entry points ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -839,7 +843,7 @@ local function goTo(state: any, cx: BlockCx, args: { string })
 		d.want = { dir = t.entry, issue = t.sel }
 	end
 	ensureDetail(state, cx)
-	if t.entry == "add" and not (type(H.shellWork().adding) == "table" and H.shellWork().adding.busy) then
+	if t.entry == "add" and not (type(Shell.shellWork().adding) == "table" and Shell.shellWork().adding.busy) then
 		request(state, cx, { kind = "proj", op = "candidates" })
 	elseif t.entry == "settings" then
 		request(state, cx, { kind = "pref", op = "read", page = "global" })
@@ -851,7 +855,7 @@ end
 -- { "item", id }, { "issue", path, id? }, { "ctl", act, dir }, { "all", act } and { "answer", json }.
 local function argsEvent(state: any, cx: BlockCx, args: { string })
 	if args[1] == "answer" and type(args[2]) == "string" then
-		H.answerLive(cx, args[2])
+		Selection.answerLive(cx, args[2])
 	else
 		goTo(state, cx, args)
 	end
@@ -860,7 +864,7 @@ end
 -- Runs the args that waited for the first answer.
 local function drain(state: any, cx: BlockCx)
 	local d = state.dash
-	if d.waiting and type(H.latest.data) == "table" then
+	if d.waiting and type(Base.latest.data) == "table" then
 		local args = d.waiting
 		d.waiting = nil
 		argsEvent(state, cx, args)
@@ -1176,7 +1180,7 @@ local function keepEvent(state: any, v: string)
 	local d = state.dash
 	local needs = type(body.needs) == "table" and body.needs.drafts
 	if type(needs) == "table" then
-		local w = H.shellWork().needs
+		local w = Shell.shellWork().needs
 		local busy = if type(w) == "table" then w else {}
 		for id in table.clone(needs) do
 			local on = d.asked[`need:{id} reply`] ~= nil or d.asked[`need:{id} reject`] ~= nil
@@ -1305,7 +1309,7 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 	if ev.ev == "retry" then
 		local r = read()
 		if r.state ~= "live" or r.shell.head.error then
-			H.retry()
+			Watcher.retry()
 		end
 		return
 	end
@@ -1317,7 +1321,7 @@ end
 
 -- The window's and the sidebar's `action` events (ev.act, ev.value): back (the Overview), add (Add project), settings,
 -- project <path>, item <id>, issue (JSON { path, id? }), ctl "<act> <dir>", all (value the act) or all=<act> (a click
--- splits it), answer-live and answer (JSON, a waiting agent's answer: H.answerLive), agents (the window's agents changed:
+-- splits it), answer-live and answer (JSON, a waiting agent's answer: Selection.answerLive), agents (the window's agents changed:
 -- the watcher polls when they differ from what it last got), palette <id> (show-tab, open-evidence, open-issue or retry:
 -- runs the send the UI said that id makes on its current selection) and retry (the watcher starts again at once).
 local function actionEvent(state: any, ev: any, cx: BlockCx)
@@ -1345,23 +1349,23 @@ local function actionEvent(state: any, ev: any, cx: BlockCx)
 			goTo(state, cx, { "all", a })
 		end
 	elseif (act == "answer-live" or act == "answer") and type(value) == "string" then
-		H.answerLive(cx, value)
+		Selection.answerLive(cx, value)
 	elseif act == "agents" then
-		if H.agentsMoved() then
-			H.pollNow()
+		if Watcher.agentsMoved() then
+			Watcher.pollNow()
 		end
 	elseif act == "palette" then
 		local a = if type(value) == "string" then d.palette[value] else nil
 		if value == "retry" and a then
-			H.retry() -- Retry's own rev may predate an update that came with no event, which would refuse it
+			Watcher.retry() -- Retry's own rev may predate an update that came with no event, which would refuse it
 		elseif a then
 			-- the very send the UI's key or button makes, so its rev and refusal checks apply
-			H.dashEvent(state, { ev = a.ev, value = a.value, key = "" }, cx)
+			Dashboard.dashEvent(state, { ev = a.ev, value = a.value, key = "" }, cx)
 		else
 			cx:toast("info", "That action isn't available here now")
 		end
 	elseif act == "retry" then
-		H.retry()
+		Watcher.retry()
 	end
 end
 
@@ -1389,7 +1393,7 @@ end
 
 -- Adds the dashboard's fields to a block's state: nav from what the block saved, else kv `dashboard`; the init args (not a
 -- reload's: they were handled once) as an entry point, waiting for the first answer.
-function H.dashInit(state: any, cx: BlockCx, args: any, saved: any)
+function Dashboard.dashInit(state: any, cx: BlockCx, args: any, saved: any)
 	local shell = shellNow()
 	local nav = (if type(saved) == "table" then cleanNav(saved.nav, shell) else nil) or cleanNav(get("dashboard"), shell) or { entry = "overview", tab = "" }
 	local d: any = { nav = nav, rev = 0, goSeq = 0, asked = {}, details = {}, labelNames = {}, acts = {}, palette = {}, feedKept = {} }
@@ -1414,7 +1418,7 @@ end
 
 -- After a new answer, before the block draws it: the shell the block checks against, an entry or go that's no longer listed
 -- dropped, and what waited for the first answer run.
-function H.dashSettle(state: any, cx: BlockCx)
+function Dashboard.dashSettle(state: any, cx: BlockCx)
 	local d = state.dash
 	sync(state)
 	touch()
@@ -1433,18 +1437,18 @@ function H.dashSettle(state: any, cx: BlockCx)
 end
 
 -- What init rebuilds the navigation from.
-function H.dashSave(state: any): any
+function Dashboard.dashSave(state: any): any
 	local n = state.dash.nav
 	return { nav = { entry = n.entry, tab = n.tab, rail = n.rail, keep = n.keep } }
 end
 
 -- The block ended: its entry in tern.kv `actions` goes.
-function H.dashEnd(_state: any, pane: any)
+function Dashboard.dashEnd(_state: any, pane: any)
 	writeActions(tostring(pane), nil)
 end
 
 -- Every event a block gets: the UI's sends and the window's and the sidebar's `action` events.
-function H.dashEvent(state: any, ev: any, cx: BlockCx)
+function Dashboard.dashEvent(state: any, ev: any, cx: BlockCx)
 	if ev.ev == "action" then
 		actionEvent(state, ev, cx)
 	else
@@ -1454,20 +1458,15 @@ end
 
 -- ── draws outside a handler ──────────────────────────────────────────────────────────────────────────────────────────
 -- What changes without an event reaches the UI through a draw of every block: the shell's controls and settings read
--- finishing (H.shellBeat is where host/shell.luau says its work moved), an answer going stale, a request that's waited
+-- finishing (Watcher.shellBeat, which draws every block, is where shell.luau says its work moved), an answer going stale, a request that's waited
 -- ASKED_S.
 local function renderAll()
 	for cx in blocks do
 		cx:render()
 	end
 end
-local beat = H.shellBeat
-H.shellBeat = function()
-	if beat then
-		beat()
-	end
-	renderAll()
-end
+Watcher.later.dashSettle = Dashboard.dashSettle
+Watcher.later.dashEnd = Dashboard.dashEnd
 
 local shown = "" -- the state and age the blocks were last drawn with
 local function tick()
@@ -1495,14 +1494,14 @@ end
 tern.timer(READ_MS, tick)
 
 -- ── the inbox ────────────────────────────────────────────────────────────────────────────────────────────────────────
--- Tern drops a session event sent to a block whose manifest names a `ui`, so the window halves (window.luau, sidebar/
--- window.luau) hand an open block its `action` events as files: <data>/inbox/<at>-<seq>-<random>.json = { pane, ev, at }
+-- Tern drops a session event sent to a block whose manifest names a `ui`, so the window halves (tern/window/block.luau,
+-- for tern/window/surfaces.luau's presses too) hand an open block its `action` events as files: <data>/inbox/<at>-<seq>-<random>.json = { pane, ev, at }
 -- (at: epoch seconds), one whole file per request. While a block is open this polls every INBOX_MS, oldest name first, at
 -- most INBOX_BATCH files a poll; each file is read (at most INBOX_MAX bytes) and deleted, and applied through dashEvent
 -- only when it is well formed, no older than INBOX_STALE_S, and names a pane a block is open in: anything else is dropped
 -- (a window that finds no block opens a new one with args instead). With no block open nothing is read; what waits there
 -- is stale by the time one opens.
-local INBOX_MS = 250 * H.SCALE
+local INBOX_MS = 250 * Base.SCALE
 local INBOX_STALE_S = 10
 local INBOX_MAX = 64 * 1024
 local INBOX_BATCH = 50
@@ -1517,7 +1516,7 @@ local function inboxApply(text: string)
 	end
 	for cx, state in blocks do
 		if cx.pane == req.pane then
-			H.dashEvent(state, { ev = "action", act = ev.act, value = ev.value }, cx)
+			Dashboard.dashEvent(state, { ev = "action", act = ev.act, value = ev.value }, cx)
 			cx:render()
 			return
 		end
@@ -1546,3 +1545,4 @@ local function inboxPoll()
 	end
 end
 tern.timer(INBOX_MS, inboxPoll)
+return Dashboard

@@ -1,16 +1,19 @@
 --!strict
 -- Keeping loops running: the listed projects (tern.kv PROJECTS) and their entries, and the supervise rounds that
 -- launch or adopt each project's loop.
-local H = require("./base")
-local SCALE = H.SCALE
-local PROJECTS = H.PROJECTS
-local PATH = H.PATH
-local NO_BUN = H.NO_BUN
-local roundhouseArgv = H.roundhouseArgv
-local Names = H.Names
-local failureText = H.failureText
-local roundhouse = H.roundhouse
-local blocks = H.blocks
+local Base = require("./base")
+local Supervisor: any = {}
+-- Slot: watcher.luau, which requires this module, sets pollNow (the polls supervision asks for).
+Supervisor.pollNow = nil
+local SCALE = Base.SCALE
+local PROJECTS = Base.PROJECTS
+local PATH = Base.PATH
+local NO_BUN = Base.NO_BUN
+local roundhouseArgv = Base.roundhouseArgv
+local Names = Base.Names
+local failureText = Base.failureText
+local roundhouse = Base.roundhouse
+local blocks = Base.blocks
 
 -- The listed projects' paths, in the order they were added; while kv can't be read, the last list it read (lastListed;
 -- not none: the watcher would forget every project and the block draw "No projects yet").
@@ -121,7 +124,7 @@ local function moveProject(state: any, dir: string, to: number): boolean
 			at[p.path] = i
 		end
 	end
-	for _, data in { state.data, H.latest.data } do
+	for _, data in { state.data, Base.latest.data } do
 		if data then
 			local was = {}
 			for i, s in data.sections do
@@ -138,7 +141,7 @@ local function moveProject(state: any, dir: string, to: number): boolean
 			data.select.pages.all.projects = { ids }
 		end
 	end
-	H.pollNow()
+	Supervisor.pollNow()
 	return true
 end
 
@@ -161,7 +164,7 @@ local function launch(p: any, args: { string })
 			exits[dir] = { status = r.status, ms = tern.now() - started, stderr = said, timedOut = false }
 			pcall(setEntry, dir, { pid = false }) -- a kv that can't be written still lets supervise see the exit
 			supervise()
-			H.pollNow()
+			Supervisor.pollNow()
 		end,
 	})
 	if ok then
@@ -170,7 +173,7 @@ local function launch(p: any, args: { string })
 		procs[dir] = nil
 		exits[dir] = { status = 127, ms = 0, stderr = NO_BUN or tostring(child), timedOut = false }
 	end
-	H.pollNow()
+	Supervisor.pollNow()
 end
 
 -- A loop an earlier load of this plugin launched ended after it: its exit callback went with that VM, so Tern says so
@@ -181,7 +184,7 @@ tern.on("process_exit", function(ev: any)
 			exits[p.path] = { status = ev.status, ms = math.max(0, os.time() * 1000 - (p.since or 0)), stderr = string.sub(ev.stderr, -STDERR_KEEP), timedOut = ev.timed_out }
 			setEntry(p.path, { pid = false })
 			supervise()
-			H.pollNow()
+			Supervisor.pollNow()
 		end
 	end
 end)
@@ -227,7 +230,7 @@ function supervise()
 			if d.warn then
 				tern.log.warn(`roundhouse: {d.dir}: {d.warn}`)
 				if d.set and d.set.run == false then
-					H.startFailed[d.dir] = d.warn -- the page draws it until the next Start or Retry (shellWork)
+					Supervisor.startFailed[d.dir] = d.warn -- the page draws it until the next Start or Retry (shellWork)
 				end
 			end
 			-- the entry first: when kv can't take it, nothing else applies and the next round asks again
@@ -259,17 +262,18 @@ tern.timer(500, superviseTick)
 -- clears it. Supervise picks the session, from the project's name, as for a first start.
 local function keepRunning(dir: string, slots: number, restart: number?)
 	setEntry(dir, { slots = slots, run = true, since = false, restart = restart or false })
-	exits[dir], books[dir], H.startFailed[dir] = nil, nil, nil
+	exits[dir], books[dir], Supervisor.startFailed[dir] = nil, nil, nil
 	supervise()
 end
 
-H.startFailed = {} -- dir -> why its loop failed at startup, until the next start
-H.listed = listed
-H.procs = procs
-H.exits = exits
-H.books = books
-H.entries = entries
-H.setEntry = setEntry
-H.wanted = wanted
-H.moveProject = moveProject
-H.keepRunning = keepRunning
+Supervisor.startFailed = {} -- dir -> why its loop failed at startup, until the next start
+Supervisor.listed = listed
+Supervisor.procs = procs
+Supervisor.exits = exits
+Supervisor.books = books
+Supervisor.entries = entries
+Supervisor.setEntry = setEntry
+Supervisor.wanted = wanted
+Supervisor.moveProject = moveProject
+Supervisor.keepRunning = keepRunning
+return Supervisor

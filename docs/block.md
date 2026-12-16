@@ -120,7 +120,7 @@ The plugin also adds the following, which work whether or not the block is open:
 
 ## The sidebar
 
-The Roundhouse sidebar is a second package in the same repository, installed on its own: `tern plugin install github.com/andyhite/roundhouse/sidebar` (it needs the roundhouse plugin installed too). **Roundhouse: Toggle sidebar** shows or hides it, for every window on the machine, and it stays shown across tabs and Tern sessions. It sits in Tern's sidebar under the side tabs, so it shows while tabs run down the side (**Toggle tab orientation**, ⇧⌘S).
+The Roundhouse sidebar comes with the plugin: nothing more to install. **Roundhouse: Toggle sidebar** shows or hides it, for every window on the machine, and it stays shown across tabs and Tern sessions. It sits in Tern's sidebar under the side tabs, so it shows while tabs run down the side (**Toggle tab orientation**, ⇧⌘S).
 
 It shows, with the dashboard closed or open:
 
@@ -131,17 +131,17 @@ Each list shows its first 20 rows and says how many more the dashboard has. A cl
 
 While focus is in a row, its own keys also work, and the command palette and Keyboard settings list them under Roundhouse: `t` **Show tab** on a row whose item has a tab (as a click on it), `d` **Show in the dashboard** on every row (as the button at its right; on an item without a tab or a project, as a click). Choosing one there does exactly what its key does. Outside the rows they claim nothing and aren't listed.
 
-The sidebar starts no process and polls nothing of its own: the roundhouse plugin writes a summary of what its one `roundhouse tower --watch` reports (`sidebar.json` in its plugin data folder) on every refresh and every 10 s, and each window reads that one file every 2 s. A summary that stops being written (Tern quit, roundhouse unloaded) stays drawn, badged `not updated for <age>`; with none (roundhouse isn't installed, or hasn't started yet) it says it isn't connected. A click on something the summary no longer lists says so and opens nothing. The file is read on the window's own machine, so the sidebar shows the loops of a Tern running there.
+The sidebar starts no process and polls nothing of its own: the plugin's host sets a summary of what its one `roundhouse tower --watch` reports (kv `summary`) on every change and every 10 s, and each window reads it every 2 s. A summary that stops being set (Tern quit, the plugin stopped) stays drawn, badged `not updated for <age>`; with none (the host hasn't started yet) it says it isn't connected. A click on something the summary no longer lists says so and opens nothing. The summary is read on the window's own machine, so the sidebar shows the loops of a Tern running there.
 
 ## The status bar indicator
 
-The same package puts one button in Tern's status bar: the repeat icon, the busy/slots across the running loops (`2/2`) and, while anything needs you, an amber badge with how many. It reads `idle` when no loop runs, `no projects` with none listed, `stale` when the summary has stopped being written, and `not connected` when roundhouse hasn't reported. It's on once the package is installed; **Roundhouse: Toggle status bar indicator** takes it away and brings it back, for every window on the machine.
+The plugin puts one button in Tern's status bar: the repeat icon, the busy/slots across the running loops (`2/2`) and, while anything needs you, an amber badge with how many. It reads `idle` when no loop runs, `no projects` with none listed, `stale` when the summary has stopped being written, and `not connected` when the host hasn't reported. It's on once the plugin is installed; **Roundhouse: Toggle status bar indicator** takes it away and brings it back, for every window on the machine.
 
 A click on it (or **Roundhouse: Quick overview**) opens a small overview above the status bar: the sidebar's content, **Needs you**, **Sessions** and **Projects** with the same rows and the same clicks (a session's tab, the dashboard on an item or a project, **Dashboard** for the Overview), and on each running project's row its loop's own **Pause** (or **Resume**) and **Stop**. These are the dashboard's own controls: the click shows the dashboard (opening it if none is open) and hands the control to it, so the loop has to still offer it, and Stop opens the dashboard's confirmation strip in place on that project (Stop now, Let them finish, Cancel) before anything stops. Nothing in the overview confirms or stops a loop itself, and opening it only draws.
 
 A click outside it, or on the indicator again, closes it and puts focus back on the pane that had it; so does Escape while focus is inside it. Known Tern limit (0.9.55): Tern leaves focus where it was when the overview opens and offers a plugin no way to move it into a status bar popover, so after opening it with the indicator or the palette, Escape reaches the terminal, not the overview, until you click in it (or focus it with assistive technology); dismiss it with a click outside or the indicator again. A click on a row closes it as its target takes focus. While it's open it follows the summary in place, as the sidebar does, on the same one read every 2 s: no extra watcher, process or poll. A row, project or control the summary no longer lists (a session that ended, a project removed) says so in a toast and opens nothing.
 
-While the indicator is shown, the [status-line segment](#the-block) of a pane in a loop's repo is left out, so the status bar never shows the same loops twice; it returns when the indicator is toggled off, the package is removed, or Tern stops running it (the package keeps a heartbeat file in its data folder, which the segment checks every 2 s).
+While the indicator is shown, the [status-line segment](#the-block) of a pane in a loop's repo is left out, so the status bar never shows the same loops twice; it returns when the indicator is toggled off. Both are the window's: the segment is on exactly while this window's indicator isn't mounted, so toggling the indicator off is what brings it back.
 
 ## Settings
 
@@ -179,10 +179,10 @@ Settings has a filter field at its top: it keeps the rows whose name, hint, key 
 | Roundhouse: Start all | | Start all, in the block |
 | Roundhouse: Stop all | | Stop all's confirmation strip in the block (Stop now, Let them finish, Cancel) |
 | Roundhouse: Restart all | | Restart all, in the block |
-| Roundhouse: Toggle sidebar | | Show or hide [the sidebar](#the-sidebar) (its own package) |
+| Roundhouse: Toggle sidebar | | Show or hide [the sidebar](#the-sidebar)  |
 | Roundhouse: Show tab, Evidence, Open issue, Retry | | The focused Roundhouse block's own action of that name, on its selection. The dashboard reports which of them act on what is selected now (after each event that changes it), and each is listed only while a Roundhouse block is the focused pane and its report says the action acts there (Show tab: the selection has a tab; Evidence: an evidence folder; Open issue: an issue; Retry: a failed read shows its Retry); a choice made just as that changed does nothing and says so. They have no key of their own: in the dashboard the same actions are its Show tab, Evidence, Open issue and Retry buttons (`t`, `e`, `i`), so a palette choice and a key press each run the action once. Bind one in Keyboard settings to run it from anywhere in the block |
-| Roundhouse: Toggle status bar indicator | | Show or hide [the status bar indicator](#the-status-bar-indicator) and its overview (the same package) |
-| Roundhouse: Quick overview | | Open (or close) the indicator's overview from the palette; listed while the indicator is on (the same package) |
+| Roundhouse: Toggle status bar indicator | | Show or hide [the status bar indicator](#the-status-bar-indicator) and its overview |
+| Roundhouse: Quick overview | | Open (or close) the indicator's overview from the palette; listed while the indicator is on |
 
 A window has one Roundhouse block. Every command above that names the block shows the open one (switching Tern session if needed) and acts there, or opens one when none is shown, which acts once its first answer is in. Closing it stops no loop: the plugin's host runs them, whatever blocks are open.
 

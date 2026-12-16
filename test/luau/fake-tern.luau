@@ -956,6 +956,7 @@ function M.world(sources: any)
 		files = {} :: { [string]: string }, -- tern.fs.read / write: path -> its text
 		fileReads = {} :: { string }, -- every tern.fs.read's path
 		fsReadOnly = false, -- tern.fs.write raises while true
+		kvReads = {} :: { string }, -- every key the plugin read with tern.kv.get (not the case's own w.kv.get)
 		paneInfo = {} :: { [number]: any }, -- cx.session:pane of a pane no block of this plugin is open in (an open one's: its block)
 		noBlock = false, -- cx:new_block finds no plugin that defines the kind (returns nil)
 	}
@@ -1703,7 +1704,10 @@ function M.world(sources: any)
 			}, "TimerHandle")
 		end,
 		kv = strict({
-			get = kvGet,
+			get = function(key: string): any
+				table.insert(w.kvReads, key)
+				return kvGet(key)
+			end,
 			set = function(key: string, value: any)
 				if w.kvReadOnly then
 					error("Permission denied (os error 13)", 2)

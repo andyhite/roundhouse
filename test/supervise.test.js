@@ -55,7 +55,7 @@ const gaveUp = (error) => ({ act: "failed", error, set: { run: false }, keep: {}
 test("what the plugin applies, round after round: a crash waits its delay, then launches and sets since; a retry keeps the launch time; a clean stop clears run", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	const dir = w.repo(join(w.base, "alpha")).dir;
-	// one round at clock t, the plugin's ask carrying the last answer's keep, as host.luau sends it
+	// one round at clock t, the plugin's ask carrying the last answer's keep, as tern/host/main.luau sends it
 	const round = async (t, p, keep = {}) => (await answers(w, [{ dir, slots: 2, name: "s", own: false, since: NOW - 5_000, ...p, ...keep }], { now: () => t, alive: () => false })).projects[0];
 	const crash = { status: 137, ms: 5_000, stderr: "", timedOut: false };
 	const args = ["run", "--session", "s", "--slots", "2"];

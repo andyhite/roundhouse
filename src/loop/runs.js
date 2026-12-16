@@ -217,7 +217,7 @@ export function makeRuns({ config, env, platform, tool, root, wtDir, ternSession
 		// The run's omp session id, fresh for every launch and on the record before omp can run (rec.ompSession): status and
 		// log.jsonl name it before (or without) the sidecar, and only a sidecar with this id counts (ompUsage in src/integrations/omp-usage.js). A Tern
 		// restart keeps omp's arguments, and omp refuses --session-id beside --restore: the plugin's reopen filter
-		// (host/reopen.luau) drops it when the session Tern restores is this one.
+		// (tern/host/reopen.luau) drops it when the session Tern restores is this one.
 		rec.ompSession = randomUUID();
 		const command = tabProgram(platform, vars, envFile,
 			["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, ONE_SHOT), "-e", join(tool, VERIFY_TOOL), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);

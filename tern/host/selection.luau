@@ -1,20 +1,24 @@
 --!strict
 -- Sends and controls: sending a reply, answer or proposal decision, a loop's controls and the all-actions, the agents
 -- Unblock and Plan open and the OS's opener. They act on a block's state (data, drafts, sending, failed, hidden, running,
--- ctlFailed, all, starts) and on the row `state.sel` names (target); host/shell.luau and host/dashboard.luau drive them.
-local H = require("./base")
-local PATH = H.PATH
-local trim = H.trim
-local failureText = H.failureText
-local errorLine = H.errorLine
-local roundhouse = H.roundhouse
-local blocks = H.blocks
-local kept = H.kept
-local setEntry = H.setEntry
-local keepRunning = H.keepRunning
-local section = H.section
-local choice = H.choice
-local slotsOf = H.slotsOf
+-- ctlFailed, all, starts) and on the row `state.sel` names (target); shell.luau and dashboard.luau drive them.
+local Base = require("./base")
+local Supervisor = require("./supervisor")
+local Watcher = require("./watcher")
+local Start = require("./start")
+local Selection: any = {}
+local PATH = Base.PATH
+local trim = Base.trim
+local failureText = Base.failureText
+local errorLine = Base.errorLine
+local roundhouse = Base.roundhouse
+local blocks = Base.blocks
+local kept = Base.kept
+local setEntry = Supervisor.setEntry
+local keepRunning = Supervisor.keepRunning
+local section = Watcher.section
+local choice = Watcher.choice
+local slotsOf = Start.slotsOf
 
 -- A reply, answer or decision went out (sent, below): its row hides until a poll started after it answers.
 local sent: (state: any, key: string) -> ()
@@ -49,7 +53,7 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 	state.sending[key], state.failed[key] = true, nil
 	answerRun({ dir = t.dir, run = t.input.run, ask = t.input.ask, text = text }, function(r)
 		state.sending[key] = nil
-		H.pollNow()
+		Watcher.pollNow()
 		if r.status == 0 then
 			state.drafts[key], state.askAt[key] = nil, nil
 			sent(state, key)
@@ -57,7 +61,7 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 			state.failed[key] = failureText(r, "roundhouse answer", 20000)
 		end
 		if state.after then
-			state.after() -- the Needs you inbox's own state: its outcome is drawn at once (host/shell.luau)
+			state.after() -- the Needs you inbox's own state: its outcome is drawn at once (shell.luau)
 		end
 		if blocks[cx] then
 			cx:render()
@@ -65,15 +69,15 @@ local function answerSend(state: any, cx: BlockCx, key: string)
 	end)
 end
 
--- A palette answer (window.luau's Answer waiting agent…, value: JSON { dir, run, ask, issue, text }): the same command,
+-- A palette answer (tern/window/main.luau's Answer waiting agent…, value: JSON { dir, run, ask, issue, text }): the same command,
 -- its outcome toasted on this block. Nothing else of the block changes.
-function H.answerLive(cx: BlockCx, value: string)
+function Selection.answerLive(cx: BlockCx, value: string)
 	local ok, a = pcall(tern.json.decode, value)
 	if not ok or type(a) ~= "table" or type(a.dir) ~= "string" or type(a.run) ~= "string" or type(a.ask) ~= "string" or type(a.issue) ~= "string" or type(a.text) ~= "string" or trim(a.text) == "" then
 		return
 	end
 	local function told(r: any)
-		H.pollNow()
+		Watcher.pollNow()
 		if not blocks[cx] then
 			return
 		elseif r.status == 0 then
@@ -117,7 +121,7 @@ local function send(state: any, cx: BlockCx, key: string)
 	state.sending[key], state.failed[key] = true, nil
 	roundhouse({ "reply", id, "-m", text }, dir, 30000, function(r)
 		state.sending[key] = nil
-		H.pollNow()
+		Watcher.pollNow()
 		if r.status == 0 then
 			state.drafts[key], state.picks[key] = nil, nil
 			sent(state, key)
@@ -152,7 +156,7 @@ local function decide(state: any, cx: BlockCx, key: string, reject: boolean)
 	end
 	roundhouse(args, dir, 60000, function(r)
 		state.sending[key] = nil
-		H.pollNow()
+		Watcher.pollNow()
 		if r.status == 0 then
 			state.drafts[key] = nil
 			sent(state, key)
@@ -221,8 +225,8 @@ local function control(state: any, cx: BlockCx, dir: string, act: string, fromAl
 				state.all.failed[dir] = state.ctlFailed[dir]
 			end
 		end
-		H.shellBeat() -- the models carry what runs and why it failed: every block draws it again
-		H.pollNow()
+		Watcher.shellBeat() -- the models carry what runs and why it failed: every block draws it again
+		Watcher.pollNow()
 	end)
 end
 
@@ -231,7 +235,7 @@ end
 -- update notice's Restart run each listed loop's Restart; a Stop all choice runs that Stop on each loop it lists. Each
 -- project gets its own action, so one that fails leaves the others acted on; state.all lists the failures by project
 -- until the next all-action.
-function H.allAction(state: any, cx: BlockCx, act: string)
+function Selection.allAction(state: any, cx: BlockCx, act: string)
 	local all = state.data and state.data.all
 	if not all then
 		return
@@ -261,8 +265,8 @@ function H.allAction(state: any, cx: BlockCx, act: string)
 			control(state, cx, dir, if act == "update" then "restart" else act, true)
 		end
 	end
-	H.pollNow()
-	H.shellBeat()
+	Watcher.pollNow()
+	Watcher.shellBeat()
 end
 
 -- What the row actions act on: towerView's target for the selection (state.sel).
@@ -272,7 +276,7 @@ end
 
 -- A sent reply, answer or decision's row hides until a poll started after it answers.
 sent = function(state: any, key: string)
-	state.hidden[key] = H.gen
+	state.hidden[key] = Base.gen
 end
 
 -- Unblock with agent ("unblock"; "unblock-all" = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the
@@ -303,9 +307,10 @@ local function agent(state: any, cx: BlockCx, kind: string): boolean
 	return true
 end
 
-H.send = send
-H.decide = decide
-H.opener = opener
-H.openPatch = openPatch
-H.control = control
-H.agent = agent
+Selection.send = send
+Selection.decide = decide
+Selection.opener = opener
+Selection.openPatch = openPatch
+Selection.control = control
+Selection.agent = agent
+return Selection

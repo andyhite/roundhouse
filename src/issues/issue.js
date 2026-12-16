@@ -1,4 +1,4 @@
-// roundhouse issue: one issue of this repo's kata project, for the Tern block's issue sheet (host.luau's Issues.sheet).
+// roundhouse issue: one issue of this repo's kata project, for the Tern block's issue sheet (tern/host/main.luau's Issues.sheet).
 //   issue <id> --json            read-only: `kata show <id>`, then `kata show` of its parent and of the issues it is blocked by or
 //     blocks, for their titles, and `kata docbank attachments ls` for its files. Prints { id, title, status (work.status),
 //     attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created, updated, closed

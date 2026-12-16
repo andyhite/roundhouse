@@ -1,7 +1,7 @@
 --!strict
--- The dashboard's controls and what it's told of them. The block's UI (ui/dashboard.luau) draws towerView's shell (its
--- controls included) and asks first itself (Stop's and Stop all's choices, the Start panel's slot count); host/dashboard.luau
--- hands each request to H.shellAction as { kind, dir?, act?, slots? }:
+-- The dashboard's controls and what it's told of them. The block's UI (tern/ui/dashboard/main.luau) draws towerView's shell (its
+-- controls included) and asks first itself (Stop's and Stop all's choices, the Start panel's slot count); dashboard.luau
+-- hands each request to Shell.shellAction as { kind, dir?, act?, slots? }:
 -- - ctl: act on dir's loop: pause, resume, restart, a Stop choice (stop-now, stop) or unwant (Cancel start), run by
 --   control (selection.luau: one at a time per loop, Restart kept running by the supervisor);
 -- - all: one of the head's all-actions (start, restart, update, or a Stop all choice), as allAction runs it, failures by
@@ -10,11 +10,11 @@
 -- - slots: a running loop's `roundhouse --slots N`;
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
 --   dashboard shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
--- - proj: project management (host/projects.luau): op candidates (Add project's choices), add (path, label: `project
+-- - proj: project management (projects.luau): op candidates (Add project's choices), add (path, label: `project
 --   add`, then the kv list), setup (dir, check, project: `project setup`, its outcome in the block's setups; init's
 --   refusal of the name names its field), setup-done (dir: its outcome dismissed), remove (dir), sync (dir: Sync now)
 --   and move (dir, by -1 or 1: one place up or down the list);
--- - pref: the Settings page (host/settings.luau): op read (page: "global" or a listed dir: `roundhouse config view` of
+-- - pref: the Settings page (settings.luau): op read (page: "global" or a listed dir: `roundhouse config view` of
 --   it, kept here with its rows' argv), set (id, value: the row's own write, its `swaps` choice, a choice's Not set its
 --   unset, the Name row a rename), reset (id: its unset, or the folder's name again) and act (id, drafts: an action row,
 --   its `needs` filled from drafts: restart, restart-all, route-on, route-off, task-add, task-remove, task-run). A write
@@ -24,7 +24,7 @@
 --   reply`, or a waiting agent's `roundhouse answer` with ask, the question it was typed on), approve (id, digest: the
 --   patch shown), reject (id, digest, text: the reason), unblock, walk (Walk me through all) and plan (id).
 -- Each checks the block's own answer first: what its section no longer offers says so and runs nothing.
--- H.shellWork is what the block's model carries as `work`: busy ({ [dir]: the control running there }), failed ({ [dir]:
+-- Shell.shellWork is what the block's model carries as `work`: busy ({ [dir]: the control running there }), failed ({ [dir]:
 -- its last control's failure }), all (the last all-action's failures: { label, failed: [{ dir, text }] }, null with
 -- none), slots ({ [dir]: the count a Start keeps, Start's default }), preview ({ dir, slots, key, busy, error, plan: {
 -- slots, paused, inUse, launch: [{ role, id, title }], skipped: [{ id, why }], more } }, null with none), adding (Add
@@ -35,8 +35,15 @@
 -- hint, changed, defaultLabel, control, disabled, draft, needs, confirm, task, reset, warning, saving, running }] }] }:
 -- no argv, which stays here) and needs ({ [row id]: { busy } while its answer runs, { sent } once it went until a poll
 -- started after it answers, { error } when it failed }), every list and text bounded.
-local H = require("./base")
-local blocks = H.blocks
+local Base = require("./base")
+local Supervisor = require("./supervisor")
+local Watcher = require("./watcher")
+local Projects = require("./projects")
+local Start = require("./start")
+local Selection = require("./selection")
+local Config = require("./settings")
+local Shell: any = {}
+local blocks = Base.blocks
 
 local LIST, TEXT, LINE, VALUE = 20, 120, 400, 4096
 local preview: any = nil -- the shell's launch preview: { dir, slots, key, seq, busy, plan, error }
@@ -51,7 +58,7 @@ local prefs: any = nil
 -- selected, on no page, so nothing moves a selection.
 local inbox: any = { data = nil, drafts = {}, picks = {}, askAt = {}, sending = {}, failed = {}, hidden = {}, sel = nil,
 	after = function()
-		H.shellBeat()
+		Watcher.shellBeat()
 	end }
 local REPLY = 32 * 1024 -- the longest answer a request sends
 
@@ -81,7 +88,7 @@ local function offers(s: any, act: string): boolean
 			return true
 		end
 	end
-	return H.choice(s, act) ~= nil
+	return Watcher.choice(s, act) ~= nil
 end
 
 local function planOf(p: any): any
@@ -132,9 +139,9 @@ local function settingsOf(): any
 	return { page = prefs.page, busy = prefs.busy == true, error = cap(prefs.error, LINE), lead = cap(prefs.lead, LINE), disabled = cap(prefs.disabled, LINE), sections = sections }
 end
 
-function H.shellWork(): any
+function Shell.shellWork(): any
 	local busy, failed, all, setups, syncing, syncFailed = {}, {}, nil, {}, {}, {}
-	for dir, why in H.startFailed do
+	for dir, why in Supervisor.startFailed do
 		failed[dir] = cap(`The loop exited at startup: {why}`)
 	end
 	for _, state in blocks do
@@ -165,9 +172,9 @@ function H.shellWork(): any
 		end
 	end
 	local slots = {}
-	for _, s in (if H.latest.data then H.latest.data.sections else {}) do
+	for _, s in (if Base.latest.data then Base.latest.data.sections else {}) do
 		if s.listed then
-			slots[s.dir] = H.slotsOf(s.dir)
+			slots[s.dir] = Start.slotsOf(s.dir)
 		end
 	end
 	local items = {}
@@ -196,8 +203,8 @@ end
 
 -- A poll started after `at` answered: the rows the Needs you answers hid show again if they still wait (as a block's do),
 -- and what's kept for a row no longer listed goes.
-function H.shellSettle(at: number)
-	inbox.data = H.latest.data
+function Shell.shellSettle(at: number)
+	inbox.data = Base.latest.data
 	local targets = if inbox.data then inbox.data.targets else {}
 	local changed = false
 	for key, gen in table.clone(inbox.hidden) do
@@ -211,7 +218,7 @@ function H.shellSettle(at: number)
 		end
 	end
 	if changed then
-		H.shellBeat()
+		Watcher.shellBeat()
 	end
 end
 
@@ -230,8 +237,8 @@ local function needRefusal(req: any): string?
 		return "That's already on its way"
 	elseif inbox.hidden[req.id] then
 		return "That's already sent: it shows again after the next poll if it still waits"
-	elseif (op == "reply" or op == "reject") and (H.trim(text) == "" or #text > REPLY) then
-		return if H.trim(text) == "" then "Type it first" else "That's too long to send"
+	elseif (op == "reply" or op == "reject") and (Base.trim(text) == "" or #text > REPLY) then
+		return if Base.trim(text) == "" then "Type it first" else "That's too long to send"
 	elseif op == "reply" then
 		local i = t.input
 		if run then
@@ -272,12 +279,12 @@ local function needAction(state: any, cx: BlockCx, req: any)
 		inbox.askAt[key] = req.ask
 	end
 	if op == "reply" then
-		H.send(inbox, cx, key)
+		Selection.send(inbox, cx, key)
 	elseif op == "approve" or op == "reject" then
-		H.decide(inbox, cx, key, op == "reject")
+		Selection.decide(inbox, cx, key, op == "reject")
 	else
 		inbox.sel = key
-		H.agent(inbox, cx, if op == "walk" then "unblock-all" else op)
+		Selection.agent(inbox, cx, if op == "walk" then "unblock-all" else op)
 		inbox.sel = nil
 	end
 	if not inbox.sending[key] then
@@ -287,10 +294,10 @@ end
 
 -- Cancel start: a loop that's starting or waiting to restart isn't started again. Once this VM launched its process the
 -- card no longer offers it: Stop stops it.
-function H.unwant(dir: string)
-	if not H.procs[dir] then
-		H.setEntry(dir, { run = false })
-		H.books[dir] = nil
+function Shell.unwant(dir: string)
+	if not Supervisor.procs[dir] then
+		Supervisor.setEntry(dir, { run = false })
+		Supervisor.books[dir] = nil
 	end
 end
 
@@ -303,14 +310,14 @@ end
 local function runPreview(dir: string, n: number, key: string)
 	local st = { dir = dir, slots = n, key = key, seq = 0 }
 	preview = st
-	H.dryRun(st, dir, { "--slots", tostring(n) }, function()
+	Start.dryRun(st, dir, { "--slots", tostring(n) }, function()
 		return preview == st
-	end, H.shellBeat)
+	end, Watcher.shellBeat)
 end
 
 -- A running loop's preview follows it, as the dashboard's own Slots panel does: a new answer whose live key differs (a
 -- slot change, Pause or Resume, a session starting or ending) runs it again. A Start panel's (key "") doesn't.
-function H.shellFollow(data: any)
+function Shell.shellFollow(data: any)
 	local p = preview
 	if not (p and p.key ~= "") then
 		return
@@ -330,30 +337,30 @@ end
 
 local function projAction(state: any, cx: BlockCx, req: any)
 	local op = req.op
-	local s = if type(req.dir) == "string" then H.section(state, req.dir) else nil
+	local s = if type(req.dir) == "string" then Watcher.section(state, req.dir) else nil
 	if op == "candidates" then
 		if not (adding and adding.busy) then
 			adding = { busy = true, items = if adding then adding.items else {} }
-			H.candidates(state, function(items, err)
+			Projects.candidates(state, function(items, err)
 				adding = { items = items, error = err }
-				H.shellBeat()
+				Watcher.shellBeat()
 			end)
 		end
-	elseif op == "add" and type(req.path) == "string" and H.trim(req.path) ~= "" then
+	elseif op == "add" and type(req.path) == "string" and Base.trim(req.path) ~= "" then
 		if not (added and added.busy) then
-			local path, label = H.trim(req.path), if type(req.label) == "string" then H.trim(req.label) else ""
+			local path, label = Base.trim(req.path), if type(req.label) == "string" then Base.trim(req.label) else ""
 			added = { busy = true, path = path }
-			H.listPath(path, label, function(err, data)
+			Projects.listPath(path, label, function(err, data)
 				added = { path = path, error = err }
 				if data then
 					added.dir, added.name, added.warning, added.kata, added.already = data.path, if label ~= "" then label else data.name, data.warning, data.kata, data.already
 				end
-				H.shellBeat()
+				Watcher.shellBeat()
 			end)
 		end
-	elseif op == "setup" and s and s.setup and type(req.check) == "string" and H.trim(req.check) ~= "" then
+	elseif op == "setup" and s and s.setup and type(req.check) == "string" and Base.trim(req.check) ~= "" then
 		local bound = s.setup.bound == true
-		H.setup(state, s.dir, { text = req.check, project = if not bound and type(req.project) == "string" then req.project else "", bound = bound })
+		Projects.setup(state, s.dir, { text = req.check, project = if not bound and type(req.project) == "string" then req.project else "", bound = bound })
 	elseif op == "setup-done" and s then
 		for _, st in blocks do
 			if not (st.setups[s.dir] and st.setups[s.dir].busy) then
@@ -361,12 +368,12 @@ local function projAction(state: any, cx: BlockCx, req: any)
 			end
 		end
 	elseif op == "remove" and s and s.listed then
-		local why = H.remove(s.dir)
+		local why = Projects.remove(s.dir)
 		ops["remove " .. s.dir] = if why then { error = cap(why, LINE) } else nil
 	elseif op == "sync" and s and s.sync then
-		H.sync(state, s.dir)
+		Projects.sync(state, s.dir)
 	elseif op == "move" and s and s.listed and (req.by == 1 or req.by == -1) then
-		local ok, list = pcall(tern.kv.get, H.PROJECTS)
+		local ok, list = pcall(tern.kv.get, Base.PROJECTS)
 		local at = nil
 		for i, e in (if ok and type(list) == "table" then list else {}) do
 			if type(e) == "table" and e.path == s.dir then
@@ -375,9 +382,9 @@ local function projAction(state: any, cx: BlockCx, req: any)
 		end
 		local moved, err = false, if ok then nil else list
 		if at then
-			moved, err = pcall(H.moveProject, state, s.dir, at - 1 + req.by)
+			moved, err = pcall(Supervisor.moveProject, state, s.dir, at - 1 + req.by)
 		end
-		ops["move " .. s.dir] = if moved or not err then nil else { error = cap(H.errorLine(err), LINE) }
+		ops["move " .. s.dir] = if moved or not err then nil else { error = cap(Base.errorLine(err), LINE) }
 	else
 		said(cx, "That project no longer offers it")
 	end
@@ -391,7 +398,7 @@ local function readPrefs(page: string)
 	local seq = (if prefs then prefs.seq else 0) + 1
 	prefs = { page = page, seq = seq, busy = true, sections = if same then prefs.sections else {}, lead = if same then prefs.lead else nil,
 		warn = if same then prefs.warn else {}, saving = if same then prefs.saving else {}, runs = if same then prefs.runs else {} }
-	H.configView(if page == "global" then {} else { page }, function(v, err)
+	Config.configView(if page == "global" then {} else { page }, function(v, err)
 		if not (prefs and prefs.seq == seq) then
 			return -- a later read, or another page, replaced it
 		end
@@ -410,7 +417,7 @@ local function readPrefs(page: string)
 				end
 			end
 		end
-		H.shellBeat()
+		Watcher.shellBeat()
 	end)
 end
 
@@ -439,7 +446,7 @@ local function prefRun(id: string, argv: { string }, wait: number, what: string,
 			after()
 		end
 		readPrefs(page)
-		H.shellBeat()
+		Watcher.shellBeat()
 	end
 	if what == "roundhouse task run" then
 		prefs.runs[id] = true
@@ -447,8 +454,8 @@ local function prefRun(id: string, argv: { string }, wait: number, what: string,
 		prefs.saving[id] = true
 	end
 	prefs.warn[id] = nil
-	local ok, err = pcall(H.roundhouse, argv, if page == "global" then H.HOME else page, wait, function(res: any)
-		settle(if res.status == 0 then nil else H.failureText(res, what, wait))
+	local ok, err = pcall(Base.roundhouse, argv, if page == "global" then Config.HOME else page, wait, function(res: any)
+		settle(if res.status == 0 then nil else Base.failureText(res, what, wait))
 	end)
 	if not ok then
 		settle(tostring(err))
@@ -459,7 +466,7 @@ local function prefAction(state: any, cx: BlockCx, req: any)
 	local op, id = req.op, req.id
 	if op == "read" then
 		local page = req.page
-		if page == "global" or (type(page) == "string" and H.section(state, page) and H.section(state, page).listed) then
+		if page == "global" or (type(page) == "string" and Watcher.section(state, page) and Watcher.section(state, page).listed) then
 			readPrefs(page)
 		else
 			said(cx, "That project is no longer listed")
@@ -471,14 +478,14 @@ local function prefAction(state: any, cx: BlockCx, req: any)
 		said(cx, "That setting can't change now")
 		return
 	end
-	local Settings = H.Settings
+	local Settings = Config.Settings
 	local key, dir = string.match(id, "^([^@]+)@(.+)$")
 	local value = if type(req.value) == "string" then req.value else nil
 	local c = r.control or {}
 	local st = { drafts = {} }
 	if op == "set" and value and #value <= VALUE and not r.draft and c.k ~= "action" and c.k ~= "long" then
 		if key == "name" then
-			H.Names.rename(cx, dir :: string, H.trim(value))
+			Base.Names.rename(cx, dir :: string, Base.trim(value))
 			readPrefs(prefs.page)
 		elseif r.swaps then
 			local argv = r.swaps[value]
@@ -489,7 +496,7 @@ local function prefAction(state: any, cx: BlockCx, req: any)
 			prefRun(id, Settings.argv(st, if c.k == "choice" and value == "" then r.unset else r.set, value), 30000, "roundhouse config")
 		end
 	elseif op == "reset" and r.changed and key == "name" then
-		H.Names.rename(cx, dir :: string, "")
+		Base.Names.rename(cx, dir :: string, "")
 		readPrefs(prefs.page)
 	elseif op == "reset" and r.changed and r.unset then
 		prefRun(id, Settings.argv(st, r.unset), 30000, "roundhouse config")
@@ -497,16 +504,16 @@ local function prefAction(state: any, cx: BlockCx, req: any)
 		local drafts = if type(req.drafts) == "table" then req.drafts else {}
 		for _, need in r.needs or {} do
 			local d = drafts[need]
-			if type(d) ~= "string" or H.trim(d) == "" or #d > VALUE then
+			if type(d) ~= "string" or Base.trim(d) == "" or #d > VALUE then
 				said(cx, "Fill in what it needs first")
 				return
 			end
 			st.drafts[need] = d
 		end
 		if c.act == "restart" then
-			H.control(state, cx, dir :: string, "restart")
+			Selection.control(state, cx, dir :: string, "restart")
 		elseif c.act == "restart-all" then
-			H.allAction(state, cx, "restart")
+			Selection.allAction(state, cx, "restart")
 		elseif c.act == "task-run" and type(r.task) == "string" then
 			local wait = if type(r.wait) == "number" then r.wait else 600000
 			prefRun(id, { "task", "run", r.task }, wait, "roundhouse task run")
@@ -518,13 +525,13 @@ local function prefAction(state: any, cx: BlockCx, req: any)
 	end
 end
 
-function H.shellAction(state: any, cx: BlockCx, req: any)
+function Shell.shellAction(state: any, cx: BlockCx, req: any)
 	if not state.data then
 		cx:toast("info", "Roundhouse hasn't answered yet", "Try again in a moment")
 		return
 	end
 	local kind, dir, act = req.kind, req.dir, req.act
-	local s = if type(dir) == "string" then H.section(state, dir) else nil
+	local s = if type(dir) == "string" then Watcher.section(state, dir) else nil
 	local function no()
 		cx:toast("info", "That loop no longer offers it", "The dashboard shows what Roundhouse offers now")
 	end
@@ -538,23 +545,23 @@ function H.shellAction(state: any, cx: BlockCx, req: any)
 		if not offers(s, act) then
 			no()
 		elseif act == "unwant" then
-			H.unwant(s.dir)
-		elseif H.choice(s, act) then
-			H.control(state, cx, s.dir, act)
+			Shell.unwant(s.dir)
+		elseif Watcher.choice(s, act) then
+			Selection.control(state, cx, s.dir, act)
 		else
 			no() -- Stop itself: the dashboard sends the choice it asked for
 		end
 	elseif kind == "all" and type(act) == "string" then
-		H.allAction(state, cx, act)
+		Selection.allAction(state, cx, act)
 	elseif (kind == "start" or kind == "retry-start") and s then
-		local n = if kind == "start" then count(req.slots) else H.slotsOf(s.dir)
+		local n = if kind == "start" then count(req.slots) else Start.slotsOf(s.dir)
 		if not (n and offers(s, kind)) then
 			no()
 		elseif kind == "start" then
 			state.starts[s.dir] = { slots = n }
-			H.start(state, cx, s.dir)
+			Start.start(state, cx, s.dir)
 		else
-			H.retryStart(state, cx, s.dir)
+			Start.retryStart(state, cx, s.dir)
 		end
 	elseif kind == "slots" and s then
 		local n = count(req.slots)
@@ -562,7 +569,7 @@ function H.shellAction(state: any, cx: BlockCx, req: any)
 			no()
 		elseif n ~= s.live.slots then
 			state.liveSlots[s.dir] = n
-			H.setSlots(state, cx, s.dir)
+			Start.setSlots(state, cx, s.dir)
 		end
 	elseif kind == "preview" then
 		local n = count(req.slots)
@@ -575,5 +582,8 @@ function H.shellAction(state: any, cx: BlockCx, req: any)
 	else
 		no() -- a project no longer listed, or a request of no known kind
 	end
-	H.shellBeat()
+	Watcher.shellBeat()
 end
+Watcher.later.shellFollow = Shell.shellFollow
+Watcher.later.shellSettle = Shell.shellSettle
+return Shell

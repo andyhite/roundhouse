@@ -9,7 +9,6 @@ local fake, FIXTURES = ...
 local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.has
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
-local SIDEBAR = "roundhouse-sidebar"
 local ALPHA, BETA = "/r/alpha", "/r/beta"
 local A = "%2Fr%2Falpha"
 local RAIL = "shell/body/rail/"
@@ -26,6 +25,9 @@ local function scene(w: any, fixture: string): any
 		end
 		return if table.find(call.argv, "candidates") or table.find(call.argv, "config") or table.find(call.argv, "--pause") then { status = 0, stdout = "{}" } else nil
 	end)
+	-- The status-line segment is off while this window's indicator is mounted (and it is by default): off here, so the
+	-- segment is there; sidebar() turns the indicator and sidebar on.
+	w.kv.set("indicator", false)
 	w.load("host")
 	w.load("window")
 	w.flush()
@@ -185,18 +187,15 @@ case("Find… opens a project's page, an issue's Issues tab with it selected", f
 	end)
 end)
 
--- ---- the sidebar package's presses
+-- ---- the sidebar's presses
 
--- The sidebar package's window in a world of its own, over roundhouse's data folder and kv (the host half writes the
--- sidebar's file there), its sidebar shown, and roundhouse's world for what its presses hand on.
+-- The same world with the indicator and the sidebar on, read now (window_start syncs at once, as a window opening does).
 local function sidebar(w: any): any
-	local side = fake.world(fake.sources.packages[SIDEBAR])
-	side.files, side.store = w.files, w.store
-	side.kv.set("indicator", true)
-	side.kv.set("shown", true)
-	side.load("window")
-	side.flush()
-	return side
+	w.kv.set("indicator", true)
+	w.kv.set("shown", true)
+	w.fire("window_start")
+	w.flush()
+	return w
 end
 
 -- The sidebar's row button whose text holds want, in the part of its key `section` names when given (the popover's

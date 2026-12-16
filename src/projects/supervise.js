@@ -1,4 +1,4 @@
-// roundhouse supervise --projects JSON: what the Tern plugin (host.luau) does about each project it keeps
+// roundhouse supervise --projects JSON: what the Tern plugin (tern/host/main.luau) does about each project it keeps
 // running, by supervision() in src/projects/supervise.js, which says why, and bookkeeping(), which says how. JSON: [{ dir (the main
 // checkout), slots, name, own, exit, since, restart, and what the plugin keeps from the last answer's keep: backoff,
 // quick, due, retrying }] (see supervision(); name: the project's name in the block, else none). Reads each repo's loop lock, stopped.json and

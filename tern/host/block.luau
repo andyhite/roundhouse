@@ -1,11 +1,13 @@
 --!strict
--- The block: tern.block.define("loops"), thin. Its pane mounts the package's `dashboard` UI (plugin.toml, ui/dashboard.luau),
+-- The block: tern.block.define("loops"), thin. Its pane mounts the package's `dashboard` UI (plugin.toml, tern/ui/dashboard/main.luau),
 -- so there is no view, key or editing here: `model` hands the UI what to draw and `event` runs what it sends
--- (host/dashboard.luau, which holds the navigation, the requests and the model). This file builds the base state the
+-- (dashboard.luau, which holds the navigation, the requests and the model). This file builds the base state the
 -- services (shell.luau, selection.luau, projects.luau, start.luau) act on, registers the block for the watcher's
 -- publish (watcher.luau draws every block again on each answer: that re-runs `model`) and drops it when its pane ends.
-local H = require("./base")
-local blocks = H.blocks
+local Base = require("./base")
+local Watcher = require("./watcher")
+local Dashboard = require("./dashboard")
+local blocks = Base.blocks
 
 tern.block.define("loops", {
 	init = function(cx, args, saved)
@@ -13,27 +15,27 @@ tern.block.define("loops", {
 		-- picks, askAt, sending, failed and hidden (the Needs you answers), running and ctlFailed (a loop's control in
 		-- flight, its failure), starts (Start requests), liveSlots (a running loop's Slots field), setups, syncing and
 		-- syncFailed (a project's Set up and Sync now), and all (the last all-action's failures, nil with none).
-		local state = { drafts = {}, picks = {}, askAt = {}, hidden = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, starts = {}, liveSlots = {}, setups = {}, syncing = {}, syncFailed = {}, data = H.latest.data, error = H.latest.error }
+		local state = { drafts = {}, picks = {}, askAt = {}, hidden = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, starts = {}, liveSlots = {}, setups = {}, syncing = {}, syncFailed = {}, data = Base.latest.data, error = Base.latest.error }
 		blocks[cx] = state
-		H.dashInit(state, cx, args, saved)
-		H.pollNow() -- fresh data at once, not up to BACKSTOP_MS later
+		Dashboard.dashInit(state, cx, args, saved)
+		Watcher.pollNow() -- fresh data at once, not up to BACKSTOP_MS later
 		return state
 	end,
 	-- What init rebuilds the block from: its navigation (the dashboard's: entry, tab, rail, keep).
 	save = function(state)
-		return H.dashSave(state)
+		return Dashboard.dashSave(state)
 	end,
 	title = function(state)
 		return if state.data then state.data.title else "Roundhouse"
 	end,
 	model = function(state, cx)
-		return H.dashModel(state, cx)
+		return Dashboard.dashModel(state, cx)
 	end,
 	event = function(state, ev, cx)
-		H.dashEvent(state, ev, cx)
+		Dashboard.dashEvent(state, ev, cx)
 	end,
 	unmount = function(state, cx)
 		blocks[cx] = nil
-		H.dashEnd(state, cx.pane)
+		Dashboard.dashEnd(state, cx.pane)
 	end,
 })

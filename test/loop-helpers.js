@@ -6,7 +6,7 @@ import { resolveModels } from "../src/config/models.js";
 import { cli, status } from "./loop-harness.js";
 import { setKata, until as poll } from "./loop-fixture.js";
 
-// The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which host.luau toasts once.
+// The Tern block's toasts for this loop's repo: `roundhouse tower`'s notices, each of which tern/host/main.luau toasts once.
 export const toasts = async (fx) => JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out).notices.map((n) => `${n.level} ${n.text}`);
 // The startup probe ran each selector once and every one of `selectors` among them: a refused selector shows by being
 // probed, not by the whole list's spelling. The judge's default selector is read from resolveModels, not spelled here.

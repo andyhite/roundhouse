@@ -1,11 +1,14 @@
 --!strict
 -- Start, slots and dry runs: a project's last slot count, Start loop and a running loop's Slots change, and the
--- `roundhouse --dry-run --json` run the dashboard's launch preview shows (host/shell.luau).
-local H = require("./base")
-local failureText = H.failureText
-local roundhouse = H.roundhouse
-local entries = H.entries
-local keepRunning = H.keepRunning
+-- `roundhouse --dry-run --json` run the dashboard's launch preview shows (shell.luau).
+local Base = require("./base")
+local Supervisor = require("./supervisor")
+local Watcher = require("./watcher")
+local Start: any = {}
+local failureText = Base.failureText
+local roundhouse = Base.roundhouse
+local entries = Supervisor.entries
+local keepRunning = Supervisor.keepRunning
 
 -- The project's last slot count (Start's, or the one its running loop ran last: see poll), else 2.
 local function slotsOf(dir: string): number
@@ -52,8 +55,8 @@ local function setSlots(state: any, cx: BlockCx, dir: string)
 		if r.status ~= 0 then
 			state.ctlFailed[dir] = failureText(r, `roundhouse --slots {n}`, 15000)
 		end
-		H.shellBeat() -- the models carry what runs and why it failed: every block draws it again
-		H.pollNow()
+		Watcher.shellBeat() -- the models carry what runs and why it failed: every block draws it again
+		Watcher.pollNow()
 	end)
 end
 
@@ -67,7 +70,7 @@ local function start(state: any, cx: BlockCx, dir: string)
 	end
 	keepRunning(dir, st.slots)
 	state.starts[dir] = nil
-	H.pollNow()
+	Watcher.pollNow()
 	cx:render()
 end
 
@@ -76,8 +79,9 @@ local function retryStart(state: any, cx: BlockCx, dir: string)
 	start(state, cx, dir)
 end
 
-H.dryRun = dryRun
-H.slotsOf = slotsOf
-H.setSlots = setSlots
-H.start = start
-H.retryStart = retryStart
+Start.dryRun = dryRun
+Start.slotsOf = slotsOf
+Start.setSlots = setSlots
+Start.start = start
+Start.retryStart = retryStart
+return Start

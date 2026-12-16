@@ -1,19 +1,22 @@
 --!strict
--- Projects: `roundhouse project` and what the dashboard's project forms run through host/shell.luau: Add project's
+-- Projects: `roundhouse project` and what the dashboard's project forms run through shell.luau: Add project's
 -- choices, adding a project to the list, renaming it, setting it up, removing it and syncing its source.
-local H = require("./base")
-local PROJECTS = H.PROJECTS
-local trim = H.trim
-local Names = H.Names
-local failureText = H.failureText
-local errorLine = H.errorLine
-local roundhouse = H.roundhouse
-local blocks = H.blocks
-local kept = H.kept
-local listed = H.listed
-local exits = H.exits
-local books = H.books
-local setEntry = H.setEntry
+local Base = require("./base")
+local Supervisor = require("./supervisor")
+local Watcher = require("./watcher")
+local Projects: any = {}
+local PROJECTS = Base.PROJECTS
+local trim = Base.trim
+local Names = Base.Names
+local failureText = Base.failureText
+local errorLine = Base.errorLine
+local roundhouse = Base.roundhouse
+local blocks = Base.blocks
+local kept = Base.kept
+local listed = Supervisor.listed
+local exits = Supervisor.exits
+local books = Supervisor.books
+local setEntry = Supervisor.setEntry
 
 -- Runs `roundhouse project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
@@ -73,7 +76,7 @@ local function listPath(path: string, label: string, done: (string?, any) -> ())
 			done(errorLine(why), nil)
 			return
 		end
-		H.pollNow()
+		Watcher.pollNow()
 		done(nil, data)
 	end)
 end
@@ -86,7 +89,7 @@ function Names.rename(cx: BlockCx, dir: string, label: string)
 		cx:toast("error", "Can't rename that project", errorLine(why))
 		return
 	end
-	H.pollNow()
+	Watcher.pollNow()
 end
 
 -- Remove: the project's kv entry goes, and with it what this VM keeps for it: the supervisor's (a project listed
@@ -116,13 +119,13 @@ local function remove(dir: string): string?
 			st.all.failed[dir] = nil
 		end
 	end
-	H.shellBeat()
+	Watcher.shellBeat()
 	-- its snapshot entry goes too (tower.json keeps repos a poll didn't read), or an outage would draw it again; the poll follows
 	local asked = pcall(roundhouse, { "tower", "--forget", dir }, tern.plugin.dir, 10000, function(_)
-		H.pollNow()
+		Watcher.pollNow()
 	end)
 	if not asked then
-		H.pollNow()
+		Watcher.pollNow()
 	end
 	return nil
 end
@@ -138,8 +141,8 @@ local function sync(state: any, dir: string)
 	local function settle(why: string?)
 		state.syncing[dir] = nil
 		state.syncFailed[dir] = why
-		H.pollNow()
-		H.shellBeat()
+		Watcher.pollNow()
+		Watcher.shellBeat()
 	end
 	state.syncing[dir] = true
 	local ok, err = pcall(roundhouse, { "sync" }, dir, 120000, function(r: any)
@@ -148,7 +151,7 @@ local function sync(state: any, dir: string)
 	if not ok then
 		settle(tostring(err))
 	else
-		H.shellBeat()
+		Watcher.shellBeat()
 	end
 end
 
@@ -160,7 +163,7 @@ local function setup(state: any, dir: string, d: any)
 		return
 	end
 	state.setups[dir] = { busy = true }
-	H.shellBeat()
+	Watcher.shellBeat()
 	local args = { "setup", dir, "--check", trim(d.text) }
 	if not d.bound and trim(d.project) ~= "" then
 		table.insert(args, "--project")
@@ -169,13 +172,14 @@ local function setup(state: any, dir: string, d: any)
 	project(args, 90000, function(data, err)
 		state.setups[dir] = { wrote = if data and data.wrote then data.wrote else {}, notes = if data and type(data.notes) == "table" then data.notes else {}, warnings = if data and data.warnings then data.warnings else {}, next = if data and data.next then data.next else {}, error = err,
 			field = if data and type(data.field) == "string" then data.field else nil }
-		H.pollNow()
-		H.shellBeat()
+		Watcher.pollNow()
+		Watcher.shellBeat()
 	end)
 end
 
-H.candidates = candidates
-H.listPath = listPath
-H.remove = remove
-H.sync = sync
-H.setup = setup
+Projects.candidates = candidates
+Projects.listPath = listPath
+Projects.remove = remove
+Projects.sync = sync
+Projects.setup = setup
+return Projects

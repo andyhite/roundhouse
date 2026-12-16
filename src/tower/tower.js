@@ -1,6 +1,6 @@
 // roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
-// host.luau runs it as one long-lived --watch (below), with the projects listed in the block (--project, each a main checkout),
+// tern/host/main.luau runs it as one long-lived --watch (below), with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
 // up shows as starting), the projects' display names (--names, { [dir]: name }: shown in place of the folder's name, here
 // and in every toast and status-line segment drawn from it; a blank one is the folder's name) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what

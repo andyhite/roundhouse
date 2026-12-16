@@ -2,24 +2,29 @@
 -- The tower watcher and publish: one long-lived `roundhouse tower --watch`, its answers drawn into every open block
 -- (publish) and written to tern.kv `tower` for the window, its toasts, restarts and backstop, and the Tern events that
 -- poll it.
-local H = require("./base")
-local BACKSTOP_MS = H.BACKSTOP_MS
-local AGENTS_MS = H.AGENTS_MS
-local RESTART_MS = H.RESTART_MS
-local RESTART_MAX_MS = H.RESTART_MAX_MS
-local PROJECTS = H.PROJECTS
-local PATH = H.PATH
-local NO_BUN = H.NO_BUN
-local roundhouseArgv = H.roundhouseArgv
-local trim = H.trim
-local Names = H.Names
-local errorLine = H.errorLine
-local roundhouse = H.roundhouse
-local blocks = H.blocks
-local kept = H.kept
-local listed = H.listed
-local entries = H.entries
-local wanted = H.wanted
+local Base = require("./base")
+local Supervisor = require("./supervisor")
+local Watcher: any = {}
+-- Calls up the stack, filled in by the later modules that own them (shell.luau, dashboard.luau). They require this
+-- module, so this one can't require them back: a require cycle is an error.
+Watcher.later = {} :: any
+local BACKSTOP_MS = Base.BACKSTOP_MS
+local AGENTS_MS = Base.AGENTS_MS
+local RESTART_MS = Base.RESTART_MS
+local RESTART_MAX_MS = Base.RESTART_MAX_MS
+local PROJECTS = Base.PROJECTS
+local PATH = Base.PATH
+local NO_BUN = Base.NO_BUN
+local roundhouseArgv = Base.roundhouseArgv
+local trim = Base.trim
+local Names = Base.Names
+local errorLine = Base.errorLine
+local roundhouse = Base.roundhouse
+local blocks = Base.blocks
+local kept = Base.kept
+local listed = Supervisor.listed
+local entries = Supervisor.entries
+local wanted = Supervisor.wanted
 
 -- The watcher's last answer's toast (towerView's: what's new since the answer before), shown once by the next publish,
 -- and its seen, which a watcher started again carries on from (--seen), so a restart neither drops nor repeats one.
@@ -33,7 +38,7 @@ local seen: any = nil
 -- per window): towerView's bounded `sidebar` and `at`, the os.time() it was set. An answer or outage sets it only when the
 -- summary changed, and the backstop sets it again unchanged (force), so a reader tells a host half that stopped answering
 -- (its `at` too old) from one with nothing new. One over SUMMARY_MAX isn't set: the last one stays, and goes stale. The
--- dashboard block reads no summary: its models are made from H.latest.data (towerView's whole answer: shell, shellIssues,
+-- dashboard block reads no summary: its models are made from Base.latest.data (towerView's whole answer: shell, shellIssues,
 -- shellSessions, shellFeed, shellNeeds) in memory, and every block is drawn again on each answer (publish).
 local SUMMARY_MAX = 256 * 1024
 local sidebar: any = nil
@@ -49,7 +54,7 @@ local function beat(force: boolean)
 end
 -- The block's own state changed (a control started or ended, an answer went out, a form's outcome is in): every block
 -- draws its model again.
-function H.shellBeat()
+function Watcher.shellBeat()
 	for cx in blocks do
 		cx:render()
 	end
@@ -62,7 +67,7 @@ local function writeTower(data: any)
 		tern.kv.set("tower", tower)
 	end
 	sidebar = data.sidebar
-	H.shellFollow(data)
+	Watcher.later.shellFollow(data)
 	beat(false)
 end
 
@@ -94,36 +99,36 @@ local function publish(at: number)
 	for _, p in tern.pane.list() do
 		panes[p.pane] = true
 	end
-	local shown = if H.latest.error == nil then toast else nil
+	local shown = if Base.latest.error == nil then toast else nil
 	toast = nil
-	if H.latest.error == nil then
-		H.shellSettle(at) -- the Needs you answers: shown again once a poll started after them answers
+	if Base.latest.error == nil then
+		Watcher.later.shellSettle(at) -- the Needs you answers: shown again once a poll started after them answers
 	end
 	for cx, state in blocks do
 		if panes[cx.pane] then
-			state.data, state.error = H.latest.data, H.latest.error
+			state.data, state.error = Base.latest.data, Base.latest.error
 			-- a running loop's Slots field goes back to following the loop once it runs the count asked for
 			for _, s in (if state.data then state.data.sections else {}) do
 				if s.live and state.liveSlots[s.dir] == s.live.slots and not state.running[s.dir] then
 					state.liveSlots[s.dir] = nil
 				end
 			end
-			if H.latest.error == nil then
+			if Base.latest.error == nil then
 				-- this poll started after those replies went out: it says whether they're still waiting
 				for key, sent in state.hidden do
 					if sent < at then
 						state.hidden[key] = nil
 					end
 				end
-				H.dashSettle(state, cx) -- a go waiting for this first answer, what is no longer listed
+				Watcher.later.dashSettle(state, cx) -- a go waiting for this first answer, what is no longer listed
 				if shown then
 					cx:toast(shown.level, shown.text, shown.sub)
 					shown = nil
 				end
 			end
 			-- cx:status came in Tern 0.9.24; an older Tern has none, and calling it would end this publish before render
-			if H.latest.data and cx.status then
-				local bs = H.latest.data.blockStatus
+			if Base.latest.data and cx.status then
+				local bs = Base.latest.data.blockStatus
 				if bs then
 					cx:status(bs.state, { msg = bs.msg, kind = bs.kind })
 				else
@@ -133,7 +138,7 @@ local function publish(at: number)
 			cx:render()
 		else
 			blocks[cx] = nil
-			H.dashEnd(state, cx.pane) -- the window's commands no longer act on it
+			Watcher.later.dashEnd(state, cx.pane) -- the window's commands no longer act on it
 		end
 	end
 end
@@ -202,10 +207,10 @@ end
 
 -- Fresh data now (a block opened, an event, an action, Start): the watcher gets the inputs as they are, and answers.
 -- With none running, one starts on the next tick (never inside the caller's handler), unless a restart is already due.
-function H.pollNow()
+function Watcher.pollNow()
 	if watcher then
-		H.gen += 1
-		local line = tern.json.encode({ at = H.gen, args = towerArgs() }) .. "\n"
+		Base.gen += 1
+		local line = tern.json.encode({ at = Base.gen, args = towerArgs() }) .. "\n"
 		pcall(watcher.write, watcher, line) -- raises once the child ended: its exit starts the next one
 	elseif not restartTimer then
 		restartTimer = tern.timer(0, startWatcher)
@@ -218,7 +223,7 @@ local function retry()
 		restartTimer:cancel()
 		restartTimer = nil
 	end
-	H.pollNow()
+	Watcher.pollNow()
 end
 
 -- The watcher failed (exited, couldn't start, or an answer that can't be drawn): ask for the kept snapshot drawn stale
@@ -233,13 +238,13 @@ local function failed(why: string, missing: boolean?)
 		end
 		pcall(function() -- a raise here (a kv write) must not cost the publish
 			if data then
-				H.latest = { data = data, error = data.head.error }
+				Base.latest = { data = data, error = data.head.error }
 				writeTower(data)
 			else
-				H.latest = { data = H.latest.data, error = why }
+				Base.latest = { data = Base.latest.data, error = why }
 			end
 		end)
-		publish(H.gen)
+		publish(Base.gen)
 	end
 	if missing then
 		return keep(nil)
@@ -294,7 +299,7 @@ local function answer(line: string)
 				tern.kv.set(PROJECTS, list)
 			end
 			writeTower(data)
-			H.latest = { data = data }
+			Base.latest = { data = data }
 			toast, seen = data.toast, data.seen
 		end)
 	end
@@ -314,8 +319,8 @@ end
 
 function startWatcher()
 	restartTimer = nil
-	H.gen += 1
-	spawnAt = H.gen
+	Base.gen += 1
+	spawnAt = Base.gen
 	local argv = roundhouseArgv({ "tower", "--watch" })
 	for _, a in towerArgs() do
 		table.insert(argv, a)
@@ -359,7 +364,7 @@ local function backstop()
 		pcall(watcher.kill, watcher)
 		return
 	end
-	H.pollNow()
+	Watcher.pollNow()
 end
 tern.timer(BACKSTOP_MS, backstop)
 
@@ -368,7 +373,7 @@ tern.timer(BACKSTOP_MS, backstop)
 local function agentsTick()
 	tern.timer(AGENTS_MS, agentsTick) -- first, so nothing below can end it
 	if agentsMoved() then
-		H.pollNow()
+		Watcher.pollNow()
 	end
 end
 tern.timer(AGENTS_MS, agentsTick)
@@ -393,17 +398,17 @@ for name, by in EVENTS do
 		if name == "pane_exited" then
 			exited[pane] = true
 		end
-		local sessions = (H.latest.data or {}).sessions or {}
+		local sessions = (Base.latest.data or {}).sessions or {}
 		if (by == "pane" and sessions[pane]) or (by == "line" and string.find(ev.line or "", "ROUNDHOUSE_SESSION=", 1, true)) then
-			H.pollNow()
+			Watcher.pollNow()
 		end
 	end)
 end
 
--- The key of project dir's per-project reads in H.latest.data (shellIssues, shellSessions and shellFeed are { [key]: … }):
+-- The key of project dir's per-project reads in Base.latest.data (shellIssues, shellSessions and shellFeed are { [key]: … }):
 -- the one its shell project names (towerView's issuesKey), else nil while dir isn't listed or has none yet.
-function H.projectKey(dir: string): string?
-	local shell = if H.latest.data then H.latest.data.shell else nil
+function Watcher.projectKey(dir: string): string?
+	local shell = if Base.latest.data then Base.latest.data.shell else nil
 	for _, p in (if shell then shell.projects else {}) do
 		if p.dir == dir and type(p.issues) == "string" and string.match(p.issues, "^%x+$") then
 			return p.issues
@@ -412,7 +417,10 @@ function H.projectKey(dir: string): string?
 	return nil
 end
 
-H.section = section
-H.choice = choice
-H.agentsMoved = agentsMoved
-H.retry = retry
+Watcher.section = section
+Watcher.choice = choice
+Watcher.agentsMoved = agentsMoved
+Watcher.retry = retry
+-- supervisor.luau polls through this too and is required before it is: the same cycle, one slot.
+Supervisor.pollNow = Watcher.pollNow
+return Watcher

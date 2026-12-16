@@ -201,6 +201,7 @@ end)
 
 case("panes in a looped repo or its worktrees show that loop in the status line; others show nothing from the plugin", function(w)
 	w.kv.set("projects", { { path = "/r/alpha" }, { path = "/r/beta" }, { path = "/r/gamma" } })
+	w.kv.set("indicator", false) -- the segment is off while this window's indicator is mounted, as it is by default
 	w.load("window")
 	w.load("host")
 	w.flush()
@@ -253,6 +254,7 @@ end)
 case("the status line of a pane in pmb's checkout is pmb's loop and counts every project's needs, whichever page the block shows", function(w)
 	local b = scene(w, { "/r/pma", "/r/pmb", "/r/pmc" }, "views_modes")
 	openProject(b, "/r/pma") -- pma's page narrows the block, not the status line
+	w.kv.set("indicator", false) -- the segment is off while this window's indicator is mounted, as it is by default
 	w.load("window")
 	w.flush()
 	local segs = w.status({ pane = 3, cwd = "/r/pmb" })

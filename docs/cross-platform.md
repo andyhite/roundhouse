@@ -35,7 +35,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | `cp -c -R` | `src/loop/worktrees.js:52` | `caches` | The copy fails silently; the worktree builds from scratch |
 | `caffeinate -i`/`-di`/`-dims -w <pid>` (`keepAwake`) | `src/loop/loop.js` (`inhibitorCommand` in `src/runtime/platform.js`) | Keeping the Mac awake while a loop runs; Linux uses `systemd-inhibit` | One feed line; the loop goes on, sessions keep their `power.sleepPrevention` |
 | `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop/loop.js` (`lockProbe`, `lockState` in `src/runtime/platform.js`) | `holdWhenLocked`, the screen-locked alert; Linux reads `loginctl` (`LockedHint`) | A probe that can't be read is unknown: no alert, launches go on, the feed says so once |
-| `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `host.luau`'s `buildPath` | The plugin's PATH on macOS only; Linux and Windows get their own folders | Skipped when absent |
+| `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `tern/host/main.luau`'s `buildPath` | The plugin's PATH on macOS only; Linux and Windows get their own folders | Skipped when absent |
 
 ### POSIX only (works on Linux, not on Windows)
 

@@ -1,5 +1,5 @@
 // The shell model towerView hands the block's dashboard (`shell` and the per-project `shellIssues`, `shellSessions`,
-// `shellFeed` and `shellNeeds`, src/tower/tower-view.js; ui/*.luau draws them, test/luau/cases-dashboard*.luau drive it on the
+// `shellFeed` and `shellNeeds`, src/tower/tower-view.js; tern/ui/dashboard/*.luau draws them, test/luau/cases-dashboard*.luau drive it on the
 // fake SDK), their documented bounds, and the entry's bundle bound, Tern's 256 KiB for an entry with its modules.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
@@ -244,7 +244,7 @@ test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "ui/dashboard.luau", modules: ["ui/issues.luau", "ui/board.luau", "ui/issue-sheet.luau", "ui/sessions.luau", "ui/session-sheet.luau", "ui/needs.luau", "ui/forms.luau", "ui/feed.luau", "ui/json.luau"] });
+	expect(entry).toEqual({ entry: "tern/ui/dashboard/main.luau", modules: ["issues", "board", "issue-sheet", "sessions", "session-sheet", "needs", "forms", "feed", "json"].map((m) => `tern/ui/dashboard/${m}.luau`) });
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, f)).size, 0);

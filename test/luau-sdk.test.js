@@ -15,13 +15,13 @@ const failsNamed = async (name, text, call) => {
 
 test("a tern.* call missing from the SDK snapshot in any plugin or test package file fails the Luau run, named", async () => {
 	const files = { ...pluginSources(), ...testPackageSources() };
-	expect(Object.keys(files).filter((f) => f.startsWith("host/")).length).toBeGreaterThan(1);
-	expect(Object.keys(files)).toEqual(expect.arrayContaining(["test/luau/ui-probe/window.luau", "sidebar/window.luau", "sidebar/panel.luau"]));
+	expect(Object.keys(files).filter((f) => f.startsWith("tern/host/")).length).toBeGreaterThan(1);
+	expect(Object.keys(files)).toEqual(expect.arrayContaining(["test/luau/ui-probe/window.luau", "tern/window/surfaces.luau", "tern/ui/sidebar/main.luau"]));
 	for (const [name, text] of Object.entries(files)) await failsNamed(name, text, "tern.nosuch.call");
 });
 
 // tern.ui is the view builders joined with the window mounts (`UiMounts & { … }`): a member of neither fails.
 test("a tern.ui member in neither the window mounts nor the view builders fails, named", async () => {
-	const { "window.luau": text } = pluginSources();
-	await failsNamed("window.luau", text, "tern.ui.mountt");
+	const { "tern/window/surfaces.luau": text } = pluginSources();
+	await failsNamed("tern/window/surfaces.luau", text, "tern.ui.mountt");
 });
