@@ -14,13 +14,13 @@
 --   the tooltip and aria-label) and the title, then, muted, the issue id and the why (items) or role (sessions); a project
 --   with neither isn't shown. The status bar popover keeps flat Needs you (each item's kind, issue id and title, its project and
 --   why), Sessions (issue id and title, project, role and state) and Projects (each one's name, busy/slots · state and its
---   needs-you count). Each list's left-out rows are "N more in the dashboard". An item with a tab
---   has a second button that opens its dashboard selection instead. No summary: an empty state; the popover with no project
---   listed, and the panel with no session and nothing needing you: another each.
+--   needs-you count). Each list's left-out rows are "N more in the dashboard". No summary: an empty state; the popover with
+--   no project listed, and the panel with no session and nothing needing you: another each.
 -- - Keys: every row is a button (Tab, ↵ and Space as ever); ↑/↓, Home and End move between rows. A row's actions also
 --   have keys of their own, labelled (ui.shortcut), so the command palette and Keyboard settings list them, with their
 --   keys, only while focus is in that row: t Show tab on a row whose item has a tab, d Show in the dashboard on every row.
---   Either, chosen or pressed, sends what the row's own buttons send; outside the rows nothing is claimed.
+--   Either, chosen or pressed, sends what the row's own buttons send (d on a row with a tab opens its dashboard selection);
+--   outside the rows nothing is claimed.
 local kit = tern.kit
 
 local view = kit.view()
@@ -72,7 +72,7 @@ local function stateIcon(word: string, tone: string): { any }
 end
 
 -- A row: a button that sends `open <target>`; its first line `head` parts, its second `sub` (muted). dash: the item's
--- id when it has a tab (its row's button shows the tab, a second one its dashboard selection). A head that starts with an
+-- id when it has a tab (its row's button shows the tab, its d key its dashboard selection). A head that starts with an
 -- icon part ({ name, "icon", tone, word }) is the panel's two-line row: line 1 the icon and the title, line 2 `id` then
 -- `sub`; the word is in its tooltip and aria-label.
 local function row(list: any, key: string, target: string, head: { { any } }, sub: string, dash: string?, controls: { any }?, dir: string?, id: string?)
@@ -118,18 +118,6 @@ local function row(list: any, key: string, target: string, head: { { any } }, su
 		kit.el(meta, "why", "span", { class = "rhs-why", text = sub })
 	else
 		kit.el(b, "sub", "span", { class = "rhs-sub", text = sub })
-	end
-	if dash then
-		kit.button(r, "dash", {
-			class = "rhs-dash",
-			title = "Show in the dashboard",
-			["aria-label"] = "Show in the dashboard",
-			on = {
-				click = function(ui: PaneUI, ev: PaneEvent)
-					ui.send(ev.key, "open", "dash " .. dash)
-				end,
-			},
-		}, "repeat")
 	end
 	for _, c in controls or {} do
 		kit.button(r, c.act, {

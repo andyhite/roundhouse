@@ -74,12 +74,6 @@ local function row(m: any, want: string): string
 	error(`no row holds {want}`)
 end
 
--- The dashboard button beside the row whose text holds `want`.
-local function dash(m: any, want: string): string
-	local key = row(m, want)
-	return string.sub(key, 1, #key - #"go") .. "dash"
-end
-
 -- ---- what it shows
 
 case("the sidebar groups Needs you items and running sessions under their project, needs first, each row without the project's name, and no Projects", function(w)
@@ -254,7 +248,7 @@ end)
 
 -- ---- what a press does
 
-case("a waiting agent's row shows its tab, switching Tern session; its dashboard button opens its selection in the dashboard", function(w)
+case("a waiting agent's row shows its tab, switching Tern session; its d key opens its selection in the dashboard", function(w)
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "loops", current = false, tabs = { 3 } } }
 	w.tabOf[7] = 3
 	local m = scene(w, "side")
@@ -263,11 +257,13 @@ case("a waiting agent's row shows its tab, switching Tern session; its dashboard
 	yes(w.sessionList[2].current, "its Tern session shown")
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	-- no dashboard open: one opens with the item as its argument
-	m.click(dash(m, "a1 Proceed"))
+	m.focus(row(m, "a1 Proceed"))
+	m.choose("Show in the dashboard")
 	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "item", "run r1" }, how = "beside" }, "the dashboard opened on the item")
 	-- one open: it's shown and told
 	w.panes, w.tabOf[5] = { 5 }, 1
-	m.click(dash(m, "a2 generator"))
+	m.focus(row(m, "a2 generator"))
+	m.choose("Show in the dashboard")
 	eq(#w.newBlocks, 1, "no second dashboard")
 	eq(w.focused, 5, "the dashboard shown")
 	same(w.events[#w.events], { pane = 5, ev = { ev = "action", act = "item", value = "run r2" } }, "the dashboard told the item")

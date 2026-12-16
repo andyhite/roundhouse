@@ -38,10 +38,6 @@
 	min-width: 0;
 	flex: 1;
 }
-.rhs-dash {
-	flex: none;
-	margin-right: 4px;
-}
 /* the same program as a popover (model.popover): a bounded card that scrolls rather than outgrowing the window */
 .rhs-pop {
 	width: min(380px, 92vw);
