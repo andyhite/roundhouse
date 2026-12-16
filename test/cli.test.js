@@ -296,16 +296,15 @@ describe("supervise", () => {
 	const ended = async (fx, loop, what) => { const code = await exited(fx, loop, what); return { status: code, stderr: loop.err, timedOut: false }; };
 
 	// process: supervise starts real headless loops under the real bin/roundhouse wrapper, adopts them by the lock's pid, and sees a --stop --now detach as a stop
-	test("Start runs it headless in the Tern session holding a pane in the repo, else one named after it; a running loop is adopted, never started twice; a detach is a stop", async () => {
+	test("Start opens agents in the project's session despite a pane elsewhere; a running loop is adopted, never started twice; a detach is a stop", async () => {
 		const fx = await fixture({}, { name: "proj" });
 		expect(await ask(fx)).toMatchObject({ act: "start", delay: 0, args: ["run", "--session", "proj", "--slots", "2"] });
 		writeFileSync(fx.f("tabs/150"), join(fx.repo, "sub")); // a pane in the repo, in fake tern's session "pane"
-		const a = await ask(fx);
-		expect(a.args).toEqual(["run", "--session", "pane", "--slots", "2"]);
-		rmSync(fx.f("tabs/150"));
-		expect((await ask(fx, { session: "kept" })).args).toEqual(["run", "--session", "kept", "--slots", "2"]); // a Restart keeps the loop's session
+		const a = await ask(fx, { name: "My Project" });
+		expect(a.args).toEqual(["run", "--session", "My Project", "--slots", "2"]);
 		const loop = headless(fx, a.args);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
+		expect(fx.count("tern.log", /^tern new session My Project --cwd /)).toBe(1);
 		expect(await ask(fx, { since: a.now, own: true })).toMatchObject({ act: "running" });
 		expect(await ask(fx, { since: null })).toMatchObject({ act: "running" }); // after a reload, or started by hand
 		expect(await ask(fx, { since: null, restart: fx.loopPid() })).toMatchObject({ act: "restarting" }); // a Restart waits for the loop it detached
@@ -318,23 +317,22 @@ describe("supervise", () => {
 		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
 	}, 60_000);
 
-	// process: the block's Restart on real processes: `roundhouse --stop --now` detaches a real headless loop, supervise (the real bin) waits for that pid to let go of the lock, then answers the start in the loop's own session with its slots, and the real loop started from that answer adopts the agent's real process
-	test("Restart: supervise waits for the loop it detached, then starts the next in the same session with the same slots, which adopts the running session", async () => {
+	// process: change the target session across a real detach while keeping the agent's process alive in its original tab.
+	test("Restart waits for the old loop, adopts its agent and targets the project name with the same slots", async () => {
 		const fx = await fixture({}, { name: "proj" });
 		const loop = headless(fx, ["run", "--session", "S", "--slots", "2"]);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const old = await until(fx, "the loop's status", (s) => s.running && s.active.length === 1);
 		expect(old).toMatchObject({ session: "S", slots: 2 });
-		// what the block keeps for a Restart (towerView's restart control): the pid it detaches, its session and slots
-		const kept = { since: null, restart: old.pid, session: old.session, slots: old.slots };
+		const kept = { since: null, restart: old.pid, name: "Project", slots: old.slots };
 		expect(await ask(fx, kept)).toMatchObject({ act: "restarting" });
 		expect((await cli(fx, ["--stop", "--now"])).code).toBe(0);
 		const exit = await ended(fx, loop, "the loop to detach");
 		const next = await ask(fx, { ...kept, exit: { ...exit, ms: 5_000 } }); // its detach wrote stopped.json and exited 0: no stop
-		expect(next).toMatchObject({ act: "start", delay: 0, args: ["run", "--session", "S", "--slots", "2"] });
+		expect(next).toMatchObject({ act: "start", delay: 0, args: ["run", "--session", "Project", "--slots", "2"] });
 		headless(fx, next.args);
 		const now = await until(fx, "the next loop to adopt g1", (s) => s.running && s.pid !== old.pid && s.active.some((r) => r.id === "g1" && r.state === "running"));
-		expect(now).toMatchObject({ session: "S", slots: 2 });
+		expect(now).toMatchObject({ session: "Project", slots: 2 });
 		expect(pidAlive(Number(readFileSync(fx.f("omp-g1.started"), "utf8").split(" ")[0]))).toBe(true);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1); // adopted, not launched again
 	}, 60_000);
@@ -406,8 +404,8 @@ describe("supervise", () => {
 		expect(await ask(fx, { since: 1, retrying: first.now - 600_000 })).toMatchObject({ act: "retry", error: expect.stringContaining("timed out") }); // a timeout never ends a live loop's run
 	}, 60_000);
 
-	// process: supervise reads a real read-only .git/roundhouse (EACCES) and a real tern shim that fails, in the supervise process
-	test("one malformed or unwritable project gets retry with its error while a healthy one is answered; an unreadable Tern makes a start retry", async () => {
+	// process: supervise reads a real read-only .git/roundhouse (EACCES).
+	test("one malformed or unwritable project gets retry with its error while a healthy one is answered", async () => {
 		const fx = await fixture({}, { name: "proj" });
 		const other = join(fx.dir, "other");
 		expect((await runCommand(["git", "init", "-q", other])).code).toBe(0);
@@ -422,10 +420,6 @@ describe("supervise", () => {
 		expect(none).toMatchObject({ dir: null, act: "retry", error: expect.stringContaining("without a dir") });
 		expect(bad).toMatchObject({ dir: other, act: "retry", error: expect.stringContaining("EACCES") });
 		expect(ok).toMatchObject({ dir: fx.repo, act: "start", args: ["run", "--session", "proj", "--slots", "2"] });
-
-		writeFileSync(join(fx.dir, "bin/tern"), `#!/bin/sh\necho "tern: daemon not answering" >&2\nexit 1\n`); // only supervise calls tern here
-		const t = await cli(fx, ["supervise", "--projects", JSON.stringify([good])]);
-		expect(JSON.parse(t.out).projects).toMatchObject([{ dir: fx.repo, act: "retry", error: expect.stringContaining("couldn't read Tern's sessions") }]);
 	}, 60_000);
 });
 

@@ -1236,9 +1236,8 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	expect([kept.name, projectRow(kept), kept.controls]).toEqual(["beta", "beta stopped 0 not verified 0", []]);
 });
 
-// wny7: Restart keeps a listed loop's slots and session, so it needs both and the pid it detaches; the head's all-actions
-// each list the listed projects they apply to.
-test("a listed running loop's controls add Restart, naming its pid, session and slots; Start all, Stop all and Restart all list the projects each applies to", async () => {
+// Restart is offered for session-based loops, not legacy pane owners. The supervisor chooses the new session.
+test("Restart carries the pid and slots; Start all, Stop all and Restart all list the projects each applies to", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma"), d = await repo(r, "delta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
@@ -1248,13 +1247,13 @@ test("a listed running loop's controls add Restart, naming its pid, session and 
 	a.put("runs/a1.json", { runId: "a1", id: "a1", role: "generator", title: "a1", state: "running", start: now });
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3, session: "beta" });
 	board(b, { draining: true });
-	// gamma stopped; delta's loop runs from before owner.json named its session: no Restart (it couldn't keep it)
+	// gamma stopped; delta's legacy loop has no session and offers no Restart
 	d.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(d, {});
 	const v = await tower(a.dir, b.dir, c.dir, d.dir);
 	const [sa, sb, sc, sd] = ["alpha", "beta", "gamma", "delta"].map((n) => v.sections.find((s) => s.name === n));
 	expect(sa.controls.map((x) => x.act)).toEqual(["pause", "restart", "stop"]);
-	expect(sa.controls[1]).toEqual({ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: process.pid, session: "work", slots: 2 } });
+	expect(sa.controls[1]).toEqual({ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: process.pid, slots: 2 } });
 	expect(sa.buttons.map((x) => [x.label, x.variant])).toEqual([["Pause", "default"], ["Restart", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((x) => x.act)).toEqual(["restart", "stop"]); // draining: Restart still detaches and starts it again
 	expect([sc.controls, sd.controls.map((x) => x.act)]).toEqual([[], ["pause", "stop"]]);

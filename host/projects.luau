@@ -79,7 +79,7 @@ local function listPath(path: string, label: string, done: (string?, any) -> ())
 end
 
 -- Rename (the settings page's Name row): the project's kv entry takes the name (a blank one clears it: the folder's
--- name again). The kata project and the checkout keep their names; a loop started without a session after this runs in a Tern session of this name.
+-- name again). The next start or restart uses this Tern session name; the kata project and checkout keep their names.
 function Names.rename(cx: BlockCx, dir: string, label: string)
 	local ok, why = pcall(setEntry, dir, { name = if label == "" then false else label })
 	if not ok then

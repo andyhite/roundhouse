@@ -198,7 +198,7 @@ function supervise()
 	local ask, restarts = {}, {}
 	for _, p in want do
 		restarts[p.path] = p.restart or false
-		local a = { dir = p.path, slots = p.slots, session = p.session, name = if type(p.name) == "string" and p.name ~= "" then p.name else nil, own = procs[p.path] == true, exit = exits[p.path], since = p.since, restart = p.restart }
+		local a = { dir = p.path, slots = p.slots, name = if type(p.name) == "string" and p.name ~= "" then p.name else nil, own = procs[p.path] == true, exit = exits[p.path], since = p.since, restart = p.restart }
 		for k, v in books[p.path] or {} do
 			a[k] = v
 		end
@@ -255,10 +255,10 @@ end
 tern.timer(500, superviseTick)
 
 -- Marks dir's loop to keep running from now on (Start loop, Start all, Restart) and supervises at once: with slots and,
--- for a Restart, the Tern session its next loop runs in and the pid of the loop it detached, which supervise waits
--- for to go (supervision's restarting). Start clears both: supervise picks the session, as for a first start.
-local function keepRunning(dir: string, slots: number, session: string?, restart: number?)
-	setEntry(dir, { slots = slots, run = true, since = false, session = session or false, restart = restart or false })
+-- for a Restart, the pid of the loop it detached, which supervise waits for to go (supervision's restarting). Start
+-- clears it. Supervise picks the session, from the project's name, as for a first start.
+local function keepRunning(dir: string, slots: number, restart: number?)
+	setEntry(dir, { slots = slots, run = true, since = false, restart = restart or false })
 	exits[dir], books[dir], H.startFailed[dir] = nil, nil, nil
 	supervise()
 end

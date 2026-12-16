@@ -198,7 +198,7 @@ end
 
 -- Runs a control of the loop in dir (one of towerView's controls, or one of Stop's choices: the dashboard asks first);
 -- one at a time per loop. Restart, once its `--stop --now` detached the loop, keeps the project running with that loop's
--- slots and session (keepRunning): the supervisor waits for it to go, then starts the next, which adopts its running
+-- slots (keepRunning): the supervisor waits for it to go, then starts the next, which adopts its running
 -- sessions. fromAll: one project's part of an all-action, whose failure the head lists too, by project.
 local function control(state: any, cx: BlockCx, dir: string, act: string, fromAll: boolean?)
 	local c = choice(section(state, dir), act)
@@ -213,7 +213,7 @@ local function control(state: any, cx: BlockCx, dir: string, act: string, fromAl
 				kept[dir] = kept[dir] or false
 				setEntry(dir, { run = false }) -- asked to stop: not started again
 			elseif act == "restart" and c.restart then
-				keepRunning(dir, c.restart.slots, c.restart.session, c.restart.pid)
+				keepRunning(dir, c.restart.slots, c.restart.pid)
 			end
 		else
 			state.ctlFailed[dir] = failureText(r, `roundhouse {table.concat(c.args, " ")}`, 15000)

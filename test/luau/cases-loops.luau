@@ -972,7 +972,7 @@ local function failedHead(S: any, label: string, dir: string, why: string)
 end
 
 -- supervise's answer for the fleet: a loop this host launched or adopted runs, a stopped one starts in a session named
--- after its project, at its slots (or the session a Restart kept), and one a Restart detached is awaited until `gone`.
+-- after its project, at its slots, and one a Restart detached is awaited until `gone`.
 local function fleetScene(w: any, fixture: string?, projects: any?, gone: { string }?): any
 	local S = scene(w, fixture, { projects = projects or LISTED, window = true })
 	local detached = gone or {}
@@ -983,7 +983,7 @@ local function fleetScene(w: any, fixture: string?, projects: any?, gone: { stri
 		elseif p.own or (p.since and not p.restart) then
 			return { dir = p.dir, act = "running" }
 		end
-		return { dir = p.dir, act = "start", delay = 0, args = { "run", "--session", p.session or name(p.dir), "--slots", tostring(p.slots) } }
+		return { dir = p.dir, act = "start", delay = 0, args = { "run", "--session", p.name or name(p.dir), "--slots", tostring(p.slots) } }
 	end
 	return S
 end
@@ -1046,15 +1046,15 @@ case("Start all asks supervise with each project's name in the block, none for a
 	same({ lastAsk(S, RHO).name, lastAsk(S, SIGMA).name, lastAsk(S, TAU).name }, { "Rho Main", nil, nil }, "the names supervise is asked with")
 end)
 
-case("Restart on one project detaches its loop with --stop --now, keeps it running with the same slots and session, and starts the next loop only once supervise says the detached one is gone; the others are untouched", function(w)
+case("Restart keeps the slots and waits for the detached loop to exit before starting in the project's session; the others are untouched", function(w)
 	local S = fleetScene(w, "loops-fleet-three", running(RHO, SIGMA, TAU))
 	S.select(RHO)
 	S.press("ctl", RHO, "restart")
 	S.finish(S.ran("--stop", { "--stop", "--now" }, RHO), { status = 0 })
 	local entry = S.entry(RHO)
-	same({ entry.run, entry.slots, entry.session, entry.restart, entry.since }, { true, 2, "rho", 11, nil }, "rho's entry after Restart")
+	same({ entry.run, entry.slots, entry.restart, entry.since }, { true, 2, 11, nil }, "rho's entry after Restart")
 	local ask = lastAsk(S, RHO)
-	same({ ask.slots, ask.session, ask.restart, ask.own }, { 2, "rho", 11, false }, "what supervise is asked about rho")
+	same({ ask.slots, ask.session, ask.restart, ask.own }, { 2, nil, 11, false }, "what supervise is asked about rho")
 	eq(#w.children, 1, "processes while the detached loop holds the lock")
 	w.advance(10000)
 	eq(#w.children, 1, "processes a round later")
@@ -1089,7 +1089,7 @@ case("the update notice counts the loops on older code and its Restart restarts 
 	eq(#w.callsWith("--stop"), 1, "runs: only sigma's loop")
 	answerIn(w, SIGMA, "--stop")
 	local entry = S.entry(SIGMA)
-	same({ entry.slots, entry.session, entry.restart, entry.run }, { 3, "sigma", 12, true }, "sigma's entry")
+	same({ entry.slots, entry.restart, entry.run }, { 3, 12, true }, "sigma's entry")
 	same({ S.entry(RHO).restart, S.entry(TAU).restart }, { nil, nil }, "the others' entries")
 	S.answer("loops-fleet-three")
 	lacks(S.text(), "Update ready", "the notice once the loops run this code")

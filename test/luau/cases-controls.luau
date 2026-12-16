@@ -339,14 +339,14 @@ end)
 
 -- ---- running what's asked
 
-case("Restart keeps the loop running with its slots and session; a Start on a running loop is refused; Apply on a count it already runs is refused", function(w)
+case("Restart keeps the loop's slots; a Start on a running loop is refused; Apply on a count it already runs is refused", function(w)
 	local m, b = host(w, "ctl")
 	m.click(card(A) .. "/controls/buttons/restart")
 	local r = w.callsWith("--stop")[1]
 	w.reply(r, { status = 0 })
 	w.flush()
 	local e = entry(w, ALPHA)
-	same({ e.run, e.slots, e.session, e.restart }, { true, 2, "rh-alpha", 4242 }, "kept running, waiting for 4242 to go")
+	same({ e.run, e.slots, e.restart }, { true, 2, 4242 }, "kept running, waiting for 4242 to go")
 	act(b, m.model.rev, "start", ALPHA, "2")
 	eq(last(w.toasts).text, "That project can't be started now", "a running loop has no Start")
 	act(b, m.model.rev, "slots", ALPHA, "2")

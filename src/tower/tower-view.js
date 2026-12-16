@@ -1381,9 +1381,8 @@ const LOOP_DOT = { running: "success", paused: "warning", draining: "warning", s
 // A running loop's buttons. Stop asks first, in a modal: how many sessions run (lead), then its choices, Stop now first
 // (the default, on ↵): the loop exits and its sessions run on, and the next loop picks them up, as Restart does; Let
 // them finish only winds a project down (it starts nothing new and exits once they're done). Restart (a listed
-// project's loop, whose block keeps it running) detaches it as Stop now does and starts it again with the same slots and
-// Tern session: its running sessions run on and the new loop adopts them. It names the loop it detaches (pid), so the
-// block's supervisor waits for that one to go (supervision's restarting) before it starts the next.
+// project's loop, whose block keeps it running) detaches it as Stop now does. The supervisor waits for that pid to
+// exit and starts the next loop with the same slots in the project's session. Existing tabs are adopted in place.
 function controls(name, s, active, listed) {
 	const n = active.length, list = active.map((r) => `${r.id} (${r.role})`);
 	const lead = n ? `${n === 1 ? "1 session is" : `${n} sessions are`} running: ${list.join(", ")}.` : "No session is running.";
@@ -1394,8 +1393,8 @@ function controls(name, s, active, listed) {
 		? `It exits at once; ${n === 1 ? "it keeps" : "they keep"} running without a loop, and the next start picks ${n === 1 ? "it" : "them"} up.`
 		: "It exits at once." };
 	const stop = { act: "stop", label: "Stop", confirm: { head: `Stop ${name}'s loop?`, lead, running: n, choices: s.draining ? [now] : [now, finish] } };
-	const restart = listed && Number.isSafeInteger(s.pid) && typeof s.session === "string" && s.session && Number.isFinite(s.slots)
-		? [{ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: s.pid, session: s.session, slots: s.slots } }] : [];
+	const restart = listed && Number.isSafeInteger(s.pid) && typeof s.session === "string" && Number.isFinite(s.slots)
+		? [{ act: "restart", label: "Restart", args: ["--stop", "--now"], restart: { pid: s.pid, slots: s.slots } }] : [];
 	if (s.draining) return [...restart, stop];
 	return [s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] }, ...restart, stop];
 }

@@ -56,7 +56,7 @@ test("what the plugin applies, round after round: a crash waits its delay, then 
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	const dir = w.repo(join(w.base, "alpha")).dir;
 	// one round at clock t, the plugin's ask carrying the last answer's keep, as host.luau sends it
-	const round = async (t, p, keep = {}) => (await answers(w, [{ dir, slots: 2, session: "s", own: false, since: NOW - 5_000, ...p, ...keep }], { now: () => t, alive: () => false })).projects[0];
+	const round = async (t, p, keep = {}) => (await answers(w, [{ dir, slots: 2, name: "s", own: false, since: NOW - 5_000, ...p, ...keep }], { now: () => t, alive: () => false })).projects[0];
 	const crash = { status: 137, ms: 5_000, stderr: "", timedOut: false };
 	const args = ["run", "--session", "s", "--slots", "2"];
 
@@ -93,7 +93,7 @@ test("no projects is an empty answer stamped with the clock; an entry with no di
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	expect(await answers(w, [])).toEqual({ now: NOW, projects: [] });
 	const dir = w.repo(join(w.base, "alpha")).dir;
-	const out = await answers(w, [{ slots: 2 }, null, { dir, slots: 2, session: "S", own: false, since: null }]);
+	const out = await answers(w, [{ slots: 2 }, null, { dir, slots: 2, name: "S", own: false, since: null }]);
 	expect(out.projects).toEqual([
 		{ dir: null, act: "retry", error: `a project entry without a dir: ${JSON.stringify({ slots: 2 })}`, keep: retried() },
 		{ dir: null, act: "retry", error: "a project entry without a dir: null", keep: retried() },
@@ -118,51 +118,31 @@ test("a git that can't say where the state is: a missing folder or a non-reposit
 	expect(await ask(slow, { retrying: NOW - 3_600_000 })).toEqual({ dir: slow, act: "retry", error: `git rev-parse in ${slow} failed: git exited 1`, keep: retried(NOW - 3_600_000) });
 });
 
-test("a start runs in the entry's session; else in the Tern session holding a pane in the repo, else one named after the project (its name, else its folder's); Tern is asked once and only for a start", async () => {
+test("starts and restarts use the project name or folder, not a shared session with panes in both repos", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir, c = w.repo(join(w.base, "gamma")).dir, d = w.repo(join(w.base, "delta")).dir;
-	const block = (cwd) => ({ tabs: [{ blocks: [{ cwd }] }] });
-	w.tern = { sessions: [{ name: "elsewhere", ...block(`${a}-other`) }, { name: "S1", ...block(`${a}/src`) }, { name: "S2", ...block(`/private${b}`) }] };
-	const entry = (dir, p = {}) => ({ dir, own: false, since: null, ...p });
-	const out = await answers(w, [entry(a), entry(b), entry(c), entry(d, { session: "kept", slots: 3 }), entry(c, { name: "Gamma Ray" }), entry(c, { name: " " }), entry(a, { name: "Alpha" })]);
-	expect(out.projects.map((p) => p.args)).toEqual([
-		["run", "--session", "S1", "--slots", "2"], // a pane under it (a sibling folder that shares its name's start doesn't count)
-		["run", "--session", "S2", "--slots", "2"], // as macOS's /private path
-		["run", "--session", "gamma", "--slots", "2"], // no pane: named after it
-		["run", "--session", "kept", "--slots", "3"],
-		["run", "--session", "Gamma Ray", "--slots", "2"], // no pane: named after its name in the block
-		["run", "--session", "gamma", "--slots", "2"], // a blank name is the folder's
-		["run", "--session", "S1", "--slots", "2"], // a pane's session wins over the name
+	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir;
+	w.tern = { sessions: [{ name: "Mission Control", tabs: [{ blocks: [{ cwd: `${a}/src` }, { cwd: b }] }] }] };
+	const out = await answers(w, [
+		{ dir: a, name: " Alpha Team " }, { dir: b },
+		{ dir: a, restart: 123, session: "Mission Control", name: "New Name", slots: 3 },
+		{ dir: b, restart: 456, session: "Mission Control", name: " " },
 	]);
-	expect(ternCalls(w)).toBe(1);
-	// nothing to start: Tern isn't asked
-	w.calls.length = 0;
-	await answers(w, [entry(d, { session: "kept" }), entry(a, { since: NOW - 5_000, own: true })]);
+	expect(out.projects.map((p) => p.args)).toEqual([
+		["run", "--session", "Alpha Team", "--slots", "2"],
+		["run", "--session", "beta", "--slots", "2"],
+		["run", "--session", "New Name", "--slots", "3"],
+		["run", "--session", "beta", "--slots", "2"],
+	]);
 	expect(ternCalls(w)).toBe(0);
 });
 
-test("on Windows a pane is in the repo whichever separator and drive-letter case either side uses; a sibling folder sharing its name's start isn't", async () => {
+test("a Windows checkout uses its folder name without needing a running Tern daemon", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	const common = join(w.repo(join(w.base, "alpha")).dir, ".git"), dir = "C:\\Users\\me\\Code\\x";
 	w.override((cmd, opts) => (cmd[0] === "git" && opts.cwd === dir ? answer(0, common) : undefined));
-	const block = (cwd) => ({ tabs: [{ blocks: [{ cwd }] }] });
-	const ask = async (sessions) => { w.tern = { sessions }; return (await answers(w, [{ dir, own: false, since: null }], { platform: "win32" })).projects[0].args; };
-	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }, { name: "S1", ...block("c:/Users/me/Code/x/sub") }])).toEqual(["run", "--session", "S1", "--slots", "2"]);
-	expect(await ask([{ name: "S2", ...block("c:\\users\\me\\code\\X") }])).toEqual(["run", "--session", "S2", "--slots", "2"]);
-	expect(await ask([{ name: "other", ...block("C:\\Users\\me\\Code\\x-other") }])).toEqual(["run", "--session", "x", "--slots", "2"]);
-});
-
-test("a start with Tern's sessions unreadable is a retry, not a start in the wrong session; one with a session named needs no Tern", async () => {
-	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir;
-	const entry = (dir, p = {}) => ({ dir, own: false, since: null, ...p });
-	const unreadable = { act: "retry", error: "couldn't read Tern's sessions (tern inspect failed or timed out)", keep: retried() };
-	w.tern = null; // tern inspect fails
-	expect((await answers(w, [entry(a), entry(b, { session: "kept" })])).projects).toEqual([
-		{ dir: a, ...unreadable }, { dir: b, act: "start", delay: 0, args: ["run", "--session", "kept", "--slots", "2"], ...launched() },
-	]);
-	w.tern = { sessions: "none" }; // an answer out of shape
-	expect((await answers(w, [entry(a)])).projects).toEqual([{ dir: a, ...unreadable }]);
+	w.tern = null;
+	const out = await answers(w, [{ dir }], { platform: "win32" });
+	expect(out.projects[0].args).toEqual(["run", "--session", "x", "--slots", "2"]);
 });
 
 test("a loop holding the lock is running (or restarting, when it's the one a Restart detached); one that stopped since the launch is stopped, never started again", async () => {
@@ -191,7 +171,7 @@ test("a retryable start error (a probe's timeout, connection error or 5xx) is st
 	const exit = (error) => ({ status: 1, ms: 3_000, stderr: error, timedOut: false });
 	const ask = async (error, retryable, backoff) => {
 		writeFileSync(join(state, "start-error.json"), JSON.stringify({ at: NOW - 1_000, error, ...(retryable && { retryable }) }));
-		return (await answers(w, [{ dir: r.dir, slots: 2, session: "s", own: false, since: NOW - 5_000, exit: exit(error), backoff }], { alive: () => false })).projects[0];
+		return (await answers(w, [{ dir: r.dir, slots: 2, name: "s", own: false, since: NOW - 5_000, exit: exit(error), backoff }], { alive: () => false })).projects[0];
 	};
 	const probe = "Model a/b (generator) failed its startup probe: no answer within 60 s";
 	expect(await ask(probe, true, 0)).toEqual({ dir: r.dir, act: "start", delay: 1_000, args: ["run", "--session", "s", "--slots", "2"], keep: { ...KEPT, due: NOW + 1_000 }, wake: 1_000 });
