@@ -8,7 +8,8 @@
 //   iss-nopicks: alpha with open issues and nothing the loop would pick
 //   iss-context: orph (ready) whose parent old closed 30 days ago, past doneDays: old is its muted context row
 // and iss-limits, the bounds (towerView's ISSUE_*).
-import { ISSUE_BYTES, ISSUE_ROWS, issueTree, towerView } from "../../src/tower/tower-view.js";
+import { ISSUE_BYTES, ISSUE_ROWS, issueTree } from "../../src/tower/issues.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -29,7 +30,7 @@ function alpha({ moved = false, picks = true } = {}) {
 	];
 	const closed = [issue("x1", "Old work", null, { status: "closed", closed_at: iso(DAY), closed_reason: "done", metadata: { "work.status": "approved" } })];
 	const queue = { ready: !picks ? [] : moved ? [{ id: "u1" }] : [{ id: "c2" }, { id: "u1" }], notReady: [{ id: "g1", why: "blocked by c2" }] };
-	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: (id) => id === "c1",
+	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: ["c1"],
 		status: { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [run] }, issues: issueTree(open, closed, queue, NOW, 3) };
 }
 const beta = { dir: "/r/beta", name: "beta", listed: true, last: null, error: null, waiting: [], feed: [], issues: [], status: { running: false, slots: null, main: {}, pending: [], active: [], recent: [] } };

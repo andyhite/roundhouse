@@ -3,7 +3,6 @@ import { describe, expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ago } from "../src/runtime/time.js";
-import { FIND_ROWS, findOf, issueTree, issueView, missingParents, selection, toastOf } from "../src/tower/tower-view.js";
 import { concurrent as test, scratchDir } from "./loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

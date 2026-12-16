@@ -948,11 +948,11 @@ describe("status --json", () => {
 		});
 		// what the block draws from it: the hold has no row and no word in the free slots' rows, which read alike; the
 		// section's held line names it
-		const [section] = towerView([{ dir: fx.repo, name: "fx", status: s }], Date.now()).sections;
-		expect(section.rows.filter((r) => r.id.startsWith("wait ") || r.cells[0].text === "waiting")).toEqual([]);
-		const idleRows = section.rows.filter((r) => r.id.startsWith("idle "));
-		expect(idleRows.map((r) => [r.cells[0].text, r.agent.task])).toEqual([["idle", "Waiting for a ready issue"], ["idle", "Waiting for a ready issue"]]);
-		expect(section.held).toBe("1 held back: g2 waits for g1 (no changed files to compare and the model didn't answer)");
+		const v = towerView([{ dir: fx.repo, name: "fx", status: s }], Date.now()), rows = Object.values(v.shellSessions)[0].rows;
+		expect(rows.filter((r) => r.id.startsWith("wait ") || r.agent.status === "waiting")).toEqual([]);
+		const idleRows = rows.filter((r) => r.id.startsWith("idle "));
+		expect(idleRows.map((r) => [r.agent.status, r.agent.task])).toEqual([["idle", "Waiting for a ready issue"], ["idle", "Waiting for a ready issue"]]);
+		expect(Object.values(v.shellSessions)[0].held).toBe("1 held back: g2 waits for g1 (no changed files to compare and the model didn't answer)");
 		expect(s.active.find((a) => a.id === "g1")).toMatchObject({ alert: null }); // g2's record may still be on disk while its claim is given back
 
 		loop.stop();

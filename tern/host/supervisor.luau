@@ -134,11 +134,6 @@ local function moveProject(state: any, dir: string, to: number): boolean
 				local x, y = at[a.dir] or math.huge, at[b.dir] or math.huge
 				return if x ~= y then x < y else was[a] < was[b]
 			end)
-			local ids = {}
-			for _, s in data.sections do
-				table.insert(ids, s.row.id)
-			end
-			data.select.pages.all.projects = { ids }
 		end
 	end
 	Supervisor.pollNow()

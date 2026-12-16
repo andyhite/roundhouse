@@ -9,7 +9,8 @@
 //   brd-none:  alpha with doneDays 0 (no Done column) and no issues at all
 //   brd-cut:   alpha with 600 ready issues: past ISSUE_ROWS, so Ready's cards are cut and its count says so
 import { BOARD } from "../../src/config/load.js";
-import { issueTree, towerView } from "../../src/tower/tower-view.js";
+import { issueTree } from "../../src/tower/issues.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
@@ -41,7 +42,7 @@ function alpha({ moved = false, board = { columns: COLUMNS, doneDays: 3 } } = {}
 		issue("x5", "Shipped last week", null, { status: "closed", closed_at: iso(5 * DAY), closed_reason: "done", metadata: { "work.status": "approved" } }),
 	];
 	const queue = { ready: moved ? [{ id: "u1" }] : [{ id: "c2" }, { id: "u1" }], notReady: [] };
-	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: (id) => id === "c1", board, open, closed, queue,
+	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: ["c1"], board, open, closed, queue,
 		status: { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [run] }, issues: issueTree(open, closed, queue, NOW, board.doneDays) };
 }
 

@@ -25,7 +25,7 @@ const q = { decision: "Should the new command be called sync or pull?", options:
 
 function alpha({ a1 = patch, limit, ask = "call-1", gone = false } = {}) {
 	return {
-		dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, feed: [], evidence: (id) => id === "p1",
+		dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, feed: [], evidence: ["p1"],
 		status: {
 			running: true, slots: 4, main: { status: "ok" }, recent: [],
 			active: [

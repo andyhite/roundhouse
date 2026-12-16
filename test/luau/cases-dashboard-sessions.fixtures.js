@@ -53,7 +53,7 @@ function alpha({ ask = "call-1", ended = false, tab = "12", report, big = false 
 		merging: [{ id: "m1", title: "Merge the lexer", state: "waiting for review", pr: { number: 12, url: "https://example.com/pr/12" }, since: NOW - 30 * MIN }],
 		recent: big ? finished({ n: 120, title: (i) => `Ünïcödé 🚀 ${"rewrite ".repeat(40)}${i}` }) : finished({ ended, report, n: ended ? 24 : 25 }),
 	};
-	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: (id) => id === "z1", status };
+	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: ["z1"], status };
 }
 const beta = { dir: "/r/beta", name: "beta", listed: true, last: null, error: null, waiting: [], feed: [], status: { running: true, slots: 1, main: { status: "ok" }, pending: [], recent: [],
 	active: [{ runId: "b1", id: "b1", role: "generator", title: "Fresh session", state: "running", tab: "21", reported: { state: "waiting_input", since: iso(MIN), ask: { id: "call-9", since: iso(MIN) } } }] } };
@@ -92,7 +92,7 @@ const reports = (notes) => [
 	crashed("f5", { status: "closed", landed: true, work: "approved", handoff: { reported: null, commit: "e".repeat(40) } }),
 	crashed("f6", { work: "review", handoff: { reported: { commit: "f".repeat(40), acceptance: [], evidence: [], blocker: "needs the staging key" }, commit: "f".repeat(40) }, }),
 ];
-const gamma = (recent) => ({ dir: "/r/gamma", name: "gamma", listed: true, last: null, error: null, waiting: [], feed: [], evidence: () => false,
+const gamma = (recent) => ({ dir: "/r/gamma", name: "gamma", listed: true, last: null, error: null, waiting: [], feed: [], evidence: [],
 	status: { running: false, slots: null, main: {}, pending: [], active: [], recent } });
 const tower = (recent) => JSON.stringify(towerView([gamma(recent)], NOW, {}, {}));
 

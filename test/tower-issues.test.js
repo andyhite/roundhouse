@@ -1,0 +1,186 @@
+// Issues and Board (src/tower/issues.js): the issue tree from kata's reads, context parents, the board and their bounds.
+import { expect } from "bun:test";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { homePath } from "../src/runtime/platform.js";
+import { localTime, mins } from "../src/runtime/time.js";
+import { toolHash } from "../src/runtime/tool-root.js";
+import { patchDigest } from "../src/publish/patch.js";
+import { BOARD } from "../src/config/load.js";
+import { issuesKey, issueTree, issueView, missingParents } from "../src/tower/issues.js";
+import { inertMarkdown } from "../src/tower/needs.js";
+import { SIDEBAR_ROWS } from "../src/tower/sidebar.js";
+import { towerView } from "../src/tower/tower-view.js";
+import { main as nextMain } from "../src/loop/next.js";
+import { main as towerMain } from "../src/tower/tower.js";
+import { alive, DEAD_PID, endLive, NOW, recentOf, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "./tower-world.js";
+
+const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } = {}) => ({
+	short_id: id, qualified_id: `p#${id}`, title: `Issue ${id}`, status: closedAgo === undefined ? "open" : "closed", labels: [], body: `body of ${id}`, comments: [],
+	owner: null, created_at: `2026-01-01T00:00:0${id.length}Z`, updated_at: new Date(NOW - 60_000).toISOString(), metadata: { "intake.done": "done", "work.status": "ready" },
+	child_counts: { open: kids[0], total: kids[1] },
+	...(parent ? { parent: { short_id: parent, qualified_id: `p#${parent}`, status: "open" } } : {}),
+	...(closedAgo !== undefined ? { closed_at: new Date(NOW - closedAgo).toISOString(), closed_reason: "done" } : {}),
+	...(blockedBy ? { blocked: true, blocked_by: [{ short_id: blockedBy, qualified_id: `p#${blockedBy}`, status: "open" }] } : {}),
+	...rest,
+});
+const setUp = async (r, name, issues) => {
+	const p = await repo(r, name);
+	writeFileSync(join(p.dir, ".roundhouse.json"), "{}");
+	writeFileSync(join(p.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
+	return p;
+};
+
+test("a project's board comes from its .roundhouse.json: its columns, the Done window and the hidden count; an unreadable config draws the default board", async () => {
+	const r = root();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	const issue = (id, work) => ({ short_id: id, title: id, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": work, "intake.done": "done" }, comments: [] });
+	for (const x of [a, b]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { w1: issue("w1", "building"), k1: issue("k1", "blocked") } }));
+	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { columns: [{ title: "Work", statuses: ["building", "review"] }], doneDays: 0 } }));
+	writeFileSync(join(b.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { doneDays: 99 } }));
+	const v = await tower(a.dir, b.dir);
+	const mine = v.shellIssues[issuesKey(a.dir)], plain = v.shellIssues[issuesKey(b.dir)];
+	expect(mine.board.map((c) => [c.label, c.cards.length])).toEqual([["Work", 1]]);
+	expect([mine.doneDays, mine.hidden]).toEqual([0, 1]);
+	expect(plain.board.map((c) => c.label)).toEqual(["Triage", "Ready", "Building", "Review", "Reviewing", "Rejected", "Approved", "Blocked", "Done"]);
+	expect([plain.doneDays, plain.hidden]).toEqual([3, 0]);
+});
+
+test("a stopped, set-up project's issues come as a tree with each open one's place in next --queue", async () => {
+	const r = root(), DAY = 86_400_000;
+	const a = await setUp(r, "alpha", [
+		kataIssue("par", { kids: [1, 2], priority: 1 }),
+		kataIssue("kid1", { parent: "par", kids: [1, 1] }),
+		kataIssue("kid2", { parent: "par", closedAgo: DAY / 4 }),
+		kataIssue("gk", { parent: "kid1", metadata: { "intake.done": "done", "work.status": "blocked", "work.attention": "needs-human", "work.attention_msg": "which name?" } }),
+		kataIssue("blk", { blockedBy: "bby" }),
+		kataIssue("bby", { priority: 0 }),
+		kataIssue("old", { closedAgo: 10 * DAY }),
+		kataIssue("far", { parent: "gone" }), // its parent closed long ago: top-level
+	]);
+	const v = await tower(a.dir), rows = v.sections[0].issues;
+	expect(v.sections[0].issuesError).toBeNull();
+	expect(rows.map((i) => [i.id, i.depth, i.state])).toEqual([
+		["bby", 0, "open"], ["par", 0, "open"], ["kid1", 1, "open"], ["gk", 2, "open"], ["kid2", 1, "closed"], ["blk", 0, "open"], ["far", 0, "open"],
+	]);
+	const row = (id) => rows.find((i) => i.id === id);
+	expect(row("blk").blockedBy).toEqual(["bby"]);
+	expect(row("par").children).toEqual({ open: 1, closed: 1 });
+	expect(row("kid2").closed).toEqual({ at: new Date(NOW - DAY / 4).toISOString(), reason: "done" });
+	expect(row("gk")).toMatchObject({ parent: "kid1", status: "blocked", attention: { state: "needs-human", message: "which name?" } });
+	expect(row("par").attention).toBeNull();
+	expect(rows.some((i) => "body" in i || "comments" in i)).toBe(false);
+	// each open row's place is what `roundhouse next --queue` prints for the same kata
+	const q = JSON.parse((await world().main(nextMain, ["next", "--queue"], { cwd: a.dir })).out);
+	for (const i of rows.filter((i) => i.state === "open")) {
+		const at = q.ready.findIndex((p) => p.id === i.id);
+		expect([i.id, i.queue]).toEqual([i.id, at < 0 ? null : at + 1]);
+	}
+	expect(row("bby").queue).toBe(1);
+	expect(row("blk").queue).toBeNull();
+});
+
+test("two issues that parent each other both appear in the issues, once each, the first at depth 0", async () => {
+	const r = root();
+	const a = await setUp(r, "alpha", [kataIssue("aa", { parent: "bb" }), kataIssue("bb", { parent: "aa" }), kataIssue("cc")]);
+	const rows = (await tower(a.dir)).sections[0].issues;
+	expect(rows.map((i) => [i.id, i.depth])).toEqual([["cc", 0], ["aa", 0], ["bb", 1]]);
+});
+
+// kata list reads at most 200 closed issues: a parent and grandparent closed long ago, behind 200 newer ones, are read
+// with kata show; a --watch keeps what it read, so a second poll with nothing changed shows neither again.
+test("a parent past the closed list is a context row, read with one kata show however many polls ask for it", async () => {
+	const r = root(), DAY = 86_400_000;
+	const fill = Array.from({ length: 200 }, (_, n) => kataIssue(`f${n}`, { closedAgo: 20 * DAY }));
+	const a = await setUp(r, "alpha", [...fill, kataIssue("kid", { parent: "par" }), kataIssue("par", { parent: "gp", closedAgo: 30 * DAY, kids: [1, 1] }), kataIssue("gp", { closedAgo: 30 * DAY, kids: [0, 1] }), kataIssue("far", { parent: "gone" })]);
+	const stdin = new PassThrough(), lines = [];
+	let wake = () => {};
+	const answers = (n) => new Promise((res) => { wake = () => lines.length >= n && setImmediate(res); wake(); });
+	const done = world().main(towerMain, ["tower", "--watch", "--project", a.dir], {
+		env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW) }, alive, stdin, watch: () => ({ close: () => {}, on: () => {} }), stdout: (t) => { lines.push(JSON.parse(t)); wake(); },
+	});
+	await answers(1);
+	stdin.write(`${JSON.stringify({ at: 1, args: ["--project", a.dir] })}\n`);
+	await answers(2);
+	stdin.end();
+	expect((await done).code).toBe(0);
+	for (const v of lines) {
+		const s = v.sections[0];
+		expect(s.issues.map((i) => [i.id, i.depth, i.context ?? false])).toEqual([["far", 0, false], ["gp", 0, true], ["par", 1, true], ["kid", 2, false]]);
+	}
+	const shows = readFileSync(join(a.dir, "fake-kata.log"), "utf8").split("\n").filter((l) => l.startsWith("show "));
+	// one read of each over both polls; gone, which kata can't read, too: it leaves far at the top
+	expect(shows.toSorted()).toEqual(["show gone", "show gp", "show par"]);
+});
+
+test("200 issues with 5 kB bodies keep the answer under 200 kB", async () => {
+	const r = root(), body = "x".repeat(5_000);
+	const a = await setUp(r, "alpha", Array.from({ length: 200 }, (_, n) => kataIssue(`i${n}`, { body })));
+	const p = await towerRaw([a.dir]);
+	expect(JSON.parse(p.out).sections[0].issues).toHaveLength(200);
+	expect(p.out.length).toBeLessThan(200_000);
+});
+
+test("a project whose kata fails has an issues error; the others keep their issues", async () => {
+	const r = root();
+	const a = await setUp(r, "alpha", [kataIssue("a1")]), b = await setUp(r, "beta", [kataIssue("b1")]);
+	writeFileSync(join(a.dir, "fail-kata"), "");
+	const v = await tower(a.dir, b.dir), [alpha, beta] = v.sections;
+	expect([alpha.issues, alpha.issuesError]).toEqual([null, "kata: can't reach the kata daemon"]);
+	expect([beta.issues.map((i) => i.id), beta.issuesError]).toEqual([["b1"], null]);
+});
+
+const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
+test("issueTree keeps the closed issues of the last doneDays days, none at 0; issueView builds its board from the config and counts the open issues no column holds", () => {
+	const NOW = 1_800_000_000_000, DAY = 86_400_000, iso = (ago) => new Date(NOW - ago).toISOString();
+	const issue = (id, work, extra = {}) => ({ short_id: id, title: id, status: "open", priority: 2, labels: [], created_at: iso(DAY), child_counts: { open: 0, total: 0 }, metadata: work ? { "work.status": work } : {}, ...extra });
+	const open = [issue("a", "triage"), issue("b", "building"), issue("c", "blocked"), issue("d", "review"), issue("e", "ready", { labels: [{ label: "acceptance" }] })];
+	const closed = [issue("x", "approved", { status: "closed", closed_at: iso(2 * DAY) }), issue("y", "approved", { status: "closed", closed_at: iso(5 * DAY) })];
+	const queue = { ready: [], notReady: [] };
+	const ids = (rows) => rows.filter((r) => r.state === "closed").map((r) => r.id);
+	expect(ids(issueTree(open, closed, queue, NOW))).toEqual(["x"]);
+	expect(ids(issueTree(open, closed, queue, NOW, 7))).toEqual(["x", "y"]);
+	expect(ids(issueTree(open, closed, queue, NOW, 0))).toEqual([]);
+	const view = (board, days) => issueView("/r", issueTree(open, closed, queue, NOW, days), null, () => null, board ?? BOARD, NOW);
+	const shape = (v) => v.board.map((c) => `${c.id}/${c.label}: ${c.cards.map((k) => v.rows[k.at - 1].issue).join(",")}`);
+	const plain = view(undefined);
+	expect(shape(plain)).toEqual(["triage/Triage: a", "ready/Ready: ", "building/Building: b", "review/Review: d", "reviewing/Reviewing: ", "rejected/Rejected: ", "approved/Approved: ", "blocked/Blocked: c", "done/Done: x"]);
+	expect([plain.doneDays, plain.hidden]).toEqual([3, 0]);
+	const cfg = { columns: [{ title: "Todo", statuses: ["triage", "ready"] }, { title: "Doing", statuses: ["building", "review"] }], doneDays: 7 };
+	const mine = view(cfg, 7);
+	expect(shape(mine)).toEqual(["triage/Todo: a", "building/Doing: b,d", "done/Done: x,y"]);
+	expect([mine.doneDays, mine.hidden]).toEqual([7, 1]);
+	expect(shape(view({ ...cfg, doneDays: 0 }, 0))).toEqual(["triage/Todo: a", "building/Doing: b,d"]);
+});
+test("an open issue whose parent closed past doneDays sits at depth 1 under that parent's context row, a grandparent missing the same way at depth 0 above it", () => {
+	const NOW = 1_800_000_000_000, DAY = 86_400_000, iso = (ago) => new Date(NOW - ago).toISOString();
+	const ref = (id, project = "p") => ({ short_id: id, project, qualified_id: `${project}#${id}`, status: "closed" });
+	const issue = (id, extra = {}) => ({ short_id: id, qualified_id: `p#${id}`, title: id, status: "open", priority: 2, labels: [], created_at: iso(40 * DAY), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, ...extra });
+	const shut = (id, extra) => issue(id, { status: "closed", closed_at: iso(30 * DAY), closed_reason: "done", metadata: {}, ...extra });
+	const child = issue("kid", { parent: ref("par") });
+	const par = shut("par", { parent: ref("gp"), child_counts: { open: 1, total: 1 } }), gp = shut("gp", { child_counts: { open: 0, total: 1 } });
+	const queue = { ready: [{ id: "kid" }], notReady: [] };
+	// par is in the closed list (closed 30 days ago, past doneDays 3); gp is in neither list: what tower reads with kata show
+	expect(missingParents([child], [par], NOW, 3).map((p) => p.short_id)).toEqual(["gp"]);
+	expect(missingParents([child], [par], NOW, 3, [gp])).toEqual([]);
+	const rows = issueTree([child], [par], queue, NOW, 3, [gp]);
+	expect(rows.map((r) => [r.id, r.depth, r.state, r.context ?? false])).toEqual([["gp", 0, "closed", true], ["par", 1, "closed", true], ["kid", 2, "open", false]]);
+	// with no grandparent: kid at depth 1 under par's context row at depth 0
+	const lone = { ...par, parent: undefined };
+	expect(issueTree([child], [lone], queue, NOW, 3).map((r) => [r.id, r.depth, r.context ?? false])).toEqual([["par", 0, true], ["kid", 1, false]]);
+	// gp unread (kata can't read it): par stays the top, kid under it
+	expect(issueTree([child], [par], queue, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["par", 0], ["kid", 1]]);
+	// the view: muted closed context rows with their reason; no card, not counted among the open
+	const v = issueView("/r", rows, null, () => null, BOARD, NOW);
+	expect(v.rows.map((r) => [r.issue, r.context ?? false, r.note ?? null])).toEqual([["gp", true, "closed: done"], ["par", true, "closed: done"], ["kid", false, null]]);
+	expect(v.board.flatMap((c) => c.cards.map((k) => v.rows[k.at - 1].issue))).toEqual(["kid"]);
+	// a context row with no issue left under it isn't drawn
+	expect(issueTree([], [par], queue, NOW, 3, [gp])).toEqual([]);
+});
+test("an issue whose parent is in another project stays at depth 0, and that parent isn't asked for", () => {
+	const NOW = 1_800_000_000_000;
+	const child = { short_id: "kid", qualified_id: "p#kid", title: "kid", status: "open", labels: [], parent: { short_id: "far", project: "other", qualified_id: "other#far", status: "closed" } };
+	expect(missingParents([child], [], NOW, 3)).toEqual([]);
+	expect(issueTree([child], [], { ready: [], notReady: [] }, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["kid", 0]]);
+});

@@ -62,7 +62,7 @@ function serviceFixtures() {
 	}
 
 	// zeta: a running session, finished ones in its log, then the notices that toast
-	const zetaOver = () => ({ dir: ZETA, evidence: (id) => id === "z0", listed: true });
+	const zetaOver = () => ({ dir: ZETA, evidence: ["z0"], listed: true });
 	const z0 = "0123456789abcdef".repeat(2) + "01234567";
 	const logged = (rec) => ({ role: "generator", start: iso(90), exit: 0, status: "open", labels: [], landed: false, notes: [], omp: null, ...rec });
 	function zetaRecords(wt) {
@@ -71,8 +71,9 @@ function serviceFixtures() {
 		const f1 = logged({ runId: "f1", id: "z0", title: "Merged", role: "evaluator", end: iso(20), status: "closed", landed: true, wt, handoff: { commit: z0, acceptance: { changed: [{ id: "z0a", from: "open", to: "closed" }, { id: "z0b", from: "open", to: "closed" }], closed: 2, total: 3 } }, omp: { session: "sess-z0", cost: 1.25 }, model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99, publish: { sha: z0, branch: "roundhouse/z0", push: "pushed" } });
 		return { f0, fz, f1 };
 	}
+	let z0Gone = false; // z0's worktree is still there until the "removed" step
 	function zetaView(o, seen) {
-		const { f0, fz, f1 } = zetaRecords(`${HOME}/worktrees/z0-run`);
+		const z0Wt = `${HOME}/worktrees/z0-run`, { f0, fz, f1 } = zetaRecords(z0Wt);
 		const z1 = { runId: "z1", id: "z1", role: "generator", title: "Zeta at work", state: "running", start: NOW - 12 * MIN, tab: "12", wt: `${ZETA}/.worktrees/z1`, model: "anthropic/claude-sonnet-5-5:low", tier: "light", tierP: 1 };
 		const f2 = logged({ runId: "f2", id: "z1", title: "Zeta at work", role: "evaluator", end: iso(0), status: "closed", landed: true, handoff: { commit: "e".repeat(40), acceptance: { closed: 1, total: 1 } }, publish: { sha: "e".repeat(40), branch: "roundhouse/z1", push: "disabled" } });
 		const recent = [f0, fz, f1, ...(o.merged ? [f2] : [])];
@@ -83,7 +84,7 @@ function serviceFixtures() {
 			budget: { issues: { z1: { spentText: noBudget, limit: null, state: "no limit" } } },
 			...(o.unpushed ? { unpushed: [{ sha: "f".repeat(40), branch: "roundhouse/z2", remote: "origin", push: "failed", error: "remote: denied", retry: "git push origin main" }] } : {}),
 			...(o.human ? { waitingOnYou: [{ id: "z5", title: "Pick a name", why: "which product name?" }] } : {}) });
-		return towerView([{ name: "zeta", status, feed, ...zetaOver(), last: null, error: null, waiting: o.human ? [{ ...question("z5", "Which product name?", 0), title: "Pick a name", why: "which product name?" }] : [] }], NOW, undefined, undefined, null, seen);
+		return towerView([{ name: "zeta", status, feed, ...zetaOver(), liveWorktrees: z0Gone ? [] : [z0Wt], last: null, error: null, waiting: o.human ? [{ ...question("z5", "Which product name?", 0), title: "Pick a name", why: "which product name?" }] : [] }], NOW, undefined, undefined, null, seen);
 	}
 
 	// epsilon: h4's question and why are 5000 characters (a9's agent waits)
@@ -114,7 +115,6 @@ function serviceFixtures() {
 	HOME = mkdtempSync("/var/tmp/rh-luau-service-");
 	ZETA = `${HOME}/zeta`;
 	process.env.HOME = HOME;
-	mkdirSync(`${HOME}/worktrees/z0-run`, { recursive: true });
 	try {
 		const out = {
 			"service zeta dir": ZETA, // the cases' ZETA
@@ -134,7 +134,7 @@ function serviceFixtures() {
 		const step = (name, o) => { const v = zetaView(o, seen); out[name] = json(v); seen = v.seen; };
 		step("service zeta", {});
 		step("service zeta working", {}); // the answer after it: no toast
-		rmSync(`${HOME}/worktrees/z0-run`, { recursive: true }); // z0's worktree is gone from here on
+		z0Gone = true; // z0's worktree is gone from here on
 		step("service zeta removed", {});
 		step("service zeta merged", { merged: true });
 		step("service zeta merged again", { merged: true });

@@ -60,7 +60,7 @@ function Watcher.shellBeat()
 	end
 end
 local function writeTower(data: any)
-	local tower = { sessions = data.sessions, waiting = data.waiting, status = data.status, carly = data.carly, find = data.find }
+	local tower = { waiting = data.waiting, status = data.status, carly = data.carly, find = data.find }
 	local text = tern.json.encode(tower)
 	local ok, held = pcall(tern.kv.get, "tower")
 	if not ok or tern.json.encode(held) ~= text then
@@ -385,7 +385,7 @@ tern.on("unload", function()
 end)
 
 -- Tern's events that change a loop session, each polling at once, and how one is told to be a session's: "pane",
--- a pane kv tower names (its `sessions`); "line", the command line the loop types into a session's tab
+-- a pane the last answer's `sessions` names; "line", the command line the loop types into a session's tab
 -- (src/loop/loop.js), which sets ROUNDHOUSE_SESSION. A user's own shells poll nothing.
 local EVENTS = {
 	pane_exited = "pane",

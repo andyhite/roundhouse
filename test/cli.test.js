@@ -432,7 +432,7 @@ describe("updates", () => {
 		const update = async () => {
 			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
 			expect(p.code).toBe(0);
-			return JSON.parse(p.out).sections[0].facts.find(([k]) => k === "Update")?.[1][0].t ?? null;
+			return JSON.parse(p.out).notices.find((n) => n.key.startsWith("update "))?.sub ?? null;
 		};
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
@@ -442,14 +442,14 @@ describe("updates", () => {
 		const f = join(fx.tool, "src/loop/loop.js");
 		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
 		for (const d of ["bin", "omp/extensions", "omp/prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
-		expect(await update()).toBe("installed; Restart runs it"); // a listed project's loop: the block's Restart
+		expect(await update()).toBe("Restart runs it"); // a listed project's loop: the block's Restart
 		setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue g2", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: {} }; });
 		fx.release(); // g1's generator ends: this loop finalizes it and admits g2 (and g1's evaluator)
 		await waitFor(fx, "g1 to be finalized", () => fx.jsonl().some((r) => r.id === "g1" && r.role === "generator"));
 		await waitFor(fx, "g2 to launch", () => existsSync(fx.f("omp-g2.started")));
 		expect([fx.loopPid(), loop.p.exitCode]).toEqual([pid, null]);
 		expect(loop.out).not.toContain("new code running");
-		expect(await update()).toBe("installed; Restart runs it");
+		expect(await update()).toBe("Restart runs it");
 		loop.stop();
 		fx.release("g2");
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -468,7 +468,7 @@ describe("updates", () => {
 		const update = async () => {
 			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
 			expect(p.code).toBe(0);
-			return JSON.parse(p.out).sections[0].facts.find(([k]) => k === "Update")?.[1][0].t ?? null;
+			return JSON.parse(p.out).notices.find((n) => n.key.startsWith("update "))?.sub ?? null;
 		};
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
@@ -476,7 +476,7 @@ describe("updates", () => {
 		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees", "loop/tabs", "loop/runs", "loop/admission", "issues/status"]) {
 			const f = join(fx.tool, `src/${m}.js`), was = readFileSync(f, "utf8");
 			writeFileSync(f, `${was}\n// changed\n`);
-			expect([m, await update()]).toEqual([m, "installed; Restart runs it"]);
+			expect([m, await update()]).toEqual([m, "Restart runs it"]);
 			writeFileSync(f, was);
 			expect([m, await update()]).toEqual([m, null]);
 		}

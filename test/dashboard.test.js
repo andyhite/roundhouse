@@ -4,7 +4,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { FEED_BYTES, ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree, NEED_BYTES, SESSION_BYTES, SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS, towerView } from "../src/tower/tower-view.js";
+import { FEED_BYTES } from "../src/tower/feed.js";
+import { ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree } from "../src/tower/issues.js";
+import { NEED_BYTES } from "../src/tower/needs.js";
+import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../src/tower/overview.js";
+import { SESSION_BYTES } from "../src/tower/sessions.js";
+import { towerView } from "../src/tower/tower-view.js";
 import { fixtures as feedFixtures } from "./luau/cases-dashboard-feed.fixtures.js";
 import { fixtures as needFixtures } from "./luau/cases-dashboard-needs.fixtures.js";
 import { fixtures as sessionFixtures } from "./luau/cases-dashboard-sessions.fixtures.js";

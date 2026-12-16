@@ -3,7 +3,8 @@
 //   route:      /r/alpha running 2 slots, a worktree /r/alpha/.worktrees/c1, r1 (c1, tab 7) working, its issues p1
 //               holding c1 and u1 ready; /r/beta stopped, q1 asking which name (a question on you)
 //   route-long: the same in folders as deep as a temp folder's (/private/var/tmp/roundhouse-tern-501/…)
-import { issueTree, towerView } from "../../src/tower/tower-view.js";
+import { issueTree } from "../../src/tower/issues.js";
+import { towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();

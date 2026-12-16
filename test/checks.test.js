@@ -71,9 +71,9 @@ describe("verification slots", () => {
 		// the other app's main check holds the only slot while this app's main is recorded failing
 		const status = { running: true, slots: 1, main: { status: "fail" }, pending: [], active: [],
 			verify: { scope: "machine", concurrent: 1, repo: "app", common: mine, holders: [{ pid: 7, for: "main check", issue: null, repo: "app", common: theirs, slot: 0, since: now - 60_000 }], waiting: [] } };
-		const [section] = towerView([{ dir: "/home/a/app", name: "app", status }], now).sections;
-		expect(section.facts.find(([k]) => k === "Main")?.[1].map((t) => t.t).join("")).toBe("main failing");
-		expect(section.rows.filter((r) => r.id.startsWith("verify ")).map((r) => r.cells[4][0].t)).toEqual(["app main check · runs the check · 1 min"]);
+		const v = towerView([{ dir: "/home/a/app", name: "app", status }], now), [section] = v.sections;
+		expect(section.card.main).toEqual({ text: "failing", tone: "error" });
+		expect(Object.values(v.shellSessions)[0].rows.filter((r) => r.id.startsWith("verify ")).map((r) => [r.agent.task, r.cols.line.text])).toEqual([["app main check", "runs the check · 1 min"]]);
 		expect(verifyHolder({ pid: 7, for: "main check", repo: "app", common: theirs }, mine)).toBe("app main check (pid 7)");
 		expect(verifyHolder({ pid: 8, for: "main check", repo: "app", common: mine }, mine)).toBe("main check (pid 8)");
 	});
