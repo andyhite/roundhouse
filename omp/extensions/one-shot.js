@@ -43,7 +43,14 @@
 // any agent's activity, throttled, at once after a compaction; written without moving state, since or activity.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, bashRefusal, guardedFiles, guardedSpecs, handoffPlan, handoffRefusal, kataProject, proposalsDir, readInbox, runEnvFile, sessionIssue, snapshot, usageResetAt, validBranch } from "../../src/loop/core.js";
+import { bashRefusal, sessionIssue } from "../../src/integrations/session-guard.js";
+import { handoffPlan, handoffRefusal, snapshot, validBranch } from "../../src/issues/handoff.js";
+import { readInbox } from "../../src/loop/inbox.js";
+import { runEnvFile } from "../../src/loop/sessions.js";
+import { kataProject } from "../../src/projects/setup.js";
+import { guardedFiles, guardedSpecs, proposalsDir } from "../../src/publish/guarded.js";
+import { atomicWrite } from "../../src/runtime/files.js";
+import { usageResetAt } from "../../src/status/reported.js";
 import { makeSessionDetails } from "../../src/integrations/session-details.js";
 
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own

@@ -4,7 +4,9 @@
 // says so. Everything printed is sanitized first (sanitize below). The tower attaches it to each failed finished session
 // (towerView's target `report`); the block copies it only when you press Copy on the review.
 import { homedir } from "node:os";
-import { dur, modelShown, outcomeOf } from "../loop/core.js";
+import { modelShown } from "../config/models.js";
+import { outcomeOf } from "../loop/records.js";
+import { dur } from "../runtime/time.js";
 
 // The outcomes a report is offered for: the sessions that did not end well and whose reason is worth handing to someone.
 export const REPORTED = new Set(["failed", "blocked", "tab closed"]);

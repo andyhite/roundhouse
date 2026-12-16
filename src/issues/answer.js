@@ -7,7 +7,9 @@
 // It never interrupts or approves anything, and never posts to kata (an issue's reply is `roundhouse reply`).
 import { join } from "node:path";
 import { runCommand } from "../runtime/command.js";
-import { loadRecords, readReported, tellAnswer } from "../loop/core.js";
+import { tellAnswer } from "../loop/inbox.js";
+import { loadRecords } from "../loop/records.js";
+import { readReported } from "../status/reported.js";
 
 const WAIT = 10_000, GRACE = 2_000, POLL = 200;
 const usage = "usage: roundhouse answer <run id> --ask <ask id> [-m <text>]";

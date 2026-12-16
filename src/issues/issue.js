@@ -11,8 +11,8 @@
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
 // may run in a session's pane, and a comment must never be signed with a loop role.
-import { runCommand } from "../runtime/command.js";
-import { commands, normalizeShow } from "../loop/core.js";
+import { runCommand, commands } from "../runtime/command.js";
+import { normalizeShow } from "./status.js";
 
 const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> | issue <id> label add|rm <label> | issue --labels";
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tellAnswer } from "../src/loop/core.js";
+import { tellAnswer } from "../src/loop/inbox.js";
 import oneShot from "../omp/extensions/one-shot.js";
 
 // One omp process: the extension's factory on a fake pi, its session_start (the poll is captured, run by hand) and an

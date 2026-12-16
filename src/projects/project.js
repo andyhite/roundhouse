@@ -23,7 +23,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { runCommand } from "../runtime/command.js";
-import { homePath, kataNotFound, pathWithin, remoteId } from "../loop/core.js";
+import { kataNotFound, remoteId } from "./setup.js";
+import { homePath, pathWithin } from "../runtime/platform.js";
 import { bindKata, main as init, NAME_TAKEN } from "./init.js";
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };

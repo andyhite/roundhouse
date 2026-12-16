@@ -33,9 +33,13 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
 import { createInterface } from "node:readline";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
-import { TOOL } from "../runtime/tool-root.js";
+import { TOOL, toolHash } from "../runtime/tool-root.js";
 import { runCommand } from "../runtime/command.js";
-import { atomicWrite, BOARD, loadConfig, pathWithin, pidAlive, readFeed, toolHash } from "../loop/core.js";
+import { BOARD, loadConfig } from "../config/load.js";
+import { atomicWrite } from "../runtime/files.js";
+import { pathWithin } from "../runtime/platform.js";
+import { pidAlive } from "../runtime/process.js";
+import { readFeed } from "../status/feed.js";
 import { issueTree, missingParents, statusShapeError, towerView } from "./tower-view.js";
 import { readQueue } from "../loop/next.js";
 import { main as reply } from "../issues/reply.js";

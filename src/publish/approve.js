@@ -25,7 +25,10 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runCommand } from "../runtime/command.js";
-import { GUARDED, guardedPath, kataProject, normalizeShow, proposalsDir, readJson } from "../loop/core.js";
+import { normalizeShow } from "../issues/status.js";
+import { kataProject } from "../projects/setup.js";
+import { GUARDED, guardedPath, proposalsDir } from "./guarded.js";
+import { readJson } from "../runtime/files.js";
 import { patchDigest } from "./patch.js";
 
 const usage = "usage: roundhouse approve <id> [--now] [--patch <sha256>] | roundhouse approve <id> --reject -m <why> [--patch <sha256>] | roundhouse approve <id> --show";

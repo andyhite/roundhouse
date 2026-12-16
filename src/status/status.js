@@ -5,7 +5,20 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { budgetSummary, readBudgets, CHECKS, committedChecks, checkTimes, clearSteps, dur, inLine, landedOf, loadConfig, loadRecords, modelShown, ompSessionsDir, ompSteps, outcomeOf, ownerAlive, pidAlive, PUSH_RETRY, readConfig, readJson, readReported, readTimes, repoName, retryLabel, runUsage, SLOWER, stepLines, timesFile, usageLimitOf, usageLimitText, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "../loop/core.js";
+import { CHECKS, committedChecks, loadConfig, readConfig } from "../config/load.js";
+import { modelShown } from "../config/models.js";
+import { ompSteps, runUsage } from "../integrations/omp-usage.js";
+import { ompSessionsDir } from "../integrations/omp.js";
+import { budgetSummary, readBudgets } from "../loop/budget.js";
+import { clearSteps, landedOf, loadRecords, outcomeOf, stepLines } from "../loop/records.js";
+import { checkTimes, readTimes, SLOWER, timesFile } from "../publish/check-times.js";
+import { inLine, repoName, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "../publish/checks.js";
+import { PUSH_RETRY } from "../publish/published.js";
+import { readJson } from "../runtime/files.js";
+import { ownerAlive } from "../runtime/owner-lock.js";
+import { pidAlive } from "../runtime/process.js";
+import { dur } from "../runtime/time.js";
+import { readReported, retryLabel, usageLimitOf, usageLimitText } from "./reported.js";
 import { sourceLine, sourceState } from "../issues/sources.js";
 import { taskLine, taskRows } from "../loop/tasks.js";
 import { runCommand } from "../runtime/command.js";

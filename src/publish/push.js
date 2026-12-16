@@ -16,7 +16,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runCommand } from "../runtime/command.js";
-import { PUSH_RETRY } from "../loop/core.js";
+import { PUSH_RETRY } from "./published.js";
 import { clean, pushCommand, runPush } from "./merge.js";
 
 const usage = "usage: roundhouse push";

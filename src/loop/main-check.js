@@ -9,7 +9,11 @@
 // them), checking() and checkingSha() (board.json's checking), and stop() (a drain or detach aborts a running check).
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite, commandOf as readCommand, CONFIG, MAIN_CHECK, pidAlive, readCi, verifyDir, verifyState } from "./core.js";
+import { CONFIG } from "../config/load.js";
+import { MAIN_CHECK, verifyDir, verifyState } from "../publish/checks.js";
+import { readCi } from "../publish/github.js";
+import { atomicWrite, readJson } from "../runtime/files.js";
+import { commandOf as readCommand, pidAlive } from "../runtime/process.js";
 
 export function makeMainCheck({ config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, pristine, drift: driftOf }) {
 	let checking = false, checkingSha = null, stopCheck = null, movedTo = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
@@ -271,4 +275,31 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		return { status: "unknown", check, why };
 	}
 	return { checkMain, syncMain, fetchMain, fastForward, checking: () => checking, checkingSha: () => checkingSha, stop: () => stopCheck?.abort() };
+}
+
+// results[sha] = { status: ok | fail | unknown, at }. A failing main restricts admission to its
+// repair issue until a later SHA passes. unknown (interrupted, couldn't run) is never ok. broken keeps the
+// failing check's output (detail), so a repair issue whose filing failed is filed with it later.
+export function makeChecks(file, now = Date.now) {
+	const s = readJson(file, null) ?? {}; // only a missing file starts empty; corrupt JSON throws
+	s.results ??= {}; s.broken ??= null; s.repair ??= null;
+	const save = () => atomicWrite(file, JSON.stringify(s));
+	return {
+		state: s,
+		needs(sha) {
+			const r = s.results[sha];
+			return !r || (r.status === "unknown" && now() - r.at > 5 * 60_000);
+		},
+		record(sha, status, check = null, detail = null) {
+			delete s.results[sha]; // re-recording moves the SHA to newest: eviction drops the oldest
+			s.results[sha] = { status, at: now() };
+			for (const k of Object.keys(s.results).slice(0, -50)) delete s.results[k];
+			if (status === "ok") { s.broken = null; s.repair = null; } else if (status === "fail") s.broken = { sha, at: now(), check, detail };
+			save();
+		},
+		setRepair(sha, issue) { s.repair = { sha, issue }; save(); },
+		forget(sha) { delete s.results[sha]; save(); }, // needs(sha) again: the check reruns there
+		// null: admit anything; {only}: just the repair issue; {block}: broken and no repair issue yet.
+		gate() { return !s.broken ? null : s.repair?.issue ? { only: s.repair.issue } : { block: true }; },
+	};
 }

@@ -1,0 +1,111 @@
+// The command line's help text and the loop's arguments (roundhouse [run] [options]).
+
+
+// The text of --help, in three groups. An entry is "  roundhouse <form>" and its description, both wrapped at HELP_WIDTH; wrapped
+// lines are indented one level deeper than the entry, so entries stay easy to find (test/core.test.js reads them back that way).
+const HELP_WIDTH = 100;
+
+const wrapHelp = (text, first, rest) => {
+	const lines = [];
+	let cur = first;
+	for (const word of text.split(" ")) {
+		if (cur.trim() && cur.length + 1 + word.length > HELP_WIDTH) { lines.push(cur); cur = rest + word; } else cur += (cur.trim() ? " " : "") + word;
+	}
+	return [...lines, cur];
+};
+
+const helpEntry = (form, what) => [...wrapHelp(form, "  roundhouse", "      "), ...wrapHelp(what, "      ", "      ")].join("\n");
+
+const helpGroup = (title, entries) => `${title}\n${entries.map(([form, what]) => helpEntry(form, what)).join("\n")}`;
+
+const EVERYDAY = helpGroup("Everyday:", [
+	["doctor [--json]", "read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)"],
+	["status [--json | --watch [--interval SECONDS]]", "read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)"],
+	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object)"],
+	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
+	["reply <id> [--budget <usd>] [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was"],
+	["answer <run id> --ask <ask id> [-m <text>]", "answer a running session's live omp question (from stdin without -m); sent only while its agent still asks that very question, never over an approval or dialog, and it never interrupts"],
+	["history [--sent-back] [--limit N] [--json]", "read-only: finished sessions from the log (--sent-back: only the evaluations sent back, with the rate)"],
+	["checks [--json]", "read-only: how long this project's checks take (from roundhouse verify's record): per kind, runs, average and median run time, average wait in line and pass rate over the last 7 days, the last 20 runs and the 20 before, and whether the last 20 are slower"],
+	["config [--user] [--json]", "every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)"],
+	["config view [<dir>...]", "the block's settings page as JSON: the user config and each dir's project, pages, sections and rows"],
+	["config set|unset [--user | --project] [--text] [--new] <key> [<json-value>]", "change the user config, or main's committed .roundhouse.json as one commit, validated as the loop validates them first (--text: the value as a settings field holds it, read by the key's type; --new: refused when the key is set already; a project-only key needs no --project; a new task is a draft in .git/roundhouse until it has a trigger and an action)"],
+	["sync [--json]", "mirror the tickets .roundhouse.json's source command lists into kata (label source), and withdraw the ones that left (--json: { created, updated, closed, reopened, held, unchanged })"],
+	["task run <name> [--force]", "run one of .roundhouse.json's tasks now, as the loop runs it (headless at main, or worktree: its commits published as roundhouse merge publishes; --force skips its if), and record it; exits 0 on a pass or skip, 1 on a failure, 2 for an unknown task"],
+	["init [--check <command>] [--project <name>] [--worktrees <path>]", "bind kata and write the loop's files in this repo"],
+	["--stop [--now]", "ask the running loop to drain (SIGTERM): no new sessions, exits when the running ones end; --now exits at once and leaves running sessions for the next loop"],
+	["--pause", "the running loop starts no new sessions or hand-offs; running ones finish and are finalized"],
+	["--resume", "a paused loop admits work again"],
+	["--slots N", "the running loop runs N slots from now on, without a restart: more start work now; fewer let running sessions finish, and nothing new starts until it is under N"],
+]);
+
+const LESS_OFTEN = helpGroup("Less often:", [
+	["unblock <id>… | --all", "open an omp tab (in the Tern session shown) whose agent walks you through the issues waiting on your reply (--all: each one, oldest first) and posts your answer with roundhouse reply"],
+	["plan <id>", "open an omp tab (in the Tern session shown) running /roundhouse-plan on a tracker ticket's mirror (an open issue labelled source); its agent files the plan's issues under it"],
+	["approve <id> [--now] | <id> --reject -m <why>", "apply a session's proposed change to the guarded files (AGENTS.md, .roundhouse.json, .omp, …) to main once its branch is in main (--now: before), or drop it and comment why"],
+	["push", "push main again when roundhouse merge's push failed or never finished, and record the publications it carried as pushed"],
+	["cleanup [--dry-run] [--remote] [--json]", "remove the worktrees and branches of closed issues that doctor lists as safe (--remote: the remote's branches in main too; --dry-run: only say what would go); exits 1 when an action failed; refuses in a loop's session"],
+	["evidence prune --older-than <N>d [--run] [--json]", "remove the evidence the loop kept as attachments from issues closed more than N days ago: unlink each file and move its Docbank document to the (recoverable) trash; without --run only list what would go (--json: as data); a file a person attached and open issues are never touched; exits 1 when a file failed; refuses in a loop's session"],
+	["costs [--since <N>d | <YYYY-MM-DD>] [--by day|role|tier|model|issue] [--json | --csv]", "read-only: what finished sessions cost per day (default), role, tier, model or issue over the last 7 days (default) or since a date, from the log; a cost omp never reported counts in its own column, never as $0"],
+	["--version", "the version of this roundhouse (plugin.toml's, as doctor reports it)"],
+	["help | --help | -h", "this text"],
+]);
+
+const INTERNAL = helpGroup("Used by the plugin and sessions:", [
+	["run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
+	["tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...", "read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --names is { dir: display name } for the listed projects; --forget drops a removed project's saved snapshot; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends"],
+	["issue <id> --json | <id> comment -m <text> | <id> label add|rm <label> | --labels", "one issue of this repo's kata project as the block's issue sheet draws it (JSON, read-only): its facts, parent, children, blockers, body and comments oldest first; or post your comment on it, attach or detach a label, or list the project's labels"],
+	["project candidates|add|setup", "the block's Add project picker, adding a project (binding it to kata first) and Set up (JSON)"],
+	["supervise --projects JSON", "what the Tern plugin does about each project it keeps running (JSON)"],
+	["verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]", "run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out"],
+	["merge <branch> --verified <full-sha>", "publish a verified branch to main"],
+	["next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]", "the role and issue the next session takes"],
+]);
+
+export const usage = `usage: roundhouse <command> [options]; start with \`roundhouse doctor\`\n\n${EVERYDAY}\n\n${LESS_OFTEN}\n\n${INTERNAL}\n\nEvery command in full: docs/cli.md`;
+
+// What `roundhouse help` prints: the usage, then the installed version when there is one.
+export const helpText = (version) => (version ? `${usage}\nroundhouse ${version}` : usage);
+
+// Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
+export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
+
+export function parseArgs(argv) {
+	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
+	// Each refusal says what was wrong, then the usage.
+	const refuse = (why) => ({ error: `${why}\n${usage}` });
+	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
+	const headless = argv[0] === "run";
+	for (let i = headless ? 1 : 0; i < argv.length; i++) {
+		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
+		else if (["--stop", "--now", "--pause", "--resume"].includes(argv[i])) out[argv[i].slice(2)] = true;
+		else if (argv[i] === "--session") {
+			if (!headless) return refuse("--session goes with run: roundhouse run --session <name>.");
+			const v = argv[++i];
+			if (!v?.trim() || v.startsWith("-")) return refuse(`--session takes a session name${got(v)}.`);
+			out.session = v;
+		} else if (argv[i] === "--dry-run") out.dryRun = true;
+		else if (argv[i] === "--json") out.json = true;
+		else if (argv[i] === "--slots") {
+			const v = argv[++i];
+			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return refuse(`--slots takes a whole number, 1 or more${got(v)}.`);
+			out.slots = Number(v);
+			out.slotsGiven = true;
+		} else if (["--model", "--generator-model", "--evaluator-model", "--judge-model"].includes(argv[i])) {
+			const flag = argv[i], v = argv[++i];
+			if (!v?.trim() || v.startsWith("-")) return refuse(`${flag} takes a model selector${got(v)}.`);
+			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
+		} else if (argv[i] === "run") return refuse("run comes first: roundhouse run --session <name> [--slots N].");
+		else return refuse(`unknown option ${JSON.stringify(argv[i])}.`);
+	}
+	// bare `--slots N` (no run, no --dry-run) is a control like --pause: one control at a time
+	const setSlots = !headless && out.slotsGiven && !out.dryRun;
+	if (out.now && !out.stop) return refuse("--now goes with --stop.");
+	if (out.stop + out.pause + out.resume + setSlots > 1) return refuse("one control at a time: --stop, --pause, --resume or --slots N.");
+	if (out.json && !out.dryRun) return refuse("--json goes with --dry-run.");
+	if (headless && !out.help) {
+		if (out.stop || out.pause || out.resume || out.dryRun) return refuse("run takes no --stop, --pause, --resume or --dry-run.");
+		if (!out.session) return refuse("run needs --session <name>.");
+	}
+	return out;
+}

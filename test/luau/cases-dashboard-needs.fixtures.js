@@ -8,7 +8,7 @@
 //   need-gone:     alpha's q1 answered elsewhere: no longer listed
 //   need-cut:      a1's proposal past the preview's cut (Open stored proposal)
 //   need-big:      120 questions with long bodies across two projects: past NEED_BYTES
-import { clearSteps } from "../../src/loop/core.js";
+import { clearSteps } from "../../src/loop/records.js";
 import { previewPatch } from "../../src/publish/patch.js";
 import { towerView } from "../../src/tower/tower-view.js";
 

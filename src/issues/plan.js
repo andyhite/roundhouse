@@ -5,8 +5,8 @@
 // every tool: its agent files issues. The tab opens as roundhouse unblock's does (src/issues/unblock.js openOmpTab): not a loop
 // session, no claim, no record, no slot, no ROUNDHOUSE_* env, this tool's bin first on its PATH.
 // Prints { block, issue } as JSON: the tab's block id and the mirror's id.
-import { runCommand } from "../runtime/command.js";
-import { commandOut, commands, normalizeShow } from "../loop/core.js";
+import { runCommand, commandOut, commands } from "../runtime/command.js";
+import { normalizeShow } from "./status.js";
 import { openOmpTab } from "./unblock.js";
 
 const usage = "usage: roundhouse plan <id>";

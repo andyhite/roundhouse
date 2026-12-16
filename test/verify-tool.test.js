@@ -5,7 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tool } from "../omp/extensions/verify.js";
-import { pidAlive } from "../src/loop/core.js";
+import { pidAlive } from "../src/runtime/process.js";
 import { slack } from "./patience.js";
 
 const scratch = [];

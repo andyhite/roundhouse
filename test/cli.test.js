@@ -12,7 +12,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive } from "../src/loop/core.js";
+import { pidAlive } from "../src/runtime/process.js";
 import { checksFile, cleanup, cli, concurrent as test, exited, exitOf, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "./loop-fixture.js";
 import { gitIn } from "./git.js";
 import { runCommand } from "../src/runtime/command.js";

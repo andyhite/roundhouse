@@ -8,7 +8,7 @@ import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../src/runtime/command.js";
-import { userConfigFile } from "../src/loop/core.js";
+import { userConfigFile } from "../src/config/load.js";
 import { cli, fixture, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { cleanup, exited, concurrent as test, setKata, waitFor } from "./loop-fixture.js";
 

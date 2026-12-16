@@ -18,8 +18,13 @@
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { KATA_SOURCE, PROMPTS, TOOL } from "../runtime/tool-root.js";
-import { CONFIG, DEFAULTS, KATA_EXT, excludeFromGit, kataNotFound, loadConfig, lockLocation, lockTool, missingProject, noLockTool, noMain, ompAgentDir, prFindings, readJson, readJsonSafe, remoteId, ternVersion, toolFindings, userConfigFile } from "../loop/core.js";
+import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT } from "../runtime/tool-root.js";
+import { CONFIG, DEFAULTS, loadConfig, userConfigFile } from "../config/load.js";
+import { ompAgentDir } from "../integrations/omp.js";
+import { kataNotFound, missingProject, noMain, remoteId } from "./setup.js";
+import { prFindings } from "../publish/github.js";
+import { excludeFromGit, readJson, readJsonSafe } from "../runtime/files.js";
+import { lockLocation, lockTool, noLockTool, ternVersion, toolFindings } from "../runtime/platform.js";
 import { runCommand } from "../runtime/command.js";
 import { linkTool, ownCopy } from "../integrations/links.js";
 

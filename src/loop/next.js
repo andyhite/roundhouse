@@ -27,7 +27,7 @@
 // fake kata; nextRun is the same for the loop and --dry-run, with runCommand's result.
 import { randomUUID } from "node:crypto";
 import { runCommand } from "../runtime/command.js";
-import { issueStatus, releasedRow, sourceWhy, statusWrites, waitsOnYou } from "./core.js";
+import { issueStatus, releasedRow, sourceWhy, statusWrites, waitsOnYou } from "../issues/status.js";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
 

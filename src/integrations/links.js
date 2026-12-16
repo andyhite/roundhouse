@@ -7,7 +7,8 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { atomicWrite, sameContent, stateDir } from "../loop/core.js";
+import { atomicWrite, sameContent } from "../runtime/files.js";
+import { stateDir } from "../runtime/platform.js";
 
 export const copiesDir = (env = process.env) => join(stateDir(env), "copies");
 const sha = (data) => createHash("sha256").update(data).digest("hex");

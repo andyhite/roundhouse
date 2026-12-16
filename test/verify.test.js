@@ -14,8 +14,12 @@
 import { expect } from "bun:test";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, pidAlive, readTimes, SHELL_NEXT, TIMES_CAP, timesFile, verifyState } from "../src/loop/core.js";
-import { fileLock, startVerify } from "../src/publish/verify.js";
+import { readTimes, TIMES_CAP, timesFile } from "../src/publish/check-times.js";
+import { verifyState } from "../src/publish/checks.js";
+import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, SHELL_NEXT } from "../src/runtime/platform.js";
+import { pidAlive } from "../src/runtime/process.js";
+import { startVerify } from "../src/publish/verify.js";
+import { fileLock } from "../src/runtime/file-lock.js";
 import { main as statusMain } from "../src/status/status.js";
 import { git as realGit } from "./git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "./loop-fixture.js";

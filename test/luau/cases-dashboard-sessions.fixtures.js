@@ -14,7 +14,7 @@
 //                comment; f4 a closed tab; f5 a session that landed; f6 one that handed off with a blocker
 //   rep-changed: the same with f1's notes changed (its report differs); rep-gone: without f1
 //   rep-secrets: the synthetic credentials and paths (JSON list) no report may hold
-import { clearSteps } from "../../src/loop/core.js";
+import { clearSteps } from "../../src/loop/records.js";
 import { contextOf, subagentsOf } from "../../src/integrations/session-details.js";
 import { towerView } from "../../src/tower/tower-view.js";
 

@@ -30,9 +30,12 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { TOOL } from "../runtime/tool-root.js";
-import { runCommand } from "../runtime/command.js";
-import { ago, appendOnce, atomicWrite, commands, CONFIG, guardedSpecs, readConfig, readJson } from "./core.js";
-import { fileLock } from "../publish/verify.js";
+import { runCommand, commands } from "../runtime/command.js";
+import { CONFIG, readConfig } from "../config/load.js";
+import { guardedSpecs } from "../publish/guarded.js";
+import { appendOnce, atomicWrite, readJson } from "../runtime/files.js";
+import { ago } from "../runtime/time.js";
+import { fileLock } from "../runtime/file-lock.js";
 import { makeWorktrees } from "./worktrees.js";
 
 export const usage = "usage: roundhouse task run <name> [--force]";

@@ -21,7 +21,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { verifyState } from "../src/loop/core.js";
+import { verifyState } from "../src/publish/checks.js";
 import { main as statusMain } from "../src/status/status.js";
 import { startVerify } from "../src/publish/verify.js";
 import { gitModel } from "./git-model.js";

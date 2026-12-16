@@ -7,7 +7,10 @@
 // merging) and following() (a pass in flight, which the drain waits for).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite, holdReason, issueStatus, moveStatus, PR_FIELDS, prState, submittedWork } from "../loop/core.js";
+import { holdReason, issueStatus, moveStatus } from "../issues/status.js";
+import { PR_FIELDS, prState } from "./github.js";
+import { submittedWork } from "./published.js";
+import { atomicWrite } from "../runtime/files.js";
 
 export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
 	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────

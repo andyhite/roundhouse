@@ -134,3 +134,31 @@ function reap(pid) {
 	if (!n) return { code: (s >> 8) & 0xff, signal: null };
 	return { code: null, signal: Object.keys(constants.signals).find((k) => constants.signals[k] === n) ?? null };
 }
+
+// A failed command reads the same in the loop, roundhouse reply and waiting, and --dry-run: its words up to the first
+// flag (at most three: "kata list", "kata label rm"), then the last 2000 characters of its stderr, else its stdout,
+// else its status (where a command says what went wrong; the loop's feed, run records and notify hook carry it).
+// Throws that, with status and timedOut, for a failure; else returns its output.
+export function commandOut(cmd, r) {
+	if (!r.code) return r.out;
+	const flag = cmd.findIndex((w) => w.startsWith("-")), name = cmd.slice(0, Math.min(3, flag < 0 ? cmd.length : flag)).join(" ");
+	const said = r.err || r.out || `status ${r.code}`;
+	throw Object.assign(new Error(`${name}: ${said.length > 2000 ? `…${said.slice(-2000)}` : said}`), { status: r.code, timedOut: r.timedOut });
+}
+
+// must(cmd, opts) runs cmd through run with opts over base and fails as commandOut; kata(...args) is kata's --json output, parsed.
+export function commands(run, base = {}) {
+	const must = async (cmd, opts) => commandOut(cmd, await run(cmd, { ...base, ...opts }));
+	return { must, kata: async (...args) => JSON.parse(await must(["kata", ...args, "--json"])) };
+}
+
+// fn, with at most n of its calls running at once; the rest wait their turn, first come first served.
+export function bounded(n, fn) {
+	let active = 0;
+	const queue = [];
+	return async (...args) => {
+		if (active >= n) await new Promise((go) => queue.push(go)); // a finishing call hands its place straight over
+		else active++;
+		try { return await fn(...args); } finally { const go = queue.shift(); if (go) go(); else active--; }
+	};
+}

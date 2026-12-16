@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tabProgram } from "../src/loop/core.js";
+import { tabProgram } from "../src/loop/sessions.js";
 import { exitOf } from "./loop-fixture.js";
 
 const tool = join(import.meta.dir, "..");

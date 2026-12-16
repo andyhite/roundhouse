@@ -7,8 +7,9 @@
 // returns worktree(id), add(wt, commit), linkShared(wt, fresh), pristine(wt, sha) and drift(wt, sha).
 import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { KATA_SOURCE } from "../runtime/tool-root.js";
-import { commandOut, excludeFromGit, KATA_EXT, sameContent } from "./core.js";
+import { KATA_SOURCE, KATA_EXT } from "../runtime/tool-root.js";
+import { commandOut } from "../runtime/command.js";
+import { excludeFromGit, sameContent } from "../runtime/files.js";
 import { ownCopy, place, refreshCopy } from "../integrations/links.js";
 
 export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }) {

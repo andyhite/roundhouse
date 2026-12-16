@@ -4,7 +4,7 @@
 // notify, clock and its colours), announceMirror(id, key) (a source mirror is announced as its ticket being yours, once
 // with the loop's sync pass) and round. It returns checkWaiting, listWaiting and waiting() (the list last read).
 
-import { issueStatus, moveStatus, waitsOnYou } from "./core.js";
+import { issueStatus, moveStatus, waitsOnYou } from "../issues/status.js";
 
 export function makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round }) {
 	// ── waiting on you ──────────────────────────────────────────────────────────────────────────

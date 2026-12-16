@@ -6,14 +6,14 @@
 // code it started with until it is stopped. Bare `roundhouse` starts nothing: loops are started from the Roundhouse block.
 // Each command's work lives with its domain; this only picks the module and passes the process on.
 import { join } from "node:path";
-import { TOOL } from "../runtime/tool-root.js";
+import { TOOL, toolVersion } from "../runtime/tool-root.js";
 
 const cmd = process.argv[2];
 // next, status, history, checks, costs, tower, issue, waiting, reply, answer, unblock, plan, sync, task, approve, config, init, project, supervise, doctor, cleanup, evidence, push and --dry-run export main({ argv })
 // (they run in-process in the tests): their code is the exit code.
 const inProcess = { next: "../loop/next.js", status: "../status/status.js", history: "../status/status.js", checks: "../status/status.js", costs: "../status/costs.js", tower: "../tower/tower.js", issue: "../issues/issue.js", waiting: "../issues/reply.js", reply: "../issues/reply.js", answer: "../issues/answer.js", unblock: "../issues/unblock.js", plan: "../issues/plan.js", sync: "../issues/sources.js", task: "../loop/tasks.js", approve: "../publish/approve.js", config: "../config/config.js", init: "../projects/init.js", project: "../projects/project.js", supervise: "../projects/supervise.js", doctor: "../projects/doctor.js", cleanup: "../projects/cleanup.js", evidence: "../issues/evidence-prune.js", push: "../publish/push.js" }[cmd];
 // --dry-run belongs to the bare command: beside a subcommand it is a usage error (after -m it is a reply's text; cleanup has its own).
-if (cmd && cmd !== "cleanup" && !cmd.startsWith("-") && process.argv.slice(3).some((a, i, v) => a === "--dry-run" && v[i - 1] !== "-m")) { console.error(`roundhouse: --dry-run takes no command.\n${(await import("../loop/core.js")).usage}`); process.exit(2); }
+if (cmd && cmd !== "cleanup" && !cmd.startsWith("-") && process.argv.slice(3).some((a, i, v) => a === "--dry-run" && v[i - 1] !== "-m")) { console.error(`roundhouse: --dry-run takes no command.\n${(await import("./args.js")).usage}`); process.exit(2); }
 if (inProcess || process.argv.includes("--dry-run")) process.exit(await (await import(inProcess ?? "../loop/dry-run.js")).main({ argv: process.argv.slice(2) }));
 else if (cmd === "verify" || cmd === "merge") {
 	// startVerify and startMerge end this process themselves, with their exit code, once they are done (src/publish/verify.js, src/publish/merge.js).
@@ -23,7 +23,7 @@ else if (cmd === "verify" || cmd === "merge") {
 	process.on("exit", v.cleanup); // however the process ends, what it holds goes with it
 	await v.exited;
 } else {
-	const { helpText, paneless, parseArgs, toolVersion, usage } = await import("../loop/core.js");
+	const { helpText, paneless, parseArgs, usage } = await import("./args.js");
 	if (cmd === "help" || cmd === "--help" || cmd === "-h") { process.stdout.write(`${helpText(toolVersion(TOOL))}\n`, () => process.exit(0)); await new Promise(() => {}); } // exit once flushed: a pipe takes a long text in pieces
 	if (cmd === "--version") { const v = toolVersion(TOOL); if (v) console.log(v); else console.error(`roundhouse: no version in ${join(TOOL, "plugin.toml")}`); process.exit(v ? 0 : 1); }
 	// Anything not a flag that no branch above took is a typo, not a loop flag the loop should reject with bare usage.

@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pidAlive } from "../src/loop/core.js";
+import { pidAlive } from "../src/runtime/process.js";
 import { runCommand } from "../src/runtime/command.js";
 import { concurrent as test, exitOf, onCleanup, patient, until } from "./loop-fixture.js";
 

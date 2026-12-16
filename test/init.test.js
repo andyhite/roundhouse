@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../src/loop/core.js";
+import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../src/runtime/platform.js";
 import { main as doctorMain } from "../src/projects/doctor.js";
 import { main as initMain } from "../src/projects/init.js";
 import { writeCopy } from "../src/integrations/links.js";

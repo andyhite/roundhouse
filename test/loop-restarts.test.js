@@ -5,7 +5,7 @@ import { afterAll, describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { stepLines } from "../src/loop/core.js";
+import { stepLines } from "../src/loop/records.js";
 import { main as towerMain } from "../src/tower/tower.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "./loop-harness.js";
 import { feed, until } from "./loop-helpers.js";

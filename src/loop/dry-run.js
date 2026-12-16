@@ -17,8 +17,22 @@
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { budgetReason, readBudgets, claimState, commandOut, commands, gatewayModels, homeText, issueStatus, loadConfig, loadRecords, lockOwner, makeChecks, makeCounters, makeFill, judgeTypeOf, makeGateway, ownerAlive, parseArgs, pendingClears, presetRefusal, publishedWork, readJson, readOmpModels, releasedRow, resolvePresets, selectorListed, skipReason, submittedWork, TIERS, trunkRefusal, usage } from "./core.js";
-import { runCommand } from "../runtime/command.js";
+import { parseArgs, usage } from "../cli/args.js";
+import { loadConfig, judgeTypeOf, TIERS } from "../config/load.js";
+import { presetRefusal, readOmpModels, resolvePresets } from "../config/models.js";
+import { gatewayModels, makeGateway, selectorListed } from "../integrations/gateway.js";
+import { issueStatus, releasedRow } from "../issues/status.js";
+import { claimState, makeFill, skipReason } from "./admission.js";
+import { budgetReason, readBudgets } from "./budget.js";
+import { makeCounters, pendingClears } from "./counters.js";
+import { makeChecks } from "./main-check.js";
+import { loadRecords } from "./records.js";
+import { trunkRefusal } from "../projects/setup.js";
+import { publishedWork, submittedWork } from "../publish/published.js";
+import { readJson } from "../runtime/files.js";
+import { lockOwner, ownerAlive } from "../runtime/owner-lock.js";
+import { homeText } from "../runtime/platform.js";
+import { runCommand, commandOut, commands } from "../runtime/command.js";
 import { nextRun } from "./next.js";
 import { sourceState } from "../issues/sources.js";
 

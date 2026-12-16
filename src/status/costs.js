@@ -3,7 +3,8 @@
 // reported counts in `unknown`, never as $0, and the average is over the sessions whose cost is known. main(deps) (argv as
 // after `roundhouse`, so argv[0] is "costs") returns the exit code, so tests run it in-process.
 import { join } from "node:path";
-import { landedOf, modelShown } from "../loop/core.js";
+import { modelShown } from "../config/models.js";
+import { landedOf } from "../loop/records.js";
 import { runCommand } from "../runtime/command.js";
 import { history } from "./status.js";
 

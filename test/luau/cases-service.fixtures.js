@@ -9,7 +9,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportKeys, reportTasks } from "../../src/config/config.js";
-import { clearSteps, mergeConfig } from "../../src/loop/core.js";
+import { mergeConfig } from "../../src/config/load.js";
+import { clearSteps } from "../../src/loop/records.js";
 import { towerView } from "../../src/tower/tower-view.js";
 import { settingsView } from "../../src/config/settings.js";
 

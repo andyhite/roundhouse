@@ -10,7 +10,7 @@
 // refusal or a failed action, 2 usage).
 import { dirname } from "node:path";
 import { runCommand } from "../runtime/command.js";
-import { loadConfig } from "../loop/core.js";
+import { loadConfig } from "../config/load.js";
 import { listLeftovers } from "./leftovers.js";
 
 const usage = `usage: roundhouse cleanup [--dry-run] [--remote] [--json]

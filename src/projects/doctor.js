@@ -15,9 +15,20 @@
 // roundhouse folder it reports (this checkout's by default), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { KATA_SOURCE, PROMPTS, TOOL } from "../runtime/tool-root.js";
+import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT, toolVersion } from "../runtime/tool-root.js";
 import { runCommand } from "../runtime/command.js";
-import { CONFIG, KATA_EXT, MIN_OMP_MCP, TIERS, clearSteps, heldWithoutDetection, kataNotFound, loadRecords, lockLocation, makeChecks, makeCounters, missingProject, modelShown, noMain, ompAgentDir, ompWorktreeProblem, ownerAlive, platformFeatures, platformFindings, prFindings, readCi, readConfig, readJson, readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, judgeTypeOf, routeRoles, sameContent, samePath, stepLines, pidAlive, ternVersion, toolFindings, toolVersion, userConfigFile } from "../loop/core.js";
+import { CONFIG, TIERS, heldWithoutDetection, readConfig, judgeTypeOf, routeRoles, userConfigFile } from "../config/load.js";
+import { modelShown, readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels } from "../config/models.js";
+import { MIN_OMP_MCP, ompAgentDir, ompWorktreeProblem } from "../integrations/omp.js";
+import { makeCounters } from "../loop/counters.js";
+import { makeChecks } from "../loop/main-check.js";
+import { clearSteps, loadRecords, stepLines } from "../loop/records.js";
+import { kataNotFound, missingProject, noMain } from "./setup.js";
+import { prFindings, readCi } from "../publish/github.js";
+import { readJson, sameContent } from "../runtime/files.js";
+import { ownerAlive } from "../runtime/owner-lock.js";
+import { lockLocation, platformFeatures, platformFindings, samePath, ternVersion, toolFindings } from "../runtime/platform.js";
+import { pidAlive } from "../runtime/process.js";
 import { listLeftovers } from "./leftovers.js";
 import { sourceLine, sourceState } from "../issues/sources.js";
 import { ownCopies, ownCopy } from "../integrations/links.js";

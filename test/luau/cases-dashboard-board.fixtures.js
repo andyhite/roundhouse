@@ -8,7 +8,7 @@
 //   brd-wide:  alpha with the default board (every status a column) and 12 more columns of their own statuses, 40 cards
 //   brd-none:  alpha with doneDays 0 (no Done column) and no issues at all
 //   brd-cut:   alpha with 600 ready issues: past ISSUE_ROWS, so Ready's cards are cut and its count says so
-import { BOARD } from "../../src/loop/core.js";
+import { BOARD } from "../../src/config/load.js";
 import { issueTree, towerView } from "../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;

@@ -20,8 +20,15 @@
 //   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { runCommand } from "../runtime/command.js";
-import { answerWrites, bounded, commands, issueStatus, loggedSpend, lockOwner, loopRunning, normalizeShow, proposalsDir, questionOf, readJsonSafe, requestClear, setBudget, signalLoop, statusUnderHold, storedQuestion, waitsOnYou } from "../loop/core.js";
+import { runCommand, bounded, commands } from "../runtime/command.js";
+import { questionOf, storedQuestion } from "./questions.js";
+import { answerWrites, issueStatus, normalizeShow, statusUnderHold, waitsOnYou } from "./status.js";
+import { loggedSpend, setBudget } from "../loop/budget.js";
+import { requestClear } from "../loop/counters.js";
+import { loopRunning, signalLoop } from "../loop/signals.js";
+import { proposalsDir } from "../publish/guarded.js";
+import { readJsonSafe } from "../runtime/files.js";
+import { lockOwner } from "../runtime/owner-lock.js";
 import { previewPatch } from "../publish/patch.js";
 import { dropsChild } from "./sources.js";
 

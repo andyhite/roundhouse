@@ -36,7 +36,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { commitToMain, mainWorktree } from "../publish/approve.js";
 import { runCommand } from "../runtime/command.js";
-import { atomicWrite, BOARD, BOUNDS, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, ownerAlive, pidAlive, readJson, readJsonSafe, TIERS, USER_KEYS, userConfigFile } from "../loop/core.js";
+import { BOARD, BOUNDS, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, TIERS, USER_KEYS, userConfigFile } from "./load.js";
+import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.js";
+import { ownerAlive } from "../runtime/owner-lock.js";
+import { pidAlive } from "../runtime/process.js";
 import { settingsView } from "./settings.js";
 import { nextDue, taskRecord, taskWhen } from "../loop/tasks.js";
 

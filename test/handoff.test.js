@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import oneShot from "../omp/extensions/one-shot.js";
-import { GUARDED, parseHandoff } from "../src/loop/core.js";
+import { parseHandoff } from "../src/issues/handoff.js";
+import { GUARDED } from "../src/publish/guarded.js";
 import { git } from "./git.js";
 import { exitOf, isolatedEnv } from "./loop-fixture.js";
 

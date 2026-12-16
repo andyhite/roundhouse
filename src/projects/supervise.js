@@ -17,7 +17,10 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 import { runCommand } from "../runtime/command.js";
-import { atomicWrite, bookkeeping, lockOwner, ownerAlive, pathWithin, pidAlive, readJson, supervision } from "../loop/core.js";
+import { atomicWrite, readJson } from "../runtime/files.js";
+import { lockOwner, ownerAlive } from "../runtime/owner-lock.js";
+import { pathWithin } from "../runtime/platform.js";
+import { pidAlive } from "../runtime/process.js";
 
 const RETRY_MS = 60_000; // long enough for a busy index or a moving .git; a timeout alone retries forever (a live loop's git under load)
 const safe = (f) => { try { return readJson(f); } catch { return null; } };
@@ -65,4 +68,78 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 	const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message })).then((d) => bookkeeping(p, d, now))));
 	stdout(JSON.stringify({ now, projects: out }));
 	return 0;
+}
+
+// What the Tern plugin does about a project it keeps running (`roundhouse supervise`, src/projects/supervise.js).
+// p: what the plugin knows: own (the loop process it started still runs), exit ({ status, ms, stderr,
+// timedOut } of that process's end, or null: none ended since it last started one, or it can't know, after a
+// reload), since (epoch ms of its last launch, null when it hasn't launched one since Start) and backoff (the
+// delay its last restart waited), quick (how many exits in a row, up to that launch, were faster than startupMs and said
+// nothing; 0 after a healthy run or a Start), restart (the pid of the loop the block's Restart detached, until it's gone). repo:
+// what the project's state says: alive (a loop holds its lock: the plugin's or one started by hand) and pid (that
+// loop's), stopped ({ at } the loop wrote when it drained or detached) and startError ({ at, error, retryable? }, start-error.json).
+// Returns { act } and, by act:
+// - running: a loop runs; adopt it, never start another. starting: the plugin's process hasn't taken the lock yet.
+// - restarting: the loop a Restart detached still holds the lock (a detach first lets a claim in flight finish); wait.
+//   Once it's gone, the plugin's Restart has cleared since, so it's started at once, its stopped.json no stop.
+// - stopped: it drained, detached or exited 0 (asked to stop): drop it from the projects to keep running.
+// - failed: it failed at startup (start-error.json since the launch, or a nonzero exit in its first seconds
+//   that said why on stderr, or the quickExits-th in a row that said nothing: `save`, for start-error.json); stopped
+//   too, `error` shown, not retried. A start error marked retryable (a probe's timeout, connection error or provider
+//   5xx: it may pass on its own, as a network not up yet after a reboot does) is a start, with the crash backoff.
+// - start: launch after `delay` ms: at once when nothing was launched yet, else a crash or kill, backing off
+//   1 s doubling to 60 s, from 1 s again after a run of 60 s. `quick` (when above 0) is the plugin's count to keep.
+const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000, quickExits: 5 };
+
+export function supervision(p, repo) {
+	if (repo.alive) return p.restart != null && repo.pid === p.restart ? { act: "restarting" } : { act: "running" };
+	if (p.own) return { act: "starting" };
+	if (p.since == null) return { act: "start", delay: 0 };
+	const since = (f) => typeof f?.at === "number" && f.at >= p.since;
+	if (since(repo.stopped) || p.exit?.status === 0) return { act: "stopped" };
+	const backoff = () => Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2));
+	if (since(repo.startError)) return repo.startError.retryable === true ? { act: "start", delay: backoff() } : { act: "failed", error: repo.startError.error };
+	const said = (p.exit?.stderr ?? "").trim().split("\n").slice(-8).join("\n");
+	const fast = p.exit && !p.exit.timedOut && p.exit.ms < SUPERVISE.startupMs;
+	if (fast && said) return { act: "failed", error: said, save: true };
+	const quick = fast ? (p.quick ?? 0) + 1 : 0;
+	if (quick >= SUPERVISE.quickExits) return { act: "failed", error: `exited ${p.exit.status} after ${+(p.exit.ms / 1000).toFixed(1)} s with no output, ${quick} times in a row`, save: true };
+	const healthy = !p.exit || p.exit.timedOut || p.exit.ms >= SUPERVISE.healthyMs;
+	return { act: "start", delay: healthy ? SUPERVISE.minDelay : backoff(), ...(quick ? { quick } : {}) };
+}
+
+// What the plugin does with supervision's answer d (or a retry supervise gives itself) about p, which it asked with what it
+// keeps for the project (backoff, quick, due and retrying, on supervise's clock), at now. Returns d with:
+// - keep: all the plugin keeps for the project from now on, sent back in its next ask (an empty one forgets it all): due is
+//   when a start may launch (its first answer sets it), retrying the `now` of the first of an unbroken run of retries.
+// - set: the fields to set on the project's kv entry (false clears one), when any: run false for stopped and failed, since
+//   (with pid cleared) for a launch or the first round that finds a loop running before any launch, restart false once the
+//   loop a Restart detached is gone. A set the plugin can't write voids the rest of the answer: it asks again next round.
+// - wake: ms until a start falls due, with the first answer that sets its due, so a round comes then and not a backstop later.
+// - launch: true when the plugin launches d.args now (its due has come); warn: a line for its log (failed's, stopped's error).
+export function bookkeeping(p, d, now) {
+	const was = { backoff: p?.backoff ?? 0, quick: p?.quick ?? 0, due: p?.due ?? null, retrying: null };
+	const set = {}, out = { ...d };
+	if (p?.restart != null && d.act !== "restarting" && d.act !== "retry") set.restart = false;
+	let keep = was;
+	if (d.act === "retry") keep = { ...was, retrying: p?.retrying ?? now }; // git couldn't answer: everything stays as it was
+	else if (d.act === "stopped" || d.act === "failed") {
+		set.run = false;
+		keep = {};
+		if (d.error) out.warn = d.error;
+	} else if (d.act === "start") {
+		const due = was.due ?? now + d.delay;
+		if (was.due === null && d.delay > 0) out.wake = d.delay;
+		if (now >= due) {
+			Object.assign(set, { since: now, pid: false });
+			keep = { backoff: d.delay, quick: d.quick ?? 0, due: null, retrying: null };
+			out.launch = true;
+		} else keep = { ...was, due };
+	} else if (d.act !== "restarting") { // running, starting: a start no longer waits (restarting: the detached loop still runs)
+		keep = { ...was, due: null };
+		if (d.act === "running" && p?.since == null) set.since = now; // adopted before any launch: a stop from now on is a stop
+	}
+	out.keep = Object.fromEntries(Object.entries(keep).filter(([, v]) => v !== null));
+	if (Object.keys(set).length) out.set = set;
+	return out;
 }

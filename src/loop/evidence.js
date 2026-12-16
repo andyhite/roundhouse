@@ -15,7 +15,8 @@
 import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
-import { logRecords, parseHandoff } from "./core.js";
+import { parseHandoff } from "../issues/handoff.js";
+import { logRecords } from "./budget.js";
 
 export const META_KEY = "evidence.attachments";
 const NOT_CONFIGURED = "docbank_not_configured";

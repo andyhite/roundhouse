@@ -15,9 +15,13 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { runCommand } from "../runtime/command.js";
-import { ago, atomicWrite, commands, CONFIG, questionWrites, readConfig, readJson, statusUnderHold } from "../loop/core.js";
-import { fileLock } from "../publish/verify.js";
+import { runCommand, commands } from "../runtime/command.js";
+import { CONFIG, readConfig } from "../config/load.js";
+import { questionWrites } from "./questions.js";
+import { statusUnderHold } from "./status.js";
+import { atomicWrite, readJson } from "../runtime/files.js";
+import { ago } from "../runtime/time.js";
+import { fileLock } from "../runtime/file-lock.js";
 
 export const usage = "usage: roundhouse sync [--json]";
 const DEADLINE = 60_000;

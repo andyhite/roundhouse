@@ -19,7 +19,11 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSyn
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { runCommand } from "../src/runtime/command.js";
-import { LANDING_PROMPT, paneless, parseArgs, pidAlive, questionWrites, statusWrites } from "../src/loop/core.js";
+import { paneless, parseArgs } from "../src/cli/args.js";
+import { questionWrites } from "../src/issues/questions.js";
+import { statusWrites } from "../src/issues/status.js";
+import { LANDING_PROMPT } from "../src/loop/landings.js";
+import { pidAlive } from "../src/runtime/process.js";
 import { main as dryMain } from "../src/loop/dry-run.js";
 import { startLoop as start } from "../src/loop/loop.js";
 import { main as nextMain } from "../src/loop/next.js";

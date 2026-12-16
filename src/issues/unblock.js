@@ -11,8 +11,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOOL } from "../runtime/tool-root.js";
-import { runCommand } from "../runtime/command.js";
-import { commands, sessionPath, tabProgram } from "../loop/core.js";
+import { runCommand, commands } from "../runtime/command.js";
+import { sessionPath, tabProgram } from "../loop/sessions.js";
 import { main as replyMain } from "./reply.js";
 
 const tool = TOOL;
