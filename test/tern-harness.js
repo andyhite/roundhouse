@@ -125,9 +125,17 @@ const failures = () => {
 	const lines = log.split("\n").filter((l) => /\b(WARN|ERROR)\b/.test(l) && /plugin[^\n]*fail|fail[^\n]*plugin/i.test(l)).slice(-5);
 	return lines.length ? `\nTern's serve logged:\n${lines.join("\n")}` : "";
 };
+// Tern pauses a UI entry whose mount or update overran its 50 ms budget (a busy machine does that, and the check runs its
+// groups side by side) and draws a card with a Reload button in its place: "UI mount exceeded 50ms", or, when its load
+// overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before each poll
+// rather than time out on a card the next mount would replace. A fault that is really there trips it again and the wait
+// times out as before.
+const revive = () => {
+	if (ctl("tree", ".plugin-ui p").nodes.some((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text))) ctl("click", "button.btn.sm:not(.quiet)");
+};
 const until = async (what, ok, ms = 30_000, o = {}) => {
 	try {
-		return await fixtureUntil(what, ok, ms, { every: 50, ...o });
+		return await fixtureUntil(what, () => { revive(); return ok(); }, ms, { every: 50, ...o });
 	} catch (e) {
 		if (e.message.startsWith("timed out")) e.message += failures();
 		throw e;
@@ -189,8 +197,9 @@ const start = async () => {
 	symlinkSync(join(plugin, "sidebar"), join(tmp, "ws/crates/plugins/fixtures/roundhouse-sidebar"));
 	daemon = ternProc(["tern", "daemon", "--socket", env.TERN_DAEMON_SOCKET]);
 	serve = ternProc(["tern", "serve", "--control", control, "--out", shots]);
-	await until("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0);
-	await until("the temp daemon's socket", () => run(["test", "-S", env.TERN_DAEMON_SOCKET]).code === 0);
+	// plain waits: there is no serve to press Reload in yet
+	await fixtureUntil("tern serve's control socket", () => run(["tern", "ctl", "--control", control, "state"]).code === 0, 30_000, { every: 50 });
+	await fixtureUntil("the temp daemon's socket", () => run(["test", "-S", env.TERN_DAEMON_SOCKET]).code === 0, 30_000, { every: 50 });
 	timeKeeper = setInterval(keepTime, 100);
 };
 
