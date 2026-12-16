@@ -19,7 +19,7 @@ const tool = TOOL;
 const usage = "usage: roundhouse unblock <id>… | --all";
 
 // argv as after `roundhouse` (unblock <id>… | unblock --all); returns the exit code. Commands run through run, so tests run it
-// in-process (test/loop-harness.js); platform is the OS (process.platform's names), which picks how the tab gets its PATH.
+// in-process (test/support/loop-harness.js); platform is the OS (process.platform's names), which picks how the tab gets its PATH.
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }) {
 	const ids = argv.slice(1), all = ids.length === 1 && ids[0] === "--all";
 	if (!ids.length || (!all && ids.some((i) => i.startsWith("-")))) { stderr(usage); return 2; }

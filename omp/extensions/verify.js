@@ -28,7 +28,7 @@ const POLL = 250;
 
 export default function verify(pi) { tool(pi); }
 
-// bin and grace are seams for tests (test/verify-tool.test.js): a stand-in roundhouse and a short grace.
+// bin and grace are seams for tests (test/omp/extensions/verify.test.js): a stand-in roundhouse and a short grace.
 export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 	if (process.env.KATA_AUTHOR === "evaluator") return;
 	const z = pi.zod;

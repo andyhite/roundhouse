@@ -225,8 +225,8 @@ async function status(exec, json, env, alive) {
 }
 
 // roundhouse status | history | checks (argv as after `roundhouse`): returns the exit code; prints through stdout/stderr and runs
-// its commands in cwd with env through run, so tests run it in-process (test/loop-harness.js). alive(pid) is the
-// liveness verifyState counts holders and waiters by (test/verify-harness.js's verifies have no process of their own).
+// its commands in cwd with env through run, so tests run it in-process (test/support/loop-harness.js). alive(pid) is the
+// liveness verifyState counts holders and waiters by (test/support/verify-harness.js's verifies have no process of their own).
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, sleep = Bun.sleep, stdout = console.log, stderr = console.error }) {
 	const exec = (cmd) => run(cmd, { cwd, env });
 	const command = argv[0];

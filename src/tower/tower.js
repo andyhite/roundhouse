@@ -29,7 +29,7 @@ import { towerView } from "./tower-view.js";
 
 // argv as after `roundhouse` (tower …); returns the exit code, printing through stdout/stderr. Every command runs through
 // run with env, and `status --json` and `waiting` run in this process (their mains) on the same run, so tests run it
-// in-process (test/loop-harness.js). Time is now() (Date.now: snapshot times) and ROUNDHOUSE_NOW, as ever. --watch
+// in-process (test/support/loop-harness.js). Time is now() (Date.now: snapshot times) and ROUNDHOUSE_NOW, as ever. --watch
 // reads stdin and watches with watch (fs.watch's signature).
 export async function main(deps) {
 	const { argv, stdin = process.stdin, watch = fsWatch } = deps;

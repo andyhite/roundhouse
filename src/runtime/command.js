@@ -110,7 +110,7 @@ export function onExit(p, fn) {
 }
 
 // Bun (1.4.5, macOS) can also lose a child's exit outright: the child stays a zombie it never reaps, with no status,
-// and neither exit nor close comes nor do its pipes report closing (3 of 18 runs of test/verify.test.js six at a time).
+// and neither exit nor close comes nor do its pipes report closing (3 of 18 runs of test/src/publish/verify.test.js six at a time).
 // Returns a look to call every 250 ms while pid shows no status: every 2 s it asks ps whether pid is a zombie, and one
 // that is on two looks running (bun had 2 s to reap it) is reaped here with waitpid(2); the look then returns its
 // { code, signal } as an exit event gives them, else null. Windows has no zombies: there the look is always null.

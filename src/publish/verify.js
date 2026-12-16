@@ -65,7 +65,7 @@
 //
 // startVerify(deps) runs one verify in this process and returns its handle at once. Every effect goes through
 // deps, so tests run what verify decides (who is next in line, when a wait gives up, what a timeout does, what
-// may be reused) in-process with fakes and a fake clock (test/verify-harness.js); bin/roundhouse passes the real
+// may be reused) in-process with fakes and a fake clock (test/support/verify-harness.js); bin/roundhouse passes the real
 // ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (verify [--fresh] …); cwd: where it was started; env: its
 //   environment, which its commands get; run(cmd, opts): git, with runCommand's options and result;

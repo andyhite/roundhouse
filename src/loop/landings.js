@@ -170,7 +170,7 @@ export function makeLandings(file, now = Date.now) {
 
 // The one model request of a landing's check (omp -p, no tools, --output-schema LANDING_SCHEMA): the landed issue and
 // what it delivered, and each tied open issue with its acceptance entries. Its first words tell the fake omp in
-// test/loop-harness.js what it is.
+// test/support/loop-harness.js what it is.
 export const LANDING_PROMPT = "roundhouse landing check";
 
 // The answer's shape, the same for any number of dependents (their ids are checked by readLanding, not listed here), so

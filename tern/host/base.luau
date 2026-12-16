@@ -8,7 +8,7 @@
 -- Supervisor.pollNow, set by watcher.luau), each commented where it is read.
 local Base: any = {}
 
--- The tower watcher's periods (see "the tower watcher" in watcher.luau), scaled down by the tests (test/tern-harness.js) as
+-- The tower watcher's periods (see "the tower watcher" in watcher.luau), scaled down by the tests (test/integration/tern-harness.js) as
 -- the loop's are. Every BACKSTOP_MS the watcher gets its inputs again and answers, and every AGENTS_MS when the window's kv
 -- agents or asked changed (waiting is what they say); one silent for 3 BACKSTOP_MS is killed. One that exits starts again
 -- RESTART_MS later, the delay doubling up to RESTART_MAX_MS while each exits before a usable answer.

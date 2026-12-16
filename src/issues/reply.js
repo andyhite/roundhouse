@@ -35,7 +35,7 @@ import { dropsChild } from "./sources.js";
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
 // argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [-m <text>]); returns the exit code. Commands run in cwd through
-// run, so tests run it in-process (test/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's;
+// run, so tests run it in-process (test/support/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's;
 // platform and kill are how it wakes the running loop (signalLoop in src/loop/signals.js).
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) }) {
 	const [command, ...rest] = argv;

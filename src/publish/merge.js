@@ -69,7 +69,7 @@
 // or not), submitted or already published, 1 refused or failed, 2 usage, 130 a signal.
 //
 // startMerge(deps) runs one merge in this process and returns its handle at once, like startVerify: every effect goes
-// through deps, so tests run what merge decides on a fake git, lock, verify, push and clock (test/merge-harness.js);
+// through deps, so tests run what merge decides on a fake git, lock, verify, push and clock (test/support/merge-harness.js);
 // bin/roundhouse passes the real ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (merge <branch> --verified <sha>); cwd: where it was started; env: its
 //   environment, which git, kata, gh, verify and the push get; run(cmd, opts): git, kata and gh, with runCommand's options and

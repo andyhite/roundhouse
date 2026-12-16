@@ -49,7 +49,7 @@ async function tierLookup(route, { spawn, env }) {
 }
 
 // argv as after `roundhouse` (--dry-run [--slots N] [--json]); returns the exit code. Its commands run in cwd with env
-// through run, and it prints through stdout/stderr, so tests run it in-process (test/loop-harness.js).
+// through run, and it prints through stdout/stderr, so tests run it in-process (test/support/loop-harness.js).
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, stdout = console.log, stderr = console.error }) {
 	const args = parseArgs(argv);
 	if (args.error) { stderr(args.error); return 2; }

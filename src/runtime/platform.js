@@ -35,7 +35,7 @@ export const bunProblem = ({ version, path }) => Bun.semver.order(version, MIN_B
 	? { text: `bun ${version} at ${path} is older than ${MIN_BUN}, the oldest roundhouse runs on (older releases have a subprocess-wait bug).`, next: `Upgrade Bun to ${MIN_BUN} or newer (bun upgrade).` }
 	: null;
 
-// The oldest Tern the plugin runs on: the SDK its Luau cases pin (test/luau/run.js's SNAPSHOT_NAME), which named UI
+// The oldest Tern the plugin runs on: the SDK its Luau cases pin (test/tern/run.js's SNAPSHOT_NAME), which named UI
 // entries ([ui.<name>]) and the block's tab labels need. Doctor and init check it; Tern itself never compares versions.
 export const MIN_TERN = "0.9.55";
 

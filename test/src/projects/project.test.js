@@ -1,0 +1,245 @@
+// roundhouse project: the Add project picker's candidates, typed paths and Set up, against temp repos, a
+// temp HOME and TMPDIR, and the fake kata (fakeKata in test/support/fake-loop-kata.js), all in-process on test/support/repo-world.js; only the usage
+// refusals run bin/roundhouse, which they reach before any command.
+import { expect } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main, tempFolders } from "../../../src/projects/project.js";
+import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
+import { concurrent as test, exitOf } from "../../support/loop-fixture.js";
+
+function fixture() {
+	// /var/tmp, not /tmp: `project candidates` hides anything under /tmp (and TMPDIR, w.tmp) as a temp folder.
+	const w = repoWorld({ prefix: "roundhouse-project-", root: "/var/tmp" });
+	const code = join(w.base, "code");
+	mkdirSync(code);
+	// project({ VAR: … }, ...args) runs with those env overrides.
+	const project = async (...args) => {
+		const env = typeof args[0] === "object" ? args.shift() : {};
+		const p = await w.main(main, ["project", ...args], { cwd: w.base, env });
+		return { code: p.code, json: JSON.parse(p.out || "null") };
+	};
+	return { w, home: w.home, temp: w.tmp, code, repo: (dir) => w.repo(dir), project };
+}
+
+test("candidates: each kata project's main checkouts, not its worktrees, missing or temp folders; then running loops; listed ones left out", async () => {
+	const { home, code, temp, repo, project } = fixture();
+	const A = repo(join(code, "alpha")), alpha = A.dir, beta = repo(join(code, "beta")).dir, gamma = repo(join(code, "gamma")).dir;
+	A.worktree(join(alpha, ".worktrees/x"), "x");
+	const scratch = repo(join(temp, "scratch")).dir; // a temp checkout that still exists
+	const running = repo(join(code, "runner")).dir;
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({
+		alpha: [alpha, join(alpha, ".worktrees/x"), join(temp, "deleted-run/repo"), scratch, join(alpha, "sub-folder-gone")],
+		beta: [beta],
+		gamma: [gamma],
+	}));
+	let r = await project("candidates", "--listed", gamma, running, join(alpha, ".worktrees/x"));
+	expect(r.code).toBe(0);
+	expect(r.json.error).toBe(null);
+	expect(r.json.items).toEqual([
+		{ path: alpha, name: "alpha", group: "kata projects", detail: `alpha · ${alpha}` },
+		{ path: beta, name: "beta", group: "kata projects", detail: `beta · ${beta}` },
+		{ path: running, name: "runner", group: "Loops running", detail: running },
+	]);
+	// kata failing still offers the running loops, and says why kata's are missing
+	writeFileSync(join(home, "fake-kata-projects.json"), "{");
+	r = await project("candidates", running);
+	expect(r.json.items.map((i) => i.path)).toEqual([running]);
+	expect(r.json.error).toContain("JSON");
+});
+
+test("candidates skip the OS's temp folder: TMPDIR and /tmp on macOS and Linux, TEMP (else TMP) on Windows", async () => {
+	expect(tempFolders({ TMPDIR: "/t" }, "darwin")).toEqual(["/t", "/tmp"]);
+	expect(tempFolders({ TEMP: "C:\\Users\\me\\AppData\\Local\\Temp", TMP: "C:\\other", TMPDIR: "/t" }, "win32")).toEqual(["C:\\Users\\me\\AppData\\Local\\Temp"]);
+	expect(tempFolders({ TMP: "C:\\other", TMPDIR: "/t" }, "win32")).toEqual(["C:\\other"]);
+	const { home, code, temp, repo, w } = fixture();
+	const alpha = repo(join(code, "alpha")).dir, scratch = repo(join(temp, "scratch")).dir;
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ alpha: [alpha, scratch] }));
+	// told it runs on Windows: TEMP is the temp folder, TMPDIR means nothing
+	const on = async (platform, env) => (await w.main(main, ["project", "candidates"], { cwd: w.base, env, platform })).out;
+	expect(JSON.parse(await on("win32", { TEMP: temp, TMPDIR: code })).items.map((i) => i.path)).toEqual([alpha]);
+	expect(JSON.parse(await on("win32", { TEMP: code })).items.map((i) => i.path)).toEqual([scratch]);
+	expect(JSON.parse(await on("linux", { TMPDIR: temp, TEMP: code })).items.map((i) => i.path)).toEqual([alpha]);
+});
+
+test("candidates: a project whose kata projects show fails is named in error; the others are still offered", async () => {
+	const { w, home, code, repo, project } = fixture();
+	const alpha = repo(join(code, "alpha")).dir;
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ alpha: [alpha], broken: [], gone: [] }));
+	w.override((cmd) => cmd.join(" ") === "kata projects show broken --json" ? answer(1, "", "kata: project broken unavailable")
+		: cmd.join(" ") === "kata projects show gone --json" ? answer(124, "", "kata projects show timed out after 5000ms", { timedOut: true }) : undefined);
+	const r = await project("candidates");
+	expect(r.code).toBe(0);
+	expect(r.json.items.map((i) => i.path)).toEqual([alpha]);
+	expect(r.json.error).toBe("kata projects show broken failed: kata: project broken unavailable; kata projects show gone failed: kata projects show timed out after 5000ms");
+});
+
+test("candidates: a project kata knows only by its remote is the main checkout beside a known folder with that remote", async () => {
+	const { home, code, repo, project } = fixture();
+	const near = join(code, "near"), M = repo(join(code, "moved")), P = repo(join(code, "plotroom")), O = repo(join(code, "other"));
+	const moved = M.dir, plotroom = P.dir;
+	M.remote("origin", "git@github.com:o/Moved.git");
+	P.remote("upstream", "https://github.com/o/plotroom");
+	O.remote("origin", "https://github.com/o/unrelated.git");
+	P.worktree(join(code, "plotroom-wt"), "wt"); // beside it too, but a worktree
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({
+		moved: [near, "github.com/o/moved"], // its old folder is gone; its parent is still where to look
+		plotroom: ["github.com/o/plotroom"],
+		nowhere: ["github.com/o/nowhere"],
+	}));
+	const r = await project("candidates");
+	expect(r.json.error).toBe(null);
+	expect(r.json.items).toEqual([
+		{ path: moved, name: "moved", group: "kata projects", detail: `moved · ${moved}` },
+		{ path: plotroom, name: "plotroom", group: "kata projects", detail: `plotroom · ${plotroom}` },
+	]);
+});
+
+test("add: a typed path, ~ or a worktree names its repo's main checkout; anything else says why", async () => {
+	const { w, repo, project } = fixture();
+	const D = repo(join(w.home, "delta")), delta = D.dir;
+	D.worktree(join(delta, ".worktrees/y"), "y");
+	mkdirSync(join(delta, "src"));
+	for (const typed of [delta, " ~/delta ", join(delta, "src"), join(delta, ".worktrees/y")]) expect(await project("add", typed)).toMatchObject({ code: 0, json: { path: delta, name: "delta", warning: null } });
+	mkdirSync(join(w.base, "plain"));
+	const no = async (typed, why) => { const r = await project("add", typed); expect(r.code).toBe(1); expect(r.json.error).toContain(why); };
+	await no(join(w.base, "plain"), "isn't in a git repository");
+	await no(join(w.base, "nowhere"), "doesn't exist");
+	await no("delta", "full path");
+});
+
+test("add: binds a repo with no .kata.toml to its folder's name in its main checkout, creates a missing project .kata.toml names, keeps a known one", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-strict"), "");
+	const projects = () => JSON.parse(readFileSync(join(home, "fake-kata-projects.json"), "utf8"));
+	const R = repo(join(code, "Rho")), rho = R.dir;
+	R.worktree(join(rho, ".worktrees/y"), "y");
+	expect(await project("add", join(rho, ".worktrees/y"))).toEqual({ code: 0, json: { path: rho, name: "Rho", kata: "bound kata project rho: commit .kata.toml and .gitignore", warning: null } });
+	expect(Bun.TOML.parse(readFileSync(join(rho, ".kata.toml"), "utf8")).project.name).toBe("rho");
+	expect(existsSync(join(rho, ".worktrees/y/.kata.toml"))).toBe(false);
+	expect(projects().rho).toEqual([rho]);
+	// added again: bound, and kata has it, so nothing to do
+	expect(await project("add", rho)).toEqual({ code: 0, json: { path: rho, name: "Rho", kata: null, warning: null } });
+
+	const clone = repo(join(code, "clone")).dir;
+	writeFileSync(join(clone, ".kata.toml"), '[project]\nname = "upstream"\n');
+	expect(await project("add", clone)).toEqual({ code: 0, json: { path: clone, name: "clone", kata: "created kata project upstream", warning: null } });
+	expect(projects().upstream).toEqual([]);
+	expect(Bun.TOML.parse(readFileSync(join(clone, ".kata.toml"), "utf8")).project.name).toBe("upstream"); // its binding kept
+	expect(existsSync(join(clone, ".roundhouse.json"))).toBe(false); // kata only: the check is Set up's
+});
+
+test("add: a name another checkout uses, or kata init failing, still adds the repo, with a warning and nothing written", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ api: ["/elsewhere/api"] }));
+	const api = repo(join(code, "api")).dir;
+	let r = await project("add", api);
+	expect(r).toMatchObject({ code: 0, json: { path: api, name: "api", kata: null } });
+	expect(r.json.warning).toBe("kata already has a project named api, used by /elsewhere/api. Sharing a name shares one issue queue. Set up asks for another name.");
+	expect(existsSync(join(api, ".kata.toml"))).toBe(false);
+
+	const zeta = repo(join(code, "zeta")).dir;
+	writeFileSync(join(home, "fail-kata-init"), "");
+	r = await project("add", zeta);
+	expect(r).toMatchObject({ code: 0, json: { path: zeta, name: "zeta", kata: null, warning: "kata init failed: kata: init refused: no daemon" } });
+	expect(existsSync(join(zeta, ".kata.toml"))).toBe(false);
+});
+
+test("setup: runs roundhouse init with the check in the checkout and lists the files it wrote; init's failure is the error", async () => {
+	const { home, code, repo, project } = fixture();
+	const eps = repo(join(code, "epsilon")).dir;
+	let r = await project("setup", eps, "--check", "bun test");
+	expect(r.code).toBe(0);
+	expect(r.json.ok).toBe(true);
+	expect(r.json.wrote).toEqual([".kata.toml", ".roundhouse.json"]);
+	expect(r.json.output).toContain("wrote .roundhouse.json (check: bun test)");
+	expect(r.json.notes).toEqual(["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)"]);
+	expect(r.json.error).toBe(null);
+	expect(r.json.warnings).toEqual([]); // a clean setup: nothing wrong
+	expect(r.json.next).toEqual([expect.stringMatching(/^Commit \.kata\.toml/), expect.stringMatching(/^Make sure AGENTS\.md/), expect.stringMatching(/^File work as kata issues/), expect.stringContaining(`Add project (${eps})`)]);
+	expect(r.json.output).toContain(`4. Start the loop from Tern's Roundhouse block`); // the printed report is the same steps, numbered
+
+	const zeta = repo(join(code, "zeta")).dir;
+	writeFileSync(join(home, "fail-kata-init"), "");
+	r = await project("setup", zeta, "--check", "make check");
+	expect(r.code).toBe(1);
+	expect(r.json.ok).toBe(false);
+	expect(r.json.error).toContain("kata init failed: kata: init refused: no daemon");
+	expect(r.json.field).toBe(null); // not the name's fault: the block shows it in the section
+	expect(r.json.wrote).toEqual([]);
+	expect(existsSync(join(zeta, ".roundhouse.json"))).toBe(false);
+});
+
+test("setup: --project names the kata project; init's refusal of a name another checkout uses comes back with field project", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ api: ["/elsewhere/api"] }));
+	const api = repo(join(code, "api")).dir;
+	let r = await project("setup", api, "--check", "true");
+	expect(r.code).toBe(1);
+	expect(r.json).toMatchObject({ ok: false, field: "project", wrote: [] });
+	expect(r.json.error).toStartWith("kata already has a project named api, used by /elsewhere/api. Sharing a name shares one issue queue.");
+	r = await project("setup", api, "--check", "true", "--project", "api-two");
+	expect(r.json).toMatchObject({ ok: true, field: null, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
+	expect(Bun.TOML.parse(readFileSync(join(api, ".kata.toml"), "utf8")).project.name).toBe("api-two");
+});
+
+test("setup: with omp off PATH the answer lists a warning naming omp, apart from the next steps; a failed init lists neither", async () => {
+	const { w, home, code, repo, project } = fixture();
+	rmSync(join(w.bin, "omp"));
+	const mu = repo(join(code, "mu")).dir;
+	let r = await project("setup", mu, "--check", "bun test");
+	expect(r.code).toBe(0);
+	expect(r.json.warnings).toEqual(["Install omp, or put it on PATH."]);
+	expect(r.json.next).toHaveLength(4);
+	expect(r.json.output).toContain("1. Install omp, or put it on PATH.\n2. Commit .kata.toml");
+
+	const nu = repo(join(code, "nu")).dir;
+	writeFileSync(join(home, "fail-kata-init"), "");
+	r = await project("setup", nu, "--check", "bun test");
+	expect([r.json.warnings, r.json.next]).toEqual([[], []]);
+});
+
+test("setup: lists a tracked .gitignore init changes by its exact path, already dirty or not; an untouched dirty file isn't listed", async () => {
+	const { home, code, repo, project } = fixture();
+	writeFileSync(join(home, "kata-init-gitignore"), "");
+	const E = repo(join(code, "eta")), eta = E.dir;
+	writeFileSync(join(eta, ".gitignore"), "node_modules/\n");
+	E.commit();
+	expect((await project("setup", eta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+
+	const T = repo(join(code, "theta")), theta = T.dir;
+	writeFileSync(join(theta, ".gitignore"), "node_modules/\n");
+	writeFileSync(join(theta, "notes.md"), "a\n");
+	T.commit();
+	writeFileSync(join(theta, ".gitignore"), "node_modules/\ndist/\n"); // uncommitted edits before Set up
+	writeFileSync(join(theta, "notes.md"), "b\n");
+	expect((await project("setup", theta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+});
+
+test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, so a slow git isn't read as no checkout", async () => {
+	const { w, code, repo, project } = fixture();
+	const iota = repo(join(code, "iota")).dir;
+	// git status takes 1 s here: past the 10 s deadline scaled by 0.02 (200 ms), well within it unscaled or stretched.
+	w.override((cmd, opts) => cmd[1] === "status" && opts.timeout < 1000 ? answer(124, "", "git status timed out", { timedOut: true }) : undefined);
+	let r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "0.02" }, "setup", iota, "--check", "bun test");
+	expect(r.json.error).toBe(`${iota} isn't a git checkout.`);
+	r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "3" }, "setup", iota, "--check", "bun test");
+	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
+});
+
+// process: through bin/roundhouse, as the plugin calls it. Each refusal comes before any command runs.
+test("usage: setup without a check or with a blank one, a --project without a name, and an unknown subcommand, exit 2 with the usage", async () => {
+	const { w, code } = fixture();
+	const cli = async (...args) => {
+		const p = Bun.spawn([process.execPath, join(TOOL_DIR, "bin/roundhouse"), "project", ...args], { cwd: w.base, env: { HOME: w.home, PATH: w.bin }, stdout: "pipe", stderr: "pipe" });
+		const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+		return { code: await exitOf(p), out, err };
+	};
+	const setupUsage = { ok: false, error: "usage: roundhouse project setup <dir> --check <command> [--project <name>]" };
+	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "], ["setup", code, "--check", "true", "--project"], ["setup", code, "--check", "true", "--project", " "], ["setup", code, "--check", "true", "--nope", "x"]]) {
+		const r = await cli(...args);
+		expect([args, r.code, JSON.parse(r.out), r.err]).toEqual([args, 2, setupUsage, ""]);
+	}
+	const r = await cli("bogus");
+	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | setup <dir> --check <command> [--project <name>]\n"]);
+});

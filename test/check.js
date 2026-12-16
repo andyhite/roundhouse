@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-// The project's check (.roundhouse.json). A full check runs the Tern plugin's smoke test (test/tern-plugin-smoke.test.js,
-// the check's one real Tern: test/tern-harness.js) in a bun test process of its own (a real Tern shares the machine
-// badly with others in one worker pool), the Luau plugin cases (test/luau/run.js: tern/host/main.luau and tern/window/main.luau on a fake
+// The project's check (.roundhouse.json). A full check runs the Tern plugin's smoke test (test/integration/tern-plugin-smoke.test.js,
+// the check's one real Tern: test/integration/tern-harness.js) in a bun test process of its own (a real Tern shares the machine
+// badly with others in one worker pool), the Luau plugin cases (test/tern/run.js: tern/host/main.luau and tern/window/main.luau on a fake
 // Tern SDK, no Tern) as a group of their own, both beside one `bun test --parallel=N` of every other file: N workers,
 // min(4, half the cores), each file in one; any group failing fails the check, and each group's own run time prints
 // beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every bun test file serially in
@@ -12,7 +12,7 @@
 // label ([smoke], [luau], [workers]).
 // It takes no lock of its own: every check of this repo queues through `roundhouse verify` (sessions,
 // `roundhouse merge` and the loop's main check run it that way), so there is one queue. Tests without a
-// timeout get 60 s (see patient() in test/loop-fixture.js).
+// timeout get 60 s (see patient() in test/support/loop-fixture.js).
 import { existsSync } from "node:fs";
 import { availableParallelism, constants } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,8 +30,8 @@ if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(pa
 // A suite with just path exclusions and optional retries (the precheck) can use the same workers.
 const filters = args.filter((a) => !a.startsWith("--retry="));
 if (parallel > 1 && filters.length === 2 && filters[0] === "--path-ignore-patterns") args.unshift(`--parallel=${parallel}`);
-const smoke = { name: "the Tern smoke test", label: "smoke", args: [join(import.meta.dir, "tern-plugin-smoke.test.js")] };
-const luau = { name: "the Luau plugin cases", label: "luau", cmd: [process.execPath, join(import.meta.dir, "luau/run.js")] };
+const smoke = { name: "the Tern smoke test", label: "smoke", args: [join(import.meta.dir, "integration/tern-plugin-smoke.test.js")] };
+const luau = { name: "the Luau plugin cases", label: "luau", cmd: [process.execPath, join(import.meta.dir, "tern/run.js")] };
 const groups = args.length ? [{ name: "one bun test", args }] : parallel === 1 ? [{ name: "one bun test", label: "bun test", args }, luau] : [
 	smoke,
 	luau,
@@ -56,7 +56,7 @@ const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 // error bun printed above it (its message, and the expected and received values of a failed expect) so the closing
 // lines name both: a group that finishes early prints its failure summary far above the output's tail.
 // A runner's exit code (128 + n for signal n): on runner.exited, or, since under load bun sometimes never reports a
-// child's exit, once the runner shows a status (exitOf in test/loop-fixture.js; this file can't import the fixture, it
+// child's exit, once the runner shows a status (exitOf in test/support/loop-fixture.js; this file can't import the fixture, it
 // runs alone in check.test.js's scratch suites).
 const exitOf = (p) => new Promise((resolve) => {
 	const end = (code) => { clearInterval(watch); resolve(code); };

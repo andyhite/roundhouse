@@ -61,7 +61,7 @@ What Linux doesn't get, now that the Linux milestone has landed (`bun test/linux
 - **Keeping the display on.** `systemd-inhibit` can't, so `keepAwake` `display` and `system` both inhibit idle and sleep; `idle` inhibits idle alone.
 - **Keep-awake without systemd.** With no `systemd-inhibit` on PATH (a container, a non-systemd distribution) keep-awake is off; sessions still keep their own `power.sleepPrevention`.
 - **Screen-lock detection outside a local login session.** It reads systemd-logind's `LockedHint` for the loop's session. A loop with no login session (a headless machine, a service) has none, so `holdWhenLocked: true` refuses to start there; in a remote one (ssh) the hint never changes, so the state is unknown: no alert, and launches go on.
-- **The real-`caffeinate` test.** `test/cli.test.js`'s test of a real `caffeinate` held by a real loop is macOS-only and says so in its name; `systemd-inhibit`'s command and the loop's handling of it are covered with fakes on every OS.
+- **The real-`caffeinate` test.** `test/integration/cli.test.js`'s test of a real `caffeinate` held by a real loop is macOS-only and says so in its name; `systemd-inhibit`'s command and the loop's handling of it are covered with fakes on every OS.
 
 ## Unavailable on Windows
 
@@ -70,13 +70,13 @@ What Windows doesn't get:
 - **Keep-awake.** No loop-level inhibitor: `keepAwake` is only passed to each session's omp as `power.sleepPrevention`, so the machine stays awake only while a session's turn runs.
 - **Screen-lock detection.** Nothing reads it, so `holdWhenLocked` can't be on and a locked screen isn't alerted.
 - **Signals to a process.** Windows has no `SIGUSR1` or `SIGUSR2` and its `SIGTERM` ends a process without its handlers: `--stop`, `--stop --now` and reply wake-ups are files the loop reads once a second, and the launcher (`src/runtime/launch.js`) has no stop request to pass on to its omp.
-- **The tests of those features.** `test/cli.test.js`'s real-`caffeinate` test, `test/launch.test.js`'s SIGTERM test and `test/cli.test.js`'s `env` launch test (Windows' launcher has its own in `test/launch.test.js`) are skipped on Windows, each saying so in its name.
+- **The tests of those features.** `test/integration/cli.test.js`'s real-`caffeinate` test, `test/src/runtime/launch.test.js`'s SIGTERM test and `test/integration/cli.test.js`'s `env` launch test (Windows' launcher has its own in `test/src/runtime/launch.test.js`) are skipped on Windows, each saying so in its name.
 
 ## Still unverified on Windows
 
-- **The CI Windows job.** It runs on every push as `windows (experimental)`, but it is informational (`continue-on-error`): its result can't fail the workflow or the badge until Windows is supported. No run of it has been seen green yet: the fixture's fakes on Windows (`test/fake-exe.js` compiled and hard-linked as `kata.exe`, `tern.exe`, `omp.exe`, running their scripts through Git for Windows' `sh`) have never run there. The macOS and Linux jobs must pass.
+- **The CI Windows job.** It runs on every push as `windows (experimental)`, but it is informational (`continue-on-error`): its result can't fail the workflow or the badge until Windows is supported. No run of it has been seen green yet: the fixture's fakes on Windows (`test/support/fake-exe.js` compiled and hard-linked as `kata.exe`, `tern.exe`, `omp.exe`, running their scripts through Git for Windows' `sh`) have never run there. The macOS and Linux jobs must pass.
 - **Does Tern on Windows list a session's tab as an agent?** There the tab's program is bun running `src/runtime/launch.js`, with omp as its child, not omp itself. On macOS and Linux `env` execs omp, so the tab's program is omp, which Tern lists as an agent; the block's rows, Tern's banner and the needs-you count depend on that.
-- **The Tern plugin.** The smoke test (`test/tern-plugin-smoke.test.js`) and the Luau cases run only on macOS and Linux: there is no pinned `luau` build for Windows.
+- **The Tern plugin.** The smoke test (`test/integration/tern-plugin-smoke.test.js`) and the Luau cases run only on macOS and Linux: there is no pinned `luau` build for Windows.
 - **A real session.** No loop has yet run a real omp session against a real kata and Tern on Windows.
 
 ## Issues, in order

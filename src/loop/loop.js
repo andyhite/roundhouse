@@ -110,7 +110,7 @@ import { makeWorktrees } from "./worktrees.js";
 
 // ── the module ──────────────────────────────────────────────────────────────────────────────
 // startLoop(deps) runs a loop in this process and returns its handle at once. Every effect goes through deps,
-// so tests run the loop's decisions in-process with fakes and a fake clock (test/loop-harness.js); run as a script
+// so tests run the loop's decisions in-process with fakes and a fake clock (test/support/loop-harness.js); run as a script
 // (bin/roundhouse's child), the bottom of this file passes the real ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (run --session <name> [--slots N] …); cwd: where it was started;
 //   env: its environment, which every command it runs gets;
@@ -175,7 +175,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const ms = (n) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
 	// What tests wait on instead of sleeping, to show something didn't happen: with ROUNDHOUSE_ROUNDS set, each of the
 	// loop's rounds (an admission pass, a status read, the periodic checks) appends "<name>" to that file as it
-	// starts and "<name> done" as it ends (fx.rounds in test/loop-fixture.js).
+	// starts and "<name> done" as it ends (fx.rounds in test/support/loop-fixture.js).
 	const round = (name) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
 	const startHash = toolHash(tool); // before anything awaits: the code this loop runs, for the tower's update notice
 	// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
