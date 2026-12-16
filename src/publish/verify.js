@@ -8,7 +8,7 @@
 // call, which queues again. The slots are read from main's committed .roundhouse.json (HEAD's when main has none),
 // so a branch can't widen its own gate; a bad `checks` runs nothing.
 //
-// The slots live in verifyDir (src/loop/core.js): <git common dir>/roundhouse/verify in repo scope, $XDG_STATE_HOME
+// The slots live in verifyDir (src/publish/checks.js): <git common dir>/roundhouse/verify in repo scope, $XDG_STATE_HOME
 // (else ~/.local/state)/roundhouse/verify in machine scope, shared by every repo that says machine; a repo uses
 // slots 0..concurrent-1 there. Slot k is flock(2) on lock.<k>, taken by lockf(1) or flock(1) (fileLock) on a descriptor this
 // process keeps open and its command never inherits. A guard (a small sh, in a process group of its own)
@@ -27,7 +27,7 @@
 // while fewer live tickets are ahead of it than its slots have no live holder, so checks get them in the order
 // they asked (flock alone would let a newcomer, such as a holder's own next call, take one first; a dead waiter's
 // ticket is skipped, and so is one whose heartbeat, rewritten every 10 s while it waits, is over 60 s old, whatever
-// its reused pid says), except as follows (queueRank in src/loop/core.js). A waiting merge's check (--main, or --for
+// its reused pid says), except as follows (queueRank in src/publish/checks.js). A waiting merge's check (--main, or --for
 // "merge <branch>": roundhouse merge's) goes ahead of waiting session checks, merges among themselves in arrival order,
 // but only 3 merges may start ahead of a session check after it asked: then it takes its arrival place among the merges.
 // The loop's main check (--for "main check") goes after every waiting merge and session check, however each arrived, so with
@@ -40,7 +40,7 @@
 // and who holds its slots (another repo's named by its repo) on stderr (again when its place changes) and in
 // feed.jsonl; while it holds slot k, holder.<k>.json ({pid, guard, for, session, issue, repo, common, slot, since, cwd}).
 // status --json reports the live ones, the waits in line order with their positions, through verifyState in
-// src/loop/core.js, and the Roundhouse block shows them. The hold ends as the check exits: the holder file goes and the
+// src/publish/checks.js, and the Roundhouse block shows them. The hold ends as the check exits: the holder file goes and the
 // slot is released before the result is recorded. --for names it (default: the issue of $ROUNDHOUSE_SESSION,
 // else the checkout's folder). The wait is bounded: --timeout, else $ROUNDHOUSE_VERIFY_TIMEOUT, else max(1800, 1.5 × checks.timeout) s; giving
 // up runs nothing and exits 75 naming the holders. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a
@@ -53,7 +53,7 @@
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
 // <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting. Each recorded result prunes results/ to the newest KEEP (200) by mtime.
-// Every verify that took a ticket or reused a pass leaves one line in <git common dir>/roundhouse/times.jsonl (core.js
+// Every verify that took a ticket or reused a pass leaves one line in <git common dir>/roundhouse/times.jsonl (src/publish/check-times.js
 // timesFile: its kind, when it asked, its wait in line, its check's run time and outcome), which `roundhouse checks` reads.
 //
 // --pre (the generator's verify tool always passes it) runs HEAD's committed `precheck` instead, when it has one: the
@@ -225,7 +225,7 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	};
 	let before = await prepare();
 	if (pre) stderr(`roundhouse verify: precheck \`${cmd[2]}\`, not the check; the full check runs at merge.`);
-	// Its entry in times.jsonl (core.js timesFile), best effort: a lost line costs a figure, never the check.
+	// Its entry in times.jsonl (src/publish/check-times.js timesFile), best effort: a lost line costs a figure, never the check.
 	const kind = pre ? "precheck" : fromMain || /^merge /.test(label) ? "merge" : label === MAIN_CHECK ? "main" : "check";
 	const time = (at, wait, run, outcome) => { try { appendFeed(timesFile(common), { kind, at: new Date(at).toISOString(), wait, run, outcome }, TIMES_CAP); } catch {} };
 	if (reuse(before, readKey())) { time(clock.now(), null, null, "reused"); quit(0); }

@@ -14,7 +14,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 	// Each landing queued in landings.json (finalize's landing step, settlePublished's close) has the open issues tied to
 	// it (tiedTo) checked once against what it delivered: one omp -p request on the evaluator's model (omp's default when
 	// none is set) answers, per tied issue, holds, update (its new body or acceptance entries) or done (landingPrompt and
-	// readLanding in core.js), each with why; the whole answer is checked before anything is written, so an answer out of
+	// readLanding in src/loop/landings.js), each with why; the whole answer is checked before anything is written, so an answer out of
 	// shape fails the landing with no issue touched. An update is applied with kata edit and explained in one comment; holds changes nothing.
 	// An issue a session is generating or evaluating now isn't edited under it: the note goes to that session's inbox
 	// (tell) and onto the issue as a comment. A done issue is never closed: it asks you (blocked). An answer that

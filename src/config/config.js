@@ -4,7 +4,7 @@
 //   config.sources but per leaf: a leaf a replacing file leaves out reads default). The project scope (the default)
 //   needs a repo and reads its main checkout's .roundhouse.json, as status does; --user reads the user config alone.
 // roundhouse config set (--user | --project) <key> <json-value> and unset (--user | --project) <key>: dotted keys reach
-//   leaves. The candidate files are merged and validated as the loop does at startup (core mergeConfig) before
+//   leaves. The candidate files are merged and validated as the loop does at startup (mergeConfig in src/config/load.js) before
 //   anything is written; a refusal prints the loop's own message and changes nothing (exit 1).
 //   --user writes the user config through a temp file and a rename, key order kept, 2-space JSON.
 //   --project changes main's committed .roundhouse.json (verify, merge and the main check read that copy): one commit
@@ -12,13 +12,13 @@
 //   compare-and-swap; a main checkout with local changes to .roundhouse.json is refused. Not pushed: the next
 //   roundhouse merge pushes main. Unset of a project key falls back to the user value or the default; a project null
 //   is the built-in default, whatever the user config sets.
-//   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (core bashRefusal refuses
+//   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (bashRefusal in src/integrations/session-guard.js refuses
 //   them typed). Changes apply at the next loop start.
 // roundhouse config view [--json] [--names JSON] [<dir>...]: the block's settings page (settingsView, src/config/settings.js)
 //   for the user config and each dir's project, as JSON (--json changes nothing); a dir whose config can't be read is a
 //   disabled page saying why. With no dir, cwd's project when cwd is in one that is set up. --names is the block's
 //   display names ({ [dir]: name }, as tower's): a page is titled by its dir's, which its Name row holds.
-// A route.* leaf write that leaves the route incomplete (core routeProblem: every tier) is refused with the
+// A route.* leaf write that leaves the route incomplete (routeProblem in src/config/load.js: every tier) is refused with the
 //   one-step write's shape, since no leaf can be first.
 // set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
 // set --new <key> <value>: refused when the key is set already (for tasks.<name>, when a task or draft of that name exists).
@@ -93,7 +93,7 @@ export const SCHEMA = [
 	{ key: "mcpServers", label: "Allowed servers", type: "string[]|null", default: null, doc: "The only MCP servers generator and evaluator sessions and their subagents load (omp 19.4.3 or newer); not set: every server omp discovers. Limits MCP discovery, not what a session's shell can reach." },
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
-// A task's leaves (core tasksProblem), each row's key tasks.<name>.<leaf>. optional: a blank field unsets it.
+// A task's leaves (tasksProblem in src/config/load.js), each row's key tasks.<name>.<leaf>. optional: a blank field unsets it.
 export const TASK_SCHEMA = [
 	{ leaf: "every", label: "Every", type: "integer", ...BOUNDS.every, default: null, doc: "Seconds between runs, 60 or more (the trigger, or Daily at)." },
 	{ leaf: "at", label: "Daily at", type: "string", default: null, doc: 'Local time it runs once a day, "HH:MM" (the trigger, or Every).' },

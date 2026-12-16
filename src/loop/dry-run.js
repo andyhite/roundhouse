@@ -6,7 +6,7 @@
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
 // still wait for a running one. With a route, neither is each launch's model tier: that needs its judge; with judgeType systemone, each tier's selector is looked up in the gateway's model list. An issue for
 // review whose branch main already has, published by roundhouse merge, is skipped: the loop settles it without an
-// evaluator (core publishedWork); so is one whose branch head roundhouse merge submitted as a pull request (publish "pr"):
+// evaluator (publishedWork in src/publish/published.js); so is one whose branch head roundhouse merge submitted as a pull request (publish "pr"):
 // the loop moves it to approved. An approved issue is skipped with its pull request: the loop follows it, in no slot.
 // With no loop running, leftover run records count as the next loop's startup recovery will leave them
 // (src/loop/loop.js): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as

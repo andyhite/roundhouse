@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { makeGateway } from "../src/integrations/gateway.js";
 import { signalLoop } from "../src/loop/signals.js";
 import { findShell } from "../src/runtime/platform.js";
 import { withKata } from "./fake-loop-kata.js";
@@ -351,7 +352,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
 
 	// Windows: the variables Windows programs (bun, git, powershell) can't start without, and its user folders in the
-	// fixture's home, so roundhouse's %APPDATA% and %LOCALAPPDATA% defaults (src/loop/core.js) are the fixture's.
+	// fixture's home, so roundhouse's %APPDATA% and %LOCALAPPDATA% defaults (src/runtime/platform.js) are the fixture's.
 	const winEnv = windows ? {
 		...Object.fromEntries(["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP"].map((k) => [k, process.env[k]]).filter(([, v]) => v)),
 		USERPROFILE: join(dir, "home"), APPDATA: join(dir, "home", "AppData", "Roaming"), LOCALAPPDATA: join(dir, "home", "AppData", "Local"),
@@ -568,3 +569,28 @@ export async function cleanup(list = fixtures) {
 	}
 	if (failed.length) throw failed[0];
 }
+
+// A local SystemOne server behind test/fake-gateway.js: each request is kept; answer(req body) gives the response.
+// One at a time (each waits for the last one's stop()): several servers and gateway children at once in this process
+// left a judgment unanswered for 30 s, now and then, under load.
+let serving = Promise.resolve();
+export const serve = async (answer) => {
+	const turn = serving;
+	let done;
+	serving = new Promise((resolve) => { done = resolve; });
+	await turn;
+	const seen = [], dir = scratchDir("roundhouse-gateway-");
+	// on 127.0.0.1, which the gateway fetches: bound on 0.0.0.0, another process's 127.0.0.1 socket on the same port answers instead
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+		const body = await req.json();
+		seen.push({ path: new URL(req.url).pathname, body });
+		return answer(body);
+	} });
+	const spawned = [];
+	const spawn = (cmd, opts) => {
+		spawned.push(cmd);
+		return Bun.spawn([process.execPath, join(import.meta.dir, "fake-gateway.js")], { ...opts, env: { ...process.env, FAKE_DIR: dir, FAKE_SYSTEMONE: `http://127.0.0.1:${server.port}` } });
+	};
+	const gateway = makeGateway({ spawn, after: (fn) => setTimeout(fn, 10) });
+	return { gateway, seen, spawned, dir, url: `http://127.0.0.1:${server.port}`, stop: () => { gateway.close(); server.stop(true); done(); } };
+};

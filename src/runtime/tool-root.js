@@ -12,7 +12,7 @@ export const PROMPTS = "omp/prompts";
 export const KATA_SOURCE = "omp/extensions/kata.js";
 export const ONE_SHOT = "omp/extensions/one-shot.js";
 export const VERIFY_TOOL = "omp/extensions/verify.js";
-// What the loop runs, so what its digest (core toolHash) covers, recursively. The Tern plugin's files (plugin.toml,
+// What the loop runs, so what its digest (toolHash in src/runtime/tool-root.js) covers, recursively. The Tern plugin's files (plugin.toml,
 // host.luau and host/, window.luau, ui/, sidebar/) are left out: Tern reloads the plugin itself.
 export const TOOL_DIRS = ["bin", "src", "omp"];
 

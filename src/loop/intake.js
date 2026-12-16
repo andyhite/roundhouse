@@ -1,5 +1,5 @@
 // Intake (src/loop/loop.js): before each admission pass, every open issue with no work.status gets one (triage for a new
-// issue, core statusMigration), and every new open issue is marked intake.done once and admitted (triage → ready) or held (blocked). makeIntake(deps) is
+// issue, statusMigration in src/issues/status.js), and every new open issue is marked intake.done once and admitted (triage → ready) or held (blocked). makeIntake(deps) is
 // called once by the loop, which passes the state and effects it uses: config, human (whose kata actor the user is),
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
@@ -12,7 +12,7 @@ import { failure } from "../integrations/gateway.js";
 export function makeIntake({ config, human, gateway, judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }) {
 	// ── intake ──────────────────────────────────────────────────────────────────────────────────
 	// Before each admission pass, every open issue without intake.done goes through intake once (roundhouse next skips it
-	// until then; see intakeKind, intakeQuestions and intakeOutcome in core.js): with judgeType systemone, one SystemOne request
+	// until then; see intakeKind, intakeQuestions and intakeOutcome in src/loop/intake.js): with judgeType systemone, one SystemOne request
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
 	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held (blocked, waiting on you), unjudged.

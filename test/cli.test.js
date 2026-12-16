@@ -95,7 +95,7 @@ describe("graceful shutdown", () => {
 	}, 60_000);
 
 	// process: the real caffeinate a real loop starts, waiting on that loop's pid in the kernel's process table, gone once --stop drains the loop.
-	// Skipped where there is no /usr/bin/caffeinate: Linux's systemd-inhibit is covered by loop-config.test.js and core.test.js.
+	// Skipped where there is no /usr/bin/caffeinate: Linux's systemd-inhibit is covered by loop-config.test.js and platform.test.js.
 	test.skipIf(process.platform !== "darwin" || !existsSync("/usr/bin/caffeinate"))('keepAwake "idle" (macOS only, skipped elsewhere: needs the real /usr/bin/caffeinate): a real caffeinate -i -w <the loop\'s pid> runs while the loop does and is gone after --stop', async () => {
 		const fx = await fixture({ keepAwake: "idle" });
 		rmSync(join(fx.dir, "bin/caffeinate"));
@@ -269,7 +269,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 		expect(runs(fx)).toHaveLength(1);
 	}, 60_000);
 
-	// process: on Windows `roundhouse --stop --now` leaves its signal as a file (core signalLoop) and a real headless loop
+	// process: on Windows `roundhouse --stop --now` leaves its signal as a file (signalLoop in src/loop/signals.js) and a real headless loop
 	// under the real bin/roundhouse reads it and exits
 	test.skipIf(process.platform !== "win32")("--stop --now makes a real headless loop exit within 5 s (Windows only, skipped elsewhere: there --stop --now is a file the loop reads, not SIGUSR1)", async () => {
 		const fx = await fixture();
@@ -479,7 +479,7 @@ describe("updates", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(await update()).toBeNull();
-		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees"]) {
+		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees", "loop/tabs", "loop/runs", "loop/admission", "issues/status"]) {
 			const f = join(fx.tool, `src/${m}.js`), was = readFileSync(f, "utf8");
 			writeFileSync(f, `${was}\n// changed\n`);
 			expect([m, await update()]).toEqual([m, "installed; Restart runs it"]);

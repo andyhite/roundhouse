@@ -1,4 +1,4 @@
-// moveStatus, statusWrites and statusMigration (src/loop/core.js): each transition the loop makes is one conditional
+// moveStatus, statusWrites and statusMigration (src/issues/status.js): each transition the loop makes is one conditional
 // work.status write plus its companions, as the same actor; an expected status the issue doesn't show writes nothing.
 import { expect, test } from "bun:test";
 import { moveStatus, statusMigration } from "../src/issues/status.js";

@@ -1,10 +1,10 @@
 // roundhouse supervise (src/projects/supervise.js) in-process on test/repo-world.js: its exit codes (0 an answer for every project, 2 a bad
 // invocation), what it answers for each project and why (start, running, stopped, failed, retry), and that a loop that keeps exiting
 // within seconds with no output is restarted four times on the doubling delay, then answered `failed` with the text status --json shows.
-import { expect } from "bun:test";
+import { describe, expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../src/projects/supervise.js";
+import { main, supervision } from "../src/projects/supervise.js";
 import { answer, repoWorld } from "./repo-world.js";
 import { concurrent as test } from "./loop-fixture.js";
 
@@ -199,4 +199,61 @@ test("a retryable start error (a probe's timeout, connection error or 5xx) is st
 	expect(await ask(probe, true, 60_000)).toMatchObject({ act: "start", delay: 60_000 });
 	const config = ".roundhouse.json: check must be a command";
 	expect(await ask(config, false, 2_000)).toEqual({ dir: r.dir, ...gaveUp(config) });
+});
+
+describe("supervision", () => {
+	const repo = (more = {}) => ({ alive: false, stopped: null, startError: null, ...more });
+	const ran = (ms, more = {}) => ({ status: 1, ms, stderr: "", timedOut: false, ...more });
+	test("a running loop is adopted, the plugin's own or not, whatever ended; one still starting is waited for", () => {
+		expect(supervision({ own: false, since: null }, repo({ alive: true }))).toEqual({ act: "running" });
+		expect(supervision({ own: false, since: 5, exit: ran(1_000, { stderr: "Another loop is running" }) }, repo({ alive: true, startError: { at: 6, error: "x" } }))).toEqual({ act: "running" });
+		expect(supervision({ own: true, since: 5 }, repo())).toEqual({ act: "starting" });
+	});
+	test("Start launches at once; a drain, a detach or exit 0 since the launch is a stop", () => {
+		expect(supervision({ own: false, since: null }, repo({ stopped: { at: 9 } }))).toEqual({ act: "start", delay: 0 });
+		expect(supervision({ own: false, since: 5, exit: ran(90_000) }, repo({ stopped: { at: 6 } }))).toEqual({ act: "stopped" });
+		expect(supervision({ own: false, since: 5, exit: null }, repo({ stopped: { at: 6 } }))).toEqual({ act: "stopped" }); // after a reload
+		expect(supervision({ own: false, since: 5, exit: ran(90_000, { status: 0 }) }, repo())).toEqual({ act: "stopped" });
+	});
+	test("a Restart waits while the loop it detached holds the lock, then starts at once: the detach's stopped.json and exit 0 are no stop", () => {
+		const restart = { own: false, since: null, restart: 41 };
+		expect(supervision(restart, repo({ alive: true, pid: 41 }))).toEqual({ act: "restarting" });
+		expect(supervision({ ...restart, own: true }, repo({ alive: true, pid: 41 }))).toEqual({ act: "restarting" }); // the plugin's own loop, detaching
+		expect(supervision(restart, repo({ alive: true, pid: 42 }))).toEqual({ act: "running" }); // another loop took the lock: adopted
+		expect(supervision({ ...restart, own: true }, repo())).toEqual({ act: "starting" }); // gone, its exit not reported yet
+		expect(supervision({ ...restart, exit: ran(90_000, { status: 0 }) }, repo({ stopped: { at: 9 } }))).toEqual({ act: "start", delay: 0 });
+	});
+	test("a failed start since the launch, or a quick exit that said why, stops it with the error; an older one doesn't", () => {
+		expect(supervision({ own: false, since: 5, exit: ran(300_000) }, repo({ startError: { at: 6, error: "Model bad/x failed its startup probe" } }))).toEqual({ act: "failed", error: "Model bad/x failed its startup probe" });
+		expect(supervision({ own: false, since: 5, exit: ran(200, { status: 127, stderr: "env: bun: No such file or directory\n" }) }, repo({ startError: { at: 4, error: "old" } })))
+			.toEqual({ act: "failed", error: "env: bun: No such file or directory", save: true });
+		expect(supervision({ own: false, since: 5, exit: ran(200) }, repo({ startError: { at: 4, error: "old" } }))).toEqual({ act: "start", delay: 1_000, quick: 1 }); // killed, saying nothing
+		expect(supervision({ own: false, since: 5, exit: ran(30_000, { stderr: "boom" }) }, repo()).act).toBe("start"); // past its first seconds: a crash
+	});
+	test("a crash or kill starts it again, backing off 1 s doubling to 60 s, from 1 s after a healthy minute", () => {
+		const delay = (exit, backoff) => supervision({ own: false, since: 5, exit, backoff }, repo()).delay;
+		expect(delay(null, 8_000)).toBe(1_000); // it died while the plugin reloaded: nothing says it's failing fast
+		expect(delay(ran(70_000), 32_000)).toBe(1_000);
+		expect(delay(ran(20_000), 0)).toBe(1_000);
+		expect(delay(ran(20_000), 1_000)).toBe(2_000);
+		expect(delay(ran(20_000), 32_000)).toBe(60_000);
+		expect(delay(ran(20_000), 60_000)).toBe(60_000);
+		expect(delay(ran(5_000, { timedOut: true, stderr: "x" }), 60_000)).toBe(1_000); // its week ran out
+	});
+	test("four fast silent exits in a row start again, doubling the delay and counting; the fifth fails with its text, saved as the start error", () => {
+		const step = (quick, backoff, exit = ran(200)) => supervision({ own: false, since: 5, exit, backoff, quick }, repo());
+		expect(step(0, 0)).toEqual({ act: "start", delay: 1_000, quick: 1 });
+		expect(step(1, 1_000)).toEqual({ act: "start", delay: 2_000, quick: 2 });
+		expect(step(2, 2_000)).toEqual({ act: "start", delay: 4_000, quick: 3 });
+		expect(step(3, 4_000)).toEqual({ act: "start", delay: 8_000, quick: 4 });
+		expect(step(4, 8_000, ran(300, { status: 137 }))).toEqual({ act: "failed", error: "exited 137 after 0.3 s with no output, 5 times in a row", save: true });
+		expect(step(4, 8_000, ran(3_000)).error).toBe("exited 1 after 3 s with no output, 5 times in a row");
+	});
+	test("a run of 60 s or more, a timed-out week, or no exit (a reload) starts the count again; a fast exit that said why still fails at once", () => {
+		expect(supervision({ own: false, since: 5, exit: ran(60_000), backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 1_000 });
+		expect(supervision({ own: false, since: 5, exit: ran(30_000), backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 16_000 }); // past its first seconds: not fast
+		expect(supervision({ own: false, since: 5, exit: ran(200, { timedOut: true }), backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 1_000 });
+		expect(supervision({ own: false, since: 5, exit: null, backoff: 8_000, quick: 4 }, repo())).toEqual({ act: "start", delay: 1_000 });
+		expect(supervision({ own: false, since: 5, exit: ran(200, { stderr: "boom\n" }), quick: 0 }, repo())).toEqual({ act: "failed", error: "boom", save: true });
+	});
 });

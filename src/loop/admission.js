@@ -1,5 +1,12 @@
 // Admission: which issues the loop claims next, what holds one back, and what parallel work would collide.
 import { issueStatus, sourceWhy, waitsOnYou } from "../issues/status.js";
+import { budgetReason, readBudgets } from "./budget.js";
+import { applyClears } from "./counters.js";
+import { guardedFiles, guardedSpecs } from "../publish/guarded.js";
+import { publishedWork } from "../publish/published.js";
+import { lockProbe, lockState } from "../runtime/platform.js";
+import { localTime } from "../runtime/time.js";
+import { readReported, retryLabel, usageLimitOf } from "../status/reported.js";
 
 // The only way a session starts. d: { slots(), occupied(), busy() -> ids, draining(), stopping()?, gate() -> null | {only} | {block},
 //   nextIssue({exclude, only}) -> "role id" | "" (read-only: nothing is claimed),
@@ -113,4 +120,242 @@ export function claimState(shown, role, token) {
 	if (run !== (token ?? null)) return "other-run";
 	const owner = shown.issue.owner ?? null;
 	return owner && owner !== role ? "other-owner" : "ours";
+}
+
+// The loop's admission (src/loop/loop.js): what each fill (makeFill) may claim and launch. makeAdmission(deps) is called
+// once by the loop, which passes the state and effects it uses: config, env, platform, features (platformFeatures: the
+// screen-lock probe), statusDir, logFile, counters, checks, landings, running, models, presets, the route (routeFor,
+// pinned, routed, router) and judge; slots(), occupied() and ids() (the slots and the runs holding or held for them);
+// time; the commands (run, must, kataDo, escalate, showIssue, next) and the parts it calls (worktree, submittedHead,
+// adoptMerging, followPulls, checkLandings); the runs' reserve, unreserve and launch; the feed (say, clock and the
+// colours); draining(), checkPause(), windowWait() and stopping() (--stop --now asked). The clashes, the queue, the
+// launches held for a failing provider and the screen's lock state are its own. It returns fill, refreshQueue(seen),
+// releaseHolds, checkLock, lockNow, lockHeld(), queue(), clashes (the latest fill's waits, read-only to the loop but
+// cleared by it before each fill) and held() (the issues held for a failing provider).
+export function makeAdmission({ config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
+	slots, occupied, ids, time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
+	say, clock, red, yellow, green, blue, dim, bold, draining, checkPause, windowWait, stopping }) {
+	let lockHeld = false;
+	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
+	const toldSkip = new Map(); // id -> the admission failure the feed last reported for it, so one that repeats each pass is said once
+	// What the loop would pick next, in order (next --queue: the order its picks come in), after each fill, for
+	// board.json's queue and the block's Queue column. null until read, or when the last read failed (said once per run of failures).
+	// queueSeen: the admission's key (see admit) the last good read followed; the same key means kata has shown no change since.
+	let queue = null, queueFailed = false, queueSeen = null;
+	async function refreshQueue(seen) {
+		if (seen && seen === queueSeen && queue) return;
+		try {
+			queue = JSON.parse(await next("--queue"));
+			queueFailed = false;
+			queueSeen = seen;
+		} catch (e) {
+			if (!queueFailed) say(red(`${clock()}  queue: ${e.message}`));
+			queue = null;
+			queueFailed = true;
+		}
+	}
+	async function branchFiles(branch) {
+		if (!branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
+		return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
+	}
+	async function describe(id) {
+		const shown = await showIssue(id);
+		return { shown, files: await branchFiles(shown.issue.metadata?.["work.branch"]) };
+	}
+	async function clash(role, id) {
+		const generators = [...running.values()].filter((t) => t.role === "generator" && t.id !== id);
+		if (!generators.length) return null;
+		const mine = await describe(id);
+		for (const t of generators) {
+			const key = `${id} ${t.id}`, hit = clashCache.get(key);
+			if (hit && time.now() - hit.at < 10 * 60_000) { if (hit.clash) return hit.clash; continue; }
+			const theirs = await describe(t.id);
+			const linked = mine.shown.links.some((l) => [l.from.short_id, l.to.short_id].includes(t.id));
+			let score = null;
+			if (!linked && !mine.files.some((f) => theirs.files.includes(f))) {
+				const work = ({ shown, files }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
+				const a = await judge({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
+					overlap: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?",
+				});
+				score = a?.overlap ?? null;
+			}
+			const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, score });
+			const result = why ? { with: t.id, why, title: mine.shown.issue.title, withTitle: t.title ?? theirs.shown.issue.title } : null;
+			if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: time.now() }); // a fallback answer isn't kept: the model may answer next time
+			if (result) return result;
+		}
+		return null;
+	}
+	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
+	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
+	// code on main. It's finalized here instead: closed when every acceptance entry is, else held (blocked) naming
+	// the open ones. One whose branch head roundhouse merge submitted as a pull request goes to merging instead
+	// (followPulls). Returns whether it was settled (the claim then goes back through unreserve).
+	async function settlePublished(id) {
+		const shown = await showIssue(id);
+		const branch = shown.issue.metadata?.["work.branch"];
+		const pub = await publishedWork(statusDir, branch, run);
+		if (!pub) {
+			const sub = await submittedHead(branch);
+			if (!sub) return false;
+			await adoptMerging(id, shown, sub);
+			void followPulls();
+			return true;
+		}
+		const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
+		const { was } = pub;
+		if (open.length) {
+			const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
+			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or reply with what is missing: it goes back to the generator.`, { before: "rejected" });
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+		} else {
+			await kataDo(["close", id, "--done", "--commit", pub.sha, "-m", `roundhouse: ${was} and every acceptance entry is closed, so it's closed instead of launching another evaluator.`], "roundhouse");
+			if (landings.add(id, pub.sha)) void checkLandings();
+			say(`${clock()}  ${green("✓")} ${bold(id)}  ${was}: closed without another evaluator`);
+		}
+		return true;
+	}
+
+	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
+	// commands, context files, skills, MCP servers) and what its merge trusts (.roundhouse.json) must not be the
+	// generator's to write: a branch that changes them (GUARDED, any case), or leaves untracked or ignored files under
+	// them, gets no evaluator, only a human who reads them.
+	async function guardEvaluator(id) {
+		const branch = (await showIssue(id)).issue.metadata?.["work.branch"];
+		let wt;
+		try { wt = await worktree(id); } catch { return true; } // launch reports a worktree it can't open
+		const has = branch && !(await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code;
+		// The kata link worktree() just made is expected and ignored; any other path under .omp (one main tracks, edited here, too) is not.
+		const files = guardedFiles(
+			has ? await must(["git", "diff", "--name-only", `main...${branch}`, "--", ...guardedSpecs()]) : "",
+			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...guardedSpecs()], { cwd: wt }));
+		if (!files.length) return true;
+		const list = files.join(", ");
+		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand, or remove them from the branch; then reply and it goes back for review.`);
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
+		return false;
+	}
+	async function allowed(role, id) {
+		if (role === "evaluator" && (await settlePublished(id))) return false;
+		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
+		const over = budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id]);
+		if (over) {
+			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, reply with \`roundhouse reply ${id} --budget <usd>\` (more than it has spent), which raises the limit for this issue alone with no restart.`);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${over}: needs you`);
+			return false;
+		}
+		applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
+		const why = counters.blockedReason(role, id);
+		if (why && !counters.state.escalated[id]) {
+			await escalate(id, `roundhouse: ${why}, so it isn't launched again; read their comments, then reply with what to do next and it runs again.`);
+			counters.escalated(id);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
+			return false;
+		}
+		if (why) { // the hold came off some other way (kata itself, by hand): that's the answer
+			counters.clearIssue(id);
+			say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("its hold came off: its retry counters start again")}`);
+		}
+		return plan(role, id);
+	}
+	// The model a launch runs, known before the claim, so a launch onto a failing provider waits unclaimed (hold) and
+	// opens nothing. Returns the record's starting fields ({ model, tier, tierP }), or false while it's held.
+	async function plan(role, id) {
+		let p = { model: models[role] }; // unrouted; null: omp's own default
+		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no raise
+		else if (router && routed.includes(role)) {
+			const shown = await showIssue(id);
+			if (draining() || checkPause()) return false; // a judgment for a launch that won't happen is spend for nothing
+			// Each evaluation that sent the issue back, and each session of this role in a row that left it unchanged, raises the judged tier one step.
+			const raise = (counters.state.rounds[id] ?? 0) + (counters.state.noProgress[`${role} ${id}`] ?? 0);
+			const routing = await router(await routeState(role, shown, shown.issue.metadata?.["work.branch"]), raise);
+			if (routing) p = { model: routing.model, tier: routing.tier, tierP: routing.tierP };
+		}
+		const by = failingOn(p.model);
+		if (by) { hold({ id, model: p.model }, by); return false; }
+		return { ...p, preset: presets[role] }; // a route picks the model, never the preset
+	}
+	// A running session omp reports retrying (omp/extensions/one-shot.js: its provider rate-limits it or is down) or stopped at its
+	// provider's usage limit (waiting for the reset) holds every launch that would run the same selector (null: omp's
+	// default), since it would only fail the same way: holds maps selector -> { by: that session's issue, ids: issues held },
+	// kept out of the picks while the hold lasts. The feed says so once when it starts and once when that selector has no
+	// such session left (releaseHolds, from each admission and the watch); a usage limit's hold lasts until its session
+	// works again, which it does on its own once the limit resets (watch).
+	const holds = new Map();
+	const selector = (model) => model ?? "omp's default model";
+	const failingOn = (model) => [...running.values()].find((t) => {
+		if (t.state !== "running" || (t.model ?? null) !== (model ?? null)) return false;
+		const r = readReported(t.stateFile);
+		return r?.state === "retrying" || usageLimitOf(r) !== null;
+	}) ?? null;
+	function hold(rec, by) {
+		const key = rec.model ?? null;
+		if (!holds.has(key)) {
+			holds.set(key, { by: by.id, ids: new Set() });
+			const r = readReported(by.stateFile), limit = usageLimitOf(r);
+			say(yellow(`${clock()}  ⏸ launches on ${selector(key)} wait: ${by.id} ${limit !== null ? `hit its provider's usage limit, which resets at ${localTime(limit)}. They resume once it continues` : `is retrying ${retryLabel(r?.retry)}, so its provider is failing. They resume once it works again`}.`));
+		}
+		holds.get(key).ids.add(rec.id);
+	}
+	function releaseHolds() {
+		let released = false;
+		for (const [key, h] of holds) if (!failingOn(key)) {
+			holds.delete(key);
+			released = true;
+			say(green(`${clock()}  ▶ ${h.by} works again (or ended): launches on ${selector(key)} resume${h.ids.size ? ` (${[...h.ids].join(", ")})` : ""}`));
+		}
+		return released;
+	}
+	// What the routing judge sees: the issue, the evaluations that sent it back, and for an evaluator the branch's
+	// diff summary (from the main checkout: the branch is the same ref there). ponytail: body and diff are cut at fixed lengths; summarize them if long issues route badly.
+	async function routeState(role, shown, branch) {
+		const i = shown.issue;
+		const diff = role === "evaluator" && branch ? (await run(["git", "diff", "--stat", `main...${branch}`])).out.slice(0, 4000) : undefined;
+		return { role, title: i.title, body: String(i.body ?? "").slice(0, 8000), status: issueStatus(shown), labels: shown.labels.map((l) => l.label ?? l), priority: i.priority ?? null, rounds: counters.state.rounds[i.short_id] ?? 0, ...(diff !== undefined ? { diff } : {}) };
+	}
+	// config.holdWhenLocked: a locked screen admits nothing (fill's draining) until a fill sees it unlocked; running sessions are left alone.
+	// A lock probe that can't be read is unknown (null), never unlocked: the feed says so once, and once more when it reads again.
+	let lockReadable = true;
+	async function lockNow() {
+		const r = await run(lockProbe(platform, env)), state = lockState(platform, r);
+		if ((state !== null) !== lockReadable) {
+			lockReadable = state !== null;
+			say(lockReadable ? green(`${clock()}  The screen's lock state can be read again.`)
+				: yellow(`${clock()}  Can't read the screen's lock state (${features.screenLock.tool} ${r.code ? `exited ${r.code}` : "said nothing usable"}): ${config.holdWhenLocked ? "launching as if it were unlocked" : "no locked-screen alert"} until it can be read.`));
+		}
+		return state;
+	}
+	async function checkLock() {
+		if (!config.holdWhenLocked) return;
+		const state = await lockNow(), locked = state === "locked";
+		if (state === null && lockHeld) lockHeld = false; // the unreadable line said why it launches again
+		if (state === null || locked === lockHeld) return;
+		lockHeld = locked;
+		say(locked ? yellow(`${clock()}  ⏸ Held: screen locked. No new sessions until it's unlocked (holdWhenLocked).`) : green(`${clock()}  ▶ Screen unlocked: launching again`));
+	}
+	const fill = makeFill({
+		slots,
+		occupied,
+		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids]), ...landings.pending().flatMap((l) => l.tied ?? [])], // a tied issue waits for its landing's check, not to build on the old plan
+		draining: () => draining() || checkPause() || windowWait() || lockHeld, // paused, waiting for a Tern window or a locked screen (holdWhenLocked) admits nothing either
+		stopping, // --stop --now: no new pick; a claim in flight still launches
+		gate: () => checks.gate(),
+		nextIssue: ({ exclude, only }) => next(...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])),
+		reserve,
+		unreserve,
+		clash,
+		onClash(id, c) {
+			const key = `${id} ${c.with}`;
+			clashes.set(id, c);
+			if (!toldClash.has(key)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
+			toldClash.add(key);
+		},
+		allowed,
+		onSkip(id, e) {
+			if (toldSkip.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  admission failed, skipped for now: ${e.message}`));
+			toldSkip.set(id, e.message);
+		},
+		launch,
+	});
+	return { fill, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld: () => lockHeld, queue: () => queue, clashes, held: () => [...holds.values()].flatMap((h) => [...h.ids]) };
 }

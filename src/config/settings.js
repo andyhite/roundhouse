@@ -52,7 +52,7 @@ const SECTIONS = [
 	["notifications", "Notifications", (k) => k === "notify"],
 	["mcp", "MCP servers", (k) => k === "mcpServers"],
 ];
-// The leaves a route can't be without (core routeProblem), written together by Turn on routing.
+// The leaves a route can't be without (routeProblem in src/config/load.js), written together by Turn on routing.
 const ROUTE_NEEDS = /^route\.tiers\./;
 const RESTART = "Running loops read settings when they start";
 // Steppers whose unit is too small to step by one.
@@ -64,7 +64,7 @@ const writes = (page, key) => ({ set: ["config", "set", scope(page), "--text", k
 const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") || "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const hint = (k) => `${k.doc} (${k.key})`;
 const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
-// What an unset key falls back to past its schema default (core resolveModels): a role's model to the page's Default
+// What an unset key falls back to past its schema default (resolveModels in src/config/models.js): a role's model to the page's Default
 // model, and that to omp's own default role, @default.
 const fallback = (keys, k, inherited) => inherited
 	?? (/^model\.(generator|evaluator)$/.test(k.key) ? keys.find((x) => x.key === "model.default")?.value : null)

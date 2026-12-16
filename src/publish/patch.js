@@ -1,4 +1,4 @@
-// Reading a proposed patch (the handoff tool's proposal, src/loop/core.js proposalsDir) for display: its sha256, its files
+// Reading a proposed patch (the handoff tool's proposal, src/publish/guarded.js proposalsDir) for display: its sha256, its files
 //   with what happened to each, and a copy of its text bounded to PATCH_LIMIT. Pure: it reads nothing and changes nothing.
 //   roundhouse waiting bounds the diff it lists with previewPatch; towerView splits what it got into one section per
 //   file with patchSections, which the block draws as one diff each.

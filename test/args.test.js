@@ -1,0 +1,88 @@
+// cli/args.js: parseArgs, usage and the command-line docs.
+import { describe, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs, usage } from "../src/cli/args.js";
+import { concurrent as test } from "./loop-fixture.js";
+
+describe("args", () => {
+	// Each refusal is its own: a row refused for the wrong reason (say "unknown option" for a valid flag) fails.
+	const refused = (rows) => { for (const [bad, why] of rows) expect([bad, parseArgs(bad).error]).toEqual([bad, expect.stringContaining(why)]); };
+	test("slots, stop, help; junk is refused", () => {
+		expect(parseArgs([])).toMatchObject({ slots: 2, stop: false, help: false });
+		expect(parseArgs(["--slots", "3"]).slots).toBe(3);
+		expect(parseArgs(["--stop"]).stop).toBe(true);
+		expect(parseArgs(["--stop", "--now"])).toMatchObject({ stop: true, now: true });
+		expect(parseArgs(["--pause"]).pause).toBe(true);
+		expect(parseArgs(["--resume"]).resume).toBe(true);
+		refused([[["--now"], "--now goes with --stop."], [["--pause", "--resume"], "one control at a time"], [["--stop", "--pause"], "one control at a time"], [["--pause", "--slots", "2"], "one control at a time"], [["--json"], "--json goes with --dry-run."]]);
+		expect(parseArgs(["--dry-run", "--slots", "2"])).toMatchObject({ dryRun: true, slots: 2 });
+		expect(parseArgs(["--dry-run", "--json"])).toMatchObject({ dryRun: true, json: true });
+		expect(parseArgs(["--help"]).help).toBe(true);
+		refused([[["--slots", "0"], '--slots takes a whole number, 1 or more, not "0".'], [["--slots", "x"], '--slots takes a whole number, 1 or more, not "x".'], [["--slots"], "--slots takes a whole number, 1 or more.\n"], [["--nope"], 'unknown option "--nope".']]);
+		expect(parseArgs(["--model", "openai-codex/gpt-6-astra"]).model).toBe("openai-codex/gpt-6-astra");
+		expect(parseArgs(["--generator-model", "g", "--evaluator-model", "e", "--judge-model", "j"])).toMatchObject({ generatorModel: "g", evaluatorModel: "e", judgeModel: "j" });
+		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"])
+			refused([[[flag], `${flag} takes a model selector.\n`], [[flag, ""], `${flag} takes a model selector, not "".`], [[flag, " "], `${flag} takes a model selector, not " ".`], [[flag, "--slots"], `${flag} takes a model selector, not "--slots".`], [[flag, "-x"], `${flag} takes a model selector, not "-x".`]]);
+		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2 });
+		expect(parseArgs(["--slots", "2"]).session).toBeNull();
+		refused([
+			[["run"], "run needs --session <name>."],
+			[["run", "--session"], "--session takes a session name.\n"],
+			[["run", "--session", "--slots"], '--session takes a session name, not "--slots".'],
+			[["--session", "T"], "--session goes with run"],
+			[["run", "--session", "T", "--stop"], "run takes no --stop, --pause, --resume or --dry-run."],
+			[["run", "--session", "T", "--dry-run"], "run takes no --stop, --pause, --resume or --dry-run."],
+			[["--slots", "1", "run", "--session", "T"], "run comes first"],
+		]);
+		// every refusal still ends with the usage
+		expect(parseArgs(["--nope"]).error).toEndWith(usage);
+	});
+});
+
+describe("help text and the command-line docs", () => {
+	const doc = (name) => readFileSync(join(import.meta.dir, "../docs", name), "utf8");
+	const cli = doc("cli.md");
+	const files = doc("files.md");
+	// an entry: its "  roundhouse <form>" line and the deeper-indented lines that wrap it
+	const line = (form) => {
+		const all = usage.split("\n");
+		const at = all.findIndex((l) => l.startsWith(`  roundhouse ${form}`));
+		let end = at + 1;
+		while (end < all.length && all[end].startsWith("      ")) end++;
+		return all.slice(at, end).join("\n");
+	};
+	const row = (cmd) => cli.split("\n").find((l) => l.startsWith(`| \`roundhouse ${cmd}`));
+	test("usage lists each form's flags, the model flags' scope, three groups in order, and wraps every line at 100 columns", () => {
+		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(line("next")).toContain(flag);
+		expect(line("status")).toContain("--watch [--interval SECONDS]");
+		for (const flag of ["--watch", "--outage WHY", "--forget DIR"]) expect(line("tower")).toContain(flag);
+		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"]) expect(line("run")).toContain(flag);
+		expect(line("run")).toMatch(/only run takes them/);
+		expect(line("history")).toContain("--sent-back");
+		expect(line("config view")).toContain("config view [<dir>...]");
+		expect(line("config set")).toContain("--text");
+		const at = (s) => usage.indexOf(s);
+		expect(at("Everyday:")).toBeLessThan(at("Less often:"));
+		expect(at("Less often:")).toBeLessThan(at("Used by the plugin and sessions:"));
+		expect(at("roundhouse doctor")).toBeLessThan(at("roundhouse run "));
+		expect(Math.max(...usage.split("\n").map((l) => l.length))).toBeLessThanOrEqual(100);
+		expect(usage).toEndWith("Every command in full: docs/cli.md");
+		// wrapped lines all sit at one indent
+		const wrapped = usage.split("\n").filter((l) => l.startsWith(" ") && !l.startsWith("  roundhouse ")).map((l) => l.match(/^ */)[0].length);
+		expect(new Set(wrapped).size).toBe(1);
+	});
+	test("docs/cli.md's run, next and status rows name the same flags", () => {
+		for (const flag of ["--released <id>", "--queue", "--exclude <id>", "--only <id>"]) expect(row("next")).toContain(flag);
+		expect(row("status")).toContain("--watch [--interval SECONDS]");
+		for (const flag of ["--model <selector>", "--generator-model <selector>", "--evaluator-model <selector>", "--judge-model <selector>"]) expect(row("run")).toContain(flag);
+		expect(cli).toContain("--outage WHY");
+	});
+	test("the docs name every environment variable, state file and the absolute-only XDG rule", () => {
+		for (const name of ["ROUNDHOUSE_MANAGED", "ROUNDHOUSE_OMP", "ROUNDHOUSE_STATE", "ROUNDHOUSE_INBOX", "ROUNDHOUSE_NOW", "KATA_AUTHOR", "TERN_PLUGIN_DATA", "XDG_CONFIG_HOME"])
+			expect(cli).toMatch(new RegExp(`^\\| \`${name}\``, "m"));
+		expect(cli).toMatch(/`XDG_CONFIG_HOME`.*must be an absolute path/);
+		for (const file of ["loop.lock/", "runs/", "replied/", "stopped.json", "start-error.json", "checks.json", "counters.json", "proposals/<id>.json", "approvals.jsonl"])
+			expect(files).toMatch(new RegExp(`^\\| \`${file.replace(".", "\\.")}\``, "m"));
+	});
+});

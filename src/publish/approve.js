@@ -7,7 +7,7 @@
 //   main is checked out it is fast-forwarded there (git refuses if that would overwrite local changes), elsewhere the
 //   ref moves by compare-and-swap. A patch that doesn't apply to main changes nothing and names the file and hunk.
 //   Before anything else it reads the paths the patch itself touches (both sides of a rename) and refuses, changing
-//   nothing and keeping the proposal, unless every one is a guarded path (core GUARDED); those paths, not the
+//   nothing and keeping the proposal, unless every one is a guarded path (GUARDED in src/publish/guarded.js); those paths, not the
 //   proposal's files field, are what the commit message and the summary list.
 //   Not pushed: the next roundhouse merge pushes main.
 // roundhouse approve <id> --reject -m <why>: comments the reason on the issue, records the rejection and drops the proposal.
@@ -16,7 +16,7 @@
 // dropped is only what was shown.
 // roundhouse approve <id> --show: prints the stored patch whole, as the block's truncated preview offers; changes nothing.
 // Both are the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything (the bash
-// guard, core bashRefusal, refuses it typed). Not a sandbox: it catches honest mistakes.
+// guard, bashRefusal in src/integrations/session-guard.js, refuses it typed). Not a sandbox: it catches honest mistakes.
 // Each decision is appended to .git/roundhouse/approvals.jsonl: { at, id, decision: approved | rejected, by (kata
 // whoami), files, branch, commit (approved: main's new commit), now (approved), reason (rejected) }.
 // main(deps) as src/issues/reply.js's: argv as after `roundhouse`, commands through run, platform the OS (process.platform's

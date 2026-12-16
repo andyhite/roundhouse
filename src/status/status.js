@@ -1,7 +1,7 @@
 // roundhouse status [--json | --watch [--interval SECONDS]], roundhouse history and roundhouse checks: read-only views of a
 // project's loop state under <git common dir>/roundhouse, never writing it. status reports the loop (owner, paused, slots),
 // its runs, budget, verification slots, main check and check times; history prints the log's newest records (history()
-// below); checks prints the check times (times.jsonl, core.js checkTimes) per kind. The Tern block's polls reuse status and
+// below); checks prints the check times (times.jsonl, src/publish/check-times.js checkTimes) per kind. The Tern block's polls reuse status and
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -193,7 +193,7 @@ async function status(exec, json, env, alive) {
 		source: config.effective?.source ? sourceState(dir) : null,
 		// each configured task (src/loop/tasks.js): { name, every, at, last (its last run's record, null if none), next (ms) }
 		tasks: taskRows(config.effective?.tasks, dir, Number(env.ROUNDHOUSE_NOW) || Date.now()),
-		// roundhouse verify's recorded check times, per kind (core.js checkTimes): the block's Check column reads `full`
+		// roundhouse verify's recorded check times, per kind (src/publish/check-times.js checkTimes): the block's Check column reads `full`
 		times: checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };

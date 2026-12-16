@@ -2,7 +2,7 @@
 // and stayed idle, so the shell records its exit and the loop can finalize it before admitting more work.
 // A session omp is retrying (between auto_retry_start and auto_retry_end) isn't finished: omp ends the agent
 // run on each failed attempt and starts another after its backoff, which can outlast the idle pause. Nor is one the
-// provider's usage limit stopped, when `omp usage --json` says when the limit resets (core.js usageResetAt): it stays open,
+// provider's usage limit stopped, when `omp usage --json` says when the limit resets (src/status/reported.js usageResetAt): it stays open,
 // reporting state usage_limit with usageLimit { resetsAt, model, error }, until the loop's message (the inbox, below) starts
 // its next turn once the reset has passed. With no reset known it ends as any finished session does.
 // Writes {id, file} of this omp session to ROUNDHOUSE_OMP, so the loop logs its id and cost.
@@ -12,27 +12,27 @@
 // watch reads instead of the screen: { state: working | idle | retrying | usage_limit | waiting_approval | waiting_input, since
 // (when state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
 // only, first 200 chars), since } | null (the longest-running tool of the main agent), cost (USD, running
-// total of every assistant message of the main agent and its subagents: what core.js's ompUsage sums from the
+// total of every assistant message of the main agent and its subagents: what src/integrations/omp-usage.js's ompUsage sums from the
 // transcripts, kept here so status needn't re-read them), retry (while retrying: { attempt, maxAttempts, error (the
 // last failure), model (provider/id omp retries on) }, until the provider answers), usageLimit (while it waits for a usage limit
 // to reset: { resetsAt (ISO), model, error }, until its next turn starts), fallback (once omp switched
 // models on a failure: { from, to }, kept for the rest of the session) }. Times are ISO strings.
-// In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/loop/core.js decides):
+// In a managed session (ROUNDHOUSE_MANAGED=1) it holds the agent to the session prompt's rules (src/integrations/session-guard.js decides):
 // a bash command the role must not run (bashRefusal) is blocked before it runs, in subagents too, and the main session
 // can't end until its handoff tool call has succeeded in this process or its issue has a work.handoff that differs from
 // the one it started with (handoffRefusal), up to 3 refusals; a kata it can't read at the end lets it end, as the loop's
 // finalize already handles a missing handoff and a session must never be trapped. The
 // same guard registers the `handoff` tool, how a managed session records its outcome (handoffPlan decides what's written),
 // and how it proposes a change to the guarded files its branch may not make: the patch is saved under
-// .git/roundhouse/proposals/ (core proposalsDir), outside every branch, for the human to approve (src/publish/approve.js).
+// .git/roundhouse/proposals/ (proposalsDir in src/publish/guarded.js), outside every branch, for the human to approve (src/publish/approve.js).
 // Adds the issue, role, branch, acceptance criteria (read fresh from kata) and the handoff rule to every compaction summary
 // of a managed main session (ROUNDHOUSE_ISSUE, ROUNDHOUSE_MANAGED), so a long session keeps its contract.
-// Delivers what the loop writes to ROUNDHOUSE_INBOX (src/loop/core.js tell/readInbox) to the main agent, each line once, polled
+// Delivers what the loop writes to ROUNDHOUSE_INBOX (src/loop/inbox.js tell/readInbox) to the main agent, each line once, polled
 // every second: a steer while it works, a new turn while it's idle. No deliverAs: omp's explicit "steer" queues even when
 // idle, and a queued message would keep the idle shutdown below from ever ending the session. The offset read so far is
 // kept in <inbox>.offset, written before the lines are sent, so a relaunched omp of the same run (its tab reopened after a
 // Tern restart) delivers only what came after; finalize removes it with the inbox.
-// A person's answer to a live question (an inbox line {answer: {id, ask, text, until}}, core tellAnswer, `roundhouse answer`)
+// A person's answer to a live question (an inbox line {answer: {id, ask, text, until}}, tellAnswer in src/loop/inbox.js, `roundhouse answer`)
 // is delivered only if, when it is read, its deadline hasn't passed, this process hasn't delivered to that ask already, no
 // tool approval is pending in this omp (the main agent's or a subagent's), and the main agent's oldest running `ask` tool call is
 // that ask: then as a "steer" message, which omp takes as the answer (it closes the open ask without aborting the turn); never
@@ -56,7 +56,7 @@ import { makeSessionDetails } from "../../src/integrations/session-details.js";
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
 // arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
 // an omp that runs without ROUNDHOUSE_MANAGED, read back from the file the loop saved beside its run's --config overlay
-// (core runEnvFile), or null when the env is there or the overlay is no run's.
+// (runEnvFile in src/loop/sessions.js), or null when the env is there or the overlay is no run's.
 export function restoredEnv(argv, env) {
 	if (env.ROUNDHOUSE_MANAGED === "1") return null;
 	for (let i = argv.indexOf("--config"); i >= 0; i = argv.indexOf("--config", i + 1)) {
@@ -132,7 +132,7 @@ function guard(pi) {
 			const guarded = role === "generator" && head
 				? guardedFiles(await git("diff", "--name-only", `main...${branch}`, "--", ...guardedSpecs()) ?? "", await git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...guardedSpecs()) ?? "")
 				: [];
-			// A generator's commits main lacks, each message held to the commit shape (core commitProblems): subject,
+			// A generator's commits main lacks, each message held to the commit shape (commitProblems in src/issues/handoff.js): subject,
 			// whole message, and the Refs trailers as git itself parses them (the last paragraph only).
 			const log = role === "generator" && head ? await git("log", "--format=%h%x1d%s%x1d%B%x1d%(trailers:key=Refs,valueonly,separator=%x1f)%x1e", `main..${head}`) : null;
 			const commits = (log ?? "").split("\x1e").map((r) => r.replace(/^\n/, "")).filter(Boolean).map((r) => {
@@ -281,7 +281,7 @@ export default function oneShot(pi) {
 	};
 	pi.on("agent_end", (_event, ctx) => { if (ctx.agent?.kind !== "sub") pendingApprovals.clear(); pause(ctx); }); // no approval outlives the main agent's turn
 	// What `omp usage --json` says of the provider's limits is how an error stop is told to be a usage limit, and when it
-	// resets (core.js usageResetAt); no reset known, it's an ordinary stop and ends as it always did. Called for every
+	// resets (src/status/reported.js usageResetAt); no reset known, it's an ordinary stop and ends as it always did. Called for every
 	// error stop of the main agent, a failed attempt of omp's own retry included, one lookup at a time.
 	let rewrite = () => {};
 	pi.on("agent_end", async (event, ctx) => {

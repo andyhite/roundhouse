@@ -1,4 +1,4 @@
-// bun src/runtime/launch.js <env file> <program> [args…]: a session tab's program on Windows, which has no `env` (core tabProgram).
+// bun src/runtime/launch.js <env file> <program> [args…]: a session tab's program on Windows, which has no `env` (tabProgram in src/loop/sessions.js).
 // Sets the variables in <env file> (a JSON object of strings: a run's .env, or roundhouse unblock's) over its own
 // environment, runs <program> (found on that PATH) with args as its child on the same terminal, passes on a request to
 // stop (SIGINT, SIGTERM, SIGHUP, SIGBREAK where the OS has it) and exits with the child's status (128 + the signal's

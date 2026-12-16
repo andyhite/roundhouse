@@ -272,7 +272,7 @@ describe("drain and detach", () => {
 	}, 60_000);
 
 	// Windows (the platform the loop and its controls are told): no SIGUSR1, SIGUSR2 or catchable SIGTERM, so the controls
-	// reach the loop as a file it reads each second (core signalLoop); fx.kill records any signal they send.
+	// reach the loop as a file it reads each second (signalLoop in src/loop/signals.js); fx.kill records any signal they send.
 	const windows = async () => {
 		const fx = await fixture();
 		const kills = [];

@@ -2,7 +2,7 @@
 
 
 // The text of --help, in three groups. An entry is "  roundhouse <form>" and its description, both wrapped at HELP_WIDTH; wrapped
-// lines are indented one level deeper than the entry, so entries stay easy to find (test/core.test.js reads them back that way).
+// lines are indented one level deeper than the entry, so entries stay easy to find (test/args.test.js reads them back that way).
 const HELP_WIDTH = 100;
 
 const wrapHelp = (text, first, rest) => {

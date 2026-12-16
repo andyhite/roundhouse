@@ -321,7 +321,7 @@ describe("waiting and reply from another terminal", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
-	// Windows has no SIGUSR2: reply leaves the wake as a file the loop reads each second (core signalLoop). The fake kill
+	// Windows has no SIGUSR2: reply leaves the wake as a file the loop reads each second (signalLoop in src/loop/signals.js). The fake kill
 	// records any signal sent; the 60 s tick would also launch it, so a launch within 2 s of fake time is the wake's.
 	test("on Windows a reply wakes the running loop within 2 s with no signal sent, and it launches the issue again", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });

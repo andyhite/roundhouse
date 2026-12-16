@@ -32,7 +32,7 @@ const sha = (s) => createHash("sha256").update(s).digest("hex");
 export const ticketHash = (t) => sha(JSON.stringify([t.key, t.url, t.title, t.body]));
 export const mirrorTitle = (t) => `${t.key}: ${t.title}`;
 export const mirrorBody = (t) => `This issue mirrors ${t.url || t.key}; every roundhouse sync rewrites it, so edit the ticket in the tracker, not here.\n\n${t.body}`;
-// The question an unowned open child gets once its mirror's ticket left the filter (core questionWrites' shape).
+// The question an unowned open child gets once its mirror's ticket left the filter (questionWrites in src/issues/questions.js' shape).
 export const goneQuestion = (key) => ({
 	decision: `${key} left your tracker filter. Keep building this?`,
 	options: [{ answer: "Keep building", consequence: "the issue stays in the queue and is built as planned" }, { answer: "Drop it", consequence: "close the issue as wontfix" }],
@@ -189,7 +189,7 @@ function askedAlready(c, q) {
 // it is announced once). A failed pass is recorded and warned once, not again until a pass succeeds; it writes nothing
 // to kata (fetchTickets fails before the first write) and never stops the loop.
 //   source: config.source; root: the main checkout; env: the loop's; statusDir: .git/roundhouse; run: the loop's run;
-//   kata(args): one kata call as roundhouse, its stdout; flock: verify's fileLock; now(): ms; cleanups: the loop's exit
+//   kata(args): one kata call as roundhouse, its stdout; flock: fileLock (src/runtime/file-lock.js); now(): ms; cleanups: the loop's exit
 //   cleanups (a held lock is released there); say, clock, yellow, red: the feed; draining(), gone(); round(name).
 const CHANGED = { updated: "updated", held: "left the filter", closed: "closed", reopened: "reopened" };
 export function makeSourcePass({ source, root, env, statusDir, run, kata, flock, now, cleanups, announceMirror, say, clock, yellow, red, draining, gone, round }) {
@@ -228,7 +228,7 @@ export function makeSourcePass({ source, root, env, statusDir, run, kata, flock,
 	return { pass };
 }
 
-// flock(file): verify's fileLock (asked once: { code: 0, release } or 75 while another holds it); sleep(ms) between asks;
+// flock(file): fileLock (src/runtime/file-lock.js) (asked once: { code: 0, release } or 75 while another holds it); sleep(ms) between asks;
 // clock(): ms, the time recorded for the pass.
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, now, flock = fileLock, sleep = Bun.sleep, clock = Date.now }) {
 	const args = argv.slice(1);

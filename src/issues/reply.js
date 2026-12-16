@@ -1,19 +1,19 @@
 // What's waiting on you, and replying, from any terminal (the Roundhouse block calls them).
-// roundhouse waiting: the open issues waiting on you (work.attention needs-human or stuck, core waitsOnYou), and issues
-//   with a proposed change to approve (core proposalsDir), oldest first, as JSON: [{ id, title, why, question: { author,
+// roundhouse waiting: the open issues waiting on you (work.attention needs-human or stuck, waitsOnYou in src/issues/status.js), and issues
+//   with a proposed change to approve (proposalsDir in src/publish/guarded.js), oldest first, as JSON: [{ id, title, why, question: { author,
 //   at, body } | null, reason: { at, body } | null, ask, proposal? }], why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
-//   and reason roundhouse's newer comment beside it, a loop escalation's (core questionOf); ask, the question's structured
-//   form when it has one (work.question, core storedQuestion): { decision, options: [{ answer, consequence }],
+//   and reason roundhouse's newer comment beside it, a loop escalation's (questionOf in src/issues/questions.js); ask, the question's structured
+//   form when it has one (work.question, storedQuestion in src/issues/questions.js): { decision, options: [{ answer, consequence }],
 //   recommended, why, context }, else null; proposal, only when one is pending: { files, diff (its patch's first 1500 lines or 64 KiB, cut at a line), branch, by, at,
 //   commit (the handoff's), digest (the whole patch's sha256, null when the file holds no patch text), path (the stored file), bytes, lines (the whole
 //   patch's), truncated (diff is not all of it), stats: [{ path, from, status, binary, adds, dels }] for every file, src/publish/patch.js }; source,
 //   only on a tracker ticket's mirror (labels source, src/issues/sources.js): its source.key.
 // roundhouse reply <id> [--budget <usd>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
-//   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then answers it (core answerWrites):
+//   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then answers it (answerWrites in src/issues/status.js):
 //   a blocked issue goes back to work.status_before, and work.attention becomes ok. When your comment with this same text is
 //   already the newest (an earlier reply went out but the answer didn't) it posts nothing and only answers; its output says which. Before it
-//   answers it asks the loop to clear the issue's retry counters (core requestClear), then wakes a
-//   running loop (SIGUSR2; on Windows a file it reads, core signalLoop), which launches the issue again; with no loop running, the next one applies it. Outside the
+//   answers it asks the loop to clear the issue's retry counters (requestClear in src/loop/counters.js), then wakes a
+//   running loop (SIGUSR2; on Windows a file it reads, signalLoop in src/loop/signals.js), which launches the issue again; with no loop running, the next one applies it. Outside the
 //   project's repo it posts nothing; a failure after posting says the reply was posted. On a tracker ticket's mirror (label
 //   source, never built) it only posts and answers: no counters, no wake, no --budget (exit 2). On a child
 //   holding roundhouse sync's "left your tracker filter" question (src/issues/sources.js dropsChild), the reply "Drop it" closes it
@@ -36,7 +36,7 @@ const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs
 
 // argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [-m <text>]); returns the exit code. Commands run in cwd through
 // run, so tests run it in-process (test/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's;
-// platform and kill are how it wakes the running loop (core signalLoop).
+// platform and kill are how it wakes the running loop (signalLoop in src/loop/signals.js).
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) }) {
 	const [command, ...rest] = argv;
 	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [-m <text>]";

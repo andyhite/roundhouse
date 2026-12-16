@@ -141,7 +141,7 @@ async function ompWorktree(fx, git, argv) {
 }
 
 // The variables a tab's command sets and omp's own arguments: `env K=V … omp …`, or on Windows the launcher's
-// `<bun> <tool>/src/runtime/launch.js <env file> omp …` (core tabProgram), whose variables are that file's.
+// `<bun> <tool>/src/runtime/launch.js <env file> omp …` (tabProgram in src/loop/sessions.js), whose variables are that file's.
 function tabEnv(command) {
 	if (command[1]?.endsWith("src/runtime/launch.js")) return { vars: JSON.parse(readFileSync(command[2], "utf8")), argv: command.slice(4) };
 	const vars = {};
@@ -201,7 +201,7 @@ async function agent(fx, block, cwd, command) {
 		if (!open()) return;
 		if (answered) writeFileSync(join(dir, `omp-${id}.answer`), readFileSync(answer));
 		else {
-			// an ask-<id> holding a question's JSON (core questionProblems' shape) is left as the handoff tool leaves it,
+			// an ask-<id> holding a question's JSON (questionProblems in src/issues/questions.js' shape) is left as the handoff tool leaves it,
 			// stamped when the fake kata stamps every comment; any other text is a free-prose comment, as before. Either
 			// blocks the issue as this role, returning where its claim would release it.
 			const text = readFileSync(join(dir, `ask-${id}`), "utf8");
@@ -337,9 +337,9 @@ function ternEvents(fx, cmd) {
 }
 
 // `omp auth-gateway stdio` as test/fake-gateway.js answers it, in this process: a child with Bun.spawn's shape
-// (pid, stdin.write/flush, stdout and stderr streams, exited, kill) for core.js's makeGateway. Each answer is a
+// (pid, stdin.write/flush, stdout and stderr streams, exited, kill) for src/integrations/gateway.js's makeGateway. Each answer is a
 // command in flight (track), so no time passes on the clock while the judge is asked, as for the other fakes.
-// test/core.test.js holds it to the spawned fake: the same request script gets the same lines and exit code.
+// test/fake-gateway.test.js holds it to the spawned fake: the same request script gets the same lines and exit code.
 let gatewayPids = 4_000_000; // above any real pid: nothing signals them
 export function gateway(fx, env, track) {
 	const enc = new TextEncoder();

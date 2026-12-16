@@ -5,9 +5,9 @@
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
 // runs the project's check or lock or tern's daemon, and never fetches or pushes. Its outside
-// calls are read-only: git, `tern --version` (the Tern floor, MIN_TERN in src/loop/core.js; it reaches no daemon), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
-// and `omp config list --json` (readOmpModels in src/loop/core.js: model roles and presets, for the models findings; it never starts an
-// omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/loop/core.js: auth status, repo view, two GETs;
+// calls are read-only: git, `tern --version` (the Tern floor, MIN_TERN in src/runtime/platform.js; it reaches no daemon), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
+// and `omp config list --json` (readOmpModels in src/config/models.js: model roles and presets, for the models findings; it never starts an
+// omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/publish/github.js: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
@@ -307,7 +307,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (!sha) return;
 			let checks = {};
 			try { checks = readJson(join(dir, "checks.json"), {}) ?? {}; } catch { return; } // reported under state
-			const status = checks.results?.[sha]?.status ?? null; // the loop records ok | fail | unknown (core.js makeChecks)
+			const status = checks.results?.[sha]?.status ?? null; // the loop records ok | fail | unknown (src/loop/main-check.js makeChecks)
 			if (status === "fail") add("main check", "fail", `main ${sha.slice(0, 12)} fails its check${checks.repair ? `: the loop admits only repair issue ${checks.repair.issue} until it passes` : ""}.`, checks.repair ? `kata show ${checks.repair.issue}` : "Fix main's check on a branch and merge it.", { sha, status, repair: checks.repair ?? null });
 			else if (status === "ok") add("main check", "ok", `main ${sha.slice(0, 12)} passes its check`, null, { sha, status });
 			else if (status === "unknown") add("main check", "unknown", `main ${sha.slice(0, 12)}'s last check was inconclusive (interrupted or couldn't run); a running loop checks it again.`, null, { sha, status });

@@ -1,4 +1,4 @@
-// Waiting on you (src/loop/loop.js): the open issues whose work.attention is needs-human or stuck (core waitsOnYou), whatever their status, announced once as they come, and the questions a
+// Waiting on you (src/loop/loop.js): the open issues whose work.attention is needs-human or stuck (waitsOnYou in src/issues/status.js), whatever their status, announced once as they come, and the questions a
 // session's agent may decide itself sent back to it (triage). makeWaiting(deps) is called once by the loop, which passes
 // the state and effects it uses: human, judge (askModel's), the commands (kata, must, as, showIssue), the feed (say,
 // notify, clock and its colours), announceMirror(id, key) (a source mirror is announced as its ticket being yours, once

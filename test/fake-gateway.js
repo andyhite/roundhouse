@@ -1,4 +1,4 @@
-// The fixture's fake `omp auth-gateway stdio` (test/loop-fixture.js's omp runs it; test/core.test.js spawns it;
+// The fixture's fake `omp auth-gateway stdio` (test/loop-fixture.js's omp runs it; test/fake-gateway.test.js and test/loop-fixture.js's serve spawn it;
 // test/loop-harness.js runs fakeGateway in-process, so no bun has to start in time for the loop's 30 s request
 // timeout while other test processes start theirs): the real one's JSON lines, with SystemOne answered by the
 // tests' server at $FAKE_SYSTEMONE (the request's path and body forwarded as they came). In $FAKE_DIR:

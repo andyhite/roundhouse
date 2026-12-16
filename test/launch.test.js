@@ -1,4 +1,4 @@
-// src/runtime/launch.js, the tab program Windows sessions run (core tabProgram), run for real: a bun child under it, given its
+// src/runtime/launch.js, the tab program Windows sessions run (tabProgram in src/loop/sessions.js), run for real: a bun child under it, given its
 // variables by the launcher's env file. Its own temp folder, not test/loop-fixture.js's /tmp one, so it runs on Windows too.
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

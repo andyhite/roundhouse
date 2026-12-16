@@ -6,7 +6,7 @@ import { dirname, join, posix, resolve, win32 } from "node:path";
 
 // What the loop runs besides bun, and the lock tool: roundhouse merge (src/publish/merge.js), verify, init and the loop's startup
 // take their locks with lockf (BSD; macOS ships it) where it is on PATH, else flock (util-linux). Windows has neither:
-// there the lock is a byte-range lock held by powershell, which Windows ships (verify's fileLock). MIN_BUN is
+// there the lock is a byte-range lock held by powershell, which Windows ships (fileLock (src/runtime/file-lock.js)). MIN_BUN is
 // the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
 export const TOOLS = ["git", "kata", "tern", "omp"];
 

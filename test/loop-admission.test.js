@@ -1486,7 +1486,7 @@ test("an issue deleted while its session runs is blocked at once with one feed l
 	expect(await exited(fx, loop, "the loop to exit")).toBe(1); // g1's blocked record is left for you
 }, 60_000);
 
-// ── a session's tab program on each OS (core tabProgram) ─────────────────────────────────────
+// ── a session's tab program on each OS (tabProgram in src/loop/sessions.js) ─────────────────────────────────────
 describe("a session's tab program", () => {
 	const tool = join(import.meta.dir, "..");
 	for (const platform of ["darwin", "linux", "win32"])

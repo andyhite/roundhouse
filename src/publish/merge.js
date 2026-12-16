@@ -39,7 +39,7 @@
 // is published, and a real record is never replaced). After a publication's record, only the newest KEEP (200) records
 // by mtime stay, except failed or pending ones, kept until a push resolves them, and submitted ones (a pull request
 // still to follow).
-// The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) or flock(1) (verify's fileLock; on Windows a byte-range lock held by powershell) on a descriptor only this
+// The publish lock is flock(2) on <git common dir>/roundhouse-merge.lock, taken by lockf(1) or flock(1) (fileLock (src/runtime/file-lock.js); on Windows a byte-range lock held by powershell) on a descriptor only this
 // process keeps (the check and the push never inherit it), so the kernel frees it the moment this merge dies, however
 // it dies: no stale lock, nothing to remove by hand. The file holds the holder's line, which a waiting merge prints;
 // the holder empties it before letting the lock go, so a finished merge is never named.
@@ -60,7 +60,7 @@
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
-// with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (core GUARDED, any
+// with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (GUARDED in src/publish/guarded.js, any
 // case); a human's run has none of these checks and refuses only a change to .roundhouse.json (any case).
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
 // checks.timeout, 3000 with the default 1200: the holder's whole check, including its own wait for the verification slot). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
@@ -73,7 +73,7 @@
 // bin/roundhouse passes the real ones and wires the process's signals.
 //   argv: its arguments as after `roundhouse` (merge <branch> --verified <sha>); cwd: where it was started; env: its
 //   environment, which git, kata, gh, verify and the push get; run(cmd, opts): git, kata and gh, with runCommand's options and
-//   result; flock(file): verify's fileLock (asks once, without waiting: { code: 0, release } once it is ours, 75 while
+//   result; flock(file): fileLock (src/runtime/file-lock.js) (asks once, without waiting: { code: 0, release } once it is ours, 75 while
 //   another holds it); verify(argv, { cwd }): roundhouse verify's handle (startVerify: exited, signal, cleanup);
 //   push(cmd, { cwd, env, file }): { exited (a promise of { code, out }), kill(signal) (its process group) };
 //   clock: { now, setTimeout, clearTimeout }; pid: the pid its holder line, queue and temp files name; alive(pid):

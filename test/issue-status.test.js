@@ -1,6 +1,7 @@
-// issueStatus, statusUnderHold and releasedStatus (src/loop/core.js): an issue's one status from its work.status metadata.
-import { expect, test } from "bun:test";
-import { issueStatus, releasedStatus, statusUnderHold } from "../src/issues/status.js";
+// issueStatus, statusUnderHold and releasedStatus (src/issues/status.js): an issue's one status from its work.status metadata.
+import { describe, expect, test } from "bun:test";
+import { snapshot } from "../src/issues/handoff.js";
+import { issueStatus, normalizeShow, releasedStatus, statusUnderHold } from "../src/issues/status.js";
 
 const row = (meta = {}, { labels = [], status = "open" } = {}) => ({ short_id: "a1", status, labels, metadata: meta });
 const st = (s, more = {}) => row({ "intake.done": "done", "work.status": s, ...more });
@@ -55,4 +56,20 @@ test("kata show's shape: label objects beside the issue", () => {
 	expect(issueStatus(shown({ "work.status": "review" }, [], "closed"))).toBeNull();
 	expect(issueStatus(shown({ "work.status": "review" }, ["acceptance"]))).toBeNull();
 	expect(issueStatus({ issue: { status: "open", metadata: { "work.status": "reviewing" } } })).toBe("reviewing");
+});
+
+describe("kata show shape", () => {
+	// Real `kata show sghq --json` for a leaf issue: no children key at all.
+	const leaf = { comments: [], comments_truncated: false, issue: { short_id: "sghq", status: "open", title: "Leaf", metadata: { "work.branch": "b" } }, kata_api_version: 1, labels: [{ label: "x" }], links: [], parent: null, web_url: "u" };
+	test("absent or null collections normalize to empty; every consumer works", () => {
+		const n = normalizeShow(leaf);
+		expect(n.children).toEqual([]);
+		expect(normalizeShow({ issue: {}, children: null, links: null, comments: null, labels: null })).toMatchObject({ children: [], links: [], comments: [], labels: [] });
+		expect(snapshot(n, "h").children).toEqual({});
+		expect(() => n.children.map((c) => c.title)).not.toThrow();
+		expect(() => normalizeShow({})).toThrow("no issue");
+	});
+	test("children present are kept", () => {
+		expect(snapshot(normalizeShow({ ...leaf, children: [{ short_id: "c1", status: "closed" }] }), "h").children).toEqual({ c1: "closed" });
+	});
 });

@@ -1,7 +1,7 @@
 // What only a real Windows shows, run for real in the CI Windows job and skipped elsewhere (each name says so):
 // bin\roundhouse.cmd reached from cmd and PowerShell, doctor on a lock file Windows can't mark executable, and the
 // system's own symlinks, junctions and git, none faked. Its own temp folder, not test/loop-fixture.js's /tmp one. What the
-// code decides for Windows is tested everywhere with the platform passed in (test/core.test.js, test/doctor.test.js,
+// code decides for Windows is tested everywhere with the platform passed in (test/platform.test.js, test/doctor.test.js,
 // test/supervise.test.js, test/project.test.js, test/approve.test.js, test/init.test.js, test/loop-config.test.js).
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";

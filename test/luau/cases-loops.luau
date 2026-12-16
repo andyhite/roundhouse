@@ -3,7 +3,7 @@
 -- what it shows for towerView's and `roundhouse --dry-run --json`'s answers, and what the host does about a loop
 -- process's start and exit (supervise's answers, the process_exit event). The tower answers are real towerView output
 -- (test/luau/cases-loops.fixtures.js); supervise's and the dry run's answers are the case's (the CLI's own decisions are
--- core.test.js's supervision, loop-*.test.js's dry-run tests and cli.test.js's Restart).
+-- supervision.test.js's supervision, loop-*.test.js's dry-run tests and cli.test.js's Restart).
 local fake, FIXTURES = ...
 local eq, same, yes, has, lacks = fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 -- every case name starts with `loops: `, the filter that runs this file's cases alone
@@ -36,7 +36,7 @@ local function slotsOf(call: any, default: number): number
 end
 
 -- supervise's whole answer for a decision d (supervision()'s act, delay, quick, args, error) about ask p at now: what
--- bookkeeping() in src/loop/core.js adds (keep, set, wake, launch, warn), which supervise.test.js covers; the host applies it.
+-- bookkeeping() in src/projects/supervise.js adds (keep, set, wake, launch, warn), which supervise.test.js covers; the host applies it.
 local function book(p: any, d: any, now: number): any
 	local was = { backoff = p.backoff or 0, quick = p.quick or 0, due = p.due, retrying = nil :: number? }
 	local out, set = table.clone(d), {}
@@ -795,7 +795,7 @@ local SILENT = "exited 137 after 0.2 s with no output, 5 times in a row"
 
 case("a loop that exits at once and silent keeps its count across launches; the fifth is failed and the page shows the text, and Retry starts the count again", function(w)
 	local S, loop = started(w, "loops-stopped", nil, 3)
-	S.sup = function(p) -- supervision()'s rule for fast silent exits (core.test.js has it): the delay doubles, the count rides on the answer
+	S.sup = function(p) -- supervision()'s rule for fast silent exits (supervision.test.js has it): the delay doubles, the count rides on the answer
 		if p.own then
 			return { dir = p.dir, act = "running" }
 		elseif p.exit and p.quick >= 4 then

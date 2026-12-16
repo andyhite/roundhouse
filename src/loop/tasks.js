@@ -8,12 +8,12 @@
 // checked work reaches main. Refs it made are its own.
 // "worktree": true: the same folder is made fresh each run (as a session's: clone, shared) on branch
 // roundhouse/task-<name> from main, and the command may commit there. Exit 0 with nothing new passes (worktree and branch
-// removed); uncommitted or untracked files fail; commits that change a guarded path (core GUARDED) are refused; any other
+// removed); uncommitted or untracked files fail; commits that change a guarded path (GUARDED in src/publish/guarded.js) are refused; any other
 // commits are published by `roundhouse merge <branch> --verified <head>` (src/publish/merge.js: main's check under the publish
 // lock, then fast-forward and push; publish "pr": a pull request titled "Task <name>", ROUNDHOUSE_TASK telling merge).
 // A landing is appended to log.jsonl (role task, id task:<name>). A failed run keeps its worktree and branch until the
 // task's next run starts, which removes them.
-// One run at a time per task, loop or `roundhouse task run`: each takes tasks/<name>.lock (verify's fileLock) first.
+// One run at a time per task, loop or `roundhouse task run`: each takes tasks/<name>.lock (fileLock (src/runtime/file-lock.js)) first.
 // Each task's record is tasks/<name>.json in .git/roundhouse: { seen (when a loop first saw it), started, ended, ok,
 // skipped, code, reason, tail }, and while a run holds its lock running: { pid, since }. A task is due at the first
 // occurrence after its last run's start that isn't inside that

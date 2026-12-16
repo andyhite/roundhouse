@@ -166,7 +166,7 @@ decision("a ticket whose heartbeat stopped holds no place even while its pid liv
 });
 
 // The loop's main check (--for "main check"): after every waiting merge and session check, unless it has waited
-// MAIN_CHECK_PATIENCE (core.test.js) or main is recorded failing (checks.json has a repair).
+// MAIN_CHECK_PATIENCE (checks.test.js) or main is recorded failing (checks.json has a repair).
 const mainCheck = (w, r) => w.verify(r, "mc", { args: ["--for", "main check"] });
 
 decision("a main check that asked first runs after session checks that asked later; each is told the place the order gives", async () => {
@@ -976,7 +976,7 @@ for (const tool of LOCK_TOOLS.filter((n) => Bun.which(n)))
 	test(`with ${tool}: a lock another process holds is 75, and free once that process is SIGKILLed`, async () => {
 		const dir = scratchDir("roundhouse-lock-"), file = join(dir, "lock"), taken = join(dir, "taken");
 		const holder = Bun.spawn([process.execPath, "-e", `
-			const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/publish/verify.js"))});
+			const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/runtime/file-lock.js"))});
 			const r = await fileLock(${JSON.stringify(file)}, (n) => (n === ${JSON.stringify(tool)} ? Bun.which(n) : null));
 			require("node:fs").writeFileSync(${JSON.stringify(taken)}, String(r.code));
 			setInterval(() => {}, 60_000);`], { stdout: "ignore", stderr: "inherit" });
@@ -1292,7 +1292,7 @@ const pidsIn = (dir, names) => names.map((n) => Number(readFileSync(join(dir, n)
 onWindows("on Windows, for real: of two processes asking for one lock the second gets 75, and once the holder is killed outright the next asker gets it within 2 s (Windows only, skipped elsewhere: powershell's byte-range lock)", async () => {
 	const dir = scratchDir("roundhouse-lock-"), file = join(dir, "lock"), taken = join(dir, "taken");
 	const holder = Bun.spawn([process.execPath, "-e", `
-		const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/publish/verify.js"))});
+		const { fileLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/runtime/file-lock.js"))});
 		const r = await fileLock(${JSON.stringify(file)});
 		require("node:fs").writeFileSync(${JSON.stringify(taken)}, String(r.code));
 		setInterval(() => {}, 60_000);`], { stdout: "ignore", stderr: "inherit" });
