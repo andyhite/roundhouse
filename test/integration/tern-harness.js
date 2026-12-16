@@ -125,13 +125,17 @@ const failures = () => {
 	const lines = log.split("\n").filter((l) => /\b(WARN|ERROR)\b/.test(l) && /plugin[^\n]*fail|fail[^\n]*plugin/i.test(l)).slice(-5);
 	return lines.length ? `\nTern's serve logged:\n${lines.join("\n")}` : "";
 };
-// Tern pauses a UI entry whose mount or update overran its 50 ms budget (a busy machine does that, and the check runs its
-// groups side by side) and draws a card with a Reload button in its place: "UI mount exceeded 50ms", or, when its load
-// overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before each poll
-// rather than time out on a card the next mount would replace. A fault that is really there trips it again and the wait
-// times out as before.
+// Tern pauses a UI entry whose mount, update or event overran its 50 ms budget (a busy machine does that, and the check
+// runs its groups side by side) and draws a card with a Reload button in its place: "UI event exceeded 50ms", or, when
+// its load overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before
+// each poll rather than time out on a card the next mount would replace. A fault that is really there trips it again and
+// the wait times out as before.
+let revived = 0; // Reloads pressed so far
 const revive = () => {
-	if (ctl("tree", ".plugin-ui p").nodes.some((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text))) ctl("click", "button.btn.sm:not(.quiet)");
+	if (ctl("tree", ".plugin-ui p").nodes.some((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text))) {
+		ctl("click", "button.btn.sm:not(.quiet)");
+		revived++;
+	}
 };
 const until = async (what, ok, ms = 30_000, o = {}) => {
 	try {
@@ -140,6 +144,20 @@ const until = async (what, ok, ms = 30_000, o = {}) => {
 		if (e.message.startsWith("timed out")) e.message += failures();
 		throw e;
 	}
+};
+// A click (act: a selector, or a function that clicks), then until(what, ok). An event that overran is lost with the
+// pause, and Reload mounts the entry again as it was before it: so after each Reload the wait clicks again, as a person
+// would, once the click finds its target in the new mount.
+const clickUntil = async (act, what, ok, ms, o) => {
+	const click = typeof act === "function" ? act : () => ctl("click", act);
+	click();
+	let seen = revived, owed = false;
+	return until(what, () => {
+		if (revived !== seen) [seen, owed] = [revived, true];
+		if (ok()) return true;
+		if (owed) try { click(); owed = false; } catch {} // not drawn again yet: the next poll tries
+		return false;
+	}, ms, o);
 };
 // A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
 // whose block then opens beside it at half the width: so a failure closes the focused block (the failing test's, while
@@ -248,5 +266,5 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	board, classed, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, repo, run, running, setNav, setProjects, shot, start, stop, test, until, within,
+	board, classed, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, repo, run, running, setNav, setProjects, shot, start, stop, test, until, within,
 };

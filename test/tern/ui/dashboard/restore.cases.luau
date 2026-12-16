@@ -144,3 +144,18 @@ case("a reload keeps its page and doesn't replay the args it first opened with; 
 	eq(fresh.mount.node("shell/body/rail/%2Fr%2Falpha").attrs["aria-current"], "page", "a new block's args beat what was kept")
 	yes(fresh.mount.node("shell/body/page/tab/sessions/body/sheet/session"), "its session open")
 end)
+
+-- Tern mounts a block's UI entry again on its own (Reload on an entry paused for overrunning its budget, which a busy
+-- machine does): the new instance draws where the user went, not where the entry point first sent the block.
+case("a UI entry mounted again stays where the user went, not on the entry point's target", function(w)
+	scene(w)
+	local b = w.open(5, { "project", ALPHA })
+	w.flush()
+	eq(b.mount.node("shell/body/rail/%2Fr%2Falpha").attrs["aria-current"], "page", "alpha, by its args")
+	b.mount.click("shell/body/rail/%2Fr%2Fbeta")
+	b.remount()
+	eq(b.mount.node("shell/body/rail/%2Fr%2Fbeta").attrs["aria-current"], "page", "still beta")
+	b.mount.click("shell/body/rail/overview")
+	b.remount()
+	eq(b.mount.node("shell/body/rail/overview").attrs["aria-current"], "page", "still the Overview")
+end)

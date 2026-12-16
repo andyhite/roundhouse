@@ -9,7 +9,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { board, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -131,37 +131,30 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		if (!nodes(".rhs-line").some((n) => n.text.includes("Alpha at work"))) seen.push(`${width}: no session row on the Overview`);
 		shot(`dashboard-${width}-overview`);
 		// Stop asks in place; Cancel closes it, sending nothing
-		ctl("click", "[data-ui='dashboard'] .rhd-card .rhd-button[data-variant='danger']");
-		await until(`Stop's strip at the ${width} width`, () => nodes(".rhd-confirm .rhd-button").length === 3, 10_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-card .rhd-button[data-variant='danger']", `Stop's strip at the ${width} width`, () => nodes(".rhd-confirm .rhd-button").length === 3, 10_000, { why });
 		settle();
 		overflow(at("stop"), seen);
 		shot(`dashboard-${width}-stop`);
-		ctl("click", "[data-ui='dashboard'] .rhd-confirm .rhd-button");
-		await until("Cancel closed it", () => nodes(".rhd-confirm").length === 0, 10_000);
+		await clickUntil("[data-ui='dashboard'] .rhd-confirm .rhd-button", "Cancel closed it", () => nodes(".rhd-confirm").length === 0, 10_000);
 		expect(existsSync(join(alpha.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // nothing stopped
 		// the project's page, its Sessions tab, then a session's inspector (beside the cards, or in their place under Back)
-		ctl("click", "[data-ui='dashboard'] .rhd-card-top");
-		await until(`the project's page at the ${width} width`, () => nodes(".rhd-tab").length === 5, 10_000, { why });
-		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(1)");
+		await clickUntil("[data-ui='dashboard'] .rhd-card-top", `the project's page at the ${width} width`, () => nodes(".rhd-tab").length === 5, 10_000, { why });
 		// the inspector the first width left open is kept (selection and open sheet stay per project): narrow, it hides the cards, so Back first
-		await until(`its Sessions at the ${width} width`, () => nodes(".rhx-card").some((n) => n.text.includes("Alpha at work")) || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 20_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(1)", `its Sessions at the ${width} width`, () => nodes(".rhx-card").some((n) => n.text.includes("Alpha at work")) || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 20_000, { why });
 		settle();
 		overflow(at("sessions"), seen);
 		shot(`dashboard-${width}-sessions`);
-		ctl("click", "[data-ui='dashboard'] .rhx-group .rhx-card:first-child");
-		await until(`a session's inspector at the ${width} width`, () => nodes(".rhi-sheet .rhx-facts").length > 0, 10_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhx-group .rhx-card:first-child", `a session's inspector at the ${width} width`, () => nodes(".rhi-sheet .rhx-facts").length > 0, 10_000, { why });
 		settle();
 		overflow(at("inspector"), seen);
 		if ((nodes(".rhx-list").length === 1) !== wide) seen.push(`${width}: the cards ${wide ? "missing beside" : "drawn under"} the inspector`);
 		shot(`dashboard-${width}-session`);
 		// Needs you: the question's item with its reply field, then the proposal's (its diff), each beside the list or under Back
-		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
-		await until(`its Needs you at the ${width} width`, () => text(".rhd-tab-body").includes("Name the command"), 10_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(2)", `its Needs you at the ${width} width`, () => text(".rhd-tab-body").includes("Name the command"), 10_000, { why });
 		const row = (t) => nodes(".rhn-row").find((n) => n.text.includes(t));
 		const item = async (t, inItem) => {
 			await until(`${t} listed`, () => row(t) || (nodes(".rhn-item .rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhn-item .rhi-back"), false)), 10_000, { why });
-			press(row(t));
-			await until(`${t}'s item at the ${width} width`, () => text(".rhn-item").includes(inItem), 10_000, { why });
+			await clickUntil(() => press(row(t)), `${t}'s item at the ${width} width`, () => text(".rhn-item").includes(inItem), 10_000, { why });
 		};
 		await item("Name the command", "Should the new command");
 		await until("its reply field", () => nodes(".rhn-item .rhi-input").length >= 1, 10_000, { why });
@@ -173,27 +166,22 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		overflow(at("proposal"), seen);
 		shot(`dashboard-${width}-needs-proposal`);
 		// Issues, under Priority: the tree, then a sheet (beside the list, or in its place under Back)
-		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(3)");
-		await until(`its Issues at the ${width} width`, () => nodes(".rhi-head").length === 1 || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 10_000, { why });
-		ctl("click", "[data-ui='dashboard'] .rhi-seg-b:nth-child(2)");
-		await until(`the tree at the ${width} width`, () => nodes(".rhi-row").some((n) => n.text.includes("Rework the parser")), 20_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(3)", `its Issues at the ${width} width`, () => nodes(".rhi-head").length === 1 || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 10_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhi-seg-b:nth-child(2)", `the tree at the ${width} width`, () => nodes(".rhi-row").some((n) => n.text.includes("Rework the parser")), 20_000, { why });
 		settle();
 		overflow(at("issues"), seen);
 		shot(`dashboard-${width}-issues`);
-		press(nodes(".rhi-row").find((n) => n.text.includes("Split the lexer out")) ?? nodes(".rhi-row")[0]);
-		await until(`the sheet at the ${width} width`, () => nodes(".rhi-comment").some((n) => n.text.includes("Plan: move")), 30_000, { why });
+		await clickUntil(() => press(nodes(".rhi-row").find((n) => n.text.includes("Split the lexer out")) ?? nodes(".rhi-row")[0]), `the sheet at the ${width} width`, () => nodes(".rhi-comment").some((n) => n.text.includes("Plan: move")), 30_000, { why });
 		settle();
 		overflow(at("issue sheet"), seen);
 		if ((nodes(".rhi-list").length === 1) !== wide) seen.push(`${width}: the list ${wide ? "missing beside" : "drawn under"} the sheet`);
 		shot(`dashboard-${width}-issue`);
 		// Board: its columns (narrow, an open sheet hides them: Back brings them), then Feed
-		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(4)");
-		await until(`its Board at the ${width} width`, () => nodes(".rhb-col").length === 9 || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 10_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(4)", `its Board at the ${width} width`, () => nodes(".rhb-col").length === 9 || (nodes(".rhi-back").length && (ctl("click", "[data-ui='dashboard'] .rhi-back"), false)), 10_000, { why });
 		settle();
 		overflow(at("board"), seen);
 		shot(`dashboard-${width}-board`);
-		ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(5)");
-		await until(`its Feed at the ${width} width`, () => nodes(".rhfd-entry").length === 50 && nodes(".rhfd-canvas").length === 2, 20_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(5)", `its Feed at the ${width} width`, () => nodes(".rhfd-entry").length === 50 && nodes(".rhfd-canvas").length === 2, 20_000, { why });
 		settle();
 		overflow(at("feed"), seen);
 		shot(`dashboard-${width}-feed`);
@@ -219,12 +207,9 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 test("after the plugin reloads the block's pane mounts the dashboard again on the same page, with a typed draft back", async () => {
 	ctl("resize", ...DASH.ordinary);
 	await until("the Overview", () => where().startsWith("Overview") && nodes(".rhd-card-top").length === 1, 20_000, { why });
-	ctl("click", "[data-ui='dashboard'] .rhd-card-top");
-	await until("the project's page", () => nodes(".rhd-tab").length === 5, 10_000, { why });
-	ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
-	await until("Needs you", () => text(".rhd-tab-body").includes("Name the command"), 10_000, { why });
-	press(nodes(".rhn-row").find((n) => n.text.includes("Name the command")));
-	await until("the question's reply field", () => nodes(".rhn-item .rhi-input").length >= 1, 10_000, { why });
+	await clickUntil("[data-ui='dashboard'] .rhd-card-top", "the project's page", () => nodes(".rhd-tab").length === 5, 10_000, { why });
+	await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(2)", "Needs you", () => text(".rhd-tab-body").includes("Name the command"), 10_000, { why });
+	await clickUntil(() => press(nodes(".rhn-row").find((n) => n.text.includes("Name the command"))), "the question's reply field", () => nodes(".rhn-item .rhi-input").length >= 1, 10_000, { why });
 	ctl("click", "[data-ui='dashboard'] .rhn-item .rhi-input");
 	ctl("type", "Sync-then-pull");
 	settle();
