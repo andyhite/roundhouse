@@ -16,13 +16,13 @@ Bun scripts. No build step, no dependencies to install.
   and the overview are UI entries of the same package (`tern/ui/sidebar/`, `tern/ui/indicator/`; shared rows in `tern/ui/shared/`)
   that the window half mounts, drawing the summary the host sets in kv `summary`. Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower/tower.js`,
-  `towerView` in `src/tower/tower-view.js`) returns. The sidebar's Luau cases are `test/luau/cases-sidebar.luau`, which run in
+  `towerView` in `src/tower/tower-view.js`) returns. The sidebar's Luau cases are `test/tern/ui/sidebar/sidebar.cases.luau`, which run in
   roundhouse's own world.
 
 ## Check
 
-`bun test/check.js` (the full check: the Tern smoke test, `test/tern-plugin-smoke.test.js`, in a `bun test` of its own with
-the check's one Tern (one `tern daemon`, one `tern serve`), and the Luau plugin cases (`test/luau/run.js`, no Tern) as a group of
+`bun test/check.js` (the full check: the Tern smoke test, `test/integration/tern-plugin-smoke.test.js`, in a `bun test` of its own with
+the check's one Tern (one `tern daemon`, one `tern serve`), and the Luau plugin cases (`test/tern/run.js`, no Tern) as a group of
 their own, all at once beside one `--parallel` run of the other files, so its run time is the slowest group's;
 `ROUNDHOUSE_TEST_PARALLEL=1` runs every `bun test` file serially in one `bun test`, beside the Luau cases). Its closing `check:`
 lines give each group's own run time (the smoke test's, the Luau cases', the other files'), a failed group's with its failing
@@ -35,9 +35,9 @@ under load or when queued), with a failed test tried once more, because under lo
 and the test waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its
 own) and hands off on a pass; the full check (`bun test/check.js`, the smoke test included) runs at merge. A change to
 `tern/ui/**/*.css`, `plugin.toml` or the layout of the dashboard (`tern/ui/dashboard/*.luau`: its rails, rows, buttons, sheets and confirm
-strips) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about a minute); any
+strips) MUST still run the smoke test itself before handoff (`bun test/check.js test/integration/tern-plugin-smoke.test.js`, about a minute); any
 other change to the plugin (`tern/host/`, `tern/window/`, `tern/ui/`, `src/tower/tower.js`, `towerView`) runs the Luau cases that cover it
-(`bun test/luau/run.js [filter]`).
+(`bun test/tern/run.js [filter]`).
 
 ## Verifying behaviour
 
@@ -46,33 +46,33 @@ This repo is built by the loop it contains. NEVER run the real loop, `roundhouse
 running loop's state in `.git/roundhouse/` (`status`, `history` and `doctor` are read-only and fine).
 Only `roundhouse merge <branch> --verified <sha>` (the evaluator's publish step) runs for real.
 
-Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`, and fake `kata`,
-`tern` and `omp` on `PATH` (`test/loop-fixture.js`), driving the headless loop from your worktree:
+Exercise changes the way `test/integration/cli.test.js` does: a temp git repo, a temp `HOME`, and fake `kata`,
+`tern` and `omp` on `PATH` (`test/support/loop-fixture.js`), driving the headless loop from your worktree:
 `bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
 fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
 the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/loop/next.js`) runs in-process in
-`test/next-issue.test.js`, on an in-memory fake kata.
+`test/src/loop/next.test.js`, on an in-memory fake kata.
 
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
-dry run) is tested in-process in `test/loop-*.test.js` (one file per decision area: `docs/development.md` says which): `test/loop-harness.js` runs `startLoop` on a
-`test/loop-fixture.js` fixture with its fake commands answered in-process and a fake clock, which `waitFor` and
+dry run) is tested in-process in `test/src/loop/loop-*.test.js` (one file per decision area: `docs/development.md` says which): `test/support/loop-harness.js` runs `startLoop` on a
+`test/support/loop-fixture.js` fixture with its fake commands answered in-process and a fake clock, which `waitFor` and
 `exited` move only while the loop waits on no command. Its `cli` runs `status`, `history`, `tower`, `waiting`, `reply`,
-`--dry-run` and the loop's controls in the same process. A new decision test goes there; `test/cli.test.js` keeps
+`--dry-run` and the loop's controls in the same process. A new decision test goes there; `test/integration/cli.test.js` keeps
 what only a process shows (signals, drains, `--stop --now`, a change to the tool's own files under a running loop,
 supervise, a loop killed mid-claim, lock takeover, relaunched tabs across restarts).
 
 What `roundhouse verify` decides (who is next in line, what a waiter is told, when a wait gives up, what a signal
-and `checks.timeout` do, what a queued check reuses) is tested the same way in `test/verify.test.js`:
-`verifyWorld()` in `test/verify-harness.js` runs `startVerify` with a fake git, lock, check and clock, so those
+and `checks.timeout` do, what a queued check reuses) is tested the same way in `test/src/publish/verify.test.js`:
+`verifyWorld()` in `test/support/verify-harness.js` runs `startVerify` with a fake git, lock, check and clock, so those
 tests start no process and wait on no real time. A new decision test goes there. What it signs and reuses runs
 in-process on the real git, `lockf` and `sh` (`verifyHere`); real `roundhouse verify` processes are kept for what
 only a process shows (the kernel dropping a dead holder's lock, the guard, signals reaching the check's process
 group, the sessions' verify tool).
 
 What `roundhouse merge` decides (each refusal, already published, the publish lock's wait and its timeout, the check's
-outcome, each push outcome and its record, the managed-session rule) is tested the same way in `test/merge.test.js`:
-`mergeWorld()` in `test/merge-harness.js` runs `startMerge` with a fake git, lock, verify, push and clock. Real processes are
+outcome, each push outcome and its record, the managed-session rule) is tested the same way in `test/src/publish/merge.test.js`:
+`mergeWorld()` in `test/support/merge-harness.js` runs `startMerge` with a fake git, lock, verify, push and clock. Real processes are
 kept for what only a process shows (a signal during the check, the kernel freeing a dead merge's lock, a hook's background
 process, the push's process group, one real publish and push). A new decision test goes there.
 
@@ -81,28 +81,29 @@ the clock. Real git in a temp repo is fine where git's own behaviour is the poin
 
 ### The Tern plugin
 
-The Luau plugin cases (`test/luau/`) run the real `tern/host/main.luau` and `tern/window/main.luau`, unchanged, on a fake Tern SDK
+The Luau plugin cases (`test/tern/`) run the real `tern/host/main.luau` and `tern/window/main.luau`, unchanged, on a fake Tern SDK
 (`fake-tern.luau`: a virtual clock only the case moves, in-memory kv, process runs and spawns the case answers) under a
 standalone `luau`, with no Tern: a new case of what the plugin decides on a known tower answer (a view, a control, a
-poll, a window formatter) goes in the `test/luau/cases-<area>.luau` file for its area (the runner loads every
-`cases*.luau`), its tower answer real `towerView` output (`fixtures()` in the file's sibling `<name>.fixtures.js`, or in
-`test/luau/run.js`). Run them with `bun test/luau/run.js [filter]`; the pinned `luau` comes once from
-`bun test/luau/run.js --install` (a cache outside the repo, sha256-checked), and a missing one fails them. Every `tern.*`
-call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.55.d.luau` (Tern 0.9.55 is the plugin's
+poll, a window formatter) goes in the `<feature>.cases.luau` file in the folder of what it covers (`test/tern/host/`, `window/`, `ui/<entry>/`; the
+runner loads every `test/tern/**/*.cases.luau`), its tower answer real `towerView` output (`fixtures()` in the file's sibling
+`<feature>.fixtures.js`, or in `test/tern/run.js`). Run them with `bun test/tern/run.js [path…] [filter]` (a path picks case
+files, the filter case names); the pinned `luau` comes once from
+`bun test/tern/run.js --install` (a cache outside the repo, sha256-checked), and a missing one fails them. Every `tern.*`
+call the plugin makes must exist in the pinned SDK snapshot `test/tern/tern-0.9.55.d.luau` (Tern 0.9.55 is the plugin's
 floor); a fake member the plugin reaches and `fake-tern.luau` lacks raises, named: add it there, as the SDK documents it.
-A named UI entry (`[ui.<name>]`) is exercised on the test package `test/luau/ui-probe` (`cases-ui-probe.luau` on the fake,
-the smoke test in a real Tern); the `loops` block's dashboard runs on the fake in the `cases-dashboard*.luau` and
-`cases-service.luau` cases.
+A named UI entry (`[ui.<name>]`) is exercised on the test package `test/tern/ui-probe` (`test/tern/ui-probe.cases.luau` on the fake,
+the smoke test in a real Tern); the `loops` block's dashboard runs on the fake in the `test/tern/ui/dashboard/*.cases.luau` and
+`test/tern/host/service.cases.luau` cases.
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
 plugin the user's own sessions run on. The smoke test (its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`) is the one
 real-Tern file: what a fake SDK can't show, that the installed copy loads and finds its tool, that the block's pane mounts the
 dashboard on a fresh open and again after a plugin reload, and that it draws each page at an ordinary and a narrow width, a
 shot each, with no button clipped. It starts its Tern through
-`test/tern-harness.js` (its helpers too) and exercises a copy of the package (as `tern plugin install` leaves one) in it, with
+`test/integration/tern-harness.js` (its helpers too) and exercises a copy of the package (as `tern plugin install` leaves one) in it, with
 fake loop state in temp repos listed as its projects; `TERN_SHOTS=.evidence/<id>` keeps its shots. Everything else about the
 plugin is a Luau case. Keep it to one daemon and one serve: no test in it restarts either, and no other
-`test/tern-plugin*.test.js` file is added. Run it with `bun test/check.js test/tern-plugin-smoke.test.js`, not bare `bun test`
+`test/tern-plugin*.test.js` file is added. Run it with `bun test/check.js test/integration/tern-plugin-smoke.test.js`, not bare `bun test`
 (it sets the tests' timeout). By hand, from the checkout, in a shell with no `TERN_*`
 variables of the user's:
 
