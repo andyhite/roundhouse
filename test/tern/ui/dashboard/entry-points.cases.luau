@@ -105,6 +105,21 @@ case("Open overview, the status segment's command and Go to project: the Overvie
 	end)
 end)
 
+case("a remount of the block's pane (Tern reloading a paused UI entry) keeps the page you went to after an entry point, not the entry point's", function(w)
+	scene(w, "route")
+	w.commands.loops.run(w.cx)
+	local b = w.open(5, w.newBlocks[#w.newBlocks].args)
+	w.flush()
+	eq(current(b.mount), "overview", "Open overview's Overview")
+	b.mount.click(RAIL .. "needs")
+	b.remount()
+	eq(current(b.mount), "needs", "still Needs you")
+	b.mount.click(RAIL .. A)
+	b.remount()
+	eq(current(b.mount), A, "still alpha's page")
+	w.close(5)
+end)
+
 case("Go to project from a folder in no project says so and moves nothing; a pane with no folder says so at once", function(w)
 	scene(w, "route")
 	w.paneInfo[3] = { pane = 3, cwd = "/elsewhere" }

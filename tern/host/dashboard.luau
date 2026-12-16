@@ -1208,7 +1208,7 @@ local function writeActions(pane: string, ids: { string }?)
 	end
 end
 
--- The UI's events, which are data: nav "<rail>\n<tab>\n<entry>", keep (its JSON), open "<rev>\n<kind>\n<value>", retry
+-- The UI's events, which are data: nav "<rail>\n<tab>\n<entry>", keep (its JSON), followed "<go seq>", open "<rev>\n<kind>\n<value>", retry
 -- "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none), acts
 -- (JSON: which of show-tab, open-evidence, open-issue and retry act on its selection, each with the send it makes), the Issues tab's (issueEvent) and
 -- the Sessions tab's (sessionEvent), need, and proj and pref, a form's request as JSON ({ op, dir?, path?, label?, check?,
@@ -1239,6 +1239,11 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 		return
 	elseif ev.ev == "keep" then
 		keepEvent(state, v)
+		return
+	elseif ev.ev == "followed" then
+		if d.go and tostring(d.go.seq) == v then
+			d.go.followed = true -- a remounted UI (Tern reloading the entry) starts from the nav, not this go again
+		end
 		return
 	elseif ev.ev == "preview" then
 		previewRequest(state, cx, v)

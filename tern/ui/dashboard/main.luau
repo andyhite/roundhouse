@@ -1146,14 +1146,16 @@ forms.init({
 	end,
 })
 
--- Where an entry point asked the dashboard to open (the host's go: { seq, entry, tab?, sel?, confirm? }), followed once
--- per seq, at mount or on an update: the entry (a project on tab, else the tab it was on), the row sel selected there with
+-- Where an entry point asked the dashboard to open (the host's go: { seq, entry, tab?, sel?, confirm?, followed? }), followed
+-- once per seq, at mount or on an update, and never once the host marks it followed (told by the next event, so a remount
+-- doesn't go back there): the entry (a project on tab, else the tab it was on), the row sel selected there with
 -- its sheet or item open (an issue revealed: what would hide it widened), or Stop's (confirm "stop") or Stop all's ("stop-all") strip
 -- open and focused. The host half has kept that navigation and asked for what it reads (an issue's detail, Add
 -- project's choices, the Settings page): following sends nothing. Returns whether it moved.
 local followed: number? = nil
+local acked: number? = nil -- the last followed seq the host was told of
 local function follow(g: any): boolean
-	if type(g) ~= "table" or type(g.seq) ~= "number" or g.seq == followed or type(g.entry) ~= "string" then
+	if type(g) ~= "table" or type(g.seq) ~= "number" or g.seq == followed or g.followed == true or type(g.entry) ~= "string" then
 		return false
 	end
 	followed = g.seq
@@ -1310,6 +1312,11 @@ return {
 		if model.v == PROTOCOL then
 			keep(ui, ev.key)
 			publish(ui, ev.key)
+			-- the host marks a go followed once told: a remount (Tern reloading the entry) must not follow it again
+			if followed and followed ~= acked then
+				acked = followed
+				ui.send(ev.key, "followed", tostring(followed))
+			end
 		end
 	end,
 	unmount = function(_ui: PaneUI)

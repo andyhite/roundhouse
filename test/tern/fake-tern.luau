@@ -1991,6 +1991,14 @@ function M.world(sources: any)
 		function b.view(): any
 			return def.view(b.state, cx)
 		end
+		-- Tern reloading its UI entry (a person pressing Reload on the card a paused entry leaves): the instance ends and the
+		-- entry loads and mounts again on the block's model as it is now; the host half's state stays.
+		function b.remount()
+			M.yes(uiName and b.mount, "fake: no UI entry mounted in this block")
+			endInstance(b.mount)
+			b.mount = nil
+			b.render()
+		end
 		-- The text of a region ("main", "dock"), or of the whole view; a UI block's is its mount's.
 		function b.text(region: string?): string
 			if uiName then
