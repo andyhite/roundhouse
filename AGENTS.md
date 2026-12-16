@@ -2,17 +2,17 @@
 
 Bun scripts. No build step, no dependencies to install.
 
-- `bin/roundhouse`: entry; dispatches to `src/` (loop, init, status/history, doctor, tower, verify, next, merge, reply, dry-run, project, supervise, approve).
+- `bin/roundhouse`: entry; follows its symlink and runs `src/cli/main.js`, which dispatches to each command's domain folder under `src/` (`cli`, `loop`, `issues`, `publish`, `projects`, `config`, `integrations`, `status`, `tower`, `runtime`; `docs/development.md` says what each holds). `src/runtime/tool-root.js` is the one place that knows where the checkout is.
 - `src/loop/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. It composes its parts, modules of their own, each a `make…(deps)` the loop calls once with the state and effects that part uses: `src/loop/tabs.js`, `src/loop/runs.js` (claim, launch, finalization, recovery), `src/loop/admission.js`, `src/loop/intake.js`, `src/loop/landings.js` (after a landing), `src/loop/main-check.js` (the main check and its repair issue), `src/publish/pulls.js` (publish "pr"), `src/loop/waiting.js` (waiting on you) and `src/loop/worktrees.js`. The rules the tests cover directly live with the domain that owns them (`src/issues/status.js`, `src/config/load.js`, `src/publish/checks.js`, …); shared mechanisms (files, processes, platform, time, retry, the owner lock and `src/runtime/file-lock.js`) in `src/runtime/`. `src/runtime/command.js`: `runCommand`, the one way `src/` runs an outside command (deadline, owned process group, abort signal).
-- `src/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status.js`, `src/tower.js`, `src/reply.js` and `src/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
-- `src/merge.js`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/next.js`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
-- `src/init.js`, `src/doctor.js`, `src/approve.js`, `src/project.js` and `src/supervise.js`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
-- `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
+- `src/publish/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status/status.js`, `src/tower/tower.js`, `src/issues/reply.js` and `src/loop/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
+- `src/publish/merge.js`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/loop/next.js`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
+- `src/projects/init.js`, `src/projects/doctor.js`, `src/publish/approve.js`, `src/projects/project.js` and `src/projects/supervise.js`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
+- `omp/prompts/roundhouse-next.md`: the session prompt. `omp/extensions/`: omp extensions (kata contract, one-shot, the generator's `verify` tool); `omp/prompts/`: every slash command. The root `.omp/` is this repo's guarded development setup, not shipped code.
 - `host.luau`, `host/`, `window.luau`, `ui/`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
   toasts for the loops' notices). The block mounts the `[ui.dashboard]` entry (`ui/dashboard.luau`, drawn with `tern.kit`,
   styled by `ui/dashboard.css`); `host/dashboard.luau` serves its model and events. Keep its Luau thin; logic with branches belongs in
-  `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
-  `towerView` in `src/tower-view.js`) returns.
+  `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower/tower.js`,
+  `towerView` in `src/tower/tower-view.js`) returns.
 - `sidebar/`: the Roundhouse sidebar, a second Tern package (id `roundhouse-sidebar`, installed as
   `github.com/andyhite/roundhouse/sidebar`; its own package because a package's UI entries mount in each of its blocks'
   panes): a window entry mounting its `[ui.sidebar]` entry (drawn with `tern.kit`) in `sidebar.panel`, drawing the bounded
@@ -37,7 +37,7 @@ and the test waiting on it sits out its timeout. A generator's verify tool runs 
 own) and hands off on a pass; the full check (`bun test/check.js`, the smoke test included) runs at merge. A change to
 `ui/dashboard.css`, `plugin.toml` or the layout of the dashboard (`ui/*.luau`: its rails, rows, buttons, sheets and confirm
 strips) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about a minute); any
-other change to the plugin (`host.luau`, `host/`, `window.luau`, `ui/`, `src/tower.js`, `towerView`) runs the Luau cases that cover it
+other change to the plugin (`host.luau`, `host/`, `window.luau`, `ui/`, `src/tower/tower.js`, `towerView`) runs the Luau cases that cover it
 (`bun test/luau/run.js [filter]`).
 
 ## Verifying behaviour
@@ -52,7 +52,7 @@ Exercise changes the way `test/cli.test.js` does: a temp git repo, a temp `HOME`
 `bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
 fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
-the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/next.js`) runs in-process in
+the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/loop/next.js`) runs in-process in
 `test/next-issue.test.js`, on an in-memory fake kata.
 
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
