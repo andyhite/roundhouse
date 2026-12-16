@@ -8,13 +8,14 @@ Bun scripts. No build step, no dependencies to install.
 - `src/merge.js`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/next.js`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
 - `src/init.js`, `src/doctor.js`, `src/approve.js`, `src/project.js` and `src/supervise.js`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
 - `prompts/roundhouse-next.md`: the session prompt. `omp/`: omp extensions (kata contract, one-shot, the generator's `verify` tool).
-- `host.luau`, `window.luau`, `styles.css`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
-  toasts for the loops' notices). Keep its Luau thin; logic with branches belongs in
+- `host.luau`, `host/`, `window.luau`, `ui/`, `plugin.toml`: the Tern plugin, whose package is the whole repo so an installed copy carries its tool (`roundhouse.loops` block, Roundhouse palette command, status-line segment,
+  toasts for the loops' notices). The block mounts the `[ui.dashboard]` entry (`ui/dashboard.luau`, drawn with `tern.kit`,
+  styled by `ui/dashboard.css`); `host/dashboard.luau` serves its model and events. Keep its Luau thin; logic with branches belongs in
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower.js`,
   `towerView` in `src/tower-view.js`) returns.
 - `sidebar/`: the Roundhouse sidebar, a second Tern package (id `roundhouse-sidebar`, installed as
-  `github.com/andyhite/roundhouse/sidebar`; its own package because a `[ui.*]` entry would move the `loops` block onto
-  one): a window entry mounting its `[ui.sidebar]` entry (drawn with `tern.kit`) in `sidebar.panel`, drawing the bounded
+  `github.com/andyhite/roundhouse/sidebar`; its own package because a package's UI entries mount in each of its blocks'
+  panes): a window entry mounting its `[ui.sidebar]` entry (drawn with `tern.kit`) in `sidebar.panel`, drawing the bounded
   summary `host/watcher.luau` writes (`sidebar.json` in roundhouse's data folder, towerView's `sidebar`). Its Luau cases
   are `test/luau/cases-sidebar.luau` (`case(…, "roundhouse-sidebar")`); a change to its `panel.css` or `plugin.toml`
   runs the smoke test, which installs and draws it.
@@ -34,9 +35,9 @@ one `bun test` of every test file except the Tern smoke test, so it starts no Te
 under load or when queued), with a failed test tried once more, because under load bun sometimes never reports a child's exit
 and the test waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its
 own) and hands off on a pass; the full check (`bun test/check.js`, the smoke test included) runs at merge. A change to
-`styles.css`, `plugin.toml` or the layout of the view tree (`host.luau`'s `view`: rows, buttons, what the head row and the strips
-hold) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about a minute); any
-other change to the plugin (`host.luau`, `window.luau`, `src/tower.js`, `towerView`) runs the Luau cases that cover it
+`ui/dashboard.css`, `plugin.toml` or the layout of the dashboard (`ui/*.luau`: its rails, rows, buttons, sheets and confirm
+strips) MUST still run the smoke test itself before handoff (`bun test/check.js test/tern-plugin-smoke.test.js`, about a minute); any
+other change to the plugin (`host.luau`, `host/`, `window.luau`, `ui/`, `src/tower.js`, `towerView`) runs the Luau cases that cover it
 (`bun test/luau/run.js [filter]`).
 
 ## Verifying behaviour
@@ -91,13 +92,14 @@ poll, a window formatter) goes in the `test/luau/cases-<area>.luau` file for its
 call the plugin makes must exist in the pinned SDK snapshot `test/luau/tern-0.9.55.d.luau` (Tern 0.9.55 is the plugin's
 floor); a fake member the plugin reaches and `fake-tern.luau` lacks raises, named: add it there, as the SDK documents it.
 A named UI entry (`[ui.<name>]`) is exercised on the test package `test/luau/ui-probe` (`cases-ui-probe.luau` on the fake,
-the smoke test in a real Tern): a package with any UI entry makes every block mount one, so the `loops` block (`view`)
-can't sit beside one until it moves.
+the smoke test in a real Tern); the `loops` block's dashboard runs on the fake in the `cases-dashboard*.luau` and
+`cases-service.luau` cases.
 
 NEVER `tern plugin link`, `install`, `reload` or `remove` in the user's Tern: its daemon reloads every
 plugin the user's own sessions run on. The smoke test (its host half polls 10x faster, `ROUNDHOUSE_TIME_SCALE`) is the one
-real-Tern file: what a fake SDK can't show, that the installed copy loads and finds its tool and that the block draws each view
-at an ordinary, an intermediate and a narrow width, a shot each, with no head-row or confirm-strip button clipped. It starts its Tern through
+real-Tern file: what a fake SDK can't show, that the installed copy loads and finds its tool, that the block's pane mounts the
+dashboard on a fresh open and again after a plugin reload, and that it draws each page at an ordinary and a narrow width, a
+shot each, with no button clipped. It starts its Tern through
 `test/tern-harness.js` (its helpers too) and exercises a copy of the package (as `tern plugin install` leaves one) in it, with
 fake loop state in temp repos listed as its projects; `TERN_SHOTS=.evidence/<id>` keeps its shots. Everything else about the
 plugin is a Luau case. Keep it to one daemon and one serve: no test in it restarts either, and no other
