@@ -1,72 +1,48 @@
 --!strict
--- Window half (runs in the UI):
+-- Window half (runs in the UI). Its modules, each required explicitly: block.luau (reaching the Roundhouse block and a
+-- session's tab) and surfaces.luau (the status displays: the status-line segment, the sidebar, the status bar indicator
+-- and its overview). This file holds:
 -- - palette commands, all going to the window's one Roundhouse block (the host's `loops`; shown, switching Tern session
 --   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
---   for Add project; Settings opens its settings over it; Go to project opens the focused pane's project's page; Start all, Stop all and Restart all
---   run the block's head action; Answer waiting agent… (listed only while a loop session's agent asks an omp question: kv
---   `tower`'s waiting entries with input "ask") and Next waiting agent
+--   for Add project; Settings opens its settings over it; Go to project opens the focused pane's project's page; Start
+--   all, Stop all and Restart all run the block's head action; Answer waiting agent… (listed only while a loop session's
+--   agent asks an omp question: kv `tower`'s waiting entries with input "ask") and Next waiting agent
 --   (ctrl+alt+shift+n), the latter listed while any loop session's agent waits for input (an approval or dialog too),
---   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one after the focused pane in kv `tower`'s waiting), cycling through the waiting ones;
---   and, only while the focused pane is a Roundhouse block whose selection they act on, Show tab, Evidence, Open issue
---   and Retry: that block's own buttons' actions (see ACTIONS below);
+--   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one
+--   after the focused pane in kv `tower`'s waiting), cycling through the waiting ones; and, only while the focused pane
+--   is a Roundhouse block whose selection they act on, Show tab, Evidence, Open issue and Retry: that block's own
+--   buttons' actions (see ACTIONS below);
 -- - Roundhouse: Find… (ctrl+alt+shift+f): a picker over every listed project, its running sessions, its queued issues
 --   and the issues its loop holds back (see the command);
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
---   asked into kv `asked` as { [pane]: text }, for host.luau to hand to its `roundhouse tower --watch`; written as the
---   window loads, on every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and then
---   the Roundhouse blocks in the window's session told (an `agents` action), so the watcher answers at once;
+--   asked into kv `asked` as { [pane]: text }, for the host half to hand to its `roundhouse tower --watch`; written as
+--   the window loads, on every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and
+--   then the Roundhouse blocks in the window's session told (an `agents` action), so the watcher answers at once;
 -- - no toast when an agent starts waiting for input or fails: Tern's own banners and Needs you inbox report
 --   both (Tern 0.9.16's notification banners; notify_needs_attention also posts a system notification);
--- - a status-line segment for panes at or under a running loop's repo or worktrees, from tern.kv `tower`, left off while the
---   roundhouse-sidebar package's status bar indicator is mounted (its heartbeat file, fresh: the indicator shows the same
---   loops, and a status bar never shows them twice);
--- - Carly's context line and her `loops` export, both towerView's `carly` as host.luau left it in kv `tower`;
--- - the routes the block opens for what only the window can do (host.luau says why):
+-- - Carly's context line and her `loops` export, both towerView's `carly` as the host half left it in kv `tower`;
+-- - the routes the block opens for what only the window can do (tern/host/main.luau says why):
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
 --   - roundhouse://browse/<url>: opens <url> (kata's web UI on an issue) in a browser block beside the block (browser
 --     automation is window-only).
---   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (host/lens.luau); opens the block on
---     the Issues tab of the project <dir> is in, issue <id> selected, as Find… does.
+--   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (tern/host/lens.luau); opens the block
+--     on the Issues tab of the project <dir> is in, issue <id> selected, as Find… does.
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project, Set up and Settings are the block's own pages: no route here.
+local Block = require("./block")
+require("./surfaces")
+local get, focus, toPane, toBlock, BLOCK = Block.get, Block.focus, Block.toPane, Block.toBlock, Block.BLOCK
 
--- Hand-offs to an open block go through a file inbox, not cx.session:event: Tern drops a session event for a block whose
--- manifest names a `ui`. One whole file per request in <data>/inbox, `<at>-<seq>-<random>.json` = { pane, ev, at } (at in
--- epoch seconds, so names sort in send order), written whole so two windows never lose each other's; host/dashboard.luau's
--- poll reads, deletes and applies them. false: it couldn't be written.
-local inboxSeq = 0
-local function toPane(pane: number, ev: any): boolean
-	local dir = tern.plugin.data .. "/inbox"
-	inboxSeq += 1
-	local at = os.time()
-	return (pcall(function()
-		tern.fs.mkdir(dir)
-		tern.fs.write(string.format("%s/%d-%06d-%06d.json", dir, at, inboxSeq, math.random(0, 999999)), tern.json.encode({ pane = pane, ev = ev, at = at }))
-	end))
-end
-
-local TICK_MS = 2000
--- the agents' backstop (their events sync them at once), scaled down by the tests as host.luau's periods are
+-- the agents' backstop (their events sync them at once), scaled down by the tests as the host's periods are
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
 local SYNC_MS = 10000 * SCALE
 local wrote: string? = nil -- the agents and asked texts this window last wrote
 -- A waiting pane's transcript read, kept while it waits: { [pane]: { message = its last_message then, tool = the open ask's question } }
 local reads: { [string]: { message: any, tool: string? } } = {}
-local drawn: string? = nil -- the loops (and whether the indicator is on) the status line was last redrawn for
--- The sidebar package's heartbeat (sidebar/window.luau writes the time into its own data folder while its indicator is
--- mounted): fresh while it's at most three of its 10 s beats old.
-local BEAT_FILE = (string.match(tern.plugin.data, "^(.*)[/\\][^/\\]+[/\\]?$") or ".") .. "/roundhouse-sidebar/indicator"
-local BEAT_FRESH_S = 35 * SCALE
-local indicator = false
 
-local function get(key: string): any
-	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
-	return if ok then value else nil
-end
-
--- Each asked text is capped at ASKED_MAX characters: host.luau hands every one to `roundhouse tower --watch` in one argument,
+-- Each asked text is capped at ASKED_MAX characters: the host hands every one to `roundhouse tower --watch` in one argument,
 -- which the OS caps (128 KiB on Linux); the session's tab still shows the whole message.
 local ASKED_MAX = 16000
 -- What a waiting agent asked: its last message, and the question of an ask tool it waits in (omp's ask
@@ -119,30 +95,13 @@ local function sync(cx: WindowCx)
 		wrote = text -- only once both are written: a set that raised is tried again next sync
 		-- no chrome redraw: the status line reads kv `tower`, not `agents`; Tern marks a waiting agent's tab itself
 		for _, p in cx.session:panes() do
-			if p.block == "roundhouse.loops" then
+			if p.block == BLOCK then
 				toPane(p.pane, { ev = "action", act = "agents" })
 			end
 		end
 	end
 end
 
--- Every 2 s: a redraw of the status line when the loops changed since the last, or the indicator came or went (formatters'
--- answers are cached per input until then); kv `tower` changes with no event, and the heartbeat is a file.
-local function indicatorOn(): boolean
-	local ok, text = pcall(tern.fs.read, BEAT_FILE, 32)
-	local at = if ok then tonumber(text) else nil
-	return at ~= nil and at > 0 and os.time() - at <= BEAT_FRESH_S
-end
-local function tick()
-	tern.timer(TICK_MS, tick) -- first, so nothing below can end the ticking
-	local tower = get("tower") or {}
-	local on = indicatorOn()
-	local text = tern.json.encode({ tower.status or {}, on })
-	if text ~= drawn then
-		drawn, indicator = text, on
-		tern.chrome.refresh()
-	end
-end
 local function syncTick(cx: WindowCx?)
 	tern.timer(SYNC_MS, syncTick)
 	if cx then
@@ -152,7 +111,6 @@ end
 -- The first sync as the window loads: window_start for a window that opens with the plugin loaded (it runs once per
 -- window, not again on a reload), the load timer's for a reload (no cx while no window has opened yet). The
 -- ticks themselves start from load either way.
-tern.timer(0, tick)
 tern.timer(0, syncTick)
 tern.on("window_start", function(cx: WindowCx)
 	sync(cx)
@@ -168,22 +126,6 @@ tern.on("agent_finished", function(_ev: AgentFinishedEvent, cx: WindowCx)
 	sync(cx) -- an agent that exits or closes leaves kv `agents` now, not at the next tick
 end)
 
--- The deepest match wins, so a repo inside another's folder shows its own loop.
-tern.chrome.status(function(pane: StatusPaneInfo)
-	local cwd, best, len = pane.cwd, nil, 0
-	if not cwd or indicator then
-		return nil
-	end
-	for _, loop in (get("tower") or {}).status or {} do
-		for _, d in loop.dirs do
-			if #d > len and (cwd == d or string.sub(cwd, 1, #d + 1) == d .. "/") then
-				best, len = loop.segments, #d
-			end
-		end
-	end
-	return best
-end)
-
 tern.carly.context(function(cx)
 	return ((get("tower") or {}).carly or {}).context
 end)
@@ -194,42 +136,6 @@ tern.carly.export("loops", {
 }, function(cx, call)
 	return ((get("tower") or {}).carly or {}).loops or {}
 end)
-
--- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone.
-local function focus(cx: WindowCx, pane: number): boolean
-	local tab = cx.session:tab_of(pane)
-	if not tab then
-		return false
-	end
-	for _, s in cx.session:sessions() do
-		if table.find(s.tabs, tab) then
-			if not s.current then
-				cx.sessions:switch(s.id)
-			end
-			break
-		end
-	end
-	cx.layout:focus(pane)
-	return true
-end
-
--- One Roundhouse block per window: every palette command that shows it goes to the first one with a tab (a parked one
--- can't be shown), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which
--- its init acts on once its first answer is in. The block is `fullscreen` (plugin.toml), so Tern opens it in a tab of its
--- own whatever `where` says. Loops don't depend on it: they run in the host whatever blocks are open.
-local function toBlock(cx: WindowCx, ev: any?, args: { string }?)
-	for _, p in cx.session:panes() do
-		if p.block == "roundhouse.loops" and focus(cx, p.pane) then
-			if ev then
-				toPane(p.pane, ev)
-			end
-			return
-		end
-	end
-	if not cx:new_block("roundhouse.loops", args, "beside") then
-		cx:toast("error", "The roundhouse plugin is not loaded on this host")
-	end
-end
 
 tern.command({
 	id = "loops",
@@ -301,7 +207,7 @@ local function openIssue(cx: WindowCx, path: string, id: string?)
 	toBlock(cx, { ev = "action", act = "issue", value = tern.json.encode({ path = path, id = id }) }, args)
 end
 
--- Roundhouse: Find…: a picker over towerView's find (kv `tower`, as host.luau last left it): each listed project, its
+-- Roundhouse: Find…: a picker over towerView's find (kv `tower`, as the host half last left it): each listed project, its
 -- running sessions, its queue's picks in pick order and the issues it holds back with why, grouped by project, each
 -- row's detail leading with it (one id in two projects is two rows). Typing filters on a row's label: a project's
 -- name, an issue's or a session's id and title. The choice is looked up again in kv `tower` as it is then: a row gone
@@ -401,12 +307,12 @@ end
 -- with it. The block runs `roundhouse answer` and toasts the outcome.
 local function answerVia(cx: WindowCx, value: string)
 	for _, p in cx.session:panes() do
-		if p.block == "roundhouse.loops" then
+		if p.block == BLOCK then
 			toPane(p.pane, { ev = "action", act = "answer-live", value = value })
 			return
 		end
 	end
-	if not cx:new_block("roundhouse.loops", { "answer", value }, "beside") then
+	if not cx:new_block(BLOCK, { "answer", value }, "beside") then
 		cx:toast("error", "The roundhouse plugin is not loaded on this host")
 	end
 end
@@ -438,7 +344,7 @@ tern.command({
 	end,
 })
 
--- The focused Roundhouse block's selection actions (host/selection.luau's ACTIONS: the same ids and labels): each listed
+-- The focused Roundhouse block's selection actions (tern/host/selection.luau's ACTIONS: the same ids and labels): each listed
 -- in the palette and Keyboard settings only while the focused pane is a roundhouse.loops block whose selection it acts on
 -- (kv `actions`, which each block writes as it draws), and run there as its button's event (the block checks it again).
 -- No default chord: in the block their keys (↵, e, i, r) are its own, so a palette choice and a key press each run it
@@ -454,7 +360,7 @@ local ACTIONS = {
 local function focusedActions(cx: WindowCx): (number?, { string })
 	local f = cx.session:focused()
 	local p = f and cx.session:pane(f)
-	if not (f and p and p.block == "roundhouse.loops") then
+	if not (f and p and p.block == BLOCK) then
 		return nil, {}
 	end
 	local all = get("actions")

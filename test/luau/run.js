@@ -1,17 +1,17 @@
 #!/usr/bin/env bun
-// The Luau plugin cases: the real host.luau (with the host modules it requires, host/*.luau), window.luau and the
-// manifest's [ui.<name>] entries, unchanged, on a fake Tern SDK (test/luau/fake-tern.luau) under a standalone `luau`,
-// with no Tern process (test/luau/cases.luau
+// The Luau plugin cases: the real host half (tern/host/main.luau and the modules it requires), window half
+// (tern/window/main.luau and its modules) and the manifest's [ui.<name>] entries, unchanged, on a fake Tern SDK
+// (test/luau/fake-tern.luau) under a standalone `luau`, with no Tern process (test/luau/cases.luau
 // holds the cases). `bun test/check.js` runs it as a group of its own; by hand: `bun test/luau/run.js [filter]` (cases
 // whose name contains filter).
 // - luau is the pinned 0.743 release, in a cache outside the repo ($XDG_CACHE_HOME or ~/.cache, roundhouse-check/);
 //   `bun test/luau/run.js --install` fetches it once, checking the download's and the binary's sha256. A missing or
 //   different binary fails the run with that command: it never skips.
-// - Before any case runs, every tern.* member host.luau, each host module, window.luau, the UI entries and the test
-//   packages' files use (comments and strings aside) must exist in the pinned SDK snapshot (SNAPSHOT below, written by
+// - Before any case runs, every tern.* member each half's files, the UI entries and the test packages' files use
+//   (comments and strings aside) must exist in the pinned SDK snapshot (SNAPSHOT below, written by
 //   `tern plugin types` of that Tern into a temp folder): a renamed SDK call fails here, named, not only in a real Tern.
-// - The other packages (testPackages(): the repo's sidebar/ and test/luau/<dir>/plugin.toml, as ui-probe/) are bundled
-//   beside the plugin, each a world of its own for the cases that name it (fake.case's third argument).
+// - The test packages (testPackages(): each test/luau/<dir>/plugin.toml, as ui-probe/) are bundled beside the plugin,
+//   each a world of its own for the cases that name it (fake.case's third argument).
 // - The tower answers the cases draw are real towerView output (src/tower/tower-view.js), computed here and handed in as FIXTURES:
 //   run.js's own (fixtures() below) and each case file's sibling `<name>.fixtures.js` export `fixtures()` (sync or
 //   async), if it has one; a fixture name two of them define fails the run.
@@ -205,19 +205,27 @@ const uiModules = (dir, m = manifest(dir)) => Object.fromEntries(Object.entries(
 // A package's [[blocks]], { id: the UI entry it names or false }: what the fake checks a block's definition against.
 const blocksOf = (m) => Object.fromEntries((m.blocks ?? []).map((b) => [b.id, b.ui ?? false]));
 
-// The plugin's Luau files, { path from the repo root: text }: host.luau, the host modules it requires (host/*.luau),
-// window.luau and its UI entries' files.
+// The plugin's halves, from the manifest: { host, window } entry paths from the repo root, each with its modules (every
+// other .luau in the entry's folder, which it requires by relative path).
+const halves = (m = manifest("")) => Object.fromEntries(["host", "window"].map((h) => {
+	const entry = m[h], dir = dirname(entry);
+	return [h, { entry, dir, modules: readdirSync(join(root, dir)).filter((f) => f.endsWith(".luau") && join(dir, f) !== entry).sort().map((f) => join(dir, f)) }];
+}));
+
+// The plugin's Luau files, { path from the repo root: text }: each half's entry and modules (tern/host/, tern/window/)
+// and its UI entries' files.
 export function pluginSources() {
-	const files = ["host.luau", ...readdirSync(join(root, "host")).filter((f) => f.endsWith(".luau")).sort().map((f) => `host/${f}`), "window.luau", ...Object.values(uiEntries("")), ...Object.values(uiModules("")).flat()];
+	const h = halves();
+	const files = [h.host.entry, ...h.host.modules, h.window.entry, ...h.window.modules, ...new Set([...Object.values(uiEntries("")), ...Object.values(uiModules("")).flat()])];
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
-// The packages the cases run with no roundhouse in it (fake.case's `package`, its id): the repo's second package, sidebar/
-// (the roundhouse sidebar), and each folder under test/luau/ holding a plugin.toml (ui-probe/, block-probe/): [{ id, name,
-// host: path or null, window: path or null, ui: { name: path }, modules: { name: [path] }, blocks: { id: ui or false } }],
-// paths from the repo root. A host is one file (block-probe's), with no host modules.
+// The packages the cases run with no roundhouse in it (fake.case's `package`, its id): each folder under test/luau/
+// holding a plugin.toml (ui-probe/, block-probe/): [{ id, name, host: path or null, window: path or null, ui: { name:
+// path }, modules: { name: [path] }, blocks: { id: ui or false } }], paths from the repo root. A half is one file, with no
+// modules.
 export function testPackages() {
-	const dirs = ["sidebar", ...readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).map((d) => `test/luau/${d.name}`).sort()];
+	const dirs = readdirSync(here, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(here, d.name, "plugin.toml"))).map((d) => `test/luau/${d.name}`).sort();
 	return dirs.map((dir) => {
 		const m = manifest(dir);
 		if (m.service) throw new Error(`${dir}/plugin.toml: \`service\` is not a key the cases know; a package's host half is \`host\``);
@@ -227,11 +235,11 @@ export function testPackages() {
 
 // The test packages' Luau files, { path from the repo root: text }.
 export function testPackageSources() {
-	const files = testPackages().flatMap((p) => [...(p.host ? [p.host] : []), ...(p.window ? [p.window] : []), ...Object.values(p.ui), ...Object.values(p.modules).flat()]);
+	const files = testPackages().flatMap((p) => [...(p.host ? [p.host] : []), ...(p.window ? [p.window] : []), ...new Set([...Object.values(p.ui), ...Object.values(p.modules).flat()])]);
 	return Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
 }
 
-// The host half runs in SOURCES.host, given the fake tern and os; each host module is a function there too, under a
+// Each half runs in SOURCES.<half>, given the fake tern and os; each of its modules is a function there too, under a
 // require stand-in that resolves a ./ or ../ path from the requiring file's folder, as Tern's does, and loads each
 // module once per load of the half (a module that returns nothing gives true), so every module sees the fake tern.
 const REQUIRE = `local MODULES, LOADED = {}, {}
@@ -263,12 +271,12 @@ function bundle(sources, filter, fx) {
 		spans.push({ first, last: lines.length, name });
 		lines.push(close);
 	};
-	lines.push("SOURCES.host = function(tern, os)", ...REQUIRE.split("\n")); // one line each, so the spans' numbers hold
-	for (const [name, text] of Object.entries(sources)) {
-		if (name.startsWith("host/")) add(name, `MODULES[${luauString(name.replace(/\.luau$/, ""))}] = function(require)`, text, "end");
+	// one line each, so the spans' numbers hold
+	for (const [half, h] of Object.entries(halves())) {
+		lines.push(`SOURCES.${half} = function(tern, os)`, ...REQUIRE.split("\n"));
+		for (const m of h.modules) add(m, `MODULES[${luauString(m.replace(/\.luau$/, ""))}] = function(require)`, sources[m], "end");
+		add(h.entry, `local require = requireFrom(${luauString(h.dir)})`, sources[h.entry], "end");
 	}
-	add("host.luau", "local require = requireFrom(\"\")", sources["host.luau"], "end");
-	add("window.luau", "SOURCES.window = function(tern, os)", sources["window.luau"], "end");
 	// a UI entry's file returns its program; the fake runs it anew for each instance, with the entry's own `tern` (its kit)
 	// and `require`, which loads the entry's modules by file stem, once per instance (target.mods[name][stem])
 	const addUi = (target, entries, modules) => {

@@ -1,0 +1,113 @@
+/* The rows, sections, badges and status icons every Roundhouse surface draws (the rhs- classes of the dashboard, the
+   sidebar, its overview and the indicator), once, for every mount of this package. Each surface's own sheet beside it
+   adds only what that surface draws. One line per row part, cut with an ellipsis rather than wrapped. */
+.plugin-mount[data-plugin="roundhouse"] {
+.rhs-name {
+	font-weight: 600;
+	margin-right: auto;
+}
+.rhs-totals,
+.rhs-updated,
+.rhs-sub,
+.rhs-more,
+.rhs-count {
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+	font-size: 12px;
+}
+.rhs-updated[data-tone="warning"] {
+	color: var(--sf-c-warning, currentColor);
+}
+/* a kind's or state's badge, or a row's status icon, in its tone (towerView's tones) */
+:is(.badge, .rhs-ico)[data-tone] {
+	color: var(--rhs-tone);
+}
+.badge[data-tone] {
+	background: color-mix(in srgb, var(--rhs-tone) 14%, transparent);
+}
+:is(.badge, .rhs-ico)[data-tone="success"] {
+	--rhs-tone: var(--sf-c-success, currentColor);
+}
+:is(.badge, .rhs-ico):is([data-tone="warning"], [data-tone="pending"]) {
+	--rhs-tone: var(--sf-c-warning, currentColor);
+}
+:is(.badge, .rhs-ico)[data-tone="error"] {
+	--rhs-tone: var(--sf-c-error, currentColor);
+}
+:is(.badge, .rhs-ico)[data-tone="info"] {
+	--rhs-tone: var(--sf-c-info, currentColor);
+}
+:is(.badge, .rhs-ico)[data-tone="accent"] {
+	--rhs-tone: var(--sf-c-accent, currentColor);
+}
+:is(.badge, .rhs-ico)[data-tone="muted"] {
+	--rhs-tone: var(--sf-c-muted, currentColor);
+}
+.rhs-section-head {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	padding: 0 6px 2px;
+}
+.rhs-title {
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.rhs-list {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.rhs-row {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	border-radius: 6px;
+}
+.rhs-row:hover,
+.rhs-row:focus-within {
+	background: color-mix(in srgb, var(--fg, currentColor) 6%, transparent);
+}
+.rhs-go {
+	all: unset;
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	padding: 4px 6px;
+	cursor: pointer;
+	border-radius: 6px;
+}
+.rhs-go:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhs-line {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.rhs-line > *,
+.rhs-sub {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.rhs-line > :is(.badge, .rhs-ico) {
+	flex: none;
+}
+.rhs-label {
+	min-width: 0;
+	flex: 1;
+}
+.rhs-id {
+	flex: none;
+	font-family: var(--mono, ui-monospace, monospace);
+	font-size: 12px;
+}
+.rhs-more {
+	padding: 2px 6px 0;
+}
+}

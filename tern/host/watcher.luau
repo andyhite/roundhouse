@@ -29,17 +29,22 @@ local seen: any = nil
 -- tern.kv `tower` for the window, set only when kv holds something else (a stale answer carries towerView's
 -- stale segments). Another VM's set at the same instant can drop this one (the last rename wins, and the
 -- window writes `agents` on every agent change), so it's compared with what kv holds, not what was last set.
--- The roundhouse-sidebar package's input (sidebar/window.luau reads it, one reader per window): towerView's bounded
--- `sidebar` and `at`, the os.time() it was written, as sidebar.json in this plugin's data folder (`<state>/plugin-data/
--- roundhouse/`, beside the sidebar's own). Every answer and outage writes it, and the backstop again unchanged (beat), so
--- a reader tells a host half that stopped answering (its `at` too old) from one with nothing new. The dashboard block
--- reads no file: its models are made from H.latest.data (towerView's whole answer: shell, shellIssues, shellSessions,
--- shellFeed, shellNeeds) in memory, and every block is drawn again on each answer (publish).
-local SIDEBAR_FILE = tern.plugin.data .. "/sidebar.json"
+-- tern.kv `summary`, for the window's sidebar, overview and status bar indicator (tern/window/surfaces.luau, one reader
+-- per window): towerView's bounded `sidebar` and `at`, the os.time() it was set. An answer or outage sets it only when the
+-- summary changed, and the backstop sets it again unchanged (force), so a reader tells a host half that stopped answering
+-- (its `at` too old) from one with nothing new. One over SUMMARY_MAX isn't set: the last one stays, and goes stale. The
+-- dashboard block reads no summary: its models are made from H.latest.data (towerView's whole answer: shell, shellIssues,
+-- shellSessions, shellFeed, shellNeeds) in memory, and every block is drawn again on each answer (publish).
+local SUMMARY_MAX = 256 * 1024
 local sidebar: any = nil
-local function beat()
-	if sidebar then
-		pcall(tern.fs.write, SIDEBAR_FILE, tern.json.encode({ at = os.time(), sidebar = sidebar }))
+local summarySet: string? = nil -- the summary last set
+local function beat(force: boolean)
+	if sidebar == nil then
+		return
+	end
+	local text = tern.json.encode(sidebar)
+	if (force or text ~= summarySet) and #text <= SUMMARY_MAX and pcall(tern.kv.set, "summary", { at = os.time(), sidebar = sidebar }) then
+		summarySet = text
 	end
 end
 -- The block's own state changed (a control started or ended, an answer went out, a form's outcome is in): every block
@@ -58,7 +63,7 @@ local function writeTower(data: any)
 	end
 	sidebar = data.sidebar
 	H.shellFollow(data)
-	beat()
+	beat(false)
 end
 
 local function section(state: any, dir: string): any
@@ -349,7 +354,7 @@ restartTimer = tern.timer(0, startWatcher)
 -- 3 backstop periods is killed, and its exit draws the outage and starts the next, as any exit does.
 local function backstop()
 	tern.timer(BACKSTOP_MS, backstop) -- first, so nothing below can end it
-	beat()
+	beat(true)
 	if watcher and tern.now() - heard > 3 * BACKSTOP_MS then
 		pcall(watcher.kill, watcher)
 		return

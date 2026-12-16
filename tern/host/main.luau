@@ -64,17 +64,17 @@
 -- answer drops a selection or project that's gone. A Tern restart runs a loop session's omp again on its own session
 -- (reopen: the `--session-id` it started with dropped).
 --
--- The host half is the modules under host/, required here in order: each one's header says what it holds. base comes
+-- The host half is the modules beside this file, required here in order: each one's header says what it holds. base comes
 -- first (what they share, and how); block last (the block itself, over the rest).
-require("./host/base")
-require("./host/supervisor")
-require("./host/watcher")
-require("./host/reopen")
-require("./host/projects")
-require("./host/start")
-require("./host/selection")
-require("./host/settings")
-require("./host/shell")
-require("./host/dashboard")
-require("./host/lens")
-require("./host/block")
+require("./base")
+require("./supervisor")
+require("./watcher")
+require("./reopen")
+require("./projects")
+require("./start")
+require("./selection")
+require("./settings")
+require("./shell")
+require("./dashboard")
+require("./lens")
+require("./block")

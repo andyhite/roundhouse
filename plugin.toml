@@ -1,17 +1,19 @@
 # Tern's manifest schema 1 takes only the keys below: an unknown one (author, license, repository or a minimum Tern
 # version among them) fails the whole manifest, so none of those is here. version is the plugin's one version, the
-# one `roundhouse doctor` reports.
+# one `roundhouse doctor` reports. The plugin's Luau lives under tern/: the host half (tern/host/main.luau and the modules
+# it requires), the window half (tern/window/main.luau and its modules) and one folder per UI surface under tern/ui/.
 schema = 1
 id = "roundhouse"
 name = "Roundhouse"
 version = "0.1.0"
 description = "A control tower for the loops running on this machine."
 icon = "repeat"
-host = "host.luau"
-window = "window.luau"
-# package-wide, scoped in the sheet to this package's dashboard mount: a [ui.<name>] entry's own `styles` don't reach
-# `tern serve`'s fixture packages, where the smoke test draws it
-styles = ["ui/dashboard.css"]
+host = "tern/host/main.luau"
+window = "tern/window/main.luau"
+# package-wide, each sheet scoped to its own mounts (`.plugin-mount[data-plugin="roundhouse"][data-ui=…]`): a [ui.<name>]
+# entry's own `styles` don't reach `tern serve`'s fixture packages, where the smoke test draws them. The shared rows come
+# first, so each surface's sheet after them can refine them. 256 KiB in all.
+styles = ["tern/ui/shared/rows.css", "tern/ui/dashboard/dashboard.css", "tern/ui/sidebar/sidebar.css", "tern/ui/indicator/indicator.css"]
 
 [[blocks]]
 id = "loops"
@@ -21,14 +23,26 @@ palette = false
 fullscreen = true
 ui = "dashboard"
 
+# The `loops` block's pane. The Issues tab, the Board tab and the issue sheet they share, the Sessions tab and its session
+# inspector, the Needs you inbox, the project and Settings forms, the Feed tab and the JSON encoder they share, required by
+# file stem. Entry, modules and messages stay within 256 KiB.
 [ui.dashboard]
-entry = "ui/dashboard.luau"
-# the Issues tab, the Board tab and the issue sheet they share, the Sessions tab and its session inspector, the Needs you
-# inbox, the project and Settings forms, the Feed tab and the JSON encoder they share, required by file stem
-modules = ["ui/issues.luau", "ui/board.luau", "ui/issue-sheet.luau", "ui/sessions.luau", "ui/session-sheet.luau", "ui/needs.luau", "ui/forms.luau", "ui/feed.luau", "ui/json.luau"]
+entry = "tern/ui/dashboard/main.luau"
+modules = ["tern/ui/dashboard/issues.luau", "tern/ui/dashboard/board.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/sessions.luau", "tern/ui/dashboard/session-sheet.luau", "tern/ui/dashboard/needs.luau", "tern/ui/dashboard/forms.luau", "tern/ui/dashboard/feed.luau", "tern/ui/dashboard/json.luau"]
 
-# Read-only commands whose JSON output the host draws as a navigable table (host/lens.luau). Exact forms only: no other
-# command, flag or argument (run, --claim, a mutation) is claimed.
+# The window half mounts these (tern/window/surfaces.luau): the summary in Tern's sidebar panel, the same program as the
+# status bar's popover (an entry of its own so the sheet can place that mount), and the status bar's button.
+[ui.sidebar]
+entry = "tern/ui/sidebar/main.luau"
+
+[ui.overview]
+entry = "tern/ui/sidebar/main.luau"
+
+[ui.indicator]
+entry = "tern/ui/indicator/main.luau"
+
+# Read-only commands whose JSON output the host draws as a navigable table (tern/host/lens.luau). Exact forms only: no
+# other command, flag or argument (run, --claim, a mutation) is claimed.
 [[lenses]]
 id = "queue"
 match = ["roundhouse next --queue"]
