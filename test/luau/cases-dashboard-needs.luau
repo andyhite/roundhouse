@@ -1,6 +1,6 @@
 --!strict
--- The roundhouse.loops block's Needs you inbox (ui/needs.luau) on the fake SDK, with the host (host/dashboard.luau and
--- host/shell.luau) holding the watcher's answer and running what the UI sends with the block's own inbox code: filters and
+-- The roundhouse.loops block's Needs you inbox (tern/ui/dashboard/needs.luau) on the fake SDK, with the host (tern/host/dashboard.luau and
+-- tern/host/shell.luau) holding the watcher's answer and running what the UI sends with the block's own inbox code: filters and
 -- counts, grouping and project scoping, every kind of item, structured questions with options, custom replies, a waiting
 -- agent's bound answer, proposals with their diffs and the in-place Approve and Reject, holds, Plan, Unblock and Walk me
 -- through all; Show tab, Evidence and Open issue; busy, sent, failed and retried; drafts through new answers, IME and

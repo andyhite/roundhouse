@@ -1,5 +1,5 @@
 --!strict
--- A fake Tern SDK the real host.luau and window.luau run against under a standalone `luau` (test/luau/run.js bundles
+-- A fake Tern SDK the real tern/host/main.luau and tern/window/main.luau run against under a standalone `luau` (test/luau/run.js bundles
 -- them with this file and test/luau/cases.luau), with no Tern process. Each case gets a fresh world (M.world): its
 -- own `tern` global, kv, clock and plugin state, the plugin's halves loaded anew in it.
 -- - The clock is virtual: tern.now, tern.timer and os.time read it, and only w.advance / w.flush move it, running the
@@ -387,7 +387,7 @@ local function allWithIds(node: any, id: string, kind: string, out: { any }): { 
 end
 M.allWithIds = allWithIds
 
--- A project's Sessions cards under `node` (host.luau's sessionRow: a col of a head row and a second line "now", each
+-- A project's Sessions cards under `node` (tern/host/main.luau's sessionRow: a col of a head row and a second line "now", each
 -- holding keyed cells), in tree order, each read back as { id, k = "session", cols, cols2, p }: cols the head line's cell
 -- keys in order, cols2 the second line's; p the card's own props (key, role, actions, title) plus what its cells show:
 -- status (the glyph's aria), name, task, badges ({ text, tone } of the role and state, when present), model (its tooltip
@@ -1571,7 +1571,7 @@ function M.world(sources: any)
 			end,
 			-- recorded in w.events. Real Tern 0.9.55 drops a session event for a block whose manifest names a `ui` (it never
 			-- reaches def.event), so nothing is delivered here either: roundhouse's windows use the host's file inbox
-			-- (<data>/inbox, polled by host/dashboard.luau) instead.
+			-- (<data>/inbox, polled by tern/host/dashboard.luau) instead.
 			event = function(_self: any, pane: number, ev: any)
 				table.insert(w.events, { pane = pane, ev = ev })
 			end,

@@ -1,5 +1,5 @@
 --!strict
--- The roundhouse.loops block's Feed tab (ui/feed.luau) on the fake SDK, with the host (host/dashboard.luau) holding the
+-- The roundhouse.loops block's Feed tab (tern/ui/dashboard/feed.luau) on the fake SDK, with the host (tern/host/dashboard.luau) holding the
 -- watcher's answer: day groups newest first, the level and text filters kept through polling and tab switches, Show more
 -- holding the entries already drawn, keys, issue navigation to the Issues tab, the charts on the kit's canvas with their
 -- text equivalents and read-out, entries keyed through polling and a midnight rollover, empty history, a large feed and

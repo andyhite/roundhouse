@@ -1,7 +1,7 @@
 --!strict
--- The roundhouse.loops block's parity with the legacy block's keys and menus (ui/dashboard.luau): a card's right-click
+-- The roundhouse.loops block's parity with the legacy block's keys and menus (tern/ui/dashboard/main.luau): a card's right-click
 -- menu (and its rail entry's), the p and s keys on a card and a project's page, and the ? keys help, with the host
--- (host/dashboard.luau) running the controls. FIXTURES `ctl*` are cases-controls.fixtures.js's real towerView answers.
+-- (tern/host/dashboard.luau) running the controls. FIXTURES `ctl*` are cases-controls.fixtures.js's real towerView answers.
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 

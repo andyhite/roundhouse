@@ -1,7 +1,7 @@
 --!strict
--- The find cases on the fake SDK (test/luau/fake-tern.luau): window.luau's Roundhouse: Find… (its picker over towerView's
+-- The find cases on the fake SDK (test/luau/fake-tern.luau): tern/window/main.luau's Roundhouse: Find… (its picker over towerView's
 -- find, each choice and what the block does with it, with the block open already or opened by it), the roundhouse://issue
--- route, and the command lenses (host/lens.luau) with the commands plugin.toml lets them claim. Their fixtures are
+-- route, and the command lenses (tern/host/lens.luau) with the commands plugin.toml lets them claim. Their fixtures are
 -- cases-find.fixtures.js (towerView answers, the manifest's claims). Every case name starts with "find:".
 local fake, FIXTURES = ...
 local case, eq, same, yes = fake.case, fake.eq, fake.same, fake.yes

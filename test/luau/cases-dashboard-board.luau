@@ -1,6 +1,6 @@
 --!strict
--- The roundhouse.loops block's Board tab (ui/board.luau) and the issue sheet it shares with the Issues tab
--- (ui/issue-sheet.luau) on the fake SDK, with the host (host/dashboard.luau) holding the watcher's answer and running
+-- The roundhouse.loops block's Board tab (tern/ui/dashboard/board.luau) and the issue sheet it shares with the Issues tab
+-- (tern/ui/dashboard/issue-sheet.luau) on the fake SDK, with the host (tern/host/dashboard.luau) holding the watcher's answer and running
 -- `roundhouse issue`: the project's own columns in order with their counts, hidden statuses, Done, an empty column, cards,
 -- keys and focus, the selected card scrolled into view (a card a new answer moves too), menus, the sheet, the selection
 -- shared with the Issues tab, narrow Back, a very wide board, no issues, and a cut answer.

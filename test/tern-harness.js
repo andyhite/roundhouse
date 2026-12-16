@@ -55,7 +55,7 @@ const env = {
 	XDG_CONFIG_HOME: join(tmp, "xdg-config"),
 	// omp's session directory: the transcripts the tests write beside their repos are the only costs `status` reads
 	PI_CODING_AGENT_SESSION_DIR: tmp,
-	// the host half's watcher backstop every 1 s, not 10 s, its restarts after 0.1 s, its supervise rounds every 1 s (host.luau)
+	// the host half's watcher backstop every 1 s, not 10 s, its restarts after 0.1 s, its supervise rounds every 1 s (tern/host/main.luau)
 	ROUNDHOUSE_TIME_SCALE: "0.1",
 	// roundhouse tower's per-read deadlines (3 s for `status --json`) ×10: the check's workers run beside this Tern, and
 	// a healthy read that runs late would show the repo stale (as tower.test.js does)
@@ -171,7 +171,7 @@ const has = (n, ok) => (Array.isArray(n) ? n.some((c) => has(c, ok)) : Boolean(n
 const classed = (n, c) => (n.class ?? "").split(/\s+/).includes(c);
 // The nodes under root (root too) with class c, in pre-order.
 const within = (root, c) => { const out = []; has(root, (n) => { if (classed(n, c)) out.push(n); return false; }); return out; };
-// The block's UI mount in a pane: the native dashboard (ui/dashboard.luau) of package roundhouse. `nodes(sel)` lists
+// The block's UI mount in a pane: the native dashboard (tern/ui/dashboard/main.luau) of package roundhouse. `nodes(sel)` lists
 // what matches sel under it that has a size (Tern's tree keeps a hidden node, at zero size).
 const SEL = "[data-plugin='roundhouse'][data-ui='dashboard']";
 const mount = () => ctl("tree", SEL).nodes[0] ?? null;

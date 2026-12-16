@@ -416,7 +416,7 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 	expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // the loop's still there
 }, 120_000);
 
-// The block taking the entry points (host/dashboard.luau's window actions; test/luau/cases-dashboard-routes.luau and
+// The block taking the entry points (tern/host/dashboard.luau's window actions; test/luau/cases-dashboard-routes.luau and
 // cases-dashboard-restore.luau run them on the fake SDK) in a real Tern, through the packaged copies: at an ordinary and a
 // narrow width, roundhouse's palette commands (Open overview, Stop all, Settings, Add project…, Find…, Go to project) and the
 // sidebar's press on a running session open the block on their target; its keys help (the dock's ? and the key) and Stop

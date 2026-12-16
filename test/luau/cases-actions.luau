@@ -1,6 +1,6 @@
 --!strict
 -- The selection's actions in the command palette and Keyboard settings. The dashboard's: the block's UI tells the host which
--- of Show tab, Evidence, Open issue and Retry act on its selection (its `acts` event, into kv `actions`); window.luau
+-- of Show tab, Evidence, Open issue and Retry act on its selection (its `acts` event, into kv `actions`); tern/window/main.luau
 -- lists each only while the focused pane is that Roundhouse block and sends the block `palette <id>`, which the host
 -- replays as the very send the UI's key or button makes. The sidebar's: its rows' labelled keys, listed only while focus is
 -- in that row. FIXTURES `act` is a real towerView answer (cases-actions.fixtures.js); `side` cases-sidebar's.

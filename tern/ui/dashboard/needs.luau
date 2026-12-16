@@ -1,11 +1,11 @@
 --!strict
 -- The dashboard's Needs you inbox: the Overview's page (every project's items, grouped under each project's name)
 -- and a project's Needs you tab (its own), drawn with tern.kit into the caller's parent. What it draws is the model's
--- `needs` (host/dashboard.luau: { scope ("all" or the project's dir), view (towerView's shellNeeds) }), and
+-- `needs` (tern/host/dashboard.luau: { scope ("all" or the project's dir), view (towerView's shellNeeds) }), and
 -- `work.needs` and `pending` for what's on its way; what it sends is data the host half checks against the inbox as it
 -- is now: need, a JSON { op, id, text?, digest?, ask? }. show-tab, evidence, open-issue and open-patch run there; reply,
--- approve, reject, unblock, walk and plan become the host's requests, run with its inbox code (host/shell.luau,
--- host/selection.luau's send, decide and agent).
+-- approve, reject, unblock, walk and plan become the host's requests, run with its inbox code (tern/host/shell.luau,
+-- tern/host/selection.luau's send, decide and agent).
 -- What it draws: a head (the scope's count line and its filter: All, Questions, Proposals, Approvals with their counts),
 -- then the list beside the selected item, split by a divider a drag moves (kit split; below 600 px of its own width, a
 -- container query, the list alone, or the item under Back while one is open). The list: each item (its kind as a badge in

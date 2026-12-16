@@ -1,7 +1,7 @@
 --!strict
 -- The dashboard's Sessions tab: a project's sessions as cards, its Recent ones a page at a time, and the session
 -- inspector (session-sheet.luau) beside the selected one, drawn with tern.kit into the tab's body. What it draws is the
--- model's `sessions` (host/dashboard.luau: { dir, view (the project's sessions: towerView's shellSessions entry),
+-- model's `sessions` (tern/host/dashboard.luau: { dir, view (the project's sessions: towerView's shellSessions entry),
 -- acts (what the host half runs for each row) }); what it sends is data the host half checks: session-act
 -- "<dir>\n<id>\n<act>" (e Evidence, t Show tab, and the inspector's) and the inspector's answer.
 -- Cards, each keyed by its row's id so a card keeps its place and focus when the list reorders: running sessions, a

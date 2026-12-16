@@ -1,5 +1,5 @@
 --!strict
--- What the native dashboard (ui/dashboard.luau, mounted in the roundhouse package's `loops` block) draws that the other
+-- What the native dashboard (tern/ui/dashboard/main.luau, mounted in the roundhouse package's `loops` block) draws that the other
 -- dashboard case files don't pin, on the fake SDK: a check waiting for the verification lock, a project at a path with
 -- a # in it, projects sharing a folder name, a kept navigation the block cleans, and projects whose state can't be read.
 -- Their tower answers are fixtures of cases-service.fixtures.js (towerView output), which the whole run shares.

@@ -1,7 +1,7 @@
 --!strict
 -- The dashboard's Board tab: a project's issues as columns of cards, with the shared issue sheet
 -- (issue-sheet.luau) beside the selected one, drawn with tern.kit into the tab's body. What it draws is the model's
--- `issues` (host/dashboard.luau: { dir, view (the project's issues: towerView's shellIssues entry, its `board`,
+-- `issues` (tern/host/dashboard.luau: { dir, view (the project's issues: towerView's shellIssues entry, its `board`,
 -- `hidden` and `doneDays`), detail }), the same view and detail the Issues tab draws; what it sends is the Issues tab's
 -- (issues.luau): issue "<dir>\n<id>" as the selection moves, issue-act "<dir>\n<id>\n<act>" from a card's menu or keys,
 -- and the sheet's. The selection and the open sheet are the Issues tab's (Issues.ui), one per project: Issues and Board

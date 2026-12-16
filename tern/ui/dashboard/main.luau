@@ -1,8 +1,8 @@
 --!strict
 -- The `dashboard` UI entry: the `roundhouse.loops` block's UI, drawn with tern.kit's keyed view from the model the host
--- half builds (host/dashboard.luau): { v (the protocol version: any other than PROTOCOL below draws only a notice and
+-- half builds (tern/host/dashboard.luau): { v (the protocol version: any other than PROTOCOL below draws only a notice and
 -- sends nothing), rev, state = "live" | "stale" | "missing", age (a stale one's), shell (towerView's bounded `shell`), work
--- (roundhouse's host half's: busy, failed, all, slots, preview; host/shell.luau), pending ({ [dir or "*"]: act }: requests
+-- (roundhouse's host half's: busy, failed, all, slots, preview; tern/host/shell.luau), pending ({ [dir or "*"]: act }: requests
 -- handed over and not yet seen there), issues (on a project's Issues or Board tab: { dir, view, detail }, issues.luau's
 -- and board.luau's), sessions (on its Sessions tab: { dir, view, acts }, sessions.luau's), feed (on its Feed tab:
 -- { dir, view, stale }, feed.luau's), needs (on a Needs you page: { scope, view }, needs.luau's),
@@ -18,7 +18,7 @@
 --   restart, unwant or a Stop choice, stop-now or stop; all: dir "", arg start, restart, update or a Stop all choice;
 --   start: arg the slot count; retry-start; slots: arg a running loop's new count);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots, "" for none: an open Start or Slots panel's
---   read-only preview, asked again on each step (a running loop's follows it: host/shell.luau).
+--   read-only preview, asked again on each step (a running loop's follows it: tern/host/shell.luau).
 -- - the Issues and Board tabs' and their issue sheet's (issues.luau, board.luau, issue-sheet.luau: the host's
 --   issueEvent), the Sessions tab's and its session inspector's (sessions.luau, session-sheet.luau: the host's
 --   sessionEvent), and the Needs you inbox's need (needs.luau: the host's needEvent).
@@ -51,7 +51,7 @@
 -- forms.luau's (its header says what they send: proj and pref, JSON a form's request, which the host checks against
 -- the file as it is now rather than the rev).
 local kit = tern.kit
-local PROTOCOL = 1 -- the model's `v` this UI speaks (host/dashboard.luau's); any other draws only a notice
+local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/dashboard.luau's); any other draws only a notice
 local json = require("json")
 
 -- The page modules load on first use, not with the entry: Tern loads a UI entry and every module it requires under one

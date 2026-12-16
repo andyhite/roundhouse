@@ -1,6 +1,6 @@
 --!strict
 -- The dashboard's Issues tab: a project's issues as a tree, with the shared issue sheet (issue-sheet.luau) beside
--- the selected one, drawn with tern.kit into the tab's body. What it draws is the model's `issues` (host/dashboard.luau:
+-- the selected one, drawn with tern.kit into the tab's body. What it draws is the model's `issues` (tern/host/dashboard.luau:
 -- { dir, view (the project's issues: towerView's shellIssues entry), detail }); what it sends is data the host half
 -- checks: issue "<dir>\n<id>" as the selection moves (the host half reads its detail), issue-act "<dir>\n<id>\n<act>"
 -- from a row's menu, and the sheet's (issue-sheet.luau).

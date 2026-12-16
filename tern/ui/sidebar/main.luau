@@ -1,7 +1,7 @@
 --!strict
--- The `sidebar` UI entry: what window.luau's model says, drawn with tern.kit's view. It reads nothing and runs nothing:
--- a press is sent to the window half as { ev = "open", value = "<kind> <value>" } (window.luau says what each opens).
--- It's the sidebar panel's content and, with model.popover, the status bar indicator's popover (window.luau mounts it in
+-- The `sidebar` UI entry: what tern/window/surfaces.luau's model says, drawn with tern.kit's view. It reads nothing and runs nothing:
+-- a press is sent to the window half as { ev = "open", value = "<kind> <value>" } (tern/window/surfaces.luau says what each opens).
+-- It's the sidebar panel's content and, with model.popover, the status bar indicator's popover (tern/window/surfaces.luau mounts it in
 -- statusbar.popover): the same rows, and each project's own Pause or Resume and Stop buttons (the loop controls its summary
 -- lists), which only ask the dashboard to press them. A popover keeps no focus of its own to give: Tern leaves it where it was.
 -- - Its head, in the status bar popover only (the sidebar panel needs the height for rows, and the status bar

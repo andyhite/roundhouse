@@ -148,7 +148,7 @@ export function sdkTree(text = readFileSync(SNAPSHOT, "utf8")) {
 	return block(at, 1);
 }
 
-// The calls in `sources` ({ path: text }) the snapshot doesn't have: ["host/base.luau: tern.foo.bar", …].
+// The calls in `sources` ({ path: text }) the snapshot doesn't have: ["tern/host/base.luau: tern.foo.bar", …].
 export function missingCalls(sources, tree = sdkTree()) {
 	const missing = [];
 	for (const [name, src] of Object.entries(sources)) {

@@ -1,5 +1,5 @@
 --!strict
--- The `roundhouse.loops` block's native dashboard (ui/dashboard.luau, served by host/dashboard.luau) on the fake SDK, in a
+-- The `roundhouse.loops` block's native dashboard (tern/ui/dashboard/main.luau, served by tern/host/dashboard.luau) on the fake SDK, in a
 -- world of roundhouse's host half with its watcher's answers (`w.say(watcher, …)`): what it draws (the Overview's tiles and
 -- cards, Needs you, a project's page and tabs, the rail, the dock, freshness, the empty, offline, stale and failing
 -- states); a fresh install (offline, then the Overview at the first answer) and a native reopen (the block's save: same

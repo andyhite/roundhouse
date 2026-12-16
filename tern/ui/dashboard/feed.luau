@@ -1,6 +1,6 @@
 --!strict
 -- The dashboard's Feed tab: a project's loop events, newest first under a heading per day, with the landed charts
--- over them, drawn with tern.kit into the tab's body. What it draws is the model's `feed` (host/dashboard.luau: { dir,
+-- over them, drawn with tern.kit into the tab's body. What it draws is the model's `feed` (tern/host/dashboard.luau: { dir,
 -- view (the project's feed: towerView's shellFeed entry), stale (the view is the last good read) }); what it sends is
 -- an entry's issue opened (c.openIssue: dashboard.luau selects it on the Issues tab). It reads and runs nothing.
 -- The head: the text filter (`/` focuses it, Esc clears it, ↓ goes to the entries) and the level filter (All, Warn+,

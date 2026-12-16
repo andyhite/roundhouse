@@ -1,6 +1,6 @@
 --!strict
--- The roundhouse.loops block's Issues tab (ui/issues.luau) and issue sheet (ui/issue-sheet.luau) on the fake SDK, with the
--- host (host/dashboard.luau) holding the watcher's answer and running `roundhouse issue`: the tree (Queue's picks with
+-- The roundhouse.loops block's Issues tab (tern/ui/dashboard/issues.luau) and issue sheet (tern/ui/dashboard/issue-sheet.luau) on the fake SDK, with the
+-- host (tern/host/dashboard.luau) holding the watcher's answer and running `roundhouse issue`: the tree (Queue's picks with
 -- their places, the other sorts' hierarchy, folding, the filter, status and closed controls, held reasons), selection and
 -- keys through new answers, row menus, the sheet (facts, labels, relations, attachments, body, comments) and its writes
 -- (comments, labels, locked labels, failures), the drafts kept through answers, removed rows, stale reads, narrow Back, a

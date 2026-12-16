@@ -4,7 +4,7 @@
 -- (Carly's context line and loops export, the status line), the window's palette commands and the links it claims, the
 -- processes a press in the dashboard starts (kata's web UI, the OS's folder opener, `tern close`) with their PATH, the
 -- watcher's restarts and outage, the project list in kv (order, names, entries it didn't write, a torn kv.json), and the
--- Settings page's writes (host/shell.luau's pref requests, the rows the model hands the UI). The dashboard's own events
+-- Settings page's writes (tern/host/shell.luau's pref requests, the rows the model hands the UI). The dashboard's own events
 -- are sent to the block as the UI sends them (b.event). Tower answers are real towerView output
 -- (cases-service.fixtures.js). Every name starts with "service:".
 local fake, FIXTURES = ...
@@ -264,7 +264,7 @@ case("the status line of a pane in pmb's checkout is pmb's loop and counts every
 	has(w.blockDefs.loops.title(b.state), "3 need you", "the title")
 end)
 
--- ---- the palette's agent commands (window.luau), on two loop sessions whose agents wait for input
+-- ---- the palette's agent commands (tern/window/main.luau), on two loop sessions whose agents wait for input
 
 -- The host half with eta's two sessions drawn (panes 21 and 22; tabs 1 and 2 of the Tern session "agents"), answered
 -- with the tower's answer for agents that wait ("eta") or none ("eta idle"), and the window half loaded, its agents

@@ -78,7 +78,7 @@ case("a reload brings back the page, its selection and its draft (with its caret
 	end
 end)
 
--- The page modules load only when a page draws them (ui/dashboard.luau's lazy): what's kept for a page not shown yet is
+-- The page modules load only when a page draws them (tern/ui/dashboard/main.luau's lazy): what's kept for a page not shown yet is
 -- written back unchanged by every event, and comes back once that page opens.
 case("a draft kept for a page not shown survives the events before it opens, and comes back there", function(w)
 	scene(w)

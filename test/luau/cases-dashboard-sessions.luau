@@ -1,6 +1,6 @@
 --!strict
--- The roundhouse.loops block's Sessions tab (ui/sessions.luau) and session inspector (ui/session-sheet.luau) on the fake
--- SDK, with the host (host/dashboard.luau) holding the watcher's answer and running what a press asks for: every kind of
+-- The roundhouse.loops block's Sessions tab (tern/ui/dashboard/sessions.luau) and session inspector (tern/ui/dashboard/session-sheet.luau) on the fake
+-- SDK, with the host (tern/host/dashboard.luau) holding the watcher's answer and running what a press asks for: every kind of
 -- card, identity through reorder, Recent's pages, the keys, the inspector's parts (lifecycle, cost, model and fallback,
 -- context, subagents, tool steps, alerts, recovery steps), Evidence, Show tab, the guarded live answer, the confirmed Stop
 -- session and its races, active-to-recent, absent metrics, long model names, narrow Back, drafts per session, the events

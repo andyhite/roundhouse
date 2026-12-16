@@ -1,6 +1,6 @@
 --!strict
--- The dashboard block's forms (ui/forms.luau drawn by ui/dashboard.luau, host/dashboard.luau checking each request against
--- the answer as it is now, host/projects.luau and host/shell.luau running it) on the fake SDK, in one world: a press or a
+-- The dashboard block's forms (tern/ui/dashboard/forms.luau drawn by tern/ui/dashboard/main.luau, tern/host/dashboard.luau checking each request against
+-- the answer as it is now, tern/host/projects.luau and tern/host/shell.luau running it) on the fake SDK, in one world: a press or a
 -- submit in the block's pane (b.mount) leads to the roundhouse command the host runs, and what the command says comes back
 -- drawn. Add project (its choices, Other folder…, a name), a project's management (Set up, Sync now, Move up and down,
 -- Remove, an unlisted loop's Add) and Settings (a page per scope, each row's native control, inheritance, Reset, routing

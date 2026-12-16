@@ -1,5 +1,5 @@
 --!strict
--- The roundhouse.loops block's parity rows (ui/sessions.luau, needs.luau, forms.luau) on the fake SDK: a Sessions card's and a
+-- The roundhouse.loops block's parity rows (tern/ui/dashboard/sessions.luau, needs.luau, forms.luau) on the fake SDK: a Sessions card's and a
 -- Needs you row's right-click menu (what each offers per row kind; each choice sends what its button sends, the guarded ones
 -- only opening their in-place confirmation; a removed row's menu sends nothing), ⌥←/⌥→ on the Needs divider (a step, clamped
 -- as a drag is, kept), and the Settings page's filter (matches, none, Esc, new answers, page changes, drafts of hidden rows).

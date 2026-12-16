@@ -1,5 +1,5 @@
 --!strict
--- The `indicator` UI entry: Roundhouse's one status bar button (window.luau mounts it in statusbar.widget), drawn with
+-- The `indicator` UI entry: Roundhouse's one status bar button (tern/window/surfaces.luau mounts it in statusbar.widget), drawn with
 -- tern.kit's view from the model it's handed ({ state, loops, busy, slots, needs, projects, warn }): the repeat icon, how many
 -- of the running loops' slots are busy and, while any need you, a warning badge with that count. A summary that isn't
 -- live says so instead (not connected, stale), and one with no project listed says that. It reads nothing and runs nothing: a

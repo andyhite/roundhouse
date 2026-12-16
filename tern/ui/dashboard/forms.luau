@@ -3,7 +3,7 @@
 -- up, Move up/down, Settings, Remove) and the Settings page, drawn with tern.kit's native controls (kit.field inputs,
 -- kit.select, kit.switch, kit.tooltip) on what the host hands the entry: towerView's shell (each project's listed,
 -- setup and sync) and roundhouse's host half's work (adding, added, setups, syncing, syncFailed, ops and settings: the
--- page it last read, each row's control, warning and saving; host/shell.luau). It writes nothing itself: each submit is
+-- page it last read, each row's control, warning and saving; tern/host/shell.luau). It writes nothing itself: each submit is
 -- data, `proj` or `pref` as JSON ({ op, … }), which the host checks against the file as it is now and hands to the
 -- host half, where roundhouse's own commands run it (`roundhouse project`, `roundhouse config`, the project list).
 -- - Drafts: what's typed in a field is kept here by field (drafts) from its first keystroke, so a model update (a poll)

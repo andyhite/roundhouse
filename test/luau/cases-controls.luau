@@ -1,6 +1,6 @@
 --!strict
--- The dashboard block's controls (ui/dashboard.luau's cards, Stop's and Start's panels and the all-actions, host/dashboard.luau
--- checking each request against the answer as it is now, host/shell.luau running it) on the fake SDK, in one world: a
+-- The dashboard block's controls (tern/ui/dashboard/main.luau's cards, Stop's and Start's panels and the all-actions, tern/host/dashboard.luau
+-- checking each request against the answer as it is now, tern/host/shell.luau running it) on the fake SDK, in one world: a
 -- press in the block's pane (b.mount) leads to the command the host runs, and what the host says of it comes back drawn.
 -- Expandable cards and what they count; Stop and Stop all asking first; a control busy while it runs and refused twice;
 -- the Start and Slots panels and their read-only dry run; the all-actions, the update notice and the failures; a refresh
