@@ -3,13 +3,14 @@
 // entries (dashboard, indicator, overview, project, sidebar; no capabilities) and no problems; the block's pane mounts the
 // native dashboard (tern/ui/dashboard) with no grants, fresh and again after the plugin reloads (which leaves one status
 // bar indicator and no status-line segment), and draws each page at an ordinary, an intermediate and a narrow width with
-// no button outside its region; closing the pane leaves no mount while the host keeps running; the same package's sidebar
+// no button outside its region, then seven projects at the approved study's density with a failed start and an offline
+// snapshot; closing the pane leaves no mount while the host keeps running; the same package's sidebar
 // panel, status bar indicator and overview open or act on the block; and Open Project Beside splits Project panes beside a
 // terminal, each its own through a reload. What a page shows and what a control runs are the Luau cases'
 // (test/tern/**/*.cases.luau). Its tests run in order and share one window (tests 2 to 4 share the block and its project).
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 import { BOARD } from "../../src/config/load.js";
 import { issueTree, issueView } from "../../src/tower/issues.js";
@@ -275,6 +276,123 @@ test("closing the block's pane leaves no mount and the host keeps running", asyn
 	await until("the segment off and the indicator back", () => ind() === 1 && segs().length === base, 20_000, { why: why2 });
 }, 60_000);
 
+// The approved study's seven projects (docs/redesign/references/dashboard.png and start-failed.png; main.fixtures.js's desk on
+// the fake SDK): roundhouse running 4 slots with two of its three sessions reviewing at one stage, ballast running 3 with a
+// three-level hierarchy and a title too long for its line, vig running 2 with one session, brainforge running 2 and idle,
+// audit-toolkit paused with 7 ready, atlas stopped with 8 ready, culora stopped after a failed start. Each running session
+// reports the tool it runs (its latest action); a question and a proposal wait on you. Returns the dirs, in table order.
+const desk = async () => {
+	const iss = (id, title, work, over = {}) => ({ short_id: id, title, status: "open", labels: [], priority: 2, created_at: ago(60), updated_at: ago(60), child_counts: { open: 0, total: 0 }, metadata: { "work.status": work }, ...over });
+	const under = (id, open) => ({ parent: { short_id: id, status: "open" }, ...(open ? { child_counts: { open, total: open } } : {}) });
+	const ready = (n) => Array.from({ length: n }, (_, i) => iss(`t${i + 1}`, `Ready issue ${i + 1}`, "ready"));
+	const issues = (r, list) => writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+	let tab = 900;
+	const busy = (r, runId, id, role, title, min, tool) => {
+		r.put(`state-${runId}.json`, { state: "running", since: ago(min), activity: ago(0), tool: { name: tool, since: ago(0) } });
+		running(r, { runId, id, role, title, tab: String(tab++), start: Date.now() - min * 60_000, stateFile: r.state(`state-${runId}.json`) });
+	};
+	const up = async (name, slots, b = {}) => { const r = await project(name); owner(r, slots); board(r, b); return r; };
+	const rh = await up("roundhouse", 4);
+	issues(rh, [iss("r1", "Repair failing main check", "building", { owner: "generator" }), iss("pb", "Project block", "ready", { child_counts: { open: 1, total: 2 } }),
+		iss("r2", "Keep the issue inspector open on refresh", "reviewing", { owner: "evaluator", ...under("pb") }), iss("wr", "Worker recovery", "ready", { child_counts: { open: 1, total: 1 } }),
+		iss("r3", "Restore detached workers", "reviewing", { owner: "evaluator", ...under("wr") }), ...ready(6)]);
+	busy(rh, "x1", "r1", "generator", "Repair failing main check", 8, "bash");
+	busy(rh, "x2", "r2", "evaluator", "Keep the issue inspector open on refresh", 4, "read");
+	busy(rh, "x3", "r3", "evaluator", "Restore detached workers", 2, "verify");
+	rh.put("feed.jsonl", `${JSON.stringify({ time: ago(2), level: "info", issue: "r0", text: "r0 landed at 0ec731b3 · Index local documents" })}\n`);
+	const ba = await up("ballast", 3);
+	const at = ago(7);
+	issues(ba, [iss("win", "Window restoration", "ready", { child_counts: { open: 1, total: 1 } }), iss("lay", "Session layout", "ready", under("win", 2)),
+		iss("b1", "Preserve split positions", "reviewing", { owner: "evaluator", ...under("lay") }),
+		iss("b2", "Restore the selected tab and every split's scroll position after a crash on a second display", "building", { owner: "generator", ...under("lay") }),
+		iss("rel", "Release preparation", "ready", { child_counts: { open: 1, total: 1 } }), iss("b3", "Publish Homebrew formula", "building", { owner: "generator", ...under("rel") }), ...ready(4),
+		{ short_id: "bq", title: "Which shortcut should open project search?", status: "open", labels: [], created_at: at, comments: [{ author: "generator", body: "Decision: ⌘K or ⌘P?", created_at: at }],
+			metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.question": { decision: "Which shortcut should open project search?",
+				options: [{ answer: "⌘K", consequence: "matches Tern" }, { answer: "⌘P", consequence: "matches editors" }], recommended: "⌘K", why: "Tern's palette is ⌘K", by: "generator", at } } }]);
+	busy(ba, "y1", "b1", "evaluator", "Preserve split positions", 4, "read");
+	busy(ba, "y2", "b2", "generator", "Restore the selected tab and every split's scroll position after a crash on a second display", 9, "mcp__runpod_list_endpoint_workers");
+	busy(ba, "y3", "b3", "generator", "Publish Homebrew formula", 6, "edit");
+	const vig = await up("vig", 2);
+	issues(vig, [iss("v1", "Refresh the project index", "building", { owner: "generator" })]);
+	busy(vig, "z1", "v1", "generator", "Refresh the project index", 3, "bash");
+	const bf = await up("brainforge", 2);
+	issues(bf, [{ short_id: "f1", title: "Review the new verification instructions", status: "open", labels: [], created_at: at, comments: [],
+		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" } }]);
+	bf.put("proposals/f1.json", { id: "f1", files: ["AGENTS.md"], patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", commit: "0123456789abcdef", branch: "roundhouse/f1", by: "generator", at });
+	const au = await up("audit-toolkit", 2, { paused: true });
+	issues(au, ready(7));
+	const atlas = await project("atlas");
+	issues(atlas, ready(8));
+	const cu = await project("culora");
+	cu.put("start-error.json", { at: Date.now() - 60_000, error: "The checkout moved: choose the current folder before retrying" });
+	return [rh, ba, vig, bf, au, atlas, cu].map((r) => r.dir);
+};
+
+// The dashboard at the study's density in a real Tern: the seven projects, every in-flight session's line (two at one
+// stage add no column), vig folded by hand, culora's failed start with Retry, audit-toolkit's Resume; at an ordinary, an
+// intermediate and a narrow width, light and dark, a shot each (`desk-*.png`), no row's parts past its edge, and each
+// session's latest action readable (wider than a few letters, never squeezed to "R…" by a long breadcrumb). Then the
+// watcher down: roundhouse tower fails in the package (its outage too) and the running one is killed, so the block keeps
+// the last answer as a stale snapshot: the Offline banner with Reconnect (`desk-offline-*.png`), and Reconnect, once tower
+// works again, back to live.
+test("the dashboard draws seven projects at the study's density, a failed start and a folded row, then an offline snapshot and Reconnect", async () => {
+	// light, then dark: a theme previewed and its prefs page closed stays the window's (an earlier test leaves dark on),
+	// and a name's look follows the window's appearance, so light goes through Tern's own "light" first; the test puts
+	// back the one it found
+	const look = (theme) => {
+		if (theme === "light") ctl("prefs", "preview", "light");
+		ctl("prefs", "preview", String(ctl("state")[`theme_${theme}`]));
+		ctl("prefs", "close");
+	};
+	const before = ctl("state").theme;
+	onEnd(() => { closeBlock(); setProjects(); look(before); ctl("resize", ...DASH.ordinary); });
+	look("light");
+	setProjects(...await desk());
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the seven projects and their sessions", () => where() === "Dashboard" && nodes(".rhb-project").length === 7 && nodes(".rhb-task").length === 7, 30_000, { why });
+	const seen = [];
+	const group = (name) => nodes(".rhb-group").find((g) => g.text.startsWith(name));
+	await clickUntil(() => press(nodes(".rhb-identity").find((n) => n.text.startsWith("vig")), "vig's row"), "vig folded", () => nodes(".rhb-task").length === 6, 10_000, { why });
+	if (!/Failed/.test(group("culora")?.text ?? "") || !nodes(".rhb-quick").some((n) => n.text === "Retry")) seen.push("culora: no failed start with Retry");
+	if (!nodes(".rhb-quick").some((n) => n.text === "Resume")) seen.push("audit-toolkit: no Resume");
+	const latest = (name) => {
+		for (const n of nodes(".rhb-latest")) if (n.rect[2] < Math.min(n.text.length, 10) * 5.5) seen.push(`${name}: the latest action "${n.text}" squeezed to ${n.rect[2]} px`);
+	};
+	const each = (theme) => {
+		for (const [width, size] of Object.entries(DASH_MID)) {
+			ctl("resize", ...size);
+			ctl("wait", "400");
+			const name = `${width}${theme}`;
+			if (nodes(".rhb-project").length !== 7) seen.push(`${name}: ${nodes(".rhb-project").length} projects`);
+			overflow(name, seen);
+			latest(name);
+			shot(`desk-${name}`);
+		}
+	};
+	each("");
+	look("dark");
+	each("-dark");
+	// the watcher down: tower fails (the outage it asks for too), so the kept answer is drawn stale
+	const towerJs = join(plugin, "src/tower/tower.js"), original = readFileSync(towerJs, "utf8");
+	onEnd(() => writeFileSync(towerJs, original));
+	writeFileSync(towerJs, `throw new Error("the smoke test took roundhouse tower down");\n${original}`);
+	run(["pkill", "-f", `${dirname(plugin).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/.*bin/roundhouse tower --watch`]);
+	const banner = () => nodes(".rhb-callout").find((n) => n.text.startsWith("Offline"));
+	await until("the Offline banner", () => banner() && nodes(".rhb-project").length === 7, 30_000, { why });
+	for (const theme of ["dark", "light"]) {
+		look(theme);
+		for (const [width, size] of Object.entries(DASH)) {
+			ctl("resize", ...size);
+			ctl("wait", "400");
+			overflow(`offline ${width} ${theme}`, seen);
+			shot(`desk-offline-${width}-${theme}`);
+		}
+	}
+	writeFileSync(towerJs, original);
+	await clickUntil(() => press(nodes(".rhb-callout button")[0], "Reconnect"), "live again", () => !banner() && nodes(".rhb-project").length === 7, 30_000, { why });
+	expect(seen).toEqual([]);
+}, 180_000);
+
 // A named UI entry (`[ui.<name>]`) in a real Tern, on the test package test/tern/ui-probe (test/tern/ui-probe.cases.luau
 // runs it on the fake SDK): it installs with no problems, its entry's styles scoped to its mounts, and in serve its
 // window entry mounts the entry, a click on its button updates it in place, Hide unmounts it and Escape dismisses it.
@@ -494,8 +612,18 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 	command("add");
 	await until("Add project", () => nodes("[aria-label='Name (optional)']").length === 1, 10_000, { why });
 	const field = () => nodes("[aria-label='Name (optional)']")[0];
-	ctl("click", "[data-ui='dashboard'] [aria-label='Name (optional)']");
-	ctl("type", "Left-then-right");
+	// Type again while the field doesn't hold the name: an earlier test's draft can keep it, and a press and its keys can
+	// land before the field has focus, and then type nowhere.
+	let typed = 0;
+	await until("the name typed", () => {
+		if ((field()?.value ?? field()?.text ?? "").includes("Left-then-right")) return true;
+		if (field() && Date.now() - typed > 2000) {
+			press(field(), "the name field");
+			ctl("type", "Left-then-right");
+			typed = Date.now();
+		}
+		return false;
+	}, 10_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
 	settle();
 	closeBlock();
 	await closed();

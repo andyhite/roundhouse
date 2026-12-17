@@ -1110,8 +1110,9 @@ button.rhb-identity:focus-visible,
 	overflow: hidden;
 	white-space: nowrap;
 }
+/* the ancestors give up their room first, then the leaf; the latest action keeps its own (up to a third) */
 .rhb-ancestor {
-	flex: 0 1 auto;
+	flex: 0 8 auto;
 	min-width: 3ch;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -1131,7 +1132,7 @@ button.rhb-identity:focus-visible,
 	text-overflow: ellipsis;
 }
 .rhb-latest {
-	flex: 0 3 auto;
+	flex: none;
 	max-width: 33%;
 	margin-left: auto;
 	padding-left: 8px;
