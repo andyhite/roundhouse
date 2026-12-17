@@ -306,8 +306,27 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// with no session and no new publication, while the loop follows the request (followPulls: a loop running only Runs
 	// follows their issues alone), until it merges (the issue closes: the Run ends closed) or is closed unmerged or can't
 	// merge (the issue goes where followPulls sends it, held or back for work: the Run ends stopped). Saved stopping, it is followed across a restart the same way.
+	// An epic Run's issues are its too (integration "issue": each child is its own request), so the Run stays while any is
+	// open; the issues it reserved and never started stay reserved, untouched, until it ends.
 	const submittedFor = (shown) => (shown.issue.status !== "closed" && issueStatus(shown) === "approved" ? submittedWork(statusDir, shown.issue.metadata?.["work.branch"]) : null);
-	const requestWords = (id, pub) => `${pub.branch} was already submitted as pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}, which the stop doesn't close or cancel: it can still merge there (approved and auto-merged, or merged by someone). The loop follows it with no session and no new publication: merged, ${id} closes and the Run ends; closed unmerged or unable to merge, ${id} is ${pub.epic ? "held for you" : "held for you (closed) or sent back for work (can't merge)"} and the Run ends stopped`;
+	// The requests a stopping Run waits on, [{ id, pub }]: its issue's (shown: as read, null when closed or gone) and its
+	// members'. A member that can't be read now (other than gone) throws: the Run waits a round rather than end past it.
+	const requestsOf = async (scope, shown) => {
+		const own = shown && submittedFor(shown), reqs = own ? [{ id: scope.issue, pub: own }] : [];
+		for (const id of scope.kind === "epic" ? scope.members ?? [] : []) {
+			let m;
+			try { m = await showIssue(id); } catch (e) { if ([2, 3, 4].includes(e.status)) continue; throw e; }
+			const pub = submittedFor(m);
+			if (pub) reqs.push({ id, pub });
+		}
+		return reqs;
+	};
+	const prWords = (pub) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
+	const requestWords = (reqs) => {
+		if (reqs.length === 1) { const [{ id, pub }] = reqs; return `${pub.branch} was already submitted as ${prWords(pub)}, which the stop doesn't close or cancel: it can still merge there (approved and auto-merged, or merged by someone). The loop follows it with no session and no new publication: merged, ${id} closes and the Run ends; closed unmerged or unable to merge, ${id} is ${pub.epic ? "held for you" : "held for you (closed) or sent back for work (can't merge)"} and the Run ends stopped`; }
+		const list = reqs.map(({ id, pub }) => `${id}'s ${pub.branch} as ${prWords(pub)}`);
+		return `${reqs.length} requests were already submitted (${list.slice(0, -1).join(", ")} and ${list.at(-1)}), which the stop doesn't close or cancel: each can still merge there (approved and auto-merged, or merged by someone). The loop follows each with no session and no new publication: merged, its issue closes; closed unmerged or unable to merge, its issue is held for you (closed) or sent back for work (can't merge). The Run ends once none is left open; nothing else of it starts`;
+	};
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
@@ -342,20 +361,25 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		else if (action === "resume") stdout(`Resumed ${name} (${rev}): ${later}.`);
 		else if (action === "workers") stdout(`${name} runs ${s.workers} worker${s.workers === 1 ? "" : "s"} from now on (${rev}): more start work at once; with fewer, running sessions finish and nothing new starts until it is under ${s.workers}. ${later}.`);
 		else if (live) {
-			let pub = null;
-			try { pub = submittedFor(await showIssue(s.issue)); } catch {} // unread: the loop's feed says it once it applies the stop
-			stdout(`Stopping ${name} (${rev}): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays${pub ? `. ${requestWords(s.issue, pub)}` : s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}. ${later}.`);
+			let reqs = [];
+			try { const shown = await showIssue(s.issue); reqs = await requestsOf(s, shown.issue.status === "closed" ? null : shown); } catch {} // unread: the loop's feed says it once it applies the stop
+			stdout(`Stopping ${name} (${rev}): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays${reqs.length ? `. ${requestWords(reqs)}` : s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}. ${later}.`);
 		} else {
 			let got = null;
 			try { got = acquireLock(lockDir, { pid, now: time.now, info: { control: "run stop" } }); } catch {}
 			try {
 				const { records: saved, unreadable } = got?.ok ? loadRecords(join(statusDir, "runs")) : { records: [], unreadable: [] };
 				const held = saved.some((x) => x.scope === s.id) || unreadable.length > 0, root = s.kind === "epic" && s.plan.root;
-				let unheld = null, pub = null;
-				if (got?.ok && !held) try { const shown = await showIssue(s.issue); pub = submittedFor(shown); if (!pub && root) unheld = await holdStopped(s, shown); } catch (e) { if (root) unheld = e; }
-				if (got?.ok && !held && !unheld && !pub && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${root ? ` and ${s.plan.branch} is not published: it waits for your reply` : ""}.`);
-				else if (pub) stdout(`Stopping ${name} (${rev}): nothing more of it starts. ${requestWords(s.issue, pub)}. No loop runs now: the next one follows it (roundhouse run --session <name> --runs starts one for the saved Runs alone).`);
-				else stdout(`Stopping ${name} (${rev}): ${unheld ? `its epic ${s.issue} couldn't be held (${unheld.message})` : got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
+				let unheld = null, reqs = [], unread = null;
+				if (got?.ok && !held) try {
+					let shown = null;
+					try { shown = await showIssue(s.issue); } catch (e) { if (root || ![2, 3, 4].includes(e.status)) throw e; }
+					reqs = await requestsOf(s, shown?.issue.status === "closed" ? null : shown);
+					if (!reqs.length && root) unheld = await holdStopped(s, shown);
+				} catch (e) { if (root) unheld = e; else unread = e; }
+				if (got?.ok && !held && !unheld && !unread && !reqs.length && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${root ? ` and ${s.plan.branch} is not published: it waits for your reply` : ""}.`);
+				else if (reqs.length) stdout(`Stopping ${name} (${rev}): nothing more of it starts. ${requestWords(reqs)}. No loop runs now: the next one follows ${reqs.length === 1 ? "it" : "them"} (roundhouse run --session <name> --runs starts one for the saved Runs alone).`);
+				else stdout(`Stopping ${name} (${rev}): ${unheld ? `its epic ${s.issue} couldn't be held (${unheld.message})` : unread ? `its issues couldn't be read (${unread.message})` : got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
 			} finally { if (got?.ok) releaseLock(lockDir, got.token); }
 		}
 		quit(0);
@@ -758,10 +782,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				const root = scope.kind === "epic" && scope.plan.root;
 				try { shown = await showIssue(scope.issue); } catch (e) { if (root && ![2, 3, 4].includes(e.status)) { left++; continue; } } // a root unread now is held once it reads
 				const closed = shown?.issue.status === "closed" ? closureOf(shown).reason : null;
-				const pub = shown && !closed ? submittedFor(shown) : null;
-				if (pub) {
-					if (runSaid.get(`${scope.id} request`) !== pub.sha) say(yellow(`${clock()}  ■ Run ${scope.id} of ${scope.issue} is stopping: ${requestWords(scope.issue, pub)}`));
-					runSaid.set(`${scope.id} request`, pub.sha);
+				let reqs;
+				try { reqs = await requestsOf(scope, closed ? null : shown); } catch (e) { runOnce(`${scope.id} requests`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't read its issues' requests (${e.message}); tried again next round`)); left++; continue; }
+				if (reqs.length) {
+					const said = runSaid.get(`${scope.id} request`) ?? "";
+					if (reqs.some((r) => !said.includes(r.pub.sha))) say(yellow(`${clock()}  ■ Run ${scope.id} of ${scope.issue} is stopping: ${requestWords(reqs)}`));
+					runSaid.set(`${scope.id} request`, `${said} ${reqs.map((r) => r.pub.sha).join(" ")}`);
 					left++;
 					continue;
 				}

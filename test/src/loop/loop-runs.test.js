@@ -968,3 +968,96 @@ test("scheduling on: a stop that lands while roundhouse merge submits the epic w
 	loop.stop();
 	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
 }, 150_000);
+
+// ── a stop of an epic Run (integration "issue", publish "merge-request") after two of its issues were each submitted ──
+const prOf = (n) => `https://github.com/o/r/pull/${n}`;
+// w1, a parent that publishes nothing of its own; its b1 and b2 approved, each submitted as its own pull request (#8, #9,
+// heads c1 and c2 on one line), b3 ready and never started; an active epic Run of w1, paused so nothing of it starts.
+// gh answers views[number] and records each call; merges: any publication roundhouse merge is asked for (none is expected).
+async function submittedChildren(fx) {
+	const main = fx.r.refs.get("main"), c1 = "c".repeat(40), c2 = "d".repeat(40);
+	fx.r.commits.set(c1, { parent: main, message: "b1", files: fx.r.files(main) });
+	fx.r.commits.set(c2, { parent: c1, message: "b2", files: fx.r.files(main) });
+	mkdirSync(join(statusDir(fx), "published"), { recursive: true });
+	for (const [id, sha, n] of [["b1", c1, 8], ["b2", c2, 9]]) writeFileSync(join(statusDir(fx), `published/${sha}.json`), JSON.stringify({ sha, branch: `work/${id}`, at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: n, url: prOf(n), head: sha }, autoMerge: true }));
+	setKata(fx, (s) => {
+		delete s.issues.g1;
+		s.issues.w1 = issue("w1");
+		for (const id of ["b1", "b2"]) s.issues[id] = issue(id, { parent: "w1", metadata: { "intake.done": "done", "work.status": "approved", "work.branch": `work/${id}` } });
+		s.issues.b3 = issue("b3", { parent: "w1" });
+	});
+	const merges = [];
+	fx.programs.set(process.execPath, (args) => { merges.push(args[2]); return { code: 1, out: "", err: "no publication expected", signal: null, timedOut: false }; });
+	const gh = { views: { 8: prView({ reviewDecision: "REVIEW_REQUIRED" }), 9: prView({ reviewDecision: "REVIEW_REQUIRED" }) }, calls: [] };
+	fx.programs.set("gh", (args) => { gh.calls.push(args.slice(0, 3).join(" ")); return { code: 0, out: JSON.stringify(gh.views[args[2]]), err: "", signal: null, timedOut: false }; });
+	const run = activateScope(statusDir(fx), createScope(statusDir(fx), { kind: "epic", issue: "w1", models: models0, plan: { integration: "issue", publish: "merge-request", autoMerge: true, base: "main" }, workers: 2 }));
+	for (const id of ["b1", "b2", "b3"]) expect(reserveMember(statusDir(fx), run, id)).toBeNull();
+	expect((await control(fx, run.id, "--pause")).code).toBe(0);
+	return { c1, c2, gh, merges, run };
+}
+const merged = (fx, gh, n, sha) => { fx.r.remoteBranch("origin", "main", sha); gh.views[n] = prView({ state: "MERGED", mergeCommit: { oid: sha } }); };
+const bothWords = `2 requests were already submitted (b1's work/b1 as pull request #8 (${prOf(8)}) and b2's work/b2 as pull request #9 (${prOf(9)})), which the stop doesn't close or cancel`;
+const childrenFollowed = (fx) => waitFor(fx, "b1's and b2's pull requests followed", async () => (await status(fx)).merging?.filter((m) => m.state === "waiting for review").map((m) => m.id).sort().join() === "b1,b2");
+// b3 never started under the Run: no claim, no session, no record, still ready
+const untouched = (fx) => {
+	expect(claims(fx, "b3")).toBe(0);
+	expect(fx.jsonl().filter((r) => r.id === "b3")).toEqual([]);
+	expect(issues(fx).b3).toMatchObject({ status: "open", owner: null, metadata: { "work.status": "ready" } });
+};
+
+for (const [mode, flags] of [["on", ["--slots", "1"]], ["off", ["--runs"]]]) test(`scheduling ${mode}: a stop of an epic Run after two of its issues were submitted as their own pull requests keeps the Run, stopping, while either is open, follows each once to its own outcome (one merged, one closed unmerged), touches neither request nor the issue it never started, and then ends stopped`, async () => {
+	const fx = await prFixture();
+	const { c1, gh, merges, run } = await submittedChildren(fx);
+	const loop = startLoop(fx, flags);
+	await childrenFollowed(fx);
+	const { code, out } = await control(fx, run.id, "--stop", "--confirm");
+	expect(code).toBe(0);
+	expect(out).toContain(bothWords);
+	await waitFor(fx, "the stop applied", () => loop.out.includes(`■ Run ${run.id} of w1 is stopping: ${bothWords}`));
+	await fx.assertQuiet(3, "the stopped Run ending while its requests are open", () => ended(fx).length === 0 && readScopes(statusDir(fx)).scopes[0]?.stopping);
+	expect((await status(fx)).merging.map((m) => m.id).sort()).toEqual(["b1", "b2"]); // each tracked once
+
+	merged(fx, gh, 8, c1); // b1 merged: the Run stays for b2
+	await waitFor(fx, "b1 closed", () => issues(fx).b1.status === "closed");
+	await fx.assertQuiet(2, "the Run ending while b2's request is open", () => ended(fx).length === 0);
+	gh.views[9] = prView({ state: "CLOSED" }); // b2 closed unmerged: held for you, and nothing of the Run is left open
+	await waitFor(fx, "the Run ended", () => ended(fx).length === 1);
+	expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "stopped" } }]);
+	expect(issues(fx).b2).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.attention": "needs-human" } });
+	expect(issues(fx).w1.status).toBe("open");
+	expect(loop.out.split(`is stopping: ${bothWords}`).length).toBe(2); // said once
+	expect(fx.count("kata.log", /^close b1 /)).toBe(1);
+	expect(gh.calls.filter((c) => c.startsWith("pr ") && !c.startsWith("pr view"))).toEqual([]); // read only: no close, merge or edit
+	expect(merges).toEqual([]);
+	expect(fx.jsonl().filter((r) => r.scope === run.id)).toEqual([]); // the stopped Run started nothing
+	if (mode === "off") untouched(fx);
+	else expect(fx.jsonl().filter((r) => r.id === "b3" && r.scope)).toEqual([]); // given back to the loop's own scheduling once the Run ended
+	if (mode === "on") loop.stop();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 120_000);
+
+test("a stop of an epic Run with no loop running keeps it while its issues' pull requests are open: the next loop for the Runs alone follows both, across a restart, and ends the Run once both merged, its unstarted issue untouched", async () => {
+	const fx = await prFixture();
+	const { c1, c2, gh, merges, run } = await submittedChildren(fx);
+	const { code, out } = await control(fx, run.id, "--stop", "--confirm");
+	expect(code).toBe(0);
+	expect(out).toContain(`Stopping Run ${run.id} of w1 (revision 2): nothing more of it starts. ${bothWords}`);
+	expect(out).toContain("No loop runs now: the next one follows them");
+	expect(ended(fx)).toEqual([]);
+	expect(readScopes(statusDir(fx)).scopes).toMatchObject([{ id: run.id, stopping: true, members: ["b1", "b2", "b3"] }]);
+
+	const first = startLoop(fx, ["--runs"]);
+	await childrenFollowed(fx);
+	merged(fx, gh, 8, c1);
+	await waitFor(fx, "b1 closed", () => issues(fx).b1.status === "closed");
+	fx.kill9(first);
+	merged(fx, gh, 9, c2); // merged on GitHub while no loop ran
+	const second = startLoop(fx, ["--runs"]);
+	expect(await exited(fx, second, "the loop to exit once its Run is over")).toBe(0);
+	expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "stopped" } }]);
+	for (const id of ["b1", "b2"]) expect(fx.count("kata.log", new RegExp(`^close ${id} `))).toBe(1);
+	expect(gh.calls.filter((c) => c.startsWith("pr ") && !c.startsWith("pr view"))).toEqual([]);
+	expect(merges).toEqual([]);
+	untouched(fx);
+	expect(fx.count("tern.log", /^tern new /)).toBe(0);
+}, 120_000);
