@@ -689,7 +689,7 @@ describe("pull requests", () => {
 			for (const id of children) s.issues[id] = { short_id: id, title: `Entry ${id}`, status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
 		});
 		const gh = { view };
-		fx.programs.set("gh", (args) => { appendFileSync(fx.f("gh.log"), `${args.join(" ")}\n`); return { code: 0, out: JSON.stringify(gh.view), err: "", signal: null, timedOut: false }; });
+		fx.programs.set("gh", (args) => { appendFileSync(fx.f("gh.log"), `${args.join(" ")}\n`); return gh.down ? { code: 1, out: "", err: "HTTP 502", signal: null, timedOut: false } : { code: 0, out: JSON.stringify(gh.view), err: "", signal: null, timedOut: false }; });
 		return { sha, gh };
 	};
 	const record = (fx, sha) => JSON.parse(readFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), "utf8"));
@@ -825,6 +825,40 @@ describe("pull requests", () => {
 		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
 		await fx.assertQuiet(60, "a second close", () => fx.lines("kata.log").filter((l) => l.startsWith("close g1")).length === 1);
 		expect(record(fx, sha)).toMatchObject({ push: "merged" });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 120_000);
+
+	// A round that can't read the request claims no wait on a person (Unknown), raises nothing new, and its recovery
+	// shows the wait again without repeating its toast or its notice: an approval wait, then a manual merge wait.
+	test("a request the loop can't read reads Unknown, not its last wait, and recovering repeats no toast or notice, waiting for approval and for a merge", async () => {
+		const fx = await fixture({ notify: NOTIFY_LOG });
+		const passed = [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }];
+		const { gh } = await submitted(fx, "approved", { autoMerge: false, view: open({ reviewDecision: "REVIEW_REQUIRED", statusCheckRollup: passed }) });
+		const tower = async (seen) => JSON.parse((await cli(fx, ["tower", "--project", fx.repo, "--seen", JSON.stringify(seen)])).out);
+		const activity = (v) => Object.values(v.shellIssues)[0].rows.find((r) => r.issue === "g1").activity?.label;
+		const notices = () => fx.lines("hook.log").filter((l) => l.includes("g1 waits for")).length;
+		const loop = startLoop(fx);
+		await until(fx, "g1 waiting for approval", (s) => s.merging?.[0]?.state === "waiting for review");
+		let v = await tower({});
+		expect(activity(v)).toBe("Awaiting approval");
+		for (const [wait, label, next] of [["approval", "Awaiting approval", open({ reviewDecision: "APPROVED", mergeStateStatus: "CLEAN", statusCheckRollup: passed })], ["merge", "Awaiting merge", null]]) {
+			const told = notices();
+			gh.down = true;
+			await until(fx, `g1 not followed (${wait})`, (s) => s.merging?.[0]?.state?.startsWith("not followed"));
+			v = await tower(v.seen);
+			expect([activity(v), v.toast]).toEqual(["Unknown", null]);
+			gh.down = false;
+			await until(fx, `g1 followed again (${wait})`, (s) => s.merging?.[0]?.wait === wait && !s.merging[0].state.startsWith("not followed"));
+			v = await tower(v.seen);
+			expect([activity(v), v.toast, notices()]).toEqual([label, null, told]);
+			if (!next) break;
+			gh.view = next; // approved; nobody merged it
+			await until(fx, "g1 waiting for a merge", (s) => s.merging?.[0]?.wait === "merge");
+			v = await tower(v.seen);
+			expect([activity(v), v.toast?.text]).toEqual(["Awaiting merge", "repo: Issue one waits for someone to merge it"]);
+		}
+		expect(fx.issue().metadata["work.status"]).toBe("approved"); // no hold
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 120_000);

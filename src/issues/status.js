@@ -108,14 +108,15 @@ export function activityOf(row, loop = {}) {
 //   session) is interrupted.
 // - check: its own session's place in roundhouse verify's line (the check or the precheck, this repo's): "waiting"
 //   reads Awaiting verification, "running" Verifying, whatever the session was doing around it.
-// - pull: the loop's follow of its pull request (status merging's entry: wait, kind, checking). An unowned approved
-//   one waits on a person only when that says so: wait approval (a required review) is Awaiting approval, wait merge
-//   (approved, nobody merged it) Awaiting merge; kind pending is Verifying while its checks run, else Merging (GitHub
-//   merges it). No follow, or one that says neither (not followed this round), stays Unknown.
+// - pull: the loop's follow of its pull request (status merging's entry: wait, kind, checking, state). An unowned
+//   approved one waits on a person only when that says so: wait approval (a required review) is Awaiting approval, wait
+//   merge (approved, nobody merged it) Awaiting merge; kind pending is Verifying while its checks run, else Merging
+//   (GitHub merges it). No follow, one that says neither, or a round that couldn't read it (state "not followed: …",
+//   which keeps its last wait only so its notice doesn't repeat) stays Unknown.
 export function liveActivity(activity, { live, check, pull } = {}) {
 	if (!activity) return activity;
 	if (!activity.waiting) return live === false ? act("interrupted", true) : check === "running" ? act("verifying", false) : check === "waiting" ? act("awaiting-verification", false) : activity;
-	if (activity.key !== "unknown" || !pull) return activity;
+	if (activity.key !== "unknown" || !pull || String(pull.state).startsWith("not followed")) return activity;
 	return pull.wait === "approval" ? act("awaiting-approval", true) : pull.wait === "merge" ? act("awaiting-merge", true)
 		: pull.kind === "pending" ? act(pull.checking ? "verifying" : "merging", true) : activity;
 }

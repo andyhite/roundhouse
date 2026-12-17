@@ -85,8 +85,8 @@ export function noticesOf(f, controls) {
 	if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });
 	for (const w of s.waitingOnYou) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
 	for (const m of mergingOf(s)) {
-		if (inReview(m)) notices.push({ key: `review ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for review`, sub: prLine(m) });
 		// its last known wait: a round that couldn't read the request keeps the key, so recovering repeats nothing
+		if (inReview(m) || m.wait === "approval") notices.push({ key: `review ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for review`, sub: prLine(m) });
 		else if (m.wait === "merge") notices.push({ key: `merge ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for someone to merge it`, sub: prLine(m) });
 	}
 	return notices;

@@ -44,8 +44,10 @@ describe("ticket status, activity and attention are three things", () => {
 		// an approved issue no session holds: kata alone can't say what its pull request waits for
 		expect([word(row({ "work.status": "approved" }, { owner: "evaluator" })), word(row({ "work.status": "approved" }))]).toEqual(["Merging", "Unknown"]);
 		const pr = (pull) => word(row({ "work.status": "approved" }), { pull });
-		expect([pr({ wait: "approval" }), pr({ wait: "merge" }), pr({ kind: "pending", checking: true }), pr({ kind: "pending", checking: false }), pr({ kind: null, state: "not followed: gh failed" })])
-			.toEqual(["Awaiting approval", "Awaiting merge", "Verifying", "Merging", "Unknown"]);
+		// a record with no kind (an older loop's) still says its wait; a round that couldn't read it keeps its last wait for the notice, not the activity
+		expect([pr({ wait: "approval" }), pr({ wait: "merge" }), pr({ kind: "pending", checking: true }), pr({ kind: "pending", checking: false }), pr({ kind: null, state: "not followed: gh failed" }),
+			pr({ wait: "approval", kind: null, state: "not followed: gh failed" }), pr({ wait: "merge", kind: null, state: "not followed: gh failed" })])
+			.toEqual(["Awaiting approval", "Awaiting merge", "Verifying", "Merging", "Unknown", "Unknown", "Unknown"]);
 		// its own session's check: waiting in line, then running; a claim no session holds is interrupted whatever its check
 		const merge = row({ "work.status": "approved" }, { owner: "evaluator" });
 		expect([word(merge, { live: true, check: "waiting" }), word(merge, { live: true, check: "running" }), word(merge, { live: false, check: "running" })]).toEqual(["Awaiting verification", "Verifying", "Interrupted"]);
