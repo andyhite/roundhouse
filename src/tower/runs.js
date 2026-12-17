@@ -149,8 +149,8 @@ function stopWords(r, busy, refs) {
 // The capacity boost one project's loop offers, as the Project block's Queue and the dashboard's slots draw it (s: its
 // status read; view: its issueView, for titles and the Queue's words for each role; live: the read is fresh and whole).
 // null with no offer (none, no gain, or a read that isn't fresh enough to act on), else { from (the regular slots now), add
-// (how many would start), to, starts: [{ id, title, role }] in the loop's order, waits: [{ id, title, text }] (each pick
-// that would still wait, and why), expect (what `roundhouse --boost --expect` takes: the starts' ids), owner (the loop's
+// (how many would start), to, starts: [{ id, title, role }] in the loop's order, waits: [{ id, title, text, why? }] (each
+// pick that would still wait: one sentence, and a collision's evidence), expect (what `roundhouse --boost --expect` takes: the starts' ids), owner (the loop's
 // run, what --owner takes) }. The offer is the loop's own projection; --boost checks it again before anything changes.
 export function boostOf(s, view, live) {
 	const b = live && s?.running && typeof s.run === "string" ? s.boost : null;
@@ -159,8 +159,9 @@ export function boostOf(s, view, live) {
 	const title = (id, t) => row(id)?.title ?? t ?? id;
 	const roles = new Map((view.queue?.next ?? []).map((x) => [view.rows[x.at - 1]?.issue, x.role]));
 	const starts = b.starts.map((p) => ({ id: p.id, title: title(p.id, p.title), role: roles.get(p.id) ?? (p.role === "evaluator" ? "Review" : "Implement") }));
-	const waits = (Array.isArray(b.waits) ? b.waits : []).map((w) => ({ id: w.id, title: title(w.id, w.title),
-		text: w.with ? `“${title(w.id, w.title)}” would wait. It may change the same files as “${title(w.with)}” (${w.why}).` : `“${title(w.id, w.title)}” would wait: ${w.why}.` }));
+	// a collision names the work it waits for, as the Queue's Held back does; its evidence (shared files, a link) is the why
+	const waits = (Array.isArray(b.waits) ? b.waits : []).map((w) => ({ id: w.id, title: title(w.id, w.title), ...(w.with ? { why: w.why } : {}),
+		text: w.with ? `“${title(w.id, w.title)}” would wait. It may change the same files as “${title(w.with)}”.` : `“${title(w.id, w.title)}” would wait: ${w.why}.` }));
 	return { from: b.slots, add: starts.length, to: b.slots + starts.length, starts, waits, expect: starts.map((x) => x.id).join(","), owner: s.run };
 }
 

@@ -106,7 +106,7 @@ function B.draw(box: any, c: any)
 		el(row, "role", "span", "rhx-quiet", x.role)
 	end
 	for i, x in offer.waits do
-		el(dl, `wait{i}`, "p", "rhx-quiet", x.text)
+		el(dl, `wait{i}`, "p", "rhx-quiet", x.text, { title = x.why })
 	end
 	local group = el(dl, "modes", "div", "rhx-modes", nil, { role = "radiogroup", ["aria-label"] = "How to add slots" })
 	for _, m in MODES do

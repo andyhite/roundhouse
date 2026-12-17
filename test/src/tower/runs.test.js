@@ -97,10 +97,9 @@ test("boost: the loop's offer reaches the Queue and the dashboard row as one mod
 	const { v, p } = view(s);
 	const want = { from: 3, add: 2, to: 5, expect: "q1,q2", owner: "loop1",
 		starts: [{ id: "q1", title: "Create single-use recovery tokens", role: "Implement" }, { id: "q2", title: "Build the recovery form", role: "Implement" }],
-		waits: [{ id: "s1", title: "Refresh the troubleshooting guide", text: "“Refresh the troubleshooting guide” would wait. It may change the same files as “Create single-use recovery tokens” (linked in kata)." }] };
+		waits: [{ id: "s1", title: "Refresh the troubleshooting guide", why: "linked in kata", text: "“Refresh the troubleshooting guide” would wait. It may change the same files as “Create single-use recovery tokens”." }] };
 	expect(v.shellIssues[issuesKey("/r/ballast")].boost).toEqual(want);
-	// the dashboard's copy is the same offer, its long texts cut as every shell text is (expect stays whole: --boost takes it)
-	expect(p.boost).toEqual({ ...want, waits: [{ ...want.waits[0], text: `${want.waits[0].text.slice(0, 119)}…` }] });
+	expect(p.boost).toEqual(want); // the dashboard's copy is the same offer
 	expect(view(status({ ...s, boost: null })).p.boost).toBeNull(); // no gain: no offer
 	expect(towerView([{ ...repo(null), last: { at: NOW - 10 * MIN, status: s } }], NOW, {}, {}).shell.projects[0].boost).toBeNull();
 	expect(view(status({ boost })).p.boost).toBeNull(); // a stopped loop's leftover is no offer
