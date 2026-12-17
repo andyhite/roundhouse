@@ -309,7 +309,7 @@ test("an active row shows its session's reported state and tool; one without a r
 	run(5, "Unreported");
 	run(6, "Torn", "{ not json");
 	const v = await tower(a.dir);
-	expect(sessionsOf(v).map((r) => [r.issue, r.latest])).toEqual([["a1", "bash"], ["a2", "bash"], ["a3", "running"], ["a4", "ask"], ["a5", "running"], ["a6", "running"]]); // a reported tool by its name alone, never its command
+	expect(sessionsOf(v).map((r) => [r.issue, r.latest])).toEqual([["a1", "Running"], ["a2", "Running"], ["a3", "running"], ["a4", "Asking"], ["a5", "running"], ["a6", "running"]]); // a reported tool as an action from its name alone, never its command
 	// the command reaches no part of the answer: not the sessions, the sidebar, the details or the status line
 	expect(JSON.stringify(v)).not.toContain("sk-synthetic");
 	expect(JSON.stringify(v)).not.toContain("rm x");
@@ -377,7 +377,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		a.put(`verify/wait-${now - 1}-${live[0].pid}.json`, { pid: live[0].pid, session: "i-r5-r5", issue: "i-r5", for: "merge i-r5", since: now - 5_000, cwd: a.dir }); // the evaluator's merge check
 		const v = await tower(a.dir), d = (id) => v.targets[`run ${id}`].detail;
 		expect(["r1", "r2", "r3", "r4", "r5", "r6"].map((id) => [id, d(id).stage])).toEqual([["r1", "precheck"], ["r2", "evaluator reviewing"], ["r3", "claimed"], ["r4", "generator working"], ["r5", "merging"], ["r6", "unknown"]]);
-		expect(v.shell.projects[0].sessions.map((s) => s.latest)).toEqual(["edit Patching core"]); // the tool and its target, never its command
+		expect(v.shell.projects[0].sessions.map((s) => s.latest)).toEqual(["Patching core"]); // the call's intent alone, never its command
 		expect(d("r1").tools).toEqual({
 			count: 4, current: { name: "edit", target: "Patching core", ran: 10_000 },
 			recent: [
@@ -405,12 +405,13 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 	} finally { endLive(live); }
 });
 
-// A session's latest line names its tool, then the call's intent or target when it has one; never a command.
-test("a session's latest carries an intent only when the call has one or a target; never a command", async () => {
+// A session's latest line is the call's intent when it has one, else an action said from the tool's name (a neutral
+// "Using a tool" when the name says none); never a raw tool identifier, a command, a path or a pattern.
+test("a session's latest is its intent, else an action from the tool's name; never an identifier, command, path or secret", async () => {
 	const r = root(), now = NOW, a = await repo(r, "alpha");
 	const at = (s) => new Date(now - s * 1000).toISOString();
-	const call = (id, name, args) => JSON.stringify({ type: "message", timestamp: at(5), message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] } });
-	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
+	const call = (id, name, args, intent) => JSON.stringify({ type: "message", timestamp: at(5), message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args, ...(intent && { intent }) }] } });
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 12 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	const run = (id, extra) => a.put(`runs/${id}.json`, { runId: id, id: `i-${id}`, role: "generator", title: id, state: "running", session: `i-${id}-${id}`, start: now - 60_000, tab: id.slice(1), ...extra });
 	const withTranscript = (id, line) => {
@@ -426,10 +427,15 @@ test("a session's latest carries an intent only when the call has one or a targe
 	withTranscript("r1", call("c1", "wait", {}));
 	withTranscript("r2", call("c2", "bash", { command: "bun test\nmore" }));
 	reported("r3", { name: "wait", since: at(4) });
-	reported("r4", { name: "bash", command: "bun test\nmore", since: at(4) });
+	withTranscript("r4", call("c4", "mcp__acme_list_endpoint_workers", { path: "/Users/x/secret-plans.txt" })); // a tool of any server, said as an action; its path stays out
+	withTranscript("r5", call("c5", "mcp__acme_list_endpoint_workers", {}, "Checking worker health")); // its intent wins
+	withTranscript("r6", call("c6", "mcp__acme_frobnicate_ALPHA_sk-synthetic0123456789abcdef", { pattern: "x" })); // no verb in the name: neutral
+	withTranscript("r7", call("c7", "mcp__acme_get_" + "very_".repeat(20) + "long_thing", {})); // words after the verb are bounded
+	withTranscript("r8", call("c8", "edit", {}, `Editing ${"x".repeat(200)}`)); // a long intent keeps the row's 80 characters
 	const v = await tower(a.dir), tool = (id) => sessionsOf(v).find((x) => x.id === `run ${id}`).latest;
-	expect([tool("r1"), tool("r2"), tool("r3"), tool("r4")]).toEqual(["wait", "bash", "wait", "bash"]);
-	expect(JSON.stringify(v)).not.toContain("bun test");
+	expect([1, 2, 3, 4, 5, 6, 7].map((n) => tool(`r${n}`))).toEqual(["Waiting", "Running", "Waiting", "Listing endpoint workers", "Checking worker health", "Using a tool", "Getting very very very very"]);
+	expect(tool("r8")).toBe(`Editing ${"x".repeat(71)}…`);
+	expect(JSON.stringify(v.shell)).not.toMatch(/bun test|secret-plans|sk-synthetic|mcp__/); // the dashboard's rows and sidebar; the sheet's trace keeps its own targets
 });
 
 // A kata issue as `kata list --json` gives it, in project p; a body to show it never reaches the answer.

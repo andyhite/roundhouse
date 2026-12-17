@@ -28,7 +28,7 @@ const ref = (project, id) => ({ short_id: id, project, qualified_id: `${project}
 const repo = (name, status, issues, more = {}) => ({ dir: `${HOME}/Code/${name}`, name, listed: true, last: null, error: null, waiting: [], feed: [],
 	status: status.running ? { pid: 4000 + name.length, session: name, ...status } : status, issues, ...more });
 const run = (runId, id, role, title, tab, ago, over = {}) => ({ runId, id, role, title, state: "running", start: NOW - ago * MIN, tab, omp: { cost: 1.25 }, ...over });
-const tool = (name, target) => ({ steps: { count: 4, recent: [], current: { name, target, at: NOW - 20_000 } } });
+const tool = (name, intent) => ({ steps: { count: 4, recent: [], current: { name, intent, target: intent, at: NOW - 20_000 } } });
 const tree = (open, ready = []) => issueTree(open, [], { ready: ready.map((id) => ({ id })), notReady: [] }, NOW, 3);
 const idle = (over = {}) => ({ running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [], ...over });
 const readyIssues = (project, n) => Array.from({ length: n }, (_, i) => issue(project, `t${i + 1}`, `Ready issue ${i + 1}`, "ready"));
@@ -43,9 +43,9 @@ function roundhouse() {
 		k("r3", "Restore detached workers", "reviewing", { owner: "evaluator", parent: ref("roundhouse", "wr") }),
 		...readyIssues("roundhouse", 6),
 	];
-	const active = [run("x1", "r1", "generator", "Repair failing main check", "11", 8, tool("bash", "the recovery tests")),
-		run("x2", "r2", "evaluator", "Keep the issue inspector open on refresh", "12", 4, tool("read", "selection.luau")),
-		run("x3", "r3", "evaluator", "Restore detached workers", "13", 2, { omp: {}, ...tool("bash", "the Tern smoke test") })];
+	const active = [run("x1", "r1", "generator", "Repair failing main check", "11", 8, tool("bash", "Running the recovery tests")),
+		run("x2", "r2", "evaluator", "Keep the issue inspector open on refresh", "12", 4, tool("read", "Reading the selection diff")),
+		run("x3", "r3", "evaluator", "Restore detached workers", "13", 2, { omp: {}, ...tool("bash", "Running the Tern smoke test") })];
 	const pending = [{ runId: "x9", id: "r9", role: "generator", title: "Decide how to retry window recovery", state: "blocked", reason: "the retry limit was reached", start: NOW - 42 * MIN }];
 	return repo("roundhouse", { running: true, slots: 4, main: { status: "fail", repair: { issue: "r1" } }, pending, recent: [], active }, tree(open));
 }
@@ -62,9 +62,9 @@ function ballast(over = {}) {
 		k("b3", "Publish Homebrew formula", "building", { ...under("rel"), owner: "generator" }),
 		...readyIssues("ballast", 4),
 	];
-	const active = [run("y1", "b1", "evaluator", "Preserve split positions", "21", 4, tool("read", "saved window layouts")),
-		run("y2", "b2", "generator", "Restore the selected tab", "22", 9, tool("edit", "SessionStore.swift")),
-		run("y3", "b3", "generator", "Publish Homebrew formula", "23", 6, tool("edit", "the release script"))];
+	const active = [run("y1", "b1", "evaluator", "Preserve split positions", "21", 4, tool("read", "Checking saved window layouts")),
+		run("y2", "b2", "generator", "Restore the selected tab", "22", 9, tool("edit", "Editing SessionStore.swift")),
+		run("y3", "b3", "generator", "Publish Homebrew formula", "23", 6, tool("edit", "Updating the release script"))];
 	return repo("ballast", { running: true, slots: 3, main: { status: "ok" }, pending: [], recent: [{ runId: "y0", id: "b0", role: "generator", end: iso(30 * MIN), omp: { cost: 2.5 } }], active, ...over }, tree(open), {
 		waiting: [{ id: "b9", uid: "u-b9", title: "Which shortcut should open project search?", question: { author: "generator", at: iso(7 * MIN), body: "Which shortcut?" },
 			ask: { decision: "Which shortcut should open project search?", options: [{ answer: "⌘K", consequence: "Matches Tern" }, { answer: "⌘P", consequence: "Matches editors" }] } }],
@@ -74,7 +74,7 @@ function ballast(over = {}) {
 
 function vig({ quiet = false } = {}) {
 	const open = [issue("vig", "v1", "Refresh the project index", "building", { owner: "generator" })];
-	return repo("vig", idle({ active: quiet ? [] : [run("z1", "v1", "generator", "Refresh the project index", "31", 3, tool("bash", "integration tests"))] }), tree(open), {
+	return repo("vig", idle({ active: quiet ? [] : [run("z1", "v1", "generator", "Refresh the project index", "31", 3, tool("bash", "Running integration tests"))] }), tree(open), {
 		feed: [{ time: iso(3 * MIN), level: "info", text: "▶ generator v1 claimed", issue: "v1" }] });
 }
 

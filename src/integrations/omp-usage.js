@@ -56,11 +56,10 @@ export function runUsage(rec, sessions) {
 // ponytail: reads the whole file each poll (only lines that mention a tool are parsed); an offset cache if transcripts get big.
 export const STEPS = 5;
 
-// A step's target: its intent, else the path, pattern or query it names, credentials redacted; never a command's text.
-const stepTarget = (a, intent) => {
-	const t = [intent, a?.path, a?.pattern, a?.query].find((v) => typeof v === "string" && v.trim());
-	return t ? redact(t.split("\n")[0].trim()).slice(0, 120) : "";
-};
+// A step's intent or target, one line, credentials redacted, empty when there is none.
+const oneLine = (v) => (typeof v === "string" && v.trim() ? redact(v.split("\n")[0].trim()).slice(0, 120) : "");
+// A step's target: its intent, else the path, pattern or query it names; never a command's text.
+const stepTarget = (a, intent) => oneLine(intent) || oneLine(a?.path) || oneLine(a?.pattern) || oneLine(a?.query);
 
 // A failed step's note: its exit code, the failure count it reports, else its first line of output, credentials redacted.
 const stepNote = (m) => {
@@ -86,7 +85,7 @@ export function ompSteps(rec, sessions = ompSessionsDir()) {
 		try { e = JSON.parse(line); } catch { continue; }
 		const m = e.type === "message" ? e.message : null, at = Date.parse(e.timestamp);
 		if (m?.role === "assistant") {
-			for (const c of Array.isArray(m.content) ? m.content : []) if (c?.type === "toolCall") { count++; open.set(c.id, { name: String(c.name), target: stepTarget(c.arguments, c.intent), at }); }
+			for (const c of Array.isArray(m.content) ? m.content : []) if (c?.type === "toolCall") { count++; open.set(c.id, { name: String(c.name), ...(oneLine(c.intent) && { intent: oneLine(c.intent) }), target: stepTarget(c.arguments, c.intent), at }); }
 		} else if (m?.role === "toolResult" && open.has(m.toolCallId)) {
 			const c = open.get(m.toolCallId);
 			open.delete(m.toolCallId);

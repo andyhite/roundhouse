@@ -211,15 +211,15 @@ export function sessionsOf(f, ctx) {
 	};
 	for (const r of s.active) targets[`run ${r.runId}`] = sessionTarget(repo, r, r.tab ? Number(r.tab) : null, inputs.get(r) ?? null, asked, detailOf(repo, r, [stateFact(state(r)), started(r)], ctx, agentOf(r, true), stage(r), true));
 	for (const r of s.pending) targets[`run ${r.runId}`] = sessionTarget(repo, r, null, null, asked, detailOf(repo, r, [stateFact({ dot: dim ? "muted" : "error", text: r.state }), started(r)], ctx, agentOf(r, false)));
-	// the tool it runs now: its transcript's call in progress (its steps, whose target is never a command), else the
-	// tool its state file reports, by name alone
+	// the tool it runs now: its transcript's call in progress (its steps), else the tool its state file reports, by name
+	// alone. A call's intent is the only text of its own the row shows: its target (a path, a pattern) and its command stay out.
 	const toolNow = (r) => {
 		const t0 = toolsOf(r, now)?.current;
-		if (t0) return { name: t0.name, ...(t0.target ? { intent: t0.target } : {}), age: t0.ran };
+		if (t0) return { name: t0.name, ...(r.steps.current.intent ? { intent: r.steps.current.intent } : {}), age: t0.ran };
 		const t = r.reported?.tool;
 		return t?.name ? { name: t.name, ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
 	};
-	const latestOf = (r) => { const t = toolNow(r), s = t ? (t.intent ? `${t.name} ${t.intent}` : t.name) : state(r).text; return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
+	const latestOf = (r) => { const t = toolNow(r), s = t ? (t.intent ?? stepLook(t.name).now) : state(r).text; return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
 	const live = Object.fromEntries(active.filter((r) => r.tab).map((r) => [`run ${r.runId}`, { since: short(now, r.start), latest: latestOf(r) }]));
 	// the row ids an action may name (towerView's ids): the runs
 	const rows = [...active, ...s.pending].map((r) => ({ id: `run ${r.runId}` }));

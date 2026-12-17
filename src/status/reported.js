@@ -23,11 +23,29 @@ export const LIFECYCLE = [["claimed", "Claimed from kata"], ["generator", "Gener
 
 export const LIFE_AT = { claimed: 0, "generator working": 1, precheck: 2, "evaluator reviewing": 3, merging: 3, "on main": LIFECYCLE.length };
 
-// A tool step's words and icon in the session sheet's trace: done, in progress; any other tool by its name.
+// A tool step's words and icon in the session sheet's trace: done, in progress; any other tool by what its name says.
 const STEP_LOOK = { bash: ["Ran", "Running", "terminal"], edit: ["Edited", "Editing", "pen"], write: ["Wrote", "Writing", "pen"], read: ["Read", "Reading", "doc"],
-	grep: ["Searched", "Searching", "search"], find: ["Searched", "Searching", "search"], glob: ["Searched", "Searching", "search"], verify: ["Checked", "Checking", "check"] };
+	grep: ["Searched", "Searching", "search"], find: ["Searched", "Searching", "search"], glob: ["Searched", "Searching", "search"], verify: ["Checked", "Checking", "check"],
+	ask: ["Asked", "Asking", "wand"], task: ["Delegated", "Delegating", "wand"], todo: ["Planned", "Planning", "wand"] };
 
-export const stepLook = (name) => { const [done, now, icon] = STEP_LOOK[name] ?? [name, name, "wand"]; return { done, now, icon }; };
+// A tool name no table knows, said as an action: the first verb in it (past, in progress) and the plain words after it
+// (mcp__server_list_endpoint_workers: Listed / Listing endpoint workers); the words before it (a server's) are dropped.
+// Only short lowercase words are kept, so nothing odd in a name reaches the screen. A name with no verb is a neutral
+// "a tool", never the identifier itself.
+const VERBS = { list: ["Listed", "Listing"], get: ["Got", "Getting"], create: ["Created", "Creating"], update: ["Updated", "Updating"], delete: ["Deleted", "Deleting"],
+	search: ["Searched", "Searching"], read: ["Read", "Reading"], run: ["Ran", "Running"], stream: ["Streamed", "Streaming"], cancel: ["Cancelled", "Cancelling"],
+	retry: ["Retried", "Retrying"], fetch: ["Fetched", "Fetching"], find: ["Found", "Finding"], show: ["Showed", "Showing"], add: ["Added", "Adding"], set: ["Set", "Setting"],
+	purge: ["Purged", "Purging"], remove: ["Removed", "Removing"], attach: ["Attached", "Attaching"], detach: ["Detached", "Detaching"], deploy: ["Deployed", "Deploying"],
+	submit: ["Submitted", "Submitting"], wait: ["Waited", "Waiting"], write: ["Wrote", "Writing"], edit: ["Edited", "Editing"], query: ["Queried", "Querying"] };
+const lookOf = (name) => {
+	const words = String(name).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean), at = words.findIndex((w) => VERBS[w]);
+	if (at < 0) return ["Used a tool", "Using a tool"];
+	const rest = [];
+	for (const w of words.slice(at + 1, at + 5)) { if (!/^[a-z]{1,20}$/.test(w)) break; rest.push(w); }
+	return VERBS[words[at]].map((v) => [v, ...rest].join(" "));
+};
+
+export const stepLook = (name) => { const [done, now, icon] = STEP_LOOK[name] ?? [...lookOf(name), "wand"]; return { done, now, icon }; };
 
 // The model a retrying session's failing requests go to and why they fail: "stub/m1 (429 rate limited)".
 export const retryLabel = (retry) => `${retry?.model ?? "its model"}${retry?.error ? ` (${retry.error.split("\n")[0].slice(0, 120)})` : ""}`;

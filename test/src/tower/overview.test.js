@@ -399,8 +399,8 @@ test("shell: loop and marks by state; spend never reads $0.00 when unknown; read
 	const [s1, s2] = a.sessions;
 	expect([s1.activity, s1.since, s1.path, s1.origin]).toEqual([{ key: "fixing", label: "Fixing", waiting: false }, "4m", ["T epic", "T mid"], "Regular slot"]);
 	expect([s2.activity, s2.since, s2.path]).toEqual([{ key: "implementing", label: "Implementing" }, "4m", ["T epic", "T mid"]]);
-	// the latest names the tool, never its command
-	expect(s1.latest).toBe("bash");
+	// the latest says an action, never its command
+	expect(s1.latest).toBe("Running");
 	expect(JSON.stringify(a.sessions)).not.toContain("evil");
 	// newest first across projects, each row carrying its own project's label
 	expect(v.shell.activity.map((r) => [r.project, r.event, r.detail, r.age])).toEqual([["alphb", "hello", "", "1m"], ["alpha", "Landed", "leaf", "5m"], ["alphb", "Warning", "careful", "1h"]]); // words without an issue title: the row's own text

@@ -111,9 +111,9 @@ case("a project with sessions in flight unfolds into a list: activity, phase and
 		table.insert(rows, textOf(c))
 	end
 	same(rows, {
-		"Fixing for 9m Window restoration Session layout Restore the selected tab Edit SessionStore.swift",
-		"Implementing for 6m Release preparation Publish Homebrew formula Edit the release script",
-		"Reviewing for 4m Window restoration Session layout Preserve split positions Read saved window layouts",
+		"Fixing for 9m Window restoration Session layout Restore the selected tab Editing SessionStore.swift",
+		"Implementing for 6m Release preparation Publish Homebrew formula Updating the release script",
+		"Reviewing for 4m Window restoration Session layout Preserve split positions Checking saved window layouts",
 	}, "three levels of breadcrumbs, each session one line")
 	eq(m.node(flight .. "/run y2/icon").icon, "wrench", "fixing's icon")
 	eq(m.node(flight .. "/run y3/icon").icon, "code", "implementing's")
@@ -192,7 +192,7 @@ case("a session opens its details: its path, project and origin, phase, latest a
 	eq(textOf(m.node("shell/veil/dialog/title")), "Window restoration › Session layout › Preserve split positions", "its whole path")
 	has(textOf(dlg), "ballast · Regular slot · b1", "project, origin and issue")
 	has(textOf(dlg), "Reviewing · 4m", "phase")
-	has(textOf(dlg), "Latest activity Read saved window layouts", "what it does now")
+	has(textOf(dlg), "Latest activity Checking saved window layouts", "what it does now")
 	for _, word in { "Pause", "Stop", "Restart", "Resume", "Manage" } do
 		lacks(textOf(dlg), word, "no loop control: " .. word)
 	end
