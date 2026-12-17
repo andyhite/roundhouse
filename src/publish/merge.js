@@ -331,6 +331,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const already = async () => {
 		if (child && !(await git(root, "merge-base", "--is-ancestor", sha, `refs/heads/${target}`)).code) {
 			stdout(`Already integrated: ${target} contains ${sha}. Nothing to check or merge.`);
+			// The epic proves each done issue's work by its record (src/publish/epic.js): one that never landed itself keeps one too.
+			if (!existsSync(join(integ, `${sha}.json`))) save(sha, { sha, branch, at: stamp(clock.now()), target, epic: plan.epic, issue: issue.short_id, main: (await git(root, "rev-parse", "--verify", "-q", "refs/heads/main")).out, push: "integrated" }, integ);
 			quit(0);
 		}
 		if ((await git(root, "merge-base", "--is-ancestor", sha, "refs/heads/main")).code) return;
@@ -759,6 +761,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			echo(moved);
 			if (moved.code) { halt(() => `could not fast-forward ${target} to ${tip} (${target} moved concurrently); ${target} untouched.`); return false; }
 		}
+		const onto = base; // an epic's issue's own commits are onto..landAs: what epicState proves is in the epic's tip
 		base = tip;
 		const at = stamp(clock.now());
 		for (const m of built) {
@@ -773,7 +776,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			m.at = at;
 			// Recorded now, not after the train: a signal during a later member's check must not leave main moved unrecorded.
 			// An epic's issue is integrated, not published: its record names the epic, the issue and main's ref, and no push is owed.
-			if (child) save(m.landAs, { ...rec(m), target, epic: plan.epic, issue: issue.short_id, main: mainAt, push: "integrated" }, integ);
+			if (child) save(m.landAs, { ...rec(m), target, onto, epic: plan.epic, issue: issue.short_id, main: mainAt, push: "integrated" }, integ);
 			else save(m.landAs, { ...rec(m), push: policy.push === false ? "disabled" : "pending" });
 			if (m.landAs === m.sha) continue;
 			// The branch follows what landed, so its issue's branch is the one main has. Its worktree was just seen

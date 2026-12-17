@@ -23,7 +23,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["status [--json | --watch [--interval SECONDS]]", "read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)"],
 	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object)"],
 	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
-	["reply <id> [--budget <usd>] [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was"],
+	["reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was"],
 	["answer <run id> --ask <ask id> [-m <text>]", "answer a running session's live omp question (from stdin without -m); sent only while its agent still asks that very question, never over an approval or dialog, and it never interrupts"],
 	["history [--sent-back] [--limit N] [--json]", "read-only: finished sessions from the log (--sent-back: only the evaluations sent back, with the rate)"],
 	["checks [--json]", "read-only: how long this project's checks take (from roundhouse verify's record): per kind, runs, average and median run time, average wait in line and pass rate over the last 7 days, the last 20 runs and the 20 before, and whether the last 20 are slower"],

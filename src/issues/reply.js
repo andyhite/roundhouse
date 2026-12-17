@@ -18,7 +18,11 @@
 //   source, never built) it only posts and answers: no counters, no wake, no --budget (exit 2). On a child
 //   holding roundhouse sync's "left your tracker filter" question (src/issues/sources.js dropsChild), the reply "Drop it" closes it
 //   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
-import { readdirSync } from "node:fs";
+//   --accept <key> (repeatable), on an epic root held for you: accepts that one publication problem as it is (each problem
+//   epicState reports names its key, src/publish/epic.js) by writing accepted/<id>/<key>.json ({ epic, key, by, at, reply })
+//   before the reply is posted; without -m the text is "Accepted as it is for publication: <keys>.". A person's call: refused
+//   in a loop's session (ROUNDHOUSE_MANAGED=1) and on an issue that isn't an epic root (exit 2).
+import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand, bounded, commands } from "../runtime/command.js";
 import { questionOf, storedQuestion } from "./questions.js";
@@ -27,19 +31,20 @@ import { loggedSpend, setBudget } from "../loop/budget.js";
 import { requestClear } from "../loop/counters.js";
 import { loopRunning, signalLoop } from "../loop/signals.js";
 import { proposalsDir } from "../publish/guarded.js";
-import { readJsonSafe } from "../runtime/files.js";
+import { atomicWrite, readJsonSafe } from "../runtime/files.js";
+import { ACCEPT_KEY, acceptedDir } from "../publish/epic.js";
 import { lockOwner } from "../runtime/owner-lock.js";
 import { previewPatch } from "../publish/patch.js";
 import { dropsChild } from "./sources.js";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
 
-// argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [-m <text>]); returns the exit code. Commands run in cwd through
+// argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]); returns the exit code. Commands run in cwd through
 // run, so tests run it in-process (test/support/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's;
 // platform and kill are how it wakes the running loop (signalLoop in src/loop/signals.js).
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) }) {
 	const [command, ...rest] = argv;
-	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [-m <text>]";
+	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
@@ -51,6 +56,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 
 	let id = null, message = null, budget = null;
+	const accept = [];
 	try {
 		if (command === "reply") {
 			[id] = rest;
@@ -58,12 +64,16 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			for (let i = 0; i < flags.length; i += 2) {
 				if (flags[i] === "-m" && message === null && i + 1 < flags.length) message = flags[i + 1];
 				else if (flags[i] === "--budget" && budget === null && i + 1 < flags.length) budget = flags[i + 1];
+				else if (flags[i] === "--accept" && i + 1 < flags.length) accept.push(flags[i + 1]);
 				else fail(usage, 2);
 			}
 			if (!id || id.startsWith("-")) fail(usage, 2);
 			if (budget !== null && !(/^\d+(\.\d+)?$/.test(budget) && Number(budget) > 0)) fail(`--budget needs a number of USD above 0, not ${JSON.stringify(budget)}: nothing posted.`, 2);
+			const bad = accept.find((k) => !ACCEPT_KEY.test(k));
+			if (bad !== undefined) fail(`--accept takes a key a publication problem names (letters and digits), not ${JSON.stringify(bad)}: nothing posted.`, 2);
+			if (accept.length && processEnv.ROUNDHOUSE_MANAGED === "1") fail("--accept is a person's call, not a loop session's: nothing posted.", 2);
 		} else if (rest.length) fail(usage, 2);
-		if (command === "reply" && message === null && budget === null && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
+		if (command === "reply" && message === null && budget === null && !accept.length && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower/tower.js), and one after another
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
 		const [{ actor: human }, list, common] = await Promise.all([
@@ -109,7 +119,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			// a tracker ticket's mirror (src/issues/sources.js) is never built: a reply to it posts and answers, nothing else
 			const source = shown.labels.some((l) => l.label === "source");
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
-			const text = (message ?? (budget === null ? await stdin.text() : `Budget for this issue raised to $${budget}.`)).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
+			const text = (message ?? (budget !== null ? `Budget for this issue raised to $${budget}.` : accept.length ? `Accepted as it is for publication: ${accept.join(", ")}.` : await stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
 			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
 			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -119,6 +129,12 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				const spent = loggedSpend(join(dir, "log.jsonl"), { id: short });
 				if (!(Number(budget) > spent)) fail(`--budget $${budget} is not more than the $${spent.toFixed(2)} ${short}'s finished sessions already cost: nothing posted.`, 2);
 				setBudget(dir, short, Number(budget)); // before the answer, so the loop never sees the issue ready under the old limit
+			}
+			if (accept.length) {
+				if (readJsonSafe(join(dir, "plans", `${short}.json`), null)?.root !== true) fail(`${short} isn't an epic root, so there is no publication to accept anything for: nothing posted.`, 2);
+				// before the answer, so the loop never re-checks the epic without them; a rerun writes them again, the same
+				mkdirSync(acceptedDir(dir, short), { recursive: true });
+				for (const key of accept) atomicWrite(join(acceptedDir(dir, short), `${key}.json`), `${JSON.stringify({ epic: short, key, by: human, at: new Date().toISOString(), reply: text })}\n`);
 			}
 			// the retry case (reply went out, the answer failed): same author and same text. Author alone isn't
 			// enough: a question filed by the same actor must not swallow the answer.

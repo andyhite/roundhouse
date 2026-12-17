@@ -7,9 +7,10 @@
 //
 // Each round, for every kept epic root that is open, unowned and not held for you: while any of its descendants is open
 // (read live: one added since the epic started counts, one moved away doesn't) it waits, said once. Once all are closed
-// it asks epicState whether publishing is safe: integrated work detached from the epic, work integrated by an issue that
-// closed without delivering, a done issue whose branch isn't in the epic's branch, or nothing integrated at all holds the
-// epic for you (blocked, needs you) and publishes nothing. Otherwise it makes the epic's worktree with its branch checked
+// it asks epicState whether publishing is safe: integrated work detached from the epic, or integrated by an issue that
+// closed without delivering, still in its tip; a done issue's integrated work no longer in it (or not provable: a damaged
+// record, a deleted branch with no record); or nothing integrated at all holds the epic for you (blocked, needs you) and
+// publishes nothing, until a person fixes it or accepts each problem (roundhouse reply <epic> --accept <key>). Otherwise it makes the epic's worktree with its branch checked
 // out, records the branch as the epic's work.branch, moves it to approved and runs roundhouse merge <branch> --verified
 // <tip> (not as a session): merge reads the membership once more under its lock, checks the assembled epic on main (rebased
 // when main moved meanwhile) and fast-forwards main, or for publish "merge-request" opens or reuses one pull request that

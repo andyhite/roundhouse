@@ -121,7 +121,7 @@ test("waiting looks up at most 8 issues at once, however many wait", async () =>
 
 test("a bad invocation exits 2 with the usage, before kata is asked anything", async () => {
 	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
-	const reply = "usage: roundhouse reply <id> [--budget <usd>] [-m <text>]";
+	const reply = "usage: roundhouse reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]";
 	for (const [args, usage] of [
 		[["waiting", "h1"], "usage: roundhouse waiting"], // takes no argument
 		[["reply"], reply], // no id
