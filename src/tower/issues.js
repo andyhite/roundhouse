@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { BOARD } from "../config/load.js";
 import { activityOf, causeOf, closureOf, liveActivity, STATUSES, TICKETS, ticketOf } from "../issues/status.js";
+import { ago } from "../runtime/time.js";
 
 // A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
 // closed ones, of which those closed in the last doneDays (board.doneDays) are kept) and queue (roundhouse next --queue's answer)
@@ -74,7 +75,8 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 
 // A project's Issues and Board tabs, from issueTree's rows (null: none read), the read's error, evidence(id) ({ path,
 // shown } of the issue's evidence folder, null without one), its board config, now and loop(id): what only the loops
-// know of the issue (liveActivity's { live, check, pull }, from the answer's whole reads; loop null: not known):
+// know of the issue (liveActivity's { live, check, pull }, and since: when its live session started, from the answer's
+// whole reads; loop null: not known):
 // { error, statuses (the status control's choices past
 // All), rows, orders, board, kata }, kept small: an answer carries every project's. kata: the kata project its rows are
 // in (a qualified id is `<kata>#<issue>`; null with no rows). rows, in issueTree's order: { id ("issue
@@ -88,7 +90,8 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // in error, `blocked by <ids>` its tooltip, while an open issue blocks it; a closed one's Closed muted; else its
 // activity's label, else its ticket's, toned by its status), owner, priority
 // (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent: resolved, not
-// necessarily delivered), queue (an open issue's place in the loop's picks, 1 the next), held (why the loop holds an
+// necessarily delivered), elapsed (how long an open one's live session has run, `4m`, from loop's since: never guessed
+// from another time), queue (an open issue's place in the loop's picks, 1 the next), held (why the loop holds an
 // open issue back, --queue's), attention (needs-human or stuck: work.attention while it waits on a person), hold (a
 // blocked one's typed cause: question, retry_limit, budget, stuck or approval), blockers (how many open issues block an
 // open one), acceptance (true for an issue labelled acceptance: a criterion, not work), evidence and updated (updated_at:
@@ -116,16 +119,16 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null)
 		stack.length = i.depth;
 		const up = stack[i.depth - 1];
 		stack.push(n + 1);
-		const activity = liveActivity(i.activity ?? null, loop?.(i.id) ?? {});
+		const lp = loop?.(i.id) ?? {}, activity = liveActivity(i.activity ?? null, lp);
 		const word = activity?.label ?? TICKETS[i.ticket];
 		const badge = i.blockedBy.length && !closed ? { text: TICKETS.blocked, tone: "error", title: `blocked by ${i.blockedBy.join(", ")}` }
 			: closed ? { text: TICKETS.closed, tone: "muted" } : word ? { text: word, tone: { interrupted: "warning", unknown: "muted" }[activity?.key] ?? STATUS_TONE[i.status] ?? "muted" } : null;
-		const since = i.updated ? age(now, i.updated) : "";
+		const since = i.updated ? age(now, i.updated) : "", elapsed = !closed && lp.since != null ? ago(now, lp.since, { secs: true, bare: true }) : "";
 		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), ...(i.path?.length ? { path: i.path } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}),
 			...(closed ? { closed, note: i.closed?.reason ? i.closed.label : "closed" } : {}), ...(i.status ? { status: i.status } : {}), ...(i.ticket ? { ticket: i.ticket } : {}), ...(activity ? { activity } : {}),
 			title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(since ? { age: since } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
-			...(i.queue != null ? { queue: i.queue } : {}), ...(i.held ? { held: i.held.why } : {}),
+			...(elapsed ? { elapsed } : {}), ...(i.queue != null ? { queue: i.queue } : {}), ...(i.held ? { held: i.held.why } : {}),
 			...(i.attention && !closed ? { attention: i.attention.state } : {}), ...(i.cause?.hold && !closed ? { hold: i.cause.hold } : {}),
 			...(i.blockedBy.length && !closed ? { blockers: i.blockedBy.length } : {}), ...(i.labels.includes("acceptance") ? { acceptance: true } : {}),
 			...(ev ? { evidence: ev } : {}), ...(i.updated ? { updated: i.updated } : {}) };

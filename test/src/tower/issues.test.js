@@ -223,7 +223,7 @@ test("issue rows: ticket, activity with the loop's live state, closure and ances
 		k("pr", { "work.status": "approved" }, { parent: "runs" }),
 	];
 	const closed = [["done1", "done"], ["nope", "wontfix"], ["dup", "duplicate"], ["old", null]].map(([id, reason]) => kataIssue(id, { closedAgo: 60_000, parent: "ep", closed_reason: reason }));
-	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "runs", role: "generator", title: "runs", state: "running", start: now }],
+	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "runs", role: "generator", title: "runs", state: "running", start: now - 3 * 60_000 }],
 		merging: [{ id: "pr", title: "pr", pr: { number: 7 }, state: "waiting for review", wait: "approval", kind: "review" }] };
 	const view = (over) => towerView([{ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], status, issues: issueTree(open, closed, q, now, 3), ...over }], now, {}, {});
 	const rows = (v) => Object.fromEntries(v.shellIssues[issuesKey("/r/alpha")].rows.map((r) => [r.issue, r]));
@@ -233,9 +233,12 @@ test("issue rows: ticket, activity with the loop's live state, closure and ances
 	expect(r.pr.path).toEqual(["ep", "runs"]);
 	expect(["done1", "nope", "dup", "old"].map((id) => [id, r[id].note, r[id].badge.text])).toEqual([["done1", "Done", "Closed"], ["nope", "Won't fix", "Closed"], ["dup", "Duplicate", "Closed"], ["old", "closed", "Closed"]]);
 	expect(r.ep.children).toBe("3/6"); // resolved, whichever way: the closure notes tell what shipped
+	// how long the live session has run, on its own issue alone: none for one no session holds, none guessed from updated
+	expect([r.runs.elapsed, r.held.elapsed, r.pr.elapsed, r.done1.elapsed]).toEqual(["3m", undefined, undefined, undefined]);
 	// the same issues on a stale read: whether a session holds held isn't known, so it reads as kata says
 	const stale = rows(view({ status: null, last: { at: now - 60_000, status }, error: "status timed out" }));
 	expect([stale.held.activity.label, stale.runs.activity.label, stale.pr.activity.label]).toEqual(["Implementing", "Fixing", "Unknown"]);
+	expect(stale.runs.elapsed).toBe(undefined); // a stale read knows no live session, so no time
 });
 
 // One attempt's stages from the files roundhouse verify and the loop leave (a real status read, the fake kata): its own

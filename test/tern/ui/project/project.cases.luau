@@ -482,6 +482,37 @@ case("the Board: a lane per ticket status with counts, cards for issues (not par
 	eq(m.node(MAIN .. "/e:w142/cards/a1/ctx").text, "To do", "a card's status, by epic")
 end)
 
+case("the Board's cards: how long a live session has run, else the queue place; no time for an unknown start or another project's session on the same id; the selection scrolled into view", function(w)
+	scene(w, nil, "proj-rich")
+	local m = project(w, 11, KITE).mount
+	viewWith(m, "board")
+	local function info(lane: string, id: string): string
+		return m.node(`{MAIN}/{lane}/cards/{id}/info`).text
+	end
+	same({ info("in-progress", "a3"), info("in-progress", "y7hp"), info("in-progress", "qjvn") }, { "4m", "4m", "4m" }, "each active card its session's time")
+	same({ info("todo", "a1"), info("todo", "k10"), info("blocked", "n601"), info("backlog", "k9") }, { "#1", "#2", "", "" }, "waiting work its true queue place, the rest none")
+	has(m.node(MAIN .. "/in-progress/cards/a3").attrs["aria-label"], "running for 4m", "the time in its name")
+	has(m.node(MAIN .. "/todo/cards/k10").attrs["aria-label"], "#2 in queue", "the place in its name")
+	-- a pointer opens the sheet: the card is scrolled into view after the lanes narrow
+	local n = #m.scrolled
+	m.click(MAIN .. "/blocked/cards/n601")
+	w.flush()
+	yes(m.node(SHEET), "the sheet beside")
+	same(m.scrolled[#m.scrolled], { key = MAIN .. "/blocked/cards/n601", align = "nearest" }, "the clicked card in view")
+	yes(#m.scrolled > n, "scrolled")
+	-- keys move the selection and keep it in view, only as far as it takes
+	m.focus(MAIN .. "/blocked/cards/n601")
+	m.press("left")
+	eq(m.focused, MAIN .. "/in-progress/cards/y7hp", "← to the same place in In progress")
+	same(m.scrolled[#m.scrolled], { key = MAIN .. "/in-progress/cards/y7hp", align = "nearest" }, "its card in view")
+	-- a refresh: a3's session has no known start, and kite-2's session on its own k10 is not kite's
+	n = #m.scrolled
+	answer(w, "proj-rich-times")
+	same({ info("in-progress", "a3"), info("in-progress", "y7hp"), info("todo", "k10") }, { "", "4m", "#2" }, "no time invented, none borrowed from kite-2")
+	eq(m.node(MAIN .. "/in-progress/cards/y7hp").attrs["aria-selected"], "true", "the selection kept")
+	eq(#m.scrolled, n, "a refresh scrolls nothing")
+end)
+
 case("selection, folds, closed rows shown, search and scroll survive a refresh, a layout change, Back and a reload", function(w)
 	scene(w, nil, "proj-rich")
 	local b = project(w, 11, KITE)

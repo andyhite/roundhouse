@@ -21,9 +21,10 @@
 --   keeps every ancestor of a match; a parent that matches keeps its children.
 -- - List: each group's issues that aren't parents (a parent is their context, not a row), flat, by the sort.
 -- - Board: a lane per group (by Ticket status always Backlog, To do, In progress, Blocked and Closed), each its count
---   over its cards (the issues that aren't parents): parent context, priority, title, status and its queue place. Lanes
---   share the width equally and scroll on their own; below 600 px of the pane's width they stack as groups of two-line
---   rows. The Board only shows: it moves no issue.
+--   over its cards (the issues that aren't parents): parent context, priority, title, status and how long its live
+--   session has run, else its queue place. Lanes share the width equally and scroll on their own; below 600 px of the
+--   pane's width they stack as groups of two-line rows. A selection (a click, which opens the sheet, or a key) is
+--   scrolled into view as far as it takes, after the sheet narrows the lanes. The Board only shows: it moves no issue.
 -- Closed issues (the View's Closed issues): Collapsed folds each parent's (and each group's) closed issues behind a row
 -- that shows them (a search shows them anyway), Show draws them, Hide leaves them out.
 -- Keys: `/` focuses the search (Esc clears it, ↓ goes to the issues); in the issues ↑/↓, Home and End move the selection
@@ -373,6 +374,11 @@ local function about(P: any, i: number): string
 	if r.children then
 		table.insert(parts, `{r.children} closed`)
 	end
+	if r.elapsed then
+		table.insert(parts, `running for {r.elapsed}`)
+	elseif r.queue then
+		table.insert(parts, `#{r.queue} in queue`)
+	end
 	if s and s.why then
 		table.insert(parts, s.why)
 	end
@@ -429,8 +435,12 @@ function Browser.draw(parent: any, c: any)
 			c.send(ui, key, "issue", `{dir}\n{id}`)
 		end
 		c.render(ui)
-		if focus and drawnKeys[id] then
-			ui.focus(drawnKeys[id])
+		if drawnKeys[id] then
+			if focus then
+				ui.focus(drawnKeys[id])
+			end
+			-- after the reflow (an opened sheet narrows the lanes): in view, scrolled only as far as it takes
+			ui.scroll_into_view(drawnKeys[id], "nearest")
 		end
 	end
 	local function act(ui: PaneUI, key: string, a: string)
@@ -847,7 +857,7 @@ function Browser.draw(parent: any, c: any)
 					local meta = kit.el(card, "meta", "span", { class = "rhp-meta" })
 					symbol(meta, s)
 					kit.el(meta, "state", "span", { class = "rhp-state", ["data-tone"] = if s then s.tone else nil, text = if s then s.label else "" })
-					kit.el(card, "info", "span", { class = "rhp-info", text = if r.queue then `#{r.queue}` else "" })
+					kit.el(card, "info", "span", { class = "rhp-info", text = if r.elapsed then r.elapsed elseif r.queue then `#{r.queue}` else "" })
 					keyOf[r.issue] = keyOf[r.issue] or card.key
 					issueAt[card.key] = r.issue
 					table.insert(ids, r.issue)

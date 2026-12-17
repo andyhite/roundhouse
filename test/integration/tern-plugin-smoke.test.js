@@ -719,8 +719,11 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	const seen = [];
 	const whole = (what) => {
 		const p = panes()[0];
-		// its lists scroll, so a button below the fold is fine: none may stick out at the sides
-		for (const n of under("button")) if (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+		// its lists scroll, so a button below the fold is fine: none may stick out at the sides, but the Board's lanes
+		// scroll sideways too, so a lane's own button past the lanes' edge is clipped by them, not outside
+		const lanes = under(".rhp-browser[data-layout='board'] .rhp-main")[0];
+		const clipped = new Set(lanes ? under(".rhp-lane button").filter((n) => !inside(n.rect, lanes.rect)).map((n) => `${n.text} ${n.rect}`) : []);
+		for (const n of under("button")) if (!clipped.has(`${n.text} ${n.rect}`) && (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5)) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
 	};
 	ctl("resize", ...WIDTHS.ordinary);
 	settle();
@@ -782,12 +785,18 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			settle();
 			await apply(`the Board at the ${width} width`, () => under(".rhp-lane").length === 5 && under(".rhp-flag").length > 0);
 			whole(name("board"));
+			// wide, each card a live session holds says how long it has run (the harness's runs started 12 minutes ago)
+			const times = under(".rhp-card .rhp-info").filter((n) => /^\d+m$/.test(n.text ?? "")).length;
+			if (width === "wide" && times !== 3) seen.push(`${name("board")}: ${times} of the 3 active cards show their session's time`);
 			shot(name("board"));
 			// the card that needs you where it shows (wide), else the first card in view (narrow: the lanes stack)
 			const card = () => under(".rhp-card").filter((n) => inside(n.rect, panes()[0].rect)).sort((x, y) => y.text.includes("Restore windows after a crash") - x.text.includes("Restore windows after a crash"))[0];
 			await clickUntil(() => press(card()), `a card's sheet at the ${width} width`,
 				() => under(".rhp-sheet").length === 1, 10_000, { why: pwhy });
 			settle();
+			// wide, the selected card stays whole in view beside the sheet: the lanes scroll to it as they narrow
+			const picked = under(".rhp-card[aria-selected='true']")[0], lanes = under(".rhp-main")[0];
+			if (width === "wide" && !(picked && lanes && inside(picked.rect, lanes.rect))) seen.push(`${name("board-inspect")}: the selected card at ${picked?.rect} isn't whole in its lanes ${lanes?.rect}`);
 			whole(name("board-inspect"));
 			// narrow, the sheet takes the lanes' place under Back, as the Tree's does
 			if (width === "narrow" && (under(".rhp-lane").length || under(".rhp-tools").length || !under(".rhp-back").length)) seen.push(`${name("board-inspect")}: lanes or toolbar beside a narrow sheet, or no Back`);

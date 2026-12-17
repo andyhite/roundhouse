@@ -59,23 +59,25 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const section = sectionOf(f, sess, ctx);
 		return { f, section, sess, fed: feedOf(f, now), alerts: alertsOf(f, agents), notices: f.s ? noticesOf(f, section.controls) : [], landed: Array.isArray(f.s?.landings) ? landedByHour(f.s.landings, now) : null };
 	});
-	// What only the loops know about each issue (liveActivity's live, check and pull), from every whole read, keyed by
+	// What only the loops know about each issue (liveActivity's live, check and pull, and since: when the earliest of its
+	// active sessions started), from every whole read, keyed by
 	// the kata project its repo is bound to (its issues' project; the repo's own folder while that isn't known) and the
 	// issue's id: two clones of one kata project share what either's loop holds, follows or checks, while the same id in
 	// another project is another issue. A claim none of them explains reads interrupted.
 	const whole = (f) => f.fresh && !f.partial;
 	const scopeOf = (f) => (f.repo.issues ?? []).find((i) => i.project)?.project ?? `dir ${f.dir}`;
-	const live = new Set(), checks = new Map(), pulls = new Map();
+	const live = new Set(), checks = new Map(), pulls = new Map(), since = new Map();
 	for (const { f } of parts) if (whole(f)) {
 		const at = (id) => `${scopeOf(f)}\u0000${id}`;
 		for (const r of [...f.s.active, ...f.s.pending]) live.add(at(r.id));
 		for (const r of f.s.active) { const c = f.checks.attempt(r); if (c && checks.get(at(r.id)) !== "running") checks.set(at(r.id), c); }
+		for (const r of f.s.active) if (Number.isFinite(r.start) && !(since.get(at(r.id)) <= r.start)) since.set(at(r.id), r.start);
 		for (const m of mergingOf(f.s)) pulls.set(at(m.id), m);
 	}
 	for (const p of parts) {
 		const at = (id) => `${scopeOf(p.f)}\u0000${id}`;
 		p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
-			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)) }) : null);
+			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)), since: since.get(at(id)) }) : null);
 	}
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
 	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));

@@ -12,6 +12,8 @@
 //                parent, urgent) over y7hp (reviewing) and qjvn (fixing after a failed check), long (a 300-character
 //                title, held back) and d1 (closed: Done); k9 (backlog) and k10 (ready, urgent) with no parent
 //   proj-rich-moved: the same a minute later, y7hp updated
+//   proj-rich-times: proj-rich with a3's session of no known start, and kite-2's loop running a session on its own k10
+//                (kite's k10 is another issue, still kite's second pick)
 //   proj-empty:  kite with no issues at all
 import { issueTree } from "../../../../src/tower/issues.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
@@ -73,6 +75,12 @@ function rich({ moved = false } = {}) {
 		status: { running: true, slots: 3, main: { status: "ok" }, pending: [], recent: [], active: [run("r1", "a3", "generator", "7"), run("r2", "y7hp", "evaluator", "8"), run("r3", "qjvn", "generator", "9")] },
 		issues: issueTree(open, closed, queue, NOW, 3) };
 }
+// a3's session with no start the loop recorded; kite-2 running its own k10, the same id as kite's next-but-one pick
+function richTimes() {
+	const r = rich();
+	return { ...r, status: { ...r.status, active: r.status.active.map(({ start, ...x }) => (x.id === "a3" ? x : { ...x, start })) } };
+}
+const kite2Busy = { ...kite2, status: { ...kite2.status, active: [{ runId: "r9", id: "k10", role: "generator", title: "k10", state: "running", start: NOW - 9 * MIN, tab: "10" }] } };
 
 const answer = (repos) => JSON.stringify(towerView(repos, NOW, { 7: "working", 8: "working", 9: "working" }, {}));
 
@@ -84,6 +92,7 @@ export function fixtures() {
 		"proj-shared": answer([kite(), fork]),
 		"proj-rich": answer([rich(), kite2]),
 		"proj-rich-moved": answer([rich({ moved: true }), kite2]),
+		"proj-rich-times": answer([richTimes(), kite2Busy]),
 		"proj-empty": answer([{ ...fork, dir: "/r/kite", dirs: ["/r/kite"], name: "kite" }, kite2]),
 	};
 }
