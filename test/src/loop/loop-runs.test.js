@@ -755,3 +755,74 @@ test("scheduling on: a confirmed stop while the epic's last session drains leave
 	expect(issues(fx).w3.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
 	expect(ended(fx).find((r) => r.id === w3.id)).toMatchObject({ outcome: { status: "stopped" } });
 }, 150_000);
+
+// R10's gate: the whole of WEB-142 on one repo, its owner detached and then killed under it.
+test("WEB-142 end to end beside a continuous loop and an issue Run: overlaps refused, a restart and a killed owner pick up every session once, the claim cut off is blocked not repeated, the loop keeps its one slot, nothing outside is taken, and the epic publishes once", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { web142(s); s.issues.g1.priority = 0; s.issues.i1 = issue("i1", { priority: 3 }); s.issues.g2 = issue("g2", { priority: 2 }); });
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	for (const id of ["g1", "a1", "a2"]) writeFileSync(fx.f(`linger-${id}`), "");
+	const merges = [];
+	fx.programs.set(process.execPath, (args) => {
+		merges.push(args.slice(1));
+		const tip = args[args.indexOf("--verified") + 1];
+		fx.r.refs.set("main", tip);
+		return { code: 0, out: `Published ${args[2]} at ${tip} to main.\nPUSHED: ${tip}`, err: "", signal: null, timedOut: false };
+	});
+	const regular = (loop) => sessions(loop).filter(([, , scope]) => scope === null).map(([id]) => id);
+	let loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
+	expect((await hand(fx, loop, ["--epic", "w1", "--workers", "2"])).code).toBe(0);
+	await waitFor(fx, "a1 and a2 under the Run", () => ["a1", "a2"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	const runId = (await runOf(fx, "w1")).id;
+	expect(sessions(loop)).toEqual([["g1", "generator", null], ["a1", "generator", runId], ["a2", "generator", runId]]);
+
+	// overlapping Runs are refused whole while it runs
+	for (const args of [["--issue", "a2"], ["--epic", "w1"]]) expect(await hand(fx, loop, args)).toMatchObject({ code: 1, err: expect.stringContaining("No Run started") });
+	expect(readScopes(statusDir(fx)).scopes.map((s) => s.id)).toEqual([runId]);
+
+	// the project loop restarted (detached, then started again): every session is picked up, none relaunched or claimed again
+	loop.p.kill("SIGUSR1");
+	expect(await exited(fx, loop, "the loop to detach")).toBe(0);
+	loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1, a1 and a2 picked up", () => (loop.out.match(/picked up from the last run/g) ?? []).length === 3 && sessions(loop).length === 3);
+	expect(sessions(loop).sort()).toEqual([["a1", "generator", runId], ["a2", "generator", runId], ["g1", "generator", null]]);
+	expect(fx.count("tern.log", /^tern new /)).toBe(3);
+
+	// an issue Run beside them, its owner killed mid-claim: the restarted owner blocks that claim once and adopts the rest
+	writeFileSync(fx.f("hold-claim"), "");
+	expect((await hand(fx, loop, ["--issue", "i1"])).code).toBe(0);
+	await waitFor(fx, "i1's claim pending", () => existsSync(fx.f("claim-started")));
+	const i1Run = (await runOf(fx, "i1")).id;
+	fx.kill9(loop);
+	setKata(fx, (s) => { s.issues.i1.owner = "generator"; }); // the dead owner's claim lands
+	loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "i1's claim blocked and the sessions picked up", () => loop.out.includes("i1 (generator) is blocked") && (loop.out.match(/picked up from the last run/g) ?? []).length === 3);
+	rmSync(fx.f("hold-claim")); // the dead owner's held claim call ends only after the restart read its record
+	await waitFor(fx, "the sessions held by the restarted owner", () => sessions(loop).length === 3);
+	expect(sessions(loop).sort()).toEqual([["a1", "generator", runId], ["a2", "generator", runId], ["g1", "generator", null]]);
+	expect((await status(fx)).runs.map((r) => r.id).sort()).toEqual([i1Run, runId].sort());
+
+	// the Run goes on to the end: partial work kept, h1 and b1 wait, then the epic publishes once
+	await finish(fx, "a1");
+	const base = fx.r.refs.get("epic/w1"), tip = "e".repeat(40);
+	fx.r.commits.set(tip, { parent: base, message: "a1", files: fx.r.files(base) });
+	fx.r.refs.set("epic/w1", tip);
+	for (const id of ["a2", "r1"]) await finish(fx, id);
+	await waitFor(fx, "r1's last session finalized", () => !sessions(loop).some(([, , s]) => s === runId));
+	await fx.assertQuiet(3, "a publication while h1 and b1 wait", () => merges.length === 0 && !sessions(loop).some(([, , s]) => s === runId));
+	setKata(fx, (k) => { k.issues.x1.status = "closed"; k.issues.h1.metadata["work.attention"] = "ok"; });
+	for (const id of ["b1", "h1"]) await finish(fx, id);
+	await waitFor(fx, "the epic published and its Run ended", () => issues(fx).w1.status === "closed" && ended(fx).length === 1);
+	expect(merges).toEqual([["merge", "epic/w1", "--verified", tip]]);
+	expect(ended(fx)).toMatchObject([{ id: runId, outcome: { status: "closed", reason: "done" }, publication: { state: "published" } }]);
+
+	// one claim per role, i1's never repeated, nothing outside taken, and the loop never ran a second session of its own
+	expect(Object.fromEntries(["a1", "a2", "b1", "h1", "r1", "g1", "i1", "x1", "g2", "w1"].map((id) => [id, claims(fx, id)]))).toEqual({ a1: 2, a2: 2, b1: 2, h1: 2, r1: 2, g1: 1, i1: 1, x1: 0, g2: 0, w1: 0 });
+	expect(regular(loop)).toEqual(["g1"]);
+	expect(fx.jsonl().every((r) => r.scope === runId)).toBe(true);
+	expect(fx.count("kata.log", /\bunassign i1\b/)).toBe(0); // the blocked claim is the human's to clear, not released
+	expect(issues(fx).i1).toMatchObject({ status: "open", owner: "generator" });
+	expect((await status(fx)).runs.map((r) => r.id)).toEqual([i1Run]); // i1's Run stays, held by its blocked claim
+	fx.kill9(loop);
+}, 180_000);
