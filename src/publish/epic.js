@@ -1,6 +1,6 @@
 // Whether an epic (an epic root's kept plan, src/publish/plan.js) may publish now, read live: its descendants as kata shows
 // them at this moment (not a list taken when it started), how each closed, and what was integrated into its branch
-// (roundhouse merge's records, push "integrated", published/<sha>.json). The loop asks before it starts the epic's
+// (roundhouse merge's records, push "integrated", integrated/<sha>.json). The loop asks before it starts the epic's
 // publication (src/loop/epics.js) and roundhouse merge asks again immediately before it publishes, so a child attached
 // meanwhile holds it back. Nothing here changes anything: detached or not-delivered work stays on the branch for a person.
 import { existsSync, readdirSync } from "node:fs";
@@ -11,7 +11,7 @@ const isAcceptance = (c) => (c.labels ?? []).some((l) => (l?.label ?? l) === "ac
 
 // Every integration record for epic id: [{ sha, issue, branch, target }].
 export function integrations(statusDir, id) {
-	const dir = join(statusDir, "published");
+	const dir = join(statusDir, "integrated");
 	return (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json"))
 		.map((n) => readJsonSafe(join(dir, n), null)).filter((p) => p?.push === "integrated" && p.epic === id);
 }

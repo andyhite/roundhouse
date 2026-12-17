@@ -2,7 +2,7 @@
 // the merge harness's fake git, lock, verify, push and GitHub (test/support/merge-harness.js): an epic's issues integrate
 // into its branch, checked there, and main moves only when the epic itself publishes, once.
 import { expect } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { mergeWorld } from "../../support/merge-harness.js";
@@ -61,7 +61,8 @@ decision("an epic's issue is checked on and integrated into the epic's branch, m
 	expect([m.code, m.stdout]).toEqual([0, `Integrated feat at ${w.sha} into epic/E, epic E's branch; main untouched at ${main.slice(0, 12)}.\n`]);
 	expect([w.refs.get("main"), w.refs.get("epic/E"), w.pushes, w.checks.map((c) => c.cwd)]).toEqual([main, w.sha, [], [w.wt.path]]);
 	expect(w.checks[0].argv).toEqual(["verify", "--main", "--for", "merge feat"]); // main's check, never the branch's
-	expect(w.pub(w.sha)).toEqual({ sha: w.sha, branch: "feat", at: stamp(w), remote: "origin", target: "epic/E", epic: "E", issue: "c1", main, push: "integrated" });
+	expect(w.integ(w.sha)).toEqual({ sha: w.sha, branch: "feat", at: stamp(w), remote: "origin", target: "epic/E", epic: "E", issue: "c1", main, push: "integrated" });
+	expect(existsSync(join(w.common, "roundhouse/published", `${w.sha}.json`))).toBe(false);
 	expect(plan(w, "E")).toMatchObject({ integration: "epic", publish: "merge", autoMerge: false, root: true, epic: "E", branch: "epic/E", epicBase: main, created: true, base: "main" });
 	expect(plan(w, "c1")).toMatchObject({ integration: "epic", publish: "merge", epic: "E", base: "epic/E" });
 	expect((await w.json("history")).length).toBe(0);
@@ -140,7 +141,7 @@ decision("a check that fails leaves the epic's branch where it was: nothing inte
 	const m = await w.publish(["feat", "--verified", w.sha]);
 	expect(m.code).toBe(1);
 	expect(m.stdout).toContain("Stopping: the check failed or didn't run");
-	expect([w.refs.get("epic/E"), w.refs.get("main"), existsSync(join(w.common, "roundhouse/published", `${w.sha}.json`))]).toEqual([main, main, false]);
+	expect([w.refs.get("epic/E"), w.refs.get("main"), existsSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`))]).toEqual([main, main, false]);
 });
 
 decision('epic + merge: once every issue is closed and integrated, the assembled epic is checked and main fast-forwards to it once; a rerun after the remote took it but before it was recorded publishes nothing more', async () => {
@@ -195,6 +196,20 @@ decision('epic + merge-request: the issues integrate locally with no pull reques
 	// submitted again (a loop that stopped before recording it): the same request
 	expect((await w.publish(["epic/E", "--verified", tip])).stdout).toStartWith("Reusing pull request #100 for epic/E:");
 	expect(g.prs.length).toBe(1);
+});
+
+decision("epic + merge-request denied, then its integrated issue moved out of the epic: the epic's request record never replaced the issue's integration, so a resubmission refuses", async () => {
+	const { w, g, issues } = epicWorld({ epic: { "publication.publish": "merge-request" }, github: {} }), main = w.refs.get("main");
+	const tip = await w.integrated();
+	expect(tip).toBe(w.sha); // the epic's tip is the issue's own commit: both records name the same SHA
+	expect((await w.publish(["epic/E", "--verified", tip])).code).toBe(0);
+	// the request is closed unmerged (src/publish/pulls.js rewrites its record returned); a person detaches c1 from E
+	const f = join(w.common, "roundhouse/published", `${tip}.json`);
+	writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), push: "returned" }));
+	issues.c1.parent = null;
+	const again = await w.publish(["epic/E", "--verified", tip]);
+	expect([again.code, again.stdout]).toEqual([1, `Stopping: epic E can't publish: c1's work was integrated into epic/E at ${tip.slice(0, 12)}, but c1 is no longer under E: it stays on epic/E; move c1 back under E, or revert its commits from epic/E; main untouched.\n`]);
+	expect([w.integ(tip).push, g.prs.length, w.refs.get("main"), w.refs.get("epic/E")]).toEqual(["integrated", 1, main, tip]);
 });
 
 decision("per-issue integration is unchanged: an issue with no epic above it publishes to main by itself", async () => {

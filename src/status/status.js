@@ -91,22 +91,26 @@ const recentLine = (r) => `  ${r.end ?? ""}  ${r.role} ${r.id}  ${r.interrupted 
 const LANDED_PUSH = new Set(["pushed", "failed", "pending", "disabled", "merged"]);
 const landedAt = (p) => LANDED_PUSH.has(p.push) && typeof p.at === "string" && Number.isFinite(Date.parse(p.at));
 
-// roundhouse merge's outcome per published SHA (published/<sha>.json; see src/publish/merge.js), by SHA.
+// roundhouse merge's outcome per published SHA (published/<sha>.json, and an epic's issue's integrated/<sha>.json, which a
+// publication of the same SHA overrides; see src/publish/merge.js), by SHA.
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
 // `git push` by hand updates it (roundhouse push records it itself), and a ref without the SHA never clears it.
 // git runs only for a remote that has the ref, all at once: the block polls status on a short deadline.
 async function publications(dir, unreadable, exec) {
-	const pubDir = join(dir, "published"), common = dirname(dir);
+	const common = dirname(dir);
 	let names = [];
 	// Sorted: the file system's listing order varies (sorted on APFS, hashed on ext4), and records whose `at` ties keep it.
-	try { names = readdirSync(pubDir).filter((n) => n.endsWith(".json")).sort(); } catch (e) { if (e.code !== "ENOENT") unreadable.push(pubDir); }
+	for (const sub of ["integrated", "published"]) {
+		const d = join(dir, sub);
+		try { names.push(...readdirSync(d).filter((n) => n.endsWith(".json")).sort().map((n) => join(d, n))); } catch (e) { if (e.code !== "ENOENT") unreadable.push(d); }
+	}
 	let packed = null;
 	const hasRef = (ref) => existsSync(join(common, ref)) || (packed ??= (() => { try { return readFileSync(join(common, "packed-refs"), "utf8"); } catch { return ""; } })()).includes(` ${ref}\n`);
-	const pubs = await Promise.all(names.map(async (n) => {
+	const pubs = await Promise.all(names.map(async (f) => {
 		let p;
-		try { p = readJson(join(pubDir, n), false); } catch { p = null; }
+		try { p = readJson(f, false); } catch { p = null; }
 		if (p === false) return; // a merge pruned it since the listing
-		if (!p?.sha || (LANDED_PUSH.has(p.push) && !landedAt(p))) return void unreadable.push(join(pubDir, n));
+		if (!p?.sha || (LANDED_PUSH.has(p.push) && !landedAt(p))) return void unreadable.push(f);
 		const tracking = `refs/remotes/${p.remote}/main`;
 		if ((p.push === "failed" || p.push === "pending") && p.remote && hasRef(tracking)
 			&& (await exec(["git", "merge-base", "--is-ancestor", p.sha, tracking])).code === 0) return { ...p, push: "pushed", resolvedBy: tracking };

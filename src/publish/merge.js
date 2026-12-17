@@ -68,7 +68,8 @@
 // not main: the same refusals, lock and check (main's), its own commits rebased onto the branch's tip when a sibling landed
 // meanwhile, then the branch fast-forwarded; it waits for the lock unlisted and claims no waiter, so no train mixes
 // targets. Nothing is pushed and main is never touched; the record is push "integrated" with target, epic, issue and main's
-// ref, and it prints "Integrated <branch> at <sha> into <target> …". The epic's own branch publishes to main by the epic's
+// ref, kept apart in integrated/<sha>.json (the epic's own publication record for the same tip can't overwrite it, so the
+// epic always sees every integration), and it prints "Integrated <branch> at <sha> into <target> …". The epic's own branch publishes to main by the epic's
 // plan (merge or merge-request) only while epicState (src/publish/epic.js), read under the lock or before the push, finds
 // every descendant closed and delivered; a branch main moved past is rebased by the train rather than refused.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
@@ -284,14 +285,14 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// A commit already on main was published (by an earlier merge, or carried by a later one): checking it again would
 	// only spend the verification lock on code main has. Its record says so (push "already") unless it has one, so
 	// status shows it on main rather than as a push nobody recorded; a real publication's record is never replaced.
-	const pubs = join(common, "roundhouse/published");
+	const pubs = join(common, "roundhouse/published"), integ = join(common, "roundhouse/integrated");
 	// Atomic per-SHA write. Main is already published, so a failed save only warns.
-	const save = (s, record) => {
+	const save = (s, record, dir = pubs) => {
 		try {
-			mkdirSync(pubs, { recursive: true, mode: 0o700 });
-			writeFileSync(join(pubs, `${s}.json.${pid}`), `${JSON.stringify(record)}\n`);
-			renameSync(join(pubs, `${s}.json.${pid}`), join(pubs, `${s}.json`));
-		} catch { stdout(`Warning: couldn't record the push outcome for ${s} in ${pubs}.`); }
+			mkdirSync(dir, { recursive: true, mode: 0o700 });
+			writeFileSync(join(dir, `${s}.json.${pid}`), `${JSON.stringify(record)}\n`);
+			renameSync(join(dir, `${s}.json.${pid}`), join(dir, `${s}.json`));
+		} catch { stdout(`Warning: couldn't record the push outcome for ${s} in ${dir}.`); }
 	};
 	// Only the newest KEEP records by mtime stay, but a failed or pending one is a push still owed (status lists it) and
 	// stays until a push resolves it. Best effort under the lock, after main is published: nothing here fails the merge,
@@ -727,7 +728,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			m.at = at;
 			// Recorded now, not after the train: a signal during a later member's check must not leave main moved unrecorded.
 			// An epic's issue is integrated, not published: its record names the epic, the issue and main's ref, and no push is owed.
-			if (child) save(m.landAs, { ...rec(m), target, epic: plan.epic, issue: issue.short_id, main: mainAt, push: "integrated" });
+			if (child) save(m.landAs, { ...rec(m), target, epic: plan.epic, issue: issue.short_id, main: mainAt, push: "integrated" }, integ);
 			else save(m.landAs, { ...rec(m), push: policy.push === false ? "disabled" : "pending" });
 			if (m.landAs === m.sha) continue;
 			// The branch follows what landed, so its issue's branch is the one main has. Its worktree was just seen
@@ -757,7 +758,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (!landed.length) quit(me.code);
 
 	const finish = () => { prune(); tell(); handle.end(me.code); };
-	if (child) return finish(); // nothing of an epic's issue is pushed: its epic publishes it
+	if (child) { tell(); return handle.end(me.code); } // nothing of an epic's issue is pushed or saved in published/: its epic publishes it
 	if (policy.push === false) {
 		for (const m of landed) say(m, 'Not pushed: .roundhouse.json says "push": false.');
 		return finish();

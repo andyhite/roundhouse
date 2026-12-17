@@ -305,6 +305,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	};
 	w.json = async (...args) => JSON.parse((await w.cli(...args, "--json")).out);
 	w.pub = (sha) => JSON.parse(readFileSync(join(common, "roundhouse/published", `${sha}.json`), "utf8"));
+	w.integ = (sha) => JSON.parse(readFileSync(join(common, "roundhouse/integrated", `${sha}.json`), "utf8"));
 	// log.jsonl lines as the loop's finalize writes them for sessions whose work landed at these SHAs
 	w.landed = (shas) => {
 		mkdirSync(join(common, "roundhouse"), { recursive: true });

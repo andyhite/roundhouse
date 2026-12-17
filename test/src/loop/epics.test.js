@@ -15,10 +15,10 @@ const no = (code = 1, err = "") => ({ code, out: "", err, signal: null, timedOut
 function world() {
 	const statusDir = join(scratchDir("roundhouse-epics-"), "roundhouse");
 	mkdirSync(join(statusDir, "plans"), { recursive: true });
-	mkdirSync(join(statusDir, "published"), { recursive: true });
+	mkdirSync(join(statusDir, "integrated"), { recursive: true });
 	const plan = { integration: "epic", publish: "merge", autoMerge: false, base: "main", epic: "E", root: true, branch: "epic/E", epicBase: "m0", created: true, from: {}, at: "2026-01-01T00:00:00.000Z" };
 	writeFileSync(join(statusDir, "plans/E.json"), JSON.stringify(plan));
-	writeFileSync(join(statusDir, "published/s1.json"), JSON.stringify({ sha: "s1", branch: "feat", target: "epic/E", epic: "E", issue: "c1", main: "m0", push: "integrated" }));
+	writeFileSync(join(statusDir, "integrated/s1.json"), JSON.stringify({ sha: "s1", branch: "feat", target: "epic/E", epic: "E", issue: "c1", main: "m0", push: "integrated" }));
 	const w = {
 		statusDir, plan, parents: new Map([["m0", null], ["s1", "m0"]]), refs: new Map([["main", "m0"], ["epic/E", "s1"], ["feat", "s1"]]),
 		issues: { E: { parent: null, status: "open", metadata: { "intake.done": "done", "work.status": "ready" } }, c1: { parent: "E", status: "closed", closed_reason: "done", metadata: { "work.branch": "feat" } } },
