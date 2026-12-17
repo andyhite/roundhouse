@@ -91,11 +91,11 @@ test("runs: a running loop with all three regular slots busy shows them beside t
 	expect(view(s).runs.owner).toBe(String(RUN));
 });
 
-test("boost: the loop's offer reaches the Queue and the dashboard row as one model, with the Queue's words for each role; a stale read or no loop offers none", () => {
-	const boost = { slots: 3, busy: 3, starts: [{ role: "generator", id: "q1", title: "q1" }, { role: "generator", id: "q2", title: "q2" }], waits: [{ id: "s1", title: "s1", why: "linked in kata", with: "q1" }] };
+test("boost: the loop's offer reaches the Queue and the dashboard row as one model, with the Queue's words for each role; a stale read, no loop or an offer with no plan key offers none", () => {
+	const boost = { slots: 3, busy: 3, starts: [{ role: "generator", id: "q1", title: "q1" }, { role: "generator", id: "q2", title: "q2" }], waits: [{ id: "s1", title: "s1", why: "linked in kata", with: "q1" }], plan: "0123456789abcdef" };
 	const s = status({ running: true, continuous: true, pid: 4242, slots: 3, run: 41, active: [session("g1", "x1", "9"), session("g2", "x2", "10"), session("g3", "x3", "11")], boost });
 	const { v, p } = view(s);
-	const want = { from: 3, add: 2, to: 5, expect: "q1,q2", owner: "41",
+	const want = { from: 3, add: 2, to: 5, expect: "q1,q2", plan: "0123456789abcdef", owner: "41",
 		starts: [{ id: "q1", title: "Create single-use recovery tokens", role: "Implement" }, { id: "q2", title: "Build the recovery form", role: "Implement" }],
 		waits: [{ id: "s1", title: "Refresh the troubleshooting guide", why: "linked in kata", text: "“Refresh the troubleshooting guide” would wait. It may change the same files as “Create single-use recovery tokens”." }] };
 	expect(v.shellIssues[issuesKey("/r/ballast")].boost).toEqual(want);
@@ -103,6 +103,7 @@ test("boost: the loop's offer reaches the Queue and the dashboard row as one mod
 	expect(view(status({ ...s, boost: null })).p.boost).toBeNull(); // no gain: no offer
 	expect(towerView([{ ...repo(null), last: { at: NOW - 10 * MIN, status: s } }], NOW, {}, {}).shell.projects[0].boost).toBeNull();
 	expect(view(status({ boost })).p.boost).toBeNull(); // a stopped loop's leftover is no offer
+	expect(view(status({ ...s, boost: { ...boost, plan: undefined } })).p.boost).toBeNull(); // an older loop's, which no confirmation could name
 });
 
 test("boost: a batch's temporary slots count as blue extras whether busy or between sessions, never in the regular denominator, and retire into History", () => {

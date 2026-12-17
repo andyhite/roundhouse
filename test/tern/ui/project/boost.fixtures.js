@@ -4,6 +4,7 @@
 //   boost-offer:   kite's loop running, run 41: two issues (k10, a1) would start with two more slots, k9 would still
 //                  wait on k10's files
 //   boost-changed: the same loop a poll later: three would start (k10, a1, a2), nothing waits
+//   boost-role:    the same two ids a poll later, a1 now to review: another plan (another key) with the same expect
 //   boost-batch:   a batch running: two temporary slots (k10, a1), no offer
 //   boost-mixed:   a batch running and another offer beside it
 //   boost-stopped: kite's loop stopped, its leftover offer still in the status
@@ -14,8 +15,9 @@ import { kite2, NOW, rich } from "./project.fixtures.js";
 
 const MIN = 60_000;
 const OFFER = { slots: 3, busy: 3, starts: [{ role: "generator", id: "k10", title: "k10" }, { role: "generator", id: "a1", title: "a1" }],
-	waits: [{ id: "k9", title: "k9", why: "linked in kata", with: "k10" }] };
-const CHANGED = { slots: 3, busy: 3, starts: [...OFFER.starts, { role: "generator", id: "a2", title: "a2" }], waits: [] };
+	waits: [{ id: "k9", title: "k9", why: "linked in kata", with: "k10" }], plan: "00000000000000a1" };
+const CHANGED = { slots: 3, busy: 3, starts: [...OFFER.starts, { role: "generator", id: "a2", title: "a2" }], waits: [], plan: "00000000000000c2" };
+const ROLE = { ...OFFER, starts: [OFFER.starts[0], { role: "evaluator", id: "a1", title: "a1" }], plan: "00000000000000e1" };
 const lane = (id, issue) => ({ id, kind: "issue", issue, batch: true, models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" },
 	revision: 0, paused: false, stopping: false, at: new Date(NOW - 5 * MIN).toISOString() });
 const worker = (runId, id, tab, scope) => ({ runId, id, role: "generator", title: id, state: "running", start: NOW - 3 * MIN, tab, scope });
@@ -32,6 +34,7 @@ export function fixtures() {
 	const out = {
 		"boost-offer": answer(kite({ boost: OFFER })),
 		"boost-changed": answer(kite({ boost: CHANGED })),
+		"boost-role": answer(kite({ boost: ROLE })),
 		"boost-batch": answer(kite(batch(), lanes)),
 		"boost-mixed": answer(kite({ ...batch(), boost: OFFER }, lanes)),
 		"boost-stopped": answer(kite({ running: false, continuous: false, slots: null, run: null, active: [], boost: OFFER })),
@@ -42,7 +45,8 @@ export function fixtures() {
 	const view = (name) => part(name).shellIssues[issuesKey("/r/kite")];
 	const row = (name) => part(name).shell.projects.find((p) => p.dir === "/r/kite");
 	if (view("boost-offer").boost?.expect !== "k10,a1" || view("boost-offer").boost.waits.length !== 1 || row("boost-offer").boost?.owner !== "41"
-		|| view("boost-changed").boost?.expect !== "k10,a1,a2" || view("boost-batch").batch?.count !== 2 || view("boost-batch").boost !== null
+		|| view("boost-changed").boost?.expect !== "k10,a1,a2" || view("boost-role").boost?.expect !== "k10,a1" || view("boost-role").boost.plan === view("boost-offer").boost.plan
+		|| view("boost-batch").batch?.count !== 2 || view("boost-batch").boost !== null
 		|| view("boost-mixed").boost === null || view("boost-mixed").batch?.count !== 2 || row("boost-mixed").marks?.extra !== 2
 		|| view("boost-stopped").boost !== null || row("boost-stopped").boost !== null || view("boost-none").boost !== null || view("boost-none").batch !== null) {
 		throw new Error("boost fixtures drifted");

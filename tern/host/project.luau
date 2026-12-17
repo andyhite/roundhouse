@@ -73,9 +73,9 @@
 --   stop, on a Run runs.active lists at that revision under that loop owner (runs.owner, as the pane reviewed it), run as
 --   `roundhouse --run <id> --pause|--resume|--workers N|--stop --confirm --revision N --owner <runs.owner>`, which checks
 --   scope, revision and owner again. issues.runCtl says how it went.
--- - boost "<JSON { dir, seq, mode (batch | keep), expect, owner }>" (tern/ui/shared/boost.luau): refused unless issues.view.boost
---   is that offer, then Shell.boost runs `roundhouse --boost --batch|--keep --expect <ids> --owner <run>` (--keep also keeps
---   the count in the project's entry). issues.boosted { seq, state, error } says how it went.
+-- - boost "<JSON { dir, seq, mode (batch | keep), expect, plan, owner }>" (tern/ui/shared/boost.luau): refused unless issues.view.boost
+--   is that offer, then Shell.boost runs `roundhouse --boost --batch|--keep --expect <ids> --plan <key> --owner <run>` (--keep also
+--   keeps the count in the project's entry). issues.boosted { seq, state, error } says how it went.
 -- Each block's project is also published in kv `views` ({ [pane]: { dir, mount } }, Base.publishViews) as it opens, is
 -- chosen and closes, or its project moves (Projects.edit), so the window half (tern/window/dojo.luau) reuses a Project
 -- block beside a conversation only when it shows that conversation's own project.
@@ -529,8 +529,8 @@ local function runCtl(state: any, rest: string, cx: BlockCx)
 	cx:render()
 end
 
--- The boost event (see the header), rest its JSON { dir, seq, mode, expect, owner }: runs only the offer this block's model
--- carries now (its expect), by Shell.boost, which checks the shell's too.
+-- The boost event (see the header), rest its JSON { dir, seq, mode, expect, plan, owner }: runs only the offer this block's model
+-- carries now (its expect and plan), by Shell.boost, which checks the shell's too.
 local function boost(state: any, rest: string, cx: BlockCx)
 	local ok, body = pcall(tern.json.decode, rest)
 	if not (ok and type(body) == "table" and type(body.seq) == "number") then
@@ -540,7 +540,7 @@ local function boost(state: any, rest: string, cx: BlockCx)
 	local offer = view and view.boost
 	if body.dir ~= state.dir or not state.dir then
 		Shell.boostFail(state.dir or "", body.seq, "No slots added: that was for another project")
-	elseif not offer or offer.expect ~= body.expect or offer.owner ~= body.owner then
+	elseif not offer or offer.expect ~= body.expect or offer.plan ~= body.plan or offer.owner ~= body.owner then
 		Shell.boostFail(state.dir, body.seq, "No slots added: the plan changed since you saw it. Check it and confirm again.")
 	else
 		Shell.boost(cx, state.dir, body)

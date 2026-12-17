@@ -1789,7 +1789,7 @@ test("the capacity boost draws the Queue's offer and its sheet, a batch's note, 
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: 41, continuous: true });
 	for (const [n, id, role, min] of [[1, "y7hp", "evaluator", 4], [2, "qjvn", "generator", 9], [3, "hb", "generator", 6]]) running(a, { runId: `r${n}`, id, role, title: id, tab: `99${n}`, start: Date.now() - min * 60_000 });
 	const OFFER = { slots: 3, busy: 3, starts: [{ role: "generator", id: "vs", title: "Verify release signatures" }, { role: "generator", id: "a7ks", title: "Create single-use recovery tokens" }],
-		waits: [{ id: "r9", title: "Retain split ratios across display changes", why: "both change src/layout.js", with: "vs" }] };
+		waits: [{ id: "r9", title: "Retain split ratios across display changes", why: "both change src/layout.js", with: "vs" }], plan: "00000000000000a7" };
 	board(a, { boost: OFFER });
 	setProjects(a.dir);
 	ctl("plugins", "fixtures");

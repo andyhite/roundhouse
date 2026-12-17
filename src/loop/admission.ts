@@ -22,6 +22,7 @@ import { messageOf } from "./types.ts";
 import type { KataDo, LoopTime, Paint, Role, Run, Must, Say, ShowIssue } from "./types.ts";
 import type { makeLandings } from "./landings.ts";
 import type { makeJudge } from "../integrations/omp.ts";
+import { createHash } from "node:crypto";
 
 // What a launch's record starts with: its model (null: omp's default), and for a routed one its tier.
 export interface LaunchPlan { model: string | null | undefined; tier?: string; tierP?: number | null; preset?: string | null; scope?: string }
@@ -33,6 +34,18 @@ export interface AdmissionScope { id: string; issue: string; kind: string; membe
 type Judge = NonNullable<ReturnType<typeof makeJudge>>;
 // The routing judge's view of an issue (routeState).
 type ShownIssue = Awaited<ReturnType<ShowIssue>>;
+const CLASH_QUESTION = "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?";
+// An issue as the collision judge sees it: kata's show and the files its branch changes so far.
+export interface Described { shown: ShownIssue; files: string[] }
+// Everything a pair's judgment stands on (a: the work in progress, b: the work that would start): both issues' text,
+// their acceptance entries, their kata links, the files their branches change, and the judging policy (the question and
+// the judge's model). A change to any is a new key, so a kept score never outlives what it was judged on.
+export function clashKey(a: Described, b: Described, judgeModel: string | null | undefined): string {
+	const inputs = ({ shown, files }: Described) => [shown.issue.title ?? "", shown.issue.body ?? "",
+		shown.children.map((c) => [c.short_id ?? "", c.title ?? "", c.body ?? "", c.status ?? ""]),
+		shown.links.map((l) => JSON.stringify([l.type ?? "", l.from.short_id ?? "", l.to.short_id ?? ""])).sort(), files];
+	return createHash("sha256").update(JSON.stringify([CLASH_QUESTION, judgeModel ?? null, inputs(a), inputs(b)])).digest("hex");
+}
 
 export interface AdmissionDeps {
 	config: Config;
@@ -288,7 +301,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 	slots, occupied, ids, runIssues = () => [], time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
 	say, clock, red, yellow, green, blue, dim, bold, draining, checkPause, windowWait, stopping }: AdmissionDeps) {
 	let lockHeld = false;
-	const toldClash = new Set<string>(), clashCache = new Map<string, { clash: Clash | null; at: number }>(), clashes = new Map<string, Clash>(); // clashes: id -> {with, why, title, withTitle} from the latest fill
+	const toldClash = new Set<string>(), clashScores = new Map<string, number>(), clashes = new Map<string, Clash>(); // clashes: id -> {with, why, title, withTitle} from the latest fill; clashScores: clashKey -> the model's overlap score
 	const toldSkip = new Map<string, string>(); // id -> the admission failure the feed last reported for it, so one that repeats each pass is said once
 	// What the loop would pick next, in order (next --queue: the order its picks come in), after each fill, for
 	// board.json's queue and the block's Queue column. null until read, or when the last read failed (said once per run of failures).
@@ -312,32 +325,40 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		if (typeof branch !== "string" || !branch || (await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code) return [];
 		return (await must(["git", "diff", "--name-only", `main...${branch}`])).split("\n").filter((f) => f && !f.startsWith("docs/"));
 	}
-	async function describe(id: string) {
+	async function describe(id: string): Promise<Described> {
 		const shown = await showIssue(id);
 		return { shown, files: await branchFiles(shown.issue.metadata?.["work.branch"]) };
 	}
-	// Whether id would collide with any of others ([{ id, title }]: work running or about to), the first that does.
-	async function clashAgainst(id: string, others: ClashEntry[]): Promise<Clash | null> {
+	const clashWork = ({ shown, files }: Described) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
+	// Whether id would collide with any of others ([{ id, title }]: work running or about to), the first that does. The
+	// deterministic evidence (a kata link, shared files) is read every time, so a new link or file counts at once. The
+	// model's score is kept by everything it was judged on (clashKey) and reused by the fill, a boost's preview and its
+	// confirmation alike: no age ends it, only a change to one of those inputs. preview (a capacity offer, never a claim):
+	// work whose safety the model hasn't established waits instead of falling back, and a judge whose provider is failing
+	// isn't asked.
+	async function clashAgainst(id: string, others: ClashEntry[], { preview = false } = {}): Promise<Clash | null> {
 		const them = others.filter((t) => t.id !== id);
 		if (!them.length) return null;
 		const mine = await describe(id);
 		for (const t of them) {
-			const key = `${id} ${t.id}`, hit = clashCache.get(key);
-			if (hit && time.now() - hit.at < 10 * 60_000) { if (hit.clash) return hit.clash; continue; }
 			const theirs = await describe(t.id);
 			const linked = mine.shown.links.some((l) => [l.from.short_id, l.to.short_id].includes(t.id));
 			let score: number | null = null;
 			if (!linked && !mine.files.some((f) => theirs.files.includes(f))) {
-				const work = ({ shown, files }: { shown: ShownIssue; files: string[] }) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
-				const a = await judge({ "work A (in progress)": work(theirs), "work B": work(mine) }, {
-					overlap: "Two coding agents would build these two pieces of work at the same time on separate branches of one codebase. Would they likely edit the same source files, shared UI components, or database migrations, so their branches conflict?",
-				});
-				score = typeof a?.overlap === "number" ? a.overlap : null;
+				const key = clashKey(theirs, mine, models.judge), hit = clashScores.get(key);
+				if (hit !== undefined) score = hit;
+				else if (!(preview && failingOn(models.judge))) {
+					const a = await judge({ "work A (in progress)": clashWork(theirs), "work B": clashWork(mine) }, { overlap: CLASH_QUESTION });
+					score = typeof a?.overlap === "number" ? a.overlap : null;
+					if (score !== null) { // a fallback answer isn't kept: the model may answer next time
+						clashScores.set(key, score);
+						if (clashScores.size > 1000) for (const old of clashScores.keys()) { clashScores.delete(old); break; }
+					}
+				}
 			}
 			const why = clashReason({ linked, mineFiles: mine.files, theirFiles: theirs.files, score });
-			const result: Clash | null = why ? { with: t.id, why, title: mine.shown.issue.title, withTitle: t.title ?? theirs.shown.issue.title } : null;
-			if (score !== null || linked || why?.startsWith("both change")) clashCache.set(key, { clash: result, at: time.now() }); // a fallback answer isn't kept: the model may answer next time
-			if (result) return result;
+			const unjudged = preview && score === null && !why ? "the model hasn't judged its overlap" : null;
+			if (why || unjudged) return { with: t.id, why: why ?? unjudged ?? "", title: mine.shown.issue.title, withTitle: t.title ?? theirs.shown.issue.title };
 		}
 		return null;
 	}
@@ -556,19 +577,27 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 	}
 	// The capacity boost's projection (projectAdmission) on what the loop knows now: its queue as last read, what's busy
 	// (its claims, holds, landings and every Run's issues), the main gate, the read-only limits (as --dry-run reads them)
-	// and the fill's own clash check, judged and cached the same way. Reused while its inputs stay the same, for a minute
-	// at most; null before the queue is read.
-	let projected: { key: string; at: number; value: Projection } | null = null;
-	async function project() {
+	// and the fill's own clash check, judged and cached the same way (as a preview: unjudged work waits). Every input but
+	// the clashes' own kept judgments is in its key (the limits are read each time: a budget, a retry limit or a failing
+	// provider changes no id), and a value is reused for a minute at most; fresh (the owner's check before a boost changes
+	// anything) never reuses one. Returns { starts, waits, busy (the sorted ids no pick takes) }, null before the queue is read.
+	let projected: { key: string; at: number; value: Projection & { busy: string[] } } | null = null;
+	async function project({ fresh = false } = {}) {
 		if (!queue) return null;
 		const gens = [...running.values()].filter((t) => t.role === "generator").map((t) => ({ id: t.id, title: t.title ?? null }));
-		const busy = [...shared.busy(), ...runIssues()], gate = checks.gate();
-		const key = JSON.stringify([queue.ready.map((p) => `${p.role} ${p.id}`), busy, gens.map((g) => g.id), gate]);
-		if (projected?.key === key && time.now() - projected.at < 60_000) return projected.value;
-		const limit = (role: Role, id: string) => budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id])
-			?? (counters.state.escalated[id] ? null : counters.blockedReason(role, id))
-			?? (failingOn(models[role]) ? `launches on ${selector(models[role])} wait for its failing provider` : null);
-		const value = await projectAdmission({ picks: queue.ready, busy, gate, limit, clash: clashAgainst, running: gens, max: MAX_BOOST });
+		const busy = [...new Set([...shared.busy(), ...runIssues()])].sort(), gate = checks.gate();
+		const limits = new Map(queue.ready.map((p): [string, string | null] => {
+			let why: string | null;
+			try {
+				why = budgetReason(config.budget, logFile, p.id, readBudgets(statusDir)[p.id])
+					?? (counters.state.escalated[p.id] ? null : counters.blockedReason(p.role, p.id))
+					?? (failingOn(models[p.role]) ? `launches on ${selector(models[p.role])} wait for its failing provider` : null);
+			} catch (e) { why = `admission failed: ${messageOf(e)}`; } // the fill skips it the same way
+			return [`${p.role} ${p.id}`, why];
+		}));
+		const key = JSON.stringify([queue.ready.map((p) => [p.role, p.id, p.title]), busy, gens, gate, [...limits]]);
+		if (!fresh && projected?.key === key && time.now() - projected.at < 60_000) return projected.value;
+		const value = { ...await projectAdmission({ picks: queue.ready, busy, gate, limit: (role, id) => limits.get(`${role} ${id}`) ?? null, clash: (id, against) => clashAgainst(id, against, { preview: true }), running: gens, max: MAX_BOOST }), busy };
 		projected = { key, at: time.now(), value };
 		return value;
 	}

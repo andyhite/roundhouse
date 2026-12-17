@@ -533,7 +533,8 @@ export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform =
 		return { code: 0, release: () => { if (fx.locks.get(f) === loop) fx.locks.delete(f); } };
 	};
 	const handle = start({
-		argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, clock: fx.clock, flock: lock ?? flock, exit: () => {}, platform, ...(symlink && { symlink }), ...(bun && { bun }),
+		// loop.via(cmd, opts, run), when a test sets it, sees each of the loop's own commands (run: the fixture's)
+		argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: (cmd, opts) => (loop.via ? loop.via(cmd, opts, fx.loopRun) : fx.loopRun(cmd, opts)), spawn: fx.loopSpawn, clock: fx.clock, flock: lock ?? flock, exit: () => {}, platform, ...(symlink && { symlink }), ...(bun && { bun }),
 		stdout: (text) => { loop.printed += `${text}\n`; }, stderr: (text) => { loop.err += `${text?.stack ?? text}\n`; },
 	});
 	const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
@@ -549,8 +550,9 @@ export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform =
 // cli(fx, args, ms, cwd, platform) and status(fx) as test/support/loop-fixture.js's, with the same result ({ code, out, err }: what the
 // command printed, a line each) but run in this process, on the fixture's fake commands (fx.loopRun), env and fx.alive:
 // next, status, history, tower, waiting, reply, approve, config, task and --dry-run as their mains, verify through fx.verify (its wait
-// moves the clock, as waitFor does), and the loop's controls (--slots N, --pause, --resume, --stop: startLoop, as a
-// script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it.
+// moves the clock, as waitFor does), and the loop's controls (--slots N, --pause, --resume, --stop, --boost: startLoop, as a
+// script's `roundhouse` would start it). Each other is a command in flight, so the fake clock stands still under it, except
+// --boost: it waits for the running loop's answer on the clock, so its wait moves the clock, as waitFor does.
 // merge, init, doctor, project, supervise and run are the real bin/roundhouse process. A control's SIGTERM from --stop
 // would reach this process (the lock names it): the loop tests drain their loops with loop.stop(). platform: the OS a main
 // is told it runs on (unblock's tab program), else fx.platform, else this one's. fx.kill, when a test sets it, is the
@@ -576,7 +578,11 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 		// bin/roundhouse refuses a bare `roundhouse` itself; src/loop/loop.ts takes everything else
 		const a = parseArgs(args);
 		if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven && !a.runId && !a.boost) { err.push(`${paneless}\n`); code = 2; }
-		else code = await fx.track(within(start({ ...deps, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {} }).exited, ms, args.join(" ")));
+		else if (a.boost) {
+			const h = start({ ...deps, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {} });
+			await waitFor(fx, `roundhouse ${args.join(" ")}`, () => h.code !== undefined, ms);
+			code = h.code;
+		} else code = await fx.track(within(start({ ...deps, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {} }).exited, ms, args.join(" ")));
 	}
 	return { code, out: out.join(""), err: err.join("") };
 }

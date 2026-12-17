@@ -38,7 +38,7 @@ export interface RunScope {
 	outcome?: { status?: string; reason?: string }; publication?: { state?: string }; spend?: { usd?: number; unknown?: number }; ended?: string;
 }
 export interface Wait { id: string; with?: string; withTitle?: string; why?: string; title?: string }
-export interface Boost { slots: number; starts: { id: string; title?: string; role?: string }[]; waits?: Wait[] }
+export interface Boost { slots: number; starts: { id: string; title?: string; role?: string }[]; waits?: Wait[]; plan?: unknown }
 export interface Source { at?: number; ok?: boolean; error?: string }
 export interface Budget { spentText: string; limit?: number | null; limitText: string; state: string }
 export interface Waiter { id: string; title?: string; why?: string }

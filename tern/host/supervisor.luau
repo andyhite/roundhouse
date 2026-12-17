@@ -64,21 +64,24 @@ local function entries(): { any }
 	return if ok and type(list) == "table" then list else {}
 end
 
--- Sets fields (false clears one) on dir's kv entry, if it's still listed. A kv.get that raises raises here, before
--- anything is written: writing back a list it couldn't read would delete every project.
-local function setEntry(dir: string, fields: { [string]: any })
+-- Sets fields (false clears one) on dir's kv entry, if it's still listed: true once written, false when it isn't listed. A
+-- kv.get that raises raises here, before anything is written: writing back a list it couldn't read would delete every project.
+local function setEntry(dir: string, fields: { [string]: any }): boolean
 	local list = tern.kv.get(PROJECTS)
 	if type(list) ~= "table" then
-		return
+		return false
 	end
+	local found = false
 	for _, p in list do
 		if type(p) == "table" and p.path == dir then
+			found = true
 			for k, v in fields do
 				p[k] = if v == false then nil else v
 			end
 		end
 	end
 	tern.kv.set(PROJECTS, list)
+	return found
 end
 
 -- The listed projects' display names (kv entries' `name`) as tower's --names JSON; nil while none has one.

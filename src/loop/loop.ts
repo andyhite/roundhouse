@@ -78,6 +78,7 @@ import { makeTernView } from "../integrations/tern-view.ts";
 import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, issuesOf, waitsOnYou } from "../issues/status.ts";
 import { submittedWork } from "../publish/published.ts";
 import { makeAdmission } from "./admission.ts";
+import type { ProjectedWait, Projection } from "./admission.ts";
 import { makeRuns } from "./runs.ts";
 import { makeTabs } from "./tabs.ts";
 import { loggedSpend, readBudgets, usd } from "./budget.ts";
@@ -101,7 +102,8 @@ import { bunProblem, featureLine, lockTool, inhibitorCommand, platformFeatures, 
 import { appendFeed } from "../status/feed.ts";
 import { readReported, sessionAlert, usageLimitOf } from "../status/reported.ts";
 import { linkTool } from "../integrations/links.ts";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
 import type { Config } from "../config/load.ts";
 import type { Router } from "./routing.ts";
 import type { ModelArgs } from "../config/models.ts";
@@ -538,73 +540,44 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	const runLine = (scope: Omit<Scope, "starting">) => `Run ${scope.id} of ${scope.kind === "epic" ? `the issues under ${scope.issue} (${scope.workers} worker${scope.workers === 1 ? "" : "s"})` : scope.issue}: generator on ${scope.models?.generator ?? "the project's model"}, evaluator on ${scope.models?.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.root ? `${scope.plan.publish} of ${scope.plan.branch} into main once all are done` : `${scope.plan.publish} into ${scope.plan.base}`}`;
 	// ── a capacity boost (--boost) ──────────────────────────────────────────────────────────────
-	// The running loop's offer (board.json boost: its admission's projection) taken for exactly the issues the person
-	// confirmed (--expect, in the offer's order). Before anything is saved, claimed or resized it is checked again: another
-	// loop, a plan that changed since (other picks, or none) or an issue that can no longer run refuses it whole, naming
-	// the plan now, so a stale preview never widens what starts or what it may spend. --batch saves one issue Run per issue,
-	// marked batch: a temporary slot outside the loop's slots that follows its issue to the end and retires once it closes or
-	// waits on you (admitRuns), never taking other work. --keep raises the loop's regular count by as many, as --slots N
-	// does (the plugin keeps that count across restarts).
+	// The running loop's offer (board.json boost: its admission's projection) taken for exactly the plan the person
+	// confirmed (--plan: the offer's key; --expect: its starts, in order). This process decides nothing and changes nothing
+	// itself: it files the request in statusDir/boosts and the loop, the owner, answers it in its next admission
+	// (answerBoosts), before any fill, on a fresh read of the queue and a projection that reuses nothing. Any input that
+	// changed (the regular count, a pick, its order or role, what's busy, what waits and why, a pause, drain, lock or free
+	// slot) refuses it whole, naming the plan now, and nothing is saved, claimed or resized. What it prints is the loop's
+	// answer. A request the loop hasn't taken within a minute is withdrawn (nothing changed); one it took is waited for.
 	if (args.boost) {
 		const expect = args.expect ?? [];
 		const owner = await liveOwner();
 		if (!owner) return refuse("No slots added: no loop is running.");
 		if (args.owner !== null && args.owner !== String(owner.run ?? "")) refuse(`No slots added: the repo's loop changed since (you saw loop run ${args.owner}; loop run ${owner.run ?? "?"} runs now): read it again.`);
-		const board = readJsonSafe(join(lockDir, "board.json"), null), boosted = isObject(board) ? board.boost : null;
-		const offer = isObject(boosted) && typeof boosted.slots === "number" ? { slots: boosted.slots, starts: Array.isArray(boosted.starts) ? boosted.starts : [] } : null;
-		const now = (offer?.starts ?? []).map((s: unknown) => (isObject(s) ? String(s.id) : ""));
-		if (now.join(",") !== expect.join(",")) refuse(`No slots added: the plan changed since you saw it: ${now.length ? `now ${now.join(", ")} can start` : "nothing more can start now"} (you confirmed ${expect.join(", ")}). Check it and confirm again.`);
-		if (!offer) return refuse("No slots added: the loop offers no more slots now.");
-		const fresh = async (own = new Set<string>()) => {
-			const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
-			const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own.has(r.scope ?? ""));
-			return (id: string) => issueRefusal(id, { open, ready, records });
+		if (owner.run == null) refuse(`No slots added: loop ${owner.pid} predates --boost; Stop and Start it first.`);
+		const dir = join(statusDir, "boosts"), id = `${time.now()}-${pid}-${crypto.randomUUID().slice(0, 8)}`;
+		const file = join(dir, `${id}.json`), answer = join(dir, `${id}.answer`);
+		mkdirSync(dir, { recursive: true });
+		atomicWrite(file, JSON.stringify({ run: owner.run, mode: args.boost, expect, plan: args.plan }));
+		const withdraw = () => { try { rmSync(file); return true; } catch { return false; } }; // false: the loop took it
+		try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the check below says so
+		const deadline = time.now() + 60_000;
+		const told = () => {
+			const a = readJsonSafe(answer, null);
+			if (!isObject(a)) return;
+			rmSync(answer, { force: true });
+			const text = String(a.text);
+			if (a.ok === true) { stdout(text); quit(0); }
+			refuse(text);
 		};
-		const why = await fresh().then((refusal) => expect.map(refusal).filter(Boolean), (e: unknown) => [messageOf(e)]);
-		if (why.length) refuse(`No slots added: ${why.join("; ")}. Check the plan again and confirm.`);
-		const n = expect.length;
-		if (args.boost === "keep") {
-			if (owner.run == null) refuse(`No slots added: loop ${owner.pid} predates --slots; Stop and Start it first.`);
-			atomicWrite(slotsFile, JSON.stringify({ run: owner.run, slots: offer.slots + n }));
-			try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: nothing more starts
-			stdout(`Asked loop ${owner.pid} to run ${offer.slots + n} slots (was ${offer.slots}): ${expect.join(", ")} can start now, and later work can use them too.`);
-			quit(0);
+		for (let n = 0; ; n++) {
+			told();
+			if (n % 10 === 9 && !(await loopRunning(owner, run, { platform }))) {
+				told(); // it answered as it exited
+				refuse(withdraw() ? "No slots added: the loop exited before it took the request." : `Loop ${owner.pid} exited before it answered: roundhouse status says what it saved.`);
+			}
+			if (time.now() > deadline && withdraw()) refuse(`No slots added: loop ${owner.pid} didn't take the request within a minute (it may be busy). Nothing changed; try again.`);
+			await time.sleep(200);
 		}
-		// All or nothing: every issue is saved private first (starting, this batch's: the loop admits and picks none of it), kata
-		// is read once more (a claim the loop made meanwhile keeps its issue), each plan is frozen only then, and one link(2)
-		// makes the whole batch active (src/loop/scopes.ts commitBatch). Any refusal before that withdraws every lane saved,
-		// with the plans this apply kept, so a refused batch leaves nothing that runs, nothing frozen and no claim; a start cut
-		// off before it is withdrawn by the loop (its process is gone), one cut off after it runs whole.
-		const stage = batchId();
-		const saved: Scope[] = [];
-		let no: string | null = null; // why the batch is refused, once it is
-		try {
-			for (const id of expect) {
-				const planned = await runPlan(id).catch((e: unknown): PlanResult => ({ problem: messageOf(e) }));
-				const scope = "problem" in planned ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: planned.plan, batch: true, stage }, time.now(), pid);
-				if (!scope) { no = `${id} ${"problem" in planned ? `can't be planned: ${planned.problem}` : `is taken: ${heldBy(statusDir, id)}`}`; break; }
-				saved.push(scope);
-			}
-			if (!no) {
-				const again = await fresh(new Set(saved.map((s) => s.id))).catch((e: unknown) => new Error(`kata couldn't be read again: ${messageOf(e)}`));
-				no = again instanceof Error ? again.message : saved.map((s) => again(s.issue)).filter(Boolean).join("; ") || null;
-			}
-			for (let i = 0; !no && i < saved.length; i++) {
-				const s = readPlan(statusDir, saved[i].issue) ? saved[i] : (saved[i] = restageScope(statusDir, { ...saved[i], starting: { pid, ...saved[i].starting, kept: true } }));
-				const frozen = await freezePlan(statusDir, s.issue, config, showIssue, time.now(), (a: string[]) => run(["git", ...a])).catch((e: unknown) => ({ problem: messageOf(e) }));
-				if ("problem" in frozen) no = `${s.issue} can't be planned: ${frozen.problem}`;
-				else saved[i] = restageScope(statusDir, { ...s, plan: frozen.plan });
-			}
-			if (!no && !commitBatch(statusDir, stage, time.now())) no = "its batch couldn't be saved";
-		} catch (e) { no = `its batch couldn't be saved: ${messageOf(e)}`; }
-		if (no) {
-			for (const s of saved) dropScope(statusDir, s);
-			refuse(`No slots added: ${no}. Nothing of this batch started; check the plan again and confirm.`);
-		}
-		try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop runs them
-		const lanes = saved.map((s) => s.issue);
-		stdout(`Added ${lanes.length} temporary slot${lanes.length === 1 ? "" : "s"} for this batch (${lanes.join(", ")}) beside loop ${owner.pid}'s ${offer.slots}: each follows its issue to the end and retires once it closes or waits on you; the regular limit stays ${offer.slots}.`);
-		quit(0);
+
 	}
 	if (args.issue) {
 		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now).
@@ -689,6 +662,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const pausedNow = () => { try { const p = readJson(pauseFile); return isObject(p) && p.run === runStart; } catch { return false; } };
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
+	// a boost an earlier loop took or answered is nobody's now; one it never took is answered (refused: another run's) below
+	try { for (const n of readdirSync(join(statusDir, "boosts"))) if (!n.endsWith(".json")) rmSync(join(statusDir, "boosts", n), { force: true }); } catch {}
 	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
 	// (nothing is claimed), so it is a clean exit a supervisor reads as asked-for, not a crash. Replaced below once startup's awaits are done.
 	for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"]) handle.handlers[signal] = () => { stopped("drained"); exit(0); };
@@ -823,6 +798,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				clashes.clear(); // this fill says again what still waits
 				releaseHolds();
 				await checkLock();
+				await answerBoosts(); // before any fill: the plan a boost was confirmed for is checked on what this admission sees
 				await admitRuns();
 				if (continuous) await fill();
 				if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`);
@@ -1044,14 +1020,121 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 
 	// The capacity boost the board offers (status --json boost: the blocks' Add N slots), from the admission's projection
-	// (project): { slots (the regular count it was made for), busy, starts, waits } only while every regular slot is busy
-	// and nothing but a slot holds launches back (no pause, drain, Tern window wait or locked screen) and more would start;
-	// null otherwise, so a boost with no gain is never offered. Scheduling off has no regular slots to boost.
-	let boost: Awaited<ReturnType<typeof boostNow>> = null;
-	async function boostNow(): Promise<{ slots: number; busy: number; starts: unknown[]; waits: unknown[] } | null> {
-		if (!continuous || draining || detachAsked || checkPause() || windowWait() || lockHeld() || occupied() < slots) return null;
-		const p = await project().catch(() => null); // each issue's own failure is a wait already: this is the queue unread
-		return p?.starts.length ? { slots, busy: occupied(), starts: p.starts, waits: p.waits } : null;
+	// (project): { slots (the regular count it was made for), busy, starts, waits, plan } only while every regular slot is
+	// busy and nothing but a slot holds launches back (boostHold: no pause, drain, Tern window wait or locked screen) and
+	// more would start; null otherwise, so a boost with no gain is never offered. Scheduling off has no regular slots to
+	// boost. plan: the key of everything the offer stands on (this run, the regular count, each start's role and id in
+	// order, what waits and why, the work already holding slots or reserved): roundhouse --boost --plan confirms it, and
+	// answerBoosts takes only that plan.
+	interface BoostOffer { slots: number; busy: number; starts: Projection["starts"]; waits: ProjectedWait[]; plan: string }
+	let boost: BoostOffer | null = null;
+	const offered = new Map<string, { offer: BoostOffer; busy: string[] }>(); // plan -> the latest offers, so a refusal can say what changed since
+	function boostHold(): string | null {
+		if (!continuous) return "this loop runs only Runs: it has no regular slots";
+		if (draining || detachAsked) return "the loop is stopping";
+		if (checkPause()) return "the loop is paused";
+		if (windowWait()) return "the loop is waiting for a Tern window";
+		if (lockHeld()) return "the screen is locked";
+		if (occupied() < slots) return `a regular slot is free (${occupied()} of ${slots} busy) and the loop fills it first`;
+		return null;
+	}
+	async function boostNow(fresh = false): Promise<BoostOffer | null> {
+		if (boostHold()) return null;
+		const p = await project({ fresh }).catch(() => null); // each issue's own failure is a wait already: this is the queue unread
+		if (!p?.starts.length) return null;
+		const plan = createHash("sha256").update(JSON.stringify([runStart, slots, p.starts.map((s) => [s.role, s.id]), p.waits.map((w) => [w.id, w.why, w.with ?? null]), p.busy])).digest("hex").slice(0, 16);
+		const offer: BoostOffer = { slots, busy: occupied(), starts: p.starts, waits: p.waits, plan };
+		offered.delete(plan);
+		offered.set(plan, { offer, busy: p.busy });
+		if (offered.size > 16) for (const old of offered.keys()) { offered.delete(old); break; }
+		return offer;
+	}
+	// What differs between the plan a person confirmed (was: offered's entry, null when it's no plan this loop offered
+	// lately) and the one now, in words, for a refusal.
+	function planChange(was: { offer: BoostOffer; busy: string[] } | null, now: { offer: BoostOffer; busy: string[] }, expect: string[]): string {
+		const ids = now.offer.starts.map((s) => s.id);
+		if (ids.join(",") !== expect.join(",")) return `now ${ids.join(", ")} can start (you confirmed ${expect.join(", ")})`;
+		if (!was) return `${ids.join(", ")} still start, but that plan isn't the loop's now`;
+		const out: string[] = [], a = was.offer, b = now.offer;
+		if (a.slots !== b.slots) out.push(`the regular limit is ${b.slots} now (was ${a.slots})`);
+		for (const s of b.starts) { const old = a.starts.find((x) => x.id === s.id); if (old && old.role !== s.role) out.push(`${s.id} would start as ${s.role} now (was ${old.role})`); }
+		const waits = (o: BoostOffer) => JSON.stringify(o.waits.map((w) => [w.id, w.why, w.with ?? null]));
+		if (waits(a) !== waits(b)) out.push(b.waits.length ? `what still waits is now ${b.waits.map((w) => `${w.id} (${w.why}${w.with ? ` with ${w.with}` : ""})`).join(", ")}` : "nothing waits now");
+		if (was.busy.join(",") !== now.busy.join(",")) out.push(`the work holding slots changed (now ${now.busy.join(", ") || "none"})`);
+		return `${ids.join(", ")} still start, but ${out.join("; ") || "what the plan stands on changed"}`;
+	}
+	// The owner's side of roundhouse --boost: each request filed in statusDir/boosts is taken (renamed, so the CLI can no
+	// longer withdraw it), decided on a fresh read of the queue and a fresh projection, and answered in <id>.answer.
+	// Nothing is saved, claimed or resized unless the plan now is exactly the one confirmed.
+	const boostsDir = join(statusDir, "boosts");
+	async function answerBoosts() {
+		let names: string[];
+		try { names = readdirSync(boostsDir).filter((n) => n.endsWith(".json")).sort(); } catch { return; }
+		for (const n of names) {
+			const file = join(boostsDir, n), taken = `${file}.taken`;
+			try { renameSync(file, taken); } catch { continue; } // withdrawn meanwhile
+			let answer: { ok: boolean; text: string };
+			try { answer = await applyBoost(readJson(taken, null)); } catch (e) { answer = { ok: false, text: `No slots added: ${messageOf(e)}. Nothing changed.` }; }
+			try { atomicWrite(join(boostsDir, `${n.slice(0, -5)}.answer`), JSON.stringify(answer)); } catch (e) { say(red(`${clock()}  answering a boost: ${messageOf(e)}`)); }
+			rmSync(taken, { force: true });
+			say(answer.ok ? green(`${clock()}  ${answer.text}`) : `${clock()}  ${dim(answer.text)}`);
+		}
+	}
+	async function applyBoost(req: unknown): Promise<{ ok: boolean; text: string }> {
+		const no = (why: string) => ({ ok: false, text: `No slots added: ${why}` });
+		if (!isObject(req) || (req.mode !== "batch" && req.mode !== "keep") || !Array.isArray(req.expect) || typeof req.plan !== "string") return no("that request can't be read. Nothing changed.");
+		const expect = req.expect.map(String);
+		if (req.run !== runStart) return no(`it was for loop run ${String(req.run)}, and loop run ${runStart} runs now: read it again.`);
+		const was = offered.get(req.plan) ?? null;
+		await refreshQueue(null); // the owner's own read now, not the one the offer was made from
+		const hold = boostHold();
+		if (hold) return no(`${hold}, so more slots would start nothing now. Nothing changed.`);
+		const offer = await boostNow(true);
+		const now = offer && offered.get(offer.plan);
+		if (!offer || !now) return no("more slots would start nothing now. Nothing changed.");
+		if (offer.plan !== req.plan || offer.starts.map((s) => s.id).join(",") !== expect.join(",")) return no(`the plan changed since you saw it: ${planChange(was, now, expect)}. Check it and confirm again.`);
+		const ids = offer.starts.map((s) => s.id), n = ids.length;
+		if (req.mode === "keep") {
+			const to = offer.slots + n;
+			atomicWrite(slotsFile, JSON.stringify({ run: runStart, slots: to })); // as --slots N: this run's count from now on
+			checkSlots();
+			return { ok: true, text: `Loop ${pid} runs ${to} slots now (was ${offer.slots}): ${ids.join(", ")} can start now, and later work can use them too.` };
+		}
+		// This batch, all or nothing: every issue is saved private first (starting, this batch's: no admission picks any of
+		// it), kata is read once more (a Run another process started meanwhile keeps its issue), each plan is frozen only
+		// then, and one link(2) makes the whole batch active (src/loop/scopes.ts commitBatch). Any refusal before that
+		// withdraws every lane saved, with the plans this apply kept; one cut off by the loop's own exit is withdrawn by the
+		// next loop (its process is gone), one cut off after the link runs whole.
+		const stage = batchId(), saved: Scope[] = [];
+		let why: string | null = null;
+		try {
+			for (const id of ids) {
+				const planned = await runPlan(id).catch((e: unknown): PlanResult => ({ problem: messageOf(e) }));
+				const scope = "problem" in planned ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: planned.plan, batch: true, stage }, time.now(), pid);
+				if (!scope) { why = `${id} ${"problem" in planned ? `can't be planned: ${planned.problem}` : `is taken: ${heldBy(statusDir, id)}`}`; break; }
+				saved.push(scope);
+			}
+			if (!why) {
+				const own = new Set(saved.map((s) => s.id));
+				const again = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]).then(([open, ready]) => {
+					const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own.has(r.scope ?? ""));
+					return saved.map((s) => issueRefusal(s.issue, { open, ready, records })).filter(Boolean).join("; ") || null;
+				}, (e: unknown) => `kata couldn't be read again: ${messageOf(e)}`);
+				why = again;
+			}
+			for (let i = 0; !why && i < saved.length; i++) {
+				const s = readPlan(statusDir, saved[i].issue) ? saved[i] : (saved[i] = restageScope(statusDir, { ...saved[i], starting: { pid, ...saved[i].starting, kept: true } }));
+				const frozen = await freezePlan(statusDir, s.issue, config, showIssue, time.now(), (a: string[]) => run(["git", ...a])).catch((e: unknown) => ({ problem: messageOf(e) }));
+				if ("problem" in frozen) why = `${s.issue} can't be planned: ${frozen.problem}`;
+				else saved[i] = restageScope(statusDir, { ...s, plan: frozen.plan });
+			}
+			if (!why && !commitBatch(statusDir, stage, time.now())) why = "its batch couldn't be saved";
+		} catch (e) { why = `its batch couldn't be saved: ${messageOf(e)}`; }
+		if (why) {
+			for (const s of saved) dropScope(statusDir, s);
+			return no(`${why}. Nothing of this batch started; check the plan again and confirm.`);
+		}
+		return { ok: true, text: `Added ${n} temporary slot${n === 1 ? "" : "s"} for this batch (${ids.join(", ")}) beside loop ${pid}'s ${offer.slots}: each follows its issue to the end and retires once it closes or waits on you; the regular limit stays ${offer.slots}.` };
 	}
 
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the

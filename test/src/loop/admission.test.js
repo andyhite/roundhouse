@@ -1,6 +1,6 @@
 // admission.ts: the dry-run skip reasons, makeFill's claiming passes, the file-overlap clash fallback and claimState.
 import { describe, expect, spyOn } from "bun:test";
-import { claimState, clashReason, makeFill, projectAdmission, skipReason } from "../../../src/loop/admission.ts";
+import { claimState, clashKey, clashReason, makeFill, projectAdmission, skipReason } from "../../../src/loop/admission.ts";
 import { readIntake } from "../../../src/loop/intake.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
@@ -36,6 +36,34 @@ describe("dry-run skip reasons", () => {
 			[x(), { slots: 2, inUse: 2 }, "no free slot (2 slots, 2 in use)"],
 		];
 		for (const [issue, over, why] of rows) expect(skipReason(issue, c(over))).toBe(why);
+	});
+});
+
+describe("the collision judge's kept answers", () => {
+	const work = (over = {}) => ({ shown: { issue: { short_id: "a", title: "Issue a", body: "Make it fast.", ...over.issue }, children: over.children ?? [{ short_id: "a1", title: "p95 under 100 ms", body: "", status: "open" }],
+		links: over.links ?? [{ type: "blocks", from: { short_id: "a" }, to: { short_id: "z" } }], comments: [], labels: [] }, files: over.files ?? ["src/a.ts"] });
+	const g1 = work({ issue: { short_id: "g1", title: "Issue one" }, links: [], children: [], files: [] });
+	const base = clashKey(g1, work(), "@smol");
+	test("the same inputs give the same key, however kata orders the links and whatever else it carries", () => {
+		const links = [{ type: "related", from: { short_id: "a" }, to: { short_id: "y" } }, { type: "blocks", from: { short_id: "a" }, to: { short_id: "z" } }];
+		expect(clashKey(g1, work({ issue: { updated_at: "later", revision: 9 }, children: undefined }), "@smol")).toBe(base);
+		expect(clashKey(g1, work({ links }), "@smol")).toBe(clashKey(g1, work({ links: [...links].reverse() }), "@smol"));
+	});
+	test("each input the judgment stands on gives a new key: ticket text, an acceptance entry, a link, a changed file, the judge's model, and which side is in progress", () => {
+		const changed = [
+			["the title", clashKey(g1, work({ issue: { title: "Issue a, renamed" } }), "@smol")],
+			["the text", clashKey(g1, work({ issue: { body: "Make it fast and small." } }), "@smol")],
+			["an entry's wording", clashKey(g1, work({ children: [{ short_id: "a1", title: "p95 under 50 ms", body: "", status: "open" }] }), "@smol")],
+			["an entry's status", clashKey(g1, work({ children: [{ short_id: "a1", title: "p95 under 100 ms", body: "", status: "closed" }] }), "@smol")],
+			["a new entry", clashKey(g1, work({ children: [{ short_id: "a1", title: "p95 under 100 ms", body: "", status: "open" }, { short_id: "a2", title: "no new deps", body: "", status: "open" }] }), "@smol")],
+			["a dependency", clashKey(g1, work({ links: [{ type: "blocks", from: { short_id: "y" }, to: { short_id: "a" } }] }), "@smol")],
+			["the files changed", clashKey(g1, work({ files: ["src/a.ts", "src/b.ts"] }), "@smol")],
+			["the other side's text", clashKey({ ...g1, shown: { ...g1.shown, issue: { ...g1.shown.issue, body: "now with a body" } } }, work(), "@smol")],
+			["the judge's model", clashKey(g1, work(), "anthropic/claude-haiku")],
+			["the sides swapped", clashKey(work(), g1, "@smol")],
+		];
+		for (const [what, key] of changed) expect({ what, same: key === base }).toEqual({ what, same: false });
+		expect(new Set(changed.map(([, k]) => k)).size).toBe(changed.length);
 	});
 });
 

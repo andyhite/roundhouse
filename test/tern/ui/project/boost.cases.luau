@@ -3,7 +3,7 @@
 -- sheet, tern/host/project.luau's boost event and tern/host/shell.luau running it) on the fake SDK: the offer only while
 -- more slots would start work now, a batch's note while its temporary slots run, nothing with the loop stopped; the
 -- sheet's plan (what starts with its role, what still waits and why), This batch preselected and Keep slots explicit;
--- Add running `roundhouse --boost --batch|--keep --expect <ids> --owner <run>` with exactly the offer shown, once; Keep
+-- Add running `roundhouse --boost --batch|--keep --expect <ids> --plan <key> --owner <run>` with exactly the offer shown, once; Keep
 -- slots keeping the new count in the project's entry and This batch not; the CLI's refusal kept in the sheet with the
 -- refreshed plan, to confirm again; an offer that goes while the sheet is open; the host refusing an event whose plan
 -- isn't the model's, from another project or an older model, with nothing run. FIXTURES: `boost-*` (boost.fixtures.js, real
@@ -158,7 +158,7 @@ case("Add with This batch runs the offer exactly, once, and keeps no slots; its 
 	m.click(D .. "/actions/go")
 	m.event(D .. "/actions/go", "click") -- a double click: the second lands on a busy button
 	w.flush()
-	same(boosts(w), { { "--boost", "--batch", "--expect", "k10,a1", "--owner", "41" } }, "this batch, the ids it showed, under its loop")
+	same(boosts(w), { { "--boost", "--batch", "--expect", "k10,a1", "--plan", "00000000000000a1", "--owner", "41" } }, "this batch, the ids it showed, under its loop")
 	eq(textOf(m, D .. "/actions/go"), "Adding…", "busy while it runs")
 	eq(m.node(D .. "/actions/go").attrs.disabled, "true", "and not pressable")
 	for _, c in w.calls do
@@ -184,7 +184,7 @@ case("Keep slots runs --keep and keeps the new count in the project's entry", fu
 	eq(m.node(D .. "/modes/batch").attrs["aria-checked"], "false", "and the other not")
 	m.click(D .. "/actions/go")
 	w.flush()
-	same(boosts(w), { { "--boost", "--keep", "--expect", "k10,a1", "--owner", "41" } }, "keep, the same plan")
+	same(boosts(w), { { "--boost", "--keep", "--expect", "k10,a1", "--plan", "00000000000000a1", "--owner", "41" } }, "keep, the same plan")
 	eq(m.node(D), nil, "done closes it")
 	eq(slotsOf(w), 5, "the entry's slots are the new normal limit")
 end)
@@ -211,7 +211,7 @@ case("a refusal keeps the sheet with its reason and the refreshed plan; confirmi
 	m.click(D .. "/actions/go")
 	w.flush()
 	eq(#boosts(w), 2, "a new confirmation, a new run")
-	same(boosts(w)[2], { "--boost", "--keep", "--expect", "k10,a1,a2", "--owner", "41" }, "exactly the plan it shows now")
+	same(boosts(w)[2], { "--boost", "--keep", "--expect", "k10,a1,a2", "--plan", "00000000000000c2", "--owner", "41" }, "exactly the plan it shows now")
 	eq(m.node(D), nil, "done closes it")
 	eq(slotsOf(w), 6, "kept at the new total")
 end)
@@ -254,20 +254,62 @@ case("the host runs nothing for a plan that isn't the model's, another project's
 	local function word(): any
 		return b.mount.model.issues.boosted
 	end
-	local plan = { dir = KITE, seq = 1, mode = "batch", expect = "k10,a1", owner = "41" } -- what was shown before the plan grew
+	local plan = { dir = KITE, seq = 1, mode = "batch", expect = "k10,a1", plan = "00000000000000a1", owner = "41" } -- what was shown before the plan grew
 	send(KITE, b.state.rev, plan)
 	eq(word().state, "failed", "refused")
 	has(word().error, "the plan changed since you saw it", "it says so")
-	send(KITE, b.state.rev, { dir = KITE, seq = 2, mode = "batch", expect = "k10,a1,a2", owner = "other" })
+	send(KITE, b.state.rev, { dir = KITE, seq = 2, mode = "batch", expect = "k10,a1,a2", plan = "00000000000000c2", owner = "other" })
 	has(word().error, "the plan changed", "another loop's owner")
-	send("/r/kite-2", b.state.rev, { dir = "/r/kite-2", seq = 3, mode = "batch", expect = "k10,a1,a2", owner = "41" })
+	send("/r/kite-2", b.state.rev, { dir = "/r/kite-2", seq = 3, mode = "batch", expect = "k10,a1,a2", plan = "00000000000000c2", owner = "41" })
 	eq(word().seq, 3, "another project's is refused here")
 	has(word().error, "another project", "and says so")
-	send(KITE, b.state.rev - 1, { dir = KITE, seq = 4, mode = "batch", expect = "k10,a1,a2", owner = "41" })
+	send(KITE, b.state.rev - 1, { dir = KITE, seq = 4, mode = "batch", expect = "k10,a1,a2", plan = "00000000000000c2", owner = "41" })
 	has(word().error, "plan changed", "an older model's")
-	send(KITE, b.state.rev, { dir = KITE, seq = 5, mode = "everything", expect = "k10,a1,a2", owner = "41" })
+	send(KITE, b.state.rev, { dir = KITE, seq = 5, mode = "everything", expect = "k10,a1,a2", plan = "00000000000000c2", owner = "41" })
 	has(word().error, "can't be read", "a mode that isn't batch or keep")
 	eq(#boosts(w), 0, "nothing ran")
-	send(KITE, b.state.rev, { dir = KITE, seq = 6, mode = "batch", expect = "k10,a1,a2", owner = "41" })
+	send(KITE, b.state.rev, { dir = KITE, seq = 6, mode = "batch", expect = "k10,a1,a2", plan = "00000000000000c2", owner = "41" })
 	eq(#boosts(w), 1, "the model's own plan runs")
+end)
+
+case("the same ids under another plan (a role changed since) run nothing for the plan that was shown", function(w)
+	scene(w, "boost-role")
+	local b = w.open(11, { "open", KITE }, nil, "project")
+	w.flush()
+	local function send(seq: number, plan: string)
+		b.event({ ev = "boost", value = `{b.state.mount}\n{KITE}\n{b.state.rev}\n{fake.jsonEncode({ dir = KITE, seq = seq, mode = "keep", expect = "k10,a1", plan = plan, owner = "41" })}` })
+		w.flush()
+	end
+	send(1, "00000000000000a1") -- the plan shown before a1 went to review: its ids are still k10, a1
+	eq(b.mount.model.issues.boosted.state, "failed", "refused")
+	has(b.mount.model.issues.boosted.error, "the plan changed since you saw it", "it says so")
+	eq(#boosts(w), 0, "nothing ran")
+	send(2, "00000000000000e1")
+	same(boosts(w), { { "--boost", "--keep", "--expect", "k10,a1", "--plan", "00000000000000e1", "--owner", "41" } }, "the plan the model carries now runs")
+end)
+
+case("Keep slots the loop applied but the project's entry can't keep says so: no saved limit, a warning, not success", function(w)
+	scene(w, "boost-offer", { boost = "hold" })
+	local m = queue(w).mount
+	m.click(CTA .. "/add")
+	w.flush()
+	m.click(D .. "/modes/keep")
+	m.click(D .. "/actions/go")
+	w.flush()
+	w.kv.set("projects", { { path = "/r/kite-2" } }) -- kite was removed from the list meanwhile
+	for _, c in w.calls do
+		if c.argv[3] == "--boost" and not c.answered then
+			w.reply(c, { status = 0 })
+		end
+	end
+	w.flush()
+	eq(m.node(D), nil, "the loop applied it: the sheet closes")
+	eq(slotsOf(w), nil, "no entry was written")
+	local t = w.toasts[#w.toasts]
+	eq(t.level, "warning", "not a success")
+	eq(t.text, "Added 2 slots until the loop restarts", "what holds")
+	has(t.sub, "The new limit of 5 wasn't saved", "and what didn't")
+	for _, x in w.toasts do
+		yes(x.level ~= "success", "no success toast")
+	end
 end)

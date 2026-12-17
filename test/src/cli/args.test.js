@@ -69,17 +69,22 @@ describe("args", () => {
 			[["--runs"], "--runs goes with run"],
 		]);
 	});
-	test("a capacity boost: --boost with --batch or --keep and the exact --expect ids, --owner allowed, nothing else beside it", () => {
-		expect(parseArgs(["--boost", "--batch", "--expect", "a1,b2,d4", "--owner", "17"])).toMatchObject({ boost: "batch", expect: ["a1", "b2", "d4"], owner: "17" });
-		expect(parseArgs(["--boost", "--keep", "--expect", "a1"])).toMatchObject({ boost: "keep", expect: ["a1"], owner: null });
+	test("a capacity boost: --boost with --batch or --keep, the exact --expect ids and the --plan key, --owner allowed, nothing else beside it", () => {
+		const P = "0123456789abcdef";
+		expect(parseArgs(["--boost", "--batch", "--expect", "a1,b2,d4", "--plan", P, "--owner", "17"])).toMatchObject({ boost: "batch", expect: ["a1", "b2", "d4"], plan: P, owner: "17" });
+		expect(parseArgs(["--boost", "--keep", "--expect", "a1", "--plan", P])).toMatchObject({ boost: "keep", expect: ["a1"], plan: P, owner: null });
 		refused([
-			[["--boost", "--expect", "a1"], "--boost needs --batch"],
-			[["--boost", "--batch"], "--boost needs --expect"],
+			[["--boost", "--expect", "a1", "--plan", P], "--boost needs --batch"],
+			[["--boost", "--batch", "--plan", P], "--boost needs --expect"],
+			[["--boost", "--batch", "--expect", "a1"], "--boost needs --plan"],
+			[["--boost", "--batch", "--expect", "a1", "--plan", "nope"], "--plan takes the offer's plan key"],
 			[["--batch", "--expect", "a1"], "go with --boost"],
+			[["--plan", P], "go with --boost"],
 			[["--boost", "--batch", "--keep", "--expect", "a1"], "one boost at a time"],
 			[["--boost", "--batch", "--expect", "a1,,b"], "--expect takes the proposed issue ids"],
-			[["--boost", "--batch", "--expect", "a1", "--slots", "4"], "--boost is a control of its own"],
+			[["--boost", "--batch", "--expect", "a1", "--plan", P, "--slots", "4"], "--boost is a control of its own"],
 			[["--run", "ab12", "--pause", "--boost", "--batch", "--expect", "a1"], "one Run control at a time"],
+			[["--run", "ab12", "--pause", "--plan", P], "one Run control at a time"],
 			[["run", "--session", "T", "--boost", "--batch", "--expect", "a1"], "go with --boost"],
 		]);
 	});

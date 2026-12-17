@@ -9,7 +9,7 @@
 --   state.all;
 -- - start (Start loop with slots, kept in the project's entry) and retry-start;
 -- - slots: a running loop's `roundhouse --slots N`;
--- - boost (Shell.boost, from the dashboard's boost event or a Project block's): `roundhouse --boost --batch|--keep --expect --owner`
+-- - boost (Shell.boost, from the dashboard's boost event or a Project block's): `roundhouse --boost --batch|--keep --expect --plan --owner`
 --   for the offer the shell carries now (a plan that isn't it runs nothing), its word in `boosts` ({ [dir]: { seq, state, error } });
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
 --   dashboard shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
@@ -317,10 +317,11 @@ end
 
 local BOOST_MODES = { batch = "--batch", keep = "--keep" }
 
--- Adds the slots the person confirmed in dir's sheet: req { seq, mode ("batch" or "keep"), expect, owner }, checked against
+-- Adds the slots the person confirmed in dir's sheet: req { seq, mode ("batch" or "keep"), expect, plan, owner }, checked against
 -- the offer towerView carries now (the same one both blocks draw), and nothing runs for a plan that isn't that one. The
--- loop checks again (`roundhouse --boost`: a refusal says why on stderr). Keep slots also keeps the new count in the
--- project's entry, as the Dashboard's Project settings do for a stopped loop. One boost at a time per project.
+-- running loop decides (`roundhouse --boost`: it exits 0 only once the loop applied that exact plan; a refusal says why on
+-- stderr). Keep slots then keeps the new count in the project's entry, as the Dashboard's Project settings do for a stopped
+-- loop, and says so only once it is kept. One boost at a time per project.
 function Shell.boost(cx: BlockCx, dir: string, req: any)
 	local seq = if type(req.seq) == "number" then req.seq else 0
 	local cur = boosts[dir]
@@ -344,20 +345,27 @@ function Shell.boost(cx: BlockCx, dir: string, req: any)
 		fail("No slots added: Roundhouse is offline. Try again when it's back")
 	elseif not offer then
 		fail("No slots added: more slots wouldn't start anything now. Check the Queue and ask again.")
-	elseif offer.expect ~= req.expect or offer.owner ~= req.owner then
+	elseif offer.expect ~= req.expect or offer.plan ~= req.plan or offer.owner ~= req.owner then
 		fail("No slots added: the plan changed since you saw it. Check it and confirm again.")
 	else
 		boosts[dir] = { seq = seq, state = "busy" }
 		local to, add = offer.to, offer.add
-		local ok, err = pcall(Base.roundhouse, { "--boost", flag, "--expect", offer.expect, "--owner", offer.owner }, dir, 15000, function(res: any)
+		local ok, err = pcall(Base.roundhouse, { "--boost", flag, "--expect", offer.expect, "--plan", offer.plan, "--owner", offer.owner }, dir, 90000, function(res: any)
 			if res.status == 0 then
 				boosts[dir] = { seq = seq, state = "done" }
-				if req.mode == "keep" then
-					pcall(Supervisor.setEntry, dir, { slots = to })
+				local s = `Added {add} slot{if add == 1 then "" else "s"}`
+				if req.mode ~= "keep" then
+					cx:toast("success", s, "For this batch")
+				else
+					local okSet, kept = pcall(Supervisor.setEntry, dir, { slots = to })
+					if okSet and kept then
+						cx:toast("success", s, `The normal limit is {to}`)
+					else
+						cx:toast("warning", `{s} until the loop restarts`, `The new limit of {to} wasn't saved: {if okSet then "the project isn't listed" else Base.errorLine(kept)}`)
+					end
 				end
-				cx:toast("success", `Added {add} slot{if add == 1 then "" else "s"}`, if req.mode == "keep" then `The normal limit is {to}` else "For this batch")
 			else
-				boosts[dir] = { seq = seq, state = "failed", error = Base.failureText(res, "roundhouse --boost", 15000) }
+				boosts[dir] = { seq = seq, state = "failed", error = Base.failureText(res, "roundhouse --boost", 90000) }
 			end
 			Watcher.pollNow()
 			Watcher.shellBeat()

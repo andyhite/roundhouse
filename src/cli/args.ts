@@ -38,7 +38,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["--resume", "a paused loop admits work again"],
 	["--slots N", "the running loop runs N slots from now on, without a restart: more start work now; fewer let running sessions finish, and nothing new starts until it is under N"],
 	["--run <run id> --pause | --resume | --workers N | --stop --confirm [--revision N] [--owner <loop run> | none]", "control one Run (its id: status --json runs), loop running or not: pause (no new session or hand-off of that Run; its running ones finish), resume, change an epic Run's workers (fewer stop nothing) or stop it (its sessions finish, nothing more starts, then it ends; finished work stays and an unfinished epic is never published); --revision and --owner refuse a control decided on a Run or loop that changed since"],
-	["--boost --batch | --keep --expect <id>[,<id>]... [--owner <loop run>]", "take the capacity boost the running loop offers (status --json boost) for exactly the issues it proposes: --batch gives each its own temporary slot until it closes or waits on you; --keep raises the regular slot count instead; a plan that changed since refuses it, naming the new one, and nothing changes"],
+	["--boost --batch | --keep --expect <id>[,<id>]... --plan <key> [--owner <loop run>]", "take the capacity boost the running loop offers (status --json boost) for exactly the plan it proposes (--plan: its key): --batch gives each issue its own temporary slot until it closes or waits on you; --keep raises the regular slot count instead; the loop checks the plan again before anything changes, and one that changed since refuses it, naming the new one, and nothing changes"],
 ]);
 
 const LESS_OFTEN = helpGroup("Less often:", [
@@ -79,7 +79,7 @@ export const paneless = `Loops are started from the Roundhouse block in Tern (Ro
 export interface LoopArgs {
 	slots: number; slotsGiven: boolean; stop: boolean; now: boolean; pause: boolean; resume: boolean; help: boolean; dryRun: boolean; json: boolean;
 	session: string | null; issue: string | null; epic: boolean; workers: number | null; runs: boolean; runId: string | null; confirm: boolean;
-	revision: number | null; owner: string | null; boost: "batch" | "keep" | null; expect: string[] | null;
+	revision: number | null; owner: string | null; boost: "batch" | "keep" | null; expect: string[] | null; plan: string | null;
 	model?: string; generatorModel?: string; evaluatorModel?: string; judgeModel?: string;
 	error?: undefined;
 }
@@ -88,7 +88,7 @@ const TOGGLES = { "--stop": "stop", "--now": "now", "--pause": "pause", "--resum
 const MODEL_FLAGS = { "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" } as const;
 
 export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
-	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null };
+	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null, plan: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why: string): ArgsRefusal => ({ error: `${why}\n${usage}` });
 	const got = (v: string | undefined) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -112,6 +112,10 @@ export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
 			const v = argv[++i];
 			if (v === undefined || !/^[a-z0-9]+(,[a-z0-9]+)*$/.test(v)) return refuse(`--expect takes the proposed issue ids, comma-separated${got(v)}.`);
 			out.expect = v.split(",");
+		} else if (argv[i] === "--plan") {
+			const v = argv[++i];
+			if (!/^[0-9a-f]{16}$/.test(v ?? "")) return refuse(`--plan takes the offer's plan key (status --json boost.plan)${got(v)}.`);
+			out.plan = v;
 		}
 		else if (arg === "--run") {
 			const v = argv[++i];
@@ -158,18 +162,19 @@ export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
 	if (out.runId) {
 		// a Run's control: one of --pause, --resume, --workers N or --stop --confirm
 		if (headless) return refuse("--run is a control: roundhouse --run <run id> --pause.");
-		if (Number(out.stop) + Number(out.pause) + Number(out.resume) + Number(out.workers !== null) !== 1 || setSlots || out.dryRun || out.json || boosted || mode || out.expect) return refuse("one Run control at a time: --run <run id> with --pause, --resume, --workers N or --stop --confirm.");
+		if (Number(out.stop) + Number(out.pause) + Number(out.resume) + Number(out.workers !== null) !== 1 || setSlots || out.dryRun || out.json || boosted || mode || out.expect || out.plan) return refuse("one Run control at a time: --run <run id> with --pause, --resume, --workers N or --stop --confirm.");
 		if (out.now) return refuse("--stop --now is the loop's: a Run's stop always lets its sessions finish.");
 		if (out.stop && !out.confirm) return refuse("--run <run id> --stop needs --confirm: its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays and an unfinished epic is never published.");
 		return out;
 	}
-	if (boosted || mode || out.expect) {
-		// the capacity boost's apply: what the block confirmed, checked again against the running loop
-		if (headless || !boosted) return refuse("--batch, --keep and --expect go with --boost: roundhouse --boost --batch --expect <ids>.");
+	if (boosted || mode || out.expect || out.plan) {
+		// the capacity boost's apply: what the block confirmed, checked again by the running loop
+		if (headless || !boosted) return refuse("--batch, --keep, --expect and --plan go with --boost: roundhouse --boost --batch --expect <ids> --plan <key>.");
 		if (!mode) return refuse("--boost needs --batch (a temporary slot per issue) or --keep (more regular slots).");
 		if (!out.expect) return refuse("--boost needs --expect <ids>: the issues the plan you confirmed starts.");
+		if (!out.plan) return refuse("--boost needs --plan <key>: the key of the plan you confirmed (status --json boost.plan).");
 		out.boost = mode;
-		if (out.stop || out.pause || out.resume || setSlots || out.dryRun || out.json || out.confirm || out.revision !== null) return refuse("--boost is a control of its own: --boost --batch|--keep --expect <ids> [--owner <loop run>].");
+		if (out.stop || out.pause || out.resume || setSlots || out.dryRun || out.json || out.confirm || out.revision !== null) return refuse("--boost is a control of its own: --boost --batch|--keep --expect <ids> --plan <key> [--owner <loop run>].");
 		return out;
 	}
 	if (out.confirm || out.revision !== null || out.owner !== null) return refuse("--confirm, --revision and --owner go with --run <run id>.");

@@ -18,7 +18,7 @@ export interface Runs {
 	owner: string | null; active: ActiveRunView[]; history: Record<string, { id: string; text: string; reason: string; ended: string | null }[]>; offers: Record<string, Offer>; models: string[];
 }
 export interface BoostOffer {
-	from: number; add: number; to: number; starts: { id: string; title: string; role: string }[]; waits: { id: string; title: string; why?: string; text: string }[]; expect: string; owner: string;
+	from: number; add: number; to: number; starts: { id: string; title: string; role: string }[]; waits: { id: string; title: string; why?: string; text: string }[]; expect: string; plan: string; owner: string;
 }
 export interface Batch { count: number; slots: number | null }
 
@@ -170,13 +170,14 @@ function stopWords(r: RunScope, busy: number, refs: string[]): string {
 // status read; view: its issueView, for titles and the Queue's words for each role; live: the read is fresh and whole).
 // null with no offer (none, no gain, or a read that isn't fresh enough to act on), else { from (the regular slots now), add
 // (how many would start), to, starts: [{ id, title, role }] in the loop's order, waits: [{ id, title, text, why? }] (each
-// pick that would still wait: one sentence, and a collision's evidence), expect (what `roundhouse --boost --expect` takes: the starts' ids), owner (the loop's
-// run, what --owner takes) }. The offer is the loop's own projection; --boost checks it again before anything changes.
+// pick that would still wait: one sentence, and a collision's evidence), expect (what `roundhouse --boost --expect` takes: the starts' ids), plan (the
+// offer's key, what --plan takes), owner (the loop's run, what --owner takes) }. The offer is the loop's own projection; the loop checks
+// that plan again before anything changes. An offer with no key (a loop that predates it) is none: it couldn't be confirmed.
 export function boostOf(s: Status | null, view: Pick<IssueView, "rows" | "queue">, live: boolean): BoostOffer | null {
 	// the loop keeps its run as a number (owner.json), --owner takes its digits, as runsOf encodes it
 	const run = s?.run, owner = typeof run === "number" && Number.isSafeInteger(run) && run >= 0 ? String(run) : null;
 	const b = live && s?.running && owner ? s.boost : null;
-	if (!owner || !b || !Number.isSafeInteger(b.slots) || !Array.isArray(b.starts) || !b.starts.length) return null;
+	if (!owner || !b || !Number.isSafeInteger(b.slots) || !Array.isArray(b.starts) || !b.starts.length || typeof b.plan !== "string") return null;
 	const row = (id: string) => view.rows.find((r) => r.issue === id && !r.context);
 	const title = (id: string, t?: string) => row(id)?.title ?? t ?? id;
 	const roles = new Map(view.queue?.next.flatMap((x) => { const id = view.rows[x.at - 1]?.issue; return id === undefined ? [] : [[id, x.role] as const]; }));
@@ -184,7 +185,7 @@ export function boostOf(s: Status | null, view: Pick<IssueView, "rows" | "queue"
 	// a collision names the work it waits for, as the Queue's Held back does; its evidence (shared files, a link) is the why
 	const waits = (Array.isArray(b.waits) ? b.waits : []).map((w) => ({ id: w.id, title: title(w.id, w.title), ...(w.with ? { why: w.why } : {}),
 		text: w.with ? `“${title(w.id, w.title)}” would wait. It may change the same files as “${title(w.with)}”.` : `“${title(w.id, w.title)}” would wait: ${w.why}.` }));
-	return { from: b.slots, add: starts.length, to: b.slots + starts.length, starts, waits, expect: starts.map((x) => x.id).join(","), owner };
+	return { from: b.slots, add: starts.length, to: b.slots + starts.length, starts, waits, expect: starts.map((x) => x.id).join(","), plan: b.plan, owner };
 }
 
 // A capacity boost's temporary slots now (s: the status read): { count, slots (the regular limit they return to) }, else null.

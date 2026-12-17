@@ -1,5 +1,5 @@
 --!strict
--- The capacity boost both blocks draw: the Queue's offer (cta) and its sheet (draw): Add sends { dir, seq, mode, expect, owner }
+-- The capacity boost both blocks draw: the Queue's offer (cta) and its sheet (draw): Add sends { dir, seq, mode, expect, plan, owner }
 -- for exactly that offer; the host's word (Shell.boost) closes it or keeps it with why.
 local kit = tern.kit
 local B = {}
@@ -134,7 +134,7 @@ function B.draw(box: any, c: any)
 		if not busy then
 			seq += 1
 			me.wait, me.err = seq, nil
-			c.send(ui, ev.key, { dir = me.dir, seq = seq, mode = me.mode, expect = offer.expect, owner = offer.owner })
+			c.send(ui, ev.key, { dir = me.dir, seq = seq, mode = me.mode, expect = offer.expect, plan = offer.plan, owner = offer.owner })
 			c.render(ui)
 		end
 	end } }, nil, if busy then "Adding…" else `Add {slots(offer.add)}`)
