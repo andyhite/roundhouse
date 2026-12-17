@@ -254,6 +254,7 @@ local function link(state: any, rest: string, cx: BlockCx)
 					`{(b or {}).title or blocker} {if op == "add" then "blocks" else "no longer blocks"} {d.title or dependent}`)
 			else
 				state.link = { seq = s, op = op, state = "failed", error = Base.failureText(res, "roundhouse issue", 30000) }
+				cx:toast("error", if op == "add" then "Couldn't add the dependency" else "Couldn't remove the dependency", state.link.error) -- seen with the dialog closed too
 			end
 			-- what the change touched, read again: both ends' details and, through a poll, the graph and the Queue
 			for _, id in { blocker, dependent } do

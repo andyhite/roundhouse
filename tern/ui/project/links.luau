@@ -7,7 +7,8 @@
 -- comes back as the model's issues.link { seq, state, error }.
 -- What it keeps is the caller's per-project state u: link (the first endpoint while choosing the second), lnote (why a
 -- choice was refused, under the prompt) and edit (the dialog: { kind = "add", a, b, dir = "blocks" | "blocked-by" } or
--- { kind = "rm", from, to (an edge's cards) | card (every pair of one card's edges), pick ("<blocker>>dependent>") },
+-- { kind = "rm", from, to (an edge's cards), curve ("direct": its solid arrow, "indirect": its dashed one, nil: both, a
+-- narrow relation) | card (every pair of one card's edges), pick ("<blocker>>dependent>") },
 -- each with sent (the seq on its way) and error (the host's refusal)). Nothing writes on Cancel, Escape, a refused
 -- choice, a stale pair or a second click while one is on its way.
 -- g: graph.luau's (view, P, u, rowsByIssue, state, project, render, level, drawKey) and browser.luau's (dir, send (ui, key,
@@ -122,9 +123,10 @@ function Links.choose(ui: PaneUI, g: any, key: string)
 	g.render(ui)
 end
 
--- Remove: the edge from card a to card b (one confirmation, or one choice per concrete pair).
-function Links.edge(ui: PaneUI, g: any, a: string, b: string)
-	g.u.edit = { kind = "rm", from = a, to = b }
+-- Remove: the edge from card a to card b (one confirmation, or one choice per concrete pair), only its solid or dashed
+-- arrow's pairs when curve says which.
+function Links.edge(ui: PaneUI, g: any, a: string, b: string, curve: string?)
+	g.u.edit = { kind = "rm", from = a, to = b, curve = curve }
 	g.render(ui)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
@@ -148,7 +150,10 @@ local function pairsOf(g: any, e: any): { any }
 		if (e.card and (from == e.card or to == e.card)) or (from == e.from and to == e.to) then
 			for _, p in edge.pairs do
 				local b, d = keyOf(p[1]), rows[p[2]].issue
-				table.insert(out, { b = b, d = d, direct = b == from and d == to })
+				local direct = b == from and d == to
+				if e.curve == nil or (e.curve == "direct") == direct then
+					table.insert(out, { b = b, d = d, direct = direct })
+				end
 			end
 		end
 	end
@@ -192,6 +197,11 @@ function Links.dialog(box: any, g: any)
 	end
 	local function send(ui: PaneUI, key: string, op: string, blocker: string, dependent: string)
 		if busy then
+			return
+		elseif l and l.state == "busy" then
+			-- another change (from a dialog closed while it ran) still on its way: the host would refuse this one
+			e.error = "Nothing changed: another dependency change is on its way. Try again once it's done."
+			g.render(ui)
 			return
 		end
 		seq = math.max(seq, if l then l.seq or 0 else 0) + 1

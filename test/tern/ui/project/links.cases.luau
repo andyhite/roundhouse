@@ -108,17 +108,21 @@ local function crumbs(m: any): { string }
 	end
 	return out
 end
+local function rowOf(m: any, id: string): any
+	for _, r in m.model.issues.view.rows do
+		if r.issue == id then
+			return r
+		end
+	end
+	return nil
+end
 
 case("Link on the selected card, kept through Open; a direction chosen and reversed, Cancel and Escape write nothing", function(w)
 	scene(w)
 	local m = graph(w)
-	lacks(table.concat((function()
-		local t = {}
-		for k in hits(m) do
-			table.insert(t, k)
-		end
-		return t
-	end)(), ","), "l\t", "no Link before a card is selected")
+	for k in hits(m) do
+		yes(string.sub(k, 1, 2) ~= "l\t", `no Link before a card is selected: {k}`)
+	end
 	m.event(DRAW, "hit", "c\tguide")
 	w.flush()
 	yes(hits(m)["l\tguide"], "Link on the selected card")
@@ -157,9 +161,10 @@ case("Link on the selected card, kept through Open; a direction chosen and rever
 	same(links(w), {}, "nothing written")
 end)
 
-case("a confirmed link runs once whatever the clicks; the graph, the details and a poll follow", function(w)
+case("a confirmed link runs once whatever the clicks; the graph, the details, a poll and the Queue follow", function(w)
 	scene(w, true)
 	local m = graph(w)
+	eq(rowOf(m, "w3").queue, 1, "w3 the loop's next pick before the link")
 	m.event(DRAW, "hit", "c\tguide")
 	m.event(DRAW, "hit", "l\tguide")
 	m.event(DRAW, "hit", "o\tweb")
@@ -182,8 +187,12 @@ case("a confirmed link runs once whatever the clicks; the graph, the details and
 	yes(#w.children[1].writes > polls, "the watcher asked for a poll at once")
 	answer(w, "links-added")
 	m.click(BAR .. "/back")
-	yes(hits(m)["e\tguide\tweb"], "the new link drawn: guide before WEB-142, through w3")
+	yes(hits(m)["e\tguide\tweb\ti"], "the new link drawn: guide before WEB-142, through w3")
 	same(links(w), { "w3 add guide" }, "still the one run")
+	-- the Queue from the poll's real eligibility: w3 held back for guide
+	m.click("p/tabs/queue")
+	lacks(textOf(m, "p/body/queue/body/main/next"), "Create single-use recovery tokens", "w3 no longer up next")
+	has(textOf(m, "p/body/queue/body/main/held/rows/w3"), "Waiting for Refresh the troubleshooting guide.", "held back for the new blocker")
 end)
 
 case("refused choices write nothing: the same card, a parent and its own child, closed, a duplicate, a cycle", function(w)
@@ -226,8 +235,8 @@ case("an edge of several pairs: one choice per pair, Remove off until one is cho
 	scene(w)
 	local m = graph(w)
 	m.event(DRAW, "hit", "o\twin")
-	yes(hits(m)["e\tlay\trecov"], "the dashed edge is a hit region")
-	m.event(DRAW, "hit", "e\tlay\trecov")
+	yes(hits(m)["e\tlay\trecov\ti"], "the dashed edge is a hit region")
+	m.event(DRAW, "hit", "e\tlay\trecov\ti")
 	has(textOf(m, DLG), "Remove underlying dependency?", "its title")
 	has(textOf(m, DLG), "The dashed arrow stays until the last dependency is removed.", "what stays")
 	eq(m.node(DLG .. "/pairs").attrs.role, "radiogroup", "one choice")
@@ -243,8 +252,8 @@ case("an edge of several pairs: one choice per pair, Remove off until one is cho
 	same(links(w), { "recov rm split" }, "only that pair")
 	eq(m.node(DLG), nil, "closed")
 	answer(w, "links-one-gone")
-	yes(hits(m)["e\tlay\trecov"], "the dashed edge kept: tab still blocks recov")
-	m.event(DRAW, "hit", "e\tlay\trecov")
+	yes(hits(m)["e\tlay\trecov\ti"], "the dashed edge kept: tab still blocks recov")
+	m.event(DRAW, "hit", "e\tlay\trecov\ti")
 	has(textOf(m, DLG), "This arrow comes from the following dependency.", "one pair left: one confirmation")
 	eq(m.node(DLG .. "/pairs").attrs.role, nil, "nothing to choose")
 	eq(m.node(DLG .. "/actions/go").attrs.disabled, nil, "Remove on")
@@ -252,14 +261,14 @@ case("an edge of several pairs: one choice per pair, Remove off until one is cho
 	w.flush()
 	same(links(w), { "recov rm split", "recov rm tab" }, "the last pair")
 	answer(w, "links-all-gone")
-	eq(hits(m)["e\tlay\trecov"], nil, "the edge gone with it")
+	eq(hits(m)["e\tlay\trecov\ti"], nil, "the edge gone with it")
 end)
 
 case("a direct edge: one confirmation; a stale pair or graph is refused with nothing run", function(w)
 	scene(w)
 	local m = graph(w)
 	m.event(DRAW, "hit", "o\twin")
-	m.event(DRAW, "hit", "e\tn601\trecov")
+	m.event(DRAW, "hit", "e\tn601\trecov\td")
 	has(textOf(m, DLG), "Remove dependency?", "one confirmation")
 	has(textOf(m, DLG), "Only this dependency will be removed.", "what it does")
 	has(textOf(m, DLG .. "/pairs/1/cards/dir"), "Blocks", "its direction between the cards")
@@ -267,13 +276,60 @@ case("a direct edge: one confirmation; a stale pair or graph is refused with not
 	m.press("escape")
 	eq(m.node(DLG), nil, "Escape: nothing removed")
 	-- a pair chosen, then gone before the confirm: nothing is chosen for you
-	m.event(DRAW, "hit", "e\tlay\trecov")
+	m.event(DRAW, "hit", "e\tlay\trecov\ti")
 	m.click(DLG .. "/pairs/1")
 	answer(w, "links-one-gone")
 	has(textOf(m, DLG), "The pair you chose is no longer there: nothing was removed.", "said")
 	eq(m.node(DLG .. "/pairs/1").attrs["aria-checked"], "false", "the remaining pair not chosen for you")
 	eq(m.node(DLG .. "/actions/go").attrs.disabled, "true", "Remove off")
 	same(links(w), {}, "nothing run")
+end)
+
+case("an edge both solid and dashed: the solid arrow one confirmation of its own pair, the dashed one its child's", function(w)
+	scene(w)
+	local m = graph(w)
+	answer(w, "links-mixed")
+	yes(hits(m)["e\tguide\tweb\td"], "the solid arrow a hit region")
+	yes(hits(m)["e\tguide\tweb\ti"], "the dashed one its own")
+	m.event(DRAW, "hit", "e\tguide\tweb\td")
+	has(textOf(m, DLG), "Remove dependency?", "one confirmation")
+	has(textOf(m, DLG), "Only this dependency will be removed.", "what it does")
+	eq(m.node(DLG .. "/pairs").attrs.role, nil, "nothing to choose")
+	eq(m.node(DLG .. "/pairs/2"), nil, "only its own pair")
+	has(textOf(m, DLG .. "/pairs/1/cards/d"), "Account recovery", "guide blocks WEB-142 itself")
+	m.click(DLG .. "/actions/cancel")
+	m.event(DRAW, "hit", "e\tguide\tweb\ti")
+	has(textOf(m, DLG), "Remove underlying dependency?", "the dashed arrow's")
+	eq(m.node(DLG .. "/pairs/2"), nil, "only the child's pair")
+	has(textOf(m, DLG .. "/pairs/1/cards/d"), "Create single-use recovery tokens", "guide blocks w3")
+	m.click(DLG .. "/actions/go")
+	w.flush()
+	same(links(w), { "w3 rm guide" }, "that pair alone")
+end)
+
+case("a change confirmed while another is on its way is refused in the dialog; a failure toasts with the dialog closed", function(w)
+	scene(w, true)
+	local m = graph(w)
+	m.event(DRAW, "hit", "o\twin")
+	m.event(DRAW, "hit", "e\tn601\trecov\td")
+	m.click(DLG .. "/actions/go")
+	w.flush()
+	m.focus(DLG)
+	m.press("escape")
+	eq(m.node(DLG), nil, "closed while it runs")
+	m.event(DRAW, "hit", "e\tlay\trecov\ti")
+	m.click(DLG .. "/pairs/1")
+	m.click(DLG .. "/actions/go")
+	w.flush()
+	has(textOf(m, DLG .. "/error"), "another dependency change is on its way", "refused where it was confirmed")
+	has(textOf(m, DLG .. "/actions/go"), "Remove dependency", "not left on Removing…")
+	eq(m.node(DLG .. "/actions/go").attrs.disabled, nil, "and can be confirmed again")
+	same(links(w), { "recov rm n601" }, "the first alone ran")
+	w.reply(w.callsWith("blocked-by")[1], { status = 1, stderr = "kata: refused" })
+	w.flush()
+	local t = w.toasts[#w.toasts]
+	eq(t.level, "error", "the failure toasted")
+	eq(t.text, "Couldn't remove the dependency", "said")
 end)
 
 case("the host refuses what the graph no longer shows: a replaced model, a gone pair, a closed or unlisted end, the same issue twice", function(w)
@@ -343,5 +399,11 @@ case("narrow and keys: the inspector's Link, Enter on a card, d on a card and a 
 	m.click(NARROW .. "/n601/r1")
 	has(textOf(m, DLG), "Remove dependency?", "its edge's dialog")
 	m.click(DLG .. "/actions/cancel")
+	-- d on a card with no dependency on its level (Help at the top): nothing to remove, no dialog
+	m.click(BAR .. "/back")
+	m.event(DRAW, "hit", "c\thelp")
+	m.focus(DRAW)
+	m.press("d")
+	eq(m.node(DLG), nil, "no dialog")
 	same(links(w), {}, "nothing written")
 end)

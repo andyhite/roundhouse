@@ -11,7 +11,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 import { BOARD } from "../../src/config/load.js";
 import { issueTree, issueView } from "../../src/tower/issues.js";
 
@@ -864,9 +864,11 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	const full = layoutOf(list), cut = layoutOf(list.map((i) => (i.short_id === "p08c" ? { ...i, blocked_by: i.blocked_by.filter((b) => b.short_id !== "n601") } : i)));
 	let g = full;
 	const levelOf = (id) => g.graph.levels.find((l) => (id ? g.rows[l.at - 1]?.issue === id : l.at === 0));
+	// the drawing momentarily absent (a redraw) is Missing, which clickUntil retries; a card the layout lacks is a failure
+	const drawn = () => { const d = under(".rhg-draw")[0]; if (!d) throw new Missing("no graph drawing"); return d; };
 	const cardAt = (level, id) => {
-		const d = under(".rhg-draw")[0], c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
-		if (!d || !c) throw new Error(`no ${id} drawn at ${level || "the top"}`);
+		const d = drawn(), c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
+		if (!c) throw new Error(`no ${id} drawn at ${level || "the top"}`);
 		return [String(d.rect[0] + 24 + c.x * 256 + 60), String(d.rect[1] + 24 + c.y * 148 + 20)];
 	};
 	const crumbs = () => under(".rhg-crumb").map((n) => n.text).join(" > ");
@@ -875,15 +877,15 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	// the Graph's dependency editing: the selected card's Link and an edge's middle (graph.luau's places: a card's foot,
 	// and the curve's middle, where its hit squares sit), the link dialog and its buttons
 	const linkAt = (level, id) => {
-		const d = under(".rhg-draw")[0], c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
-		if (!d || !c) throw new Error(`no ${id} drawn at ${level || "the top"}`);
+		const d = drawn(), c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
+		if (!c) throw new Error(`no ${id} drawn at ${level || "the top"}`);
 		return [String(d.rect[0] + 24 + c.x * 256 + 200), String(d.rect[1] + 24 + c.y * 148 + 60)];
 	};
 	const edgeAt = (level, from, to) => {
-		const d = under(".rhg-draw")[0], l = levelOf(level), id = (k) => (typeof k === "number" ? g.rows[k - 1].issue : k);
+		const d = drawn(), l = levelOf(level), id = (k) => (typeof k === "number" ? g.rows[k - 1].issue : k);
 		const card = (k) => l.cards.find((x) => id(x.at ?? x.ref) === k);
 		const a = card(from), b = card(to), e = l.edges.find((x) => id(x.from) === from && id(x.to) === to);
-		if (!d || !a || !b || !e) throw new Error(`no edge ${from} > ${to} drawn at ${level || "the top"}`);
+		if (!a || !b || !e) throw new Error(`no edge ${from} > ${to} drawn at ${level || "the top"}`);
 		const ends = (list) => list.map((k) => card(id(k))).sort((p, q) => p.x - q.x || p.y - q.y);
 		const off = (list, other) => (list.length < 2 ? 0 : -Math.min(116, 28 * (list.length - 1)) / 2 + Math.min(116, 28 * (list.length - 1)) * list.indexOf(other) / (list.length - 1));
 		const both = e.direct && e.indirect ? -4 : 0; // the solid one of a pair of arrows

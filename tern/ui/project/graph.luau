@@ -549,18 +549,18 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 	for _, x in edges do
 		local ao, bo = offset(outs[x.a.key], x.b), offset(ins[x.b.key], x.a)
 		local ink = "--t3"
-		local name = `e\t{x.a.key}\t{x.b.key}`
+		local name = `e\t{x.a.key}\t{x.b.key}\t` -- + d (the solid curve) or i (the dashed one): each opens its own pairs
 		if x.e.direct then
 			local pts = curve(x.a, x.b, ao - (if x.e.indirect then 4 else 0), bo - (if x.e.indirect then 4 else 0))
 			stroke(inner, pts, 1.5, ink)
 			arrow(inner, pts, ink)
-			hits(pts, name)
+			hits(pts, name .. "d")
 		end
 		if x.e.indirect then
 			local pts = curve(x.a, x.b, ao + (if x.e.direct then 4 else 0), bo + (if x.e.direct then 4 else 0))
 			stroke(inner, pts, 1.5, ink, 5, 4)
 			arrow(inner, pts, ink)
-			hits(pts, name)
+			hits(pts, name .. "i")
 		end
 	end
 	local u = g.u
@@ -810,7 +810,7 @@ function Graph.draw(main: any, g: any)
 				links.start(ui, g, cur)
 			end
 		elseif a == "unlink" then
-			if cur and g.rowsByIssue[cur] then
+			if cur and g.rowsByIssue[cur] and #Graph.relations(level, g, cur) > 0 then
 				links.card(ui, g, cur)
 			end
 		elseif a == "open" then
@@ -836,9 +836,9 @@ function Graph.draw(main: any, g: any)
 	local function hit(ui: PaneUI, value: string)
 		local kind, key = string.match(value, "^(%a)\t(.+)$")
 		if kind == "e" and key then
-			local a, b = string.match(key, "^([^\t]+)\t([^\t]+)$")
+			local a, b, k = string.match(key, "^([^\t]+)\t([^\t]+)\t([di])$")
 			if a and b then
-				links.edge(ui, g, a, b)
+				links.edge(ui, g, a, b, if k == "d" then "direct" else "indirect")
 			end
 			return
 		elseif not key or not g.rowsByIssue[key] then
