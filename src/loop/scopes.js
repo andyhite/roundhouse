@@ -17,6 +17,10 @@
 // An epic Run starts private: its file holds starting { pid (the starting process) } until every issue under it is
 // reserved and its start's checks pass (activateScope). The loop admits, publishes and shows only active Runs, so a
 // refused start launches nothing; it keeps a starting Run's members, and withdraws one whose starting process is gone.
+// A capacity boost's batch (roundhouse --boost --batch) starts private the same way, each of its issue Runs holding
+// starting { pid, batch (the batch's id), kept (true once that start keeps the issue's plan: a withdrawal removes it) },
+// and becomes active all at once when scopes/<batch id>.batch is made (commitBatch, link(2)): none of it runs before
+// every issue of it is saved and checked, and no file of it is rewritten after, so an ended lane never comes back.
 // Controls (controlScope: pause, resume, workers, stop) are each a new revision of the Run, scopes/<scope id>.control.<n>
 // { revision n, paused, workers, stopping, at }, made with link(2) so two controls of one revision can't both apply; the
 // highest is the Run's state, which readScopes puts on it (revision 0: none yet). Its active file is never rewritten by a
@@ -25,6 +29,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { planFile } from "../publish/plan.js";
 import { atomicWrite, readJsonSafe } from "../runtime/files.js";
 import { waitsOnYou } from "../issues/status.js";
 import { skipReason } from "./admission.js";
@@ -44,11 +49,14 @@ export function readScopes(statusDir) {
 	const scopes = [], starting = [], members = [], unreadable = [];
 	let names = [];
 	try { names = readdirSync(dirOf(statusDir)); } catch {}
+	const committed = new Set(names.filter((n) => n.endsWith(".batch")).map((n) => n.slice(0, -6)));
 	for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
 		const s = readJsonSafe(join(dirOf(statusDir), n), null), issue = n.slice(0, -5);
 		if (s?.kind === "member" && s.id && s.issue === issue && validIssue(s.of)) members.push(s);
-		else if (s?.id && s.issue === issue && s.models && s.plan) (s.starting ? starting : scopes).push(s);
-		else unreadable.push(join(dirOf(statusDir), n));
+		else if (s?.id && s.issue === issue && s.models && s.plan) {
+			if (committed.has(s.starting?.batch)) { const { starting: _, ...active } = s; scopes.push(active); }
+			else (s.starting ? starting : scopes).push(s);
+		} else unreadable.push(join(dirOf(statusDir), n));
 	}
 	for (const s of scopes) {
 		const c = controlOf(statusDir, s.id, names);
@@ -125,9 +133,10 @@ function linkNew(statusDir, file, data) {
 	return linkOnce(file, text) === text;
 }
 
-// Saves a new Run for issue, or returns null when the issue already is in one. An epic Run is saved starting (pid's).
-export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1, batch = false }, now = Date.now(), pid = process.pid) {
-	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true } : {}), at: new Date(now).toISOString() };
+// Saves a new Run for issue, or returns null when the issue already is in one. An epic Run is saved starting (pid's), and
+// so is a batch's issue Run (stage: the batch's id, from batchId) until commitBatch.
+export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1, batch = false, stage = null }, now = Date.now(), pid = process.pid) {
+	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true, ...(stage ? { starting: { pid, batch: stage } } : {}) } : {}), at: new Date(now).toISOString() };
 	return linkNew(statusDir, scopeFile(statusDir, issue), scope) ? scope : null;
 }
 
@@ -136,6 +145,27 @@ export function activateScope(statusDir, scope) {
 	const { starting, ...active } = scope;
 	atomicWrite(scopeFile(statusDir, scope.issue), JSON.stringify(active));
 	return active;
+}
+
+// A batch's lane, still private, saved again by its starting process (its kept mark, its frozen plan): the new scope.
+export function restageScope(statusDir, scope) {
+	atomicWrite(scopeFile(statusDir, scope.issue), JSON.stringify(scope));
+	return scope;
+}
+
+// A batch: its id, then every issue Run of it made active at once by its starting process (a single link(2)).
+export const batchId = () => randomBytes(8).toString("hex");
+const batchFile = (statusDir, id) => join(dirOf(statusDir), `${id}.batch`);
+export const commitBatch = (statusDir, id, now = Date.now()) => linkNew(statusDir, batchFile(statusDir, id), { at: new Date(now).toISOString() });
+// Removes each batch file no Run names any more (its lanes all ended); the loop calls it each round. A batch file is made
+// only after its lanes, so one that names none is done with.
+export function sweepBatches(statusDir) {
+	let names = [];
+	try { names = readdirSync(dirOf(statusDir)); } catch {}
+	const done = names.filter((n) => n.endsWith(".batch"));
+	if (!done.length) return;
+	const used = new Set(names.filter((n) => n.endsWith(".json")).map((n) => readJsonSafe(join(dirOf(statusDir), n), null)?.starting?.batch));
+	for (const n of done) if (!used.has(n.slice(0, -6))) rmSync(join(dirOf(statusDir), n), { force: true });
 }
 
 // Reserves issue for epic Run scope: null once it is the Run's, else what holds it (its scope or member file; {} if unreadable).
@@ -170,9 +200,13 @@ export function dropScope(statusDir, scope) {
 	withdraw(statusDir, scope);
 	return true;
 }
+// A batch lane's start that kept its issue's plan takes it back too: nothing of a withdrawn batch stays frozen.
 const withdraw = (statusDir, scope) => {
 	releaseMembers(statusDir, scope);
-	if (scopeOf(statusDir, scope.issue) === scope.id) rmSync(scopeFile(statusDir, scope.issue), { force: true });
+	if (scopeOf(statusDir, scope.issue) === scope.id) {
+		if (scope.starting?.kept) rmSync(planFile(statusDir, scope.issue), { force: true });
+		rmSync(scopeFile(statusDir, scope.issue), { force: true });
+	}
 	rmSync(decidedFile(statusDir, scope), { force: true });
 };
 

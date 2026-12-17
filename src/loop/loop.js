@@ -85,7 +85,7 @@ import { applyClears, makeCounters } from "./counters.js";
 
 import { tell } from "./inbox.js";
 import { loadRecords, makeRecords, outcomeOf } from "./records.js";
-import { activateScope, controlScope, createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember, settleScope, stoppedOutcome } from "./scopes.js";
+import { activateScope, batchId, commitBatch, controlScope, createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember, restageScope, settleScope, stoppedOutcome, sweepBatches } from "./scopes.js";
 import { pidAlive } from "../runtime/process.js";
 import { freezePlan, issueChain, readPlan, resolvePlan } from "../publish/plan.js";
 import { judgeTier, makeRouter } from "./routing.js";
@@ -416,8 +416,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// work another session or Run holds (src/loop/scopes.js). Refused, it exits 1 having changed nothing. An epic Run
 	// (--epic) takes the issues under its parent, read live; the parent itself is never built.
 	const refuse = (text) => { stderr(text); quit(1); };
-	const runPlan = async () => { // the issue's publication plan, read-only: { plan } or { problem }
-		const id = args.issue, kept = readPlan(statusDir, id);
+	const runPlan = async (id = args.issue) => { // the issue's publication plan, read-only: { plan } or { problem }
+		const kept = readPlan(statusDir, id);
 		const r = kept ? { plan: kept } : resolvePlan(config, await issueChain(showIssue, id), (ref) => readPlan(statusDir, ref));
 		return r.plan?.root && !args.epic ? { problem: `${id} is an epic: its children are the work; run them with --epic ${id}` } : r;
 	};
@@ -488,20 +488,40 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			stdout(`Asked loop ${owner.pid} to run ${offer.slots + n} slots (was ${offer.slots}): ${args.expect.join(", ")} can start now, and later work can use them too.`);
 			quit(0);
 		}
-		// Saved one by one; read once more after, as a Run's start is: a claim the loop made meanwhile keeps its issue.
-		const saved = [], left = [];
-		for (const id of args.expect) {
-			const frozen = await freezePlan(statusDir, id, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
-			const problem = frozen.problem ?? (frozen.plan?.root ? `${id} is an epic` : null);
-			const scope = problem ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: frozen.plan, batch: true }, time.now(), pid);
-			if (scope) saved.push(scope); else left.push(`${id} (${problem ?? heldBy(statusDir, id)})`);
+		// All or nothing: every issue is saved private first (starting, this batch's: the loop admits and picks none of it), kata
+		// is read once more (a claim the loop made meanwhile keeps its issue), each plan is frozen only then, and one link(2)
+		// makes the whole batch active (src/loop/scopes.js commitBatch). Any refusal before that withdraws every lane saved,
+		// with the plans this apply kept, so a refused batch leaves nothing that runs, nothing frozen and no claim; a start cut
+		// off before it is withdrawn by the loop (its process is gone), one cut off after it runs whole.
+		const stage = batchId();
+		const saved = [];
+		let no = null; // why the batch is refused, once it is
+		try {
+			for (const id of args.expect) {
+				const planned = await runPlan(id).catch((e) => ({ problem: e.message }));
+				const scope = planned.problem ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: planned.plan, batch: true, stage }, time.now(), pid);
+				if (!scope) { no = `${id} ${planned.problem ? `can't be planned: ${planned.problem}` : `is taken: ${heldBy(statusDir, id)}`}`; break; }
+				saved.push(scope);
+			}
+			if (!no) {
+				const again = await fresh(new Set(saved.map((s) => s.id))).catch((e) => new Error(`kata couldn't be read again: ${e.message}`));
+				no = again instanceof Error ? again.message : saved.map((s) => again(s.issue)).filter(Boolean).join("; ") || null;
+			}
+			for (let i = 0; !no && i < saved.length; i++) {
+				const s = readPlan(statusDir, saved[i].issue) ? saved[i] : (saved[i] = restageScope(statusDir, { ...saved[i], starting: { ...saved[i].starting, kept: true } }));
+				const frozen = await freezePlan(statusDir, s.issue, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
+				if (frozen.problem) no = `${s.issue} can't be planned: ${frozen.problem}`;
+				else saved[i] = restageScope(statusDir, { ...s, plan: frozen.plan });
+			}
+			if (!no && !commitBatch(statusDir, stage, time.now())) no = "its batch couldn't be saved";
+		} catch (e) { no = `its batch couldn't be saved: ${e.message}`; }
+		if (no) {
+			for (const s of saved) dropScope(statusDir, s);
+			refuse(`No slots added: ${no}. Nothing of this batch started; check the plan again and confirm.`);
 		}
-		const again = await fresh(new Set(saved.map((s) => s.id))).catch(() => null);
-		const kept = saved.filter((s) => { const no = again?.(s.issue); if (no && dropScope(statusDir, s)) { left.push(`${s.issue} (${no})`); return false; } return true; });
-		if (kept.length) try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop runs them
-		const lanes = kept.map((s) => s.issue);
-		if (lanes.length) stdout(`Added ${lanes.length} temporary slot${lanes.length === 1 ? "" : "s"} for this batch (${lanes.join(", ")}) beside loop ${owner.pid}'s ${offer.slots}: each follows its issue to the end and retires once it closes or waits on you; the regular limit stays ${offer.slots}.`);
-		if (left.length) { stderr(`${lanes.length ? `Not added` : "No slots added"}: ${left.join("; ")}.`); quit(1); }
+		try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop runs them
+		const lanes = saved.map((s) => s.issue);
+		stdout(`Added ${lanes.length} temporary slot${lanes.length === 1 ? "" : "s"} for this batch (${lanes.join(", ")}) beside loop ${owner.pid}'s ${offer.slots}: each follows its issue to the end and retires once it closes or waits on you; the regular limit stays ${offer.slots}.`);
 		quit(0);
 	}
 	if (args.issue) {
@@ -809,6 +829,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// shortcut: a reused pid keeps a dead start's Run until that process exits; add the start time if that ever matters
 		for (const s of starting) if (!pidAlive(s.starting.pid) && dropScope(statusDir, s)) say(`${clock()}  ${dim("−")} ${bold(s.issue)}  ${dim(`Run ${s.id}'s start was cut off: withdrawn, nothing of it ran`)}`);
 		for (const m of members) if (![...scopes, ...starting].some((s) => s.id === m.id)) releaseMember(statusDir, { id: m.id }, m.issue);
+		sweepBatches(statusDir); // a batch whose lanes all ended (src/loop/scopes.js commitBatch)
 		return scopes;
 	}
 	// A session of Run id still running or being finalized (a blocked one waits for you, not for the Run).

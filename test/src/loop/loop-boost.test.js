@@ -3,10 +3,10 @@
 // --keep: more regular slots), and a batch's slots retire one by one. Run on test/support/loop-harness.js (startLoop with
 // the fixture's fake commands and a fake clock; no process starts).
 import { afterAll, expect } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.js";
-import { createScope, readScopes } from "../../../src/loop/scopes.js";
+import { batchId, commitBatch, createScope, readScopes, restageScope } from "../../../src/loop/scopes.js";
 import { cli, fixture, startLoop, status } from "../../support/loop-harness.js";
 import { cleanup, exited, concurrent as test, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
@@ -138,3 +138,150 @@ test("a batch's saved slots outlive the loop: the next loop runs them beside its
 	fx.release("x");
 	await exited(fx, loop, "the drained loop to exit");
 }, 90_000);
+
+// `roundhouse --boost <args>` in this process, its commands through via(cmd, opts, run) (run: the fixture's). Untracked, as
+// handVia in loop-runs.test.js: a hook may wait for the loop (waitFor moves its clock) while the apply is mid-way.
+async function boostVia(fx, loop, args, via) {
+	const out = [], err = [], run = fx.loopRun;
+	const h = start({ argv: ["--boost", ...args], cwd: fx.repo, env: fx.env, run: (cmd, opts) => via(cmd, opts, run), spawn: fx.loopSpawn, alive: fx.alive, platform: fx.platform, clock: fx.clock, exit: () => {},
+		kill: (pid, signal) => loop.handle.signal(signal), stdout: (t) => out.push(String(t)), stderr: (t) => err.push(String(t?.stack ?? t)) });
+	const code = await within(h.exited, 30_000, `--boost ${args.join(" ")}`);
+	return { code, out: out.join("\n"), err: err.join("\n") };
+}
+const staged = (fx) => readScopes(statusDir(fx)).starting.map((s) => s.issue).sort();
+const planned = (fx, id) => existsSync(join(statusDir(fx), "plans", `${id}.json`));
+// Two whole admissions of the loop after now (a SIGUSR2 starts the first at once).
+async function round(fx, loop) {
+	const from = fx.mark();
+	loop.handle.signal("SIGUSR2");
+	await fx.rounds("admit", 2, from);
+}
+
+test("a batch whose last issue is taken meanwhile starts none of it: the earlier lanes are withdrawn with their plans, nothing is claimed, and the Run that took it runs", async () => {
+	const { fx, loop, s } = await busyLoop();
+	let taken = null;
+	const r = await boostVia(fx, loop, ["--batch", "--expect", "a,b,d", "--owner", String(s.run)], async (cmd, opts, run) => {
+		// a and b are saved by now: a Run of d is started beside the apply, as a concurrent run --issue d would
+		if (!taken && cmd[0] === "kata" && cmd[1] === "show" && cmd[2] === "d") {
+			expect(staged(fx)).toEqual(["a", "b"]);
+			taken = createScope(statusDir(fx), { issue: "d", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" } });
+		}
+		return run(cmd, opts);
+	});
+	expect(r).toMatchObject({ code: 1, err: expect.stringContaining(`No slots added: d is taken: a Run of d is already active. Nothing of this batch started`) });
+	expect(staged(fx)).toEqual([]);
+	expect(lanes(fx)).toEqual([]);
+	for (const id of ["a", "b"]) expect(planned(fx, id)).toBe(false);
+	await waitFor(fx, "the Run of d", () => existsSync(fx.f("omp-d.started")));
+	await round(fx, loop);
+	for (const id of ["a", "b"]) expect(claims(fx, id)).toBe(0);
+	expect(claims(fx, "d")).toBe(1);
+	expect(readScopes(statusDir(fx)).scopes.find((x) => x.issue === "d").id).toBe(taken.id);
+	loop.stop();
+	for (const id of ["g1", "d", "e"]) fx.release(id);
+	await exited(fx, loop, "the drained loop to exit");
+}, 120_000);
+
+test("a batch whose second kata read fails starts none of it: every lane is withdrawn and nothing is claimed", async () => {
+	const { fx, loop, s } = await busyLoop();
+	let lists = 0;
+	const r = await boostVia(fx, loop, ["--batch", "--expect", "a,b,d", "--owner", String(s.run)], async (cmd, opts, run) => {
+		if (cmd[0] === "kata" && cmd[1] === "list" && ++lists === 2) {
+			expect(staged(fx)).toEqual(["a", "b", "d"]);
+			return { code: 1, out: "", err: "kata: database is locked" };
+		}
+		return run(cmd, opts);
+	});
+	expect(lists).toBe(2);
+	expect(r).toMatchObject({ code: 1, err: expect.stringContaining("No slots added: kata couldn't be read again") });
+	expect(staged(fx)).toEqual([]);
+	expect(lanes(fx)).toEqual([]);
+	for (const id of ["a", "b", "d"]) expect(planned(fx, id)).toBe(false);
+	await round(fx, loop);
+	for (const id of ["a", "b", "d"]) expect(claims(fx, id)).toBe(0);
+	loop.stop();
+	for (const id of ["g1", "e"]) fx.release(id);
+	await exited(fx, loop, "the drained loop to exit");
+}, 120_000);
+
+test("the loop's rounds while a batch is being saved admit none of it; once all is checked the whole batch starts, each claimed once", async () => {
+	const { fx, loop, s } = await busyLoop();
+	let ticked = false;
+	const r = await boostVia(fx, loop, ["--batch", "--expect", "a,b,d", "--owner", String(s.run)], async (cmd, opts, run) => {
+		// every lane saved and kata read again: its plans are being frozen
+		if (!ticked && cmd[0] === "kata" && cmd[1] === "show" && staged(fx).length === 3) {
+			ticked = true;
+			await round(fx, loop);
+			await round(fx, loop);
+			for (const id of ["a", "b", "d"]) expect(claims(fx, id)).toBe(0);
+			expect(lanes(fx)).toEqual([]);
+		}
+		return run(cmd, opts);
+	});
+	expect(ticked).toBe(true);
+	expect(r).toMatchObject({ code: 0, out: expect.stringContaining("Added 3 temporary slots for this batch (a, b, d)") });
+	await waitFor(fx, "three temporary slots running", () => ["a", "b", "d"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	expect(lanes(fx)).toEqual(["a", "b", "d"]);
+	expect(staged(fx)).toEqual([]);
+	for (const id of ["a", "b", "d"]) expect(claims(fx, id)).toBe(1);
+	loop.stop();
+	for (const id of ["g1", "a", "b", "d", "e"]) fx.release(id);
+	await exited(fx, loop, "the drained loop to exit");
+}, 120_000);
+
+test("the same batch applied twice at once never leaves part of it: one apply takes it whole or neither does, and each issue is claimed at most once", async () => {
+	const { fx, loop, s } = await busyLoop();
+	const args = ["--boost", "--batch", "--expect", "a,b,d", "--owner", String(s.run)];
+	const [one, two] = await Promise.all([cli(fx, args), cli(fx, args)]);
+	expect([one.code, two.code]).toContain(1);
+	expect(staged(fx)).toEqual([]);
+	const took = one.code === 0 || two.code === 0;
+	expect(lanes(fx)).toEqual(took ? ["a", "b", "d"] : []);
+	// and again, once it has: refused, the lanes as they are
+	if (!took) expect((await cli(fx, args)).code).toBe(0);
+	const again = await cli(fx, args);
+	expect(again).toMatchObject({ code: 1, err: expect.stringContaining("No slots added") });
+	expect(lanes(fx)).toEqual(["a", "b", "d"]);
+	await waitFor(fx, "three temporary slots running", () => ["a", "b", "d"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	await round(fx, loop);
+	for (const id of ["a", "b", "d"]) expect(claims(fx, id)).toBe(1);
+	loop.stop();
+	for (const id of ["g1", "a", "b", "d", "e"]) fx.release(id);
+	await exited(fx, loop, "the drained loop to exit");
+}, 120_000);
+
+test("an apply cut off mid-way: before its batch was made active the loop withdraws its lanes and the plans it kept; after, the batch runs whole and its batch file goes once its lanes end", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { for (const id of ["x", "y"]) s.issues[id] = issue(id); });
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	for (const id of ["g1", "y"]) writeFileSync(fx.f(`linger-${id}`), "");
+	writeFileSync(fx.f("evaluate-y"), "close");
+	const dir = statusDir(fx), dead = 2 ** 30, models = { generator: null, evaluator: null };
+	const plan = { integration: "issue", publish: "merge", base: "main", autoMerge: false };
+	// x: saved and its plan kept, then the apply died before its batch was made active
+	const cut = createScope(dir, { issue: "x", models, plan, batch: true, stage: batchId() }, Date.now(), dead);
+	restageScope(dir, { ...cut, starting: { ...cut.starting, kept: true } });
+	mkdirSync(join(dir, "plans"), { recursive: true });
+	writeFileSync(join(dir, "plans", "x.json"), JSON.stringify({ ...plan, at: new Date().toISOString() }));
+	// y: its batch made active, then the apply died
+	const done = batchId();
+	createScope(dir, { issue: "y", models, plan, batch: true, stage: done }, Date.now(), dead);
+	commitBatch(dir, done);
+	expect(lanes(fx)).toEqual(["y"]);
+	expect(staged(fx)).toEqual(["x"]);
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "x's cut-off lane withdrawn", () => !existsSync(join(dir, "scopes", "x.json")));
+	expect(planned(fx, "x")).toBe(false);
+	expect(loop.out).toContain("x  Run");
+	await waitFor(fx, "y's lane running", () => existsSync(fx.f("omp-y.started")));
+	fx.release("y");
+	await waitFor(fx, "y's evaluator", () => fx.jsonl().some((r) => r.id === "y" && r.role === "generator"));
+	fx.release("y");
+	await waitFor(fx, "y's lane retired once it closes", () => ended(fx).some((r) => r.issue === "y" && r.batch && r.outcome.status === "closed"));
+	await round(fx, loop);
+	expect(existsSync(join(dir, "scopes", `${done}.batch`))).toBe(false);
+	expect(claims(fx, "x")).toBe(0);
+	loop.stop();
+	fx.release("g1");
+	await exited(fx, loop, "the drained loop to exit");
+}, 120_000);
