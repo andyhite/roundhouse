@@ -1,10 +1,12 @@
 --!strict
--- How the window half reaches the Roundhouse block (`roundhouse.loops`) and a session's tab: kv reads that survive a torn
--- kv.json, a pane's tab shown, a request handed to an open block, and the one block per window every palette command,
--- route and surface press (surfaces.luau) goes to. main.luau and surfaces.luau require it; it requires nothing.
+-- How the window half reaches the Roundhouse block (`roundhouse.loops`), a Project block (`roundhouse.project`) and a
+-- session's tab: kv reads that survive a torn kv.json, a pane's tab shown, a request handed to an open block, the one
+-- Roundhouse block per window every palette command, route and surface press (surfaces.luau) goes to, and a Project
+-- block opened beside a pane. main.luau and surfaces.luau require it; it requires nothing.
 local M = {}
 
 M.BLOCK = "roundhouse.loops"
+M.PROJECT = "roundhouse.project"
 
 function M.get(key: string): any
 	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
@@ -58,6 +60,36 @@ function M.toBlock(cx: WindowCx, ev: any?, args: { string }?)
 		end
 	end
 	if not cx:new_block(M.BLOCK, args, "beside") then
+		cx:toast("error", "The roundhouse plugin is not loaded on this host")
+	end
+end
+
+-- The listed projects (kv `tower`'s places: { dir, name, path, dirs }) path is in: those whose checkout or one of its
+-- worktrees is path or above it, at the deepest such folder. Two at once is ambiguous (one project's checkout is a
+-- worktree of another's); none, path is in no listed project.
+function M.placesAt(places: { any }, path: string): { any }
+	local best, len = {}, 0
+	for _, p in places do
+		local deepest = 0
+		for _, d in { p.dir, table.unpack(if type(p.dirs) == "table" then p.dirs else {}) } do
+			if type(d) == "string" and #d > deepest and (path == d or string.sub(path, 1, #d + 1) == d .. "/") then
+				deepest = #d
+			end
+		end
+		if deepest > len then
+			best, len = { p }, deepest
+		elseif deepest > 0 and deepest == len then
+			table.insert(best, p)
+		end
+	end
+	return best
+end
+
+-- Opens a Project block on dir, split off pane (the one the command was run from, else the focused one) to its right, a
+-- third of the width, without taking focus: the conversation in that pane stays where it was. Every call opens one more:
+-- two Project panes on one project are two views, each its own.
+function M.toProject(cx: WindowCx, dir: string, pane: number?)
+	if not cx:new_block(M.PROJECT, { "open", dir }, "beside", { target = pane, dir = "right", ratio = 0.36, focus = false }) then
 		cx:toast("error", "The roundhouse plugin is not loaded on this host")
 	end
 end

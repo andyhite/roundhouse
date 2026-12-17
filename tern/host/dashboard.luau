@@ -80,7 +80,7 @@ local function ago(s: number): string
 end
 
 local function rerender(cx: BlockCx)
-	if blocks[cx] then
+	if blocks[cx] or Base.projectBlocks[cx] then
 		cx:render()
 	end
 end
@@ -316,10 +316,12 @@ local function focusPane(cx: BlockCx, pane: any): boolean
 end
 
 -- ── the shown project's Issues, Sessions, Needs you and Feed parts of the model ──────────────────────────────────────
+-- The issue parts take a store d: { want ({ dir, issue }: the selected issue), details (by "<dir>\n<id>"), labelNames
+-- (by dir) }, a `loops` block's state.dash or a `project` block's state (project.luau): each block its own.
 -- Reads issue's detail in dir again (its row's updated, as asked); what's shown stays while it reads, a failure
 -- replaces it with why.
-local function readDetail(state: any, cx: BlockCx, dir: string, issue: string, updated: any)
-	local details = state.dash.details
+local function readDetail(store: any, cx: BlockCx, dir: string, issue: string, updated: any)
+	local details = store.details
 	local k = dir .. "\n" .. issue
 	local d = details[k] or { seq = 0 }
 	details[k] = d
@@ -341,44 +343,56 @@ local function readDetail(state: any, cx: BlockCx, dir: string, issue: string, u
 	end)
 end
 
--- Reads the selected issue's detail when the Issues or Board tab shows its row and it isn't yet, or the row shows it
+-- Reads store's selected issue's detail when project dir's issues list its row and it isn't read yet, or the row shows it
 -- updated since (even mid-read: that answer may predate it). Reads start here, not in the model.
-local function ensureDetail(state: any, cx: BlockCx)
-	local d = state.dash
-	local tab = tabOf(d.nav)
-	if (tab ~= "issues" and tab ~= "board") or not d.want then
-		return
-	end
-	local view, p = projectFile(shellNow(), "shellIssues", d.nav.entry)
-	local r = if p and d.want.dir == p.dir then rowOf(view, d.want.issue) else nil
+local function wantDetail(store: any, cx: BlockCx, dir: string)
+	local view, p = projectFile(shellNow(), "shellIssues", dir)
+	local r = if p and store.want and store.want.dir == p.dir then rowOf(view, store.want.issue) else nil
 	if r then
-		local x = d.details[p.dir .. "\n" .. r.issue]
+		local x = store.details[p.dir .. "\n" .. r.issue]
 		if not (x and x.updated == r.updated and (x.busy or x.data or x.error)) then
-			readDetail(state, cx, p.dir, r.issue, r.updated)
+			readDetail(store, cx, p.dir, r.issue, r.updated)
 		end
 	end
 end
 
--- The Issues and Board tabs' part of the model, while the nav is on one of a listed project's: { dir, view (nil when none
--- reads), detail (the selected issue's, while its row is listed: { issue, busy, data, error, post, label, names }) }.
-local function issuesModel(state: any, shell: any): any
+-- The same while the Issues or Board tab shows the selection.
+local function ensureDetail(state: any, cx: BlockCx)
 	local d = state.dash
 	local tab = tabOf(d.nav)
-	if (tab ~= "issues" and tab ~= "board") or type(d.nav.entry) ~= "string" then
+	if (tab == "issues" or tab == "board") and d.want then
+		wantDetail(d, cx, d.nav.entry)
+	end
+end
+
+-- A listed project's issues as the Issues tree and its sheet draw them: { dir, view (nil when none reads), detail (store's
+-- selected issue's, while its row is listed: { issue, busy, data, error, post, label, names }) }; nil when dir isn't listed.
+local function issuesPart(store: any, shell: any, dir: any): any
+	if type(dir) ~= "string" then
 		return nil
 	end
-	local view, p = projectFile(shell, "shellIssues", d.nav.entry)
+	local view, p = projectFile(shell, "shellIssues", dir)
 	if not p then
 		return nil
 	end
 	local m: any = { dir = p.dir, view = view }
-	local r = if d.want and d.want.dir == p.dir then rowOf(view, d.want.issue) else nil
+	local r = if store.want and store.want.dir == p.dir then rowOf(view, store.want.issue) else nil
 	if r then
-		local x = d.details[p.dir .. "\n" .. r.issue]
+		local x = store.details[p.dir .. "\n" .. r.issue]
 		m.detail = { issue = r.issue, busy = if x then x.busy else true, data = if x then x.data else nil, error = if x then x.error else nil,
-			post = if x then x.post else nil, label = if x then x.label else nil, names = d.labelNames[p.dir] }
+			post = if x then x.post else nil, label = if x then x.label else nil, names = store.labelNames[p.dir] }
 	end
 	return m
+end
+
+-- The Issues and Board tabs' part of the model, while the nav is on one of a listed project's.
+local function issuesModel(state: any, shell: any): any
+	local d = state.dash
+	local tab = tabOf(d.nav)
+	if tab ~= "issues" and tab ~= "board" then
+		return nil
+	end
+	return issuesPart(d, shell, d.nav.entry)
 end
 
 -- The Sessions tab's part: { dir, view (nil when none reads), acts (by row id: what runs for it here) }.
@@ -895,8 +909,9 @@ local function openDash(state: any, cx: BlockCx, kind: string, value: string)
 end
 
 -- ── the UI's events ──────────────────────────────────────────────────────────────────────────────────────────────────
--- The Issues tab's and sheet's events, each "<dir>\n…", checked against the answer as it is now (its project listed, the
--- issue in its rows; a write not on a closed issue) before anything runs, and only in that project's folder:
+-- The Issues tab's and sheet's events (a Project block's too, project.luau), each "<dir>\n…", on the block's store d (see
+-- readDetail), checked against the answer as it is now (its project listed, the issue in its rows; a write not on a
+-- closed issue) before anything runs, and only in that project's folder:
 -- - issue "<dir>\n<id>": that issue selected (its detail read and handed over); "<dir>\n" selects none;
 -- - issue-retry "<dir>\n<id>": its detail read again;
 -- - comment "<dir>\n<id>\n<seq>\n<text>": the text posted as your comment, one at a time per issue (post: its seq, state);
@@ -906,12 +921,11 @@ end
 -- - issue-act "<dir>\n<id>\n<act>[\n<arg>]": show-tab (the tab of the session running on it), evidence (its folder
 --   opened), open-issue (kata's web UI in a browser block) or attachment (arg: its id, in the detail read: downloaded
 --   and opened).
-local function issueEvent(state: any, name: string, v: string, cx: BlockCx)
+local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 	local dir, rest = string.match(v, "^([^\n]+)\n?(.*)$")
 	if not dir then
 		return
 	end
-	local d = state.dash
 	local view, p = projectFile(shellNow(), "shellIssues", dir)
 	if not p then
 		cx:toast("info", "That project is no longer listed")
@@ -947,10 +961,10 @@ local function issueEvent(state: any, name: string, v: string, cx: BlockCx)
 	local k = dir .. "\n" .. r.issue
 	if name == "issue" then
 		d.want = { dir = dir, issue = r.issue }
-		ensureDetail(state, cx)
+		wantDetail(d, cx, dir)
 		rerender(cx)
 	elseif name == "issue-retry" then
-		readDetail(state, cx, dir, r.issue, r.updated)
+		readDetail(d, cx, dir, r.issue, r.updated)
 		rerender(cx)
 	elseif name == "comment" or name == "label" then
 		local seq, body = string.match(tail, "^(%d+)\n(.*)$")
@@ -965,7 +979,7 @@ local function issueEvent(state: any, name: string, v: string, cx: BlockCx)
 		local n = tonumber(seq)
 		local function finished(field: string, res: any)
 			x[field] = if res.status == 0 then { seq = n, state = "done" } else { seq = n, state = "failed", error = failureText(res, "roundhouse issue", 30000) }
-			readDetail(state, cx, dir, r.issue, r.updated)
+			readDetail(d, cx, dir, r.issue, r.updated)
 			rerender(cx)
 		end
 		if name == "comment" then
@@ -1218,7 +1232,7 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 	local d = state.dash
 	local v = if type(ev.value) == "string" then ev.value else ""
 	if ISSUE_EVENTS[ev.ev] then
-		issueEvent(state, ev.ev, v, cx)
+		issueEvent(state.dash, ev.ev, v, cx)
 		return
 	elseif SESSION_EVENTS[ev.ev] then
 		sessionEvent(state, ev.ev, v, cx)
@@ -1463,10 +1477,13 @@ end
 
 -- ── draws outside a handler ──────────────────────────────────────────────────────────────────────────────────────────
 -- What changes without an event reaches the UI through a draw of every block: the shell's controls and settings read
--- finishing (Watcher.shellBeat, which draws every block, is where shell.luau says its work moved), an answer going stale, a request that's waited
--- ASKED_S.
+-- finishing (Watcher.shellBeat, which draws every block, is where shell.luau says its work moved), an answer going stale
+-- (the Project blocks too: they show the same state), a request that's waited ASKED_S.
 local function renderAll()
 	for cx in blocks do
+		cx:render()
+	end
+	for cx in Base.projectBlocks do
 		cx:render()
 	end
 end
@@ -1476,7 +1493,7 @@ Watcher.later.dashEnd = Dashboard.dashEnd
 local shown = "" -- the state and age the blocks were last drawn with
 local function tick()
 	tern.timer(READ_MS, tick) -- first, so nothing below can end it
-	if next(blocks) == nil then
+	if next(blocks) == nil and next(Base.projectBlocks) == nil then
 		return
 	end
 	local r = read()
@@ -1550,4 +1567,15 @@ local function inboxPoll()
 	end
 end
 tern.timer(INBOX_MS, inboxPoll)
+
+-- What a Project block (project.luau) shares with the dashboard: the answer as it is now, its issue parts and events
+-- (each on the block's own store), and the bounds and texts the dashboard uses.
+Dashboard.read = read
+Dashboard.ago = ago
+Dashboard.cut = cut
+Dashboard.issuesPart = issuesPart
+Dashboard.wantDetail = wantDetail
+Dashboard.issueEvent = issueEvent
+Dashboard.ISSUE_EVENTS = ISSUE_EVENTS
+Dashboard.KEEP_READ = KEEP_READ
 return Dashboard

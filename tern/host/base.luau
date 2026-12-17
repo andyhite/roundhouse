@@ -120,7 +120,8 @@ local function roundhouse(args: { string }, cwd: string, timeout: number, done: 
 end
 
 Base.latest = {} -- { data, error } from the watcher's last answer; every block shows it
-local blocks: { [BlockCx]: any } = {} -- each open block and its state (block.luau)
+local blocks: { [BlockCx]: any } = {} -- each open `loops` block and its state (block.luau)
+Base.projectBlocks = {} :: { [BlockCx]: any } -- each open `project` block and its state (project.luau)
 Base.gen = 0 -- inputs sent to the watcher (and its starts); a sent reply hides its issue until an answer to a later one
 
 -- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll

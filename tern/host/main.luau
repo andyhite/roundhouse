@@ -11,11 +11,14 @@
 --   whole answer, the shell and its per-project reads, in memory) and what the host runs for the UI (Shell.shellWork,
 --   shell.luau) make that model (dashboard.luau's `model`); each answer and each change of what runs draws every
 --   block again. block.luau is the block itself, thin: `init`, `model`, `event`, `save`, `title`, `unmount`.
+-- - the `roundhouse.project` blocks (project.luau): one project's issues beside a conversation, any number open, each
+--   with its own selection, filters and drafts, drawn from the same answer; their pane mounts the `project` UI.
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, in pane order, which Next waiting agent picks from: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), `carly`
---   (towerView's context line and loops export for Carly) and `find` (what tern/window/main.luau's Find… picks from), set only
---   when kv holds something else.
+--   (towerView's context line and loops export for Carly), `find` (what tern/window/main.luau's Find… picks from) and
+--   `places` (each listed project's checkout and worktrees, what Open Project Beside matches a pane's directory to), set
+--   only when kv holds something else.
 -- - tern.kv `summary`, for the window's sidebar, popover and indicator: { at = os.time(), sidebar = towerView's bounded
 --   `sidebar` summary }, set when it changed on an answer or outage and again on each backstop (so `at` stays fresh); not
 --   set over 256 KiB (watcher.luau).
@@ -73,3 +76,4 @@ require("./lens")
 require("./supervisor")
 require("./watcher")
 require("./block")
+require("./project")

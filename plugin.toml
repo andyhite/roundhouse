@@ -12,8 +12,9 @@ host = "tern/host/main.luau"
 window = "tern/window/main.luau"
 # package-wide, each sheet scoped to its own mounts (`.plugin-mount[data-plugin="roundhouse"][data-ui=…]`): a [ui.<name>]
 # entry's own `styles` don't reach `tern serve`'s fixture packages, where the smoke test draws them. The shared rows come
-# first, so each surface's sheet after them can refine them. 256 KiB in all.
-styles = ["tern/ui/shared/rows.css", "tern/ui/dashboard/dashboard.css", "tern/ui/sidebar/sidebar.css", "tern/ui/indicator/indicator.css"]
+# first, so each surface's sheet after them can refine them; dashboard.css reaches the `project` mount too (its Issues
+# tree and sheet), project.css then adds that pane's frame. 256 KiB in all.
+styles = ["tern/ui/shared/rows.css", "tern/ui/dashboard/dashboard.css", "tern/ui/project/project.css", "tern/ui/sidebar/sidebar.css", "tern/ui/indicator/indicator.css"]
 
 [[blocks]]
 id = "loops"
@@ -29,6 +30,22 @@ ui = "dashboard"
 [ui.dashboard]
 entry = "tern/ui/dashboard/main.luau"
 modules = ["tern/ui/dashboard/issues.luau", "tern/ui/dashboard/board.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/sessions.luau", "tern/ui/dashboard/session-sheet.luau", "tern/ui/dashboard/needs.luau", "tern/ui/dashboard/forms.luau", "tern/ui/dashboard/feed.luau", "tern/ui/dashboard/json.luau"]
+
+# One project's issues beside a conversation (Roundhouse: Open Project Beside): any number open, several on one project,
+# each with its own selection, filters and drafts (tern/host/project.luau). Not fullscreen: it splits next to the pane
+# it was opened from.
+[[blocks]]
+id = "project"
+title = "Roundhouse project"
+icon = "repeat"
+palette = false
+ui = "project"
+
+# The `project` block's pane: its frame, around the dashboard's Issues tree and issue sheet (the same modules, each
+# instance with its own state) and their JSON encoder.
+[ui.project]
+entry = "tern/ui/project/main.luau"
+modules = ["tern/ui/dashboard/issues.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/json.luau"]
 
 # The window half mounts these (tern/window/surfaces.luau): the summary in Tern's sidebar panel, the same program as the
 # status bar's popover (an entry of its own so the sheet can place that mount), and the status bar's button.

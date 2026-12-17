@@ -60,7 +60,7 @@ function Watcher.shellBeat()
 	end
 end
 local function writeTower(data: any)
-	local tower = { waiting = data.waiting, status = data.status, carly = data.carly, find = data.find }
+	local tower = { waiting = data.waiting, status = data.status, carly = data.carly, find = data.find, places = data.places }
 	local text = tern.json.encode(tower)
 	local ok, held = pcall(tern.kv.get, "tower")
 	if not ok or tern.json.encode(held) ~= text then
@@ -139,6 +139,20 @@ local function publish(at: number)
 		else
 			blocks[cx] = nil
 			Watcher.later.dashEnd(state, cx.pane) -- the window's commands no longer act on it
+		end
+	end
+	-- the Project blocks (project.luau) draw the same answer, each from its own state (and show the toast when no `loops`
+	-- block did); one whose pane is gone is dropped, so it hears nothing more
+	for cx, state in Base.projectBlocks do
+		if panes[cx.pane] then
+			Watcher.later.projectSettle(state, cx)
+			if shown then
+				cx:toast(shown.level, shown.text, shown.sub)
+				shown = nil
+			end
+			cx:render()
+		else
+			Base.projectBlocks[cx] = nil
 		end
 	end
 end

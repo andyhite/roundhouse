@@ -1,10 +1,11 @@
 // What only a real Tern shows of the plugin, in the full check's one Tern (test/integration/tern-harness.js: one `tern daemon`, one
-// `tern serve`): the installed copy loads as the one package, with its block, its tool and its four UI entries (dashboard,
-// indicator, overview, sidebar; no capabilities) and no problems; the block's pane mounts the native dashboard
-// (tern/ui/dashboard) with no grants, fresh and again after the plugin reloads (which leaves one status bar indicator and
-// no status-line segment), and draws each page at an ordinary, an intermediate and a narrow width with no button outside
-// its region; closing the pane leaves no mount while the host keeps running; and the same package's sidebar panel, status
-// bar indicator and overview open or act on the block. What a page shows and what a control runs are the Luau cases'
+// `tern serve`): the installed copy loads as the one package, with its blocks (loops, project), its tool and its five UI
+// entries (dashboard, indicator, overview, project, sidebar; no capabilities) and no problems; the block's pane mounts the
+// native dashboard (tern/ui/dashboard) with no grants, fresh and again after the plugin reloads (which leaves one status
+// bar indicator and no status-line segment), and draws each page at an ordinary, an intermediate and a narrow width with
+// no button outside its region; closing the pane leaves no mount while the host keeps running; the same package's sidebar
+// panel, status bar indicator and overview open or act on the block; and Open Project Beside splits Project panes beside a
+// terminal, each its own through a reload. What a page shows and what a control runs are the Luau cases'
 // (test/tern/**/*.cases.luau). Its tests run in order and share one window (tests 2 to 4 share the block and its project).
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
@@ -79,7 +80,7 @@ const world = async (name) => {
 };
 let alpha; // tests 2 to 4's project
 
-test("tern plugin install of the package loads roundhouse ready, with its block, its tool and its four UI entries, no capabilities and no problems", () => {
+test("tern plugin install of the package loads roundhouse ready, with its blocks, its tool and its five UI entries, no capabilities and no problems", () => {
 	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
 	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse"]));
@@ -92,8 +93,8 @@ test("tern plugin install of the package loads roundhouse ready, with its block,
 	const [p] = list.plugins;
 	expect(p.status).toBe("ready");
 	expect(p.window).toBe(true);
-	expect(p.blocks.map((b) => b.id)).toEqual(["loops"]);
-	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["dashboard", []], ["indicator", []], ["overview", []], ["sidebar", []]]);
+	expect(p.blocks.map((b) => b.id)).toEqual(["loops", "project"]);
+	expect(p.ui_entries.map((e) => [e.name, e.capabilities])).toEqual([["dashboard", []], ["indicator", []], ["overview", []], ["project", []], ["sidebar", []]]);
 }, 30_000);
 
 // A fresh open (no kept navigation, nothing saved): Roundhouse: Open overview opens the block in a tab of its own; its
@@ -509,5 +510,128 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		shot("routes-ordinary-help-dark");
 		ctl("prefs", "close");
 	}
+	expect(seen).toEqual([]);
+}, 300_000);
+
+// Roundhouse: Open Project Beside (tern/window/main.luau; test/tern/window/project-beside.cases.luau and
+// test/tern/ui/project/project.cases.luau run it and the Project block on the fake SDK) in a real Tern, through the packaged
+// copy: from a terminal in a listed project whose loop is stopped, it splits a Project pane beside the terminal in the same
+// tab (the terminal stays, focused), which draws the project's issue tree from its tracker, then the selected issue's sheet
+// (its narrow layout: the sheet in the list's place, with Back), at an ordinary and a narrow window width and in the
+// dark theme (a shot each, `project-*.png`), with no button outside the pane. A second Project pane on the same checkout
+// keeps its own filter while the first keeps a typed draft, both back after the plugin reloads; Open overview still opens
+// the dashboard in a tab of its own.
+test("Open Project Beside splits Project panes beside a terminal on a stopped project's issues, each its own through a reload, and the dashboard still opens in a tab of its own", async () => {
+	install();
+	const a = await project("kiteproj");
+	const at = new Date().toISOString();
+	const issue = (id, title, extra = {}) => ({ short_id: id, title, status: "open", labels: [], priority: 2, created_at: at, updated_at: at, child_counts: { open: 0, total: 0 },
+		metadata: { "work.status": "ready" }, comments: [], ...extra });
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
+		e1: issue("e1", "Restore windows after a crash", { priority: 1, child_counts: { open: 2, total: 2 } }),
+		k1: issue("k1", "Reopen each window exactly once", { parent: { short_id: "e1", status: "open" }, body: "Reopen each project window exactly once." }),
+		k2: issue("k2", "Keep the split positions of every pane across a restart, including the ones in background tabs", { parent: { short_id: "e1", status: "open" } }),
+		k3: issue("k3", "Publish the Homebrew formula", { priority: 3, metadata: { "work.status": "triage" } }),
+	} }));
+	setProjects(a.dir);
+	ctl("plugins", "fixtures");
+	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
+	// the Project mounts, left to right, and what's under each that has a size
+	const panes = () => ctl("tree", PSEL).nodes.filter((n) => n.rect[2] > 0).sort((x, y) => x.rect[0] - y.rect[0]);
+	const under = (sel) => ctl("tree", `${PSEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const inPane = (pane, sel) => under(sel).filter((n) => n.rect[0] >= pane.rect[0] - 0.5 && n.rect[0] < pane.rect[0] + pane.rect[2]);
+	const pwhy = () => `; the Project panes: ${JSON.stringify(ctl("tree", PSEL).nodes).slice(0, 3000)}; the window: ${JSON.stringify(ctl("state")).slice(0, 2000)}`;
+	// Closes every Project pane (a failure leaves none for the next test either). serve's `close` of a split pane times out
+	// though the pane goes (its app clock stands still while ctl waits), so the panes' own count says when it's done.
+	const onlyProjects = () => {
+		for (let i = 0; i < 3 && panes().length; i++) {
+			press(panes()[0]);
+			try { ctl("close"); } catch {}
+		}
+	};
+	onEnd(() => { onlyProjects(); setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	const seen = [];
+	const whole = (what) => {
+		for (const p of panes()) for (const n of inPane(p, "button")) if (!inside(n.rect, p.rect)) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+	};
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	ctl("type", `"cd ${a.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	// the command matches the directory to kv `tower`'s places, which the host writes once its watcher answers
+	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
+	const before = ctl("state");
+	const panesIn = (s) => s.tabs.find((t) => t.active).panes;
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("a Project pane with the project's tree", () => under(".rhi-row").some((n) => n.text.includes("Reopen each window")), 30_000, { why: pwhy });
+	const after = ctl("state");
+	expect(after.tabs.length).toBe(before.tabs.length); // beside the terminal, not a tab of its own
+	expect(panesIn(after)).toBe(panesIn(before) + 1);
+	expect(after.focused.label.startsWith("Roundhouse")).toBe(false); // the terminal kept focus
+	expect(under(".rhp-name")[0].text).toBe("kiteproj");
+	expect(under(".rhp-loop")[0].text).toContain("stopped");
+	for (const [width, size] of Object.entries(WIDTHS)) {
+		ctl("resize", ...size);
+		settle();
+		whole(`${width} list`);
+		shot(`project-${width}-list`);
+		await clickUntil(() => press(under(".rhi-row").find((n) => n.text.includes("Reopen each window"))), `k1's sheet at the ${width} width`,
+			() => under(".rhi-sheet").some((n) => n.text.includes("Reopen each project window exactly once.")), 30_000, { why: pwhy });
+		settle();
+		whole(`${width} sheet`);
+		if (under(".rhi-back").length !== 1) seen.push(`${width}: no Back over the sheet in a narrow pane`);
+		shot(`project-${width}-sheet`);
+		await clickUntil(() => press(under(".rhi-back")[0]), "Back to the list", () => under(".rhi-row").length >= 4, 10_000, { why: pwhy });
+	}
+	// the dark theme, the list at both widths
+	const dark = ctl("state").theme_dark;
+	if (dark) {
+		ctl("prefs", "preview", String(dark));
+		for (const [width, size] of Object.entries(WIDTHS)) {
+			ctl("resize", ...size);
+			ctl("wait", "400");
+			shot(`project-${width}-list-dark`);
+		}
+		ctl("prefs", "close");
+		ctl("wait", "400");
+	}
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	// a second Project pane on the same checkout, split off the terminal again (a click gives it focus back): the first
+	// (now right) keeps a draft under k1, the second a filter
+	ctl("click", "100", "300");
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("two Project panes", () => panes().length === 2 && panes().every((p) => inPane(p, ".rhi-row").length >= 4), 30_000, { why: pwhy });
+	const [B, A] = panes();
+	await clickUntil(() => press(inPane(A, ".rhi-row").find((n) => n.text.includes("Reopen each window"))), "k1's sheet in the first pane",
+		() => inPane(panes()[1], ".rhi-compose textarea").length === 1, 30_000, { why: pwhy });
+	press(inPane(panes()[1], ".rhi-compose textarea")[0]);
+	ctl("type", '"Draft in A"');
+	press(inPane(B, ".rhi-search")[0]);
+	ctl("type", "split");
+	settle();
+	await until("the second pane filtered, the first holding the draft", () => inPane(panes()[0], ".rhi-row").length === 2
+		&& (inPane(panes()[1], ".rhi-compose textarea")[0]?.value ?? inPane(panes()[1], ".rhi-compose textarea")[0]?.text ?? "").includes("Draft in A"), 10_000, { why: pwhy });
+	shot("project-two");
+	ctl("plugins", "fixtures"); // the plugin reloads: each pane mounts again from its own save
+	const value = (n) => n?.value ?? n?.text ?? "";
+	await until("both panes back, each with its own state", () => {
+		const [b, f] = panes();
+		return b && f && value(inPane(b, ".rhi-search")[0]) === "split" && inPane(b, ".rhi-row").length === 2
+			&& value(inPane(f, ".rhi-compose textarea")[0]).includes("Draft in A") && value(inPane(f, ".rhi-search")[0]) === "";
+	}, 30_000, { why: pwhy });
+	shot("project-two-reloaded");
+	// the dashboard still opens in a tab of its own
+	const tabs = ctl("state").tabs.length;
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the dashboard", () => mount() !== null, 30_000);
+	expect(ctl("state").tabs.length).toBe(tabs + 1);
+	expect(panesIn(ctl("state"))).toBe(1);
+	closeBlock();
+	await until("the dashboard closed", () => mount() === null, 10_000);
+	// closing the Project panes leaves no mount
+	onlyProjects();
+	await until("no Project mount left", () => ctl("tree", PSEL).nodes.length === 0, 10_000, { why: pwhy });
 	expect(seen).toEqual([]);
 }, 300_000);

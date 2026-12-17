@@ -165,6 +165,12 @@ A change writes at once, through `roundhouse config set --user` (Global) or `--p
 
 Settings has a filter field at its top: it keeps the rows whose name, hint, key or current value holds the text, ignoring case, with the sections that keep none hidden (`No setting matches` when none does); Esc in it clears it. A change of page clears the filter; a draft typed in a row stays through the filter and through refreshes.
 
+## Project panes
+
+**Roundhouse: Open Project Beside** splits a Project pane (the package's second block, `roundhouse.project`, not fullscreen) to the right of the focused pane, in the same tab, a little over a third of its width; the pane you were in keeps focus, so a conversation there carries on. It shows the listed project the focused pane's directory is in, its checkout or a worktree of it, as Go to project matches it. When that can't decide it asks with a picker instead: a directory in no listed project offers **Add a project…** (the block's Add project page) and every listed project; one in two listed projects at once (one's checkout is a worktree of the other's) offers just those two; a pane with no directory offers every listed project.
+
+A Project pane has the project's name and path at its top with its loop's state and busy/slots (`stopped`, `running · 1/3`), then the project's Issues tree and issue sheet, the same ones as a project's Issues tab (below), first sorted as the tree (Priority) rather than the loop's queue, and at its bottom how many issues are open and closed in the last days the tree shows. It reads what the block reads, so it works whether the loop runs or not, and starts nothing: selecting an issue reads its detail, and its sheet posts comments and changes labels as the tab's does. Any number can be open, several on one project: each keeps its own filter, sort, folds, selection and drafts through refreshes and a plugin reload, and acts only for itself; an action pressed on something that changed just before the press does nothing and says so. A pane whose project is no longer listed says so and offers the listed ones. Closing one leaves the others and the block as they are.
+
 ## Palette commands
 
 | Command | Key | Does |
@@ -173,6 +179,7 @@ Settings has a filter field at its top: it keeps the rows whose name, hint, key 
 | Roundhouse: Add project… | | The block's Add project page |
 | Roundhouse: Settings | | The block's [Settings page](#settings) |
 | Roundhouse: Go to project | | The focused pane's project (its checkout or a worktree of it) on its page; a toast when the pane is in no listed project |
+| Roundhouse: Open Project Beside | | A [Project pane](#project-panes) beside the focused pane, on its project; a picker when the pane is in no listed project, in two at once, or has no directory |
 | Roundhouse: Find… | ⌃⌥⇧F | A picker over every listed project: the project itself, its running sessions, the loop's queued issues in pick order (`#1 in queue`), then the issues it holds back with why (`held: blocked by ab12`), grouped by project, each row's detail starting with its project, so the same issue id in two projects is two rows. Type to filter by a project's name or an issue's or session's id and title. ↵ on a session shows its own tab; on a project, its page; on an issue, its project's Issues tab with that issue selected. Each project lists its first 50 sessions and issues, then a row counting the rest that opens its Issues tab. A row gone since the picker opened (an issue closed or deleted, a session's tab closed) gets a toast instead. It reads what the block last read: no model, no claim, no extra watcher |
 | Roundhouse: Answer waiting agent… | | Pick a loop session whose agent is asking a live omp question (project, issue, role, and what it asked), type the answer, and `roundhouse answer` hands it to the agent as its next message, only if that question is still the open one: an approval, a dialog or a changed question is refused and nothing is sent. Listed only while one asks |
 | Roundhouse: Next waiting agent | ⌃⌥⇧N | Show the next waiting loop session's tab (any kind of wait), switching Tern session if needed; each press moves to the next. Listed only while one waits |
@@ -184,7 +191,7 @@ Settings has a filter field at its top: it keeps the rows whose name, hint, key 
 | Roundhouse: Toggle status bar indicator | | Show or hide [the status bar indicator](#the-status-bar-indicator) and its overview |
 | Roundhouse: Quick overview | | Open (or close) the indicator's overview from the palette; listed while the indicator is on |
 
-A window has one Roundhouse block. Every command above that names the block shows the open one (switching Tern session if needed) and acts there, or opens one when none is shown, which acts once its first answer is in. Closing it stops no loop: the plugin's host runs them, whatever blocks are open.
+A window has one Roundhouse block. Every command above that names the block shows the open one (switching Tern session if needed) and acts there, or opens one when none is shown, which acts once its first answer is in. Open Project Beside is the exception: it opens a new Project pane each time. Closing a block or a pane stops no loop: the plugin's host runs them, whatever blocks are open.
 
 If your keymap preset already binds ⌃⌥⇧R, ⌃⌥⇧N or ⌃⌥⇧F, Tern leaves the plugin's key out (`plugin bind left out` in its log) and the command stays in the palette. Bind it yourself in `settings.json` `keybinds`, for example `"cmd+shift+r": "plugin.roundhouse.loops"`, `"plugin.roundhouse.next"` or `"plugin.roundhouse.find"`.
 

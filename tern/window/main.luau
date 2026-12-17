@@ -14,6 +14,8 @@
 --   buttons' actions (see ACTIONS below);
 -- - Roundhouse: Find… (ctrl+alt+shift+f): a picker over every listed project, its running sessions, its queued issues
 --   and the issues its loop holds back (see the command);
+-- - Roundhouse: Open Project Beside: a Project block (`roundhouse.project`) split beside the focused pane, on the listed
+--   project its working directory is in (see the command); unlike the commands above, never the Roundhouse block;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
 --   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
 --   asked into kv `asked` as { [pane]: text }, for the host half to hand to its `roundhouse tower --watch`; written as
@@ -197,6 +199,60 @@ tern.command({
 			return
 		end
 		toBlock(cx, { ev = "action", act = "project", value = cwd }, { "project", cwd })
+	end,
+})
+
+-- Roundhouse: Open Project Beside: a Project block split to the right of the focused pane (the conversation stays there,
+-- focused), on the listed project (kv `tower`'s places) the pane's working directory is in, its checkout or a worktree
+-- of it. With none to match, a picker: the directory in two projects at once lists just those two; in none, Add a
+-- project… (the Roundhouse block's Add project page) and every listed project; no directory, every listed project. A
+-- choice is looked up again in kv `tower` as it is then (one gone since says so); dismissed, nothing opens. No project
+-- listed and no directory: a toast pointing at Add project.
+local function places(): { any }
+	return (get("tower") or {}).places or {}
+end
+
+tern.command({
+	id = "project-beside",
+	title = "Roundhouse: Open Project Beside",
+	icon = "repeat",
+	run = function(cx)
+		local at = cx.session:focused()
+		local pane = at and cx.session:pane(at)
+		local cwd = pane and pane.cwd
+		local all = places()
+		local hits = if cwd then Block.placesAt(all, cwd) else {}
+		if #hits == 1 then
+			Block.toProject(cx, hits[1].dir, at)
+			return
+		end
+		local items: { PickItem } = {}
+		local group = if #hits > 1 then "This folder is in more than one project" elseif cwd then "Not in a Roundhouse project: open another" else "Projects"
+		if cwd and #hits == 0 then
+			table.insert(items, { label = "Add a project…", detail = cwd, group = "Not in a Roundhouse project", key = "" })
+		end
+		for _, p in (if #hits > 1 then hits else all) do
+			table.insert(items, { label = p.name, detail = p.path, group = group, key = p.dir })
+		end
+		if #items == 0 then
+			cx:toast("info", "No Roundhouse project is listed yet", "Add one with Roundhouse: Add project…")
+			return
+		end
+		cx:pick({ items = items, placeholder = "Open which project beside?", icon = "repeat", action = "open" }):next(function(item, _, cx2)
+			if not item or not cx2 then
+				return
+			elseif item.key == "" then
+				toBlock(cx2, { ev = "action", act = "add" }, { "add" })
+				return
+			end
+			for _, p in places() do
+				if p.dir == item.key then
+					Block.toProject(cx2, p.dir, at)
+					return
+				end
+			end
+			cx2:toast("info", "That project is no longer listed", item.label)
+		end)
 	end,
 })
 

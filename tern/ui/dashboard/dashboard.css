@@ -1,10 +1,12 @@
 /* The dashboard's look (main.luau's rhd- classes and its modules' prefixes), package-wide and confined to the roundhouse
-   package's `dashboard` mount, the `loops` block's pane, which it fills. Its rows, sections, badges and head use the
-   shared rhs- rules (../shared/rows.css, earlier in the sheet); this one adds only the dashboard's own. The rail beside
-   the page, the dock under them. Below 640 px of its own width (a container query) the rail and its divider give way to
-   the head's jump menu, the tiles and cards wrap to one column. Control rows, strips and panels wrap rather than clip:
-   every button keeps its whole label at any width. */
-.plugin-mount[data-plugin="roundhouse"][data-ui="dashboard"] {
+   package's `dashboard` mount, the `loops` block's pane, which it fills, and its `project` mounts (the Project block's
+   pane, which draws the same Issues tree and issue sheet: ../project/project.css adds its frame). Its rows, sections,
+   badges and head use the shared rhs- rules (../shared/rows.css, earlier in the sheet); this one adds only the
+   dashboard's own. The rail beside the page, the dock under them. Below 640 px of its own width (a container query) the
+   rail and its divider give way to the head's jump menu, the tiles and cards wrap to one column. Control rows, strips and
+   panels wrap rather than clip: every button keeps its whole label at any width. */
+.plugin-mount[data-plugin="roundhouse"][data-ui="dashboard"],
+.plugin-mount[data-plugin="roundhouse"][data-ui="project"] {
 .rhd {
 	container: rhd / inline-size;
 	display: flex;

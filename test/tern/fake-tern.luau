@@ -948,7 +948,7 @@ function M.world(sources: any)
 		kvReadOnly = false, -- tern.kv.set raises while true (a case's own w.kv.set still works)
 		prompts = {}, -- every cx:prompt, { opts, cb }
 		browsers = {}, -- every cx.browser:call, { op, cb }
-		newBlocks = {}, -- every cx:new_block, { kind, args, how }
+		newBlocks = {}, -- every cx:new_block, { kind, args, how, opts }
 		blocks = {}, -- the open blocks by pane
 		tabOf = {} :: { [number]: number }, -- cx.session:tab_of: pane -> tab
 		focused = nil :: number?, -- cx.session:focused; cx.layout:focus sets it
@@ -1655,8 +1655,8 @@ function M.world(sources: any)
 				return { next = function(_, cb: any) rec.cb = cb end }
 			end,
 		}, "cx.browser"),
-		new_block = function(_self: any, kind: string, args: { string }?, how: string?): number?
-			table.insert(w.newBlocks, { kind = kind, args = args, how = how })
+		new_block = function(_self: any, kind: string, args: { string }?, how: string?, opts: any?): number?
+			table.insert(w.newBlocks, { kind = kind, args = args, how = how, opts = opts })
 			return if w.noBlock then nil else 100 + #w.newBlocks
 		end,
 		prompt = function(_self: any, opts: any)

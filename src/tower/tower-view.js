@@ -43,6 +43,8 @@ import { alertsOf, blockStatusOf, carlyContext, carlyLoopOf, findOf, noticesOf, 
 //   noticesOf); toast and seen: toastOf's, from them.
 // - sessions: { [pane]: { project, issue, role, title } }, each loop session with a tab: the host polls at once when one's
 //   pane exits. waiting, status, blockStatus, carly ({ context, loops }), find: window.js's.
+// - places: each listed project's { dir, name, path, dirs (its worktrees beside dir) }, in section order: what the
+//   window's Open Project Beside matches the focused pane's directory to.
 // - sidebar: sidebarOf's. shell: shellOf's. shellIssues, shellSessions, shellFeed: { [issuesKey of a project's dir]: its
 //   Issues, Sessions and Feed tabs }. shellNeeds: the dashboard's Needs you inbox.
 export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null, home = process.env.HOME || homedir()) {
@@ -93,6 +95,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		status: parts.map((p) => (p.f.s ? statusLineOf(p.f) : null)).filter(Boolean),
 		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly), loops: carly },
 		find: findOf(parts.map(({ f, section, issueView: v }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
+		places: sections.filter((s) => s.listed).map((s) => ({ dir: s.dir, name: label(s.dir), path: s.path, dirs: (s.dirs ?? []).filter((d) => d !== s.dir) })),
 		sidebar: sidebarOf({ head, totals, label, sessions: side, needs: sideNeeds,
 			projects: sections.map((s) => ({ dir: s.dir, name: label(s.dir), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls })) }),
 		shell: shellOf({ head, stats, bar, totals, all, needs: sideNeeds.map((n) => ({ ...n, project: label(n.dir) })),
