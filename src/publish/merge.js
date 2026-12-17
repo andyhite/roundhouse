@@ -75,8 +75,10 @@
 // targets. Nothing is pushed and main is never touched; the record is push "integrated" with target, epic, issue and main's
 // ref, kept apart in integrated/<sha>.json (the epic's own publication record for the same tip can't overwrite it, so the
 // epic always sees every integration), and it prints "Integrated <branch> at <sha> into <target> …". The epic's own branch publishes to main by the epic's
-// plan (merge or merge-request) only while epicState (src/publish/epic.js), read under the lock or before the push, finds
-// every descendant closed and delivered; a branch main moved past is rebased by the train rather than refused.
+// plan (merge or merge-request) only while epicState (src/publish/epic.js) finds every descendant closed and delivered: read
+// under the lock before the check and again after it, just before main moves (merge), or before the remote preflight and
+// again just before the push (merge-request). It waits for the lock unlisted and claims no waiter, like an epic's issue, so
+// no other holder's train lands it unchecked; a branch main moved past is rebased by the train rather than refused.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
@@ -507,6 +509,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		let pr = prs.find((p) => p?.isCrossRepository === false && p.headRefName === branch && p.baseRefName === plan.base) ?? null;
 		const unsafe = pr && !plan.autoMerge ? manualProblem(pr) : null;
 		if (unsafe) fail(`pull request #${pr.number} (${pr.url}) ${unsafe}; nothing pushed, main untouched. ${manualFix(pr.number)}`);
+		if (epicRoot) await epicGate(sha); // the preflight took time: membership read again at the last point before the push
 		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
 		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
@@ -574,8 +577,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	let hold = await ask();
 	if (hold.code === 75) {
 		stdout(`Waiting up to ${timeout}s for the publish lock, held by ${holder()}.`);
-		// An epic's issue waits unlisted: no holder for another target may stack it, and it stacks nothing of theirs.
-		if (!child) try {
+		// An epic's issue or root waits unlisted: no holder for another target or without the epic's gate may stack it, and it stacks nothing of theirs.
+		if (!child && !epicRoot) try {
 			mkdirSync(queue, { recursive: true, mode: 0o700 });
 			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, at: clock.now() })}\n`);
 		} catch {} // unlisted, it still publishes, only on its own
@@ -611,7 +614,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const refuse = (m, ...why) => { for (const w of why) say(m, `Stopping: ${w}`); m.done = true; m.code = 1; };
 	const waiters = [];
 	let names = [];
-	if (!child) try { names = readdirSync(queue); } catch {}
+	if (!child && !epicRoot) try { names = readdirSync(queue); } catch {}
 	for (const n of names) {
 		const q = /^(\d+)(\.claimed|\.result)?\.json$/.exec(n);
 		if (!q || Number(q[1]) === pid) continue;
@@ -727,6 +730,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			if (why) { refuse(m, why, `${m.branch} HEAD, branch or working state changed during the check; main untouched.`); changed = true; }
 		}
 		if (changed) return false;
+		// The check took time: a child attached, detached or closed meanwhile is seen here, before main moves.
+		if (epicRoot) await epicGate(sha);
 		const now = await git(root, "rev-parse", "--verify", "-q", `refs/heads/${target}`);
 		if (now.code) { halt(() => `cannot read ${target}.`); return false; }
 		if (now.out !== base) { halt((m) => `${target} changed during the check (was ${base}, now ${now.out}); ${target} untouched. ${rebase(m.branch, target)}`); return false; }

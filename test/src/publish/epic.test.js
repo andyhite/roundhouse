@@ -172,6 +172,64 @@ decision("the epic's membership and outcomes are read again as it publishes: a n
 	}
 });
 
+decision("the epic's membership and outcomes are read again after its check, just before main moves: an issue attached open, integrated work detached, or kata unreadable during the check publishes nothing and keeps the branch", async () => {
+	for (const [change, why] of [
+		[(i, w) => w.sibling("c2", "feat2", w.refs.get("epic/E")), "epic E isn't finished: c2 is still open"],
+		[(i) => { i.c1.parent = null; }, "epic E can't publish: c1's work was integrated into epic/E at SHA, but c1 is no longer under E: it stays on epic/E; move c1 back under E, or revert its commits from epic/E"],
+		[(i, w) => { const kata = w.kata; w.kata = (a) => (a[0] === "show" ? answer(1, "", "kata: database is locked") : kata(a)); }, "can't read epic E's issues: kata: database is locked"],
+	]) {
+		const { w, issues } = epicWorld(), main = w.refs.get("main");
+		const tip = await w.integrated();
+		w.onCheck = (c) => { change(issues, w); c.exit(0); };
+		const m = await w.publish(["epic/E", "--verified", tip]);
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: ${why.replaceAll("SHA", w.sha.slice(0, 12))}; main untouched.\n`]);
+		expect([w.refs.get("main"), w.refs.get("epic/E"), w.checks.length, w.pushes, existsSync(join(w.common, "roundhouse/published", `${tip}.json`))]).toEqual([main, tip, 2, [], false]);
+	}
+});
+
+decision("an epic behind an ordinary merge waits unlisted, so that merge's train can't land it past the gate; it then runs its own gate, and an issue attached while it waited holds it back", async () => {
+	const { w, issues } = epicWorld(), main = w.refs.get("main");
+	const tip = await w.integrated();
+	const other = w.sibling("x1", "other", main, null); // no epic above it: publishes to main by itself
+	w.onCheck = () => {}; // the ordinary check runs until the test ends it
+	const m1 = w.merge(["other", "--verified", other.sha]);
+	await w.until("the ordinary check", () => w.checks.length === 2);
+	const root = w.merge(["epic/E", "--verified", tip]);
+	await w.until("the epic to wait", () => root.stdout.includes("Waiting up to"));
+	expect(existsSync(join(w.common, "roundhouse/merge-queue", `${root.pid}.json`))).toBe(false);
+	w.sibling("c2", "feat2", tip);
+	w.onCheck = (c) => c.exit(0);
+	w.checks[1].exit(0);
+	await w.ended(m1);
+	await w.ended(root);
+	expect([m1.code, w.refs.get("main"), w.checks.length]).toEqual([0, other.sha, 2]); // the epic was neither stacked nor checked
+	expect([root.code, root.stdout.split("\n").at(-2)]).toEqual([1, "Stopping: epic E isn't finished: c2 is still open; main untouched."]);
+	expect(w.refs.get("epic/E")).toBe(tip);
+	// c2 closed without work: the epic publishes on its own, rebased onto the main the ordinary merge left
+	Object.assign(issues.c2, { status: "closed", closed_reason: "done" });
+	issues.c2.meta = {};
+	const again = await w.publish(["epic/E", "--verified", tip]);
+	expect(again.code).toBe(0);
+	expect([w.carries(w.refs.get("main"), other.sha), w.carries(w.refs.get("main"), tip), w.checks.length]).toEqual([true, true, 3]);
+});
+
+decision("an ordinary merge behind an epic stays out of the epic's train: it lands after, on its own check", async () => {
+	const { w } = epicWorld(), main = w.refs.get("main");
+	const tip = await w.integrated();
+	const other = w.sibling("x1", "other", main, null);
+	w.onCheck = () => {};
+	const root = w.merge(["epic/E", "--verified", tip]);
+	await w.until("the epic's check", () => w.checks.length === 2);
+	const m2 = w.merge(["other", "--verified", other.sha]);
+	await w.until("the ordinary merge to wait", () => m2.stdout.includes("Waiting up to"));
+	w.onCheck = (c) => c.exit(0);
+	w.checks[1].exit(0);
+	await w.ended(root);
+	await w.ended(m2);
+	expect([root.code, m2.code, w.checks.length, w.checks[1].argv.at(-1), w.checks[2].argv.at(-1)]).toEqual([0, 0, 3, "merge epic/E", "merge other"]);
+	expect([w.carries(w.refs.get("main"), tip), w.carries(w.refs.get("main"), other.sha)]).toEqual([true, true]);
+});
+
 decision("an epic whose base main has moved past is rebased onto main, checked there, and lands; its branch follows what landed", async () => {
 	const { w } = epicWorld();
 	const tip = await w.integrated();
@@ -209,6 +267,15 @@ decision("epic + merge-request: an epic's existing request someone set to auto-m
 	g.prs[0].auto = null;
 	const again = await w.publish(["epic/E", "--verified", tip]);
 	expect([again.code, w.pub(tip).push, w.pub(tip).pr.number, g.prs.length]).toEqual([0, "submitted", 9, 1]);
+});
+
+decision("epic + merge-request: membership is read again after the remote preflight, just before the push: an issue attached meanwhile pushes nothing and opens no request", async () => {
+	const { w, g } = epicWorld({ epic: { "publication.publish": "merge-request" }, github: {} }), main = w.refs.get("main");
+	const tip = await w.integrated();
+	w.remotes.get("origin").onRead = () => w.sibling("c2", "feat2", tip);
+	const m = await w.publish(["epic/E", "--verified", tip]);
+	expect([m.code, m.stdout]).toEqual([1, "Stopping: epic E isn't finished: c2 is still open; main untouched.\n"]);
+	expect([w.remotes.get("origin").branches.has("epic/E"), w.pushes, g.calls.map((a) => a[1]), w.refs.get("main")]).toEqual([false, [], ["list"], main]);
 });
 
 decision("epic + merge-request denied, then its integrated issue moved out of the epic: the epic's request record never replaced the issue's integration, so a resubmission refuses", async () => {
