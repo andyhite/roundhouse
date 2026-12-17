@@ -518,7 +518,7 @@ case("a project at a path with # in it has its questions answered in its own dir
 	local dir = "/r/c#-app"
 	local b = scene(w, { dir }, "mainb-hash")
 	local id = `ask {dir}#q1`
-	b.event({ ev = "need", value = encode({ op = "reply", id = id, text = "Plum" }) })
+	b.event({ ev = "need", value = encode({ op = "reply", id = id, text = "Plum", ask = decode(FIXTURES["mainb-hash"]).shellNeeds.targets[id].asks }) })
 	local reply = w.callsWith("reply")
 	eq(#reply, 1, "reply runs")
 	same({ table.unpack(reply[1].argv, 3) }, { "reply", "q1", "-m", "Plum" }, "the reply's arguments")

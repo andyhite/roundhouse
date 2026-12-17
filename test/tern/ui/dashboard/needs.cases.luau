@@ -1,8 +1,8 @@
 --!strict
 -- The roundhouse.loops block's Needs you inbox (tern/ui/dashboard/needs.luau) on the fake SDK, with the host (tern/host/dashboard.luau and
 -- tern/host/shell.luau) holding the watcher's answer and running what the UI sends with the block's own inbox code: filters and
--- counts, grouping and project scoping, every kind of item, structured questions with options, custom replies, a waiting
--- agent's bound answer, proposals with their diffs and the in-place Approve and Reject, holds, Plan, Unblock and Walk me
+-- counts, grouping and project scoping, every kind of item, structured questions with options, custom replies, a reply
+-- bound to the question it was typed on, proposals with their diffs and the in-place Approve and Reject, holds, Plan, Unblock and Walk me
 -- through all; Show tab, Evidence and Open issue; busy, sent, failed and retried; drafts through new answers, IME and
 -- multiline input; identical issue ids in two projects; removal, reopening, the events checked and the bounds.
 -- FIXTURES `need*` are real towerView answers (test/tern/ui/dashboard/needs.fixtures.js).
@@ -132,6 +132,11 @@ local function need(b: any, req: any)
 	b.event({ key = "x", ev = "need", value = encode(req) })
 end
 
+-- What a reply to row id is typed against in fixture's answer (its target's asks), as the UI sends it.
+local function asks(id: string, fixture: string?): string
+	return decode(FIXTURES[fixture or "need"]).shellNeeds.targets[id].asks
+end
+
 -- The shell's work as the model hands it to the UI.
 local function work(b: any): any
 	return b.mount.model.work
@@ -194,7 +199,7 @@ case("a structured question: its options with consequences, the recommended one 
 	eq(tool(w, "reply")[1].cwd, ALPHA, "in alpha")
 	eq(m.node(reply).attrs.disabled, "true", "busy: a second press can't send")
 	eq(m.node(reply).attrs["aria-busy"], "true", "it says so")
-	need(b, { op = "reply", id = Q1, text = "again" })
+	need(b, { op = "reply", id = Q1, text = "again", ask = asks(Q1) })
 	eq(#tool(w, "reply"), 1, "the same request on its way is refused")
 	eq(w.toasts[#w.toasts].text, "That's already on its way", "said")
 	settle(w)
@@ -217,6 +222,27 @@ case("a prose question's reply is multiline; ⌘↵ sends it; a pick of an optio
 	m.click(item() .. "/ask/1")
 	m.click(item() .. "/answer/buttons/reply")
 	same(args(tool(w, "reply")[2]), { "reply", "q1", "-m", "sync" }, "the picked option's answer")
+	settle(w)
+end)
+
+case("a reply typed before its question changed waits, its draft kept: cleared, it answers what's asked now", function(w)
+	local m = scene(w, "need")
+	m.click(row(P1))
+	local field, reply = item() .. "/answer/field", item() .. "/answer/buttons/reply"
+	m.type(field, "Keep it.")
+	answer(w, "need-asks")
+	has(textOf(m.node(item() .. "/message/body")), "Keep the old flag, or drop it now?", "the new question shows")
+	eq(m.node(field).value, "Keep it.", "the draft kept")
+	eq(m.node(reply).attrs.disabled, "true", "Reply waits")
+	has(textOf(m.node(item() .. "/answer/off")), "What it asks changed since you typed", "and says why")
+	m.focus(field)
+	m.press("cmd+enter")
+	eq(#tool(w, "reply"), 0, "⌘↵ sends nothing either")
+	m.type(field, "")
+	m.type(field, "Drop it.")
+	eq(m.node(reply).attrs.disabled, nil, "a draft begun on the new question sends")
+	m.click(reply)
+	same(args(tool(w, "reply")[1]), { "reply", "p1", "-m", "Drop it." }, "the new answer")
 	settle(w)
 end)
 
@@ -471,25 +497,30 @@ end)
 
 -- ---- the host runs what the UI sends, with its own inbox code
 
-case("a reply runs roundhouse reply in its own project: busy in the work while it runs, sent after, hidden until a later poll; once at a time", function(w)
+case("a reply runs roundhouse reply in its own project: busy in the work while it runs, sent after, hidden until a later poll; once at a time; one typed against another question runs nothing", function(w)
 	local _, b = scene(w, "need")
+	need(b, { op = "reply", id = Q1, text = "sync", ask = "0123456789abcdef" })
+	eq(#tool(w, "reply"), 0, "typed against a question it no longer asks: nothing run")
+	eq(w.toasts[#w.toasts].text, "What it asks changed since you typed: read it again, then send", "said")
 	need(b, { op = "reply", id = Q1, text = "sync" })
+	eq(#tool(w, "reply"), 0, "nor one that names no question")
+	need(b, { op = "reply", id = Q1, text = "sync", ask = asks(Q1) })
 	local r = tool(w, "reply")
 	eq(#r, 1, "one reply")
 	same(args(r[1]), { "reply", "q1", "-m", "sync" }, "the block's command")
 	eq(r[1].cwd, ALPHA, "in alpha")
 	eq(work(b).needs[Q1].busy, true, "busy in the work")
-	need(b, { op = "reply", id = Q1, text = "sync" })
+	need(b, { op = "reply", id = Q1, text = "sync", ask = asks(Q1) })
 	eq(#tool(w, "reply"), 1, "a second one while it runs is refused")
 	eq(w.toasts[#w.toasts].text, "That's already on its way", "said")
-	need(b, { op = "reply", id = BQ1, text = "beta's" })
+	need(b, { op = "reply", id = BQ1, text = "beta's", ask = asks(BQ1) })
 	eq(tool(w, "reply")[2].cwd, BETA, "beta's q1 in beta")
 	same(args(tool(w, "reply")[2]), { "reply", "q1", "-m", "beta's" }, "its own")
 	w.reply(r[1], { status = 0, stdout = "Replied." })
 	w.flush()
 	answerAt(w, 1) -- the answer to a poll started before it went
 	eq(work(b).needs[Q1].sent, true, "sent")
-	need(b, { op = "reply", id = Q1, text = "sync" })
+	need(b, { op = "reply", id = Q1, text = "sync", ask = asks(Q1) })
 	eq(#tool(w, "reply"), 2, "nothing more while it's hidden")
 	yes(w.toasts[#w.toasts].text ~= "", "said")
 	answerAt(w, 1e9) -- a poll started after it

@@ -13,19 +13,20 @@
 -- settles and draws every open Project block (projectSettle), the dashboard's tick draws it when the answer goes stale,
 -- and unmount drops it: a closed block hears nothing more, and a read it started finds it gone and draws nothing.
 -- The UI sends data, each value "<mount>\n<dir>\n<rev>\n<event's own value>". One naming another mount or another
--- project runs nothing; a write (comment, reply, label, issue-act) from a model since replaced (its rev isn't the last
--- handed) runs nothing either. Each refusal toasts why; a comment or reply refused for this mount also ends its post
+-- project runs nothing; a write (comment, reply, label, issue-act, need) from a model since replaced (its rev isn't the
+-- last handed) runs nothing either. Each refusal toasts why; a comment or reply refused for this mount also ends its post
 -- failed (Dashboard.refusePost), so the UI that sent it gets its draft back. A post that ran drops its draft from keep,
 -- so a reload doesn't bring back text already posted. The events: keep (the UI's JSON), choose (a listed project's dir:
--- the block shows it), and the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
--- reply, label, labels, issue-act), whose own value names this block's project.
+-- the block shows it), the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
+-- reply, label, labels, issue-act), whose own value names this block's project, and need (a Needs you answer or action,
+-- dashboard.luau's projectNeed: JSON { op, id, text?, digest?, ask? } on a row of this block's project).
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
 local projectBlocks = Base.projectBlocks
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
-local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true }
+local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true }
 local seq = 0
 
 local function projectIn(shell: any, dir: any): any
@@ -102,14 +103,14 @@ tern.block.define("project", {
 	end,
 	-- { v, mount, rev, state ("missing" before the first answer, "stale", "live"), age (a stale one's), error, dir,
 	-- project (its shell entry's name, path, detail, tone, badge, meter, sessions and listed; nil when not listed),
-	-- issues (dashboard.luau's issuesPart on this block's store), choose (the listed projects, while its own isn't),
-	-- keep }
+	-- issues (dashboard.luau's issuesPart on this block's store: the Issues and Queue tabs), needs (its needsPart: the
+	-- Needs you tab), choose (the listed projects, while its own isn't), keep }
 	model = function(state, _cx)
 		local r = Dashboard.read()
 		local p = projectIn(r.shell, state.dir)
 		local m: any = { v = PROTOCOL, state = r.state, age = if r.state == "stale" then Dashboard.ago(r.age) else nil, error = Dashboard.cut(r.error, 500), dir = state.dir,
 			project = if p then { dir = p.dir, name = p.name, path = p.path, detail = p.detail, tone = p.tone, badge = p.badge, meter = p.meter, sessions = p.sessions, listed = p.listed } else nil,
-			issues = Dashboard.issuesPart(state, r.shell, state.dir), choose = if r.shell and not p then listed(r.shell) else nil }
+			issues = Dashboard.issuesPart(state, r.shell, state.dir), needs = if p then Dashboard.needsPart(p.dir) else nil, choose = if r.shell and not p then listed(r.shell) else nil }
 		local text = tern.json.encode(m)
 		if text ~= state.sent then
 			state.sent = text
@@ -122,7 +123,7 @@ tern.block.define("project", {
 		local v = if type(ev.value) == "string" then ev.value else ""
 		local mount, dir, rev, rest = string.match(v, "^([^\n]*)\n([^\n]*)\n(%d*)\n(.*)$")
 		local name = ev.ev
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "choose" or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "choose" or name == "need" or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, name, mount, dir, rev)
@@ -146,6 +147,10 @@ tern.block.define("project", {
 				cx:save()
 			else
 				cx:toast("info", "That project is no longer listed")
+			end
+		elseif name == "need" then
+			if state.dir then
+				Dashboard.projectNeed(cx, state.dir, rest)
 			end
 		elseif state.dir and (rest == state.dir or string.sub(rest, 1, #state.dir + 1) == state.dir .. "\n") then
 			Dashboard.issueEvent(state, name, rest, cx)

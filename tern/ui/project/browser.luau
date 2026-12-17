@@ -32,6 +32,7 @@
 -- e its evidence and i Open issue; Esc in the sheet (or Back) closes it, focus back on its row.
 local kit = tern.kit
 local Inspector = require("inspector")
+local Decide = require("decide")
 local View = require("view")
 
 local Browser = {}
@@ -385,8 +386,10 @@ local function about(P: any, i: number): string
 	return table.concat(parts, " · ")
 end
 
--- c: { issues (the model's), project (the shell's), send (ui, key, ev, value), render (ui) }. Draws the toolbar, the
--- layout and the sheet into parent, and the View dialog while it's open.
+-- c: { issues (the model's), project (the shell's), send (ui, key, ev, value), render (ui), and what the collections share
+-- (main.luau's): need (issue -> decide.luau's need, or nil), needAt (row id -> the same), queued (issue -> its queue place),
+-- stopped, title (issue -> its title), needSend (ui, key, op, id, extra) }. Draws the toolbar, the layout and the sheet
+-- into parent, and the View dialog or a decision's dialog while one is open.
 function Browser.draw(parent: any, c: any)
 	local m = c.issues
 	local view = m and m.view
@@ -935,6 +938,13 @@ function Browser.draw(parent: any, c: any)
 					ui.scroll_into_view(drawnKeys[id], "nearest")
 				end
 			end,
+			from = "Issues",
+			need = c.need(r.issue),
+			queue = c.queued(r.issue),
+			stopped = c.stopped,
+			title = c.title,
+			dialogKey = `{box.key}/veil/decide`,
+			needSend = c.needSend,
 			send = c.send,
 			render = c.render,
 		})
@@ -999,6 +1009,7 @@ function Browser.draw(parent: any, c: any)
 			end,
 		})
 	end
+	Decide.dialog(box, c.needAt, { render = c.render, send = c.needSend })
 
 	-- once after a reload: back to where it was scrolled, the selection in view (Browser.after, once the view is drawn)
 	if u.restored then

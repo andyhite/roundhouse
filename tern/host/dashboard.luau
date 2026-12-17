@@ -557,10 +557,11 @@ local function needOf(view: any, id: any): (any, any)
 end
 
 -- nil when the need request req (op reply, approve, reject, unblock, walk or plan) is what its row offers now, else why
--- not: a reply where the item takes one (a waiting agent's only while it still asks the question the reply was typed on),
--- Approve and Reject while the proposal is the patch shown (Approve only with patch text; Reject and a reply with text, at
--- most REPLY bytes), Unblock with agent, Walk me through all (two or more) and Plan with agent where offered.
--- shell.luau checks the same against the block's answer before it runs anything.
+-- not: a reply where the item takes one, typed on what it still asks (req.ask, the target's asks), Approve and Reject while
+-- the proposal is the patch shown (Approve only with patch text; Reject and a reply with text, at most REPLY bytes),
+-- Unblock with agent, Walk me through all (two or more) and Plan with agent where offered. A row a session holds (an
+-- alert, a blocked run) takes no reply: a live question is its session's, never a Needs you request. shell.luau checks
+-- the same against the block's answer before it runs anything.
 local function needRefusal(req: any): string?
 	local r, t = needOf(needsView(), req.id)
 	local text = req.text or ""
@@ -569,15 +570,13 @@ local function needRefusal(req: any): string?
 	elseif (req.op == "reply" or req.op == "reject") and (trim(text) == "" or #text > REPLY) then
 		return if trim(text) == "" then "Type it first" else `At most {REPLY // 1024} KB can be sent`
 	elseif req.op == "reply" then
-		if string.sub(r.id, 1, 4) == "run " then
-			local i = t.input
-			return if type(i) == "table" and i.kind == "ask" and i.ask == req.ask then nil else "Its agent isn't asking that question now: nothing was sent"
-		end
 		local offered = t.inbox and t.ask ~= nil
 		for _, b in (if t.inbox then t.inbox.buttons else {}) do
 			offered = offered or b.act == "send"
 		end
-		return if offered then nil else "That item takes no reply"
+		return if not offered then "That item takes no reply"
+			elseif type(t.asks) == "string" and req.ask ~= t.asks then "What it asks changed since you typed: read it again, then send"
+			else nil
 	elseif req.op == "approve" or req.op == "reject" then
 		local p = t.proposal
 		return if not p then "That item has no proposal now"
@@ -1202,27 +1201,24 @@ local function sessionEvent(state: any, name: string, v: string, cx: BlockCx)
 	end
 end
 
--- The Needs you inbox's events: need, a JSON { op, id, text?, digest?, ask? } checked against the inbox as it is now (its
--- row listed and not disabled; only those fields, each a string). show-tab (its session's tab), evidence (its issue's
--- folder opened), open-patch (a cut proposal's stored file opened) and open-issue (kata's web UI beside) run here; the
--- rest are requests (needRefusal, request).
-local function needEvent(state: any, v: string, cx: BlockCx)
+-- A need event's JSON { op, id, text?, digest?, ask? } as a request (only those fields, each a string), else nil.
+local function needReq(v: string): any
 	local ok, body = pcall(tern.json.decode, v)
 	if not (ok and type(body) == "table" and type(body.op) == "string" and type(body.id) == "string") then
-		return
+		return nil
 	end
 	local req: any = { kind = "need", op = body.op, id = body.id }
 	for _, f in { "text", "digest", "ask" } do
 		req[f] = if type(body[f]) == "string" then body[f] else nil
 	end
-	if req.op ~= "show-tab" and req.op ~= "evidence" and req.op ~= "open-issue" and req.op ~= "open-patch" then
-		request(state, cx, req)
-		return
-	end
-	local r, t = needOf(needsView(), req.id)
-	if not (r and t) then
-		cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
-	elseif req.op == "show-tab" then
+	return req
+end
+
+local HERE = { ["show-tab"] = true, evidence = true, ["open-issue"] = true, ["open-patch"] = true }
+-- What runs here for a need request on row r (target t): show-tab (its session's tab), evidence (its issue's folder
+-- opened), open-patch (a cut proposal's stored file opened) and open-issue (kata's web UI beside).
+local function needHere(cx: BlockCx, req: any, r: any, t: any)
+	if req.op == "show-tab" then
 		if not (type(t.pane) == "number" and focusPane(cx, t.pane)) then
 			cx:toast("info", `{t.issue}'s tab isn't open`)
 		end
@@ -1242,6 +1238,77 @@ local function needEvent(state: any, v: string, cx: BlockCx)
 	else
 		openIssue(cx, r.dir, t.issue)
 	end
+end
+
+-- The Needs you inbox's events: need (needReq's), checked against the inbox as it is now (its row listed and not
+-- disabled). What runs here (needHere) runs here; the rest are requests (needRefusal, request).
+local function needEvent(state: any, v: string, cx: BlockCx)
+	local req = needReq(v)
+	if not req then
+		return
+	elseif not HERE[req.op] then
+		request(state, cx, req)
+		return
+	end
+	local r, t = needOf(needsView(), req.id)
+	if not (r and t) then
+		cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
+	else
+		needHere(cx, req, r, t)
+	end
+end
+
+-- A Project block's need event (project.luau, its envelope checked: value needReq's), only on a row of its project dir:
+-- what runs here at once, a request checked as the dashboard's is (needRefusal), then run by the inbox's own code
+-- (shell.luau: one answer at a time per row, a sent row hidden until a later poll), the pane drawn with it busy.
+function Dashboard.projectNeed(cx: BlockCx, dir: string, v: string)
+	local req = needReq(v)
+	if not req then
+		return
+	end
+	local r, t = needOf(needsView(), req.id)
+	if not (r and t) then
+		cx:toast("info", "That item is no longer listed", "This pane shows what Roundhouse lists now")
+		return
+	elseif r.dir ~= dir then
+		cx:toast("info", "Nothing done: that was for another project", `This pane shows {Base.Names.folder(dir)}`)
+		return
+	elseif HERE[req.op] then
+		needHere(cx, req, r, t)
+		return
+	end
+	local why = needRefusal(req)
+	if why then
+		cx:toast("info", why, "This pane shows what Roundhouse lists now")
+		return
+	end
+	Shell.shellAction({ data = Base.latest.data }, cx, req)
+	rerender(cx)
+end
+
+-- A Project block's Needs you: project dir's rows in shellNeeds (not a disabled one: its reason is cant) with their
+-- targets, its inbox head (meta, order: oldest first, types) and work (by row id, what the inbox's own code says of an
+-- answer: { busy }, { sent } or { error }); nil before an answer.
+function Dashboard.needsPart(dir: string): any
+	local view = needsView()
+	if not view then
+		return nil
+	end
+	local rows, targets, cant = {}, {}, nil
+	for _, r in view.rows do
+		if r.dir == dir and r.disabled then
+			cant = r.item.detail
+		elseif r.dir == dir then
+			table.insert(rows, r)
+			targets[r.id] = view.targets[r.id]
+		end
+	end
+	local all = Shell.shellWork().needs or {}
+	local work = {}
+	for _, r in rows do
+		work[r.id] = all[r.id]
+	end
+	return { inbox = view.inbox[dir], rows = rows, targets = targets, work = work, cant = cant, more = view.more }
 end
 
 -- What the UI keeps beside its navigation (keep: its JSON), kept in the block's nav and kv `dashboard` for the next block

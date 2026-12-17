@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { patchDigest } from "../../../src/publish/patch.js";
 import { inertMarkdown } from "../../../src/tower/needs.js";
+import { issueTree } from "../../../src/tower/issues.js";
 import { towerView } from "../../../src/tower/tower-view.js";
 import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
@@ -220,4 +221,44 @@ test("an issue waiting on you twice counts once, in the title, the tab, the stat
 	const q = (id) => ({ id, title: id, question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } });
 	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: goodStatus(), last: null, error: null, waiting: [q("q1"), q("q1"), q("q2"), q("q1")] }], now);
 	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
+});
+
+// What the Project block's Needs you lists for one project: each request typed (a blocked run, a proposal, a timed-out
+// question), its decision, reason and place in the epic, oldest first; and what a reply is bound to, so a changed
+// question is told apart. The same issue id in another project is that project's own row.
+test("a project's requests: typed, with their decision, reason and context, oldest first; a reply is bound to the question it was typed on", () => {
+	const now = NOW, M = 60_000, iso = (m) => new Date(now - m * M).toISOString();
+	const kata = (id, title, meta = {}, more = {}) => ({ short_id: id, qualified_id: `k#${id}`, project: "k", title, status: "open", priority: 2, labels: [], created_at: iso(500),
+		child_counts: { open: 0, total: 0 }, metadata: { "intake.done": "done", ...meta }, ...more });
+	const held = (reason) => ({ "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": reason });
+	const under = (id) => ({ parent: { short_id: id, qualified_id: `k#${id}`, project: "k", status: "open" } });
+	const open = [kata("win", "Window restoration"), kata("n601", "Restore windows after a crash", held("retry_limit"), under("win")),
+		kata("rel", "Release preparation"), kata("wacz", "Document the release checks", held("approval"), under("rel")),
+		kata("v91s", "Choose a shortcut for search", held("question"))];
+	const ask = { decision: "Which shortcut should open project search?", options: [{ answer: "Use ⇧⌘F", consequence: "Keeps the system search free." }, { answer: "Use ⌘K", consequence: "Moves the command menu." }],
+		recommended: "Use ⇧⌘F", why: "Fewer clashes", context: "Search is new." };
+	const waiting = (question = "Which shortcut, ⇧⌘F or ⌘K?") => [
+		{ id: "v91s", title: "Choose a shortcut for search", why: "The agent timed out waiting for an answer.", question: { author: "generator", at: iso(7), body: question }, reason: null, ask },
+		{ id: "n601", title: "Restore windows after a crash", why: "Three reviews flagged the same duplicate window.", question: { author: "roundhouse", at: iso(42), body: "roundhouse: 3 reviews sent it back, so it isn't launched again." }, reason: null, ask: null },
+		{ id: "wacz", title: "Document the release checks", why: null, question: null, reason: null, ask: null,
+			proposal: { files: ["AGENTS.md", ".roundhouse.json"], diff: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", at: iso(18), digest: "d".repeat(64), by: "generator", branch: "roundhouse/wacz" } },
+	];
+	const repo = (dir, w) => ({ dir, name: dir.slice(3), listed: true, status: goodStatus(), last: null, error: null, waiting: w, issues: issueTree(open, [], { ready: [], notReady: [] }, now, 3) });
+	// kite-2's own n601: another issue under the same id (one with the same title and question would be a clone of kite's)
+	const view = (w) => towerView([repo("/x/kite", w), repo("/x/kite-2", [{ ...w[1], title: "Kite-2's own issue" }])], now);
+	const v = view(waiting());
+	const mine = v.shellNeeds.inbox["/x/kite"], rows = Object.fromEntries(v.shellNeeds.rows.map((r) => [r.id, r.item]));
+	// oldest first, by the time each was asked or proposed
+	expect(mine.order).toEqual(["ask /x/kite#n601", "ask /x/kite#wacz", "ask /x/kite#v91s"]);
+	expect(mine.order.map((id) => { const i = rows[id]; return [i.type, i.head, i.why, i.context, i.value]; })).toEqual([
+		["blocked", "Retry limit reached", "Three reviews flagged the same duplicate window.", ["Window restoration", "Restore windows after a crash"], "42m"],
+		["proposal", "Review changes to 2 restricted files", "AGENTS.md and .roundhouse.json", ["Release preparation", "Document the release checks"], "18m"],
+		["question", "Which shortcut should open project search?", "The agent timed out waiting for an answer.", ["Choose a shortcut for search"], "7m"]]);
+	expect(mine.types.map((t) => `${t.id} ${t.count}`)).toEqual(["all 3", "question 1", "proposal 1", "blocked 1"]);
+	// the same id in kite-2 is kite-2's own row, in its own order
+	expect(v.shellNeeds.inbox["/x/kite-2"].order).toEqual(["ask /x/kite-2#n601"]);
+	// a reply is bound to what was asked: the same question reads the same, a changed one reads otherwise
+	const asks = (x) => x.shellNeeds.targets["ask /x/kite#v91s"].asks;
+	expect(asks(view(waiting()))).toBe(asks(v));
+	expect(asks(view(waiting("Which shortcut, after all?")))).not.toBe(asks(v));
 });

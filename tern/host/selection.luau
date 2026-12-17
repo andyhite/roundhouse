@@ -20,53 +20,14 @@ local section = Watcher.section
 local choice = Watcher.choice
 local slotsOf = Start.slotsOf
 
--- A reply, answer or decision went out (sent, below): its row hides until a poll started after it answers.
+-- A reply or decision went out (sent, below): its row hides until a poll started after it answers.
 local sent: (state: any, key: string) -> ()
 
--- Why the answer to session t (row key) can't be sent now, else nil: only a live omp question takes one, and only the one
--- its draft was started on (state.askAt), never another that replaced it meanwhile.
-local function answerOff(state: any, key: string, t: any): string?
-	local i = t.input
-	if type(i) ~= "table" or i.kind ~= "ask" then
-		return "Its agent isn't asking a question now"
-	end
-	local bound = state.askAt[key]
-	if bound and bound ~= i.ask then
-		return "Its agent asks something else now: clear the draft to answer that"
-	end
-	return nil
-end
-
 -- `roundhouse answer <run> --ask <ask> -m <text>` in dir: the one command an answer to a live omp question goes by (the
--- CLI checks again that the run still asks that question, and its omp delivers it without interrupting anything).
+-- CLI checks again that the run still asks that question, and its omp delivers it without interrupting anything). A live
+-- question is its session's state, never a Needs you row: only the palette's Answer waiting agent… sends one.
 local function answerRun(a: any, done: (any) -> ())
 	roundhouse({ "answer", a.run, "--ask", a.ask, "-m", a.text }, a.dir, 20000, done)
-end
-
--- key: "run <run id>", the session's row id.
-local function answerSend(state: any, cx: BlockCx, key: string)
-	local t = state.data and state.data.targets[key]
-	local text = trim(state.drafts[key] or "")
-	if not t or type(t.dir) ~= "string" or text == "" or state.sending[key] or answerOff(state, key, t) then
-		return
-	end
-	state.sending[key], state.failed[key] = true, nil
-	answerRun({ dir = t.dir, run = t.input.run, ask = t.input.ask, text = text }, function(r)
-		state.sending[key] = nil
-		Watcher.pollNow()
-		if r.status == 0 then
-			state.drafts[key], state.askAt[key] = nil, nil
-			sent(state, key)
-		else
-			state.failed[key] = failureText(r, "roundhouse answer", 20000)
-		end
-		if state.after then
-			state.after() -- the Needs you inbox's own state: its outcome is drawn at once (shell.luau)
-		end
-		if blocks[cx] then
-			cx:render()
-		end
-	end)
 end
 
 -- A palette answer (tern/window/main.luau's Answer waiting agent…, value: JSON { dir, run, ask, issue, text }): the same command,
@@ -103,11 +64,9 @@ local function replyText(state: any, t: any, key: string): string
 	return if o then o.answer else ""
 end
 
--- key: "ask <repo dir>#<issue id>", the waiting row's id (its reply is replyText's), or a session's "run <run id>" (answerSend).
+-- key: "ask <repo dir>#<issue id>", the waiting row's id (its reply is replyText's): `roundhouse reply`, which answers the
+-- hold. needRefusal (shell.luau) checked first that the row still asks what the reply was typed on.
 local function send(state: any, cx: BlockCx, key: string)
-	if string.sub(key, 1, 4) == "run " then
-		return answerSend(state, cx, key)
-	end
 	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
 	-- a proposal's row has no reply to send (its Approve and Reject are decide's), unless an issue also asks something
 	local at = state.data and state.data.targets[key]

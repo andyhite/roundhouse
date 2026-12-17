@@ -76,8 +76,10 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	}
 	for (const p of parts) {
 		const at = (id) => `${scopeOf(p.f)}\u0000${id}`;
+		// what only the loop knows of its own project: the picks a clash holds back, and when each session it runs started
 		p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
-			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)), since: since.get(at(id)) }) : null);
+			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)), since: since.get(at(id)) }) : null,
+			{ waits: p.f.fresh && Array.isArray(p.f.s?.waits) ? p.f.s.waits : [], started: new Map(p.f.fresh && p.f.s ? p.f.s.active.filter((r) => Number.isFinite(r.start)).map((r) => [r.id, r.start]) : []) });
 	}
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
 	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));

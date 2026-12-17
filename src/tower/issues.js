@@ -21,14 +21,15 @@ import { ago } from "../runtime/time.js";
 // null: durable, whatever the status), owner, priority, labels, parent (its id or null), path (its ancestors' ids in the
 // tree, outermost first), children ({ open, closed } counts: closed counts every resolved child, shipped or not),
 // blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed ({ at, reason, label,
-// delivered }: closureOf's, for a closed issue, else null) and queue (an open issue's place in the picks, 1 the next,
-// else null) }, and held ({ at: its place in --queue's notReady, why }) on an open issue the loop holds back.
+// delivered }: closureOf's, for a closed issue, else null), queue (an open issue's place in the picks, 1 the next, else
+// null) and pick (the role that picks it, generator or evaluator, while queue is set) }, and held ({ at: its place in
+// --queue's notReady, why }) on an open issue the loop holds back.
 // Never a body or a comment.
 export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, context = []) {
 	const { all: listed, ctx } = treeIssues(open, closed, now, doneDays, context);
 	const aside = new Set(ctx), all = [...listed, ...ctx];
 	const key = issueKey, has = new Set(all.map(key));
-	const pos = new Map(queue.ready.map((p, n) => [p.id, n + 1]));
+	const pos = new Map(queue.ready.map((p, n) => [p.id, { at: n + 1, role: p.role ?? null }]));
 	const held = new Map((queue.notReady ?? []).map((p, n) => [p.id, { at: n + 1, why: p.why }]));
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
@@ -42,7 +43,8 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, c
 			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, path, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
 			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, ...closureOf(i) },
-			queue: isOpen ? pos.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}), ...(isOpen && held.has(i.short_id) ? { held: held.get(i.short_id) } : {}) });
+			queue: isOpen ? pos.get(i.short_id)?.at ?? null : null, ...(isOpen && pos.get(i.short_id)?.role ? { pick: pos.get(i.short_id).role } : {}),
+			...(aside.has(i) ? { context: true } : {}), ...(isOpen && held.has(i.short_id) ? { held: held.get(i.short_id) } : {}) });
 		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1, [...path, i.short_id]);
 	};
 	for (const i of kids.get(null) ?? []) add(i, 0, []);
@@ -76,7 +78,7 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // A project's Issues and Board tabs, from issueTree's rows (null: none read), the read's error, evidence(id) ({ path,
 // shown } of the issue's evidence folder, null without one), its board config, now and loop(id): what only the loops
 // know of the issue (liveActivity's { live, check, pull }, and since: when its live session started, from the answer's
-// whole reads; loop null: not known):
+// whole reads; loop null: not known), and { waits, started } (queueOf's, what the loop knows of its own project):
 // { error, statuses (the status control's choices past
 // All), rows, orders, board, kata }, kept small: an answer carries every project's. kata: the kata project its rows are
 // in (a qualified id is `<kata>#<issue>`; null with no rows). rows, in issueTree's order: { id ("issue
@@ -105,6 +107,7 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // doneDays: how far back Done and the Issues tab's closed control reach (0: neither); hidden: how many open issues have a
 // work.status in no column. A card: { at (its row's place in rows), warn (attention's message, else its state, while it is
 // needs-human or stuck), blocked (`blocked by <ids>` while an open issue blocks it) }. An issue labelled acceptance is no card.
+// queue: queueOf's, the Project block's Queue.
 const STATUS_TONE = { triage: "muted", ready: "info", building: "accent", review: "info", reviewing: "accent", rejected: "warning", approved: "success", blocked: "warning" };
 // How long ago t (an ISO time) was, in one unit: minutes under an hour, hours under two days, else days; "" for a
 // time that isn't one or lies after now.
@@ -112,7 +115,50 @@ const age = (now, t) => {
 	const m = Math.floor((now - Date.parse(t)) / 60_000);
 	return !(m >= 0) ? "" : m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 };
-export function issueView(dir, issues, error, evidence, board, now, loop = null) {
+
+// The Project block's Queue, what the loop schedules (never a backlog a person orders), from issueTree's list, the
+// rows' places (at, 1 the first) and what only the loop knows: waits (status --json's: the picks clash detection holds
+// back this fill, { id, with, withTitle, why }) and started (id -> when a session of the loop took it, ms):
+// - next: the picks in the loop's order, each { at, rank (its absolute place among the picks: a search keeps it), role
+//   (what the session will do: Implement, Review, Revise after a review, Fix after a failed check, Rebase after a
+//   conflict, Rework when an old record says no cause) }, less the ones a clash holds back;
+// - flight: the issues a session works on now, longest running first, each { at, since (`4m`; "" unknown) };
+// - held: the picks a clash holds back, then the open issues no role would pick, in --queue's order, each { at, kind,
+//   why (one sentence), with (the related issues' ids: the session it waits for, the open blockers) }; kind collision (a
+//   temporary wait: it may change the same files as a running session), blocker (open blocked-by issues in kata),
+//   schedule, someday, intake, you (it waits on your answer: Needs you) or source (a tracker ticket's mirror).
+const ROLE = { review: "Revise", verification: "Fix", conflict: "Rebase" };
+const and = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
+function queueOf(list, now, waits, started) {
+	const at = new Map(list.map((i, n) => [i.id, n + 1]));
+	const title = (id) => list[at.get(id) - 1]?.title ?? id;
+	const clash = new Map(waits.filter((w) => at.has(w.id)).map((w) => [w.id, w]));
+	const open = list.filter((i) => i.state !== "closed" && !i.context);
+	const next = open.filter((i) => i.queue != null && !clash.has(i.id)).sort((a, b) => a.queue - b.queue)
+		.map((i) => ({ at: at.get(i.id), rank: i.queue, role: i.pick === "evaluator" ? "Review" : ROLE[i.cause?.returned] ?? (i.status === "rejected" ? "Rework" : "Implement") }));
+	const flight = open.filter((i) => i.activity && !i.activity.waiting && started.has(i.id)).sort((a, b) => started.get(a.id) - started.get(b.id))
+		.map((i) => ({ at: at.get(i.id), since: age(now, new Date(started.get(i.id)).toISOString()) }));
+	const heldOf = (i) => {
+		const why = i.held.why ?? "";
+		if (/^blocked by /.test(why)) {
+			const ids = i.blockedBy.length ? i.blockedBy : why.slice(11).split(", ");
+			return { kind: "blocker", why: `Waiting for ${ids.length === 1 ? "" : `${ids.length} issues: `}${and(ids.map(title))}.`, with: ids };
+		}
+		const kinds = [[/^scheduled for /, "schedule", `Scheduled for ${why.slice(14)}.`], [/^someday$/, "someday", "Set aside for someday."],
+			[/^waits for intake$/, "intake", "Waiting for intake to admit it."], [/^waiting on you$/, "you", "Waiting on your answer under Needs you."]];
+		const [, kind, text] = kinds.find(([re]) => re.test(why)) ?? [null, i.labels.includes("source") ? "source" : "blocker", why ? `${why[0].toUpperCase()}${why.slice(1)}.` : "Not ready yet."];
+		return { kind, why: text, with: [] };
+	};
+	const held = [
+		...open.filter((i) => clash.has(i.id)).sort((a, b) => (a.queue ?? 1e9) - (b.queue ?? 1e9)).map((i) => {
+			const w = clash.get(i.id);
+			return { at: at.get(i.id), kind: "collision", why: `May change the same files as “${w.withTitle ?? title(w.with)}” (${w.why}). The loop checks again when that session finishes.`, with: [w.with] };
+		}),
+		...open.filter((i) => i.held && !clash.has(i.id)).sort((a, b) => a.held.at - b.held.at).map((i) => ({ at: at.get(i.id), ...heldOf(i) })),
+	];
+	return { next, flight, held };
+}
+export function issueView(dir, issues, error, evidence, board, now, loop = null, { waits = [], started = new Map() } = {}) {
 	const list = issues ?? [], stack = [];
 	const rows = list.map((i, n) => {
 		const closed = i.state === "closed", total = i.children.open + i.children.closed, ev = evidence(i.id);
@@ -159,18 +205,19 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null)
 	const columns = cols.map(({ id, label, key, cmp }) => ({ id, label, cards: (cards.get(key) ?? []).toSorted(cmp)
 		.map(({ i, at }) => ({ at, ...(["needs-human", "stuck"].includes(i.attention?.state) ? { warn: i.attention.message || i.attention.state } : {}),
 			...(i.blockedBy.length && i.state !== "closed" ? { blocked: `blocked by ${i.blockedBy.join(", ")}` } : {}) })) }));
-	return { ...(error ? { error } : {}), kata: list.find((i) => i.project)?.project ?? null, statuses: STATUSES, rows, orders, board: columns, doneDays: board.doneDays, hidden };
+	return { ...(error ? { error } : {}), kata: list.find((i) => i.project)?.project ?? null, statuses: STATUSES, rows, orders, board: columns, doneDays: board.doneDays, hidden,
+		queue: queueOf(list, now, waits, started) };
 }
 
 // A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (tern/ui/dashboard/issues.luau,
 // board.luau) and the Project block's browser (tern/ui/project/browser.luau), from issueView's: { kata, statuses, doneDays,
-// error (the issues read's, or absent), rows, orders, board, hidden, more }, under its key in shellIssues (issuesKey of its
+// error (the issues read's, or absent), rows, orders, board, hidden, queue, more }, under its key in shellIssues (issuesKey of its
 // dir, which shell.projects[].issues names). A row is issueView's without its id and menu (its issue is the key here, its
 // project the view's), its title its first TITLE_TEXT characters and each other text its first ISSUE_TEXT. A board column is
 // issueView's with count, how many cards it has before any cut. A project with
 // more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a row's parent
-// comes before it, so every kept row's parent is kept), more counting the rest: orders and the board's cards keep the
-// kept rows, each row's kids counts its kept children.
+// comes before it, so every kept row's parent is kept), more counting the rest: orders, the board's cards and the queue's
+// entries keep the kept rows (a held entry's why its first ISSUE_TEXT characters), each row's kids counts its kept children.
 export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024;
 const ISSUE_TEXT = 200, TITLE_TEXT = 400; // a title stays whole well past the 300 characters the Project browser is checked with
 export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
@@ -184,7 +231,9 @@ export function shellIssuesOf(view) {
 		const kept = (list) => list.filter((at) => at <= n);
 		return { ...(view.error ? { error: view.error } : {}), kata: view.kata ?? null, statuses: view.statuses, doneDays: view.doneDays, rows,
 			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
-			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden, more: all.length - n };
+			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden,
+			queue: { next: view.queue.next.filter((x) => x.at <= n), flight: view.queue.flight.filter((x) => x.at <= n), held: view.queue.held.filter((x) => x.at <= n).map((x) => ({ ...x, why: cap(x.why) })) },
+			more: all.length - n };
 	};
 	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);
 	while (n > 0 && Buffer.byteLength(JSON.stringify(out)) > ISSUE_BYTES) out = keep(n = Math.floor(n * 0.9));

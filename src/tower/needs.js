@@ -6,6 +6,7 @@
 // sidebar, not a request here; nor a dependency or a slot wait. Its rows and their items, the questions' targets and
 // answer controls, each scope's inbox head and filters, and the dashboard's inbox (shellNeedsOf).
 // Pure, on the facts src/tower/facts.js decides; towerView (src/tower/tower-view.js) composes it.
+import { createHash } from "node:crypto";
 import { patchSections } from "../publish/patch.js";
 import { homePath } from "../runtime/platform.js";
 import { ago } from "../runtime/time.js";
@@ -20,6 +21,14 @@ const INBOX_FILTERS = [["all", "All"], ["questions", "Questions"], ["proposals",
 const NEED_PLURAL = { question: ["question", "questions"], proposal: ["proposal", "proposals"], alert: ["alert", "alerts"], blocked: ["blocked run", "blocked runs"], unknown: ["unknown", "unknown"] };
 const unknown = [{ t: "unknown", s: "muted" }];
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+// The first line of s that says something, its whitespace collapsed ("" for none).
+const firstLine = (s) => (typeof s === "string" ? s.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean) ?? "" : "");
+// The Project block's request types, in its filter's order, and what a blocked run's hold asks you to decide.
+const TYPES = [["all", "All requests"], ["question", "Questions"], ["proposal", "Proposals"], ["blocked", "Blocked runs"]];
+const HOLD_HEAD = { retry_limit: "Retry limit reached", budget: "Budget limit reached", stuck: "The agent stopped and asks for help", approval: "Its branch changes guarded files" };
+// What a reply is typed against: the question, its structured form and why it waits. A reply carries it back, and one
+// typed against another is refused (the target's asks; tern/host/shell.luau's needRefusal).
+const asksOf = (question, ask, why) => createHash("sha256").update(JSON.stringify([question ?? null, ask ?? null, why ?? null])).digest("hex").slice(0, 16);
 
 // Untrusted markdown (an issue's comment, what an agent said) made inert for the inbox's `md`: its emphasis, code and
 // lists stay, but no link forms. An inline link's `](`, a reference definition's `]:` and an autolink's `<scheme:` are
@@ -31,18 +40,21 @@ export const inertMarkdown = (md) => md.replace(/\](\s*)([(:])/g, "]$1\\$2").rep
 // absent), item }, item its inbox entry: its kind and the filter that shows it (none: All only), icon, tone, label (the
 // issue's title, else its id, else the project), detail (project · issue · reason), value (its age), and the selected
 // item's head: issue (its id), meta (project · who · when) and author (who wrote what it shows), and body: what it shows
-// as markdown (an issue's question; inertMarkdown: untrusted, so no link), else null.
+// as markdown (an issue's question; inertMarkdown: untrusted, so no link), else null; and as the Project block's Needs you
+// lists it: type (question, proposal or blocked: what it asks of you), head (the decision, one line), why (its reason,
+// one line: what the agent or roundhouse said) and context (its ancestors' titles and its own, outermost first).
 // counted: the rows but the disabled unknown ones, which say only that nothing is known: every count of what needs you
 // counts these. rows: all of them, by rank (questions and proposals, stuck sessions, blocked runs, then projects that
 // can't be read), a stable sort keeping each rank's order.
 export function needsList(now) {
 	const needed = new Map();
-	const add = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null } = {}) => {
+	const add = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null, type = "blocked", head = null, why = null, context = [] } = {}) => {
 		if (needed.has(key)) return;
-		const why = String(reason).replace(/\s+/g, " ");
-		needed.set(key, { rank, kind, at, reason: why, row: { id, dir, ...(disabled ? { disabled } : {}),
-			item: { kind, filter, icon, tone, label: issue ? issue.title ?? issue.id : name, detail: [name, issue?.id, why].filter(Boolean).join(" · "), value: ago(now, at, { bare: true }),
-				issue: issue?.id ?? null, meta, author, body: typeof body === "string" && /\S/.test(body) ? inertMarkdown(body) : null } } });
+		const text = String(reason).replace(/\s+/g, " ");
+		needed.set(key, { rank, kind, at, reason: text, row: { id, dir, ...(disabled ? { disabled } : {}),
+			item: { kind, filter, icon, tone, label: issue ? issue.title ?? issue.id : name, detail: [name, issue?.id, text].filter(Boolean).join(" · "), value: ago(now, at, { bare: true }),
+				issue: issue?.id ?? null, meta, author, body: typeof body === "string" && /\S/.test(body) ? inertMarkdown(body) : null,
+				type, head: firstLine(head) || text, why: firstLine(why), context } } });
 	};
 	const counted = () => [...needed.values()].filter(({ row }) => !row.disabled);
 	return { has: (key) => needed.has(key), add, counted, countFor: (dir) => counted().filter(({ row }) => row.dir === dir).length,
@@ -52,11 +64,16 @@ export function needsList(now) {
 // A repo's own Needs you (facts f, ctx { now, home, targets }, needs: needsList's): its unknown row (cant),
 // the issues waiting on you (row id "ask <dir>#<issue>", reason its question; one with a pending proposed change to the
 // guarded files, roundhouse waiting's `proposal`, is kind "proposal", reason its question else the files it proposes;
-// their targets in ctx.targets), then, with a fresh read, the sessions the loop's watch finds stuck (kind "alert") and
-// the blocked runs, on their session rows' ids. Returns how many issues wait on your reply.
+// their targets in ctx.targets, each with asks: asksOf, what a reply to it is typed against), then, with a fresh read,
+// the sessions the loop's watch finds stuck (kind "alert") and the blocked runs, on their session rows' ids. Each its
+// type for the Project block: a proposal; a question (a structured one, or an agent's question with no hold of another
+// cause); else a blocked run (a hold's limit, a stuck agent, a branch that changes guarded files, a stuck session or a
+// run the loop couldn't settle). Returns how many issues wait on your reply.
 export function repoNeeds(f, ctx, needs) {
 	const { repo, dir, name, s, unreadAll, cant, waiting } = f;
 	const { now, home, targets } = ctx;
+	const tree = new Map((repo.issues ?? []).map((r) => [r.id, r]));
+	const contextOf = (id) => [...(tree.get(id)?.path ?? []).map((a) => tree.get(a)?.title ?? a), tree.get(id)?.title ?? id];
 	if (cant) needs.add(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, name, null, cant, NaN, { disabled: "Nothing here can be answered until its next read succeeds." });
 	let questions = 0;
 	const replyable = []; // this project's question targets: each card's Unblock with agent, and Walk me through all N once there are two
@@ -75,10 +92,15 @@ export function repoNeeds(f, ctx, needs) {
 		if (unreadAll || needs.has(key)) continue;
 		questions++;
 		const at = Date.parse(i.question?.at ?? p?.at), who = i.question?.author ?? p?.by ?? null;
+		const hold = tree.get(i.id)?.cause?.hold ?? null;
+		const type = p ? "proposal" : ask || (question && (!hold || hold === "question")) ? "question" : "blocked";
+		const head = type === "proposal" ? `Review changes to ${count(p.files.length, "restricted file")}` : ask?.decision ?? (type === "question" ? question : HOLD_HEAD[hold] ?? "Needs your reply");
+		const why = type === "proposal" ? p.files.join(" and ") : type === "question" ? (ask ? i.why ?? said ?? "The agent timed out waiting for an answer." : said ?? i.why) : i.why ?? question;
 		needs.add(key, 0, id, p ? NEED.proposal : NEED.question, dir, name, { id: i.id, title: i.title }, ask?.decision ?? question ?? (p ? `proposes a change to ${p.files.join(", ")}` : i.why ?? "no question asked"), at,
-			{ meta: [name, who, ago(now, at) && `${p && !question ? "proposed" : "asked"} ${ago(now, at)}`].filter(Boolean).join(" · "), author: who, body: question });
+			{ meta: [name, who, ago(now, at) && `${p && !question ? "proposed" : "asked"} ${ago(now, at)}`].filter(Boolean).join(" · "), author: who, body: question,
+				type, head, why, context: contextOf(i.id) });
 		targets[id] = { ...targetBase(repo, i.id, null), ...(mirror ? { plan: mirror } : {}),
-			asked: null, alert: null, reason: null, clear: null, question, ask, said, from, ...(p ? { proposal: proposalOf(p, i.id, now, home) } : {}),
+			asked: null, alert: null, reason: null, clear: null, question, ask, said, from, asks: asksOf(question, ask, i.why), ...(p ? { proposal: proposalOf(p, i.id, now, home) } : {}),
 			detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 				facts: [["Project", [{ t: name }]], ...(mirror ? [["Ticket", [{ t: mirror, s: "mono" }]]] : []), ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 					...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
@@ -93,9 +115,11 @@ export function repoNeeds(f, ctx, needs) {
 	for (const r of f.active) if (r.alert === "stuck") {
 		const at = Date.parse(r.reported?.activity ?? ""), since = Number.isFinite(at) ? at : r.start;
 		needs.add(`run ${r.runId}`, 2, `run ${r.runId}`, NEED.alert, dir, name, { id: r.id, title: r.title }, ALERT_WHY.stuck, since,
-			{ meta: [name, r.role, ago(now, since) && `waiting ${ago(now, since, { bare: true })}`].filter(Boolean).join(" · "), author: [r.id, r.role].filter(Boolean).join(" ") });
+			{ meta: [name, r.role, ago(now, since) && `waiting ${ago(now, since, { bare: true })}`].filter(Boolean).join(" · "), author: [r.id, r.role].filter(Boolean).join(" "),
+				head: "Its session looks stuck", why: ALERT_WHY.stuck, context: contextOf(r.id) });
 	}
-	for (const r of s.pending) needs.add(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, dir, name, { id: r.id, title: r.title }, r.reason ?? r.lockPending ?? r.state, r.start, { meta: [name, r.role].filter(Boolean).join(" · ") });
+	for (const r of s.pending) needs.add(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, dir, name, { id: r.id, title: r.title }, r.reason ?? r.lockPending ?? r.state, r.start,
+		{ meta: [name, r.role].filter(Boolean).join(" · "), head: "Its run couldn't be settled", why: r.reason ?? r.lockPending ?? r.state, context: contextOf(r.id) });
 	return questions;
 }
 
@@ -104,13 +128,18 @@ export const needKinds = (counted) => {
 	const byKind = Object.groupBy(counted, (n) => n.kind);
 	return Object.values(NEED).map(([kind]) => kind).filter((k) => byKind[k]).map((k) => `${byKind[k].length} ${NEED_PLURAL[k][byKind[k].length === 1 ? 0 : 1]}`);
 };
-// A scope's Needs you page head (from its counted entries): meta ("N items · oldest Xm", "Nothing needs you") and its
+// A scope's Needs you page head (from its counted entries): meta ("N items · oldest Xm", "Nothing needs you"), its
 // filters ({ id: all | questions | proposals | approvals, label, count }), each counting the rows it shows by the same
-// rule as the tab and the rail (All every counted row; a blocked run shows under All alone).
+// rule as the tab and the rail (All every counted row; a blocked run shows under All alone), and as the Project block
+// lists them: order (the row ids, oldest first; one with no known time last) and types ({ id: all | question | proposal
+// | blocked, label, count }, by each row's type).
 export function inboxOf(list, now) {
 	const oldest = Math.min(...list.map((n) => n.at).filter(Number.isFinite));
+	const when = (n) => (Number.isFinite(n.at) ? n.at : Infinity);
 	return { meta: list.length ? `${count(list.length, "item")}${Number.isFinite(oldest) ? ` · oldest ${ago(now, oldest, { bare: true })}` : ""}` : "Nothing needs you",
-		filters: INBOX_FILTERS.map(([id, label]) => ({ id, label, count: id === "all" ? list.length : list.filter((n) => n.row.item.filter === id).length })) };
+		filters: INBOX_FILTERS.map(([id, label]) => ({ id, label, count: id === "all" ? list.length : list.filter((n) => n.row.item.filter === id).length })),
+		order: list.toSorted((a, b) => when(a) - when(b)).map((n) => n.row.id),
+		types: TYPES.map(([id, label]) => ({ id, label, count: id === "all" ? list.length : list.filter((n) => n.row.item.type === id).length })) };
 }
 
 // A pending proposal (roundhouse waiting's, src/issues/reply.js) as the inbox draws it: { files, branch, by, when, commit, digest, path,
@@ -158,21 +187,22 @@ export function inboxAnswer(t, item) {
 // The Needs you inbox as the dashboard's inbox draws it (tern/ui/dashboard/needs.luau), towerView's shellNeeds: inbox (each
 // scope's inboxOf, "all" and each listed dir), rows (the Needs you rows in their order, grouped by project: { id, dir,
 // project (its scope label), disabled (why nothing acts on an unknown row, else absent), item (its inbox entry: kind,
-// filter, icon, tone, label, detail, value, issue, meta, author, body) }) and targets (by row id, what its item shows and
-// acts on: { issue, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask, proposal (proposalOf's,
-// each file's diff text with it), plan, unblock, inbox (its answer controls, inboxAnswer's), detail: { head, meta, facts } }).
+// filter, icon, tone, label, detail, value, issue, meta, author, body, type, head, why, context) }) and targets (by row id,
+// what its item shows and acts on: { issue, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask,
+// asks, proposal (proposalOf's, each file's diff text with it), plan, unblock, inbox (its answer controls, inboxAnswer's),
+// detail: { head, meta, facts } }).
 // Each text its first NEED_TEXT characters (ids, paths, the digest, a question's body and a proposal's diffs whole: what an
 // event names, and what's answered or approved); a view over NEED_BYTES of JSON drops rows (and their targets) from the
 // end, counted in more.
 export const NEED_BYTES = 384 * 1024;
 const NEED_TEXT = 2000;
-const NEED_WHOLE = new Set(["id", "dir", "evidence", "path", "digest", "body", "text", "run", "ask"]);
+const NEED_WHOLE = new Set(["id", "dir", "evidence", "path", "digest", "body", "text", "run", "ask", "asks"]);
 const needCap = (v, key) => (typeof v === "string" ? (NEED_WHOLE.has(key) || v.length <= NEED_TEXT ? v : `${v.slice(0, NEED_TEXT - 1)}…`)
 	: Array.isArray(v) ? v.map((x) => needCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, needCap(x, k)])) : v ?? null);
 export function shellNeedsOf(inbox, needList, targets, label) {
-	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask, proposal, plan, unblock, inbox: answer, detail }) => ({
+	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask, asks, proposal, plan, unblock, inbox: answer, detail }) => ({
 		issue: id, pane, hasEvidence, evidence, input: input ?? null, asked: asked ?? null, alert: alert ?? null, reason: reason ?? null, clear: clear ?? null, from: from ?? null, said: said ?? null,
-		ask: ask ?? null, proposal: proposal ?? null, plan: plan ?? null, unblock: unblock ?? null, inbox: answer ?? null, detail: detail ? { head: detail.head, meta: detail.meta, facts: detail.facts } : null });
+		ask: ask ?? null, asks: asks ?? null, proposal: proposal ?? null, plan: plan ?? null, unblock: unblock ?? null, inbox: answer ?? null, detail: detail ? { head: detail.head, meta: detail.meta, facts: detail.facts } : null });
 	const rows = needList.map(({ id, dir, disabled, item }) => ({ id, dir, project: label(dir), ...(disabled ? { disabled } : {}), item }));
 	const out = needCap({ inbox, rows, targets: Object.fromEntries(rows.filter((r) => targets[r.id]).map((r) => [r.id, target(targets[r.id])])), more: 0 });
 	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));

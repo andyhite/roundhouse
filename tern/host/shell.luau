@@ -53,10 +53,9 @@ local ops: { [string]: any } = {} -- "remove <dir>", "move <dir>": { error }
 -- The Settings page read: { page, seq, busy, error, lead, disabled, sections (config view's, argv kept), warn, saving, runs }
 local prefs: any = nil
 -- The Needs you answers, in the shape selection.luau's send, decide and agent take a block's state: data (the latest
--- answer), drafts (what a request names), askAt (the question a waiting agent's answer was typed on), sending, failed and
--- hidden (a sent row, by the poll it went before), and after (an outcome is in: every block draws it at once); nothing
--- selected, on no page, so nothing moves a selection.
-local inbox: any = { data = nil, drafts = {}, picks = {}, askAt = {}, sending = {}, failed = {}, hidden = {}, sel = nil,
+-- answer), drafts (what a request names), sending, failed and hidden (a sent row, by the poll it went before), and after
+-- (an outcome is in: every block draws it at once); nothing selected, on no page, so nothing moves a selection.
+local inbox: any = { data = nil, drafts = {}, picks = {}, sending = {}, failed = {}, hidden = {}, sel = nil,
 	after = function()
 		Watcher.shellBeat()
 	end }
@@ -225,12 +224,12 @@ end
 -- ── the Needs you inbox's answers (need) ────────────────────────────────────────────────────────────────────────────
 
 -- Why the need request req can't run on the answer the block holds now, else nil: its row listed with what it asks for
--- (a reply to a question or a waiting agent still asking the question it was typed on; a proposal still the patch shown;
--- an agent offered), and the same row's answer not already on its way.
+-- (a reply where the item takes one, typed on the question it still asks: req.ask is the target's asks it was typed
+-- against; a proposal still the patch shown; an agent offered), and the same row's answer not already on its way. A
+-- row a session holds (an alert, a blocked run) takes no reply: a live question is its session's, never a request.
 local function needRefusal(req: any): string?
 	local t = if type(req.id) == "string" then inbox.data.targets[req.id] else nil
 	local op, text = req.op, if type(req.text) == "string" then req.text else ""
-	local run = type(req.id) == "string" and string.sub(req.id, 1, 4) == "run "
 	if not (t and inbox.data.ids[req.id]) then
 		return "That item is no longer listed"
 	elseif inbox.sending[req.id] then
@@ -240,15 +239,13 @@ local function needRefusal(req: any): string?
 	elseif (op == "reply" or op == "reject") and (Base.trim(text) == "" or #text > REPLY) then
 		return if Base.trim(text) == "" then "Type it first" else "That's too long to send"
 	elseif op == "reply" then
-		local i = t.input
-		if run then
-			return if type(i) == "table" and i.kind == "ask" and i.ask == req.ask then nil else "Its agent isn't asking that question now: nothing was sent"
-		end
 		local offered = t.inbox and t.ask ~= nil
 		for _, b in (if t.inbox then t.inbox.buttons else {}) do
 			offered = offered or b.act == "send"
 		end
-		return if offered then nil else "That item takes no reply"
+		return if not offered then "That item takes no reply"
+			elseif type(t.asks) == "string" and req.ask ~= t.asks then "What it asks changed since you typed: read it again, then send"
+			else nil
 	elseif op == "approve" or op == "reject" then
 		local p = t.proposal
 		if not p then
@@ -276,7 +273,6 @@ local function needAction(state: any, cx: BlockCx, req: any)
 	inbox.failed[key] = nil
 	if op == "reply" or op == "reject" then
 		inbox.drafts[key] = req.text
-		inbox.askAt[key] = req.ask
 	end
 	if op == "reply" then
 		Selection.send(inbox, cx, key)
@@ -288,7 +284,7 @@ local function needAction(state: any, cx: BlockCx, req: any)
 		inbox.sel = nil
 	end
 	if not inbox.sending[key] then
-		inbox.drafts[key], inbox.askAt[key] = nil, nil -- sent, or nothing ran: what it named isn't kept
+		inbox.drafts[key] = nil -- sent, or nothing ran: what it named isn't kept
 	end
 end
 

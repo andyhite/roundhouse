@@ -53,9 +53,12 @@ local function beat(force: boolean)
 	end
 end
 -- The block's own state changed (a control started or ended, an answer went out, a form's outcome is in): every block
--- draws its model again.
+-- draws its model again, the Project blocks too (they show a Needs you answer's outcome).
 function Watcher.shellBeat()
 	for cx in blocks do
+		cx:render()
+	end
+	for cx in Base.projectBlocks do
 		cx:render()
 	end
 end

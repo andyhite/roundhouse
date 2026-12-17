@@ -293,3 +293,44 @@ test("issue activity follows each attempt's own check and pull request, per kata
 		expect(words(await tower(a.dir), a)).toMatchObject({ w1: "Implementing", m1: "Merging", z1: "Implementing", pa: "Unknown" });
 	} finally { endLive(live); }
 });
+
+// The Project block's Queue is the loop's own schedule: its picks in pick order with what each session will do, the work in
+// flight with how long, and what it holds back and why, a temporary clash apart from kata's blockers.
+test("the queue: picks in the loop's order with their next role, work in flight with its elapsed time, and held-back issues by cause", () => {
+	const now = NOW, M = 60_000;
+	const k = (id, m, more = {}) => kataIssue(id, { title: `T ${id}`, metadata: { "intake.done": "done", ...m }, ...more });
+	const open = [
+		k("imp", { "work.status": "ready" }), k("rev", { "work.status": "rejected", "work.status_reason": "review" }),
+		k("fix", { "work.status": "rejected", "work.status_reason": "verification" }), k("old", { "work.status": "rejected" }),
+		k("eva", { "work.status": "review" }), k("clash", { "work.status": "ready" }),
+		k("bld", { "work.status": "building" }, { owner: "generator" }), k("chk", { "work.status": "reviewing" }, { owner: "evaluator" }),
+		k("blk", { "work.status": "ready" }, { blocked_by: [{ short_id: "imp", status: "open" }, { short_id: "rev", status: "open" }] }),
+		k("later", { "work.status": "ready" }), k("new", {}), k("you", { "work.status": "ready", "work.attention": "needs-human" }),
+	];
+	const queue = { ready: [["imp", "generator"], ["rev", "generator"], ["fix", "generator"], ["old", "generator"], ["eva", "evaluator"], ["clash", "generator"]].map(([id, role]) => ({ id, role })),
+		notReady: [{ id: "blk", why: "blocked by imp, rev" }, { id: "later", why: "scheduled for 2027-01-04" }, { id: "new", why: "waits for intake" }, { id: "you", why: "waiting on you" }] };
+	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [],
+		active: [{ runId: "r1", id: "chk", role: "evaluator", title: "T chk", state: "running", start: now - 9 * M }, { runId: "r2", id: "bld", role: "generator", title: "T bld", state: "running", start: now - 4 * M }],
+		waits: [{ id: "clash", title: "T clash", with: "bld", withTitle: "T bld", why: "both change src/a.js" }] };
+	const repo = (over) => ({ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], status, issues: issueTree(open, [], queue, now, 3), ...over });
+	const qOf = (v) => {
+		const s = v.shellIssues[issuesKey("/r/alpha")], id = (at) => s.rows[at - 1].issue;
+		return { next: s.queue.next.map((x) => [x.rank, id(x.at), x.role]), flight: s.queue.flight.map((x) => [id(x.at), s.rows[x.at - 1].activity.label, x.since]),
+			held: s.queue.held.map((x) => [id(x.at), x.kind, x.why, x.with]) };
+	};
+	const q = qOf(towerView([repo()], now, {}, {}));
+	// the picks keep their absolute ranks; the one a clash holds back leaves Up next (its rank 6 is no gap a search makes)
+	expect(q.next).toEqual([[1, "imp", "Implement"], [2, "rev", "Revise"], [3, "fix", "Fix"], [4, "old", "Rework"], [5, "eva", "Review"]]);
+	expect(q.flight).toEqual([["chk", "Reviewing", "9m"], ["bld", "Implementing", "4m"]]);
+	expect(q.held).toEqual([
+		["clash", "collision", "May change the same files as “T bld” (both change src/a.js). The loop checks again when that session finishes.", ["bld"]],
+		["blk", "blocker", "Waiting for 2 issues: T imp and T rev.", ["imp", "rev"]],
+		["later", "schedule", "Scheduled for 2027-01-04.", []], ["new", "intake", "Waiting for intake to admit it.", []], ["you", "you", "Waiting on your answer under Needs you.", []]]);
+	// a stopped loop: the same picks (what it would take when started), nothing in flight, no clash from a loop that isn't running
+	const stopped = qOf(towerView([repo({ status: { running: false, slots: null, main: {}, pending: [], active: [], recent: [] } })], now, {}, {}));
+	expect(stopped.next.map(([n, id]) => [n, id])).toEqual([[1, "imp"], [2, "rev"], [3, "fix"], [4, "old"], [5, "eva"], [6, "clash"]]);
+	expect([stopped.flight, stopped.held.map(([id, kind]) => [id, kind])[0]]).toEqual([[], ["blk", "blocker"]]);
+	// a stale read knows no clash and no start: nothing moves on it
+	const stale = qOf(towerView([repo({ status: null, last: { at: now - M, status }, error: "status timed out" })], now, {}, {}));
+	expect([stale.next.length, stale.flight]).toEqual([6, []]);
+});

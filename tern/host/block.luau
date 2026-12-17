@@ -12,10 +12,10 @@ local blocks = Base.blocks
 tern.block.define("loops", {
 	init = function(cx, args, saved)
 		-- data and error: the watcher's latest answer until the next. The rest is what the services keep per block: drafts,
-		-- picks, askAt, sending, failed and hidden (the Needs you answers), running and ctlFailed (a loop's control in
+		-- picks, sending, failed and hidden (the Needs you answers), running and ctlFailed (a loop's control in
 		-- flight, its failure), starts (Start requests), liveSlots (a running loop's Slots field), setups, syncing and
 		-- syncFailed (a project's Set up and Sync now), and all (the last all-action's failures, nil with none).
-		local state = { drafts = {}, picks = {}, askAt = {}, hidden = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, starts = {}, liveSlots = {}, setups = {}, syncing = {}, syncFailed = {}, data = Base.latest.data, error = Base.latest.error }
+		local state = { drafts = {}, picks = {}, hidden = {}, sending = {}, failed = {}, running = {}, ctlFailed = {}, starts = {}, liveSlots = {}, setups = {}, syncing = {}, syncFailed = {}, data = Base.latest.data, error = Base.latest.error }
 		blocks[cx] = state
 		Dashboard.dashInit(state, cx, args, saved)
 		Watcher.pollNow() -- fresh data at once, not up to BACKSTOP_MS later

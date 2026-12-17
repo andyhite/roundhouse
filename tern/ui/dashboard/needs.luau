@@ -15,13 +15,14 @@
 -- session has a tab, Evidence, Open issue; Unblock with agent and, from two, Walk me through all N, or Plan with agent),
 -- what was asked (plain text: an agent's or a comment's words are untrusted) or why nothing was, what roundhouse said
 -- after it, then its answer: a structured question's options (its consequence under each, the recommended one marked, its
--- why and context) with Something else…, a reply field (multiline; a waiting agent's is bound to the question showing when
--- its first character was typed, and a different question since disables Reply, saying so), a proposal's files, branch,
--- author and patch, what its preview leaves out (Open stored proposal for a cut one), one card per file with its diff,
--- and a reason field (Reject's). Approve and Reject ask in place first (Esc or Cancel closes it, sending nothing); a strip
--- whose proposal changed closes by itself, saying so. An approval, alert, waiting agent or blocked run shows its alert,
--- what to do in its tab, the steps that clear it and its facts. Under the answer: the error of a failed one (its draft
--- kept: Reply again retries), busy while it runs.
+-- why and context) with Something else…, a reply field (multiline; bound to what the item asked when its first character
+-- was typed: the target's asks, which the reply carries, and a question changed since disables Reply, saying so, the
+-- draft kept), a proposal's files, branch, author and patch, what its preview leaves out (Open stored proposal for a cut
+-- one), one card per file with its diff, and a reason field (Reject's). Approve and Reject ask in place first (Esc or
+-- Cancel closes it, sending nothing); a strip whose proposal changed closes by itself, saying so. An alert or blocked
+-- run (a session the loop's watch finds stuck, a run it couldn't settle) shows its alert, what to do in its tab, the
+-- steps that clear it and its facts, and takes no reply: a live question is its session's, never a Needs you item. Under
+-- the answer: the error of a failed one (its draft kept: Reply again retries), busy while it runs.
 -- Drafts are each row's own (by row id, which names its project: one issue id in two projects is two drafts), kept while
 -- the dashboard is mounted whatever polling brings, never written back into a field that's being typed in (the kit writes a
 -- field only when its text differs from what was last typed), and dropped once its answer went. A press does nothing
@@ -36,7 +37,7 @@ local encode = require("json").encode
 local Needs = {}
 
 local uis: { [string]: any } = {} -- by scope: { sel (a row id), open (the item shown, narrow), filter, share }
-local drafts: { [string]: any } = {} -- by row id: { text, ask (a waiting agent's question it's bound to), pick (an option) }
+local drafts: { [string]: any } = {} -- by row id: { text, ask (the target's asks it was typed against), pick (an option) }
 local confirms: { [string]: any } = {} -- by row id: an open Approve or Reject strip: { op, digest }
 local notes: { [string]: string } = {} -- by row id: why a strip closed by itself, until the next press there
 local sending: { [string]: number } = {} -- by row id: the model rev a request was sent on, until a newer model says
@@ -416,7 +417,6 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 	local failed = if type(w) == "table" and type(w.error) == "string" and not busy then w.error else nil
 	local p, q, answer = t.proposal, t.ask, t.inbox
 	local i = if type(t.input) == "table" then t.input else nil
-	local run = string.sub(id, 1, 4) == "run "
 
 	-- a strip whose proposal changed since it was asked closes by itself
 	local cf = confirms[id]
@@ -457,10 +457,7 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 	end
 
 	-- what was asked, and what roundhouse said after it
-	if run and i and i.kind == "ask" then
-		local said = type(t.asked) == "string" and string.find(t.asked, "%S") ~= nil
-		kit.el(sheet, "asked", "div", { class = if said then "rhi-text" else "rhs-more", text = if said then t.asked else "It said nothing before waiting: its tab has the whole conversation." })
-	elseif type(it.body) == "string" then
+	if type(it.body) == "string" then
 		local msg = kit.el(sheet, "message", "div", { class = "rhi-comment" })
 		kit.el(msg, "who", "div", { class = "rhs-sub", text = t.from or it.author or "" })
 		kit.el(msg, "body", "div", { class = "rhi-text", text = it.body })
@@ -471,7 +468,7 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 		kit.el(sheet, "said", "div", { class = "rhs-more rhi-text", text = t.said })
 	end
 
-	-- an approval, alert, waiting agent or blocked run: what holds it and how to clear it
+	-- an approval, alert or blocked run: what holds it and how to clear it
 	if type(t.alert) == "string" then
 		kit.el(sheet, "alert", "div", { class = "rhd-banner", role = "alert", ["data-tone"] = "warning", text = `{t.issue} {t.alert}` })
 	end
@@ -498,7 +495,8 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 	local function setDraft(ui: PaneUI, text: string, pickN: number?, caret: number?)
 		local was = drafts[id] or { text = "" }
 		local blank = trim(was.text) == "" and was.pick == nil
-		drafts[id] = { text = text, pick = pickN, ask = if run and trim(text) ~= "" then was.ask or (i and i.ask) else nil, caret = caret }
+		-- bound to what it asks when a draft begins, and kept bound while it lasts
+		drafts[id] = { text = text, pick = pickN, ask = if blank then t.asks else was.ask, caret = caret }
 		if blank ~= (trim(text) == "" and pickN == nil) or pickN ~= was.pick then
 			c.render(ui) -- only when Reply's state changes: a render per keystroke would fight an IME
 		end
@@ -583,15 +581,14 @@ function Needs.item(parent: any, r: any, t: any, c: any, send: (ui: PaneUI, key:
 	-- the reply or reason field, and the answer's buttons
 	if answer and (answer.placeholder or q or #answer.buttons > 0) then
 		local box = kit.el(sheet, "answer", "section", { class = "rhi-compose", ["aria-label"] = `Answer {t.issue}` })
-		local off = if run and d.ask and i and d.ask ~= i.ask then "Its agent asks something else now: clear the draft to answer that"
-			elseif run and not (i and i.kind == "ask") then "Its agent isn't asking a question now"
+		local off = if type(t.asks) == "string" and d.ask ~= nil and d.ask ~= t.asks then "What it asks changed since you typed: read it again. Your draft is kept; clear it to answer what it asks now"
 			else nil
 		local replyText = if trim(d.text) ~= "" then d.text elseif q and d.pick and q.options[d.pick] then q.options[d.pick].answer else ""
 		local function reply(ui: PaneUI, key: string)
 			if busy or off or trim(replyText) == "" then
 				return
 			end
-			send(ui, key, "reply", id, { text = replyText, ask = if run then d.ask or (i and i.ask) else nil })
+			send(ui, key, "reply", id, { text = replyText, ask = d.ask or t.asks })
 			c.render(ui)
 		end
 		local function ask(ui: PaneUI, op: string)

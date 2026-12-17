@@ -1,11 +1,11 @@
 --!strict
--- The Project block's inspector: one issue or parent, the same wherever it was selected (the Tree, the List, the Board),
--- drawn with tern.kit into the browser's sheet (browser.luau). Its head stays while its sections change: Back (shown
--- narrow, where the inspector takes the collection's place), the parent's title (a press inspects the parent) and the
--- qualified id, the title, the ticket status · what happens now or what needs you · the priority, and the Issue,
--- Comments and History tabs (←/→ move between them), each with a muted count once read. It reads nothing and runs
--- nothing: it draws the browser's row and the host half's detail (`roundhouse issue <id> --json`, bounded by
--- tern/host/dashboard.luau) and sends data the host half checks:
+-- The Project block's inspector: one issue or parent, the same wherever it was selected (the Tree, the List, the Board,
+-- the Queue, Needs you), drawn with tern.kit into the caller's sheet (browser.luau, queue.luau, requests.luau). Its head
+-- stays while its sections change: Back (shown narrow, where the inspector takes the collection's place; it names that
+-- collection), the parent's title (a press inspects the parent) and the qualified id, the title, the ticket status · what
+-- happens now or what needs you · the priority, and the Issue, Comments and History tabs (←/→ move between them), each
+-- with a muted count once read. It reads nothing and runs nothing: it draws the caller's row and the host half's detail
+-- (`roundhouse issue <id> --json`, bounded by tern/host/dashboard.luau) and sends data the host half checks:
 -- - issue-retry "<dir>\n<id>": Retry on a failed read;
 -- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵ in the field);
 -- - reply "<dir>\n<id>\n<seq>\n<c:handle>\n<text>": Post reply, answering the comment its Reply chose (kata's own
@@ -16,20 +16,23 @@
 --   the issue's status: a comment never releases a hold, and the field says so while the issue waits on a person;
 -- - the label, labels and issue-act events of the labels, attachments and actions it shares with the dashboard's sheet
 --   (issue-sheet.luau's Sheet.labels, Sheet.files and Sheet.foot).
--- Issue: (the place R4c's intervention takes, above the description), the description, the acceptance criteria (Passed,
--- Needs work, Not yet reviewed, or how a closed one was closed), the children that are work with closed/total, Blocked
--- by and Blocks (a related issue the list has is a press away: it is selected and inspected), labels, attachments and
--- actions. Comments: oldest first, each its author, time and text, a reply the comment it answers quoted above it, Reply
--- on each, then the field. History: the attempts newest first, the newest open and the rest folded, each its role's
--- work (Implementation, Revision, Fix, Rebase, Review), outcome, duration and cost, and opened its model, why it was
--- sent back, handoff, blocker, what it verified (criteria it passed or failed, evidence), commit, branch, worktree, run
--- and the loop's diagnostics. Unknown is never drawn as zero: a cost or model not recorded says so, and so does a
--- checkout whose session records can't be read.
+-- Issue: first what it asks of you, if anything (decide.luau's panel: Reply and unblock, a timed-out question's answer,
+-- a proposal's review; the same whichever collection selected it), then where the loop has it (its place in the queue and
+-- what the session will do, or why it's held back, with the issue it shares files with a press away), the description,
+-- the acceptance criteria (Passed, Needs work, Not yet reviewed, or how a closed one was closed), the children that are
+-- work with closed/total, Blocked by and Blocks (a related issue the list has is a press away: it is inspected), labels,
+-- attachments and actions. Comments: oldest first, each its author, time and text, a reply the comment it answers quoted
+-- above it, Reply on each, then the field. History: the attempts newest first, the newest open and the rest folded, each
+-- its role's work (Implementation, Revision, Fix, Rebase, Review), outcome, duration and cost, and opened its model, why
+-- it was sent back, handoff, blocker, what it verified (criteria it passed or failed, evidence), commit, branch,
+-- worktree, run and the loop's diagnostics. Unknown is never drawn as zero: a cost or model not recorded says so, and so
+-- does a checkout whose session records can't be read.
 -- What it keeps is this pane's, by project and issue: the section shown (per project), each issue's draft (text, caret
 -- and reply target) and which attempts are open; a reload brings back the section and drafts (Inspector.saved).
 -- Issue text (body, comments, handoffs) is kata's and the agents', untrusted: plain wrapped text, never anything that runs.
 local kit = tern.kit
 local Sheet = require("issue-sheet")
+local Decide = require("decide")
 
 local Inspector = {}
 
@@ -110,9 +113,13 @@ local function heading(parent: any, key: string, label: string, count: string?)
 	end
 end
 
--- s: { dir, row (the browser's), ref (its qualified id), up ({ id, title } of its parent in the list, or nil), state
--- (Browser.state's), detail (the host half's, or nil before its first answer), session, listed (id -> whether the list
--- has it), go (ui, id), back (ui), send (ui, key, ev, value), render (ui) }. Returns the inspector's node.
+-- s: { dir, row (the issues view's, or one the caller made for an issue it doesn't list), ref (its qualified id), up
+-- ({ id, title } of its parent in the list, or nil), state (Browser.state's), detail (the host half's, or nil before its
+-- first answer), session, listed (id -> whether the list has it), go (ui, id), back (ui), from (the collection Back returns
+-- to: Issues when nil), need (decide.luau's need for this issue, or nil), queue (its place: { rank, role } while it's a
+-- pick, { held = { kind, why, with } } while it's held back, else nil), stopped (the loop is stopped), title (id -> a
+-- listed issue's title), dialogKey (where the caller draws Decide.dialog), send (ui, key, ev, value), needSend (ui, key,
+-- op, id, extra), render (ui) }. Returns the inspector's node.
 function Inspector.draw(parent: any, s: any): any
 	local r, d = s.row, s.detail
 	local id = r.issue
@@ -131,11 +138,11 @@ function Inspector.draw(parent: any, s: any): any
 	-- the head: Back, the parent and the id, the title, the status line, the tabs
 	local head = kit.el(box, "head", "div", { class = "rhq-head" })
 	local nav = kit.el(head, "nav", "div", { class = "rhq-nav" })
-	kit.button(nav, "back", { class = "rhd-button rhp-back", title = "Back to the issues (Esc)", on = {
+	kit.button(nav, "back", { class = "rhd-button rhp-back", title = `Back to {s.from or "Issues"} (Esc)`, on = {
 		click = function(ui: PaneUI, _ev: PaneEvent)
 			s.back(ui)
 		end,
-	} }, "back", "Issues")
+	} }, "back", s.from or "Issues")
 	if s.up then
 		kit.button(nav, "up", { class = "rhq-crumb", title = `Inspect {s.up.title}`, disabled = not s.listed(s.up.id), on = {
 			click = function(ui: PaneUI, _ev: PaneEvent)
@@ -198,6 +205,30 @@ function Inspector.draw(parent: any, s: any): any
 	end
 
 	local pane = kit.el(box, tab, "div", { class = "rhq-pane", role = "tabpanel", ["aria-label"] = tab })
+	if tab == "issue" then
+		-- what it asks of you, then where the loop has it: drawn before its detail is read
+		if s.need then
+			Decide.panel(pane, s.need, { render = s.render, send = s.needSend, dialogKey = s.dialogKey, history = function(ui: PaneUI)
+				tabs[s.dir] = "history"
+				s.render(ui)
+				ui.focus(`{strip.key}/history`)
+			end })
+		end
+		local qn = s.queue
+		if qn then
+			local note = kit.el(pane, "queue", "div", { class = "rhq-note", role = "note" })
+			kit.el(note, "sym", "span", { class = "rhp-sym", icon = if qn.held then (if qn.held.kind == "collision" then "file-code" else "lock") else "sliders", ["aria-hidden"] = "true" })
+			local t = kit.el(note, "t", "div", { class = "rhq-note-text" })
+			if qn.held then
+				kit.el(t, "title", "div", { class = "rhq-note-title", text = "Held back" })
+				kit.el(t, "why", "div", { class = "rhq-quiet", text = text(qn.held.why) })
+			else
+				kit.el(t, "title", "div", { class = "rhq-note-title", text = `#{qn.rank} in queue · {qn.role}` })
+				kit.el(t, "why", "div", { class = "rhq-quiet", text = (if qn.rank == 1 then "Next when the loop picks up work." else `{qn.rank - 1} issue{if qn.rank == 2 then "" else "s"} go first.`)
+					.. (if s.stopped then " The loop is stopped: it starts here once it runs." else "") })
+			end
+		end
+	end
 	if d and d.error then
 		local err = kit.el(pane, "error", "div", { class = "rhd-banner", role = "status", ["data-tone"] = "error" })
 		kit.el(err, "why", "span", { class = "rhd-banner-text", text = d.error })
@@ -208,7 +239,7 @@ function Inspector.draw(parent: any, s: any): any
 		} }, nil, "Retry")
 		return box
 	elseif not v then
-		kit.el(pane, "loading", "div", { class = "rhs-more", role = "status", text = `Reading {s.ref}…` })
+		kit.el(pane, "loading", "div", { class = "rhs-more", role = "status", text = if s.listed(id) then `Reading {s.ref}…` else `{s.ref} isn't in this project's issue list now.` })
 		return box
 	end
 
@@ -229,7 +260,15 @@ function Inspector.draw(parent: any, s: any): any
 	end
 
 	if tab == "issue" then
-		-- R4c's intervention (a hold's decision) goes here, above the description: nothing is drawn for it yet
+		-- the session a collision waits for, a press away
+		local held = s.queue and s.queue.held
+		if held and held.kind == "collision" and type(held.with) == "table" and #held.with > 0 then
+			local sec = kit.el(pane, "shares", "section", { class = "rhq-section" })
+			heading(sec, "h", "Shares files with")
+			for i, other in held.with do
+				rel(sec, `{i}`, { id = other, title = s.title(other) }, "In flight")
+			end
+		end
 		local desc = kit.el(pane, "desc", "section", { class = "rhq-section" })
 		heading(desc, "h", "Description")
 		if text(v.body) ~= "" then

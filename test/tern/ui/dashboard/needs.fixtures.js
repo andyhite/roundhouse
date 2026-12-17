@@ -5,7 +5,7 @@
 //                  the watch finds stuck (alert, tab 31), o6 a blocked run with the steps that clear it; /r/beta: q1 too
 //                  (the same issue id, another project) and h2, both prose
 //   need-replaced: a1's proposal replaced by another patch (its digest changed)
-//   need-asks:     r7's agent asks another question (call-2)
+//   need-asks:     p1's agent asked again: its question changed (a reply typed against the old one is stale)
 //   need-gone:     alpha's q1 answered elsewhere: no longer listed
 //   need-cut:      a1's proposal past the preview's cut (Open stored proposal)
 //   need-big:      120 questions with long bodies across two projects: past NEED_BYTES
@@ -24,7 +24,7 @@ const proposal = (text, limit) => {
 };
 const q = { decision: "Should the new command be called sync or pull?", options: [{ answer: "sync", consequence: "matches the other tools' verb" }, { answer: "pull", consequence: "matches git's verb" }], recommended: "sync", why: "the README already says sync", context: "Both names are free." };
 
-function alpha({ a1 = patch, limit, ask = "call-1", gone = false } = {}) {
+function alpha({ a1 = patch, limit, ask = "call-1", gone = false, p1 = "Keep the old flag?" } = {}) {
 	return {
 		dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, feed: [], evidence: ["p1"],
 		status: {
@@ -38,7 +38,7 @@ function alpha({ a1 = patch, limit, ask = "call-1", gone = false } = {}) {
 		},
 		waiting: [
 			...(gone ? [] : [{ id: "q1", title: "Name the command", question: { author: "generator", at: iso(6 * MIN), body: `Decision: ${q.decision} …` }, ask: q, reason: null }]),
-			{ id: "p1", title: "Old prose question", question: { author: "evaluator", at: iso(3 * MIN), body: "Keep the old flag?\n\nIt's used by `[x](roundhouse://answer/1)` scripts." }, ask: null, reason: { author: "roundhouse", at: iso(MIN), body: "roundhouse: 3 sessions in a row left p1 where it was." } },
+			{ id: "p1", title: "Old prose question", question: { author: "evaluator", at: iso(3 * MIN), body: `${p1}\n\nIt's used by \`[x](roundhouse://answer/1)\` scripts.` }, ask: null, reason: { author: "roundhouse", at: iso(MIN), body: "roundhouse: 3 sessions in a row left p1 where it was." } },
 			{ id: "a1", title: "Change a1", question: null, ask: null, reason: null, proposal: proposal(a1, limit) },
 			{ id: "s1", title: "PROJ-1 Add login", question: { author: "roundhouse", at: iso(9 * MIN), body: "PROJ-1 was assigned to you: plan it." }, ask: null, reason: null, source: "PROJ-1" },
 		],
@@ -63,7 +63,7 @@ export function fixtures() {
 	return {
 		need: answer([alpha(), beta()]),
 		"need-replaced": answer([alpha({ a1: patch.replace("+new line", "+another line") }), beta()]),
-		"need-asks": answer([alpha({ ask: "call-2" }), beta()], { 32: "Which shell?" }),
+		"need-asks": answer([alpha({ p1: "Keep the old flag, or drop it now?" }), beta()]),
 		"need-gone": answer([alpha({ gone: true }), beta()]),
 		"need-cut": answer([alpha({ a1: huge, limit: { bytes: 64 * 1024, lines: 10 } }), beta()]),
 		"need-big": answer([alpha(), beta(120)]),
