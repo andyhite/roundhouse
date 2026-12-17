@@ -1,18 +1,17 @@
 --!strict
 -- The selection's actions in the command palette and Keyboard settings. The dashboard's: the block's UI tells the host which
--- of Show tab, Evidence, Open issue and Retry act on its selection (its `acts` event, into kv `actions`); tern/window/main.luau
--- lists each only while the focused pane is that Roundhouse block and sends the block `palette <id>`, which the host
--- replays as the very send the UI's key or button makes. The sidebar's: its rows' labelled keys, listed only while focus is
--- in that row. FIXTURES `act` is a real towerView answer (palette-actions.fixtures.js); `side` ui/sidebar/sidebar.fixtures.js's.
+-- of Show tab and Retry act on its selection (its `acts` event, into kv `actions`; Show tab is an `open` of an item);
+-- tern/window/main.luau lists each only while the focused pane is that Roundhouse block and sends the block `palette <id>`,
+-- which the host replays as the very send the UI's key or button makes. The cases send `acts` as the UI does. The sidebar's:
+-- its rows' labelled keys, listed only while focus is in that row. FIXTURES `act` is a real towerView answer
+-- (palette-actions.fixtures.js); `side` ui/sidebar/sidebar.fixtures.js's.
 local fake, FIXTURES = ...
 local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.has
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
 local ALPHA = "/r/alpha"
-local IDS = { "show-tab", "open-evidence", "open-issue", "retry" }
-local LABELS = { ["show-tab"] = "Show tab", ["open-evidence"] = "Evidence", ["open-issue"] = "Open issue", retry = "Retry" }
-local SES = "shell/body/page/tab/sessions/body/list/running/"
-local NEEDS = "shell/body/page/inbox/body/list/"
+local IDS = { "show-tab", "retry" }
+local LABELS = { ["show-tab"] = "Show tab", retry = "Retry" }
 
 -- roundhouse's two halves with alpha and beta listed; the block (pane 5, on alpha's Sessions tab) focused and drawn on
 -- its first answer `act`; alpha's agents' tabs (panes 7 and 8) open. The OS opener and `kata ui` answer as they would.
@@ -71,148 +70,78 @@ local function calls(w: any, first: string): number
 	return n
 end
 
-local function textOf(n: any): string
-	local parts = {}
-	local function walk(x: any)
-		if x.text ~= "" then
-			table.insert(parts, x.text)
-		end
-		for _, c in x.children do
-			walk(c)
-		end
+-- The `acts` event as the UI sends it: Show tab acts on session row r2 (when shown), Retry (when retry).
+local function publish(b: any, shown: boolean, retry: boolean)
+	local rev = b.mount.model.rev
+	local acts: any = {}
+	if shown then
+		acts["show-tab"] = { ev = "open", value = `{rev}\nitem\nrun r2` }
 	end
-	walk(n)
-	return table.concat(parts, " ")
-end
-
--- The first node under the mount satisfying want (nil: none).
-local function findNode(m: any, want: (any) -> boolean): any
-	local hit = nil
-	local function walk(n: any)
-		if not hit and want(n) then
-			hit = n
-		end
-		for _, c in n.children do
-			walk(c)
-		end
+	if retry then
+		acts.retry = { ev = "retry", value = `{rev}` }
 	end
-	walk(m.node(""))
-	return hit
+	acts["open-evidence"] = { ev = "evidence", value = "x" } -- not an action the dashboard has now: kept out
+	b.event({ ev = "acts", value = encode(acts) })
 end
 
--- The button whose text is label.
-local function button(m: any, label: string): any
-	return assert(findNode(m, function(n)
-		return n.tag == "button" and textOf(n) == label
-	end), `no button {label}`)
-end
-
--- Selects session row `id` and opens its inspector (↵).
-local function inspect(m: any, id: string)
-	m.click(SES .. id)
-	m.focus(SES .. id)
-	m.press("enter")
-end
-
-case("the palette lists a selection's actions only while its Roundhouse block is focused, each one only while it acts there, under its button's label", function(w)
-	local m, b = scene(w)
-	same(listed(w), {}, "nothing selected")
-	m.click(SES .. "run r2")
-	same(listed(w), { "show-tab" }, "a working session with a tab and no evidence folder")
-	m.click(SES .. "run r1")
-	same(listed(w), { "show-tab", "open-evidence" }, "a waiting agent with a tab and an evidence folder")
+case("the palette lists the actions the focused Roundhouse block's selection says act, only those the dashboard has, under their labels", function(w)
+	local _, b = scene(w)
+	same(listed(w), {}, "nothing published")
+	publish(b, true, false)
+	same(listed(w), { "show-tab" }, "a working session with a tab")
+	publish(b, true, true)
+	same(listed(w), { "show-tab", "retry" }, "and Retry")
 	for _, id in IDS do
 		eq(w.commands[id].title, "Roundhouse: " .. LABELS[id], `{id}'s title`)
 		eq(w.commands[id].keys, nil, `{id} claims no chord of its own`)
 	end
-	inspect(m, "run r1")
-	local evidence = button(m, LABELS["open-evidence"])
-	eq(evidence.attrs.title, "e", "the inspector's Evidence: the command's label, and its key")
-	m.click("shell/body/rail/needs")
-	m.click(NEEDS .. "g %2Fr%2Fbeta/ask %2Fr%2Fbeta#q1")
-	same(listed(w), { "open-issue" }, "a question: no tab, no evidence folder")
+	yes(w.commands["open-evidence"] == nil and w.commands["open-issue"] == nil, "no Evidence or Open issue command: the Project block has them")
+	publish(b, false, false)
+	same(listed(w), {}, "the selection gone")
+	publish(b, true, false)
 	-- focus elsewhere: an unrelated pane, no pane, a Roundhouse block that isn't this one's
 	w.paneInfo[9] = { pane = 9, program = "zsh" }
 	w.focused = 9
 	same(listed(w), {}, "an unrelated pane focused")
-	w.commands["open-issue"].run(w.cx)
-	eq(w.toasts[#w.toasts].text, "Open issue isn't available here", "a command run anyway says so")
-	eq(calls(w, "sh"), 0, "and runs nothing")
+	w.commands["show-tab"].run(w.cx)
+	eq(w.toasts[#w.toasts].text, "Show tab isn't available here", "a command run anyway says so")
 	w.focused = nil
 	same(listed(w), {}, "nothing focused")
-	local c = w.open(6)
+	w.open(6)
 	w.focused = 6
-	c.mount.click("shell/body/rail/overview")
-	same(listed(w), {}, "another block, on the Overview: its own selection's actions")
+	same(listed(w), {}, "another block: its own selection's actions")
 	w.focused = 5
-	same(listed(w), { "open-issue" }, "the first block focused again")
-	eq(b.pane, 5, "the first block")
+	same(listed(w), { "show-tab" }, "the first block focused again")
 end)
 
-case("a palette choice runs what its button and key run, once each, and leaves a draft being typed as it was", function(w)
-	local m = scene(w)
-	m.click(SES .. "run r2")
+case("a palette choice runs what its button and key run: the very send, with its rev checked", function(w)
+	local _, b = scene(w)
+	publish(b, true, false)
 	w.commands["show-tab"].run(w.cx)
 	w.advance(300) -- the host's inbox poll applies it
 	eq(opened(w, "roundhouse://focus/8"), 1, "Show tab from the palette")
-	m.focus(SES .. "run r2")
-	m.press("t")
-	eq(opened(w, "roundhouse://focus/8"), 2, "t: once more")
-	m.press("enter")
-	m.click(button(m, "Show tab").key)
-	eq(opened(w, "roundhouse://focus/8"), 3, "the inspector's Show tab: once more")
-	m.click("shell/body/rail/needs")
-	m.click(NEEDS .. "g %2Fr%2Fbeta/ask %2Fr%2Fbeta#q1")
-	w.commands["open-issue"].run(w.cx)
-	w.advance(300)
-	w.flush()
-	eq(calls(w, "sh"), 1, "Open issue from the palette: one kata ui")
-	same(w.events[#w.events], { pane = 5, open = "roundhouse://browse/http://kata/q1" }, "its web UI opened")
-	m.click("shell/body/rail/" .. fake.kitPart(ALPHA))
-	m.click("shell/body/page/tabs/sessions")
-	-- the waiting agent's answer field holds the keys: typing stays there, and the palette acts beside it
-	inspect(m, "run r1")
-	local field = assert(findNode(m, function(n)
-		return n.tag == "textarea"
-	end), "the answer field").key
-	m.type(field, "x")
-	w.commands["open-evidence"].run(w.cx)
-	w.advance(300)
-	eq(calls(w, "open"), 1, "Evidence from the palette: one opener")
-	w.commands["show-tab"].run(w.cx)
-	w.advance(300)
-	eq(opened(w, "roundhouse://focus/7"), 1, "Show tab from the palette")
-	m.focus(field)
-	m.press("enter")
-	eq(opened(w, "roundhouse://focus/7"), 1, "↵ in the answer field is typed, not run")
-	m.press("e")
-	eq(calls(w, "open"), 1, "e is typed too")
-	eq(m.node(field).value, "x", "the draft, as typed")
+	b.event({ ev = "open", value = `{b.mount.model.rev}\nitem\nrun r2` })
+	eq(opened(w, "roundhouse://focus/8"), 2, "the UI's own send: once more")
+	b.event({ ev = "open", value = `{b.mount.model.rev + 1}\nitem\nrun r2` })
+	eq(opened(w, "roundhouse://focus/8"), 2, "a send from a model since replaced shows nothing")
+	eq(w.toasts[#w.toasts].text, "That changed before your click", "and says so")
 end)
 
-case("a strip asking to stop leaves Show tab beside it; a choice that no longer acts runs nothing and says so; a closed block's actions go", function(w)
-	local m = scene(w)
-	inspect(m, "run r2")
-	m.click(button(m, "Stop session").key)
-	yes(findNode(m, function(n)
-		return string.find(textOf(n), "Stop a2's session?", 1, true) ~= nil
-	end), "Stop session asks")
-	same(listed(w), { "show-tab" }, "Show tab still acts on the session")
-	m.click("shell/body/rail/needs")
-	m.click(NEEDS .. "g %2Fr%2Fbeta/ask %2Fr%2Fbeta#q1")
-	same(listed(w), { "open-issue" }, "a question: no tab to show")
+case("a choice that no longer acts runs nothing and says so; a closed block's actions go", function(w)
+	local _, b = scene(w)
+	publish(b, true, false)
+	publish(b, false, false) -- the selection moved
 	w.events = {}
 	w.blocks[5].event({ ev = "action", act = "palette", value = "show-tab" }) -- listed before the selection moved
 	eq(opened(w, "roundhouse://focus/8"), 0, "a stale Show tab shows nothing")
 	eq(w.toasts[#w.toasts].text, "That action isn't available here now", "and says so")
-	w.blocks[5].event({ ev = "action", act = "palette", value = "open-evidence" })
-	eq(calls(w, "open"), 0, "an action that doesn't act here runs nothing")
+	publish(b, true, false)
 	-- a closed block's actions leave kv `actions`
 	w.close(5)
 	eq((w.kv.get("actions") or {})["5"], nil, "the closed block's entry")
 end)
 
-case("the error card's Retry is in the palette while it shows, and starts the watcher again as r does", function(w)
+case("the error card's Retry is in the palette while the UI says it shows, and starts the watcher again as r does", function(w)
 	w.spawnFails = function(_argv)
 		return "Argument list too long (os error 7)"
 	end
@@ -225,13 +154,9 @@ case("the error card's Retry is in the palette while it shows, and starts the wa
 	w.flush()
 	local b = w.open(5)
 	w.flush()
-	local m = b.mount
-	has(textOf(m.node("")), "Roundhouse isn't connected", "the error card")
-	has(textOf(button(m, "Retry")), "Retry", "its Retry")
+	eq(b.mount.model.state, "missing", "no answer: the error card")
 	w.focused = 5
-	m.focus(button(m, "Retry").key)
-	m.press("?") -- an event: the UI tells the host what acts now
-	m.press("escape")
+	publish(b, false, true)
 	same(listed(w), { "retry" }, "Retry listed")
 	w.spawnFails = nil
 	w.commands.retry.run(w.cx)

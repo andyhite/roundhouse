@@ -97,10 +97,17 @@ end
 
 -- Opens a Project block on dir, split off pane (the one the command was run from, else the focused one) to its right, a
 -- third of the width, without taking focus: the conversation in that pane stays where it was. Every call opens one more:
--- two Project panes on one project are two views, each its own.
-function M.toProject(cx: WindowCx, dir: string, pane: number?)
-	if not cx:new_block(M.PROJECT, { "open", dir }, "beside", { target = pane, dir = "right", ratio = 0.36, focus = false }) then
+-- two Project panes on one project are two views, each its own. kind ("issue" or "need") and id (an issue's id, a Needs
+-- you row's id) make the block open on that issue or request (tern/host/project.luau's go). show: it takes focus and
+-- its tab is shown, for a press that asked to see it (the Dashboard's, which Tern keeps in a tab of its own, so the
+-- block lands in another tab).
+function M.toProject(cx: WindowCx, dir: string, pane: number?, kind: string?, id: string?, show: boolean?)
+	local args = if kind and id then { "open", dir, kind, id } else { "open", dir }
+	local opened = cx:new_block(M.PROJECT, args, "beside", { target = pane, dir = "right", ratio = 0.36, focus = show == true })
+	if not opened then
 		cx:toast("error", "The roundhouse plugin is not loaded on this host")
+	elseif show then
+		M.focus(cx, opened)
 	end
 end
 

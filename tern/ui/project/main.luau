@@ -5,7 +5,7 @@
 -- one's), error, dir, project (its name, path, detail, tone, badge, meter and sessions; nil when not listed), issues
 -- ({ dir, view, detail }: the issues and the loop's queue), needs ({ inbox, rows, targets, work, cant }: its Needs you),
 -- dojo ({ agents, send }: its conversations and the last Discuss Send, discuss.luau's), choose (the listed projects, while
--- its own isn't), keep (what this UI kept, handed back at mount) }.
+-- its own isn't), keep (what this UI kept, handed back at mount), go (a one-shot to follow) }.
 -- Every Project pane is an instance of its own: its collections and inspector (browser.luau, queue.luau, requests.luau,
 -- inspector.luau and decide.luau, loaded per instance) keep this pane's tab, search, View options, folds, selection,
 -- scroll, inspector section and drafts, never another pane's, even on the same project.
@@ -20,6 +20,9 @@
 -- write) what this pane shows now:
 -- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss } (each module's saved), after an event that changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
+-- - followed "<seq>": the model's go (one-shot: { seq, tab = "issues" | "needs", issue? | need?, followed? }) was followed:
+--   its tab shown with that issue selected and its inspector open (or that request), once per seq at mount or on an update,
+--   never once the host marks it followed (told by the next event, so a remount doesn't follow it again);
 -- - issue "<dir>\n<id>" (or "<dir>\n" for none) as the destination shown inspects another issue, need (a Needs you
 --   answer or action: JSON { op, id, text?, digest?, ask? }) and the browser's and the inspector's own.
 local kit = tern.kit
@@ -37,6 +40,8 @@ local model: any = nil
 local kept: string? = nil -- the keep last sent (or restored)
 local tabs: { [string]: string } = {} -- the destination shown, by project: issues, queue or needs
 local TABS = { { id = "issues", label = "Issues" }, { id = "queue", label = "Queue" }, { id = "needs", label = "Needs you" } }
+local followed: number? = nil -- the go's seq last followed
+local acked: number? = nil -- the last followed seq the host was told of
 
 local function send(ui: PaneUI, key: string, ev: string, value: string)
 	ui.send(key, ev, `{model.mount}\n{model.dir or ""}\n{model.rev}\n{value}`)
@@ -44,6 +49,29 @@ end
 
 local function saved(): any
 	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved(), discuss = Discuss.saved() }
+end
+
+-- Follows the model's go once (see the header): the destination its tab names, that issue or request selected and open.
+local function follow(m: any)
+	local g = m.go
+	if type(g) ~= "table" or type(g.seq) ~= "number" or g.seq == followed or g.followed == true or type(m.dir) ~= "string" then
+		return
+	end
+	followed = g.seq
+	if g.tab == "issues" and type(g.issue) == "string" then
+		tabs[m.dir] = "issues"
+		local u = Browser.ui(m.dir)
+		u.sel, u.open = g.issue, true
+	elseif g.tab == "needs" and type(g.need) == "string" then
+		tabs[m.dir] = "needs"
+		local issue: string? = nil
+		for _, r in (if m.needs then m.needs.rows else {}) do
+			if r.id == g.need and type(r.item.issue) == "string" then
+				issue = r.item.issue
+			end
+		end
+		Requests.go(m.dir, g.need, issue)
+	end
 end
 
 -- What the destinations share, from this model: need (issue -> decide.luau's need: its oldest request), needAt (row id ->
@@ -280,15 +308,21 @@ return {
 			end
 		end
 		kept = json.encode(saved())
+		follow(m)
 		render(ui)
 	end,
 	-- a pane UI may send only inside its event hook: nothing is sent from mount or update
 	update = function(ui: PaneUI, m: any)
 		model = m
+		follow(m)
 		render(ui)
 	end,
 	event = function(ui: PaneUI, ev: PaneEvent)
 		view.event(ui, ev)
+		if followed and followed ~= acked and model.v == PROTOCOL and model.dir then
+			acked = followed
+			send(ui, ev.key, "followed", tostring(followed))
+		end
 		if model.v == PROTOCOL and model.dir then
 			local text = json.encode(saved())
 			if text ~= kept then

@@ -378,14 +378,14 @@ describe("roundhouse run (no terminal)", () => {
 		const dataDir = join(fx.dir, "plugin-data");
 		const run = towerIn(fx, dataDir);
 		const tower = (broken, outage = null) => run(outage ? ["--outage", outage] : ["--project", fx.repo], { broken });
-		const row = (v) => Object.values(v.shellSessions)[0].rows.find((r) => r.id.startsWith("run "));
+		const badge = (v) => v.shell.projects[0].badge;
 		const worktree = join(fx.dir, "status-worktree");
 		await gitIn(fx, "worktree", "add", "-q", "-b", "status-worktree", worktree);
 		const loop = headless(fx);
 		await waitFor(fx, "g1's launch in the feed", () => feed(fx).some((e) => e.issue === "g1" && e.text.includes("▶")));
 
 		let v = await tower(false);
-		expect(row(v).agent.status).toBe("running");
+		expect(badge(v)).toEqual({ text: "running", tone: "success" });
 		expect([v.head.updated, v.head.stale]).toEqual(["updated just now", false]);
 		expect(JSON.stringify(v.shellNeeds)).not.toContain('"unknown"');
 		expect(v.status[0].segments[0].text).toBe("alpha 1/2 busy"); // headless: 2 slots
@@ -394,8 +394,7 @@ describe("roundhouse run (no terminal)", () => {
 		v = await tower(true);
 		const unknown = (v) => v.shellNeeds.rows.filter((r) => r.item.kind === "unknown").map((r) => r.item.detail).join("");
 		expect(unknown(v)).toContain("main is unreadable");
-		expect(row(v).agent.badges.map((b) => b.text)).toContain("running (stale)");
-		expect(row(v).cols.state).toEqual({ text: "running (stale)", tone: "muted" });
+		expect(badge(v)).toEqual({ text: "running (stale)", tone: "muted" });
 		expect(v.head).toMatchObject({ stale: true, updated: expect.stringMatching(/^stale · alpha updated \d+s ago$/) });
 		expect(v.status[0].segments[1]).toEqual({ text: expect.stringMatching(/^stale · updated \d+s ago$/), tone: "warning" });
 		expect(v.status[0].dirs).toContain(worktree); // cached coverage survives the failed read
@@ -405,7 +404,7 @@ describe("roundhouse run (no terminal)", () => {
 		writeFileSync(snapshotFile, JSON.stringify(snapshot));
 		v = await tower(false, "tower failed");
 		expect(v.head).toMatchObject({ error: "tower failed", stale: true, updated: "stale · alpha updated 4m ago" });
-		expect(row(v).cols.state.text).toBe("running (stale)");
+		expect(badge(v).text).toBe("running (stale)");
 		expect(unknown(v)).toContain("tower failed");
 		expect(v.status[0].dirs).toContain(worktree);
 		expect(v.status[0].segments[1]).toEqual({ text: "stale · updated 4m ago", tone: "warning" });
@@ -416,7 +415,7 @@ describe("roundhouse run (no terminal)", () => {
 		writeFileSync(snapshotFile, JSON.stringify(snapshot));
 		v = await tower(false, "tower failed");
 		expect(v.sections).toHaveLength(1);
-		expect(row(v).cols.state.text).toBe("running (stale)");
+		expect(badge(v).text).toBe("running (stale)");
 		// an old-format or unrelated snapshot is an empty, valid view
 		for (const old of [{ repos: { "/y": null } }, [], null, "x"]) {
 			writeFileSync(snapshotFile, JSON.stringify(old));
@@ -425,7 +424,7 @@ describe("roundhouse run (no terminal)", () => {
 		}
 
 		v = await tower(false);
-		expect(row(v).agent.status).toBe("running");
+		expect(badge(v).text).toBe("running");
 		expect([v.head.updated, v.head.stale, unknown(v), v.sections[0].card.meter.text]).toEqual(["updated just now", false, "", "1/2 busy"]);
 		expect(v.status[0].segments[1].tone).not.toBe("warning");
 		fx.release("g1");

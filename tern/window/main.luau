@@ -10,8 +10,8 @@
 --   (ctrl+alt+shift+n), the latter listed while any loop session's agent waits for input (an approval or dialog too),
 --   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one
 --   after the focused pane in kv `tower`'s waiting), cycling through the waiting ones; and, only while the focused pane
---   is a Roundhouse block whose selection they act on, Show tab, Evidence, Open issue and Retry: that block's own
---   buttons' actions (see ACTIONS below);
+--   is a Roundhouse block whose selection they act on, Show tab and Retry: that block's own
+--   buttons' actions (see ACTIONS below; Evidence and Open issue are the Project block's own);
 -- - Roundhouse: Find… (ctrl+alt+shift+f): a picker over every listed project, its running sessions, its queued issues
 --   and the issues its loop holds back (see the command);
 -- - Roundhouse: Open Project Beside: a Project block (`roundhouse.project`) split beside the focused pane, on the listed
@@ -30,8 +30,11 @@
 --   - roundhouse://focus/<pane>: shows a session's tab (focusing a pane is window-only).
 --   - roundhouse://browse/<url>: opens <url> (kata's web UI on an issue) in a browser block beside the block (browser
 --     automation is window-only).
---   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (tern/host/lens.luau); opens the block
---     on the Issues tab of the project <dir> is in, issue <id> selected, as Find… does.
+--   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (tern/host/lens.luau); hands the dashboard
+--     block the issue, as Find… does, and it opens the Project block of the project <dir> is in on that issue.
+--   - roundhouse://project/<dir>[/issue/<id> | /need/<row id>] (each part percent-encoded): the host's opens (a click on a
+--     project, an issue or a Needs you row): a Project block beside the requesting pane (Block.toProject), on that issue or
+--     request when named. The host asks for one only when none shows that project already: it hands that one the go itself.
 --   - roundhouse://dojo/<dir> and roundhouse://discuss/<id>: a Project block's Open Dojo and Discuss Send (dojo.luau).
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
@@ -406,15 +409,13 @@ tern.command({
 	end,
 })
 
--- The focused Roundhouse block's selection actions (tern/host/selection.luau's ACTIONS: the same ids and labels): each listed
+-- The focused Roundhouse block's selection actions (the same ids and labels as dashboard.luau's PALETTE): each listed
 -- in the palette and Keyboard settings only while the focused pane is a roundhouse.loops block whose selection it acts on
 -- (kv `actions`, which each block writes as it draws), and run there as its button's event (the block checks it again).
--- No default chord: in the block their keys (↵, e, i, r) are its own, so a palette choice and a key press each run it
+-- No default chord: in the block their keys (↵, r) are its own, so a palette choice and a key press each run it
 -- once, and nothing is claimed outside it; a chord bound in Keyboard settings runs the command.
 local ACTIONS = {
 	{ id = "show-tab", label = "Show tab" },
-	{ id = "open-evidence", label = "Evidence" },
-	{ id = "open-issue", label = "Open issue" },
 	{ id = "retry", label = "Retry" },
 }
 
@@ -468,6 +469,14 @@ tern.route.link(function(req, cx)
 	local dir, id = string.match(req.url, "^roundhouse://issue/([^/]+)/([^/]+)$")
 	if dir and id then
 		openIssue(cx, Block.unescape(dir), Block.unescape(id))
+		return { handled = true }
+	end
+	local project, kind, what = string.match(req.url, "^roundhouse://project/([^/]+)/(%a+)/([^/]+)$")
+	if not project then
+		project = string.match(req.url, "^roundhouse://project/([^/]+)$")
+	end
+	if project then
+		Block.toProject(cx, Block.unescape(project), req.pane, if kind == "issue" or kind == "need" then kind else nil, if what then Block.unescape(what) else nil, true)
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

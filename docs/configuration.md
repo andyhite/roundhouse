@@ -34,7 +34,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `ask` | ✓ | `{ "timeoutSeconds": 600 }` | How long a session's question to you (omp's `ask`) waits for your answer, in whole seconds, before the session puts it on the issue (the issue is `blocked`, `work.attention` `needs-human`) and finishes. [Details](#ask). |
 | `authors` | ✓ | `[]` | Kata actors, besides you (`kata whoami`) and roundhouse's own `generator`, `evaluator` and `roundhouse`, whose new issues intake admits: `["review-loop"]`. Anyone else's issue is `blocked` with `work.attention` `needs-human` at intake and never claimed. Anything but a list of non-blank strings stops the loop at startup. See [Trust](trust.md). |
 | `checks` | ✓ | `{ "concurrent": 1, "scope": "repo", "timeout": 1200 }` | How many checks `roundhouse verify` runs at once (`concurrent`, a positive integer) and over what (`scope`): `"repo"` shares the slots among this repo's checks, `"machine"` among every repo on this machine whose `checks` says `machine`. `timeout` (seconds, default 1200) bounds one run of the check. See [Notes on `route` and `checks`](#notes-on-route-and-checks). |
-| `board` | ✓ | `{ "columns": [one per status], "doneDays": 3 }` | The Board tab's columns (`{ "title", "statuses" }` each) and `doneDays` (0 to 30, 0 removes the Done column and the Issues tab's closed control). [Details](#board). |
+| `board` | ✓ | `{ "columns": [one per status], "doneDays": 3 }` | The Board's columns (`{ "title", "statuses" }` each) and `doneDays` (0 to 30, 0 removes the Done column and the closed issues the Project block shows). [Details](#board). |
 | `source` | no | `null` | The outside tracker whose tickets [`roundhouse sync`](cli.md#roundhouse-sync) mirrors into kata: `{ "command": "<sh>", "every": 300 }`. `null` turns it off. [Details](#source). |
 | `tasks` | no | none | Commands a running loop runs on a schedule, headless at `main` or (`"worktree": true`) on a branch whose commits land through the check: `{ "<name>": { "every": 86400, "command": "<sh>" } }`. [Details](#tasks). |
 | `mcpServers` | no | `null` | The only MCP servers generator and evaluator sessions, and their subagents, load: `["github", "docs"]`. `null` (or left out) loads every server omp discovers, as before. It limits MCP discovery, not what a session's shell can reach. Needs omp 19.4.3 or newer. [Details](#mcpservers). |
@@ -149,10 +149,10 @@ Each name is one word of letters, digits, `.`, `_` and `-`, matched exactly. The
 
 ### `board`
 
-The Board tab's columns and how far back it and the Issues tab look for closed issues. Both keys are optional; the block reads them with each refresh, the loop not at all.
+The Board's columns and how far back it and the Project block's issue lists look for closed issues. Both keys are optional; the block reads them with each refresh, the loop not at all.
 
 - `columns`: a list of `{ "title": "<text>", "statuses": ["<status>", …] }` in display order. The statuses are `triage`, `ready`, `building`, `review`, `reviewing`, `rejected`, `approved` and `blocked`. A column holds the cards of all its statuses, ordered as one column's cards are (the loop's pick order, then priority, then oldest first). A status listed in no column is not on the board, and the board's head says how many open issues are hidden that way. Default: one column per status in the order above, titled `Triage`, `Ready` and so on.
-- `doneDays`: a whole number from 0 to 30, default `3`. It sets how many days back the Done column (always the last) and the Issues tab's closed control (`Last <n> days`) reach; `0` removes both.
+- `doneDays`: a whole number from 0 to 30, default `3`. It sets how many days back the Done column (always the last) and the Project block's closed issues reach; `0` removes both.
 
 A column without a title or with no statuses, an unknown status, a status in two columns, an empty `columns` list and a `doneDays` that isn't a whole number from 0 to 30 are refused (the loop at startup, `roundhouse config set`), naming `board.columns` or `board.doneDays`. For one column for building and reviewing, a Blocked column, and the last week's Done:
 

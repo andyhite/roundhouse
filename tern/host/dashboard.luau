@@ -1,28 +1,30 @@
 --!strict
 -- The dashboard service of a `loops` block: what its native UI (tern/ui/dashboard/main.luau) draws and what it may do. The block's
 -- `model` is Dashboard.dashModel, its `event` Dashboard.dashEvent; the block keeps the shell handlers' own state (running, setups, ...)
--- and this file adds state.dash beside it: nav (entry, tab, rail, keep), go, rev, asked, palette and the shown project's
--- detail reads.
--- - Data is the watcher's last answer in memory (Base.latest.data: `shell`, and by project key `shellIssues`,
---   `shellSessions`, `shellFeed`; `shellNeeds`) and Shell.shellWork() (what the controls run, shell.luau). The model's
---   `state` is "missing" before the first answer, "stale" while the latest answer is an outage snapshot or none usable
+-- and this file adds state.dash beside it: nav (entry, tab, rail, keep), go, rev, asked and palette.
+-- - Data is the watcher's last answer in memory (Base.latest.data: `shell`, which the dashboard draws, and by project key
+--   `shellIssues`, `shellNeeds`, which only the Project blocks read) and Shell.shellWork() (what the controls run, shell.luau). The
+--   model's `state` is "missing" before the first answer, "stale" while the latest answer is an outage snapshot or none usable
 --   arrived for STALE_S, "live" otherwise; `age` says how long it has been stale.
 -- - What the UI sends is data, checked here against the answer as it is now (listedEntry, refusal, projRefusal,
---   prefRefusal, needRefusal, the rows an event names) before anything runs; a request goes to Shell.shellAction, which runs
+--   prefRefusal, the rows an event names) before anything runs; a request goes to Shell.shellAction, which runs
 --   it as the block's own buttons do. An open, a retry or an act from a model since replaced (its rev isn't the last
 --   handed) is refused, saying so. A request with the same one on its way, or running, is refused (asked, running).
 -- - Navigation is kept in state.dash.nav and tern.kv `dashboard` as the UI moves, so a block reopened (save) or a new one
 --   in any window starts there. An entry point (the window's and the sidebar's `action` events, the block's init
 --   args) becomes `go`, resolved against the shell as it is now (goTo); before the first answer it waits for it.
+-- - Issues and requests are the Project block's (project.luau): an entry point or an open naming one opens that block
+--   (openProject) on it, or hands the one already showing that project a go.
 -- - `rev` counts changes of the model without rev, nav and go; the UI applies nav at mount only. v is the protocol
 --   version: tern/ui/dashboard/main.luau's PROTOCOL says the same. A pane UI can send only inside its event hook, so the model has no
 --   command: the UI reports what acts and the host replays that send.
--- - The processes it starts are the shown project's `roundhouse issue` and `roundhouse answer`, `tern close`, the OS
---   opener, `kata docbank` and `kata ui`, each only on a press there. Effects on the window go through cx:open
---   (roundhouse://focus/<pane>, roundhouse://browse/<url>).
--- - tern.kv `actions` ({ [pane]: ids }): which of show-tab, open-evidence, open-issue and retry act on the pane's
+-- - The processes it starts are the loop controls' (shell.luau) and, for the helpers a Project block shares, `roundhouse
+--   issue`, the OS opener, `kata docbank` and `kata ui`, each only on a press there. Effects on the window go through cx:open
+--   (roundhouse://focus/<pane>, roundhouse://browse/<url>, roundhouse://project/<dir>[/issue/<id> | /need/<row id>], each part
+--   percent-encoded: a Project block beside).
+-- - tern.kv `actions` ({ [pane]: ids }): which of show-tab and retry act on the pane's
 --   selection, as its `acts` event (JSON { [id]: { ev, value } }) says, for tern/window/main.luau's palette commands; state.dash.palette
---   keeps each id's send, and a palette command replays it through dashEvent. dashEnd drops the pane's entry.
+--   keeps each id's send (show-tab is an `open` of an item), and a palette command replays it through dashEvent. dashEnd drops the pane's entry.
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Selection = require("./selection")
@@ -53,7 +55,7 @@ local VALUE = 4096 -- the longest text a form sends (shell.luau's bound)
 local NAME = 200 -- a display name's or a kata project name's
 local KEEP_READ = 256 * 1024 -- the most a `keep` event keeps
 local ACTIONS_KV = "actions"
-local PALETTE = { "show-tab", "open-evidence", "open-issue", "retry" }
+local PALETTE = { "show-tab", "retry" }
 
 local function get(key: string): any
 	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
@@ -135,7 +137,7 @@ local function projectIn(shell: any, dir: string): any
 	return find(shell, "projects", "dir", dir)
 end
 
--- dir's `kind` view (shellIssues, shellSessions or shellFeed, by the project's key; nil: none yet), and its project (nil:
+-- dir's `kind` view (shellIssues, by the project's key; nil: none yet), and its project (nil:
 -- not listed).
 local function projectFile(shell: any, kind: string, dir: string): (any, any)
 	local p = projectIn(shell, dir)
@@ -162,10 +164,10 @@ local function needsView(): any
 	return if type(v) == "table" and type(v.rows) == "table" and type(v.targets) == "table" and type(v.inbox) == "table" then v else nil
 end
 
--- Whether entry names something the dashboard can show in this shell: overview, needs, add (Add project), settings or a
--- listed project's dir.
+-- Whether entry names something the dashboard can show in this shell: overview, add (Add project), settings or a
+-- listed project's dir (its management page).
 local function listedEntry(shell: any, entry: string): boolean
-	if entry == "overview" or entry == "needs" or entry == "add" or entry == "settings" then
+	if entry == "overview" or entry == "add" or entry == "settings" then
 		return true
 	end
 	return projectIn(shell, entry) ~= nil
@@ -183,11 +185,6 @@ local function cleanNav(n: any, shell: any?): any
 		rail = if type(n.rail) == "number" then math.clamp(n.rail, RAIL_MIN, RAIL_MAX) else nil,
 		keep = if type(n.keep) == "table" then n.keep else nil,
 	}
-end
-
--- The tab a project's page is on: the UI opens a project on Sessions when nothing says otherwise.
-local function tabOf(nav: any): string
-	return if nav.tab ~= "" then nav.tab else "sessions"
 end
 
 -- ── tools ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -332,7 +329,53 @@ local function focusPane(cx: BlockCx, pane: any): boolean
 	return false
 end
 
--- ── the shown project's Issues, Sessions, Needs you and Feed parts of the model ──────────────────────────────────────
+-- Hands a Project block's state (project.luau) a one-shot go for its UI to follow (tern/ui/project/main.luau): { seq, tab
+-- = "issues" | "needs", issue? | need? }; an issue is also the one whose detail the block reads, a request's issue once
+-- its row is listed (goWant).
+function Dashboard.projectGo(state: any, kind: string, id: string)
+	state.goSeq = (state.goSeq or 0) + 1
+	if kind == "issue" then
+		state.go = { seq = state.goSeq, tab = "issues", issue = id }
+		state.want = { dir = state.dir, issue = id }
+	else
+		state.go = { seq = state.goSeq, tab = "needs", need = id }
+		state.goNeed = id
+		Dashboard.goWant(state)
+	end
+end
+
+function Dashboard.goWant(state: any)
+	local v = needsView()
+	for _, r in (if state.goNeed and v then v.rows else {}) do
+		if r.id == state.goNeed and r.dir == state.dir then
+			state.goNeed = nil
+			if type(r.item.issue) == "string" then
+				state.want = { dir = state.dir, issue = r.item.issue }
+			end
+		end
+	end
+end
+
+-- The Project block on dir, at kind ("issue" or "need") id when given: the one already showing that project gets the go, is
+-- drawn again and shown; with none, the window opens one beside this pane (roundhouse://project/<dir>[/<kind>/<id>], each
+-- part percent-encoded: tern/window/main.luau).
+local function openProject(cx: BlockCx, dir: string, kind: string?, id: string?)
+	for pcx, ps in Base.projectBlocks do
+		if ps.dir == dir then
+			if kind and id then
+				Dashboard.projectGo(ps, kind, id)
+			end
+			pcx:render()
+			if focusPane(cx, pcx.pane) then
+				return
+			end
+		end
+	end
+	local url = `roundhouse://project/{Base.esc(dir)}`
+	cx:open(if kind and id then `{url}/{kind}/{Base.esc(id)}` else url)
+end
+
+-- ── a Project block's Issues part ────────────────────────────────────────────────────────────────────────────────────
 -- The issue parts take a store d: { want ({ dir, issue }: the selected issue), details (by "<dir>\n<id>"), labelNames
 -- (by dir), posted (optional: (k, cx) once a post of issue k ran, so a block can drop the draft it keeps) }, a `loops`
 -- block's state.dash or a `project` block's state (project.luau): each block its own.
@@ -374,15 +417,6 @@ local function wantDetail(store: any, cx: BlockCx, dir: string)
 	end
 end
 
--- The same while the Issues or Board tab shows the selection.
-local function ensureDetail(state: any, cx: BlockCx)
-	local d = state.dash
-	local tab = tabOf(d.nav)
-	if (tab == "issues" or tab == "board") and d.want then
-		wantDetail(d, cx, d.nav.entry)
-	end
-end
-
 -- A listed project's issues as the Issues tree and its sheet draw them: { dir, view (nil when none reads), detail (store's
 -- selected issue's, while its row is listed: { issue, busy, data, error, post, label, names }) }; nil when dir isn't listed.
 local function issuesPart(store: any, shell: any, dir: any): any
@@ -403,72 +437,8 @@ local function issuesPart(store: any, shell: any, dir: any): any
 	return m
 end
 
--- The Issues and Board tabs' part of the model, while the nav is on one of a listed project's.
-local function issuesModel(state: any, shell: any): any
-	local d = state.dash
-	local tab = tabOf(d.nav)
-	if tab ~= "issues" and tab ~= "board" then
-		return nil
-	end
-	return issuesPart(d, shell, d.nav.entry)
-end
-
--- The Sessions tab's part: { dir, view (nil when none reads), acts (by row id: what runs for it here) }.
-local function sessionsModel(state: any, shell: any): any
-	local d = state.dash
-	if tabOf(d.nav) ~= "sessions" or type(d.nav.entry) ~= "string" then
-		return nil
-	end
-	local view, p = projectFile(shell, "shellSessions", d.nav.entry)
-	if not p then
-		return nil
-	end
-	local listed = {}
-	for _, x in (if view then view.rows else {}) do
-		listed[x.id] = true
-	end
-	for _, x in (if view and type(view.recent) == "table" then view.recent.rows else {}) do
-		listed[x.id] = true
-	end
-	local mine = {}
-	for k, a in table.clone(d.acts) do
-		local dir, id = string.match(k, "^(.-)\n(.*)$")
-		if dir == p.dir and view and not listed[id] then
-			d.acts[k] = nil -- its session is gone from both lists: what ran for it is over
-		elseif dir == p.dir then
-			mine[id] = a
-		end
-	end
-	return { dir = p.dir, view = view, acts = mine }
-end
-
--- The Needs you page's part, while the nav shows one (the Overview's, or a project's tab): { scope ("all" or a listed
--- project's dir), view (nil when none answered) }.
-local function needsModel(state: any, shell: any): any
-	local n = state.dash.nav
-	local scope = if n.entry == "needs" then "all" elseif tabOf(n) == "needs" and type(n.entry) == "string" and projectIn(shell, n.entry) then n.entry else nil
-	return if scope then { scope = scope, view = needsView() } else nil
-end
-
--- The Feed tab's part: { dir, view, stale (the view is the last good one, not this answer's) }; with no view yet, none.
-local function feedModel(state: any, shell: any): any
-	local d = state.dash
-	if tabOf(d.nav) ~= "feed" or type(d.nav.entry) ~= "string" then
-		return nil
-	end
-	local view, p = projectFile(shell, "shellFeed", d.nav.entry)
-	if not p then
-		return nil
-	elseif view then
-		d.feedKept[p.dir] = view
-		return { dir = p.dir, view = view }
-	end
-	return { dir = p.dir, view = d.feedKept[p.dir], stale = if d.feedKept[p.dir] then true else nil }
-end
-
 -- The block's model without rev, nav and go: the answer's state and age, the shell, work and, unless bare, pending
--- ({ [target]: act }: what asked holds), issues, sessions, feed and needs: block-local, so not in the bare model whose
--- change drops what asked holds.
+-- ({ [target]: act }: what asked holds), block-local, so not in the bare model whose change drops what asked holds.
 local function modelOf(state: any, r: any, bare: boolean?): any
 	local pending = {}
 	for k in (if bare then {} else state.dash.asked) do
@@ -479,9 +449,7 @@ local function modelOf(state: any, r: any, bare: boolean?): any
 	end
 	local work = if r.data then Shell.shellWork() else nil
 	return { v = PROTOCOL, state = r.state, age = if r.state == "stale" then ago(r.age) else nil, error = cut(r.error, 500), shell = r.shell, work = work,
-		pending = if bare then nil else pending,
-		issues = if bare then nil else issuesModel(state, r.shell), sessions = if bare then nil else sessionsModel(state, r.shell),
-		feed = if bare then nil else feedModel(state, r.shell), needs = if bare then nil else needsModel(state, r.shell) }
+		pending = if bare then nil else pending }
 end
 
 function Dashboard.dashModel(state: any, _cx: BlockCx): any
@@ -535,6 +503,10 @@ local function refusal(shell: any, req: any): string?
 	elseif req.kind == "slots" then
 		return if p.live and okCount and n ~= p.live.slots then nil else "That loop's slots can't change to that now"
 	elseif req.kind == "all" then
+		if req.targets then
+			-- allAction says why it leaves a target out: the act only has to be one it runs
+			return if table.find({ "start", "restart", "update", "stop", "stop-now" }, req.act) then nil else "That isn't something the dashboard does"
+		end
 		local all = shell.all or {}
 		local a = if req.act == "start" or req.act == "restart" then all[req.act] elseif req.act == "update" then all.update else nil
 		local count = if a then a.count else 0
@@ -712,9 +684,6 @@ local function running(work: any, req: any): boolean
 	elseif req.kind == "pref" then
 		local r = if req.op == "read" then nil else prefRow(w, req.id)
 		return if r then r.saving or r.running else (on(w.settings, "busy") and on(w.settings, "page") == req.page)
-	elseif req.kind == "need" then
-		local n = on(w.needs, req.id)
-		return on(n, "busy") or on(n, "sent")
 	end
 	return on(w.busy, req.dir or "*")
 end
@@ -726,8 +695,6 @@ local function askedKey(req: any): string
 		return `proj:{req.op}:{req.dir or ""} {req.op}`
 	elseif req.kind == "pref" then
 		return `pref:{req.id or req.page} {req.op}`
-	elseif req.kind == "need" then
-		return `need:{req.id} {req.op}`
 	end
 	return `{req.dir or "*"} {req.act or req.kind}`
 end
@@ -741,7 +708,6 @@ local function request(state: any, cx: BlockCx, req: any)
 	local why = if not r.shell then "Roundhouse isn't connected"
 		elseif req.kind == "proj" then projRefusal(r.shell, req)
 		elseif req.kind == "pref" then prefRefusal(r.shell, work, req)
-		elseif req.kind == "need" then needRefusal(req)
 		else refusal(r.shell, req)
 	local d = state.dash
 	local key = askedKey(req)
@@ -755,14 +721,6 @@ local function request(state: any, cx: BlockCx, req: any)
 		sync(state)
 		Shell.shellAction(state, cx, req)
 		d.asked[key] = os.time()
-		local n = get("dashboard")
-		local drafts = type(n) == "table" and type(n.keep) == "table" and type(n.keep.needs) == "table" and n.keep.needs.drafts
-		if req.kind == "need" and (req.op == "reply" or req.op == "reject") and type(drafts) == "table" and drafts[req.id] then
-			-- an answer on its way: its draft isn't kept, so a reload never brings back what went
-			drafts[req.id] = nil
-			d.nav.keep = n.keep
-			setKept({ keep = n.keep })
-		end
 	end
 	rerender(cx)
 end
@@ -793,12 +751,12 @@ end
 
 -- Moves the block to what args name, resolved against the shell as it is now: { "back" } the Overview; { "add" } and
 -- { "settings" } their pages (asking for Add project's choices, or reading Global settings, as their own entries do);
--- { "project", path } the page of the project path is in; { "issue", path, id? } its Issues tab, id selected with its sheet
--- open; { "item", id } a Needs you row (Needs you, it selected) or a running session (its project's Sessions tab, it
--- selected, the inspector open); { "ctl", act, dir } Stop's strip on its page, any other control run as the UI's own
--- button does (request) with its page shown; { "all", act } Stop all's strip on the Overview (act stop-all or stop),
--- any other all-action run at once. What's no longer listed says so: a path in no project goes nowhere, an issue or item
--- gone opens its page without it.
+-- { "project", path } the project path is in (go { entry = dir }: the UI reveals its row); { "issue", path, id? } the
+-- Project block on that project, id selected; { "item", id } a Needs you row (the Project block on that request) or a
+-- running session (go { entry = dir, tab = "sessions", sel = id }: the UI opens its details); { "ctl", act, dir } Stop's
+-- dialog on that project, any other control run as the UI's own button does (request); { "all", act } Stop all's dialog
+-- (act stop-all or stop), any other all-action run at once. What's no longer listed says so: a path in no project goes
+-- nowhere, an issue gone opens its project without it, an item gone does nothing.
 local function goTo(state: any, cx: BlockCx, args: { string })
 	local d = state.dash
 	local shell = shellNow()
@@ -815,20 +773,21 @@ local function goTo(state: any, cx: BlockCx, args: { string })
 		if not dir then
 			cx:toast("info", "No Roundhouse project here", a)
 			return
+		elseif kind == "issue" then
+			local view = projectFile(shell, "shellIssues", dir)
+			if b and not (view and rowOf(view, b)) then
+				cx:toast("info", "That issue is no longer listed", b)
+				b = nil
+			end
+			openProject(cx, dir, if b then "issue" else nil, b)
+			return
 		end
 		t = { entry = dir }
-		if kind == "issue" then
-			t.tab = "issues"
-			local view = projectFile(shell, "shellIssues", dir)
-			if b and view and rowOf(view, b) then
-				t.sel = b
-			elseif b then
-				cx:toast("info", "That issue is no longer listed", b)
-			end
-		end
 	elseif kind == "item" and a then
-		if find(shell, "needs", "id", a) then
-			t = { entry = "needs", sel = a }
+		local need = find(shell, "needs", "id", a)
+		if need then
+			openProject(cx, need.dir, "need", a)
+			return
 		end
 		for _, p in shell.projects do
 			if not t and find(p, "sessions", "id", a) then
@@ -857,23 +816,11 @@ local function goTo(state: any, cx: BlockCx, args: { string })
 	else
 		return
 	end
-	-- a project's tab: the one asked, else the one the block is (or was last) on there, else its first
-	local p = find(shell, "projects", "dir", t.entry)
-	if p then
-		local function has(id: any): boolean
-			return find(p, "tabs", "id", id) ~= nil
-		end
-		t.tab = if has(t.tab) then t.tab elseif has(d.nav.tab) then d.nav.tab else (if p.tabs[1] then p.tabs[1].id else "sessions")
-	end
 	d.goSeq += 1
 	d.go = { seq = d.goSeq, entry = t.entry, tab = t.tab, sel = t.sel, confirm = t.confirm }
 	local tab = t.tab or d.nav.tab
 	d.nav = { entry = t.entry, tab = tab, rail = d.nav.rail, keep = d.nav.keep }
 	setKept({ entry = t.entry, tab = tab })
-	if t.tab == "issues" and t.sel then
-		d.want = { dir = t.entry, issue = t.sel }
-	end
-	ensureDetail(state, cx)
 	if t.entry == "add" and not (type(Shell.shellWork().adding) == "table" and Shell.shellWork().adding.busy) then
 		request(state, cx, { kind = "proj", op = "candidates" })
 	elseif t.entry == "settings" then
@@ -902,19 +849,38 @@ local function drain(state: any, cx: BlockCx)
 	end
 end
 
--- What a press of `kind` on `value` does, checked against the answer as it is now: kind item (a running session or a
--- needs item by id: its tab when it has one, else its selection) or project (by dir: its page).
+-- What a press of `kind` on `value` does, checked against the answer as it is now: item (a running session by row id: its
+-- tab when it has one, else its details), need (a shell.needs row by id: the Project block on that request), issue
+-- ("<dir>\n<issue id>": the Project block on it) or project (by dir: the Project block on it). A target no longer listed
+-- says so and opens nothing.
 local function openDash(state: any, cx: BlockCx, kind: string, value: string)
 	local now = shellNow()
 	if kind == "project" then
 		if find(now, "projects", "dir", value) then
-			goTo(state, cx, { "project", value })
+			openProject(cx, value, nil, nil)
 		else
 			cx:toast("info", "That project is no longer listed")
 		end
-	elseif kind == "item" then
+	elseif kind == "need" then
 		local x = find(now, "needs", "id", value)
-		for _, p in (if x or not now then {} else now.projects) do
+		if x then
+			openProject(cx, x.dir, "need", value)
+		else
+			cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
+		end
+	elseif kind == "issue" then
+		local dir, id = string.match(value, "^([^\n]+)\n([^\n]+)$")
+		local view = if dir then projectFile(now, "shellIssues", dir) else nil
+		if not (dir and id and projectIn(now, dir)) then
+			cx:toast("info", "That project is no longer listed")
+		elseif not (view and rowOf(view, id)) then
+			cx:toast("info", "That issue is no longer listed", id)
+		else
+			openProject(cx, dir, "issue", id)
+		end
+	elseif kind == "item" then
+		local x = nil
+		for _, p in (if now then now.projects else {}) do
 			x = x or find(p, "sessions", "id", value)
 		end
 		if not x then
@@ -1098,109 +1064,6 @@ end
 
 local ISSUE_EVENTS = { issue = true, ["issue-retry"] = true, comment = true, reply = true, label = true, labels = true, ["issue-act"] = true }
 
--- The Sessions tab's and inspector's events, each "<dir>\n<row id>\n…", checked against the project's sessions as they are
--- now (its project listed, the row in its Sessions or Recent rows) before anything runs, and only in that project:
--- - session-act "<dir>\n<id>\n<act>[\n<arg>]": show-tab (its tab shown), evidence (its folder opened), stop (arg: the pane
---   the confirm was asked on; only a running row whose tab is still that pane: `tern close <pane>`, one at a time per
---   session) or copy (arg: the report reviewed; copied only while the answer's report for that row is that exact text, so
---   what's shown is what's copied);
--- - answer "<dir>\n<id>\n<seq>\n<ask>\n<text>": the text answers the question its draft was typed on (ask), only while the
---   row's agent still asks that one, one at a time per session (acts' answer: its seq and state).
-local SESSION_EVENTS = { ["session-act"] = true, answer = true }
-local function sessionEvent(state: any, name: string, v: string, cx: BlockCx)
-	local dir, id, tail = string.match(v, "^([^\n]+)\n([^\n]+)\n?(.*)$")
-	if not dir then
-		return
-	end
-	local d = state.dash
-	local view, p = projectFile(shellNow(), "shellSessions", dir)
-	if not p then
-		cx:toast("info", "That project is no longer listed")
-		return
-	end
-	local r, isRunning = nil, false
-	for _, x in (if view then view.rows else {}) do
-		if x.id == id then
-			r, isRunning = x, true
-		end
-	end
-	for _, x in (if view and not r and type(view.recent) == "table" then view.recent.rows else {}) do
-		r = if x.id == id then x else r
-	end
-	local t = if r and type(view.targets) == "table" then view.targets[id] else nil
-	if not t then
-		cx:toast("info", "That session is no longer listed", "The Sessions tab shows what Roundhouse lists now")
-		return
-	end
-	local k = dir .. "\n" .. id
-	local a = d.acts[k] or {}
-	d.acts[k] = a
-	if name == "answer" then
-		local seq, ask, text = string.match(tail, "^(%d+)\n([^\n]+)\n(.*)$")
-		if not seq or trim(text) == "" or (a.answer and a.answer.state == "busy") then
-			return
-		end
-		local n, i = tonumber(seq), t.input
-		if not (isRunning and type(i) == "table" and i.kind == "ask" and i.ask == ask and type(i.run) == "string") then
-			a.answer = { seq = n, state = "failed", error = "Its agent isn't asking that question now: nothing was sent" }
-			rerender(cx)
-			return
-		end
-		a.answer = { seq = n, state = "busy" }
-		tool({ "answer", i.run, "--ask", ask, "-m", trim(text) }, dir, 20000, function(res: any)
-			a.answer = if res.status == 0 then { seq = n, state = "done" } else { seq = n, state = "failed", error = failureText(res, "roundhouse answer", 20000) }
-			rerender(cx)
-		end)
-		rerender(cx)
-		return
-	end
-	local act, arg = string.match(tail, "^([%w%-]+)\n?(.*)$")
-	if act == "show-tab" then
-		if not (type(t.pane) == "number" and focusPane(cx, t.pane)) then
-			cx:toast("info", `{t.issue}'s tab isn't open`)
-		end
-	elseif act == "evidence" then
-		if t.hasEvidence and type(t.evidence) == "string" then
-			opener(cx, t.evidence, `Can't open {t.issue}'s evidence folder`)
-		else
-			cx:toast("info", `{t.issue} has no evidence folder`)
-		end
-	elseif act == "stop" then
-		if a.stop and a.stop.state ~= "failed" then
-			cx:toast("info", "That's already on its way", "The session's card shows it until it's gone")
-			return
-		elseif not (isRunning and type(t.pane) == "number" and tostring(t.pane) == arg) then
-			cx:toast("info", "That session's tab changed before your click", "Nothing was stopped")
-			return
-		end
-		a.stop = { state = "busy" }
-		local ok, err = pcall(tern.process.run, { "tern", "close", tostring(t.pane) }, { cwd = dir, env = { PATH = PATH }, timeout_ms = 15000 }, function(res: any)
-			if res.status == 0 then
-				a.stop = { state = "done" } -- until its row goes: the loop records it as tab closed
-				cx:toast("success", `Stopped {t.issue}'s session`)
-			else
-				a.stop = { state = "failed", error = failureText(res, "tern close", 15000) }
-			end
-			rerender(cx)
-		end)
-		if not ok then
-			a.stop = { state = "failed", error = tostring(err) }
-		end
-		rerender(cx)
-	elseif act == "copy" then
-		if type(t.report) ~= "string" or t.report ~= arg then
-			cx:toast("warning", "That report changed or its session is gone", "Nothing was copied")
-			return
-		end
-		local ok, err = pcall(cx.copy, cx, arg)
-		if ok then
-			cx:toast("success", "Copied the diagnostic report", "Paste it where it's needed")
-		else
-			cx:toast("error", "Can't copy the report", tostring(err))
-		end
-	end
-end
-
 -- A need event's JSON { op, id, text?, digest?, ask? } as a request (only those fields, each a string), else nil.
 local function needReq(v: string): any
 	local ok, body = pcall(tern.json.decode, v)
@@ -1237,24 +1100,6 @@ local function needHere(cx: BlockCx, req: any, r: any, t: any)
 		end
 	else
 		openIssue(cx, r.dir, t.issue)
-	end
-end
-
--- The Needs you inbox's events: need (needReq's), checked against the inbox as it is now (its row listed and not
--- disabled). What runs here (needHere) runs here; the rest are requests (needRefusal, request).
-local function needEvent(state: any, v: string, cx: BlockCx)
-	local req = needReq(v)
-	if not req then
-		return
-	elseif not HERE[req.op] then
-		request(state, cx, req)
-		return
-	end
-	local r, t = needOf(needsView(), req.id)
-	if not (r and t) then
-		cx:toast("info", "That item is no longer listed", "The dashboard shows what Roundhouse lists now")
-	else
-		needHere(cx, req, r, t)
 	end
 end
 
@@ -1312,30 +1157,16 @@ function Dashboard.needsPart(dir: string): any
 end
 
 -- What the UI keeps beside its navigation (keep: its JSON), kept in the block's nav and kv `dashboard` for the next block
--- in any window: at most KEEP_READ bytes (a bigger one keeps nothing new), and no Needs you draft whose answer is on its
--- way (asked here, or busy or sent in the shell's work): a reload never brings back what went.
+-- in any window: at most KEEP_READ bytes (a bigger one keeps nothing new).
 local function keepEvent(state: any, v: string)
 	if #v > KEEP_READ then
 		return
 	end
 	local ok, body = pcall(tern.json.decode, v)
-	if not (ok and type(body) == "table") then
-		return
+	if ok and type(body) == "table" then
+		state.dash.nav.keep = body
+		setKept({ keep = body })
 	end
-	local d = state.dash
-	local needs = type(body.needs) == "table" and body.needs.drafts
-	if type(needs) == "table" then
-		local w = Shell.shellWork().needs
-		local busy = if type(w) == "table" then w else {}
-		for id in table.clone(needs) do
-			local on = d.asked[`need:{id} reply`] ~= nil or d.asked[`need:{id} reject`] ~= nil
-			if on or (type(busy[id]) == "table" and (busy[id].busy or busy[id].sent)) then
-				needs[id] = nil
-			end
-		end
-	end
-	d.nav.keep = body
-	setKept({ keep = body })
 end
 
 -- ── tern.kv `actions` ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1353,22 +1184,16 @@ local function writeActions(pane: string, ids: { string }?)
 	end
 end
 
--- The UI's events, which are data: nav "<rail>\n<tab>\n<entry>", keep (its JSON), followed "<go seq>", open "<rev>\n<kind>\n<value>", retry
--- "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request), preview "<dir>\n<slots>" (or "" for none), acts
--- (JSON: which of show-tab, open-evidence, open-issue and retry act on its selection, each with the send it makes), the Issues tab's (issueEvent) and
--- the Sessions tab's (sessionEvent), need, and proj and pref, a form's request as JSON ({ op, dir?, path?, label?, check?,
+-- The UI's events, which are data: nav "<rail>\n<tab>\n<entry>", keep (its JSON), followed "<go seq>", open "<rev>\n<kind>\n<value>"
+-- (item, need, issue, project: openDash), retry "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request; kind
+-- all with dir "" and arg "<act>" or "<act>\n<dir>\n<dir>…", the projects the user confirmed: allAction), preview
+-- "<dir>\n<slots>" (or "" for none), acts (JSON: which of show-tab and retry act on its selection, each with the send it makes), and
+-- proj and pref, a form's request as JSON ({ op, dir?, path?, label?, check?,
 -- project?, by? } and { op, page?, id?, value?, drafts? }), checked against the answer as it is now rather than a rev: a
 -- form outlives the models drawn while it's filled in. Anything else, or a malformed one, does nothing.
 local function uiEvent(state: any, ev: any, cx: BlockCx)
 	local d = state.dash
 	local v = if type(ev.value) == "string" then ev.value else ""
-	if ISSUE_EVENTS[ev.ev] then
-		issueEvent(state.dash, ev.ev, v, cx)
-		return
-	elseif SESSION_EVENTS[ev.ev] then
-		sessionEvent(state, ev.ev, v, cx)
-		return
-	end
 	if ev.ev == "nav" then
 		local rail, tab, entry = string.match(v, "^(%d+)\n([%w%-]*)\n(.+)$")
 		if rail and listedEntry(shellNow(), entry) then
@@ -1377,7 +1202,6 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 			local moved = d.nav.entry ~= entry or d.nav.tab ~= tab
 			d.nav = { entry = entry, tab = tab, rail = clamped, keep = d.nav.keep }
 			if moved then
-				ensureDetail(state, cx)
 				rerender(cx)
 			end
 		end
@@ -1392,9 +1216,6 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 		return
 	elseif ev.ev == "preview" then
 		previewRequest(state, cx, v)
-		return
-	elseif ev.ev == "need" then
-		needEvent(state, v, cx)
 		return
 	elseif ev.ev == "acts" then
 		-- JSON { [id]: { ev, value } } for the ids among PALETTE that act on the selection now, each a send the UI's own key or
@@ -1446,7 +1267,15 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 	if ev.ev == "act" then
 		local kind, dir, arg = string.match(rest, "^\n([%w%-]+)\n(.-)\n(.*)$")
 		if kind == "all" and dir == "" then
-			request(state, cx, { kind = "all", act = arg })
+			local act, list = string.match(arg, "^([^\n]*)\n(.*)$")
+			local targets: { string }? = nil
+			if act then
+				targets = {}
+				for x in string.gmatch(list, "[^\n]+") do
+					table.insert(targets :: { string }, x)
+				end
+			end
+			request(state, cx, { kind = "all", act = act or arg, targets = targets })
 		elseif kind == "ctl" and dir ~= "" then
 			request(state, cx, { kind = "ctl", dir = dir, act = arg })
 		elseif (kind == "start" or kind == "slots") and dir ~= "" and string.match(arg, "^%d+$") then
@@ -1472,7 +1301,7 @@ end
 -- The window's and the sidebar's `action` events (ev.act, ev.value): back (the Overview), add (Add project), settings,
 -- project <path>, item <id>, issue (JSON { path, id? }), ctl "<act> <dir>", all (value the act) or all=<act> (a click
 -- splits it), answer-live and answer (JSON, a waiting agent's answer: Selection.answerLive), agents (the window's agents changed:
--- the watcher polls when they differ from what it last got), palette <id> (show-tab, open-evidence, open-issue or retry:
+-- the watcher polls when they differ from what it last got), palette <id> (show-tab or retry:
 -- runs the send the UI said that id makes on its current selection) and retry (the watcher starts again at once).
 local function actionEvent(state: any, ev: any, cx: BlockCx)
 	local d = state.dash
@@ -1546,21 +1375,15 @@ end
 function Dashboard.dashInit(state: any, cx: BlockCx, args: any, saved: any)
 	local shell = shellNow()
 	local nav = (if type(saved) == "table" then cleanNav(saved.nav, shell) else nil) or cleanNav(get("dashboard"), shell) or { entry = "overview", tab = "" }
-	local d: any = { nav = nav, rev = 0, goSeq = 0, asked = {}, details = {}, labelNames = {}, acts = {}, palette = {}, feedKept = {} }
+	local d: any = { nav = nav, rev = 0, goSeq = 0, asked = {}, palette = {} }
 	state.dash = d
 	sync(state)
-	-- a kept selection on an Issues or Board tab names the issue whose detail reads first
-	local keptIssue = nav.keep and type(nav.keep.issues) == "table" and nav.keep.issues[nav.entry]
-	if (tabOf(nav) == "issues" or tabOf(nav) == "board") and type(keptIssue) == "table" and type(keptIssue.sel) == "string" then
-		d.want = { dir = nav.entry, issue = keptIssue.sel }
-	end
 	if not saved and type(args) == "table" and #args > 0 then
 		d.waiting = args
 	end
 	tern.timer(0, function()
 		if blocks[cx] then
 			drain(state, cx)
-			ensureDetail(state, cx)
 			openedPage(state, cx)
 		end
 	end)
@@ -1582,7 +1405,6 @@ function Dashboard.dashSettle(state: any, cx: BlockCx)
 		end
 	end
 	drain(state, cx)
-	ensureDetail(state, cx)
 	openedPage(state, cx)
 end
 

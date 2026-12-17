@@ -1,38 +1,28 @@
-// The tower's sessions: each project's Sessions rows (its running sessions, a card per free slot, checks and waits for
-// verification, blocked runs, issues whose pull request it follows), its finished sessions (the dock, Recent), each
-// session's state, inspector detail and issue history, and their targets, and the dashboard's Sessions tab
-// (shellSessionsOf). Pure, on the facts src/tower/facts.js decides; towerView (src/tower/tower-view.js) composes it.
+// The tower's sessions: each project's running sessions (their row ids, the dashboard's session lines, their panes), each
+// session's state, inspector detail and issue history, and their targets. Pure, on the facts src/tower/facts.js decides;
+// towerView (src/tower/tower-view.js) composes it.
 import { modelShown } from "../config/models.js";
 import { parseHandoff } from "../issues/handoff.js";
 import { reworkLabel } from "../issues/status.js";
 import { landedOf, outcomeOf } from "../loop/records.js";
 import { homePath } from "../runtime/platform.js";
-import { ago, mins } from "../runtime/time.js";
+import { ago, mins, short } from "../runtime/time.js";
 import { diagnosticReport } from "../status/diagnostic.js";
-import { LIFE_AT, LIFECYCLE, reportedText, stepLook, usageLimitOf } from "../status/reported.js";
-import { ALERT_WHY, BUDGET_TONE, rowsOf, targetBase, WAITING_WHY } from "./facts.js";
+import { LIFE_AT, LIFECYCLE, stepLook, usageLimitOf } from "../status/reported.js";
+import { ALERT_WHY, BUDGET_TONE, rowsOf, targetBase } from "./facts.js";
 
 export const OUTCOME_TONE = { closed: "success", approved: "success", "needs-human": "warning", "sent back": "warning", "to review": "info", interrupted: "info", blocked: "error", failed: "error", "tab closed": "error" };
-// A finished session's row badge: a handed-off one reads as done like a landed one, the rest as OUTCOME_TONE.
-const BADGE_TONE = { ...OUTCOME_TONE, "to review": "success" };
 // A landed record's push outcome (status --json's publish.push; roundhouse merge's published/<sha>.json),
 // as the block and notices name it (13 characters at most). unknown: no record (legacy, or published some other way).
 // already: the merge was a no-op, main already had it (whatever carried it there pushed it, or will).
 const PUSH = { pushed: ["pushed", "success"], failed: ["push failed", "error"], disabled: ["push disabled", "muted"], already: ["already there", "muted"], unknown: ["push unknown", "warning"] };
 export const pushOf = (p) => PUSH[p?.push] ?? PUSH.unknown;
-// Recent keeps the latest DOCK finished sessions and shows DOCK_PAGE at a time.
-const DOCK = 100, DOCK_PAGE = 20;
 // A session's state while the loop's watch alerts about it, and while its agent waits for input (by its input kind).
 export const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
 const WAITING_STATE = { ask: { dot: "warning", text: "asks you" }, approval: { dot: "warning", text: "wants approval" }, unknown: { dot: "warning", text: "needs you" } };
-// the tooltips of a project's Sessions rows that take no click: a free slot's, a followed merge's and one a person must merge
-const IDLE_TIP = "A free slot: the loop starts a session here when it can.";
-const MERGING_TIP = "Roundhouse follows this pull request until it merges; nothing to do here.";
-const MERGE_TIP = "Approved and checked, but nobody has merged this pull request: merge it at its link. Roundhouse closes the issue the round after.";
 // An agent's question as a line or another model reads it: its first CUT_TEXT characters.
 const CUT_TEXT = 200;
 export const cutText = (s) => (!s ? null : s.length > CUT_TEXT ? `${s.slice(0, CUT_TEXT - 1)}…` : s);
-const roleBadge = (role) => (role ? { text: role, tone: role === "evaluator" ? "accent" : "info" } : null);
 const unknown = [{ t: "unknown", s: "muted" }];
 
 // Issues whose pull request the loop follows (status merging, board merging), and its line: the pull request, who can
@@ -190,11 +180,11 @@ function sessionTarget(repo, r, pane, kind, asked, detail) {
 		alert: ALERT_WHY[r.alert] ?? null, reason: r.reason ?? null, clear: r.clear ?? null, question: null, detail };
 }
 
-// A project's sessions (facts f with a read; ctx { now, agents, asked, home, targets }): rows (its Sessions rows, each { id,
-// disabled (why nothing acts on it, else absent), agent (an `agent` node's props), cols (its role and state badges, null:
-// none, and its second line: { tool } the tool a plain working session runs now, else { text }) }), idle (its free slots'
-// row ids), held (the issues clash detection holds back, one line, else null), side (each running session with a tab:
-// { id, dir, issue, title, role, state, tone, pane }) and panes (by tab: { project, issue, role, title, wait: { input, run,
+// A project's sessions (facts f with a read; ctx { now, agents, asked, home, targets }): rows (the runs an action may name,
+// each { id: "run <runId>" }), side (each running session with a tab:
+// { id, dir, issue, title, role, state, tone, pane }), live (by session row id, for each of them: { since (how long it has
+// run, "4m"; "" when its start is unknown), latest (what it does now in at most 80 characters: its running tool's target
+// or name, else its state's text; never a command) }: kept apart from side, which the sidebar spreads) and panes (by tab: { project, issue, role, title, wait: { input, run,
 // ask, dir } while its agent waits }). Its running and blocked sessions' targets go in ctx.targets, by row id.
 export function sessionsOf(f, ctx) {
 	const { repo, dir, name, s, active, checks: c, dim, inputs } = f;
@@ -221,26 +211,6 @@ export function sessionsOf(f, ctx) {
 	};
 	for (const r of s.active) targets[`run ${r.runId}`] = sessionTarget(repo, r, r.tab ? Number(r.tab) : null, inputs.get(r) ?? null, asked, detailOf(repo, r, [stateFact(state(r)), started(r)], ctx, agentOf(r, true), stage(r), true));
 	for (const r of s.pending) targets[`run ${r.runId}`] = sessionTarget(repo, r, null, null, asked, detailOf(repo, r, [stateFact({ dot: dim ? "muted" : "error", text: r.state }), started(r)], ctx, agentOf(r, false)));
-	// Idle slots are a placeholder nothing acts on: disabled (Tern sends nothing for it). Every free slot reads the same,
-	// the loop's idle reason, else "Waiting for a ready issue": a free slot says nothing about the loop as a whole. Issues
-	// held back by clash detection aren't slots: the project's `held` line names them, once, under its Sessions rows.
-	const holds = (s.waits ?? []).map((w) => `${w.id} waits for ${w.with} (${w.why})`);
-	const idleReason = s.idle?.reason ?? null;
-	// one placeholder per free slot, after the busy ones, so a loop's size and fullness read at a glance
-	const idleRows = Array.from({ length: s.idle?.slots > 0 ? s.idle.slots : 0 }, (_, i) => ({ id: `idle ${dir} ${i + 1}`, disabled: IDLE_TIP,
-		agent: { name: "idle", task: idleReason ?? "Waiting for a ready issue", status: "idle" }, cols: { role: null, state: null, line: { text: "" } } }));
-	// Each row as an `agent` node's props: its issue id, its role and, unless it is plain working, its state as badges, its
-	// title as the task, model, tool count, cost and age (the age counting on while it runs) and the tool it runs now; its
-	// state's dot gives the glyph. And in columns (cols): its role and state badges and its second line.
-	const AGENT_STATUS = { success: "running", error: "failed", muted: "idle" };
-	const plain = (st) => st.text === "working" || st.text === "running";
-	const sessionView = (st, a, line) => {
-		const role = roleBadge(a.role), stateBadge = plain(st) ? null : { text: st.text, tone: st.dot };
-		return { agent: { name: a.name, task: a.task, status: dim ? "parked" : AGENT_STATUS[st.dot] ?? "pending",
-			badges: [role, stateBadge].filter(Boolean), ...(a.model ? { model: a.model } : {}), ...(a.tool ? { tool: a.tool } : {}),
-			stats: { ...(a.tools ? { tools: a.tools } : {}), ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } },
-			cols: { role, state: stateBadge, line: typeof line === "string" ? { text: line } : line } };
-	};
 	// the tool it runs now: its transcript's call in progress (its steps, whose target is never a command), else the
 	// tool its state file reports, by name alone
 	const toolNow = (r) => {
@@ -249,36 +219,17 @@ export function sessionsOf(f, ctx) {
 		const t = r.reported?.tool;
 		return t?.name ? { name: t.name, ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
 	};
-	// a session's second line: the tool a plain working one runs, "Working…" without one; else what its state means
-	// (the state badge names it): an alert's why, its check's place, the question it asks, its provider's retry or limit
-	const sessionLine = (r, st) => {
-		if (dim) return st.text;
-		if (plain(st)) return toolNow(r) ? { tool: toolNow(r) } : "Working…";
-		const w = c.sessionWait(r), h = c.sessionHold(r);
-		if (r.alert) return ALERT_WHY[r.alert] ?? st.text;
-		if (r.reported && (r.reported.state === "retrying" || usageLimitOf(r.reported) !== null)) return reportedText(r.reported, now);
-		if (w || h) return w ? c.waitText(w) : c.holdText(h);
-		if (agents[r.tab] === "waiting_input") return { ask: cutText(asked[r.tab]) || "waiting for an answer", approval: ALERT_WHY.approval }[inputs.get(r)] ?? WAITING_WHY;
-		return agents[r.tab] === "idle" ? "its turn ended; nothing runs" : st.text;
-	};
-	const followed = (m) => (String(m.state).startsWith("not followed") ? "not followed" : m.state);
-	const rows = [
-		...active.map((r) => ({ id: `run ${r.runId}`, ...sessionView(state(r), { name: r.id, task: r.title ?? r.id, role: r.role, model: modelShown(r), cost: r.omp?.cost, start: r.start, tool: toolNow(r), tools: toolsOf(r, now)?.count }, sessionLine(r, state(r))) })),
-		...idleRows,
-		...c.otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, ...sessionView({ dot: c.tone(h), text: "checking" }, { name: c.short(h), task: `${c.prefix(h)}${h.for}` }, c.holdText(h)) })),
-		...c.otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, ...sessionView({ dot: c.tone(w), text: "waiting for verification" }, { name: c.short(w), task: `${c.prefix(w)}${w.for}` }, c.waitText(w)) })),
-		...s.pending.map((r) => ({ id: `run ${r.runId}`, ...sessionView({ dot: "error", text: r.state }, { name: r.id, task: r.title ?? r.id, role: r.role, model: modelShown(r), cost: r.omp?.cost, start: r.start }, r.reason ?? r.lockPending ?? "") })),
-		// merging: no slot and nothing to act on here (disabled); its pull request's state, who can approve or merge it and its
-		// link. Waiting on a person (review or a manual merge) reads warning; a manual merge's tip says what to do.
-		...mergingOf(s).map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: awaitingMerge(m) ? MERGE_TIP : MERGING_TIP, ...sessionView({ dot: inReview(m) || awaitingMerge(m) ? "warning" : "info", text: followed(m) }, { name: m.id, task: m.title ?? m.id }, prLine(m)) })),
-	];
-	return { rows, idle: idleRows.map((r) => r.id), held: holds.length ? `${holds.length} held back: ${holds.join("; ")}` : null, side, panes };
+	const latestOf = (r) => { const t = toolNow(r), s = t ? (t.intent ? `${t.name} ${t.intent}` : t.name) : state(r).text; return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
+	const live = Object.fromEntries(active.filter((r) => r.tab).map((r) => [`run ${r.runId}`, { since: short(now, r.start), latest: latestOf(r) }]));
+	// the row ids an action may name (towerView's ids): the runs
+	const rows = [...active, ...s.pending].map((r) => ({ id: `run ${r.runId}` }));
+	return { rows, side, live, panes };
 }
 
-// The latest DOCK finished sessions across the repos (finished: [{ repo, r }], each repo's status recent), newest
-// first: rows { id, dir, agent, cols } as a running row's (same name, role and model), its state a finished one's glyph,
-// the outcome a badge, the run's length frozen as its timer, its second line when it ended. Their targets go in
-// ctx.targets, with a failed, blocked or tab-closed run's diagnostic report.
+// The latest DOCK finished sessions across the repos (finished: [{ repo, r }], each repo's status recent), newest first,
+// as row ids ({ id: "done <runId>" }). Their targets go in ctx.targets, with a failed, blocked or tab-closed run's
+// diagnostic report.
+const DOCK = 100;
 export function dockOf(finished, ctx) {
 	const { now, asked, targets } = ctx;
 	const endMs = (r) => Date.parse(r.end) || 0; // a record without `end` sorts last
@@ -292,46 +243,6 @@ export function dockOf(finished, ctx) {
 		// a failed, blocked or tab-closed run: the report its sheet's Copy diagnostic report… reviews and copies (src/status/diagnostic.js)
 		const report = diagnosticReport(r, { project: repo.name, home: ctx.home });
 		if (report) targets[id].report = report;
-		const tone = landedOf(r) ? "success" : BADGE_TONE[outcome] ?? "muted", ran = Date.parse(r.end) - Date.parse(r.start);
-		const role = roleBadge(r.role);
-		return { id, dir: repo.dir, agent: { name: r.id, task: r.title ?? r.id, status: { success: "done", error: "failed" }[tone] ?? "aborted",
-			badges: [...(role ? [role] : []), { text: outcome, tone }],
-			...(modelShown(r) ? { model: modelShown(r) } : {}),
-			stats: { ...(typeof r.omp?.cost === "number" ? { cost: r.omp.cost } : {}), ...(ran >= 0 ? { took: ran } : {}) } },
-			cols: { role, state: { text: outcome, tone }, line: { text: when ? `ended ${when}` : "" } } };
+		return { id };
 	});
-}
-
-// A listed project's Sessions tab as the dashboard's page and session inspector draw it (tern/ui/dashboard/sessions.luau,
-// session-sheet.luau), under its key in shellSessions (issuesKey of its dir, shell.projects[].issues), from its sessions
-// (sessionsOf's rows and held), its dock rows and the targets: rows (its Sessions rows in order), held, recent: { size
-// (a page), rows (its finished sessions, newest first), more (left out) }; targets: by row id, what its inspector
-// shows and acts on ({ issue, pane (its tab, else null), hasEvidence, evidence (the folder), input ({ kind: ask | approval
-// | unknown, run, ask } while its agent waits, else null), asked (what a waiting agent asked), alert, reason, clear (a
-// blocked run's steps), report (a failed, blocked or tab-closed run's diagnostic report, whole: what Copy copies), detail
-// (detailOf's: head, meta, sub, tone, facts, stage, lifecycle, trace, live, history) }). Each text its first SESSION_TEXT
-// characters (ids, paths and the report whole); a view over SESSION_BYTES of JSON drops recent rows (and their targets)
-// from the end, counted in recent.more.
-export const SESSION_BYTES = 192 * 1024;
-const SESSION_TEXT = 1000;
-const SESSION_WHOLE = new Set(["id", "dir", "evidence", "report", "run", "ask"]);
-const sessionCap = (v, key) => (typeof v === "string" ? (SESSION_WHOLE.has(key) || v.length <= SESSION_TEXT ? v : `${v.slice(0, SESSION_TEXT - 1)}…`)
-	: Array.isArray(v) ? v.map((x) => sessionCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, sessionCap(x, k)])) : v ?? null);
-export function shellSessionsOf(scoped, recent, targets) {
-	const row = ({ id, disabled, agent, cols }) => ({ id, ...(disabled ? { disabled } : {}), agent, cols });
-	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, report, detail }) => ({ issue: id, pane, hasEvidence, evidence, input, asked, alert, reason, clear,
-		report: report ?? null, detail: { head: detail.head, meta: detail.meta, sub: detail.sub, tone: detail.tone, facts: detail.facts, stage: detail.stage, lifecycle: detail.lifecycle,
-			trace: detail.trace ?? [], live: detail.live ?? [], history: detail.history ?? [] } });
-	const rows = scoped.rows.map(row), done = recent.map(row);
-	const out = sessionCap({ rows, held: scoped.held ?? null, recent: { size: DOCK_PAGE, rows: done, more: 0 },
-		targets: Object.fromEntries([...rows, ...done].filter((r) => targets[r.id]).map((r) => [r.id, target(targets[r.id])])) });
-	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
-	let over = bytes(out) - SESSION_BYTES;
-	while (over > 0 && out.recent.rows.length) {
-		const r = out.recent.rows.pop();
-		over -= bytes(r) + (out.targets[r.id] ? bytes(out.targets[r.id]) + r.id.length + 4 : 0);
-		delete out.targets[r.id];
-		out.recent.more++;
-	}
-	return out;
 }

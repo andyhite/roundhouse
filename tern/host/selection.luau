@@ -202,17 +202,17 @@ end
 -- update notice's Restart run each listed loop's Restart; a Stop all choice runs that Stop on each loop it lists. Each
 -- project gets its own action, so one that fails leaves the others acted on; state.all lists the failures by project
 -- until the next all-action.
-function Selection.allAction(state: any, cx: BlockCx, act: string)
+-- targets (the projects the user confirmed, in a dialog drawn from an earlier answer): only those among the ones the
+-- action lists now are acted on, so a project that was removed or stopped since is never touched and a project the user
+-- didn't confirm never is; each one left out is in state.all.skipped with why. With none, every listed project is acted on.
+function Selection.allAction(state: any, cx: BlockCx, act: string, targets: { string }?)
 	local all = state.data and state.data.all
-	if not all then
+	local a = if not all then nil elseif act == "update" then all.update elseif act == "stop" or act == "stop-now" then all.stop else all[act]
+	if not a and not targets then
 		return
 	end
-	local a = if act == "update" then all.update elseif act == "stop" or act == "stop-now" then all.stop else all[act]
-	if not a then
-		return
-	end
-	local dirs = a.dirs
-	if a.confirm then
+	local dirs = if a then a.dirs else {}
+	if a and a.confirm then
 		dirs = {}
 		for _, x in a.confirm.choices do
 			if x.act == act then
@@ -220,7 +220,23 @@ function Selection.allAction(state: any, cx: BlockCx, act: string)
 			end
 		end
 	end
-	state.all = { label = a.label, failed = {} }
+	state.all = { label = if a then a.label else act, failed = {}, skipped = {} }
+	if targets then
+		local eligible = {}
+		for _, dir in dirs do
+			eligible[dir] = true
+		end
+		dirs = {}
+		for _, dir in targets do
+			if eligible[dir] then
+				if not table.find(dirs, dir) then
+					table.insert(dirs, dir)
+				end
+			else
+				state.all.skipped[dir] = if section(state, dir) then "It no longer offers that" else "It is no longer listed"
+			end
+		end
+	end
 	for _, dir in dirs do
 		if act == "start" then
 			local ok, why = pcall(keepRunning, dir, slotsOf(dir))

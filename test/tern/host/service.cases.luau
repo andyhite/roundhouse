@@ -500,7 +500,7 @@ case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show 
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "work", current = false, tabs = { 3 } } }
 	w.focused = 5
 	table.insert(w.panes, 12) -- z1's tab
-	b.event({ ev = "session-act", value = `{ZETA}\nrun z1\nshow-tab` })
+	b.event({ ev = "open", value = `{b.mount.model.rev}\nitem\nrun z1` })
 	local link = opened(w)[1]
 	eq(link, "roundhouse://focus/12", "the link the block opens")
 	same(w.link({ url = link, pane = 5 }, w.cx), { handled = true }, "the window claims it")
@@ -528,7 +528,7 @@ case("the window claims roundhouse://browse/<url>: it opens the URL in a browser
 	eq(w.link({ url = "roundhouse://browse/file:///etc/passwd", pane = 5 }, w.cx), nil, "only an http(s) URL")
 end)
 
--- ---- processes a press starts: kata's web UI, the OS's folder opener, `tern close`
+-- ---- processes a press starts: kata's web UI (a Project block's Open issue)
 
 -- kata's `ui` runs answered with status 0 and the issue's URL, as `kata ui <id> --json` prints it.
 local function kataOpens(w: any)
@@ -537,14 +537,26 @@ local function kataOpens(w: any)
 	end)
 end
 
-case("Evidence on a session with no evidence folder says so; Open issue runs kata ui <id> --json in zeta's checkout with no-op browser openers, then opens roundhouse://browse/<its URL>", function(w)
+-- A Project block on ZETA in pane 6, and an event as its UI sends it ("<mount>\n<dir>\n<rev>\n<value>").
+local function projectPane(w: any): any
+	local pb = w.open(6, { "open", ZETA }, nil, "project")
+	w.flush()
+	return pb
+end
+local function projectSend(pb: any, name: string, value: string)
+	local m = pb.mount.model
+	pb.event({ ev = name, value = `{m.mount}\n{ZETA}\n{m.rev}\n{value}` })
+end
+
+case("Evidence on a request with no evidence folder says so; Open issue runs kata ui <id> --json in zeta's checkout with no-op browser openers, then opens roundhouse://browse/<its URL>", function(w)
 	kataOpens(w)
-	local b = zeta(w, "zeta needs human")
+	zeta(w, "zeta needs human")
+	local pb = projectPane(w)
 	table.clear(w.toasts) -- the answer's own notice
-	b.event({ ev = "session-act", value = `{ZETA}\nrun z1\nevidence` })
-	same(toastTexts(w), { "info: z1 has no evidence folder" }, "Evidence's toast")
+	projectSend(pb, "need", encode({ op = "evidence", id = `ask {ZETA}#z5` }))
+	same(toastTexts(w), { "info: z5 has no evidence folder" }, "Evidence's toast")
 	eq(#opened(w), 0, "nothing was opened")
-	b.event({ ev = "need", value = encode({ op = "open-issue", id = `ask {ZETA}#z5` }) })
+	projectSend(pb, "need", encode({ op = "open-issue", id = `ask {ZETA}#z5` }))
 	local runs = w.callsWith("ui")
 	eq(#runs, 1, "kata ui runs once")
 	same({ runs[1].argv[1], runs[1].argv[2] }, { "sh", "-c" }, "through sh")
@@ -559,12 +571,13 @@ case("Evidence on a session with no evidence folder says so; Open issue runs kat
 end)
 
 case("Open issue: a failed kata ui toasts why and opens nothing", function(w)
-	local b = zeta(w, "zeta needs human")
+	zeta(w, "zeta needs human")
+	local pb = projectPane(w)
 	table.clear(w.toasts)
 	w.respond(function(call)
 		return if table.find(call.argv, "ui") then { status = 4, stderr = "issue not found" } else nil
 	end)
-	b.event({ ev = "need", value = encode({ op = "open-issue", id = `ask {ZETA}#z5` }) })
+	projectSend(pb, "need", encode({ op = "open-issue", id = `ask {ZETA}#z5` }))
 	w.flush()
 	eq(#opened(w), 0, "nothing opened")
 	same(toastTexts(w), { "error: Can't open z5 | issue not found" }, "the toast, with kata's error")
@@ -575,43 +588,12 @@ case("Open issue runs kata by name, and finds it through the plugin's PATH: tern
 	w.env.PATH = "/opt/tools/bin"
 	w.paths["/home/u/.local/bin"], w.paths["/opt/tools/bin"] = {}, {}
 	kataOpens(w)
-	local b = zeta(w, "zeta needs human")
-	b.event({ ev = "need", value = encode({ op = "open-issue", id = `ask {ZETA}#z5` }) })
+	zeta(w, "zeta needs human")
+	projectSend(projectPane(w), "need", encode({ op = "open-issue", id = `ask {ZETA}#z5` }))
 	local runs = w.callsWith("ui")
 	eq(#runs, 1, "kata ui runs once")
 	eq(runs[1].argv[4], "kata", "a bare name, left to the PATH")
 	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where kata lives")
-end)
-
-case("Evidence runs each OS's folder opener as an argv (Windows: explorer, whose exit 1 is no failure) and toasts when it fails", function(w)
-	w.respond(function(call)
-		return if call.argv[1] == "xdg-open" then { status = 3, stderr = "no handler" } elseif call.argv[1] == "explorer" then { status = 1 } else { status = 0 }
-	end)
-	local b = zeta(w)
-	local folder = ZETA .. "/.worktrees/z0/.evidence/z0"
-	for _, os in { { "macos", { "open", folder } }, { "windows", { "explorer", folder } }, { "linux", { "xdg-open", folder } } } do
-		w.os = os[1]
-		b.event({ ev = "session-act", value = `{ZETA}\ndone f1\nevidence` })
-		same(w.calls[#w.calls].argv, os[2], os[1])
-		w.flush()
-	end
-	eq(#w.toasts, 1, "only the failed opener toasted: xdg-open's, not explorer's exit 1")
-	yes(string.find(w.toasts[1].text, "Can't open z0's evidence folder", 1, true), "its toast")
-end)
-
-case("Stop session runs tern by name, and finds it through the plugin's PATH: tern's folders first, then the daemon's", function(w)
-	w.os = "linux"
-	w.env.PATH = "/opt/tools/bin"
-	w.paths["/home/u/.local/bin"], w.paths["/opt/tools/bin"] = {}, {}
-	w.respond(function(call)
-		return if call.argv[1] == "tern" then { status = 0 } else nil
-	end)
-	local b = scene(w, { "/r/eta" }, "eta")
-	b.event({ ev = "session-act", value = "/r/eta\nrun r1\nstop\n21" })
-	local runs = w.callsWith("close")
-	eq(#runs, 1, "tern close runs once")
-	eq(runs[1].argv[1], "tern", "a bare name, left to the PATH")
-	eq(runs[1].env.PATH, "/home/u/.local/bin:/opt/tools/bin", "the plugin's PATH, where tern lives")
 end)
 
 -- ---- the watcher: a feed line at once, an outage, a restart
@@ -630,7 +612,6 @@ case("a feed line the watcher answers shows at once with no new tower process; a
 		return #w.callsWith("tower")
 	end
 	openProject(b, dir)
-	b.event({ ev = "nav", value = `2400\nfeed\n{dir}` })
 	eq(#w.children, 1, "the one watcher")
 	-- idle past the old poll's backstop (10 s here, at the real scale): the watcher is asked again, no process starts
 	w.advance(15000)
@@ -641,7 +622,7 @@ case("a feed line the watcher answers shows at once with no new tower process; a
 	local at = w.now
 	answer(w, watcher, "mainb-watched-one")
 	eq(w.now, at, "no time passed")
-	has(fake.jsonEncode(b.mount.model.feed), "watched line one", "the appended feed line")
+	has(fake.jsonEncode(b.mount.model.shell.activity), "watched line one", "the appended feed line")
 	eq(#w.children + towers(), 1, "still nothing started")
 	-- the watcher is killed: tower --outage draws the last answer stale
 	w.exit(watcher, 137, "roundhouse tower --watch exited 137")
@@ -652,7 +633,7 @@ case("a feed line the watcher answers shows at once with no new tower process; a
 	w.reply(outage[1], { status = 0, stdout = FIXTURES["mainb-watched-outage"] })
 	w.flush()
 	eq(b.mount.model.state, "stale", "the model says stale")
-	has(fake.jsonEncode(b.mount.model.feed), "watched line one", "the last answer, kept")
+	has(fake.jsonEncode(b.mount.model.shell.activity), "watched line one", "the last answer, kept")
 	-- the restart's backoff (1 s) later a new watcher answers and the block is live again
 	eq(#w.children, 1, "waiting out the backoff")
 	w.advance(999)
@@ -662,7 +643,7 @@ case("a feed line the watcher answers shows at once with no new tower process; a
 	same({ w.children[2].argv[3], w.children[2].argv[4] }, { "tower", "--watch" }, "the new watcher's command")
 	answer(w, w.children[2], "mainb-watched-two")
 	eq(b.mount.model.state, "live", "live again")
-	has(fake.jsonEncode(b.mount.model.feed), "watched line two", "following the feed as before")
+	has(fake.jsonEncode(b.mount.model.shell.activity), "watched line two", "following the feed as before")
 	eq(#w.callsWith("--outage"), 1, "one outage run, between the two watchers")
 end)
 

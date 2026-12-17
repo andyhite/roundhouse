@@ -1,42 +1,107 @@
 // The tower answers the dashboard cases draw, each the whole answer as the watcher prints it (towerView's), the dashboard
-// reading its `shell` and the per-project views from it:
-//   dash:       /r/alpha running 2 slots, r1 (a1, tab 7) whose agent asks a question and r2 (a2, tab 8) working, main ok;
-//               /r/beta stopped, an issue (q1) waiting on your reply
-//   dash-alpha: alpha alone: beta no longer listed
-//   dash-quiet: the same as dash with r2 ended: a2 no longer runs
-//   dash-empty: nothing listed
-//   dash-down:  alpha as the watcher's outage draws it (its error kept)
-//   dash-big:   45 projects, each running 10 sessions with long titles in many-byte characters, the first with 60
-//               questions waiting: past every bound the shell keeps
-// and dash-limits, the bounds the cases hold the shell to (towerView's SHELL_*), and dash-manifest, whether the package's
-// [ui.dashboard] entry declares capabilities (read from plugin.toml).
-import { readFileSync } from "node:fs";
+// reading its `shell` from it. Seven projects at the approved study's density, under a home of /home/sam:
+//   desk:          roundhouse running 4 slots, main failing (repair r1), three sessions: fixing r1 and two reviewing at
+//                  one stage (r2 under "Project block", r3 under "Worker recovery"), one of them with no known cost;
+//                  ballast running 3 slots, three sessions under a three-level hierarchy (Window restoration › Session
+//                  layout › Preserve split positions reviewing, › Restore the selected tab fixing; Release preparation ›
+//                  Publish Homebrew formula implementing); vig running 2, one session; brainforge running 2, idle;
+//                  audit-toolkit paused, 7 ready; atlas stopped with 8 ready; ballast-2 (a similar name) stopped, idle.
+//                  Needs you: a timed-out question, a proposal and a blocked run; Activity: a landing, a failed main
+//                  check, a claim, oldest last.
+//   desk-moved:    a minute later: ballast renamed "Ballast app" in the list (the same dir), r3 ended, vig's session gone
+//   desk-draining: ballast draining (its Stop offers only Stop now), the rest as desk
+//   desk-gone:     desk without vig (removed while a bulk dialog was open)
+//   desk-failed:   desk with ballast-2's last start failed (Retry)
+//   desk-starting: desk with ballast-2 wanted and not up yet (Cancel)
+//   desk-empty:    nothing listed
+//   desk-down:     desk as the watcher's outage draws it (its error kept)
+// and desk-limits, the bounds the shell keeps (SHELL_*).
+import { issueTree } from "../../../../src/tower/issues.js";
 import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../../src/tower/overview.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
 
-const NOW = 1_800_000_000_000, MIN = 60_000;
-const at = new Date(NOW - MIN).toISOString();
-const run = (runId, id, title, tab, over = {}) => ({ runId, id, role: "generator", title, state: "running", start: NOW - 12 * MIN, tab, ...over });
-const repo = (dir, name, status, waiting = []) => ({ dir, name, listed: true, last: null, error: null, waiting, feed: [], status });
-const alpha = (active) => repo("/r/alpha", "alpha", { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active });
-const asks = () => run("r1", "a1", "Parse the config", "7", { reported: { state: "waiting_input", since: at, ask: { id: "call-1", since: at } } });
-const question = (id, title) => ({ id, title, question: { author: "evaluator", at: new Date(NOW - 5 * MIN).toISOString(), body: `Which name for ${id}?` } });
-const beta = (waiting) => repo("/r/beta", "beta", { running: false, slots: null, main: {}, pending: [], active: [], recent: [] }, waiting);
-const answer = (repos, agents = {}, asked = {}, outage = null) => JSON.stringify(towerView(repos, NOW, agents, asked, outage));
+const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000, HOME = "/home/sam";
+const iso = (ago) => new Date(NOW - ago).toISOString();
+const issue = (project, id, title, work, extra = {}) => ({ short_id: id, qualified_id: `${project}#${id}`, project, title, status: "open", priority: 2, labels: [],
+	created_at: iso(5 * DAY), updated_at: iso(2 * 60 * MIN), child_counts: { open: 0, total: 0 }, metadata: work ? { "work.status": work } : {}, ...extra });
+const ref = (project, id) => ({ short_id: id, project, qualified_id: `${project}#${id}`, status: "open" });
+const repo = (name, status, issues, more = {}) => ({ dir: `${HOME}/Code/${name}`, name, listed: true, last: null, error: null, waiting: [], feed: [],
+	status: status.running ? { pid: 4000 + name.length, session: name, ...status } : status, issues, ...more });
+const run = (runId, id, role, title, tab, ago, over = {}) => ({ runId, id, role, title, state: "running", start: NOW - ago * MIN, tab, omp: { cost: 1.25 }, ...over });
+const tool = (name, target) => ({ steps: { count: 4, recent: [], current: { name, target, at: NOW - 20_000 } } });
+const tree = (open, ready = []) => issueTree(open, [], { ready: ready.map((id) => ({ id })), notReady: [] }, NOW, 3);
+const idle = (over = {}) => ({ running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [], ...over });
+const readyIssues = (project, n) => Array.from({ length: n }, (_, i) => issue(project, `t${i + 1}`, `Ready issue ${i + 1}`, "ready"));
+
+function roundhouse() {
+	const k = (id, title, work, extra) => issue("roundhouse", id, title, work, extra);
+	const open = [
+		k("r1", "Repair failing main check", null, { owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" } }),
+		k("pb", "Project block", "ready", { child_counts: { open: 1, total: 2 } }),
+		k("r2", "Keep the issue inspector open on refresh", "reviewing", { owner: "evaluator", parent: ref("roundhouse", "pb") }),
+		k("wr", "Worker recovery", "ready", { child_counts: { open: 1, total: 1 } }),
+		k("r3", "Restore detached workers", "reviewing", { owner: "evaluator", parent: ref("roundhouse", "wr") }),
+		...readyIssues("roundhouse", 6),
+	];
+	const active = [run("x1", "r1", "generator", "Repair failing main check", "11", 8, tool("bash", "the recovery tests")),
+		run("x2", "r2", "evaluator", "Keep the issue inspector open on refresh", "12", 4, tool("read", "selection.luau")),
+		run("x3", "r3", "evaluator", "Restore detached workers", "13", 2, { omp: {}, ...tool("bash", "the Tern smoke test") })];
+	const pending = [{ runId: "x9", id: "r9", role: "generator", title: "Decide how to retry window recovery", state: "blocked", reason: "the retry limit was reached", start: NOW - 42 * MIN }];
+	return repo("roundhouse", { running: true, slots: 4, main: { status: "fail", repair: { issue: "r1" } }, pending, recent: [], active }, tree(open));
+}
+
+function ballast(over = {}) {
+	const k = (id, title, work, extra) => issue("ballast", id, title, work, extra);
+	const under = (id) => ({ parent: ref("ballast", id) });
+	const open = [
+		k("win", "Window restoration", "ready", { child_counts: { open: 1, total: 1 } }),
+		k("lay", "Session layout", "ready", { ...under("win"), child_counts: { open: 2, total: 2 } }),
+		k("b1", "Preserve split positions", "reviewing", { ...under("lay"), owner: "evaluator" }),
+		k("b2", "Restore the selected tab", null, { ...under("lay"), owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" } }),
+		k("rel", "Release preparation", "ready", { child_counts: { open: 1, total: 1 } }),
+		k("b3", "Publish Homebrew formula", "building", { ...under("rel"), owner: "generator" }),
+		...readyIssues("ballast", 4),
+	];
+	const active = [run("y1", "b1", "evaluator", "Preserve split positions", "21", 4, tool("read", "saved window layouts")),
+		run("y2", "b2", "generator", "Restore the selected tab", "22", 9, tool("edit", "SessionStore.swift")),
+		run("y3", "b3", "generator", "Publish Homebrew formula", "23", 6, tool("edit", "the release script"))];
+	return repo("ballast", { running: true, slots: 3, main: { status: "ok" }, pending: [], recent: [{ runId: "y0", id: "b0", role: "generator", end: iso(30 * MIN), omp: { cost: 2.5 } }], active, ...over }, tree(open), {
+		waiting: [{ id: "b9", uid: "u-b9", title: "Which shortcut should open project search?", question: { author: "generator", at: iso(7 * MIN), body: "Which shortcut?" },
+			ask: { decision: "Which shortcut should open project search?", options: [{ answer: "⌘K", consequence: "Matches Tern" }, { answer: "⌘P", consequence: "Matches editors" }] } }],
+		feed: [{ time: iso(17 * MIN), level: "info", text: "b0 landed at abc1234 · Fix window restoration on a second display", issue: "b0" }],
+	});
+}
+
+function vig({ quiet = false } = {}) {
+	const open = [issue("vig", "v1", "Refresh the project index", "building", { owner: "generator" })];
+	return repo("vig", idle({ active: quiet ? [] : [run("z1", "v1", "generator", "Refresh the project index", "31", 3, tool("bash", "integration tests"))] }), tree(open), {
+		feed: [{ time: iso(3 * MIN), level: "info", text: "▶ generator v1 claimed", issue: "v1" }] });
+}
+
+const brainforge = () => repo("brainforge", idle(), tree([]), {
+	waiting: [{ id: "f1", uid: "u-f1", title: "Review the new verification instructions", proposal: { files: ["AGENTS.md", ".roundhouse.json"], diff: "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", at: iso(27 * MIN), by: "generator" } }] });
+const audit = () => repo("audit-toolkit", idle({ paused: true }), tree(readyIssues("audit-toolkit", 7)));
+const atlas = () => repo("atlas", { running: false, slots: null, main: { status: "ok" }, pending: [], active: [], recent: [] }, tree(readyIssues("atlas", 8)), {
+	feed: [{ time: iso(8 * MIN), level: "error", text: "main fails the check at def5678", issue: null }] });
+const ballast2 = (over = {}, more = {}) => ({ ...repo("ballast-2", { running: false, slots: null, main: {}, pending: [], active: [], recent: [], ...over }, tree([])), ...more });
+
+const desk = (parts = {}) => [roundhouse(), parts.ballast ?? ballast(), ...(parts.noVig ? [] : [parts.vig ?? vig()]), brainforge(), audit(), atlas(), parts.ballast2 ?? ballast2()];
+const AGENTS = { 11: "working", 12: "working", 13: "working", 21: "working", 22: "working", 23: "working", 31: "working" };
+const answer = (repos, outage = null) => JSON.stringify(towerView(repos, NOW, AGENTS, {}, outage, null, HOME));
 
 export function fixtures() {
-	const long = (i) => `Ünïcödé 🚀 rewrite ${i} `.repeat(12);
-	const big = Array.from({ length: 45 }, (_, p) => repo(`/r/p${p}`, `project-${p}-${"ä".repeat(40)}`, { running: true, slots: 10, main: { status: "ok" }, pending: [], recent: [],
-		active: Array.from({ length: 10 }, (_, s) => run(`p${p}s${s}`, `p${p}i${s}`, long(s), String(1000 + p * 10 + s))) },
-	p === 0 ? Array.from({ length: 60 }, (_, i) => question(`w${i}`, long(i))) : []));
+	const renamed = { ...ballast(), name: "Ballast app" };
+	renamed.status = { ...renamed.status, active: renamed.status.active };
+	const moved = desk({ ballast: renamed, vig: vig({ quiet: true }) }).map((r) => (r.name === "roundhouse" ? { ...r, status: { ...r.status, active: r.status.active.slice(0, 2) } } : r));
 	return {
-		dash: answer([alpha([asks(), run("r2", "a2", "Check the parser", "8")]), beta([question("q1", "Name the parser")])], { 7: "waiting_input", 8: "working" }, { 7: "Proceed with the rename?" }),
-		"dash-alpha": answer([alpha([asks(), run("r2", "a2", "Check the parser", "8")])], { 7: "waiting_input", 8: "working" }, { 7: "Proceed with the rename?" }),
-		"dash-quiet": answer([alpha([asks()]), beta([question("q1", "Name the parser")])], { 7: "waiting_input" }, { 7: "Proceed with the rename?" }),
-		"dash-empty": answer([]),
-		"dash-down": answer([alpha([])], {}, {}, "roundhouse tower --watch exited 1"),
-		"dash-big": answer(big),
-		"dash-limits": JSON.stringify({ bytes: SHELL_BYTES, rows: SHELL_ROWS, sessions: SHELL_SESSIONS }),
-		"dash-manifest": JSON.stringify({ capabilities: /^capabilities\s*=/m.test(readFileSync(new URL("../../../../plugin.toml", import.meta.url), "utf8").split(/^\[/m).find((s) => s.startsWith("ui.dashboard]")) ?? "?") }),
+		desk: answer(desk()),
+		"desk-moved": answer(moved),
+		"desk-draining": answer(desk({ ballast: ballast({ draining: true }) })),
+		"desk-gone": answer(desk({ noVig: true })),
+		"desk-failed": answer(desk({ ballast2: ballast2({ startError: "The checkout moved: choose the current folder before retrying" }) })),
+		"desk-starting": answer(desk({ ballast2: ballast2({}, { wanted: true }) })),
+		"desk-empty": answer([]),
+		"desk-down": answer(desk(), "roundhouse tower --watch exited 1"),
+		"desk-limits": JSON.stringify({ bytes: SHELL_BYTES, rows: SHELL_ROWS, sessions: SHELL_SESSIONS }),
 	};
 }

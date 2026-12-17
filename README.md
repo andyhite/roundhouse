@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img alt="The Roundhouse block's Overview: one card per project, with what is busy, what needs you, main's state and today's spend" src="docs/images/overview.png" width="900">
+  <img alt="The Roundhouse block: a table of projects with each loop's state, slots, ready issues, main's state and today's spend, and what needs you" src="docs/images/overview.png" width="900">
 </p>
 
 Roundhouse works through a project's issues unattended. The issues live in [kata](https://katatracker.com), a local issue tracker. For each one, an [omp](https://github.com/can1357/oh-my-pi) coding-agent session (the generator) builds it and a second one (the evaluator) checks it against the issue's acceptance criteria, each in its own git worktree and Tern tab.
@@ -83,7 +83,7 @@ An issue that is `blocked` waits for your `roundhouse reply`, then goes back in 
 
 ## The block
 
-The **Roundhouse** block shows every loop on this machine: the Overview (above), the Needs you inbox, and a page per project. Loops keep running with it closed. The sidebar (Roundhouse: Toggle sidebar) keeps what runs and what needs you in view from any tab: [The sidebar](docs/block.md#the-sidebar).
+The **Roundhouse** block shows every loop on this machine: a table of projects (above) with the sessions in flight, what needs you and recent activity; a request or an issue opens in a Project block. Loops keep running with it closed. The sidebar (Roundhouse: Toggle sidebar) keeps what runs and what needs you in view from any tab: [The sidebar](docs/block.md#the-sidebar).
 
 | Answer an agent's question | Approve a proposed change |
 |---|---|

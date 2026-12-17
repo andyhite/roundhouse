@@ -3,12 +3,16 @@
 -- its pane mounting the package's `project` UI (tern/ui/project/main.luau). Any number can be open, several on one
 -- project; each keeps its own state here (in Base.projectBlocks), shared with no other block and not with the dashboard:
 -- - mount: the block's identity, new on each init (a plugin reload's too), which every event its UI sends must name;
--- - dir: the project it shows (the window's args { "open", dir }, else what save kept); one no longer listed shows a
+-- - dir: the project it shows (the window's args { "open", dir, kind?, id? }, else what save kept); one no longer listed shows a
 --   choice of the listed ones instead;
 -- - want, details, labelNames: its selection and the detail reads, the store dashboard.luau's issue parts and events run on;
 -- - keep: what its UI keeps across a reload (its filter, sort, folds, selection and drafts: the UI's JSON, at most
 --   KEEP_READ bytes), handed back in the model;
--- - rev: counts changes of the model without mount, rev and keep (sent: the model last counted).
+-- - go: a one-shot { seq, tab = "issues" | "needs", issue? | need?, followed? } for the UI to follow once (that issue selected
+--   with its inspector open, or that request), from the args' kind ("issue" or "need") and id, or from the dashboard giving
+--   this block one (Dashboard.projectGo: it shows that project already); the UI says it followed (`followed` event), after
+--   which a remount starts from what it kept; not saved, so a reload goes nowhere;
+-- - rev: counts changes of the model without mount, rev, keep and go (sent: the model last counted).
 -- Data is the watcher's last answer in memory, as the dashboard's: no watcher or poll of its own. The watcher's publish
 -- settles and draws every open Project block (projectSettle), the dashboard's tick draws it when the answer goes stale,
 -- and unmount drops it: a closed block hears nothing more, and a read it started finds it gone and draws nothing.
@@ -16,7 +20,7 @@
 -- project runs nothing; a write (comment, reply, label, issue-act, need) from a model since replaced (its rev isn't the
 -- last handed) runs nothing either. Each refusal toasts why; a comment or reply refused for this mount also ends its post
 -- failed (Dashboard.refusePost), so the UI that sent it gets its draft back. A post that ran drops its draft from keep,
--- so a reload doesn't bring back text already posted. The events: keep (the UI's JSON), choose (a listed project's dir:
+-- so a reload doesn't bring back text already posted. The events: keep (the UI's JSON), followed (the go's seq), choose (a listed project's dir:
 -- the block shows it), the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
 -- reply, label, labels, issue-act), whose own value names this block's project, need (a Needs you answer or action,
 -- dashboard.luau's projectNeed: JSON { op, id, text?, digest?, ask? } on a row of this block's project), and Discuss's
@@ -80,6 +84,7 @@ end
 
 local function settle(state: any, cx: BlockCx)
 	if state.dir then
+		Dashboard.goWant(state)
 		Dashboard.wantDetail(state, cx, state.dir)
 	end
 end
@@ -203,6 +208,9 @@ tern.block.define("project", {
 		if dir and type(s.sel) == "string" then
 			state.want = { dir = dir, issue = s.sel }
 		end
+		if dir and not saved and (args[3] == "issue" or args[3] == "need") and type(args[4]) == "string" then
+			Dashboard.projectGo(state, args[3], args[4])
+		end
 		projectBlocks[cx] = state
 		state.posted = function(k: string, bcx: BlockCx)
 			local ins = state.keep and state.keep.inspector
@@ -230,7 +238,7 @@ tern.block.define("project", {
 	-- project (its shell entry's name, path, detail, tone, badge, meter, sessions and listed; nil when not listed),
 	-- issues (dashboard.luau's issuesPart on this block's store: the Issues and Queue tabs), needs (its needsPart: the
 	-- Needs you tab), dojo ({ agents: its conversations, send: the last Discuss Send's { seq, issue, pane, state, error } }),
-	-- choose (the listed projects, while its own isn't), keep }
+	-- choose (the listed projects, while its own isn't), keep, go (the one-shot: see above) }
 	model = function(state, _cx)
 		local r = Dashboard.read()
 		local p = projectIn(r.shell, state.dir)
@@ -244,14 +252,14 @@ tern.block.define("project", {
 			state.sent = text
 			state.rev += 1
 		end
-		m.mount, m.rev, m.keep = state.mount, state.rev, state.keep
+		m.mount, m.rev, m.keep, m.go = state.mount, state.rev, state.keep, state.go
 		return m
 	end,
 	event = function(state, ev, cx)
 		local v = if type(ev.value) == "string" then ev.value else ""
 		local mount, dir, rev, rest = string.match(v, "^([^\n]*)\n([^\n]*)\n(%d*)\n(.*)$")
 		local name = ev.ev
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "choose" or name == "need" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, name, mount, dir, rev)
@@ -267,7 +275,11 @@ tern.block.define("project", {
 			end
 			return
 		end
-		if name == "keep" then
+		if name == "followed" then
+			if state.go and tostring(state.go.seq) == rest then
+				state.go.followed = true -- a remounted UI starts from what it kept, not this go again
+			end
+		elseif name == "keep" then
 			local ok, body = pcall(tern.json.decode, rest)
 			if #rest <= Dashboard.KEEP_READ and ok and type(body) == "table" then
 				state.keep = body
@@ -275,7 +287,7 @@ tern.block.define("project", {
 			end
 		elseif name == "choose" then
 			if projectIn(Base.latest.data and Base.latest.data.shell, rest) then
-				state.dir, state.want, state.keep = rest, nil, nil
+				state.dir, state.want, state.keep, state.go = rest, nil, nil, nil
 				cx:save()
 			else
 				cx:toast("info", "That project is no longer listed")

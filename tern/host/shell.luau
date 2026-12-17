@@ -4,8 +4,9 @@
 -- hands each request to Shell.shellAction as { kind, dir?, act?, slots? }:
 -- - ctl: act on dir's loop: pause, resume, restart, a Stop choice (stop-now, stop) or unwant (Cancel start), run by
 --   control (selection.luau: one at a time per loop, Restart kept running by the supervisor);
--- - all: one of the head's all-actions (start, restart, update, or a Stop all choice), as allAction runs it, failures by
---   project in state.all;
+-- - all: one of the head's all-actions (start, restart, update, or a Stop all choice), as allAction runs it, on every
+--   project it lists, or only on req.targets (the dirs the user confirmed) among them; failures and skips by project in
+--   state.all;
 -- - start (Start loop with slots, kept in the project's entry) and retry-start;
 -- - slots: a running loop's `roundhouse --slots N`;
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
@@ -25,7 +26,8 @@
 --   patch shown), reject (id, digest, text: the reason), unblock, walk (Walk me through all) and plan (id).
 -- Each checks the block's own answer first: what its section no longer offers says so and runs nothing.
 -- Shell.shellWork is what the block's model carries as `work`: busy ({ [dir]: the control running there }), failed ({ [dir]:
--- its last control's failure }), all (the last all-action's failures: { label, failed: [{ dir, text }] }, null with
+-- its last control's failure }), all (the last all-action's failures and skips: { label, failed: [{ dir, text }], skipped:
+-- [{ dir, text }] }, null with
 -- none), slots ({ [dir]: the count a Start keeps, Start's default }), preview ({ dir, slots, key, busy, error, plan: {
 -- slots, paused, inUse, launch: [{ role, id, title }], skipped: [{ id, why }], more } }, null with none), adding (Add
 -- project's choices: { busy, items: [{ path, name, group, detail }], error }), added (the last add: { busy, path, dir,
@@ -150,15 +152,18 @@ function Shell.shellWork(): any
 		for dir, why in state.ctlFailed do
 			failed[dir] = cap(why)
 		end
-		if state.all and next(state.all.failed) then
-			local list = {}
-			for dir, why in state.all.failed do
-				table.insert(list, { dir = dir, text = cap(why) })
+		if state.all and (next(state.all.failed) or next(state.all.skipped)) then
+			local function listed(why: any): { any }
+				local list = {}
+				for dir, text in why do
+					table.insert(list, { dir = dir, text = cap(text) })
+				end
+				table.sort(list, function(a, b)
+					return a.dir < b.dir
+				end)
+				return list
 			end
-			table.sort(list, function(a, b)
-				return a.dir < b.dir
-			end)
-			all = { label = state.all.label, failed = list }
+			all = { label = state.all.label, failed = listed(state.all.failed), skipped = listed(state.all.skipped) }
 		end
 		for dir, s in state.setups do
 			setups[dir] = if s.busy then { busy = true } else { wrote = lines(s.wrote), notes = lines(s.notes), warnings = lines(s.warnings), next = lines(s.next), error = cap(s.error, LINE), field = s.field }
@@ -548,7 +553,7 @@ function Shell.shellAction(state: any, cx: BlockCx, req: any)
 			no() -- Stop itself: the dashboard sends the choice it asked for
 		end
 	elseif kind == "all" and type(act) == "string" then
-		Selection.allAction(state, cx, act)
+		Selection.allAction(state, cx, act, req.targets)
 	elseif (kind == "start" or kind == "retry-start") and s then
 		local n = if kind == "start" then count(req.slots) else Start.slotsOf(s.dir)
 		if not (n and offers(s, kind)) then

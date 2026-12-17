@@ -24,12 +24,11 @@ palette = false
 fullscreen = true
 ui = "dashboard"
 
-# The `loops` block's pane. The Issues tab, the Board tab and the issue sheet they share, the Sessions tab and its session
-# inspector, the Needs you inbox, the project and Settings forms, the Feed tab and the JSON encoder they share, required by
-# file stem. Entry, modules and messages stay within 256 KiB.
+# The `loops` block's pane: the Dashboard's one page, with the project and Settings forms (loaded on first use) and the
+# JSON encoder they share, required by file stem. Entry, modules and messages stay within 256 KiB.
 [ui.dashboard]
 entry = "tern/ui/dashboard/main.luau"
-modules = ["tern/ui/dashboard/issues.luau", "tern/ui/dashboard/board.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/sessions.luau", "tern/ui/dashboard/session-sheet.luau", "tern/ui/dashboard/needs.luau", "tern/ui/dashboard/forms.luau", "tern/ui/dashboard/feed.luau", "tern/ui/dashboard/json.luau"]
+modules = ["tern/ui/dashboard/forms.luau", "tern/ui/dashboard/json.luau"]
 
 # One project's issues beside a conversation (Roundhouse: Open Project Beside): any number open, several on one project,
 # each with its own selection, filters and drafts (tern/host/project.luau). Not fullscreen: it splits next to the pane

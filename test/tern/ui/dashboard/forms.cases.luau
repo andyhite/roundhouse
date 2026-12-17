@@ -2,38 +2,53 @@
 -- The dashboard block's forms (tern/ui/dashboard/forms.luau drawn by tern/ui/dashboard/main.luau, tern/host/dashboard.luau checking each request against
 -- the answer as it is now, tern/host/projects.luau and tern/host/shell.luau running it) on the fake SDK, in one world: a press or a
 -- submit in the block's pane (b.mount) leads to the roundhouse command the host runs, and what the command says comes back
--- drawn. Add project (its choices, Other folder…, a name), a project's management (Set up, Sync now, Move up and down,
--- Remove, an unlisted loop's Add) and Settings (a page per scope, each row's native control, inheritance, Reset, routing
--- drafts, a task's Remove); drafts that outlive polls; the checks before sending, the host's refusals, permission denials
--- and failed writes shown in place with focus on the field; cancellation; busy submits that run nothing twice; keyboard
--- order. FIXTURES `form*` are real towerView answers and `view` a real `roundhouse config view`
--- (test/tern/ui/dashboard/forms.fixtures.js).
+-- drawn. The forms draw inside the one page (shell/page), reached from the head (Add project, the cog) or a project row's
+-- menu (Project settings… → its page, Set up, an unlisted loop's Add). Add project (its choices, Other folder…, a name), a
+-- project's page (Set up, Sync now, Move up and down, Remove, Settings) and Settings (a page per scope, each row's native
+-- control, inheritance, Reset, routing drafts, a task's Remove); drafts that outlive polls; the checks before sending,
+-- the host's refusals, permission denials and failed writes shown in place with focus on the field; cancellation; busy
+-- submits that run nothing twice; keyboard order. FIXTURES `form*` are real towerView answers and `view` a real
+-- `roundhouse config view` (test/tern/ui/dashboard/forms.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has, lacks = fake.case, fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
 local ALPHA, BETA, GAMMA = "/r/alpha", "/r/beta", "/r/gamma"
-local A, B = "%2Fr%2Falpha", "%2Fr%2Fbeta"
-local PAGE = "shell/body/page"
+local PAGE = "shell/page"
+local HEAD = "shell/head/actions"
+local TABLE = "shell/desk/loops/table"
 local ADD = PAGE .. "/add"
 local MANAGE = PAGE .. "/manage"
 local SET = PAGE .. "/set"
 
+-- A project row's key under the table.
+local function rowKey(dir: string): string
+	return `{TABLE}/{fake.kitPart(dir)}/row`
+end
+
+-- Picks `id` from dir's row menu.
+local function pickRow(m: any, dir: string, id: string)
+	local menu = rowKey(dir) .. "/acts/ctl/menu"
+	m.click(menu)
+	m.pick(menu, id)
+end
+
 -- The host with alpha and beta listed (gamma a loop found running, not listed), its watcher's first answer `fixture`, and
--- the block open in pane 5 on `entry` (a project's page; nil: the Overview): its mount, the block and the watcher.
+-- the block open in pane 5, on `entry`'s project settings page when given (nil: the dashboard): its mount, the block and
+-- the watcher.
 local function host(w: any, fixture: string, entry: string?): (any, any, any)
 	w.respond(function(call)
 		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
 	end)
 	w.kv.set("projects", { { path = ALPHA }, { path = BETA } })
-	if entry then
-		w.kv.set("dashboard", { entry = entry, tab = "", rail = 2400 })
-	end
 	w.load("host")
 	local b = w.open(5)
 	w.flush()
 	local watcher = w.children[1]
 	w.say(watcher, FIXTURES[fixture])
+	if entry then
+		pickRow(b.mount, entry, "manage")
+	end
 	return b.mount, b, watcher
 end
 
@@ -132,7 +147,7 @@ end
 
 -- The Settings page on `page` read: the rail's entry, Global's view answered, alpha's too when page is ALPHA.
 local function settingsOn(w: any, m: any, page: string)
-	m.click("shell/body/rail/settings")
+	m.click(HEAD .. "/settings")
 	reply(w, "view", { status = 0, stdout = FIXTURES.view })
 	if page == ALPHA then
 		m.click(SET .. "/head/page")
@@ -145,7 +160,7 @@ end
 
 case("Add project: the rail opens it, asking for its choices; a choice and a name run one project add; Add reads busy and a second press runs nothing", function(w)
 	local m, b = host(w, "form")
-	m.click("shell/body/rail/add")
+	m.click(HEAD .. "/add")
 	local c = w.callsWith("candidates")[1]
 	same(args(c), { "project", "candidates", "--listed", ALPHA, "--listed", BETA, GAMMA }, "listed ones and the found loop left out")
 	has(textOf(m.node(ADD)), "Add project", "the page")
@@ -181,7 +196,7 @@ end)
 
 case("Add project: Other folder… takes a typed path; an empty one or a name too long is refused in place, focused, running nothing; Esc and Cancel drop the drafts", function(w)
 	local m = host(w, "form")
-	m.click("shell/body/rail/add")
+	m.click(HEAD .. "/add")
 	reply(w, "candidates", { status = 0, stdout = encode({ items = {} }) })
 	has(textOf(m.node(ADD .. "/pick/line/select")), "Other folder…", "with no choice, Other folder…")
 	m.click(ADD .. "/actions/go")
@@ -199,12 +214,13 @@ case("Add project: Other folder… takes a typed path; an empty one or a name to
 	-- Esc cancels: the drafts go, the Overview shows
 	m.focus(ADD .. "/path/input")
 	yes(m.press("escape"), "Esc taken")
-	eq(m.node("shell/body/rail/overview").attrs["aria-current"], "page", "back on the Overview")
-	m.click("shell/body/rail/add")
+	eq(m.node(PAGE), nil, "back on the dashboard")
+	yes(m.node(TABLE), "its table")
+	m.click(HEAD .. "/add")
 	eq(m.node(ADD .. "/path/input").value, "", "its path gone")
 	m.type(ADD .. "/path/input", "~/src/zeta")
 	m.click(ADD .. "/actions/cancel")
-	m.click("shell/body/rail/add")
+	m.click(HEAD .. "/add")
 	eq(m.node(ADD .. "/path/input").value, "", "Cancel too")
 	eq(#w.callsWith("add"), 0, "neither ran anything")
 	settle(w)
@@ -212,7 +228,7 @@ end)
 
 case("Add project: drafts outlive polls; a failed add shows why and focuses its field, keeping them; a success says so, clears them and opens the project", function(w)
 	local m, _, watcher = host(w, "form")
-	m.click("shell/body/rail/add")
+	m.click(HEAD .. "/add")
 	reply(w, "candidates", { status = 0, stdout = encode({ items = {} }) })
 	m.type(ADD .. "/path/input", "~/src/zeta")
 	m.type(ADD .. "/label/input", "Zeta")
@@ -236,12 +252,14 @@ case("Add project: drafts outlive polls; a failed add shows why and focuses its 
 	has(textOf(m.node(ADD .. "/outcome")), "Added Zeta · kata project zeta. Open Zeta", "said, with Open")
 	eq(m.node(ADD .. "/path/input").value, "", "its drafts gone")
 	m.click(ADD .. "/outcome/open")
-	eq(m.node("shell/body/rail/%2Fsrc%2Fzeta").attrs["aria-current"], "page", "Open shows it")
+	eq(m.node(PAGE), nil, "Open leaves the page")
+	yes(m.node(rowKey("/src/zeta")), "for its row on the dashboard")
+	eq(m.focused, rowKey("/src/zeta") .. "/name/id", "focused")
 end)
 
 case("Add project: kata's warning and a project listed already say so; a denied kv write lists nothing; an unlisted loop's Add runs its own checkout", function(w)
 	local m = host(w, "form")
-	m.click("shell/body/rail/add")
+	m.click(HEAD .. "/add")
 	reply(w, "candidates", { status = 0, stdout = encode({ items = {}, error = "kata projects: not found" }) })
 	has(textOf(m.node(ADD)), "kata's projects aren't listed: kata projects: not found", "kata's listing")
 	m.type(ADD .. "/path/input", "/src/x")
@@ -263,8 +281,9 @@ case("Add project: kata's warning and a project listed already say so; a denied 
 	eq(m.focused, ADD .. "/path/input", "on its field")
 	same(listed(w), { ALPHA, BETA, "/src/x" }, "nothing listed")
 	-- gamma, a loop found running in no listed project
-	m.click("shell/body/rail/overview")
-	m.click(PAGE .. "/cards/%2Fr%2Fgamma/controls/buttons/add")
+	m.click(PAGE .. "/bar/back")
+	eq(m.node(rowKey(GAMMA) .. "/acts/ctl/quick").text, "Add", "gamma's quick button")
+	m.click(rowKey(GAMMA) .. "/acts/ctl/quick")
 	same(args(last(w.callsWith("add"))), { "project", "add", GAMMA }, "gamma's own checkout")
 	settle(w)
 end)
@@ -273,9 +292,8 @@ end)
 
 case("Set up: the card's Set up opens the project's panel with towerView's suggestions; an empty check is refused; Set up runs project setup with check and project; Running… while it runs", function(w)
 	local m = host(w, "form")
-	m.click(PAGE .. "/cards/" .. B .. "/head/fold")
-	m.click(PAGE .. "/cards/" .. B .. "/controls/buttons/setup")
-	eq(m.node("shell/body/rail/" .. B).attrs["aria-current"], "page", "beta's page")
+	m.click(rowKey(BETA) .. "/acts/ctl/quick")
+	eq(decode(w.store.dashboard).entry, BETA, "beta's page")
 	local panel = MANAGE .. "/setup"
 	eq(m.node(panel .. "/check/input").value, "bun test", "the suggested check")
 	eq(m.node(panel .. "/project/input").value, "beta", "the suggested kata project")
@@ -359,7 +377,7 @@ case("Remove asks in place with Cancel focused; Esc and Cancel run nothing; Remo
 	same(listed(w), { BETA }, "removed")
 	eq(#w.callsWith("--forget"), 1, "its snapshot entry forgotten")
 	w.say(watcher, FIXTURES["form-gone"])
-	eq(m.node("shell/body/rail/overview").attrs["aria-current"], "page", "once it's gone: the Overview")
+	eq(m.node(PAGE), nil, "once it's gone: the dashboard")
 	settle(w)
 end)
 
@@ -423,7 +441,7 @@ end)
 
 case("Settings: the rail opens it on Global, reading that page; Reading… until it's in; a project's Settings and the page select read another", function(w)
 	local m = host(w, "form")
-	m.click("shell/body/rail/settings")
+	m.click(HEAD .. "/settings")
 	local global = w.callsWith("view")[1]
 	same({ table.unpack(args(global), 1, 2) }, { "config", "view" }, "config view")
 	eq(m.node(SET .. "/head/reload").attrs["aria-busy"], "true", "Reload reads busy until it's in")
@@ -450,9 +468,10 @@ case("Settings: the rail opens it on Global, reading that page; Reading… until
 		yes(string.find(s.id, "@/r/alpha", 1, true), "only its sections: " .. s.id)
 	end
 	lacks(encode(m.model.work.settings), "argv", "no argv in what the pane gets")
-	m.click("shell/body/rail/" .. A)
+	m.click(PAGE .. "/bar/back")
+	pickRow(m, ALPHA, "manage")
 	m.click(MANAGE .. "/buttons/settings")
-	eq(m.node("shell/body/rail/settings").attrs["aria-current"], "page", "on the Settings page")
+	eq(decode(w.store.dashboard).entry, "settings", "on the Settings page")
 	eq(m.model.work.settings.page, ALPHA, "a project's Settings reads its page")
 	settle(w)
 end)
@@ -526,6 +545,9 @@ case("Settings: a text draft outlives polls; Save runs the row's write, Saving�
 	same(args(set), { "config", "set", "--project", "--text", "check", "bun test --bail" }, "↵ saves")
 	eq(set.cwd, ALPHA, "in its repo")
 	has(textOf(m.node(check)), "Saving…", "saving")
+	for k in decode(w.store.dashboard).keep.forms.drafts do
+		yes(not string.find(k, "check@/r/alpha", 1, true), "a draft whose save is on its way isn't kept for a reload: " .. k)
+	end
 	eq(m.node(check .. "/c/a/save").attrs["aria-busy"], "true", "Save busy")
 	-- refused: the row keeps the file's value and says why; the draft stays
 	w.reply(set, { status = 1, stderr = ".roundhouse.json has local changes on main: permission denied\n" })
@@ -641,7 +663,7 @@ case("Settings: a task whose name runs long keeps every node key within Tern's 1
 			run = { "config", "unset", "--project", `tasks.{long}` }, control = { k = "action", act = "task-remove", label = "Remove…" } },
 	} })
 	local m = host(w, "form")
-	m.click("shell/body/rail/settings")
+	m.click(HEAD .. "/settings")
 	reply(w, "view", { status = 0, stdout = encode(v) })
 	m.click(SET .. "/head/page")
 	m.pick(SET .. "/head/page", ALPHA)
@@ -678,7 +700,7 @@ end)
 
 case("keyboard: the Add form's controls are in reading order (choice, Refresh, folder, name, Add, Cancel); ↑ on the choice steps it", function(w)
 	local m = host(w, "form")
-	m.click("shell/body/rail/add")
+	m.click(HEAD .. "/add")
 	reply(w, "candidates", { status = 0, stdout = encode({ items = { { path = "/src/delta", name = "delta" } } }) })
 	m.click(ADD .. "/pick/line/select")
 	m.pick(ADD .. "/pick/line/select", "\0other")
@@ -770,7 +792,7 @@ local function labels(menu: any): { string }
 	return out
 end
 
-local SET = "shell/body/page/set"
+local SET = "shell/page/set"
 local Q = SET .. "/q"
 
 -- `roundhouse config view` answers with the settings pages of FIXTURES.view.
@@ -778,7 +800,7 @@ local function setScene(w: any): any
 	local m = scene(w, "form", "overview", "", function(call)
 		return if table.find(call.argv, "view") then { status = 0, stdout = FIXTURES.view } else nil
 	end)
-	w.blocks[5].event({ ev = "action", act = "settings" }) -- the page reads when it opens, once the answer is in
+	m.click("shell/head/actions/settings") -- the page reads when it opens, once the answer is in
 	w.flush()
 	return m
 end

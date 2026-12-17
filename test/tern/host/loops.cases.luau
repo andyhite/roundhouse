@@ -205,7 +205,7 @@ end
 case("Pause and Resume run roundhouse --pause and --resume in the project, one at a time, and the page follows the loop's answer", function(w)
 	local S = scene(w, "loops-running")
 	S.select()
-	has(S.text(), "Pause", "the running loop's page")
+	has(S.text(), "Running", "the running loop's row")
 	lacks(S.text(), "Resume", "the running loop's page")
 
 	S.press("ctl", DIR, "pause")
@@ -217,12 +217,12 @@ case("Pause and Resume run roundhouse --pause and --resume in the project, one a
 
 	S.answer("loops-paused")
 	has(S.text(), "Resume", "the paused loop's page")
-	lacks(S.text(), "Pause", "the paused loop's page")
+	has(S.text(), "alpha /r/alpha Paused", "the paused loop's page")
 	S.press("ctl", DIR, "resume")
 	local resume = S.ran("--resume", { "--resume" })
 	yes(S.finish(resume, { status = 0 }) >= 1, "the watcher asked again after Resume")
 	S.answer("loops-running")
-	has(S.text(), "Pause", "the resumed loop's page")
+	has(S.text(), "Running", "the resumed loop's page")
 	lacks(S.text(), "Resume", "the resumed loop's page")
 end)
 
@@ -605,7 +605,7 @@ case("Remove drops the project: its kv entry, the page, and what the watcher is 
 	S.answer("loops-running")
 	S.select()
 	S.b.event({ ev = "action", act = "ctl", value = "stop " .. DIR }) -- Stop's strip asks about it
-	has(S.text(), "Stop alpha's loop?", "the strip")
+	yes(S.b.mount.node("shell/veil/dialog"), "Stop's dialog")
 	S.b.event({ ev = "proj", value = encode({ op = "remove", dir = DIR }) })
 	w.flush()
 	eq(S.entry(DIR), nil, "the kv entry")
@@ -638,10 +638,10 @@ case("Cancel start is offered while a start waits for supervise's delay and stop
 		return { dir = p.dir, act = "start", delay = delay, args = { "run", "--session", "alpha-work", "--slots", "2" } }
 	end
 	S.select()
-	has(S.text(), "Cancel start", "Cancel start before the first round")
+	has(S.text(), "Cancel", "Cancel start before the first round")
 	w.advance(500) -- the round: start in 2 s
-	has(S.text(), "Cancel start", "Cancel start while the start waits")
-	has(S.text(), "starting", "the project's state")
+	has(S.text(), "Cancel", "Cancel start while the start waits")
+	has(S.text(), "Starting", "the project's state")
 	eq(#w.children, 1, "processes while it waits")
 	S.press("ctl", DIR, "unwant")
 	eq(S.entry(DIR).run, nil, "kept running after Cancel start")
@@ -655,7 +655,7 @@ case("Cancel start is offered while a start waits for supervise's delay and stop
 	w.advance(10000) -- the next round launches it
 	eq(#w.children, 2, "processes once launched")
 	S.answer("loops-running") -- the tower's next answer: the loop is up
-	lacks(S.text(), "Cancel start", "Cancel start once its process is launched")
+	lacks(S.text(), "Cancel ", "Cancel start once its process is launched")
 	S.press("ctl", DIR, "unwant") -- a press on a page drawn before the launch
 	eq(S.entry(DIR).run, true, "kept running after a press drawn before the launch")
 	eq(w.toasts[#w.toasts].text, "That loop no longer offers it", "said")
@@ -665,7 +665,7 @@ case("Cancel start is offered while a start waits for supervise's delay and stop
 	w.exit(w.children[2], 1, "")
 	w.flush()
 	S.answer("loops-starting") -- the tower's next answer: it waits to start again
-	has(S.text(), "Cancel start", "Cancel start once its process ended")
+	has(S.text(), "Cancel", "Cancel start once its process ended")
 end)
 
 case("launching a loop redraws the blocks at once: Cancel start goes in the same tick", function(w)
@@ -674,7 +674,7 @@ case("launching a loop redraws the blocks at once: Cancel start goes in the same
 		return { dir = p.dir, act = "start", delay = 0, args = { "run", "--session", "alpha-work", "--slots", "2" } }
 	end
 	S.select()
-	has(S.text(), "Cancel start", "Cancel start before the launch")
+	has(S.text(), "Cancel", "Cancel start before the launch")
 	local asked = #S.watcher.writes
 	w.advance(500)
 	eq(#w.children, 2, "processes")
@@ -708,7 +708,7 @@ case("a kv write that fails as a loop launches leaves it unlaunched: the next ro
 	w.advance(500) -- the round says start now; the entry can't be written
 	eq(#w.children, 1, "processes after the failed write")
 	same({ S.entry(DIR).since, S.entry(DIR).pid }, { nil, nil }, "the entry after the failed write")
-	has(S.text(), "Cancel start", "Cancel start still offered: the project isn't marked launched")
+	has(S.text(), "Cancel", "Cancel start still offered: the project isn't marked launched")
 	w.advance(10000) -- the next round
 	eq(S.asks[2][1].own, false, "the next round: no process of this host's")
 	eq(#w.children, 2, "processes once the next round launched it")
@@ -771,14 +771,14 @@ case("a loop that exits at startup: supervise says failed, the project isn't kep
 	S.answer("loops-failed")
 	local t = S.text()
 	has(t, "The loop exited at startup: " .. ERR, "the page shows the error")
-	has(t, "· failed", "the project's state")
+	has(t, "Failed", "the project's state")
 	has(t, "Retry", "Retry")
 	eq(#w.toasts, 1, "toasts with two blocks open")
 	same(w.toasts[1], { level = "error", text = "alpha: the loop failed to start", sub = ERR }, "the toast")
 	local status = w.statuses[#w.statuses]
 	same({ status.state, status.opts.msg }, { "error", "alpha: the loop exited at startup" }, "the block's status")
 	second.event({ ev = "action", act = "project", value = DIR })
-	has(second.mount.text(), "· failed", "the second block")
+	has(second.mount.text(), "Failed", "the second block")
 
 	S.press("retry-start", DIR, "")
 	w.flush()
@@ -836,7 +836,7 @@ case("a loop that exits at once and silent keeps its count across launches; the 
 	S.answer("loops-failed-silent")
 	S.select()
 	has(S.text(), "The loop exited at startup: " .. SILENT, "the page shows the text")
-	has(S.text(), "· failed", "the project's state")
+	has(S.text(), "Failed", "the project's state")
 	S.press("retry-start", DIR, "")
 	w.flush()
 	eq(S.asks[#S.asks][1].quick, nil, "the count after Retry: forgotten, as supervise counts nothing kept from 0")
@@ -1181,6 +1181,38 @@ case("Stop all's Let them finish runs --stop in every running loop and Stop now 
 		w.reply(ranIn(w, dir, "--stop")[2], { status = 0 })
 	end
 	w.flush()
+end)
+
+case("a bulk Stop confirmed for rho, sigma and tau acts on rho and tau only when sigma was removed before the click, and reports sigma skipped", function(w)
+	local S = fleetScene(w, "loops-fleet-three", running(RHO, SIGMA, TAU))
+	S.answer("loops-fleet-no-sigma") -- the dialog was drawn from the answer above; sigma is gone by the click
+	S.press("all", "", `stop-now\n{RHO}\n{SIGMA}\n{TAU}`)
+	same({ #ranIn(w, RHO, "--stop"), #ranIn(w, SIGMA, "--stop"), #ranIn(w, TAU, "--stop"), #ranIn(w, PHI, "--stop") }, { 1, 0, 1, 0 }, "runs of --stop")
+	same({ table.unpack(ranIn(w, RHO, "--stop")[1].argv, 3) }, { "--stop", "--now" }, "rho's command")
+	answerIn(w, RHO, "--stop")
+	answerIn(w, TAU, "--stop")
+	same(S.b.mount.model.work.all, { label = "Stop all", failed = {}, skipped = { { dir = SIGMA, text = "It is no longer listed" } } }, "sigma reported, not acted on")
+end)
+
+case("a bulk Stop for two projects where one fails leaves the other stopped and lists the failure; projects outside the confirmed list are never touched", function(w)
+	local S = fleetScene(w, "loops-fleet-four", running(RHO, SIGMA, TAU, PHI))
+	S.press("all", "", `stop-now\n{RHO}\n{SIGMA}`)
+	same({ #ranIn(w, RHO, "--stop"), #ranIn(w, SIGMA, "--stop"), #ranIn(w, TAU, "--stop"), #ranIn(w, PHI, "--stop") }, { 1, 1, 0, 0 }, "runs of --stop: only the confirmed")
+	answerIn(w, RHO, "--stop", { status = 1, stderr = "Couldn't signal loop 11: EPERM\n" })
+	answerIn(w, SIGMA, "--stop")
+	local all = S.b.mount.model.work.all
+	same({ all.label, #all.failed, all.failed[1].dir, #all.skipped }, { "Stop all", 1, RHO, 0 }, "the failure is rho's")
+	has(all.failed[1].text, "Couldn't signal loop 11: EPERM", "its error")
+	eq(S.entry(SIGMA).run, nil, "sigma stopped")
+	eq(S.entry(RHO).run, true, "rho kept running until its stop succeeds")
+end)
+
+case("a bulk Stop names a confirmed project that no longer offers it, and acts on the others", function(w)
+	local S = fleetScene(w, "loops-fleet-two", running(RHO, SIGMA))
+	S.press("all", "", `stop-now\n{RHO}\n{TAU}`) -- tau stopped since the dialog was drawn
+	same({ #ranIn(w, RHO, "--stop"), #ranIn(w, TAU, "--stop") }, { 1, 0 }, "runs of --stop")
+	answerIn(w, RHO, "--stop")
+	same(S.b.mount.model.work.all, { label = "Stop all", failed = {}, skipped = { { dir = TAU, text = "It no longer offers that" } } }, "tau reported")
 end)
 
 case("the palette's Start all, Restart all and Stop all run the head's action in the open block, else in one they open, once its first answer is in", function(w)

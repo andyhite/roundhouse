@@ -73,7 +73,6 @@ describe("verification slots", () => {
 			verify: { scope: "machine", concurrent: 1, repo: "app", common: mine, holders: [{ pid: 7, for: "main check", issue: null, repo: "app", common: theirs, slot: 0, since: now - 60_000 }], waiting: [] } };
 		const v = towerView([{ dir: "/home/a/app", name: "app", status }], now), [section] = v.sections;
 		expect(section.card.main).toEqual({ text: "failing", tone: "error" });
-		expect(Object.values(v.shellSessions)[0].rows.filter((r) => r.id.startsWith("verify ")).map((r) => [r.agent.task, r.cols.line.text])).toEqual([["app main check", "runs the check · 1 min"]]);
 		expect(verifyHolder({ pid: 7, for: "main check", repo: "app", common: theirs }, mine)).toBe("app main check (pid 7)");
 		expect(verifyHolder({ pid: 8, for: "main check", repo: "app", common: mine }, mine)).toBe("main check (pid 8)");
 	});

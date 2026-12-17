@@ -342,10 +342,15 @@ end)
 
 -- ---- roundhouse's side: the summary and the dashboard's item
 
--- Where the block is: its page's entry, its tab and the row it was sent to select.
-local function where(b: any): { any }
-	local m = b.mount.model
-	return { m.nav.entry, if m.nav.entry == ALPHA or m.nav.entry == "/r/beta" then m.nav.tab else nil, if m.go then m.go.sel else nil }
+-- What the block asked its window to open (roundhouse://project/… links), in order.
+local function opens(w: any): { string }
+	local out = {}
+	for _, e in w.events do
+		if e.open then
+			table.insert(out, e.open)
+		end
+	end
+	return out
 end
 
 -- roundhouse's host half with alpha and beta listed, its watcher's first answer `fixture`, and a block open in pane 5
@@ -395,7 +400,7 @@ case("what the host half sets is what the sidebar draws", function(w)
 	has(w.mounts.roundhouse.text(), "Parse the config a1 looks stuck", "the sidebar")
 end)
 
-case("the dashboard opened with an item selects it once the answer is in: a waiting agent in Needs you, a session in its project's Sessions", function(w)
+case("the dashboard opened with an item once the answer is in: a waiting agent's request opens its Project block, a session its details dialog", function(w)
 	w.kv.set("projects", { { path = ALPHA }, { path = "/r/beta" } })
 	w.respond(function(call)
 		return if table.find(call.argv, "--dry-run") then { status = 1, stdout = '{"error":"no preview here"}' } else nil
@@ -404,19 +409,26 @@ case("the dashboard opened with an item selects it once the answer is in: a wait
 	local b = w.open(5, { "item", "run r1" })
 	local c = w.open(6, { "item", "run r2" })
 	w.flush()
+	eq(#opens(w), 0, "nothing before the answer")
 	w.say(w.children[1], FIXTURES.side)
-	same(where(b), { "needs", nil, "run r1" }, "r1: Needs you, selected")
-	same(where(c), { ALPHA, "sessions", "run r2" }, "r2: its project's Sessions, selected")
+	local b0, c0 = b.mount.model.nav.entry, c.mount.model.nav.entry
+	same(opens(w), { "roundhouse://project/%2Fr%2Falpha/need/run%20r1" }, "r1, a waiting agent's request: alpha's Project block on it, and only that")
+	eq(b0, "overview", "its dashboard stays on the table")
+	eq(b.mount.node("shell/veil/dialog"), nil, "with no dialog")
+	eq(c0, ALPHA, "r2, a session: its project's row")
+	yes(c.mount.node("shell/veil/dialog"), "with its details dialog")
 end)
 
-case("an open dashboard told an item selects it; one it no longer lists says so and stays where it was", function(w)
+case("an open dashboard told an item acts on it: a request opens its Project block, a session its details dialog; one it no longer lists says so and changes nothing", function(w)
 	local _, b = hostScene(w, "side", true)
 	b.event({ ev = "action", act = "item", value = "ask /r/beta#q1" })
-	same(where(b), { "needs", nil, "ask /r/beta#q1" }, "the question selected in Needs you")
+	same(opens(w), { "roundhouse://project/%2Fr%2Fbeta/need/ask%20%2Fr%2Fbeta%23q1" }, "the question: beta's Project block on it")
+	eq(b.mount.node("shell/veil/dialog"), nil, "no dialog")
 	b.event({ ev = "action", act = "item", value = "run r2" })
-	same(where(b), { ALPHA, "sessions", "run r2" }, "the session in its project's Sessions")
+	eq(b.mount.model.nav.entry, ALPHA, "the session: its project's row")
+	yes(b.mount.node("shell/veil/dialog"), "its details dialog")
+	eq(#opens(w), 1, "no other block asked for")
 	b.event({ ev = "action", act = "item", value = "run gone" })
-	same(where(b), { ALPHA, "sessions", "run r2" }, "an unknown item changes nothing")
 	eq(w.toasts[#w.toasts].text, "That item is no longer listed", "the toast")
 end)
 
@@ -684,7 +696,8 @@ case("the dashboard presses the control it's told: Pause runs, Stop asks in its 
 	eq(runs[1].cwd, ALPHA, "in the project")
 	w.reply(runs[1], { status = 0 })
 	b.event({ ev = "action", act = "ctl", value = "stop " .. ALPHA })
-	has(b.mount.text(), "Stop alpha's loop?", "Stop's strip open in alpha's page")
+	yes(b.mount.node("shell/veil/dialog"), "Stop's dialog open")
+	has(b.mount.text(), "Stop alpha", "for alpha")
 	eq(#w.callsWith("--stop"), 0, "Stop runs nothing until a choice")
 	b.event({ ev = "action", act = "ctl", value = "resume " .. ALPHA })
 	eq(w.toasts[#w.toasts].text, "That loop no longer offers it", "a loop that isn't paused offers no Resume")
@@ -702,8 +715,9 @@ case("the dashboard opened with a control presses it once its answer is in", fun
 	w.flush()
 	eq(b.mount.model.go, nil, "nothing before the answer")
 	w.say(w.children[1], FIXTURES.side)
-	eq(b.mount.model.go.confirm, "stop", "Stop's strip asked for")
-	has(b.mount.text(), "Stop alpha's loop?", "Stop's strip open")
+	eq(b.mount.model.go.confirm, "stop", "Stop's dialog asked for")
+	yes(b.mount.node("shell/veil/dialog"), "Stop's dialog open")
+	has(b.mount.text(), "Stop alpha", "for alpha")
 end)
 
 case("Roundhouse: Quick overview opens and closes the overview from the palette, and is listed only while the indicator is on", function(w)

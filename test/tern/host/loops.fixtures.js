@@ -17,6 +17,8 @@ const alpha = (status, more = {}) => repo("alpha", { status, ...more });
 // the four projects of the all-actions: rho, sigma and tau run at 2, 3 and 1 slots; phi's loop is pid 1
 const NAMES = ["rho", "sigma", "tau", "phi"], SLOTS = [2, 3, 1, 1];
 const fleet = (running, update = []) => json(NAMES.map((n, i) => repo(n, { update: update.includes(n), status: running.includes(n) ? loop(n, { slots: SLOTS[i], pid: n === "phi" ? 1 : 11 + i }) : stopped() })));
+// the same without the projects `gone` (removed since an earlier answer)
+const fleetWithout = (running, gone) => json(NAMES.filter((n) => !gone.includes(n)).map((n) => repo(n, { status: running.includes(n) ? loop(n, { slots: SLOTS[NAMES.indexOf(n)], pid: n === "phi" ? 1 : 11 + NAMES.indexOf(n) }) : stopped() })));
 
 export function fixtures() {
 	const before = view([alpha(stopped())]);
@@ -41,5 +43,7 @@ export function fixtures() {
 		"loops-fleet-update": fleet(["rho", "sigma", "tau"], ["sigma"]),
 		"loops-fleet-phi": fleet(["rho", "sigma", "phi"]),
 		"loops-fleet-four": fleet(NAMES),
+		// rho and tau run, phi is stopped, sigma is no longer listed
+		"loops-fleet-no-sigma": fleetWithout(["rho", "tau"], ["sigma"]),
 	};
 }

@@ -25,6 +25,13 @@ export const ago = (now, t, { secs = false, bare = false } = {}) => {
 	return d && !bare ? `${d} ago` : d;
 };
 
+// A time's age in one unit as the dashboard's rows show it: "4m" under an hour, "3h" under two days, else "2d"; "" for a
+// time that isn't a finite number or lies after now (never guessed).
+export const short = (now, t) => {
+	const m = Math.floor((now - t) / 60_000);
+	return !(m >= 0) ? "" : m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+};
+
 // "2026-11-30 18:05", local: the reset can be days away (a weekly window), so the date is always there.
 export function localTime(ms) {
 	const d = new Date(ms), p = (n) => String(n).padStart(2, "0");

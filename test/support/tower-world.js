@@ -35,5 +35,3 @@ export const towerIn = async (extra, ...args) => {
 	return JSON.parse(p.out);
 };
 export const tower = (...args) => towerIn({}, ...args);
-// every finished session the dashboard's Sessions pages list, across projects
-export const recentOf = (v) => Object.values(v.shellSessions).flatMap((s) => s.recent.rows);

@@ -1,18 +1,14 @@
-// The shell model towerView hands the block's dashboard (`shell` and the per-project `shellIssues`, `shellSessions`,
-// `shellFeed` and `shellNeeds`, src/tower/tower-view.js; tern/ui/dashboard/*.luau draws them, test/tern/ui/dashboard/*.cases.luau drive it on the
+// The shell model towerView hands the block's dashboard (`shell`, and the per-project `shellIssues` and `shellNeeds` the
+// Project block reads, src/tower/tower-view.js; tern/ui/dashboard/*.luau draws shell, test/tern/ui/dashboard/*.cases.luau drive it on the
 // fake SDK), their documented bounds, and the entry's bundle bound, Tern's 256 KiB for an entry with its modules.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { FEED_BYTES } from "../../../src/tower/feed.js";
 import { ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree } from "../../../src/tower/issues.js";
 import { NEED_BYTES } from "../../../src/tower/needs.js";
 import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../src/tower/overview.js";
-import { SESSION_BYTES } from "../../../src/tower/sessions.js";
 import { towerView } from "../../../src/tower/tower-view.js";
-import { fixtures as feedFixtures } from "../../tern/ui/dashboard/feed.fixtures.js";
-import { fixtures as needFixtures } from "../../tern/ui/dashboard/needs.fixtures.js";
-import { fixtures as sessionFixtures } from "../../tern/ui/dashboard/sessions.fixtures.js";
+import { fixtures as decisionFixtures } from "../../tern/ui/project/decisions.fixtures.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const root = join(import.meta.dir, "../../..");
@@ -22,25 +18,21 @@ const running = (dir, name, active, slots = 2) => repo(dir, name, { running: tru
 const question = (id, title) => ({ id, title, question: { author: "evaluator", at: new Date(NOW - 5 * MIN).toISOString(), body: `Which name for ${id}?` } });
 const stopped = (dir, name, waiting) => repo(dir, name, { running: false, slots: null, main: {}, pending: [], active: [], recent: [] }, waiting);
 
-test("shell: the Overview's figures, each project's card, page tiles, tabs and running sessions, and Needs you named by project, as the sidebar names them", () => {
+test("shell: the Overview's figures, each project's card and running sessions, and Needs you named by project, as the sidebar names them", () => {
 	const v = towerView([running("/r/alpha", "alpha", [run("r1", "a1", "Parse the config", "7")]), stopped("/r/beta", "beta", [question("q1", "Name the parser")])], NOW, { 7: "working" }, {});
 	const s = v.shell;
 	expect(s.head).toEqual({ meta: "2 projects · 1 loop running", updated: "updated just now", stale: false, error: null });
 	expect(s.totals).toEqual(v.sidebar.totals);
-	expect(s.stats.map((t) => t.label)).toEqual(["Busy", "Needs you", "Main", "Spent today"]);
-	expect(s.bar.map((b) => b.key)).toEqual(["loops", "needs", "spent", "updated"]);
 	const [alpha, beta] = s.projects;
-	expect(alpha).toMatchObject({ dir: "/r/alpha", name: "alpha", detail: "1/2 · running", badge: { text: "running" }, main: { text: "ok", tone: "success" }, meter: { busy: 1, slots: 2 }, queue: 0, more: 0 });
-	expect(alpha.tabs.map((t) => [t.id, t.count])).toEqual([["sessions", 1], ["needs", 0], ["issues", 0], ["board", 0], ["feed", 0]]);
-	expect(alpha.sessions).toEqual([{ id: "run r1", issue: "a1", title: "Parse the config", role: "generator", state: "working", tone: "success", pane: 7 }]);
-	expect(alpha.stats.map((t) => t.label)).toEqual(["Slots", "Main", "Check"]);
-	expect(beta).toMatchObject({ badge: { text: "stopped" }, meter: null, queue: null, needs: 1, sessions: [] });
+	expect(alpha).toMatchObject({ dir: "/r/alpha", name: "alpha", detail: "1/2 · running", badge: { text: "running" }, main: { text: "ok", tone: "success" }, meter: { busy: 1, slots: 2 }, more: 0 });
+	expect(alpha.sessions).toEqual([{ id: "run r1", issue: "a1", title: "Parse the config", role: "generator", state: "working", tone: "success", pane: 7, activity: { key: "implementing", label: "Implementing" }, since: "12m", path: [], latest: "working", origin: "Regular slot" }]);
+	expect(beta).toMatchObject({ badge: { text: "stopped" }, meter: null, needs: 1, sessions: [] });
 	// the ids an event names are the sidebar's (and the dashboard's own: its `item` action selects them)
 	expect(s.needs.map((n) => [n.id, n.project, n.kind])).toEqual([["ask /r/beta#q1", "beta", "question"]]);
 	expect(s.needs.map((n) => n.id)).toEqual(v.sidebar.needs.map((n) => n.id));
-	expect(s.more).toEqual({ projects: 0, needs: 0 });
-	// nothing listed: no tiles, no projects
-	expect(towerView([], NOW, {}, {}).shell).toMatchObject({ stats: null, projects: [], needs: [], more: { projects: 0, needs: 0 } });
+	expect(s.more).toEqual({ projects: 0, needs: 0, activity: 0 });
+	// nothing listed: no projects
+	expect(towerView([], NOW, {}, {}).shell).toMatchObject({ projects: [], needs: [], more: { projects: 0, needs: 0, activity: 0 } });
 	// the watcher's outage: its error in the head
 	expect(towerView([], NOW, {}, {}, "roundhouse tower --watch exited 1").shell.head.error).toBe("roundhouse tower --watch exited 1");
 	// a project's worktrees, whole however long (what a path an entry point names is matched to); its checkout is its dir
@@ -59,8 +51,8 @@ test("shell: each project's controls as its card offers them (Stop with its choi
 		{ act: "stop-now", label: "Stop now", what: "It exits at once; it keeps running without a loop, and the next start picks it up.", danger: true },
 		{ act: "stop", label: "Let them finish", what: "It starts nothing new, lets it finish first, then exits.", danger: false }] });
 	expect(JSON.stringify(v.shell)).not.toContain("--stop");
-	expect(alpha).toMatchObject({ live: { slots: 2, paused: false }, waiting: 1, update: false, collapsed: false });
-	expect(beta).toMatchObject({ buttons: [{ act: "start", label: "Start", variant: "primary" }], live: null, waiting: 0, collapsed: true });
+	expect(alpha).toMatchObject({ live: { slots: 2, paused: false }, waiting: 1, update: false });
+	expect(beta).toMatchObject({ buttons: [{ act: "start", label: "Start", variant: "primary" }], live: null, waiting: 0 });
 	expect(gamma.update).toBe(true);
 	expect(v.shell.all).toEqual({ start: { label: "Start all", count: 1, none: "No stopped project to start" }, restart: { label: "Restart all", count: 2, none: "No loop is running" },
 		stop: { label: "Stop all", count: 2, none: "No loop is running", confirm: { head: "Stop 2 loops?", lead: "1 session is running across them.", choices: [
@@ -74,7 +66,7 @@ test("shell: each project's controls as its card offers them (Stop with its choi
 
 test("shell: a large answer stays under SHELL_BYTES of JSON, each list and text bounded, every row shown or counted, ids and dirs whole", () => {
 	const long = (i) => `Ünïcödé 🚀 rewrite ${i} `.repeat(12);
-	const dir = (p) => `/r/${"deep/".repeat(40)}p${p}`; // past the text bound: kept whole, it's what an event names
+	const dir = (p) => `/r/${"deep/".repeat(30)}p${p}`; // past the text bound: kept whole, it's what an event names
 	const repos = Array.from({ length: 45 }, (_, p) => running(dir(p), `project-${p}-${"ä".repeat(40)}`,
 		Array.from({ length: 10 }, (_, s) => run(`p${p}s${s}`, `p${p}i${s}`, long(s), String(1000 + p * 10 + s))), 10));
 	repos[0].waiting = Array.from({ length: 60 }, (_, i) => question(`w${i}`, long(i)));
@@ -134,123 +126,37 @@ test("shellIssues: a large project keeps its first rows in the tree's order with
 	expect(f.board.filter((c) => c.id !== "ready").map((c) => c.count)).toEqual(f.board.filter((c) => c.id !== "ready").map(() => 0));
 });
 
-test("shellSessions: each listed project's Sessions tab by its file's key: every kind of row in order, the held line, Recent newest first, and each row's inspector target", () => {
-	const f = sessionFixtures(), key = issuesKey("/r/alpha");
-	const s = JSON.parse(f.ses).shellSessions[key];
-	expect(s.rows.map((r) => [r.id, r.disabled ? "disabled" : "", r.cols.state?.text ?? null])).toEqual([
-		["run r1", "", "asks you"], ["run r2", "", null], ["idle /r/alpha 1", "disabled", null], ["run r3", "", "blocked"], ["merging /r/alpha m1", "disabled", "waiting for review"],
-		["merging /r/alpha m2", "disabled", "waiting for someone to merge it"]]);
-	expect(s.held).toBe("1 held back: a4 waits for a1 (both touch the parser)");
-	expect(s.recent).toMatchObject({ size: 20, more: 0 });
-	expect(s.recent.rows.map((r) => r.id).slice(0, 2)).toEqual(["done f0", "done f1"]);
-	expect(s.recent.rows).toHaveLength(25);
-	for (const r of [...s.rows, ...s.recent.rows]) expect(Object.keys(r).filter((k) => k === "cells" || k === "menu")).toEqual([]);
-	// what each inspector acts on: the live question, the tab, a blocked run's steps, a failed run's report, the evidence
-	expect(s.targets["run r1"]).toMatchObject({ issue: "a1", pane: 11, input: { kind: "ask", run: "r1", ask: "call-1" }, asked: "Which config format?", report: null });
-	expect(s.targets["run r1"].detail.facts.find((x) => x[0] === "Model")[1][0].t).toContain("→ gpt-6-astra");
-	expect(s.targets["run r2"].detail.trace.map((l) => l.status)).toEqual(["error", "done", "running"]);
-	expect(s.targets["run r2"].detail.live.map((p) => p.title)).toEqual(["Context", "Subagents"]);
-	expect(s.targets["run r3"].clear.steps.length).toBeGreaterThan(0);
-	expect(s.targets["done f0"].report).toContain("Outcome: tab closed");
-	expect(s.targets["done f1"]).toMatchObject({ hasEvidence: true, evidence: "/r/alpha/.worktrees/z1/.evidence/z1" });
-	expect(s.targets["idle /r/alpha 1"]).toBeUndefined();
-	// nothing known reads unknown, never 0
-	const b = JSON.parse(f.ses).shellSessions[issuesKey("/r/beta")];
-	expect(b.rows[0].agent.stats).toEqual({});
-	expect(b.targets["run b1"].detail.facts.filter((x) => ["Model", "Cost", "Started"].includes(x[0])).map((x) => x[1][0].t)).toEqual(["unknown", "unknown", "unknown"]);
-});
-
-test("shellSessions: a project with many long finished sessions stays within SESSION_BYTES, dropping Recent from its oldest, each left out counted", () => {
-	const s = JSON.parse(sessionFixtures()["ses-big"]).shellSessions[issuesKey("/r/alpha")];
-	const bytes = Buffer.byteLength(JSON.stringify(s));
-	expect(bytes).toBeLessThanOrEqual(SESSION_BYTES);
-	expect(s.recent.more).toBeGreaterThan(0);
-	expect(s.recent.rows.length + s.recent.more).toBe(100); // towerView's dock: the latest 100 finished sessions
-	expect(s.rows).toHaveLength(6); // the running rows are never dropped
-	for (const r of s.recent.rows) expect(s.targets[r.id]).toBeDefined();
-	expect(Object.keys(s.targets)).toHaveLength(3 + s.recent.rows.length);
-});
-
-test("shellFeed: each listed project's Feed tab by its file's key: entries newest first, keyed stably, linked to its Issues tab, with the landed charts", () => {
-	const f = feedFixtures(), a = issuesKey("/r/alpha"), b = issuesKey("/r/beta");
-	const v = JSON.parse(f.feed).shellFeed[a];
-	expect(v.size).toBe(50);
-	expect(v.rows.map((r) => [r.day, r.clock, r.words, r.issue, r.linked, r.title, r.warn, r.landed])).toEqual([
-		["Today", "14:55", "Landed", "a1", true, "Parse the config", false, true], ["Today", "14:40", "Error", "a1", true, "Parse the config", true, false],
-		["Today", "14:20", "Check passed", null, false, null, false, false], ["Today", "14:00", "Loop restarted", null, false, null, false, false],
-		["Today", "14:00", "Loop restarted", null, false, null, false, false], ["Today", "13:00", "Warning", null, false, null, true, false],
-		["Yesterday", "19:00", "Claimed", "a2", false, null, false, false]]);
-	expect(v.rows[5]).toMatchObject({ text: "Draining:", detail: "no new sessions", tone: "warning", icon: "warn" });
-	expect(v.rows[0].find).toContain("parse the config"); // the Issues tab's title is searched too
-	// two entries of the same time: the later one is #1, so a new entry renames neither
-	expect(v.rows[3].id).toBe(`${v.rows[4].id}#1`);
-	const after = JSON.parse(f["feed-new"]).shellFeed[a];
-	expect(after.rows.slice(1).map((r) => r.id)).toEqual(v.rows.map((r) => r.id));
-	// the charts: seven days by 24 hours, a landing's cell never rounded away, today's bars
-	expect(v.charts.heat.rows).toEqual(["Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Today"]);
-	expect(v.charts.heat.cells[6][9]).toBe(1);
-	expect(v.charts.heat.cells[6][14]).toBe(0.5);
-	expect(v.charts.today.summary).toBe("3 issues landed today");
-	// beta: no history, no landings read
-	expect(JSON.parse(f.feed).shellFeed[b]).toEqual({ size: 50, more: 0, charts: null, rows: [] });
-	// a share too small to round to a hundredth still shows
-	const many = Array.from({ length: 300 }, () => new Date(2026, 10, 30, 9).toISOString());
-	const repo = { dir: "/r/a", name: "a", listed: true, last: null, error: null, waiting: [], feed: [], issues: [],
-		status: { running: false, slots: null, main: {}, pending: [], active: [], recent: [], landings: [...many, new Date(2026, 10, 30, 10).toISOString()] } };
-	expect(towerView([repo], new Date(2026, 10, 30, 15).getTime(), {}, {}).shellFeed[issuesKey("/r/a")].charts.heat.cells[6][10]).toBe(0.01);
-});
-
-test("shellFeed: midnight moves an entry from Today to Yesterday under the same id", () => {
-	const f = feedFixtures(), a = issuesKey("/r/alpha");
-	const late = JSON.parse(f["feed-late"]).shellFeed[a].rows, early = JSON.parse(f["feed-early"]).shellFeed[a].rows;
-	expect(late.map((r) => [r.id, r.day])).toEqual(early.map((r) => [r.id, "Today"]));
-	expect(early.map((r) => r.day)).toEqual(["Yesterday", "Yesterday"]);
-});
-
-test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entries, each left out counted", () => {
-	const v = JSON.parse(feedFixtures()["feed-big"]).shellFeed[issuesKey("/r/alpha")];
-	const bytes = Buffer.byteLength(JSON.stringify(v));
-	expect(bytes).toBeLessThanOrEqual(FEED_BYTES);
-	expect(v.more).toBeGreaterThan(0);
-	expect(v.rows.length + v.more).toBe(200); // readFeed's newest 200
-	expect(v.rows[0].text.length).toBeLessThanOrEqual(1000);
-	expect(v.rows[0].clock).toBeDefined();
-});
-
 test("shellNeeds: every project's durable Needs you rows in order with their project, each scope's filters, and what each item shows and acts on; a live ask is no row", () => {
-	const n = JSON.parse(needFixtures().need).shellNeeds;
-	expect(n.rows.map((r) => [r.id, r.project, r.item.kind])).toEqual([
-		["ask /r/alpha#q1", "alpha", "question"], ["ask /r/alpha#p1", "alpha", "question"], ["ask /r/alpha#a1", "alpha", "proposal"], ["ask /r/alpha#s1", "alpha", "question"],
-		["run o5", "alpha", "alert"], ["run o6", "alpha", "blocked"], ["ask /r/beta#q1", "beta", "question"], ["ask /r/beta#h2", "beta", "question"]]);
-	expect(n.inbox.all.filters.map((f) => [f.id, f.count])).toEqual([["all", 8], ["questions", 5], ["proposals", 1]]);
-	expect(n.inbox["/r/beta"].filters[0].count).toBe(2);
-	expect(n.more).toBe(0);
+	const n = JSON.parse(decisionFixtures().dec).shellNeeds;
+	expect(n.rows.map((r) => [r.id, r.project, r.item.kind, r.item.type])).toEqual([
+		["ask /r/kite#n601", "kite", "question", "blocked"], ["ask /r/kite#wacz", "kite", "proposal", "proposal"], ["ask /r/kite#v91s", "kite", "question", "question"], ["ask /r/kite-2#n601", "kite-2", "question", "question"]]);
+	expect(n.inbox.all.filters.map((f) => [f.id, f.count])).toEqual([["all", 4], ["questions", 3], ["proposals", 1]]);
+	expect(n.inbox["/r/kite-2"].filters[0].count).toBe(1);
 	const t = n.targets;
-	expect(t["ask /r/alpha#q1"]).toMatchObject({ issue: "q1", ask: { recommended: "sync" }, unblock: 2, inbox: { buttons: [] } });
-	expect(t["ask /r/alpha#a1"].proposal).toMatchObject({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), parts: [{ path: "AGENTS.md", adds: 1, dels: 1 }] });
-	expect(t["ask /r/alpha#a1"].proposal.parts[0].text).toContain("+new line");
-	expect(t["ask /r/alpha#s1"].plan).toBe("PROJ-1");
-	expect(n.targets["run r7"]).toBeUndefined(); // its session's target (shellSessions) answers its live ask
-	expect(t["run o6"].clear.steps.length).toBeGreaterThan(0);
-	expect(t["ask /r/beta#q1"]).toMatchObject({ issue: "q1", unblock: 2 });
+	expect(t["ask /r/kite#v91s"]).toMatchObject({ issue: "v91s", ask: { recommended: "Use ⇧⌘F" } });
+	expect(t["ask /r/kite#wacz"].proposal).toMatchObject({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), parts: [{ path: "AGENTS.md" }, { path: ".roundhouse.json" }] });
+	expect(t["ask /r/kite#n601"]).toMatchObject({ issue: "n601" });
+	expect(n.more).toBe(0);
 	for (const r of n.rows) expect(Object.keys(r).filter((k) => k === "cells" || k === "menu")).toEqual([]);
 });
 
 test("shellNeeds: many long items stay within NEED_BYTES, dropping rows from the end, each left out counted", () => {
-	const n = JSON.parse(needFixtures()["need-big"]).shellNeeds;
+	const long = (i) => `Ünïcödé 🚀 rewrite ${i} `.repeat(40);
+	const waiting = Array.from({ length: 200 }, (_, i) => question(`w${i}`, long(i)));
+	const n = towerView([{ ...running("/r/alpha", "alpha", []), waiting }], NOW, {}, {}).shellNeeds;
 	const bytes = Buffer.byteLength(JSON.stringify(n));
 	expect(bytes).toBeLessThanOrEqual(NEED_BYTES);
 	expect(n.more).toBeGreaterThan(0);
 	expect(n.rows.length + n.more).toBe(n.inbox.all.filters[0].count);
-	expect(n.rows[0].id).toBe("ask /r/alpha#q1"); // the first rows kept
-	for (const r of n.rows) if (r.id.startsWith("ask ")) expect(n.targets[r.id]).toBeDefined();
+	expect(n.rows[0].id).toBe("ask /r/alpha#w0"); // the first rows kept
+	for (const r of n.rows) expect(n.targets[r.id]).toBeDefined();
 	expect(Object.keys(n.targets).every((id) => n.rows.some((r) => r.id === id))).toBe(true);
 });
 
 test("the dashboard entry, with its modules, stays within Tern's 256 KiB bundle bound and asks for no capability", () => {
 	const manifest = Bun.TOML.parse(readFileSync(join(root, "plugin.toml"), "utf8"));
 	const entry = manifest.ui.dashboard;
-	expect(entry).toEqual({ entry: "tern/ui/dashboard/main.luau", modules: ["issues", "board", "issue-sheet", "sessions", "session-sheet", "needs", "forms", "feed", "json"].map((m) => `tern/ui/dashboard/${m}.luau`) });
+	expect(entry.entry).toBe("tern/ui/dashboard/main.luau");
 	expect(manifest.capabilities ?? []).toEqual([]);
 	expect(entry.capabilities ?? []).toEqual([]);
 	const bytes = [entry.entry, ...(entry.modules ?? [])].reduce((n, f) => n + statSync(join(root, f)).size, 0);

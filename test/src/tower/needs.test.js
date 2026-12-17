@@ -169,11 +169,11 @@ test("a stale project shows only its unknown row in Needs you, not what it last 
 });
 
 // The counting rule (towerView): the Needs you tab counts its rows but the disabled unknown ones, each condition once; the
-// title says that number and so does the Needs you tile, its sub splitting it by kind; a project's row counts its own (its
+// title says that number and so does the dashboard's Needs you list, and a project's row counts its own (its
 // Project mode's Needs you count).
-const counts = (v) => ({ title: Number(v.title.match(/(\d+) needs? you/)?.[1] ?? 0), tab: v.shellNeeds.inbox.all.filters[0].count, needsTile: Number(v.shell.stats[1].value),
+const counts = (v) => ({ title: Number(v.title.match(/(\d+) needs? you/)?.[1] ?? 0), tab: v.shellNeeds.inbox.all.filters[0].count, list: v.shell.needs.length,
 	projects: Object.fromEntries(v.sections.map((s) => [s.name, needsOf(v, s.name)])), filtered: Object.fromEntries(v.sections.map((s) => [s.name, v.shellNeeds.inbox[s.dir].filters[0].count])) });
-test("one rule: the title, the Needs you tab and the stats count the Needs you rows, the tile's sub split by kind; a project's row counts its own", async () => {
+test("one rule: the title, the Needs you tab and the list count the Needs you rows; a project's row counts its own", async () => {
 	const now = NOW;
 	const listed = (name, status, over = {}) => ({ dir: `/x/${name}`, name, listed: true, status, last: null, error: null, waiting: [], ...over });
 	// the alert plus recovery-run fixture: a stuck session and a recovery run, both rows; only the recovery run is blocked
@@ -182,7 +182,7 @@ test("one rule: the title, the Needs you tab and the stats count the Needs you r
 		{ runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now, alert: "stuck" },
 	], pending: [{ runId: "r3", id: "a3", role: "generator", title: "Third", state: "recovery", reason: "tab vanished", start: now }] }))], now);
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you");
-	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
+	expect(counts(v)).toEqual({ title: 2, tab: 2, list: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
 	// the stats fixture: an agent asking live (its session's state, no request) and a blocked run in alpha, a question in
 	// beta, an unreadable gamma (its row uncounted)
 	v = towerView([
@@ -192,7 +192,7 @@ test("one rule: the title, the Needs you tab and the stats count the Needs you r
 		listed("gamma", null, { error: "status timed out" }),
 	], now, { 7: "waiting_input" });
 	expect(v.title).toBe("Roundhouse · 1/4 busy · 2 need you");
-	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 1, beta: 1, gamma: 0 }, filtered: { alpha: 1, beta: 1, gamma: 0 } });
+	expect(counts(v)).toEqual({ title: 2, tab: 2, list: 2, projects: { alpha: 1, beta: 1, gamma: 0 }, filtered: { alpha: 1, beta: 1, gamma: 0 } });
 });
 
 test("a tracker ticket's mirror offers plan, a question unblock; open-issue's target names the issue's repo", async () => {
@@ -220,7 +220,7 @@ test("an issue waiting on you twice counts once, in the title, the tab, the stat
 	const now = NOW;
 	const q = (id) => ({ id, title: id, question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } });
 	const v = towerView([{ dir: "/x/alpha", name: "alpha", listed: true, status: goodStatus(), last: null, error: null, waiting: [q("q1"), q("q1"), q("q2"), q("q1")] }], now);
-	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
+	expect(counts(v)).toEqual({ title: 2, tab: 2, list: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
 });
 
 // What the Project block's Needs you lists for one project: each request typed (a blocked run, a proposal, a timed-out

@@ -39,7 +39,7 @@ local seen: any = nil
 -- summary changed, and the backstop sets it again unchanged (force), so a reader tells a host half that stopped answering
 -- (its `at` too old) from one with nothing new. One over SUMMARY_MAX isn't set: the last one stays, and goes stale. The
 -- dashboard block reads no summary: its models are made from Base.latest.data (towerView's whole answer: shell, shellIssues,
--- shellSessions, shellFeed, shellNeeds) in memory, and every block is drawn again on each answer (publish).
+-- shellNeeds) in memory, and every block is drawn again on each answer (publish).
 local SUMMARY_MAX = 256 * 1024
 local sidebar: any = nil
 local summarySet: string? = nil -- the summary last set
@@ -427,7 +427,7 @@ for name, by in EVENTS do
 	end)
 end
 
--- The key of project dir's per-project reads in Base.latest.data (shellIssues, shellSessions and shellFeed are { [key]: … }):
+-- The key of project dir's per-project reads in Base.latest.data (shellIssues is { [key]: … }):
 -- the one its shell project names (towerView's issuesKey), else nil while dir isn't listed or has none yet.
 function Watcher.projectKey(dir: string): string?
 	local shell = if Base.latest.data then Base.latest.data.shell else nil

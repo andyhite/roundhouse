@@ -14,7 +14,7 @@ import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.js";
 import { towerView } from "../../../src/tower/tower-view.js";
 import { main as nextMain } from "../../../src/loop/next.js";
 import { main as towerMain } from "../../../src/tower/tower.js";
-import { alive, DEAD_PID, endLive, NOW, recentOf, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
+import { alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
 
 const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } = {}) => ({
 	short_id: id, qualified_id: `p#${id}`, title: `Issue ${id}`, status: closedAgo === undefined ? "open" : "closed", labels: [], body: `body of ${id}`, comments: [],

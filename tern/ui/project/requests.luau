@@ -78,6 +78,13 @@ function Requests.inspected(dir: string): string?
 	return if u and u.open then u.issue else nil
 end
 
+-- Selects request id of dir with its inspector open (a go from the host: its row's issue, when its row is listed, is the
+-- one inspected), the search and type cleared so the row isn't filtered out.
+function Requests.go(dir: string, id: string, issue: string?)
+	local u = uiOf(dir)
+	u.q, u.type, u.sel, u.open, u.issue = "", "all", id, true, issue
+end
+
 -- What the last draw left for after the view is in place: the next request focused once a decision took its row.
 local pending: string? = nil
 function Requests.after(ui: PaneUI)

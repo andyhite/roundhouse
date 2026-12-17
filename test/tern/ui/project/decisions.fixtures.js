@@ -10,6 +10,7 @@
 //   dec-answered: n601 answered elsewhere: kite's Needs you holds wacz and v91s
 //   dec-none:     nothing waits on you in kite
 //   dec-stopped:  kite's loop stopped: the same picks, nothing in flight
+//   dec-hold:     n601 with the hold roundhouse waiting lists for it (a reply passes it on as --hold)
 import { previewPatch } from "../../../../src/publish/patch.js";
 import { issueTree } from "../../../../src/tower/issues.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
@@ -31,7 +32,7 @@ const proposal = (text) => {
 const ASK = { decision: "Which shortcut should open project search?", options: [{ answer: "Use ⇧⌘F", consequence: "Keeps the system search shortcut free." },
 	{ answer: "Use ⌘K", consequence: "Moves the command menu to a different shortcut." }], recommended: "Use ⇧⌘F", why: "Fewer clashes with the system.", context: "Search is new in this release." };
 
-function kite({ running = true, asked = "Which shortcut, ⇧⌘F or ⌘K?", patch = PATCH, answered = false, none = false } = {}) {
+function kite({ running = true, asked = "Which shortcut, ⇧⌘F or ⌘K?", patch = PATCH, answered = false, none = false, hold } = {}) {
 	const k = (id, title, meta, extra) => issue("kite", id, title, meta, extra);
 	const under = (id) => ({ parent: ref("kite", id) });
 	const open = [
@@ -55,7 +56,7 @@ function kite({ running = true, asked = "Which shortcut, ⇧⌘F or ⌘K?", patc
 	const run = (runId, id, role, mins, tab) => ({ runId, id, role, title: id, state: "running", start: NOW - mins * MIN, tab });
 	const waiting = none ? [] : [
 		...(answered ? [] : [{ id: "n601", title: "Restore windows after a crash without reopening the last active window twice", why: "Three reviews flagged the same duplicate window.",
-			question: { author: "roundhouse", at: iso(42 * MIN), body: "roundhouse: 3 reviews sent it back, so it isn't launched again." }, reason: null, ask: null }]),
+			question: { author: "roundhouse", at: iso(42 * MIN), body: "roundhouse: 3 reviews sent it back, so it isn't launched again." }, reason: null, ask: null, ...(hold ? { hold } : {}) }]),
 		{ id: "wacz", title: "Document the release checks for signed builds", why: null, question: null, reason: null, ask: null, proposal: proposal(patch) },
 		{ id: "v91s", title: "Choose a shortcut for search", why: "The agent timed out waiting for an answer.", question: { author: "generator", at: iso(7 * MIN), body: asked }, reason: null, ask: ASK },
 	];
@@ -80,5 +81,6 @@ export function fixtures() {
 		"dec-answered": answer([kite({ answered: true }), kite2]),
 		"dec-none": answer([kite({ none: true }), kite2]),
 		"dec-stopped": answer([kite({ running: false }), kite2]),
+		"dec-hold": answer([kite({ hold: "0123456789abcdef" }), kite2]),
 	};
 }

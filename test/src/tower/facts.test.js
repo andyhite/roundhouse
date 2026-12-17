@@ -10,7 +10,7 @@ const goodStatus = (over = {}) => ({ running: true, slots: 1, main: { status: "o
 const clean = (v) => expect(JSON.stringify(v)).not.toMatch(/NaN|undefined|-\d+m\b/);
 // the unknown Needs you rows' text: "<project> · <why it can't be read>"
 const cant = (v) => v.shellNeeds.rows.filter((r) => r.item.kind === "unknown").map((r) => r.item.detail);
-const rowIds = (v, dir) => v.shellSessions[issuesKey(dir)].rows.map((r) => r.id);
+const rowIds = (v, dir) => v.shell.projects.find((p) => p.dir === dir).sessions.map((r) => r.id);
 const counts = (v) => ({ tab: v.shellNeeds.inbox.all.filters[0].count, projects: Object.fromEntries(v.shell.projects.map((p) => [p.name, p.needs])) });
 
 test("a repo whose state can't be read names the file or the error; the others still show", async () => {
@@ -40,28 +40,24 @@ test("a kept repo whose state tears names the torn file", async () => {
 	expect(cant(v)).toEqual([expect.stringMatching(/^alpha · Unreadable state: .*\.git\/roundhouse\/runs\/bad\.json$/)]);
 });
 
-test("a stale or unreadable project adds nothing to the title, the stats or the loop totals", async () => {
+test("a stale or unreadable project adds nothing to the title, the summary or the loop totals", async () => {
 	const now = NOW;
 	const waiting = [{ id: "q1", title: "T", question: { author: "generator", at: new Date(now).toISOString(), body: "Q?" } }];
 	const kept = goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", state: "running", start: now, alert: "stuck" }],
 		pending: [{ runId: "r2", id: "a2", role: "generator", state: "blocked", reason: "why", start: now }] });
 	const stale = { dir: "/x/stale", name: "stale", listed: true, status: null, last: { at: now - 3_600_000, status: kept }, error: "boom", waiting };
 	const unreadable = { dir: "/x/gone", name: "gone", listed: true, status: null, last: null, error: "not a repo", waiting };
-	const nothing = [
-		{ label: "Busy", value: "0/0", sub: "0 loops running" },
-		{ label: "Needs you", value: "0", sub: "nothing waits" },
-		{ label: "Main", value: "none running" },
-		{ label: "Spent today", value: "$0.00", sub: "0 sessions" },
-	];
+	const nothing = { projects: 1, running: 0, busy: 0, slots: 0, extra: 0 };
 	for (const repo of [stale, unreadable]) {
 		const v = towerView([repo], now);
-		expect([v.title, v.head.meta, v.shell.stats.slice(0, 3), counts(v).tab, counts(v).projects]).toEqual(["Roundhouse", "1 project · 0 loops running", nothing.slice(0, 3), 0, { [repo.name]: 0 }]);
+		expect([v.title, v.head.meta, counts(v).tab, counts(v).projects]).toEqual(["Roundhouse", "1 project · 0 loops running", 0, { [repo.name]: 0 }]);
+		expect(v.shell.summary).toMatchObject(nothing);
 		expect(v.shellNeeds.rows.map((r) => r.item.kind)).toEqual(["unknown"]); // still listed as unknown, just not counted
 	}
 	// beside a fresh project, the totals are that project's alone: its loop, its slot, its main all ok
 	const v = towerView([stale, { dir: "/x/fresh", name: "fresh", listed: true, status: goodStatus(), last: null, error: null, waiting: [] }], now);
 	expect([v.title, v.head.meta]).toEqual(["Roundhouse · 0/1 busy", "2 projects · 1 loop running"]);
-	expect(v.shell.stats.slice(0, 3)).toEqual([{ label: "Busy", value: "0/1", sub: "1 loop running" }, nothing[1], { label: "Main", value: "all ok", tone: "success" }]);
+	expect(v.shell.summary).toMatchObject({ ...nothing, projects: 2, running: 1, slots: 1 });
 });
 
 test("an outage before any successful read is unavailable, not fresh or stuck", async () => {
@@ -72,7 +68,7 @@ test("an outage before any successful read is unavailable, not fresh or stuck", 
 	expect(v.head).toMatchObject({ stale: true, error: "refresh failed" });
 	expect(v.head.updated).toContain("unavailable");
 	expect(cant(v)).toEqual(["alpha · refresh failed"]);
-	expect(v.shellSessions[issuesKey(a.dir)].rows).toEqual([]);
+	expect(v.shell.projects.map((p) => p.sessions)).toEqual([[]]);
 	expect(v.notices).toEqual([]);
 });
 
@@ -83,7 +79,7 @@ test("a repo whose status lacks active, pending or main is an error section whil
 		const v = towerView([good, { dir: "/bad", name: "bad", status: broken }], 1_000);
 		expect(v.sections.map((s) => s.name)).toEqual(["good", "bad"]);
 		expect(cant(v)).toEqual([expect.stringContaining(`no usable ${key}`)]);
-		expect(v.shellSessions[issuesKey("/bad")].rows).toEqual([]);
+		expect(rowIds(v, "/bad")).toEqual([]);
 	}
 	// a kept good read stands in, stale, when a fresh one is misshapen
 	const v = towerView([{ dir: "/bad", name: "bad", status: { running: true }, last: { at: 0, status: goodStatus() } }], 1_000);
@@ -97,7 +93,7 @@ test("null and non-object entries in active, pending, recent and waiting are dro
 	const junk = [null, undefined, 7, "x", [], {}, { id: null }];
 	const v = towerView([{ dir: "/a", name: "a", listed: true, waiting: [...junk, { id: "q1", title: "Q", question: { author: "g", body: "Why?" } }],
 		status: goodStatus({ active: [...junk, run], pending: [...junk, { runId: "r3", id: "a3", role: "generator", state: "blocked", reason: "no" }], recent: [...junk, done], waitingOnYou: junk }) }], now);
-	expect(rowIds(v, "/a")).toEqual(["run r1", "run r3"]);
+	expect(rowIds(v, "/a")).toEqual(["run r1"]); // a pending run has no tab: no row here
 	expect(v.sessions["5"].issue).toBe("a1");
 	clean(v);
 });

@@ -298,7 +298,7 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	local n = #watcher.writes
 	same(line(watcher, n).args, { "--agents", '{"7":"working"}', "--asked", "{}", "--interactive", '{"7":{"managed":false}}', "--project", DIR }, "the watcher's inputs with the agent working")
 	b.event({ ev = "action", act = "item", value = "run r1" })
-	has(b.mount.text(), "working", "the session's sheet")
+	has(b.mount.text(), "Working", "the session's row")
 	-- the agent waits for input: the window's agent_state, its `agents` action to the block, a line to the watcher
 	w.agents[1].state, w.agents[1].last_message = "waiting_input", "Proceed?"
 	w.fire("agent_state", { pane = 7, state = "waiting_input" })
@@ -306,14 +306,14 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	eq(#watcher.writes, n + 1, "a line for the agent waiting")
 	same(line(watcher, n + 1).args, { "--agents", '{"7":"waiting_input"}', "--asked", '{"7":"Proceed?"}', "--interactive", '{"7":{"managed":false}}', "--project", DIR }, "the inputs with the agent waiting")
 	w.say(watcher, FIXTURES["host-waiting"])
-	has(b.mount.text(), "asks you", "the row while its agent asks")
+	has(b.mount.text(), "Asks you", "the row while its agent asks")
 	-- working again
 	w.agents[1].state = "working"
 	w.fire("agent_state", { pane = 7, state = "working" })
 	send()
 	eq(#watcher.writes, n + 2, "a line for the agent working again")
 	w.say(watcher, FIXTURES["host-working"])
-	has(b.mount.text(), "working", "the sheet working again")
+	has(b.mount.text(), "Working", "the sheet working again")
 	-- the pane exits: Tern reports no agent_finished for an agent typed into a shell; pane_exited is the host's word
 	w.fire("pane_exited", { pane = 7 })
 	eq(#watcher.writes, n + 3, "a line for the pane's exit")
@@ -360,7 +360,7 @@ case("an idle block starts no tower process and at most a quarter of the supervi
 	yes(supervise - from <= 30 / 4, "at most a quarter of the 30 rounds a 2 s timer starts")
 end)
 
-case("a failing tower with no earlier data shows the offline card with Retry, which starts the watcher again at once", function(w)
+case("a failing tower with no earlier data shows the offline card with Reconnect, which starts the watcher again at once", function(w)
 	local tries = 0
 	w.spawnFails = function(_argv)
 		tries += 1
@@ -385,7 +385,7 @@ case("a failing tower with no earlier data shows the offline card with Retry, wh
 	has(main, "Roundhouse isn't connected", "the offline card: no answer yet")
 	has(main, "roundhouse tower couldn't start: Argument list too long", "the tool's error under it")
 	lacks(main, "No projects yet", "the empty state")
-	yes(buttonText(b.mount, "Retry"), "Retry on the card")
+	yes(buttonText(b.mount, "Reconnect"), "Reconnect on the card")
 	eq(#asked, 1, "the stale snapshot asked for when the start failed")
 	-- the restarts come 30 s, then 60 s apart
 	w.advance(29999 - w.now)
@@ -400,7 +400,7 @@ case("a failing tower with no earlier data shows the offline card with Retry, wh
 	-- fixed, then `r`: the watcher starts at once, not when its backoff ends
 	w.spawnFails = nil
 	w.kv.set("projects", {})
-	pressText(b.mount, "Retry")
+	pressText(b.mount, "Reconnect")
 	local pressed = w.now
 	w.flush()
 	eq(w.now, pressed, "the clock when the watcher starts")

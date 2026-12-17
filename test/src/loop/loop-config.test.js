@@ -5,7 +5,6 @@ import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { NO_SHELL, SHELL_NEXT } from "../../../src/runtime/platform.js";
-import { towerView } from "../../../src/tower/tower-view.js";
 import { main as doctorMain } from "../../../src/projects/doctor.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { arrives, JUDGE, probedOnce, until } from "../../support/loop-helpers.js";
@@ -946,13 +945,6 @@ describe("status --json", () => {
 			queue: { ready: [{ role: "generator", id: "g2", title: "Issue two", held: { with: "g1", why: "no changed files to compare and the model didn't answer" } }], notReady: [] },
 			waitingOnYou: [{ id: "h1", title: "Question", why: "pick a name" }],
 		});
-		// what the block draws from it: the hold has no row and no word in the free slots' rows, which read alike; the
-		// section's held line names it
-		const v = towerView([{ dir: fx.repo, name: "fx", status: s }], Date.now()), rows = Object.values(v.shellSessions)[0].rows;
-		expect(rows.filter((r) => r.id.startsWith("wait ") || r.agent.status === "waiting")).toEqual([]);
-		const idleRows = rows.filter((r) => r.id.startsWith("idle "));
-		expect(idleRows.map((r) => [r.agent.status, r.agent.task])).toEqual([["idle", "Waiting for a ready issue"], ["idle", "Waiting for a ready issue"]]);
-		expect(Object.values(v.shellSessions)[0].held).toBe("1 held back: g2 waits for g1 (no changed files to compare and the model didn't answer)");
 		expect(s.active.find((a) => a.id === "g1")).toMatchObject({ alert: null }); // g2's record may still be on disk while its claim is given back
 
 		loop.stop();

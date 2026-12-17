@@ -1,12 +1,13 @@
 // The tower's Overview: each project's section (its state, buttons and loop controls, its card's figures, its page's
-// badge and tiles, its rail entry), the answer's title, head, stats, all-actions, status bar and today's spend, each
+// badge, its rail entry), the answer's title, head, all-actions and today's spend, each
 // project's scope label, and the dashboard's model (shellOf). Pure, on the facts src/tower/facts.js decides; towerView
 // (src/tower/tower-view.js) composes it.
 import { basename, dirname } from "node:path";
 import { tally, usd } from "../loop/budget.js";
 import { homePath } from "../runtime/platform.js";
-import { ago, dur } from "../runtime/time.js";
-import { BUDGET_TONE, LOOP_DOT } from "./facts.js";
+import { ago, short } from "../runtime/time.js";
+import { LOOP_DOT } from "./facts.js";
+import { FEED_KIND } from "./feed.js";
 
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
@@ -35,7 +36,15 @@ function controls(name, s, active, listed) {
 	return [s.paused ? { act: "resume", label: "Resume", args: ["--resume"] } : { act: "pause", label: "Pause", args: ["--pause"] }, ...restart, stop];
 }
 
-// A project's section (facts f; sess: sessionsOf's, null without a read; ctx { now, home }): { dir, dirs (its repo's
+// A section's Loop column: its key, words and tone (sectionOf's loop), from the facts its badge uses.
+const LOOP_WORDS = { running: ["Running", "success"], paused: ["Paused", "warning"], draining: ["Draining", "warning"], stopped: ["Stopped", "muted"], starting: ["Starting", "warning"],
+	failed: ["Failed", "error"], setup: ["Not set up", "warning"], update: ["Update ready", "warning"], unknown: ["Unknown", "muted"], error: ["Error", "error"], unlisted: ["Not listed", "muted"] };
+const loopOf = (f, updateReady) => {
+	const key = !f.listed ? "unlisted" : updateReady ? "update" : f.loopState === "not set up" ? "setup" : f.loopState;
+	return { key, text: LOOP_WORDS[key][0], tone: f.dim ? "muted" : LOOP_WORDS[key][1] };
+};
+
+// A project's section (facts f; ctx { now, home }): { dir, dirs (its repo's
 // dirs, worktrees included), path (dir as shown, ~ for home), name, listed, issues and issuesError (the repo's issueTree
 // rows and kata error, as read: docs/cli.md documents them), source (status's last sync pass, { at, ok, error, mirrors,
 // since }, null without a configured source or a read), setup (null once set up, else Set up's
@@ -48,15 +57,14 @@ function controls(name, s, active, listed) {
 // Cancel start for a wanted one whose loop isn't up, and Add for a repo the block doesn't list), controls (controls'
 // for a running loop, else []), live ({ slots, paused, key } for a running, not draining loop: its Slots stepper and
 // the dry-run preview the host reruns whenever key changes; else null), card ({ main ({ text, tone }), meter ({ busy,
-// slots, text }), queue (its loop's ready issues while it runs), check ({ text: the full check's median, tone }),
-// collapsed (no loop running and no session: its card folds to its head) }; main, meter, queue and check null with no
-// read), page ({ badge: its state ({ text, tone }), stats: its tiles: Slots busy/slots with the roles busy, Main, Check
-// (the full check's median of its last runs and its wait, marked slower), Run budget only with a run limit configured;
-// with no read, Slots "?" and Main unknown }), rail ({ detail: "busy/slots · state" (the state alone with no read),
+// slots, text }); null with no read), page ({ badge: its state ({ text, tone }) }), rail ({ detail: "busy/slots · state" (the state alone with no read),
 // tone: error while main fails, else the state's dot }) }. Its state: running, paused, draining, stopped, not set up,
 // starting, unknown, error, failed, or update ready while an installed update waits for its loop's Restart; a stale
-// or partly read one muted and saying so.
-export function sectionOf(f, sess, { now, home }) {
+// or partly read one muted and saying so. loop ({ key, text, tone }: the Loop column, from the same facts as its badge:
+// key running, paused, draining, stopped, starting, failed, setup, update, unknown, error or unlisted (a project the
+// block doesn't list); text its capitalised words; tone success, warning, muted or error; a stale or partial read keeps its
+// key, tone muted) and marks ({ busy, slots, extra: 0, text } while the loop runs with a known slot count, else null).
+export function sectionOf(f, { now, home }) {
 	const { dir, dirs, name, listed, setup, wanted, update, s, failedStart, canStart, stateCell, dim, inputs } = f;
 	// the card's action row: primary first, danger (Stop) last
 	const lead = failedStart && canStart ? [{ act: "retry-start", label: "Retry", variant: "primary" }]
@@ -67,9 +75,8 @@ export function sectionOf(f, sess, { now, home }) {
 	const base = { dir, dirs, path: homePath(dir, home), name, listed, issues: f.repo.issues ?? null, issuesError: f.repo.issuesError ?? null, source: s?.source ?? null, setup, startable: canStart };
 	if (!s) {
 		// no read: its page says only the state it shows, and the rail the same
-		return { ...base, update: false, sync: null, waiting: 0, buttons: buttonsOf([]), controls: [], live: null,
-			card: { main: null, meter: null, queue: null, check: null, collapsed: true },
-			page: { badge: { text: stateCell.text, tone: stateCell.dot }, stats: [{ label: "Slots", value: "?", sub: "not read" }, { label: "Main", value: "unknown", tone: "muted" }] },
+		return { ...base, loop: loopOf(f, false), marks: null, update: false, sync: null, waiting: 0, buttons: buttonsOf([]), controls: [], live: null,
+			card: { main: null, meter: null }, page: { badge: { text: stateCell.text, tone: stateCell.dot } },
 			rail: { detail: stateCell.text, tone: stateCell.dot } };
 	}
 	const { active, main } = f;
@@ -78,33 +85,16 @@ export function sectionOf(f, sess, { now, home }) {
 	// next start, which Restart is for a listed project's loop (all.update restarts each one that has it)
 	const updateReady = Boolean(update && ctl.some((c) => c.act === "restart"));
 	const stateShown = updateReady ? { dot: dim ? "muted" : LOOP_DOT["update ready"], text: f.staleText("update ready") } : stateCell;
-	// more sessions than slots: `roundhouse --slots N` lowered the count and the excess drains as they end
-	const shrinking = Boolean(s.running) && Number.isFinite(s.slots) && active.length > s.slots;
 	const busyText = `${active.length}/${s.slots ?? "?"}`;
 	// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 	const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
-	// the loop's picks: a running loop's only (a stopped one's would be a guess)
-	const queued = s.running ? (s.queue?.ready ?? []).length : 0;
-	// the full check's typical run time (the median of its last 20 runs, status times.full), its average wait in line,
-	// and slower while checkTimes marks it
-	const fullTimes = s.times?.full, recent = fullTimes?.last20, run = s.budget?.run;
-	const roles = Object.entries(Object.groupBy(active, (r) => r.role ?? "session")).map(([r, list]) => `${list.length} ${r}${list.length === 1 ? "" : "s"}`);
-	const spent = run ? Math.round(((run.completed?.usd ?? 0) + (run.active?.usd ?? 0)) * 100) / 100 : 0;
-	const stats = [
-		{ label: "Slots", value: `${active.length} / ${s.slots ?? "?"}`, sub: [roles.length ? roles.join(" · ") : s.running ? "none busy" : s.running === null ? "loop unknown" : "loop not running", ...(shrinking ? ["shrinking"] : [])].join(" · ") },
-		{ label: "Main", value: main.word, tone: main.tone, ...(main.word === "failing" ? { sub: main.repair ? `repair ${main.repair}` : "its check fails" } : main.word === "checking" ? { sub: main.line.t.replace(/^main( ·)? /, "") } : {}) },
-		recent?.runs ? { label: "Check", value: dur(recent.median), sub: `median of ${recent.runs}${recent.wait === null ? "" : ` · wait ${dur(recent.wait)}`}${fullTimes.slower ? " · slower" : ""}`, ...(fullTimes.slower ? { tone: "warning" } : {}) }
-			: { label: "Check", value: "–", sub: "no check recorded" },
-		...(run && run.limit != null ? [{ label: "Run budget", value: usd(spent), sub: `of ${usd(run.limit)} · ${Math.round((spent / run.limit) * 100)}%`, ...(BUDGET_TONE[run.state] !== "muted" ? { tone: BUDGET_TONE[run.state] } : {}) }] : []),
-	];
 	const src = base.source;
 	const sync = !src ? null : src.ok === false ? { text: src.error || "the last sync failed", tone: "error" }
 		: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
-	return { ...base, update: updateReady, sync, waiting: active.filter((r) => inputs.has(r)).length, buttons: buttonsOf(ctl), controls: ctl, live,
-		card: { main: { text: main.word, tone: main.tone }, meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null,
-			queue: s.running ? queued : null, check: recent?.runs ? { text: dur(recent.median), tone: fullTimes.slower ? "warning" : "success" } : null,
-			collapsed: !(active.length + sess.idle.length) && !s.running },
-		page: { badge: { text: stateShown.text, tone: stateShown.dot }, stats },
+	return { ...base, loop: loopOf(f, updateReady), marks: s.running && Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, extra: 0, text: `${active.length} of ${s.slots} regular slots busy` } : null,
+		update: updateReady, sync, waiting: active.filter((r) => inputs.has(r)).length, buttons: buttonsOf(ctl), controls: ctl, live,
+		card: { main: { text: main.word, tone: main.tone }, meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null },
+		page: { badge: { text: stateShown.text, tone: stateShown.dot } },
 		rail: { detail: `${busyText} · ${stateShown.text}`, tone: dim ? "muted" : main.word === "failing" ? "error" : stateShown.dot } };
 }
 
@@ -119,24 +109,49 @@ function spentToday(running, finished, now) {
 	return { usd: t.usd, sessions: t.sessions, unknown: t.unknown, text: t.usd === null ? "unknown" : `${usd(t.usd)}${t.unknown ? "+" : ""}` };
 }
 
+// A spend as the dashboard shows it: { text: "$66.04", "—" when no cost is known for sessions that ran (never "$0.00"),
+// "$0.00" when nothing ran; partial: some session's cost is unknown }, from spentToday's.
+const spendOf = (sp) => ({ text: sp.usd === null ? "—" : usd(sp.usd), partial: sp.unknown > 0 });
+
+// One project's spend today (facts f): its running sessions and the ones finished since local midnight, spendOf's;
+// "—", partial, without a read.
+export const todayOf = (f, now) => (f.s ? spendOf(spentToday(f.s.active, f.s.recent, now)) : { text: "—", partial: true });
+
+// A running session with a tab as the dashboard's project row lists it (x: sessionsOf's side row, live: its `live`, rows:
+// its project's issueView rows): the row less its dir, and activity ({ key, label }: its issue's, else by role
+// generator → implementing, evaluator → reviewing, else unknown "Working"), since and latest (live's), path (its issue's
+// ancestors' titles, outermost first; [] at the top level) and origin ("Regular slot": the only kind a loop has yet).
+const ROLE_ACTIVITY = { generator: { key: "implementing", label: "Implementing" }, evaluator: { key: "reviewing", label: "Reviewing" } };
+export function shellSessionOf({ dir, ...x }, live, rows) {
+	const row = rows.find((r) => r.issue === x.issue && !r.context), title = new Map(rows.map((r) => [r.issue, r.title]));
+	return { ...x, activity: row?.activity ?? ROLE_ACTIVITY[x.role] ?? { key: "unknown", label: "Working" }, since: live?.since ?? "",
+		path: (row?.path ?? []).map((id) => title.get(id) ?? id), latest: live?.latest ?? "", origin: "Regular slot" };
+}
+
+// The newest-first timeline across the projects' feeds (feed: [{ at, row }] sorted newest first, feedOf's; label: a dir's
+// scope label; now) as shell.activity's rows: { id (`${dir}\n${row key}`), dir, project, issue (id or null), icon, tone (the
+// kind's), event (the kind's words, else the row's text), detail (the issue's title when the row names one and event used
+// the words (else the row's own text then), else the row's detail, else ""), age ("2m", "3h", "2d"; "" undated), day (Today, Yesterday or a date) }.
+export const activityOf = (feed, label, now) => feed.map(({ at, row: r }) => {
+	const k = FEED_KIND[r.kind];
+	return { id: `${r.dir}\n${r.key}`, dir: r.dir, project: label(r.dir), issue: r.issue, icon: k.icon, tone: k.tone, event: k.words || r.text,
+		detail: k.words ? (r.issue && r.title ? r.title : r.text) : r.detail ?? "", age: short(now, at), day: r.day };
+});
+
 // The figures across every project (facts: repoFacts' for each repo, sections: sectionOf's, in order; counted: the
-// counted Needs you entries and kinds their breakdown (needKinds); outage: why the whole refresh failed, else null):
+// counted Needs you entries; outage: why the whole refresh failed, else null):
 // - title: the running loops' busy/slots (fresh reads only: a stale read is what was, not what is) and how many Needs
 //   you rows there are.
 // - head: { meta, updated, stale, error }: how many projects are listed and loops running; updated: "updated just
 //   now", or "stale · <name> updated <age> ago" for the oldest stale section, or "partial · <names> not fully read",
 //   or "unavailable · no data read yet" (stale: true for all but the first); error: outage, else null.
-// - stats: the Overview's four tiles ({ label, value, sub, tone? }): Busy, Needs you (its breakdown by kind), Main
-//   (running loops with a fresh read whose main fails, each named with its repair issue; all ok while at least one such
-//   loop runs, else none running) and Spent today (all.spent). null while no project is listed.
 // - all: the head's all-actions (Start all, Stop all, Restart all) and the update notice: each acts on every listed
 //   project it applies to (dirs), and the block runs that project's own action for each, one at a time per project, so
 //   one that fails leaves the others acted on. none: why the button is disabled when it applies to none. update: the
 //   loops running older code than this install that Restart can restart, null when there are none. spent: today's
 //   spend ("$14.20", "$14.20+" when some cost is unknown) and the sessions it covers, from local midnight.
-// - bar: the dashboard's status bar segments ({ key, icon, text, tone, side }; side "right" at its right edge).
 // - totals: { loops, busy, slots, needs }; failing ([{ name, why }]) and startFailed (names) for blockStatus.
-export function overviewOf({ facts, sections, counted, kinds, outage, now }) {
+export function overviewOf({ facts, sections, counted, outage, now }) {
 	let busy = 0, slots = 0, loops = 0, oldest = null;
 	const failing = [], startFailed = [], partial = [], unavailable = [], running = [], finished = [];
 	for (const f of facts) {
@@ -159,12 +174,6 @@ export function overviewOf({ facts, sections, counted, kinds, outage, now }) {
 		stale: Boolean(oldest || bad.length || outage) };
 	const spent = spentToday(running, finished, now);
 	const spentSub = `${count(spent.sessions, "session")}${spent.unknown ? ` · ${spent.unknown} cost${spent.unknown === 1 ? "" : "s"} unknown` : ""}`;
-	const stats = projects ? [
-		{ label: "Busy", value: `${busy}/${slots}`, sub: `${count(loops, "loop")} running` },
-		{ label: "Needs you", value: String(counted.length), sub: kinds.length ? kinds.join(" · ") : "nothing waits", ...(counted.length ? { tone: "pending" } : {}) },
-		failing.length ? { label: "Main", value: `${failing.length} failing`, sub: failing.map((f) => f.why).join(", "), tone: "error" } : loops ? { label: "Main", value: "all ok", tone: "success" } : { label: "Main", value: "none running" },
-		{ label: "Spent today", value: spent.text, sub: spentSub },
-	] : null;
 	const dirsWith = (ok) => sections.filter((s) => s.listed && ok(s)).map((s) => s.dir);
 	const offers = (act) => dirsWith((s) => s.controls.some((c) => c.act === act || c.confirm?.choices.some((x) => x.act === act)));
 	const loopCount = (n) => `${n} loop${n === 1 ? "" : "s"}`;
@@ -182,14 +191,7 @@ export function overviewOf({ facts, sections, counted, kinds, outage, now }) {
 		spent: { ...spent, sub: spentSub },
 	};
 	const needN = counted.length;
-	const bar = [
-		{ key: "loops", icon: "repeat", text: `${count(loops, "loop")} running · ${busy}/${slots} busy` },
-		{ key: "needs", icon: "inbox", text: `${needN} need${needN === 1 ? "s" : ""} you`, ...(needN ? { tone: "warning" } : {}) },
-		...(failing.length ? [{ key: "failing", icon: "x-circle", text: `main failing: ${failing.map((f) => f.name).join(", ")}`, tone: "error" }] : []),
-		{ key: "spent", side: "right", text: spent.usd === null ? "spend unknown" : `${spent.text} today` },
-		{ key: "updated", side: "right", icon: "clock", text: head.updated, ...(head.stale ? { tone: "warning" } : {}) },
-	];
-	return { title, head, stats, all, bar, totals: { loops, busy, slots, needs: needN }, failing, startFailed };
+	return { title, head, all, totals: { loops, busy, slots, needs: needN }, failing, startFailed };
 }
 
 // Each project's scope label by dir (also a Needs you group's heading): its name, with its parent folder when another
@@ -203,25 +205,27 @@ export function labelsOf(sections, home) {
 }
 
 // What the `loops` block's dashboard (tern/ui/dashboard/main.luau) draws, handed over by tern/host/dashboard.luau on each answer:
-// head (overviewOf's: meta, updated, stale, error), stats (the Overview's tiles, null with no
-// project listed), bar (overviewOf's status bar), totals { loops, busy, slots, needs },
+// head (overviewOf's: meta, updated, stale, error), totals { loops, busy, slots, needs },
 // projects [{ dir, dirs (its worktrees beside its checkout dir, whole: what a path an entry point names is matched to), name
 // (its scope label), path, detail (its rail's busy/slots · state), tone (its rail's), needs (its count),
-// badge ({ text, tone }: its state), main ({ text, tone } or null with no read), meter ({ busy, slots, text } or null), queue
-// (its loop's ready issues while it runs, else null), check ({ text, tone } or null), stats (its page's tiles), tabs ([{ id,
-// label, count }]: its Project mode's), sessions (its running sessions with a tab: { id, issue, title, role, state, tone,
+// badge ({ text, tone }: its state), main ({ text, tone } or null with no read), meter ({ busy, slots, text } or null),
+// sessions (its running sessions with a tab: { id, issue, title, role, state, tone,
 // pane }), more (sessions left out), waiting (its sessions whose agent waits for input), update (an installed update waits
-// for its Restart), collapsed (its card folds to its head: no loop and no session), live (the section's: { slots, paused,
+// for its Restart), live (the section's: { slots, paused,
 // key } for a running, not draining loop, else null), buttons (its card's, shellButton's: { act, label, variant, confirm? }),
-// issues (its Issues, Sessions and Feed views' key: shellIssuesOf, shellSessionsOf, shellFeedOf), listed (the block lists it: else a loop found
+// issues (its Issues view's key in shellIssues: shellIssuesOf), listed (the block lists it: else a loop found
 // running, which Add lists), setup (null once set up, else Set up's suggestions: { check, project, bound }) and sync (its
 // source's last sync, { text, tone }, null with no source) }], all (the head's all-actions, as counts: { start, stop,
 // restart: { label, count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update:
 // { text, sub, label, count } or null }) and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
 // characters (ids, dirs and Set up's suggested check whole: they're what an event names or a field holds), more counting what each leaves out; a model still over
-// SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then needs, then projects from the end until it
-// fits, counted the same.
+// SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then activity, then needs, then projects from the end until it
+// fits, counted the same. Each project also has loop and marks (sectionOf's), ready (how many open issues in its issue view are
+// ready to pick: ticket todo, not context, acceptance or blocked; null when its issues weren't read), today ({ text, partial }:
+// its spend today, todayOf's) and, on each session, activity, since, path, latest and origin (shellSessionOf's). summary ({
+// projects (listed), running (loops running, totals.loops), busy, slots, extra (0), spend: { text, partial } (today's, across
+// the listed projects) }) and activity (activityOf's rows, newest first, the first SHELL_ROWS; more.activity counts the rest).
 export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024;
 const SHELL_TEXT = 120;
 const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || key === "check" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
@@ -233,19 +237,21 @@ export function shellButton({ act, label, variant }, controls) {
 	const c = controls.find((x) => x.act === act && x.confirm)?.confirm;
 	return { act, label, variant, ...(c ? { confirm: { head: c.head, lead: c.lead, choices: c.choices.map(shellChoice) } } : {}) };
 }
-export function shellOf({ head, stats, bar, totals, all, projects, needs }) {
+export function shellOf({ head, totals, all, projects, needs, activity }) {
 	const counted = ({ label, dirs, none }) => ({ label, count: dirs.length, none });
 	const allShown = { start: counted(all.start), restart: counted(all.restart),
 		stop: { ...counted(all.stop), confirm: { head: all.stop.confirm.head, lead: all.stop.confirm.lead, choices: all.stop.confirm.choices.map(shellChoice) } },
 		update: all.update && { text: all.update.text, sub: all.update.sub, label: all.update.label, count: all.update.dirs.length } };
-	const shell = shellCap({ head: { meta: head.meta, updated: head.updated, stale: head.stale, error: head.error ?? null }, stats, bar: bar.map(({ key, icon, text, tone, side }) => ({ key, icon, text, tone, side })), totals, all: allShown,
+	const shell = shellCap({ head: { meta: head.meta, updated: head.updated, stale: head.stale, error: head.error ?? null }, totals, all: allShown,
+		summary: { projects: projects.filter((p) => p.listed).length, running: totals.loops, busy: totals.busy, slots: totals.slots, extra: 0, spend: spendOf(all.spent) },
 		projects: projects.slice(0, SHELL_ROWS).map((p) => ({ ...p, sessions: p.sessions.slice(0, SHELL_SESSIONS), more: Math.max(0, p.sessions.length - SHELL_SESSIONS) })),
-		needs: needs.slice(0, SHELL_ROWS), more: { projects: Math.max(0, projects.length - SHELL_ROWS), needs: Math.max(0, needs.length - SHELL_ROWS) } });
+		needs: needs.slice(0, SHELL_ROWS), activity: activity.slice(0, SHELL_ROWS), more: { projects: Math.max(0, projects.length - SHELL_ROWS), needs: Math.max(0, needs.length - SHELL_ROWS), activity: Math.max(0, activity.length - SHELL_ROWS) } });
 	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
 	let over = bytes(shell) - SHELL_BYTES;
 	for (const p of [...shell.projects].reverse()) {
 		while (over > 0 && p.sessions.length) { over -= bytes(p.sessions.pop()) + 1; p.more++; }
 	}
+	while (over > 0 && shell.activity.length) { over -= bytes(shell.activity.pop()) + 1; shell.more.activity++; }
 	while (over > 0 && shell.needs.length) { over -= bytes(shell.needs.pop()) + 1; shell.more.needs++; }
 	while (over > 0 && shell.projects.length) { over -= bytes(shell.projects.pop()) + 1; shell.more.projects++; }
 	return shell;

@@ -7,6 +7,8 @@
 //   ctl-slots-3:  the same with alpha running 3 slots
 //   ctl-gone:     alpha and gamma: beta no longer listed
 //   ctl-failed:   the same as ctl with beta's last start failed (Retry in Start's place)
+//   ctl-starting: the same as ctl with beta wanted and its loop not up yet (Cancel)
+//   ctl-no-gamma: alpha and beta: gamma no longer listed
 import { towerView } from "../../../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
@@ -25,5 +27,7 @@ export function fixtures() {
 		"ctl-slots-3": answer([alpha({ slots: 3 }), beta(), gamma()]),
 		"ctl-gone": answer([alpha(), gamma()]),
 		"ctl-failed": answer([alpha(), beta({ startError: { at: NOW - MIN, error: "omp not found" } }), gamma()]),
+		"ctl-starting": answer([alpha(), { ...beta(), wanted: true }, gamma()]),
+		"ctl-no-gamma": answer([alpha(), beta()]),
 	};
 }

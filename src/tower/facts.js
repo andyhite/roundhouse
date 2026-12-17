@@ -92,10 +92,9 @@ export function repoFacts(repo, { now, agents }) {
 	return f;
 }
 
-// roundhouse verify's checks as a repo's read gives them: a session's shows on its row, main's on main, and the rest
-// (another repo's too, in machine scope, named by its repo) as their own rows. attempt(r): where an active run's own
-// session is in this repo's lines, the check's or the precheck's: "running", "waiting" or null; never another repo's
-// record, nor one with no session (a check run by hand or the main check).
+// roundhouse verify's checks as a repo's read gives them: a session's state (its wait or hold), main's, and attempt(r):
+// where an active run's own session is in this repo's lines, the check's or the precheck's: "running", "waiting" or
+// null; never another repo's record, nor one with no session (a check run by hand or the main check).
 function checksOf(s, now) {
 	const verify = s.verify ?? { concurrent: 1, holders: [], waiting: [] }, holders = verify.holders;
 	const elapsed = (r) => Math.max(0, now - r.since);
@@ -109,19 +108,10 @@ function checksOf(s, now) {
 	const sessionHold = (r) => holders.find((h) => h.session && h.session === r.session);
 	const mainHold = holders.find((h) => !h.session && h.for === MAIN_CHECK && own(h));
 	const mainWait = s.checking ? verify.waiting.find((w) => !w.session && w.for === MAIN_CHECK && own(w)) : null;
-	const otherWaits = verify.waiting.filter((w) => w !== mainWait && !s.active.some((r) => sessionWait(r) === w));
-	const otherHolds = holders.filter((h) => h !== mainHold && !s.active.some((r) => sessionHold(r) === h));
-	const longest = verify.waiting.reduce((a, b) => (!a || b.since < a.since ? b : a), null);
-	const summary = [
-		...(holders.length ? [holders.map((h) => `${short(h)} ${verifyTime(h, now)}`).join(", ")] : []),
-		...(longest ? [`${verify.waiting.length} waiting, longest ${verifyTime(longest, now)}`] : []),
-	].join(" · ");
-	const warn = [...holders, longest].some((r) => r && elapsed(r) > CHECK_WARNING);
 	const pre = s.precheck ?? { holders: [], waiting: [] };
 	const mine = (r, list) => r.session != null && list.some((x) => x.session === r.session && own(x));
 	const attempt = (r) => (mine(r, [...holders, ...pre.holders]) ? "running" : mine(r, [...verify.waiting, ...pre.waiting]) ? "waiting" : null);
-	return { verify, holders, tone, own, short, holdText, waitText, sessionWait, sessionHold, mainHold, mainWait, otherWaits, otherHolds, summary, warn, attempt,
-		prefix: (r) => repoPrefix(r, verify.common), time: (r) => verifyTime(r, now) };
+	return { tone, holdText, waitText, sessionWait, sessionHold, mainHold, mainWait, attempt };
 }
 
 // main's state: word (checking, failing, ok or not verified), its line ({ t, s }), tone and repair issue.

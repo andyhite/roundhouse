@@ -1,7 +1,8 @@
 --!strict
 -- The find cases on the fake SDK (test/tern/fake-tern.luau): tern/window/main.luau's Roundhouse: Find… (its picker over towerView's
 -- find, each choice and what the block does with it, with the block open already or opened by it), the roundhouse://issue
--- route, and the command lenses (tern/host/lens.luau) with the commands plugin.toml lets them claim. Their fixtures are
+-- route, and the command lenses (tern/host/lens.luau) with the commands plugin.toml lets them claim. An issue ends in the
+-- Project block: the dashboard block asks the window for roundhouse://project/<dir>/issue/<id>. Their fixtures are
 -- test/tern/window/find.fixtures.js (towerView answers, the manifest's claims). Every case name starts with "find:".
 local fake, FIXTURES = ...
 local case, eq, same, yes = fake.case, fake.eq, fake.same, fake.yes
@@ -52,7 +53,9 @@ end
 -- The events the window sent since n, handed to the block as Tern would.
 local function deliver(b: any, w: any, from: number)
 	for i = from + 1, #w.events do
-		b.event(w.events[i].ev)
+		if w.events[i].ev then
+			b.event(w.events[i].ev)
+		end
 	end
 end
 
@@ -64,10 +67,15 @@ local function toasts(w: any): { string }
 	return out
 end
 
--- Where the block is: its page's entry, its tab and the row it was sent to select.
-local function where(b: any): { any }
-	local m = b.mount.model
-	return { m.nav.entry, m.nav.tab, if m.go then m.go.sel else nil }
+-- What the block asked its host to open (cx:open) since the n-th event.
+local function opens(w: any, from: number): { string }
+	local out = {}
+	for i = from + 1, #w.events do
+		if w.events[i].open then
+			table.insert(out, w.events[i].open)
+		end
+	end
+	return out
 end
 
 case("find: Find… lists every project, its running session, its queue in pick order and its held issues with why, grouped by project; the same id in two projects is two rows", function(w)
@@ -89,7 +97,7 @@ case("find: Find… lists every project, its running session, its queue in pick 
 	}, "the rows")
 end)
 
-case("find: choosing an issue with the block open sends it the issue, and the block opens that project's Issues tab with it selected: beta's top, not alpha's", function(w)
+case("find: choosing an issue with the block open sends it the issue, and the block opens that project's Project block on it: beta's top, not alpha's", function(w)
 	local b = scene(w, "find-two", true)
 	local n = #w.events
 	choose(w, find(w), "top Beta's top")
@@ -97,22 +105,23 @@ case("find: choosing an issue with the block open sends it the issue, and the bl
 	eq(#w.newBlocks, 0, "no block opened")
 	eq(w.focused, 5, "the block shown")
 	deliver(b, w, n)
-	same(where(b), { "/r/beta", "issues", "top" }, "beta's Issues tab, its top selected")
+	same(opens(w, n), { "roundhouse://project/%2Fr%2Fbeta/issue/top" }, "beta's Project block on its top")
 	choose(w, find(w), "blk Blocked work")
 	deliver(b, w, n + 1)
-	same(where(b), { "/r/alpha", "issues", "blk" }, "a held issue of alpha's")
+	same(opens(w, n), { "roundhouse://project/%2Fr%2Fbeta/issue/top", "roundhouse://project/%2Fr%2Falpha/issue/blk" }, "a held issue of alpha's")
 	eq(#w.toasts, 0, "no toast")
 end)
 
-case("find: choosing an issue with no block shown opens one with { issue, dir, id }, which selects it once its first answer is in, and not again on a reload", function(w)
+case("find: choosing an issue with no block shown opens one with { issue, dir, id }, which opens the Project block on it once its first answer is in, and not again on a reload", function(w)
 	scene(w, "find-two", false)
 	choose(w, find(w), "top Top task")
 	same(w.newBlocks, { { kind = "roundhouse.loops", args = { "issue", "/r/alpha", "top" }, how = "beside" } }, "the block it opens")
+	local n = #w.events
 	local b = w.open(8, w.newBlocks[1].args)
 	w.flush()
-	eq(b.mount.model.nav.entry, "/r/alpha", "the answer is in already: the block goes to the issue's project at once")
+	same(opens(w, n), { "roundhouse://project/%2Fr%2Falpha/issue/top" }, "the answer is in already: the Project block on alpha's top at once")
 	w.say(w.children[#w.children], FIXTURES["find-two"])
-	same(where(b), { "/r/alpha", "issues", "top" }, "alpha's top selected")
+	eq(#opens(w, n), 1, "once")
 	b.event({ ev = "action", act = "back" })
 	local saved = decode(fake.jsonEncode(w.blockDefs.loops.save(b.state)))
 	local again = w.open(9, w.newBlocks[1].args, saved)
@@ -120,9 +129,10 @@ case("find: choosing an issue with no block shown opens one with { issue, dir, i
 	w.say(w.children[#w.children], FIXTURES["find-two"])
 	eq(again.mount.model.nav.entry, "overview", "a reload opens no issue")
 	eq(again.mount.model.go, nil, "and goes nowhere")
+	eq(#opens(w, n), 1, "and opens no block")
 end)
 
-case("find: choosing a session shows its own tab, switching Tern session; choosing a project opens its page", function(w)
+case("find: choosing a session shows its own tab, switching Tern session; choosing a project reveals its row in the block", function(w)
 	local b = scene(w, "find-two", true)
 	choose(w, find(w), "g1 Fix the widget")
 	eq(w.focused, 7, "the session's tab")
@@ -131,7 +141,7 @@ case("find: choosing a session shows its own tab, switching Tern session; choosi
 	choose(w, find(w), "beta")
 	same(w.events[#w.events].ev, { ev = "action", act = "project", value = "/r/beta" }, "the project's event")
 	deliver(b, w, n)
-	same(where(b), { "/r/beta", "sessions", nil }, "beta's page")
+	same({ b.mount.model.nav.entry, b.mount.model.go.entry, #opens(w, n) }, { "/r/beta", "/r/beta", 0 }, "beta's row, no block opened")
 end)
 
 case("find: a choice gone since the picker opened says so: a row the tower no longer lists, a session whose tab closed, an issue the block no longer lists", function(w)
@@ -157,7 +167,7 @@ case("find: a choice gone since the picker opened says so: a row the tower no lo
 	w.say(w.children[1], FIXTURES["find-notop"])
 	deliver(b, w, n)
 	same(toasts(w), { "info: That's no longer listed | low Low task", "error: That session's tab is gone", "info: That issue is no longer listed | top" }, "the toasts")
-	same(where(b), { "/r/alpha", "issues", nil }, "alpha's Issues tab, nothing selected")
+	same(opens(w, n), { "roundhouse://project/%2Fr%2Falpha" }, "alpha's Project block, nothing selected")
 end)
 
 case("find: dismissing the picker does nothing; with nothing listed Find… toasts instead of an empty picker", function(w)
@@ -172,7 +182,7 @@ case("find: dismissing the picker does nothing; with nothing listed Find… toas
 	same(toasts(w), { "info: Nothing to find | No Roundhouse project is listed yet" }, "the toast")
 end)
 
-case("find: a project with more than 50 sessions and issues lists its first 50, then a more row that opens its Issues tab alone", function(w)
+case("find: a project with more than 50 sessions and issues lists its first 50, then a more row that opens its Project block alone", function(w)
 	local b = scene(w, "find-many", true)
 	local items = find(w).opts.items
 	same({ #items, items[2].label, items[51].label, items[52].label, items[52].detail }, { 52, "m1 Many 1", "m50 Many 50", "10 more in many", "opens its Issues tab" }, "the rows")
@@ -180,7 +190,7 @@ case("find: a project with more than 50 sessions and issues lists its first 50, 
 	choose(w, w.picks[1], "10 more in many")
 	same(decode(w.events[#w.events].ev.value), { path = "/r/many" }, "no issue named")
 	deliver(b, w, n)
-	same(where(b), { "/r/many", "issues", nil }, "its Issues tab")
+	same(opens(w, n), { "roundhouse://project/%2Fr%2Fmany" }, "its Project block")
 end)
 
 -- ---------------------------------------------------------------- the lenses
@@ -277,7 +287,7 @@ case("find: plugin.toml's lenses claim only `roundhouse next --queue` and `round
 	}, "what each command line gets")
 end)
 
-case("find: the queue lens shows the picks in order with their role, then the held issues with why; a row opens roundhouse://issue for the shell's folder, which opens it in the block", function(w)
+case("find: the queue lens shows the picks in order with their role, then the held issues with why; a row opens roundhouse://issue for the shell's folder, which opens it in the Project block", function(w)
 	local b = scene(w, "find-two", true)
 	local cap = capture(w, "queue", "roundhouse next --queue", "/r/alpha/src dir", { string.sub(QUEUE, 1, 60), string.sub(QUEUE, 61) })
 	same(cap.view().c[1].p.spans[1].t, "Reading…", "while it runs")
@@ -290,7 +300,7 @@ case("find: the queue lens shows the picks in order with their role, then the he
 	local n = #w.events
 	same(w.link({ url = cap.opened[1], pane = 3 }, w.cx), { handled = true }, "the window claims it")
 	deliver(b, w, n)
-	same(where(b), { "/r/alpha", "issues", "blk" }, "alpha's blk selected (its folder under alpha's checkout)")
+	same(opens(w, n), { "roundhouse://project/%2Fr%2Falpha/issue/blk" }, "alpha's Project block on blk (its folder under alpha's checkout)")
 end)
 
 case("find: the waiting lens lists each issue with its title and why; a failed command or output that isn't its JSON keeps the raw output; no folder, no links", function(w)

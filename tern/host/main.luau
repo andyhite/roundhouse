@@ -6,7 +6,7 @@
 -- or Start runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the
 -- backstop for what neither shows. What it answers feeds:
 -- - the `roundhouse.loops` blocks. A block's pane mounts the package's `dashboard` UI (plugin.toml, tern/ui/dashboard/main.luau, the
---   native dashboard: rail, Overview, Needs you, each project's Sessions, Issues, Board and Feed, the forms and Settings),
+--   native dashboard: the project table with Needs you and Activity, the dialogs, the forms and Settings),
 --   which draws a model the host hands it and sends back what was pressed. The watcher's answer (Base.latest.data: towerView's
 --   whole answer, the shell and its per-project reads, in memory) and what the host runs for the UI (Shell.shellWork,
 --   shell.luau) make that model (dashboard.luau's `model`); each answer and each change of what runs draws every
@@ -25,7 +25,7 @@
 --   set over 256 KiB (watcher.luau).
 -- - the command lenses for `roundhouse next --queue` and `roundhouse waiting` (lens.luau), whose rows open an issue
 --   through roundhouse://issue, as Find… does: the block's `issue` action (or its init args { "issue", path, id })
---   opens that project's Issues tab with the issue selected.
+--   opens the Project block on that issue (project.luau's go).
 -- - `cx:status` on each block (towerView's blockStatus): an error, a question waiting on you, else cleared.
 -- What to show, in what order, what each row's actions act on and what deserves a toast are decided in towerView, where
 -- `bun test` covers it. A watcher that exits, or an answer that can't be drawn, runs `roundhouse tower --outage` (not when

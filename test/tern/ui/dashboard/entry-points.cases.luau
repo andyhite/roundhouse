@@ -3,17 +3,21 @@
 -- status-line segment's command, roundhouse://issue links and Find…, in one world with its host half and the block) and the
 -- sidebar package's window (its rows and the popover's, a world of their own sharing roundhouse's data folder and kv). Each
 -- opens a block with args when none is open, else hands the open one an `action` event (cx.session:event); the block turns
--- either into its dashboard's go: the right project, tab, row or strip, what's gone said so. FIXTURES `route` is a real
--- towerView answer (test/tern/ui/dashboard/entry-points.fixtures.js).
+-- either into its dashboard's go (a project's row revealed and focused, a session's details dialog, Stop's dialogs, the
+-- Add project and Settings pages) or, for an issue or a Needs you request, into a Project block opened beside it
+-- (roundhouse://project/<dir>/issue/<id> | /need/<row id>): what's gone said so. FIXTURES `route` is a real towerView answer
+-- (test/tern/ui/dashboard/entry-points.fixtures.js).
 local fake, FIXTURES = ...
 local case, eq, same, yes, has = fake.case, fake.eq, fake.same, fake.yes, fake.has
 local decode, encode = fake.jsonDecode, fake.jsonEncode
 
 local ALPHA, BETA = "/r/alpha", "/r/beta"
 local A = "%2Fr%2Falpha"
-local RAIL = "shell/body/rail/"
-local BQ1 = "ask /r/beta#q1"
+local ROW = `shell/desk/loops/table/{A}/row/name/id`
+local DIALOG = "shell/veil/dialog"
 local BLOCK = "roundhouse.loops"
+local PROJECT = "roundhouse://project/"
+local Q1 = "ask%20%2Fr%2Fbeta%23q1"
 
 -- roundhouse's host and window halves in one world, alpha and beta listed, the watcher's answer `fixture` drawn; no block
 -- open. `roundhouse issue <id> --json` and the forms' reads answered.
@@ -36,22 +40,8 @@ local function scene(w: any, fixture: string): any
 	return watcher
 end
 
-local function current(m: any): string?
-	for _, c in m.node("shell/body/rail").children do
-		if c.attrs["aria-current"] == "page" then
-			return string.match(c.key, "[^/]+$")
-		end
-	end
-	return nil
-end
-
-local function tab(m: any): string?
-	for _, c in m.node("shell/body/page/tabs").children do
-		if c.attrs["aria-selected"] == "true" then
-			return string.match(c.key, "[^/]+$")
-		end
-	end
-	return nil
+local function entry(m: any): string
+	return m.model.nav.entry
 end
 
 local function opened(w: any): { string }
@@ -62,9 +52,20 @@ local function opened(w: any): { string }
 	return out
 end
 
+-- What the block asked the window to open (cx:open), in order.
+local function urls(w: any): { string }
+	local out = {}
+	for _, e in w.events do
+		if e.open then
+			table.insert(out, e.open)
+		end
+	end
+	return out
+end
+
 -- Runs an entry point twice, each time checked by check(mount, how): with no block open (a block opens with the args the
--- window gave: the first answer is in, so the block's init acts on them once its timer runs), then, moved away to Needs
--- you, with the block open in pane 5 (it hears an action event in that pane and no second block opens).
+-- window gave: the first answer is in, so the block's init acts on them once its timer runs), then, moved back to the
+-- Overview, with the block open in pane 5 (it hears an action event in that pane and no second block opens).
 local function both(w: any, run: () -> (), check: (any, string) -> ())
 	local was = #w.newBlocks
 	run()
@@ -74,7 +75,7 @@ local function both(w: any, run: () -> (), check: (any, string) -> ())
 	w.tabOf[5] = 1
 	w.flush()
 	check(b.mount, "new block")
-	b.mount.click(RAIL .. "needs")
+	b.event({ ev = "action", act = "back" })
 	local events = #w.events
 	run()
 	eq(#w.newBlocks, was + 1, "no second block")
@@ -87,37 +88,22 @@ end
 
 -- ---- roundhouse's window half
 
-case("Open overview, the status segment's command and Go to project: the Overview, and the project the focused pane's folder is in, a worktree's too", function(w)
+case("Open overview, the status segment's command and Go to project: the Overview, and the row of the project the focused pane's folder is in, a worktree's too", function(w)
 	scene(w, "route")
 	yes(w.status({ cwd = "/r/alpha/.worktrees/c1" }), "the status-line segment in a worktree")
 	both(w, function()
 		w.commands.loops.run(w.cx)
 	end, function(m, how)
-		eq(current(m), "overview", `{how}: the Overview`)
+		eq(entry(m), "overview", `{how}: the Overview`)
 	end)
 	w.paneInfo[3] = { pane = 3, cwd = "/r/alpha/.worktrees/c1" }
 	both(w, function()
 		w.focused = 3
 		w.commands["open-project"].run(w.cx)
 	end, function(m, how)
-		eq(current(m), A, `{how}: alpha's page`)
-		eq(tab(m), "sessions", `{how}: its first tab`)
+		eq(entry(m), ALPHA, `{how}: alpha`)
+		eq(m.focused, ROW, `{how}: its row focused`)
 	end)
-end)
-
-case("a remount of the block's pane (Tern reloading a paused UI entry) keeps the page you went to after an entry point, not the entry point's", function(w)
-	scene(w, "route")
-	w.commands.loops.run(w.cx)
-	local b = w.open(5, w.newBlocks[#w.newBlocks].args)
-	w.flush()
-	eq(current(b.mount), "overview", "Open overview's Overview")
-	b.mount.click(RAIL .. "needs")
-	b.remount()
-	eq(current(b.mount), "needs", "still Needs you")
-	b.mount.click(RAIL .. A)
-	b.remount()
-	eq(current(b.mount), A, "still alpha's page")
-	w.close(5)
 end)
 
 case("Go to project from a folder in no project says so and moves nothing; a pane with no folder says so at once", function(w)
@@ -128,7 +114,7 @@ case("Go to project from a folder in no project says so and moves nothing; a pan
 	local b = w.open(5, w.newBlocks[1].args)
 	w.flush()
 	eq(w.toasts[#w.toasts].text, "No Roundhouse project here", "said")
-	eq(current(b.mount), "overview", "still the Overview")
+	eq(entry(b.mount), "overview", "still the Overview")
 	w.paneInfo[4] = { pane = 4 }
 	w.focused = 4
 	w.commands["open-project"].run(w.cx)
@@ -136,51 +122,49 @@ case("Go to project from a folder in no project says so and moves nothing; a pan
 	eq(#w.newBlocks, 1, "no block")
 end)
 
-case("Add project… and Settings open their pages, the block asking for what each reads; Stop all opens the Overview with its strip", function(w)
+case("Add project… and Settings open their pages, the block asking for what each reads; Stop all opens the Stop-all dialog", function(w)
 	scene(w, "route")
 	both(w, function()
 		w.commands.add.run(w.cx)
 	end, function(m, how)
-		eq(current(m), "add", `{how}: Add project`)
+		eq(entry(m), "add", `{how}: Add project`)
+		yes(m.node("shell/page"), `{how}: its page`)
 	end)
 	yes(#w.callsWith("candidates") >= 2, "its choices asked")
 	both(w, function()
 		w.commands.settings.run(w.cx)
 	end, function(m, how)
-		eq(current(m), "settings", `{how}: Settings`)
+		eq(entry(m), "settings", `{how}: Settings`)
+		yes(m.node("shell/page"), `{how}: its page`)
 	end)
 	yes(#w.callsWith("config") >= 2, "its page read")
 	both(w, function()
 		w.commands["stop-all"].run(w.cx)
 	end, function(m, how)
-		eq(current(m), "overview", `{how}: the Overview`)
-		yes(m.node("shell/body/page/all/confirm"), `{how}: Stop all's strip`)
+		eq(entry(m), "overview", `{how}: the Overview`)
+		yes(m.node(DIALOG), `{how}: Stop all's dialog`)
 	end)
 end)
 
-case("a roundhouse://issue link (a lens row's) opens the project's Issues tab with the issue selected, its sheet open and its detail read; one no longer listed says so", function(w)
+case("a roundhouse://issue link (a lens row's) opens the project's Project block on the issue, once, whether a dashboard block is open or not; one no longer listed says so", function(w)
 	scene(w, "route")
-	both(w, function()
-		same(w.link({ url = "roundhouse://issue/%2Fr%2Falpha%2F.worktrees%2Fc1%2Fsrc/c1", pane = 3 }, w.cx), { handled = true }, "the link claimed")
-	end, function(m, how)
-		eq(current(m), A, `{how}: alpha`)
-		eq(tab(m), "issues", `{how}: its Issues tab`)
-		eq(m.node("shell/body/page/tab/issues/body/list/c1").attrs["aria-selected"], "true", `{how}: c1 selected`)
-		yes(m.node("shell/body/page/tab/issues/body/sheet"), `{how}: its sheet`)
-	end)
-	local read = false
-	for _, c in w.calls do
-		read = read or (c.argv[3] == "issue" and c.argv[4] == "c1" and c.argv[5] == "--json")
-	end
-	yes(read, "its detail read")
-	w.link({ url = "roundhouse://issue/%2Fr%2Falpha/zz", pane = 3 }, w.cx)
+	same(w.link({ url = "roundhouse://issue/%2Fr%2Falpha%2F.worktrees%2Fc1%2Fsrc/c1", pane = 3 }, w.cx), { handled = true }, "the link claimed")
 	local b = w.open(5, w.newBlocks[#w.newBlocks].args)
+	w.tabOf[5] = 1
 	w.flush()
+	same(urls(w), { PROJECT .. A .. "/issue/c1" }, "the Project block on c1")
+	eq(entry(b.mount), "overview", "the dashboard stays")
+	w.link({ url = "roundhouse://issue/%2Fr%2Falpha/u1", pane = 3 }, w.cx)
+	w.advance(300)
+	eq(#w.newBlocks, 1, "no second dashboard block")
+	same(urls(w), { PROJECT .. A .. "/issue/c1", PROJECT .. A .. "/issue/u1" }, "and the Project block on u1")
+	w.link({ url = "roundhouse://issue/%2Fr%2Falpha/zz", pane = 3 }, w.cx)
+	w.advance(300)
 	eq(w.toasts[#w.toasts].text, "That issue is no longer listed", "said")
-	eq(tab(b.mount), "issues", "its tab still")
+	eq(urls(w)[3], PROJECT .. A, "the project's block, no issue")
 end)
 
-case("Find… opens a project's page, an issue's Issues tab with it selected", function(w)
+case("Find… opens an issue in its Project block, a project's row in the dashboard", function(w)
 	scene(w, "route")
 	local function pick(label: string)
 		w.commands.find.run(w.cx)
@@ -193,13 +177,15 @@ case("Find… opens a project's page, an issue's Issues tab with it selected", f
 		end
 		p.cb(assert(item, `Find… lists {label}`), nil, w.cx)
 	end
-	both(w, function()
-		pick("u1")
-	end, function(m, how)
-		eq(current(m), A, `{how}: alpha`)
-		eq(tab(m), "issues", `{how}: Issues`)
-		eq(m.node("shell/body/page/tab/issues/body/list/u1").attrs["aria-selected"], "true", `{how}: u1 selected`)
-	end)
+	pick("u1")
+	local b = w.open(5, w.newBlocks[#w.newBlocks].args)
+	w.tabOf[5] = 1
+	w.flush()
+	same(urls(w), { PROJECT .. A .. "/issue/u1" }, "u1 in alpha's Project block")
+	pick("alpha")
+	w.advance(300)
+	eq(entry(b.mount), ALPHA, "alpha's row")
+	eq(#urls(w), 1, "no Project block for a project row")
 end)
 
 -- ---- the sidebar's presses
@@ -257,7 +243,7 @@ local function ctl(m: any, act: string): string
 	return assert(found, `no {act} control`)
 end
 
-case("a sidebar press on a project opens a block on its page with the args it gives, or tells the open block; its row and a Needs you row likewise", function(w)
+case("a sidebar press on a project opens a block revealing its row, or tells the open block; its Needs you row opens the Project block on the request", function(w)
 	scene(w, "route")
 	local side = sidebar(w)
 	local m = popover(side)
@@ -266,9 +252,8 @@ case("a sidebar press on a project opens a block on its page with the args it gi
 	same(side.newBlocks[1].args, { "project", ALPHA }, "on alpha")
 	local b = w.open(5, side.newBlocks[1].args)
 	w.flush()
-	eq(current(b.mount), A, "alpha's page")
-	eq(tab(b.mount), "sessions", "on its first tab")
-	eq(b.mount.focused, RAIL .. A, "focus on its rail entry")
+	eq(entry(b.mount), ALPHA, "alpha")
+	eq(b.mount.focused, ROW, "focus on its row")
 	eq(decode(w.store.dashboard).entry, ALPHA, "kept for the next block")
 	-- the block open: the press is an event for it, and the block moves
 	side.panes, side.tabOf[5] = { 5 }, 1
@@ -276,15 +261,14 @@ case("a sidebar press on a project opens a block on its page with the args it gi
 	m.click(row(m, "beta", "projects/"))
 	same(side.events[1], { pane = 5, ev = { ev = "action", act = "project", value = BETA } }, "handed to the open block")
 	b.event(side.events[1].ev)
-	eq(current(b.mount), "%2Fr%2Fbeta", "beta's page")
+	eq(entry(b.mount), BETA, "beta")
 	m = popover(side)
 	m.click(row(m, "q1", "needs/"))
 	b.event(side.events[2].ev)
-	eq(current(b.mount), "needs", "Needs you")
-	eq(b.mount.node("shell/body/page/inbox/body/list/g %2Fr%2Fbeta/" .. (string.gsub(BQ1, "/", "%%2F"))).attrs["aria-selected"], "true", "q1 selected")
+	same(urls(w), { PROJECT .. "%2Fr%2Fbeta/need/" .. Q1 }, "the Project block on q1's request")
 end)
 
-case("a session with no tab open opens its project's Sessions tab, it selected and its inspector open; one with a tab shows the tab, handing the block nothing", function(w)
+case("a session with no tab open opens the dashboard's session dialog; one with a tab shows the tab, handing the block nothing", function(w)
 	scene(w, "route")
 	local side = sidebar(w)
 	local m = side.mounts.roundhouse
@@ -292,10 +276,8 @@ case("a session with no tab open opens its project's Sessions tab, it selected a
 	same(side.newBlocks[1].args[1], "item", "an item")
 	local b = w.open(5, side.newBlocks[1].args)
 	w.flush()
-	eq(current(b.mount), A, "alpha")
-	eq(tab(b.mount), "sessions", "Sessions")
-	eq(b.mount.node("shell/body/page/tab/sessions/body/list/running/run r1").attrs["aria-selected"], "true", "r1 selected")
-	yes(b.mount.node("shell/body/page/tab/sessions/body/sheet/session"), "its inspector open")
+	eq(entry(b.mount), ALPHA, "alpha")
+	yes(b.mount.node(DIALOG), "its details dialog")
 	side.tabOf[7] = 1
 	local blocks, events = #side.newBlocks, #side.events
 	m.click(row(m, "c1", "/session "))
@@ -303,7 +285,7 @@ case("a session with no tab open opens its project's Sessions tab, it selected a
 	eq(#side.newBlocks + #side.events, blocks + events, "no block opened or told")
 end)
 
-case("the popover's Stop opens the block on its project with Stop's strip open and focused, sending nothing; its Pause runs as the block's button does", function(w)
+case("the popover's Stop opens the block with its project's Stop dialog, sending nothing; its Pause runs as the block's button does", function(w)
 	scene(w, "route")
 	local side = sidebar(w)
 	side.mounts["roundhouse-indicator"].click("ind")
@@ -313,10 +295,8 @@ case("the popover's Stop opens the block on its project with Stop's strip open a
 	local calls = #w.calls
 	local b = w.open(5, side.newBlocks[1].args)
 	w.flush()
-	eq(current(b.mount), A, "alpha's page")
-	local strip = "shell/body/page/controls/confirm"
-	yes(b.mount.node(strip), "Stop's strip")
-	eq(string.sub(b.mount.focused or "", 1, #strip), strip, "focus in it")
+	eq(entry(b.mount), ALPHA, "alpha")
+	yes(b.mount.node(DIALOG), "Stop's dialog")
 	eq(#w.calls, calls, "nothing run")
 	-- Pause: the open block hears it as an event and asks the loop, checking what the answer offers
 	side.panes, side.tabOf[5] = { 5 }, 1
@@ -326,8 +306,6 @@ case("the popover's Stop opens the block on its project with Stop's strip open a
 	same(side.events[1], { pane = 5, ev = { ev = "action", act = "ctl", value = `pause {ALPHA}` } }, "handed to the open block")
 	b.event(side.events[1].ev)
 	eq(#w.callsWith("--pause"), 1, "the loop asked to pause")
-	eq(current(b.mount), A, "its page shown")
-	eq(b.mount.node(strip), nil, "no strip: Pause doesn't ask")
 end)
 
 case("a sidebar press on a project no longer listed says so and opens nothing", function(w)
@@ -343,40 +321,42 @@ end)
 
 -- ---- long folders
 
-case("long folders: every page draws within Tern's 128-byte UI keys (the Overview, Needs you grouped by project, each project tab) and an entry point still finds its row", function(w)
+case("long folders: a request opens its Project block and a project's row is found within Tern's 128-byte UI keys", function(w)
 	w.kv.set("projects", { { path = "/private/var/tmp/roundhouse-tern-501/12860-sPCAQ2/projects/alpha" }, { path = "/private/var/tmp/roundhouse-tern-501/12860-sPCAQ2/projects/beta" } })
-	w.respond(function(call)
-		return if call.argv[3] == "issue" then { stdout = "{}" } else nil
-	end)
 	w.load("host")
 	w.flush()
 	local answer = decode(FIXTURES["route-long"])
 	w.say(w.children[1], FIXTURES["route-long"])
 	local b = w.open(5, { "item", answer.shell.needs[1].id })
 	w.flush()
-	local d = b.mount
-	eq(current(d), "needs", "Needs you, its row found") -- the fake, as Tern, refuses a key past 128 bytes
-	local dir = answer.shell.projects[1].dir
-	for _, t in { "sessions", "needs", "issues", "board", "feed" } do
-		b.event({ ev = "action", act = "project", value = dir })
-		d.click("shell/body/page/tabs/" .. t)
-		eq(tab(d), t, t)
-	end
+	eq(#urls(w), 1, "the request's Project block") -- the fake, as Tern, refuses a key past 128 bytes
+	b.event({ ev = "action", act = "project", value = answer.shell.projects[1].dir })
+	eq(entry(b.mount), answer.shell.projects[1].dir, "its row")
 	b.event({ ev = "action", act = "back" })
-	eq(current(d), "overview", "the Overview")
+	eq(entry(b.mount), "overview", "the Overview")
 end)
 
 -- ---- the dashboard's own presses
 
-case("a running session's row on a card with no tab open selects it on its project's Sessions tab; the block stays", function(w)
+case("an open of a running session with no tab goes to its details dialog; a need opens its Project block, a second click on the same project reuses it", function(w)
 	scene(w, "route")
 	local b = w.open(5)
-	local d = b.mount
-	d.click(`shell/body/page/cards/{A}/sessions/run r1/go`)
-	eq(current(d), A, "alpha")
-	eq(tab(d), "sessions", "Sessions")
-	eq(d.node("shell/body/page/tab/sessions/body/list/running/run r1").attrs["aria-selected"], "true", "r1 selected")
+	w.flush()
+	local function open(kind: string, value: string)
+		b.event({ ev = "open", value = `{b.mount.model.rev}\n{kind}\n{value}` })
+	end
+	open("item", "run r1")
+	eq(entry(b.mount), ALPHA, "alpha")
+	yes(b.mount.node(DIALOG), "its details dialog")
 	eq(#w.newBlocks, 0, "no other block")
+	open("need", "ask /r/beta#q1")
+	same(urls(w), { PROJECT .. "%2Fr%2Fbeta/need/" .. Q1 }, "q1's Project block")
+	local pb = w.open(6, { "open", BETA, "need", "ask /r/beta#q1" }, nil, "project")
+	w.flush()
+	open("need", "ask /r/beta#q1")
+	same(urls(w)[2], "roundhouse://focus/6", "the open block shown instead")
+	eq(#urls(w), 2, "no second block asked for")
+	eq(pb.mount.model.go.seq, 2, "and handed the go")
 end)
 
 -- ---- the host's inbox
@@ -395,10 +375,10 @@ case("the inbox: a request is applied once and deleted; a stale one, one for a p
 	file("3-c.json", "{ torn")
 	file("4-d.json", { pane = 5, at = now, ev = { ev = "run", act = "x" } }) -- not an action
 	w.advance(300)
-	eq(current(b.mount), "overview", "none applied")
+	eq(entry(b.mount), "overview", "none applied")
 	file("5-e.json", { pane = 5, at = fake.EPOCH + w.now // 1000, ev = { ev = "action", act = "project", value = ALPHA } })
 	w.advance(300)
-	eq(current(b.mount), A, "a fresh request for the open pane applied")
+	eq(entry(b.mount), ALPHA, "a fresh request for the open pane applied")
 	for _, n in { "1-a", "2-b", "3-c", "4-d", "5-e" } do
 		eq(w.files[dir .. n .. ".json"], nil, `{n} deleted`)
 	end

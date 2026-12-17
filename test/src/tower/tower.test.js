@@ -156,7 +156,7 @@ test("a corrupt or old-format tower.json is dropped, never thrown on: an outage 
 	for (const bad of ["{", "", "null", '"x"', "[1]", '{"repos":null}', '{"repos":[1]}', JSON.stringify({ repos: { [dir]: old, "/x": null } })]) {
 		writeFileSync(file, bad);
 		const out = await withData(data, "--outage", "refresh failed", a.dir);
-		expect([bad, out.head.updated, out.sections.map((s) => s.name), cant(out), out.shellSessions[issuesKey(a.dir)].rows]).toEqual([bad, expect.stringContaining("unavailable"), ["alpha"], ["alpha · refresh failed"], []]);
+		expect([bad, out.head.updated, out.sections.map((s) => s.name), cant(out), out.shell.projects[0].sessions]).toEqual([bad, expect.stringContaining("unavailable"), ["alpha"], ["alpha · refresh failed"], []]);
 		const v = await withData(data, a.dir);
 		expect([bad, v.head.stale, v.sections.map((s) => s.name), cant(v)]).toEqual([bad, false, ["alpha"], []]);
 		expect(keptDirs(data)).toEqual([dir]);
@@ -171,7 +171,7 @@ test("concurrent reads sharing a data dir each draw in full and leave one whole 
 	for (const v of views) expect([v.sections.map((s) => s.name), cant(v)]).toEqual([["alpha", "beta"], []]);
 	expect(keptDirs(data)).toEqual([realpathSync(a.dir), realpathSync(b.dir)].sort());
 	const out = await withData(data, "--outage", "down", a.dir, b.dir);
-	expect([out.sections.map((s) => s.name), cant(out), [a, b].map((x) => out.shellSessions[issuesKey(x.dir)].rows.length)]).toEqual([["alpha", "beta"], ["alpha · down", "beta · down"], [1, 1]]);
+	expect([out.sections.map((s) => s.name), cant(out)]).toEqual([["alpha", "beta"], ["alpha · down", "beta · down"]]);
 });
 
 // A live map the host passes that isn't an { [pane]: … } object (a torn kv value) is no agent data; an object still is.

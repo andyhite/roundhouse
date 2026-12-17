@@ -292,6 +292,18 @@ case("a failed reply keeps its draft and says why; the dialog reopens with it", 
 	eq(m.node(dlg .. "/field").value, "Try the restore path alone.", "the draft kept")
 end)
 
+case("a reply passes on the hold it was typed against as --hold", function(w)
+	scene(w, "dec-hold")
+	local m = project(w, 11, KITE).mount
+	tab(m, "needs")
+	m.click(`{NMAIN}/{part(N601)}`)
+	local panel, dlg = NSHEET .. "/issue/decide", N .. "/veil/decide"
+	m.click(panel .. "/acts/reply")
+	m.type(dlg .. "/field", "Keep it.")
+	m.click(dlg .. "/actions/go")
+	same(decisions(w), { "/r/kite: reply n601 --hold 0123456789abcdef -m Keep it." }, "the hold it was typed against, passed on")
+end)
+
 case("a timed-out question: its options with consequences, the recommendation, Something else; the answer goes by roundhouse reply", function(w)
 	scene(w)
 	local m = project(w, 11, KITE).mount
@@ -458,4 +470,24 @@ case("keys: ←/→ between destinations, ↑/↓ and ↵ in Needs you, Esc back
 	m.click(NSHEET .. "/issue/decide/acts/reply")
 	eq(m.node(N .. "/veil/decide/field").value, "Half a thought", "the draft kept")
 	eq(#decisions(w), 0, "nothing sent by any of it")
+end)
+
+case("an arrival on a request (the open args' need) shows Needs you with it selected and its inspector open, its issue read, once; an arrival on an issue shows the Issues tab on it", function(w)
+	scene(w)
+	local m = w.open(11, { "open", KITE, "need", WACZ }, nil, "project")
+	w.flush()
+	local mount = m.mount
+	eq(mount.node("p/tabs/needs").attrs["aria-selected"], "true", "Needs you shown")
+	same(rows(mount, NMAIN), { part(N601), part(WACZ) .. " *", part(V91S) }, "wacz selected")
+	yes(mount.node(NSHEET), "its inspector open")
+	local c = call(w, "issue")
+	same({ c.cwd, c.argv[4] }, { KITE, "wacz" }, "its issue read")
+	mount.click(`{NMAIN}/{part(V91S)}`)
+	answer(w, "dec")
+	same(rows(mount, NMAIN), { part(N601), part(WACZ), part(V91S) .. " *" }, "the arrival isn't followed again")
+	local i = w.open(12, { "open", KITE, "issue", "a1" }, nil, "project")
+	w.flush()
+	eq(i.mount.node("p/tabs/issues").attrs["aria-selected"], "true", "Issues shown")
+	eq(i.mount.node("p/body/browser/body/sheet/issue/head/nav/ref").text, "kite#a1", "a1's inspector open")
+	settle(w)
 end)
