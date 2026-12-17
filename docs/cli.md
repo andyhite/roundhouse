@@ -58,6 +58,9 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse merge <branch> --verified <sha>` | The evaluator's publish step. Prints `PUSHED: <sha>`, `UNPUSHED: <sha>` with the error and the retry (`roundhouse push`), or that `push` is `false`; for an epic's issue, `Integrated <branch> at <sha> into <epic branch> …`. [Details](#roundhouse-merge). |
 | `roundhouse push` | Pushes `main` again when `roundhouse merge`'s push failed or never finished: it looks for publication records (`published/<sha>.json`) whose push is `failed` or `pending` (never `submitted`), and with none prints `Nothing to push` and exits 0. [Details](#roundhouse-push). |
 | `roundhouse verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]` | Reuse a clean commit's recorded check pass, or run the committed check once, holding a verification slot (see `checks`) for just that run. [Details](#roundhouse-verify). |
+| `roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] \| --forget DIR...` | JSON for the Tern block: what it shows for the listed projects and the loops it stopped. Read-only but for its snapshot; the plugin's, not run by hand. [Details](#tower-supervise-and-project). |
+| `roundhouse project candidates [--listed DIR]... [DIR...] \| add <path> \| relocate <old-dir> <new-path> [--listed DIR]... \| setup <dir> --check <cmd> [--project <name>]` | JSON for the block's Add project picker, adding a project (binding it to kata first), moving one and Set up. The plugin's, not run by hand; exit 2 on a malformed call. [Details](#tower-supervise-and-project). |
+| `roundhouse supervise --projects JSON` | JSON: what the Tern plugin does about each project it keeps running. The plugin's, not run by hand. [Details](#tower-supervise-and-project). |
 
 ### `roundhouse run --issue`
 
@@ -331,7 +334,7 @@ Exits with the check's status, 2 when given a command or a bad argument, 75 when
 
 ### `tower`, `supervise` and `project`
 
-These print JSON for the plugin and aren't meant to be run by hand.
+These print JSON for the plugin and aren't meant to be run by hand. `supervise --projects JSON` reports what the plugin does about each project it keeps running. `project` takes `candidates [--listed DIR]... [DIR...]` (the Add project picker's folders), `add <path>` (binds the folder to kata and adds it), `relocate <old-dir> <new-path> [--listed DIR]...` (a project that moved) and `setup <dir> --check <command> [--project <name>]` (what Set up runs: `roundhouse init`); anything else prints the usage on stderr and exits 2.
 
 `tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot:
 
@@ -349,7 +352,7 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 
 | Variable | Set by | Read by | Meaning |
 |---|---|---|---|
-| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/extensions/roundhouse.ts`, `roundhouse merge`, `roundhouse push`, `roundhouse approve`, `roundhouse config` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `$XDG_STATE_HOME/roundhouse/projects/<uuid>/runs/`) is for the issue `kata list` shows with `work.status` `approved` and that branch as `work.branch`; `approve`, `push` and `config set`/`unset` refuse. |
+| `ROUNDHOUSE_MANAGED` | the loop (`1`) in each session's command | `omp/extensions/roundhouse.ts`, `roundhouse merge`, `roundhouse push`, `roundhouse approve`, `roundhouse config`, `roundhouse cleanup`, `roundhouse evidence prune`, `roundhouse handoff`, `roundhouse next --claim`, `roundhouse reply --accept` | The session is the loop's. The omp extension holds it to the session prompt's rules; `merge` then publishes only as the evaluator whose run record (`ROUNDHOUSE_SESSION`, in `$XDG_STATE_HOME/roundhouse/projects/<uuid>/runs/`) is for the issue `kata list` shows with `work.status` `approved` and that branch as `work.branch`; `approve`, `push`, `cleanup`, `evidence prune`, `config set`/`unset`, `next --claim`, `reply --accept` and `handoff` (a session records its handoff with its tool) refuse. |
 | `KATA_AUTHOR` | the loop: the session's role (`generator` or `evaluator`) | kata, `omp/extensions/roundhouse.ts`, `roundhouse merge` | The author kata records for the session's writes, and which role's rules apply. The loop loads `omp/extensions/roundhouse.ts` into every session; only generators get its `verify` tool. `roundhouse reply` and the loop's own writes clear it. |
 | `ROUNDHOUSE_SESSION` | the loop: `<issue>-<run uuid>` | `roundhouse verify` (the label it queues under), the project's `lock` command, the plugin | Names the session. A session's own shell must keep it when it runs `lock`. |
 | `ROUNDHOUSE_ISSUE` | the loop | `omp/extensions/roundhouse.ts` | The issue the session works. |
@@ -361,7 +364,8 @@ The plugin runs one `--watch`, so the block follows a loop within a second of it
 | `ROUNDHOUSE_SUBAGENT_MODEL` | the loop, when `route.subagents` is set | `omp/extensions/roundhouse.ts` | The selector every subagent of the session runs on. |
 | `ROUNDHOUSE_VERIFY_TIMEOUT` | you | `roundhouse verify`, `roundhouse merge` | Seconds to wait for a verification slot (default `max(1800, 1.5 × checks.timeout)`: 1800 with the default `checks.timeout`); `verify --timeout` overrides it. |
 | `ROUNDHOUSE_MERGE_LOCK_TIMEOUT`, `ROUNDHOUSE_PUSH_TIMEOUT` | you | `roundhouse merge`, `roundhouse push` | Seconds to wait for the publish lock (default that verification wait plus `checks.timeout`: 3000 with the default `checks.timeout`; merge only) and to let the push run (120). |
-| `ROUNDHOUSE_NOW` | tests | `roundhouse tower`, `roundhouse status` | A fixed clock in epoch milliseconds that the block's ages are drawn against. |
+| `ROUNDHOUSE_TASK`, `ROUNDHOUSE_MAIN_SHA` | the loop and `roundhouse task run`, for a [task](tasks.md)'s `if` and `command` | the task's commands, `roundhouse merge` (`ROUNDHOUSE_TASK`) | The task's name and the `main` sha its worktree is at. |
+| `ROUNDHOUSE_NOW` | tests | `roundhouse tower`, `roundhouse status`, `roundhouse costs`, `roundhouse config` | A fixed clock in epoch milliseconds that the block's ages are drawn against. |
 | `TERN_PLUGIN_DATA` | Tern: the plugin's data directory | `roundhouse tower` | Where the tower keeps each repo's last clean status read (`tower.json`). Without it nothing is kept between refreshes. |
 | `ROUNDHOUSE_TIME_SCALE`, `ROUNDHOUSE_DEADLINE_SCALE`, `ROUNDHOUSE_ROUNDS`, `ROUNDHOUSE_TEST_PARALLEL` | tests | the loop, the plugin, `roundhouse tower`, `test/check.js` | Test harness knobs: see [Development](development.md). |
 | `XDG_CONFIG_HOME` | you | the loop, `roundhouse doctor` | Where [user config](configuration.md#user-config) lives: `$XDG_CONFIG_HOME/roundhouse/config.json`. It must be an absolute path (on Windows an absolute Windows path, `C:\…` or `\\server\…`): otherwise it is ignored and `~/.config` is used, `%APPDATA%` on Windows. |

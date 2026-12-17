@@ -527,6 +527,22 @@ describe("asking you", () => {
 		expect(await counts(fx)).toEqual({ waiting: 0, status: null, needs: 0, sidebar: 0, carly: 0, line: null });
 	}, 60_000);
 
+	test("an ask that timed out and is answered with roundhouse reply: the issue goes back to ready, the running loop launches it again, and the reply is the newest comment", async () => {
+		const fx = await fixture();
+		const { loop } = await asking(fx);
+		await waitFor(fx, "the question saved", () => fx.issue().metadata["work.attention"] === "needs-human");
+		await waitFor(fx, "the session finalized", () => fx.jsonl().length === 1);
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "blocked", "work.status_before": "ready" });
+		rmSync(fx.f("ask-g1")); // the relaunched session just waits for release
+		expect((await cli(fx, ["reply", "g1", "-m", "sync"])).code).toBe(0);
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "ready", "work.attention": "ok" });
+		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "sync" });
+		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("ask.timeoutSeconds 0 skips the ask: the session escalates to needs-human at once", async () => {
 		const fx = await fixture({ ask: { timeoutSeconds: 0 } });
 		writeFileSync(fx.f("ask-g1"), question);

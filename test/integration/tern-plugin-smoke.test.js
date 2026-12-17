@@ -1211,6 +1211,22 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		ctl("prefs", "close");
 		ctl("wait", "400");
 	}
+	// The dashboard opened alongside the Dojo (a tab of its own), then a plugin reload with both mounted: each mounts again,
+	// the dashboard on its table, and, once the dashboard's tab is closed, the Dojo's Project pane on n601's inspector as it was
+	ctl("resize", ...SIZES.wide);
+	settle();
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	await until("the dashboard alongside the Dojo", () => mount() !== null && where() === "Dashboard", 30_000, { why });
+	expect(ctl("state").tabs.length).toBe(tabs + 2);
+	ctl("plugins", "fixtures");
+	await until("the dashboard's table again after the reload", () => where() === "Dashboard" && nodes(".rhb-project").length > 0, 30_000, { why });
+	expect(ctl("state").tabs.length).toBe(tabs + 2);
+	shot("dojo-dashboard-reloaded");
+	closeBlock();
+	await until("the dashboard closed", () => mount() === null && ctl("state").tabs.length === tabs + 1, 10_000, { why });
+	await until("the Dojo's Project pane again on n601", () => ctl("state").tabs.find((t) => t.active).panes === 2
+		&& under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Restore windows after a crash")), 30_000, { why: pwhy });
+	shot("browser-dojo-reloaded");
 	ctl("resize", ...SIZES.wide);
 	settle();
 	await closeSheet();
