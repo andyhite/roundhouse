@@ -99,7 +99,7 @@ case("Carly gets the context line and the loops export from the same state: loop
 	scene(w, OVERVIEW, "overview")
 	w.load("window") -- the window half reads kv `tower`, which the host's answer wrote
 	w.flush()
-	eq(w.carlyContext(w.cx), "2 loops running; 1 needs you: alpha a2", "Carly's context line")
+	eq(w.carlyContext(w.cx), "2 loops running; 1 needs you: alpha a3", "Carly's context line: the block title's one need, a3's blocked run; a2's live approval is Tern's")
 	local out = {}
 	for _, l in w.exports.loops.fn(w.cx, {}) do
 		local needs = {}
@@ -108,7 +108,7 @@ case("Carly gets the context line and the loops export from the same state: loop
 		end
 		table.insert(out, l.project .. " " .. l.state .. " " .. l.busy .. "/" .. tostring(l.slots) .. " [" .. table.concat(needs, ", ") .. "]")
 	end
-	eq(table.concat(out, "; "), "alpha running 2/3 [session a2 wants approval]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []", "the loops export")
+	eq(table.concat(out, "; "), "alpha running 2/3 [blocked a3 claim intent left by a crashed loop]; beta running 0/2 []; delta error 0/nil []; gamma not set up 0/nil []", "the loops export")
 end)
 
 case("Carly's loops export cuts a 5000-character question and why to 200 characters", function(w)

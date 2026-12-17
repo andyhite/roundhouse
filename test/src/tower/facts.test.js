@@ -150,7 +150,7 @@ test("a waiting agent's input kind: ask only on a fresh read reporting an ask id
 	expect([1, 2, 3, 4, 5].map((n) => t(n).asked)).toEqual(["Pick one", null, null, null, null]); // another kind's words are never offered as a question
 	expect(v.status[0].segments[2].text).toBe("none need you"); // five agents waiting live: Tern reports them, the loop asks nothing durable of you
 	expect(v.waiting).toEqual([1, 2, 3, 4, 5].map((n) => ({ pane: n, project: "alpha", issue: `a${n}`, role: "generator", title: `T${n}`, input: ["ask", "approval", "unknown", "unknown", "unknown"][n - 1], run: `r${n}`, ask: n === 1 ? "call-1" : null, dir: "/x/alpha", asked: n === 1 ? "Pick one" : "" })));
-	expect(v.carly.loops[0].needsYou.map((x) => [x.why, x.question])).toEqual([["asks a question", "Pick one"], ["wants approval", null], ["waiting in its tab", null], ["waiting in its tab", null], ["waiting in its tab", null]]);
+	expect(v.carly.context).toBe("1 loop running; 0 need you"); // nor does Carly count them: they are Tern's own attention
 	// a stale or partial read of the same session is unknown whatever it last reported: the question may be gone
 	v = towerView([repo({ status: null, last: { at: now - 60_000, status: goodStatus({ slots: 5, active }) }, error: "timed out" })], now, agents, asked);
 	expect(t(1)).toMatchObject({ input: { kind: "unknown", ask: null }, asked: null });

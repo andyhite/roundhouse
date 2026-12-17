@@ -278,7 +278,7 @@ function Needs.draw(parent: any, c: any)
 			end,
 		} })
 	if #rows == 0 then
-		kit.empty(list, "empty", {}, if u.filter == "all" then "Nothing needs you" else "Nothing here", "Questions, proposals and waiting agents show here.", "inbox")
+		kit.empty(list, "empty", {}, if u.filter == "all" then "Nothing needs you" else "Nothing here", "Questions, proposals, stuck sessions and blocked runs show here.", "inbox")
 	end
 	-- the right-click menu of row r: what its item offers, each choice sending what its button sends
 	local function menuRows(r: any): { any }

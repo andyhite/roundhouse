@@ -99,7 +99,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const asked = issues.map(async (i) => {
 				const shown = await show(i.short_id), q = questionOf(shown.comments, human);
 				const key = i.metadata?.["source.key"], mirror = (i.labels ?? []).includes("source") && typeof key === "string";
-				return [i.created_at, withProposal({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null,
+				return [i.created_at, withProposal({ id: i.short_id, uid: i.uid ?? null, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null,
 					question: q && { author: q.author, at: q.created_at, body: q.body }, reason: q?.reason ? { at: q.reason.created_at, body: q.reason.body } : null,
 					ask: storedQuestion(shown.issue, q), ...(mirror ? { source: key } : {}) })];
 			});
@@ -107,7 +107,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const proposed = [...proposals.keys()].filter((id) => !issues.some((i) => i.short_id === id)).map(async (id) => {
 				let issue = {};
 				try { issue = (await show(id)).issue; } catch {} // gone from kata: still listed, to approve or reject
-				return [issue.created_at ?? "", withProposal({ id, title: issue.title ?? null, why: `proposes a change to ${proposals.get(id).files.join(", ")}: roundhouse approve ${id} applies it to main, --reject -m <why> drops it`, question: null, reason: null, ask: null })];
+				return [issue.created_at ?? "", withProposal({ id, uid: issue.uid ?? null, title: issue.title ?? null, why: `proposes a change to ${proposals.get(id).files.join(", ")}: roundhouse approve ${id} applies it to main, --reject -m <why> drops it`, question: null, reason: null, ask: null })];
 			});
 			const out = (await Promise.all([...asked, ...proposed])).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e);
 			stdout(JSON.stringify(out, null, 2));

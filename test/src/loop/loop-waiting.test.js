@@ -447,11 +447,14 @@ describe("asking you", () => {
 	const tower = async (fx, agents = {}) => JSON.parse((await cli(fx, ["tower", "--agents", JSON.stringify(agents), "--project", fx.repo])).out);
 	const needs = async (fx, agents = {}) => (await tower(fx, agents)).shellNeeds.rows.map((row) => [row.item.kind, row.item.label]);
 	// every count of what waits on you, as each consumer gives it: roundhouse waiting, status --json (the running loop's
-	// list; null with no loop running), the block's Needs you, the sidebar's total and the status line's (a running loop's)
+	// list; null with no loop running), the block's Needs you, the sidebar's total, Carly's (her context line's count and
+	// her loops export's items) and the status line's (a running loop's)
 	const counts = async (fx, agents = {}) => {
 		const v = await tower(fx, agents);
+		const carly = Number(v.carly.context.match(/(\d+) needs? you/)[1]);
+		expect(v.carly.loops.flatMap((l) => l.needsYou)).toHaveLength(carly);
 		return { waiting: JSON.parse((await cli(fx, ["waiting"])).out).length, status: (await status(fx)).waitingOnYou?.length ?? null, needs: v.shellNeeds.rows.length,
-			sidebar: v.sidebar.totals.needs, line: v.status[0]?.segments[2].text ?? null };
+			sidebar: v.sidebar.totals.needs, carly, line: v.status[0]?.segments[2].text ?? null };
 	};
 	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
 	const untouched = (fx) => {
@@ -494,7 +497,7 @@ describe("asking you", () => {
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=600 omp ");
 		untouched(fx);
 		const live = { [tab]: "waiting_input" };
-		expect(await counts(fx, live)).toEqual({ waiting: 0, status: 0, needs: 0, sidebar: 0, line: "none need you" });
+		expect(await counts(fx, live)).toEqual({ waiting: 0, status: 0, needs: 0, sidebar: 0, carly: 0, line: "none need you" });
 		// reachable where it lives: its session row asks you; g1 stays in progress, g2 is Blocked by its dependency alone
 		const v = await tower(fx, live), issue = (id) => v.sections[0].issues.find((i) => i.id === id);
 		expect(v.sidebar.sessions.map((s) => [s.issue, s.state, s.pane])).toEqual([["g1", "asks you", Number(tab)]]);
@@ -510,18 +513,18 @@ describe("asking you", () => {
 		expect(await needs(fx, {})).toEqual([["question", "Issue one"]]);
 		// the saved question is the one request, whatever the session became; every count agrees, the running loop's too
 		await until(fx, "the loop's list to hold it", (s) => s.waitingOnYou?.length === 1);
-		expect(await counts(fx)).toEqual({ waiting: 1, status: 1, needs: 1, sidebar: 1, line: "1 needs you: 1 question" });
+		expect(await counts(fx)).toEqual({ waiting: 1, status: 1, needs: 1, sidebar: 1, carly: 1, line: "1 needs you: 1 question" });
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(await counts(fx)).toEqual({ waiting: 1, status: null, needs: 1, sidebar: 1, line: null });
+		expect(await counts(fx)).toEqual({ waiting: 1, status: null, needs: 1, sidebar: 1, carly: 1, line: null });
 		// answered: it leaves every count once, and a repeated answer takes nothing more away
 		expect((await cli(fx, ["reply", "g1", "-m", "sync"])).code).toBe(0);
-		expect(await counts(fx)).toEqual({ waiting: 0, status: null, needs: 0, sidebar: 0, line: null });
+		expect(await counts(fx)).toEqual({ waiting: 0, status: null, needs: 0, sidebar: 0, carly: 0, line: null });
 		expect(fx.issue().metadata).toMatchObject({ "work.status": "ready", "work.attention": "ok" });
 		expect(fx.issue().metadata["work.status_reason"]).toBeUndefined();
 		const again = await cli(fx, ["reply", "g1", "-m", "sync"]);
 		expect([again.code, again.err]).toEqual([1, expect.stringContaining("g1")]);
-		expect(await counts(fx)).toEqual({ waiting: 0, status: null, needs: 0, sidebar: 0, line: null });
+		expect(await counts(fx)).toEqual({ waiting: 0, status: null, needs: 0, sidebar: 0, carly: 0, line: null });
 	}, 60_000);
 
 	test("ask.timeoutSeconds 0 skips the ask: the session escalates to needs-human at once", async () => {

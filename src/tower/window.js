@@ -3,10 +3,9 @@
 // the facts src/tower/facts.js decides and the sessions and sections towerView (src/tower/tower-view.js) composes.
 import { landedOf } from "../loop/records.js";
 import { PUSH_RETRY } from "../publish/published.js";
-import { ALERT_STATE, cutText, inReview, mergingOf, prLine, pushOf } from "./sessions.js";
+import { cutText, inReview, mergingOf, prLine, pushOf } from "./sessions.js";
 
 const CARLY_MAX = 400;
-const CARLY_WHY = { ask: "asks a question", approval: "wants approval", unknown: "waiting in its tab" };
 const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
@@ -36,23 +35,21 @@ export function statusLineOf(f, needed = { count: 0, kinds: [] }) {
 export const waitingOf = (panes, agents, asked) => Object.entries(panes).filter(([pane]) => agents[pane] === "waiting_input")
 	.map(([pane, { wait, ...s }]) => ({ pane: Number(pane), project: s.project, issue: s.issue, role: s.role, title: s.title, ...(wait ?? { input: "unknown", run: null, ask: null, dir: null }), asked: wait?.input === "ask" ? asked[pane] ?? "" : "" })).sort((a, b) => a.pane - b.pane);
 
-// A listed project's entry in what Carly reads (carly.loops): { project, dir, state, busy, slots, needsYou: [{ kind: session |
-// issue, issue, title, why (a session's: asks a question, wants approval, waiting in its tab, or its alert's), question
-// (what it asked: only for a live ask, else null), role?, pane? }] }. why and question are kata's or an agent's text,
-// which another model reads: only their first characters (cutText).
-export function carlyLoopOf(f, asked) {
-	const { name, dir, s, loopState, waiting, inputs } = f;
-	const sessions = s ? f.active.filter(f.needs).map((r) => ({ kind: "session", issue: r.id, title: r.title ?? r.id, role: r.role, pane: r.tab ? Number(r.tab) : null,
-		why: cutText(r.alert ? ALERT_STATE[r.alert]?.text ?? r.alert : CARLY_WHY[inputs.get(r)]), question: inputs.get(r) === "ask" ? cutText(asked[r.tab]) : null })) : [];
-	const issues = waiting.map((i) => ({ kind: "issue", issue: i.id, title: i.title, why: cutText(i.why || "waiting on you"), question: cutText(i.question?.body) }));
-	return { project: name, dir, state: loopState, busy: s ? f.active.length : 0, slots: s?.slots ?? null, needsYou: [...sessions, ...issues] };
+// A listed project's entry in what Carly reads (carly.loops): { project, dir, state, busy, slots, needsYou: [{ kind (question,
+// proposal, alert or blocked: its Needs you row's), issue, title, why (the row's reason), question (what an issue asked, else
+// null), pane (its session's tab, else null) }] }, needs being its own counted Needs you rows (towerView's sideNeeds), so Carly
+// sees what the block counts: never an agent's live ask or approval, which Tern's own attention reports. why and question
+// are kata's or an agent's text, which another model reads: only their first characters (cutText).
+export function carlyLoopOf(f, needs) {
+	const { name, dir, s, loopState } = f;
+	return { project: name, dir, state: loopState, busy: s ? f.active.length : 0, slots: s?.slots ?? null,
+		needsYou: needs.map((n) => ({ kind: n.kind, issue: n.issue, title: n.title, why: cutText(n.why), question: cutText(n.question), pane: n.pane })) };
 }
-// Carly's one line: `N loops running; M need you: <project issue, …>`; items past CARLY_MAX characters are cut, an
-// ellipsis saying so.
-export function carlyContext(loops) {
+// Carly's one line: `N loops running; M need you: <project issue, …>`, items one per counted Needs you row (every project's,
+// as the block counts them: `<its scope label> <issue>`); items past CARLY_MAX characters are cut, an ellipsis saying so.
+export function carlyContext(loops, items) {
 	const running = loops.filter((l) => ["running", "paused", "draining"].includes(l.state)).length;
-	const items = [...new Set(loops.flatMap((l) => l.needsYou.map((n) => `${l.project} ${n.issue}`)))];
-	const head = `${running} loop${running === 1 ? "" : "s"} running; ${items.length} need${items.length === 1 ? "s" : ""} you`;
+	const head = `${running} loop${running === 1 ? "" : "s"} running; ${plural(items.length)}`;
 	for (let n = items.length; n >= 0; n--) {
 		const line = head + (n ? `: ${items.slice(0, n).join(", ")}${n < items.length ? ", …" : ""}` : items.length ? ": …" : "");
 		if (line.length <= CARLY_MAX) return line;

@@ -92,13 +92,13 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const sideNeeds = needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null }));
 	// the feed's alerts first, as an error, then the rest
 	const notices = [...parts.flatMap((p) => p.alerts), ...parts.flatMap((p) => p.notices)], shown = toastOf(notices, sections, seen);
-	const carly = parts.filter((p) => p.f.listed).map((p) => carlyLoopOf(p.f, asked));
+	const carly = parts.filter((p) => p.f.listed).map((p) => carlyLoopOf(p.f, own(sideNeeds, p.f.dir).map((n) => ({ ...n, question: targets[n.id]?.question ?? null }))));
 	const inbox = { all: inboxOf(counted, now), ...byDir(({ f }) => inboxOf(counted.filter((n) => n.row.dir === f.dir), now)) };
 	const panes = Object.assign({}, ...parts.map((p) => p.sess?.panes ?? {}));
 	return { title, head, all, sections, targets, ids, notices, toast: shown.toast, seen: shown.seen,
 		sessions: Object.fromEntries(Object.entries(panes).map(([pane, { wait, ...s }]) => [pane, s])), waiting: waitingOf(panes, agents, asked),
 		status: parts.map((p) => { const mine = counted.filter((n) => n.row.dir === p.f.dir); return p.f.s ? statusLineOf(p.f, { count: mine.length, kinds: needKinds(mine) }) : null; }).filter(Boolean),
-		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly), loops: carly },
+		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly, sideNeeds.map((n) => `${label(n.dir)} ${n.issue}`)), loops: carly },
 		find: findOf(parts.map(({ f, section, issueView: v }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
 		places: sections.filter((s) => s.listed).map((s) => ({ dir: s.dir, name: label(s.dir), path: s.path, dirs: (s.dirs ?? []).filter((d) => d !== s.dir) })),
 		sidebar: sidebarOf({ head, totals, label, sessions: side, needs: sideNeeds,

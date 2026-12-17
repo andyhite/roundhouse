@@ -72,8 +72,8 @@ test("waiting lists every issue waiting on you, oldest first, with its question:
 	const r = await f.cli(["waiting"]);
 	expect(r.code).toBe(0);
 	expect(JSON.parse(r.out)).toEqual([
-		{ id: "h1", title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" }, reason: null, ask: null },
-		{ id: "h2", title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." }, reason: null, ask: null },
+		{ id: "h1", uid: null, title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" }, reason: null, ask: null },
+		{ id: "h2", uid: null, title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." }, reason: null, ask: null },
 	]);
 });
 

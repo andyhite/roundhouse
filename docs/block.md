@@ -75,7 +75,7 @@ A dock pinned to the block's bottom, on every page, shows the loops running and 
 | All, Warn+, Landed (Feed) | Show every event, only warnings, errors and alerts, or only landings |
 | Show more, → (Feed) | The next 50 events, focus on the first new one |
 | ↑ ↓ Home End | Move the selection in the list shown (placeholders and disabled rows are skipped) |
-| All, Questions, Proposals, Approvals | Needs you's filter, each with its count |
+| All, Questions, Proposals | Needs you's filter, each with its count |
 | Drag Needs you's divider, ⌥← / ⌥→ | Give the list or the selected item more room (the list between 25 and 70 %) |
 | Reply, ⌘↵ | On a question in Needs you: send the reply typed, or the option picked |
 | Approve, Reject | On a proposal in Needs you: each asks in place first, then runs `roundhouse approve <id> --patch <sha256>` or `--reject -m` with the reason typed, naming the patch shown; the item leaves the list, or its error shows under it |
@@ -115,7 +115,7 @@ The plugin also adds the following, which work whether or not the block is open:
 
 - a status-line segment, such as `myapp 3/8 busy`, in panes inside a loop's repo or worktrees (left off while [the status bar indicator](#the-status-bar-indicator) shows the same loops)
 - a toast when work reaches `main` (with its push outcome), a push fails, an issue needs you (named by its title: a question, a proposal or a hold such as a budget, toasted each time it starts waiting, whether or not a session tab is open), a loop fails to start (named by its project, its error's first line under it), the loop raises an alert (a blocked run, a failing `main`, a budget drain or repeated infrastructure failures among them; the issue's title under it when the alert doesn't say it), or an installed update waits for a running loop's restart; news that arrives together shares one toast, at the level of its most severe part. A session's agent asking a question or waiting for a tool's approval in its tab is Tern's to announce (its needs-you card and system notification), so no toast repeats it; an approval alert whose session Tern doesn't list as waiting (its tab is gone) is still toasted. The feed and the `notify` hook keep every one
-- Carly's context, a line such as `2 loops running; 1 needs you: myapp a2`, and her `loops` export: each listed project's loop state, busy and slots, and what needs you (a question or reason cut to its first 200 characters)
+- Carly's context, a line such as `2 loops running; 1 needs you: myapp a2`, and her `loops` export: each listed project's loop state, busy and slots, and what needs you: the same durable rows the Needs you inbox counts (a question, a proposal, a stuck session or a blocked run, its question or reason cut to its first 200 characters), never an agent asking or waiting in its tab, which Tern's own attention reports
 - the palette commands and keys below
 
 ## The sidebar

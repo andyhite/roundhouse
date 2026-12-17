@@ -133,8 +133,8 @@ tern.carly.context(function(cx)
 end)
 
 tern.carly.export("loops", {
-	sig = "() -> {{project: string, dir: string, state: string, busy: number, slots: number?, needsYou: {{kind: string, issue: string, title: string, why: string, question: string?, role: string?, pane: number?}}}}",
-	doc = "Each Roundhouse project listed in this Tern: its loop's state (running, paused, draining, stopped, starting, not set up, unknown, error), busy sessions of its slots, and what needs you (sessions waiting for input or wanting approval, issues waiting on your reply).",
+	sig = "() -> {{project: string, dir: string, state: string, busy: number, slots: number?, needsYou: {{kind: string, issue: string, title: string, why: string, question: string?, pane: number?}}}}",
+	doc = "Each Roundhouse project listed in this Tern: its loop's state (running, paused, draining, stopped, starting, not set up, unknown, error), busy sessions of its slots, and what needs you: the Needs you inbox's durable requests (questions, proposals, stuck sessions, blocked runs). An agent asking or waiting in its tab is Tern's own attention, not listed here.",
 }, function(cx, call)
 	return ((get("tower") or {}).carly or {}).loops or {}
 end)

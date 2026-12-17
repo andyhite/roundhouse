@@ -69,8 +69,9 @@ export function repoNeeds(f, ctx, needs) {
 		const p = Array.isArray(i.proposal?.files) && typeof i.proposal.diff === "string" ? i.proposal : null;
 		// a tracker ticket's mirror (roundhouse waiting's `source`, its key): Plan with agent, not Unblock with agent
 		const mirror = typeof i.source === "string" ? i.source : null;
-		const key = `${p ? "proposal" : "question"} ${i.id} ${i.title} ${question}`;
-		// the same issue (two clones of one kata project) is one question, replied to from the first
+		// one issue is one request: kata's uid names it in every clone of its project and nowhere else (an entry without one,
+		// by its id, title and question), so two clones list it once and one id in two projects stays two
+		const key = `${p ? "proposal" : "question"} ${i.uid ?? `${i.id} ${i.title} ${question}`}`;
 		if (unreadAll || needs.has(key)) continue;
 		questions++;
 		const at = Date.parse(i.question?.at ?? p?.at), who = i.question?.author ?? p?.by ?? null;

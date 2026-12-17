@@ -29,39 +29,55 @@ test("blockStatus: an error names the project whose loop didn't start or whose m
 	expect(status(repo("alpha", s({ running: false, startError: { error: "boom" } }), { wanted: true }))).toBeNull();
 });
 
-test("carly: the context names running loops and what needs you in at most 400 characters; loops lists each listed project's state, busy/slots and its waiting items", async () => {
+// One fixture for Carly, the status line, the sidebar and Needs you: every count comes from the same durable rows.
+test("carly: counts and lists exactly the Needs you rows the block, sidebar and status line count; live asks, approvals and dependencies add none; one id in two projects stays two", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), k = await repo(r, "kept");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
-	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r3: "approval" } });
-	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
-	run("r1", "7"); run("r2", "8"); run("r3", "9");
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r2: "approval", r3: "stuck" } });
+	const run = (id, tab, state = "running") => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state, start: now, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`),
+		...(state === "blocked" ? { reason: "claim intent left by a crashed loop" } : {}) });
+	run("r1", "7"); run("r2", "8"); run("r3", "9"); run("r4", undefined, "blocked");
 	a.put("runs/r1.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-1", since: new Date(now).toISOString() } });
 	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
 	b.put("checks.json", {});
 	k.put("checks.json", {}); // a stopped loop the block isn't listing: not Carly's
-	const issue = (id, body) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: body ? [{ author: "evaluator", body, created_at: new Date(now).toISOString() }] : [] });
-	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { h1: issue("h1", "Which name?") } }));
+	const issue = (id, uid, body, metadata = HELD, extra = {}) => ({ short_id: id, uid, title: `Issue ${id}`, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata,
+		comments: body ? [{ author: "evaluator", body, created_at: new Date(now).toISOString() }] : [], ...extra });
+	// alpha: q1 timed out to you; g2 waits on g3 through a dependency alone, g3 held with nobody asked. beta: its own q1, the
+	// same id, title and question in another kata project
+	const dep = { g3: issue("g3", "uid-g3", null, { "work.status": "blocked", "work.status_before": "ready", "work.attention": "ok" }, { blocks: [{ short_id: "g2", status: "open" }] }),
+		g2: issue("g2", "uid-g2", null, { "work.status": "ready" }, { blocked_by: [{ short_id: "g3", status: "open" }] }) };
+	const kata = (x, issues) => writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues }));
+	kata(a, { q1: issue("q1", "uid-alpha-q1", "Which name?"), ...dep });
+	kata(b, { q1: issue("q1", "uid-beta-q1", "Which name?") });
+	const live = ["--agents", JSON.stringify({ 7: "waiting_input", 8: "working", 9: "working" }), "--asked", JSON.stringify({ 7: "Pick one" })];
+	const counts = (v) => ({ carly: v.carly.context, loops: v.carly.loops.map((l) => [l.project, l.needsYou.map((n) => `${n.kind} ${n.issue}`)]),
+		needs: v.shellNeeds.rows.filter((row) => !row.disabled).map((row) => `${row.item.kind} ${row.item.issue}`), sidebar: v.sidebar.totals.needs, line: v.status[0]?.segments[2].text });
 
-	const v = await tower(a.dir, b.dir, "--keep", k.dir, "--agents", JSON.stringify({ 7: "waiting_input", 8: "working" }), "--asked", JSON.stringify({ 7: "Pick one" }));
-	expect(v.carly.context).toBe("1 loop running; 3 need you: alpha ar1, alpha ar3, beta h1");
-	expect(v.carly.loops).toEqual([
-		{ project: "alpha", dir: a.dir, state: "running", busy: 3, slots: 3, needsYou: [
-			{ kind: "session", issue: "ar1", title: "Tr1", role: "generator", pane: 7, why: "asks a question", question: "Pick one" },
-			{ kind: "session", issue: "ar3", title: "Tr3", role: "generator", pane: 9, why: "wants approval", question: null },
-		] },
-		{ project: "beta", dir: b.dir, state: "stopped", busy: 0, slots: null, needsYou: [
-			{ kind: "issue", issue: "h1", title: "Issue h1", why: "waiting on you", question: "Which name?" },
-		] },
-	]);
+	let v = await tower(a.dir, b.dir, "--keep", k.dir, ...live);
+	expect(counts(v)).toEqual({ carly: "1 loop running; 4 need you: alpha q1, alpha ar3, alpha ar4, beta q1",
+		loops: [["alpha", ["question q1", "alert ar3", "blocked ar4"]], ["beta", ["question q1"]]],
+		needs: ["question q1", "alert ar3", "blocked ar4", "question q1"], sidebar: 4, line: "3 need you: 1 question, 1 alert, 1 blocked run" });
+	expect(v.carly.loops[0]).toMatchObject({ project: "alpha", dir: a.dir, state: "running", busy: 3, slots: 3 });
+	expect(v.carly.loops[0].needsYou[0]).toEqual({ kind: "question", issue: "q1", title: "Issue q1", why: "Which name?", question: "Which name?", pane: null });
+	expect(v.carly.loops[0].needsYou[1]).toMatchObject({ kind: "alert", issue: "ar3", title: "Tr3", question: null, pane: 9 });
+	expect(v.carly.loops[1]).toMatchObject({ project: "beta", dir: b.dir, state: "stopped", busy: 0, slots: null });
+
+	// alpha's q1 answered: it leaves every count once; beta's q1, the same id elsewhere, stays
+	kata(a, { q1: issue("q1", "uid-alpha-q1", "Which name?", { "work.status": "ready", "work.attention": "ok" }), ...dep });
+	v = await tower(a.dir, b.dir, "--keep", k.dir, ...live);
+	expect(counts(v)).toEqual({ carly: "1 loop running; 3 need you: alpha ar3, alpha ar4, beta q1",
+		loops: [["alpha", ["alert ar3", "blocked ar4"]], ["beta", ["question q1"]]],
+		needs: ["alert ar3", "blocked ar4", "question q1"], sidebar: 3, line: "2 need you: 1 alert, 1 blocked run" });
 
 	// more than 400 characters of waiting items: cut at an item, an ellipsis saying more follow
 	const ids = Array.from({ length: 5 }, (_, i) => `waiting-on-a-rather-long-issue-name-${i}`.padEnd(90, "x"));
-	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(ids.map((id) => [id, issue(id)])) }));
+	kata(b, Object.fromEntries(ids.map((id) => [id, issue(id, `uid-${id}`)])));
 	const c = (await tower(a.dir, b.dir)).carly;
 	expect(c.loops[1].needsYou).toHaveLength(5);
 	expect(c.context.length).toBeLessThanOrEqual(400);
-	expect(c.context).toStartWith("1 loop running; 6 need you: alpha ar3, beta waiting-on-a-rather-long-issue-name-");
+	expect(c.context).toStartWith("1 loop running; 7 need you: alpha ar3, alpha ar4, beta waiting-on-a-rather-long-issue-name-");
 	expect(c.context).toEndWith(", …");
 	// nothing listed: no loops, none need you
 	expect((await tower()).carly).toEqual({ context: "0 loops running; 0 need you", loops: [] });
