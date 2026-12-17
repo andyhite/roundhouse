@@ -3,8 +3,8 @@
 //                and /r/ballast-2 (a similar name) with its own win (the same id, another issue)
 //   graph-moved: the same a minute later: split back to implementing, every priority changed (a progress refresh)
 //   graph-big:   /r/ballast with 160 generated issues under 8 epics and links within and across them
-import { issueTree } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { issueTree } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 import { ballastIssues, ballastRepo, NOW } from "../../../support/graph-fixture.js";
 
 const other = { dir: "/r/ballast-2", dirs: ["/r/ballast-2"], name: "ballast-2", listed: true, last: null, error: null, waiting: [], feed: [],

@@ -15,8 +15,8 @@
 //   proj-rich-times: proj-rich with a3's session of no known start, and kite-2's loop running a session on its own k10
 //                (kite's k10 is another issue, still kite's second pick)
 //   proj-empty:  kite with no issues at all
-import { issueTree } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { issueTree } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 
 export const NOW = 1_800_000_000_000;
 const MIN = 60_000, DAY = 86_400_000;

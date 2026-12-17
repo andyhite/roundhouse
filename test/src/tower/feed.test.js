@@ -1,7 +1,7 @@
-// The Feed (src/tower/feed.js): the feed's rows and kinds, as the dashboard's Activity list shows them.
+// The Feed (src/tower/feed.ts): the feed's rows and kinds, as the dashboard's Activity list shows them.
 import { expect } from "bun:test";
 import { join } from "node:path";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
 const daysAgo = (n, h = 12, m = 0) => { const t = new Date(NOW); return new Date(t.getFullYear(), t.getMonth(), t.getDate() - n, h, m).toISOString(); };

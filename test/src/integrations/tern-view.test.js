@@ -1,6 +1,6 @@
 // integrations/tern-view.js: makeTernView and the degraded-Tern cases.
 import { describe, expect } from "bun:test";
-import { makeTernView, TERN_EVENTS } from "../../../src/integrations/tern-view.js";
+import { makeTernView, TERN_EVENTS } from "../../../src/integrations/tern-view.ts";
 import { concurrent as test, until } from "../../support/loop-fixture.js";
 
 describe("degraded Tern", () => {

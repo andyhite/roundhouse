@@ -1,7 +1,7 @@
 // status/reported.js: session alerts and the block's reported texts (retryLabel, reportedText, usageResetAt).
 import { describe, expect } from "bun:test";
-import { localTime } from "../../../src/runtime/time.js";
-import { reportedText, retryLabel, sessionAlert, usageLimitOf, usageResetAt } from "../../../src/status/reported.js";
+import { localTime } from "../../../src/runtime/time.ts";
+import { reportedText, retryLabel, sessionAlert, usageLimitOf, usageResetAt } from "../../../src/status/reported.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("session alerts", () => {

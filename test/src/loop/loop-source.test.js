@@ -1,4 +1,4 @@
-// What the loop decides, run in-process: its source sync (src/issues/sources.js makeSourcePass): a pass at startup and every
+// What the loop decides, run in-process: its source sync (src/issues/sources.ts makeSourcePass): a pass at startup and every
 // source.every seconds, never two at once and not while draining, each change a feed line, a new mirror announced once, a
 // failure warned once until a pass succeeds, the last pass in status and tower, and --dry-run running no source command.
 // Run on test/support/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts): the

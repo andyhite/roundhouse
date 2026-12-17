@@ -7,8 +7,8 @@
 //   dojo-one:  21 idle in /r/kite
 //   dojo-two:  21 and 25 (in /r/kite/src), both idle
 //   dojo-busy: 21 working
-//   dojo-alias: 21 idle in /r/kite, /private/r/kite verified as the same folder (tower.js's aliasesOf, as on macOS's /var)
-import { towerView } from "../../../src/tower/tower-view.js";
+//   dojo-alias: 21 idle in /r/kite, /private/r/kite verified as the same folder (tower.ts's aliasesOf, as on macOS's /var)
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { kite2, NOW, rich } from "../ui/project/project.fixtures.js";
 
 const twin = { ...kite2, dir: "/o/kite", dirs: ["/o/kite"], name: "kite", status: { ...kite2.status, running: false, slots: null } };

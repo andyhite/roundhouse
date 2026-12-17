@@ -99,7 +99,7 @@ local function esc(s: string): string
 end
 
 -- The projects' display names (a kv entry's `name`), in one table. folder: what a project is called until it has a name
--- of its own (src/projects/project.js's basename).
+-- of its own (src/projects/project.ts's basename).
 local Names: any = {}
 function Names.folder(dir: string): string
 	return string.match(dir, "([^/\\]+)[/\\]*$") or dir

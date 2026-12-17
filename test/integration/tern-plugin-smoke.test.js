@@ -12,8 +12,8 @@ import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { board, clickUntil, ctl, data, ends, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
-import { BOARD } from "../../src/config/load.js";
-import { issueTree, issueView } from "../../src/tower/issues.js";
+import { BOARD } from "../../src/config/load.ts";
+import { issueTree, issueView } from "../../src/tower/issues.ts";
 
 beforeAll(start);
 afterEach(ends);
@@ -396,7 +396,7 @@ test("the dashboard draws seven projects at the study's density, a failed start 
 	look("dark");
 	each("-dark");
 	// the watcher down: tower fails (the outage it asks for too), so the kept answer is drawn stale
-	const towerJs = join(plugin, "src/tower/tower.js"), original = readFileSync(towerJs, "utf8");
+	const towerJs = join(plugin, "src/tower/tower.ts"), original = readFileSync(towerJs, "utf8");
 	onEnd(() => writeFileSync(towerJs, original));
 	writeFileSync(towerJs, `throw new Error("the smoke test took roundhouse tower down");\n${original}`);
 	run(["pkill", "-f", `${dirname(plugin).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/.*bin/roundhouse tower --watch`]);
@@ -879,7 +879,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		issue("k10", "Check launch performance", "triage"),
 	];
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
-	// where the tower lays out each level's cards (src/tower/graph.js, deterministic on the same issues): a wide click
+	// where the tower lays out each level's cards (src/tower/graph.ts, deterministic on the same issues): a wide click
 	// lands on a card by its place in the drawing; cut: as it lays them out while the Graph's round trip has n601 > p08c
 	// removed
 	const layoutOf = (issues) => issueView(a.dir, issueTree(issues.filter((i) => i.status !== "closed"), issues.filter((i) => i.status === "closed"), { ready: [], notReady: [] }, Date.now(), BOARD.doneDays),

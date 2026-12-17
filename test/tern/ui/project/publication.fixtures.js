@@ -1,5 +1,5 @@
 // What `roundhouse issue <id> --json` answers for the Publication cases (test/tern/ui/project/publication.cases.luau), each
-// the real command's output (src/issues/issue.js's main, publicationOf in src/publish/publication.js) on a fake kata and a
+// the real command's output (src/issues/issue.ts's main, publicationOf in src/publish/publication.ts) on a fake kata and a
 // temp checkout with main's .roundhouse.json (publish merge, the defaults) and the plans the loop kept, for proj-rich's
 // kite issues (project.fixtures.js):
 //   pub-win:        win, an epic root: epic integration, one merge request, team review, branch feature/WEB-142-account-recovery
@@ -13,7 +13,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main } from "../../../../src/issues/issue.js";
+import { main } from "../../../../src/issues/issue.ts";
 
 const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
 const item = (id, title, parent = null, metadata = {}, status = "open") => ({ short_id: id, title, status, labels: [], parent: parent ? { short_id: parent } : null, metadata });

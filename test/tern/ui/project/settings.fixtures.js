@@ -8,9 +8,9 @@
 //   set-dup-view: config view of the user config and both: app-a's file sets check "make a", app-b's "make b"
 //   set-view-beta-off: set-view with beta's page disabled (not set up), as settingsView reports a project with an error
 import { fixtures as forms } from "../dashboard/forms.fixtures.js";
-import { reportKeys } from "../../../../src/config/config.js";
-import { settingsView } from "../../../../src/config/settings.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { reportKeys } from "../../../../src/config/config.ts";
+import { settingsView } from "../../../../src/config/settings.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000;
 const repo = (dir, name) => ({ dir, name, listed: true, last: null, error: null, waiting: [], feed: [], status: { running: false, slots: null, main: {}, pending: [], active: [], recent: [] } });

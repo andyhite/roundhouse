@@ -131,7 +131,7 @@ describe("dry run", () => {
 	test("while a loop runs, its claimed record holds the slot", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("hold-show-g1"), ""); // the loop stops right after claiming g1, its record claimed
-		// its publication plan already kept, so the plan needs no show of g1 before the claim (src/loop/runs.js reserve)
+		// its publication plan already kept, so the plan needs no show of g1 before the claim (src/loop/runs.ts reserve)
 		mkdirSync(join(fx.repo, ".git/roundhouse/plans"), { recursive: true });
 		writeFileSync(join(fx.repo, ".git/roundhouse/plans/g1.json"), JSON.stringify({ integration: "issue", publish: "merge", autoMerge: false, base: "main", from: {}, at: "2026-01-01T00:00:00.000Z" }));
 		const loop = startLoop(fx, ["--slots", "1"]);

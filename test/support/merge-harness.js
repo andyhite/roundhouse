@@ -1,4 +1,4 @@
-// roundhouse merge in-process: src/publish/merge.js's startMerge on fakes, for the tests of what merge decides
+// roundhouse merge in-process: src/publish/merge.ts's startMerge on fakes, for the tests of what merge decides
 // (test/src/publish/merge.test.js). A world is one repo with no git in it: git is answered from its model (commits with their
 // parents and .roundhouse.json, branches, worktrees, branch.main.remote), the publish lock is a map, roundhouse verify
 // is a check the world's onCheck(c) ends (c.exit(code); by default it passes at once), and the push goes to a remote
@@ -14,9 +14,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { startMerge } from "../../src/publish/merge.js";
-import { main as pushMain } from "../../src/publish/push.js";
-import { main as statusMain } from "../../src/status/status.js";
+import { startMerge } from "../../src/publish/merge.ts";
+import { main as pushMain } from "../../src/publish/push.ts";
+import { main as statusMain } from "../../src/status/status.ts";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
 import { testPlatform } from "./verify-harness.js";
@@ -43,7 +43,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		conflicts: new Set(), // commits a rebase can't replay cleanly
 		live: new Set(), // the pids of the merges still running (alive)
 		onCheck: (c) => c.exit(0),
-		// No issue owns any branch: merge publishes by the project's defaults (src/publish/plan.js).
+		// No issue owns any branch: merge publishes by the project's defaults (src/publish/plan.ts).
 		kata: (args) => { if (args.join(" ") === "list --limit 0 --json") return answer(0, "[]"); throw new Error("this world has no kata"); },
 		gh: () => { throw new Error("this world has no gh"); },
 	};

@@ -1,6 +1,6 @@
 --!strict
 -- The Project block's Queue (main.luau draws it): what the loop schedules, never a backlog a person orders, from the
--- issues view's queue (src/tower/issues.js's queueOf). Three folding groups: Up next (the loop's picks in order),
+-- issues view's queue (src/tower/issues.ts's queueOf). Three folding groups: Up next (the loop's picks in order),
 -- In flight, Held back (why each waits: a running session's files apart from kata's blockers); above them the capacity
 -- offer or a batch's note (boost.luau). Search keeps ranks. Nothing here reorders work: that's kata's. Loop stopped:
 -- Up next is its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded

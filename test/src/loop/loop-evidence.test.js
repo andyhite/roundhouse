@@ -1,12 +1,12 @@
 // What the loop decides, run in-process: Evidence: a landed issue's cited .evidence/ files become its kata attachments before its
-// worktree goes (src/loop/evidence.js). The loop cases run on test/support/loop-harness.js (startLoop with the fixture's fake commands and a
+// worktree goes (src/loop/evidence.ts). The loop cases run on test/support/loop-harness.js (startLoop with the fixture's fake commands and a
 // fake clock; no process starts), the fake kata's `docbank attachments add` answering as the daemon does (test/support/fake-loop-kata.js);
 // the module's own cases (what is cited, the flat names, a rerun after a crash) run keep() on a real folder and a small fake kata.
 // A merged pull request's landing is test/src/loop/loop-checks.test.js's.
 import { afterAll, describe, expect } from "bun:test";
 import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { citedFiles, flatNames, makeEvidence, META_KEY } from "../../../src/loop/evidence.js";
+import { citedFiles, flatNames, makeEvidence, META_KEY } from "../../../src/loop/evidence.ts";
 import { fixture, startLoop } from "../../support/loop-harness.js";
 import { feed } from "../../support/loop-helpers.js";
 import { cleanup, exited, concurrent as test, scratchDir, setKata, waitFor } from "../../support/loop-fixture.js";

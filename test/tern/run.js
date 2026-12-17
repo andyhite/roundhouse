@@ -16,7 +16,7 @@
 //   FIXTURES); they sit in the folder of what they cover (host/, window/, ui/<entry>/). Any other .luau there but the
 //   fake and the snapshot, or a <feature>.fixtures.js with no <feature>.cases.luau beside it, fails the run: a case file
 //   misnamed is never silently left out.
-// - The tower answers the cases draw are real towerView output (src/tower/tower-view.js), computed here and handed in as FIXTURES:
+// - The tower answers the cases draw are real towerView output (src/tower/tower-view.ts), computed here and handed in as FIXTURES:
 //   run.js's own (fixtures() below) and each case file's sibling `<feature>.fixtures.js` export `fixtures()` (sync or
 //   async), if it has one; every run loads them all (cases share them), and a fixture name two of them define fails it.
 // - luau runs with PATH holding only its own folder, which must have no `tern`; cases move only the fake's clock.
@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { towerView } from "../../src/tower/tower-view.js";
+import { towerView } from "../../src/tower/tower-view.ts";
 
 const here = import.meta.dir;
 const root = join(here, "../..");

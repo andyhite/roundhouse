@@ -1,10 +1,10 @@
-// src/tower/dojo.js: which interactive agents a project's Dojo and Discuss may use, by real checkout, never a worker.
+// src/tower/dojo.ts: which interactive agents a project's Dojo and Discuss may use, by real checkout, never a worker.
 import { expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aliasesOf } from "../../../src/tower/collect.js";
-import { dojoOf } from "../../../src/tower/dojo.js";
+import { aliasesOf } from "../../../src/tower/collect.ts";
+import { dojoOf } from "../../../src/tower/dojo.ts";
 
 const repo = (dir, extra = {}) => ({ dir, dirs: [dir], listed: true, ...extra });
 const kite = repo("/r/kite", { dirs: ["/r/kite", "/private/r/kite", "/r/kite/.worktrees/k2"] });

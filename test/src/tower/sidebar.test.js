@@ -1,8 +1,8 @@
-// The sidebar summary (src/tower/sidebar.js): its projects, sessions, Needs you rows and groups, every list and text bounded.
+// The sidebar summary (src/tower/sidebar.ts): its projects, sessions, Needs you rows and groups, every list and text bounded.
 import { expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.js";
+import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.ts";
 import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you

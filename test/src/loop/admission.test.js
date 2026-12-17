@@ -1,7 +1,7 @@
-// admission.js: the dry-run skip reasons, makeFill's claiming passes, the file-overlap clash fallback and claimState.
+// admission.ts: the dry-run skip reasons, makeFill's claiming passes, the file-overlap clash fallback and claimState.
 import { describe, expect, spyOn } from "bun:test";
-import { claimState, clashReason, makeFill, projectAdmission, skipReason } from "../../../src/loop/admission.js";
-import { readIntake } from "../../../src/loop/intake.js";
+import { claimState, clashReason, makeFill, projectAdmission, skipReason } from "../../../src/loop/admission.ts";
+import { readIntake } from "../../../src/loop/intake.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("dry-run skip reasons", () => {

@@ -1,10 +1,10 @@
-// roundhouse answer: sends only to a session still asking that very question, then waits for omp's receipt (src/issues/answer.js).
+// roundhouse answer: sends only to a session still asking that very question, then waits for omp's receipt (src/issues/answer.ts).
 import { expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main } from "../../../src/issues/answer.js";
-import { runCommand } from "../../../src/runtime/command.js";
+import { main } from "../../../src/issues/answer.ts";
+import { runCommand } from "../../../src/runtime/command.ts";
 
 // The run records live in the repo's git common dir; `run` answers the one git call answer makes (rev-parse
 // --git-common-dir) with the fixture's .git, so these decision tests start no git: one test below keeps the real lookup.

@@ -2,7 +2,7 @@
 import { describe, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseArgs, usage } from "../../../src/cli/args.js";
+import { parseArgs, usage } from "../../../src/cli/args.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("args", () => {

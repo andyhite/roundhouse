@@ -1,8 +1,8 @@
-// A proposed patch read for display (src/publish/patch.js) and drawn by towerView's proposal target (src/tower/tower-view.js proposalOf):
+// A proposed patch read for display (src/publish/patch.ts) and drawn by towerView's proposal target (src/tower/tower-view.ts proposalOf):
 // what each file of it did, the bound on its text, and what the inbox says when the preview is not the whole patch.
 import { expect, test } from "bun:test";
-import { patchDigest, patchSections, previewPatch } from "../../../src/publish/patch.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { patchDigest, patchSections, previewPatch } from "../../../src/publish/patch.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000;
 const modify = "diff --git a/AGENTS.md b/AGENTS.md\nindex 1..2 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n";

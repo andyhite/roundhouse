@@ -1,8 +1,8 @@
 // settingsView's rows against the config SCHEMA, both ways: what the schema says each key is (user or project only, its type)
 // is what the page offers, with no counts to keep in step.
 import { expect, test } from "bun:test";
-import { reportKeys, SCHEMA } from "../../../src/config/config.js";
-import { settingsView } from "../../../src/config/settings.js";
+import { reportKeys, SCHEMA } from "../../../src/config/config.ts";
+import { settingsView } from "../../../src/config/settings.ts";
 
 const ROUTE = { route: { tiers: { light: "a", standard: "b", heavy: "c" } } };
 const config = (raw) => ({ ...raw, tasks: {}, checks: { timeout: 600 } });

@@ -3,7 +3,7 @@ import { describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { appendOnce, atomicWrite, excludeFromGit } from "../../../src/runtime/files.js";
+import { appendOnce, atomicWrite, excludeFromGit } from "../../../src/runtime/files.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

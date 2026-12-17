@@ -1,7 +1,7 @@
 // loop/main-check.js: the main checks recorded by SHA.
 import { describe, expect } from "bun:test";
 import { join } from "node:path";
-import { makeChecks } from "../../../src/loop/main-check.js";
+import { makeChecks } from "../../../src/loop/main-check.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

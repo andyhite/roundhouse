@@ -1,4 +1,4 @@
-// The tower answers (towerView, src/tower/tower-view.js) and the `roundhouse config view` answers (settingsView, src/config/settings.js)
+// The tower answers (towerView, src/tower/tower-view.ts) and the `roundhouse config view` answers (settingsView, src/config/settings.ts)
 // test/tern/host/service.cases.luau and test/tern/ui/dashboard/main.cases.luau draw, for hand-built repos, the way test/src/tower/tower.test.js builds them.
 // Paths are made up; HOME while zeta is built is a folder of this file's, so a path under it shows with ~ and a worktree
 // that exists is told from one that doesn't. Each toast comes from towerView itself, given the `seen` of the answer
@@ -8,11 +8,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reportKeys, reportTasks } from "../../../src/config/config.js";
-import { mergeConfig } from "../../../src/config/load.js";
-import { clearSteps } from "../../../src/loop/records.js";
-import { towerView } from "../../../src/tower/tower-view.js";
-import { settingsView } from "../../../src/config/settings.js";
+import { reportKeys, reportTasks } from "../../../src/config/config.ts";
+import { mergeConfig } from "../../../src/config/load.ts";
+import { clearSteps } from "../../../src/loop/records.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
+import { settingsView } from "../../../src/config/settings.ts";
 
 // ── "service …": the Overview, zeta (a running session, finished ones, then the notices that toast), eta (agents that
 // wait), epsilon (a question of 5000 characters) and phi (what the block tells Tern) ────────────────────────────────
@@ -29,7 +29,7 @@ function serviceFixtures() {
 	const ask = (id) => ({ state: "waiting_input", since: iso(1), ask: { id, since: iso(1) } });
 	const approval = () => ({ state: "waiting_approval", since: iso(1) });
 
-	// the Overview: alpha, beta, delta and gamma (the order tower.js lists them in): alpha runs 2 of 3 slots (a2 wants
+	// the Overview: alpha, beta, delta and gamma (the order tower.ts lists them in): alpha runs 2 of 3 slots (a2 wants
 	// approval), a blocked run, a held-back issue and a failing main with its repair issue, and queues three issues with one
 	// not ready; beta runs none of 2; gamma has a torn run record, delta an unreadable runs/.
 	function overview() {

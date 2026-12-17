@@ -4,12 +4,12 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { loadConfig, userConfigFile } from "../../../src/config/load.js";
-import { makeChecks } from "../../../src/loop/main-check.js";
-import { clearSteps, stepLines } from "../../../src/loop/records.js";
-import { LOCK_TOOL_NEXT, MIN_BUN, MIN_TERN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, toolFindings } from "../../../src/runtime/platform.js";
-import { main } from "../../../src/projects/doctor.js";
-import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../../../src/projects/leftovers.js";
+import { loadConfig, userConfigFile } from "../../../src/config/load.ts";
+import { makeChecks } from "../../../src/loop/main-check.ts";
+import { clearSteps, stepLines } from "../../../src/loop/records.ts";
+import { LOCK_TOOL_NEXT, MIN_BUN, MIN_TERN, NO_LOCK_TOOL, NO_POWERSHELL, NO_SHELL, POWERSHELL_NEXT, SHELL_NEXT, WINDOWS_LOCK, toolFindings } from "../../../src/runtime/platform.ts";
+import { main } from "../../../src/projects/doctor.ts";
+import { CLEANUP_HINT, CLEANUP_REMOTE_HINT } from "../../../src/projects/leftovers.ts";
 import { TOOL_DIR, answer, repoWorld } from "../../support/repo-world.js";
 import { git } from "../../support/git.js";
 import { concurrent, scratchDir } from "../../support/loop-fixture.js";
@@ -30,7 +30,7 @@ function healthy() {
 	const sha = r.commit();
 	r.remote("origin", join(w.base, "nowhere.git")); // never contacted
 	mkdirSync(join(r.dir, ".omp/extensions"), { recursive: true });
-	symlinkSync(join(TOOL_DIR, "omp/extensions/kata.js"), join(r.dir, ".omp/extensions/kata.js"));
+	symlinkSync(join(TOOL_DIR, "omp/extensions/kata.ts"), join(r.dir, ".omp/extensions/kata.js"));
 	mkdirSync(join(w.home, ".omp/agent/prompts"), { recursive: true });
 	for (const name of readdirSync(join(TOOL_DIR, "omp/prompts"))) symlinkSync(join(TOOL_DIR, "omp/prompts", name), join(w.home, ".omp/agent/prompts", name));
 	const state = join(r.common, "roundhouse");

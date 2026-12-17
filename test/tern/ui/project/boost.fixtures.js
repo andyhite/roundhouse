@@ -8,8 +8,8 @@
 //   boost-mixed:   a batch running and another offer beside it
 //   boost-stopped: kite's loop stopped, its leftover offer still in the status
 //   boost-none:    the loop running, nothing more would start
-import { issuesKey } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { issuesKey } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 import { kite2, NOW, rich } from "./project.fixtures.js";
 
 const MIN = 60_000;

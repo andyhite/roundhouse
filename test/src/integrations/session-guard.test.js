@@ -1,7 +1,7 @@
 // integrations/session-guard.js: bashRefusal, shellCommands and sessionIssue.
 import { describe, expect } from "bun:test";
-import { bashRefusal, sessionIssue, shellCommands } from "../../../src/integrations/session-guard.js";
-import { handoffRefusal } from "../../../src/issues/handoff.js";
+import { bashRefusal, sessionIssue, shellCommands } from "../../../src/integrations/session-guard.ts";
+import { handoffRefusal } from "../../../src/issues/handoff.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 const sha = "a".repeat(40);

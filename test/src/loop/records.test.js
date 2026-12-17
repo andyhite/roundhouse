@@ -2,10 +2,10 @@
 import { describe, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeCounters } from "../../../src/loop/counters.js";
-import { makeChecks } from "../../../src/loop/main-check.js";
-import { loadRecords, makeRecords, outcomeOf } from "../../../src/loop/records.js";
-import { retry } from "../../../src/runtime/retry.js";
+import { makeCounters } from "../../../src/loop/counters.ts";
+import { makeChecks } from "../../../src/loop/main-check.ts";
+import { loadRecords, makeRecords, outcomeOf } from "../../../src/loop/records.ts";
+import { retry } from "../../../src/runtime/retry.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");
@@ -33,7 +33,7 @@ describe("corrupt durable state", () => {
 		const r = makeRecords(dir);
 		r.save({ runId: "r1", id: "a", state: "running" });
 		writeFileSync(join(dir, "r1.omp.json"), JSON.stringify({ id: "s1", file: "/x/s1.jsonl" })); // omp's usage sidecar: {id, file}, no run identity
-		writeFileSync(join(dir, "r1.state.json"), JSON.stringify({ state: "idle", since: "x", activity: "x", tool: null })); // one-shot.js's reported state
+		writeFileSync(join(dir, "r1.state.json"), JSON.stringify({ state: "idle", since: "x", activity: "x", tool: null })); // one-shot.ts's reported state
 		expect(r.load()).toMatchObject({ records: [{ runId: "r1" }], unreadable: [] });
 	});
 	test("retry never repeats a timed-out command; makeChecks keeps the check a failure was judged by", async () => {

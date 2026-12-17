@@ -1,3 +1,4 @@
 .kata.local.toml
 /.evidence
 /.worktrees
+/node_modules

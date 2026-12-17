@@ -1,7 +1,7 @@
-// omp/extensions/one-shot.js's compaction context: what a managed session's summary keeps of its contract. The extension
+// omp/extensions/one-shot.ts's compaction context: what a managed session's summary keeps of its contract. The extension
 // itself (session.compacting, the env gate, kata through pi.exec) runs against a fake pi.
 import { describe, expect, test } from "bun:test";
-import oneShot, { compactionContext } from "../../../omp/extensions/one-shot.js";
+import oneShot, { compactionContext } from "../../../omp/extensions/one-shot.ts";
 
 const show = {
 	issue: { short_id: "x1", title: "Do it", body: "own text", metadata: { "work.branch": "feat/x" } },

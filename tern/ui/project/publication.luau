@@ -1,6 +1,6 @@
 --!strict
 -- The inspector's Publication: the summary and the editor its Edit opens (Publication.open, drawn by
--- Publication.dialog), from the detail's publication (src/publish/publication.js words it). Integration shows only
+-- Publication.dialog), from the detail's publication (src/publish/publication.ts words it). Integration shows only
 -- for a parent, Auto-merge for a merge request, Epic branch for an epic; Save sends what differs from the issue's own
 -- choices (all shown while editor.unfinished says a save stopped partway): publication
 -- "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or "inherit", rechecked by tern/host/project.luau. The word

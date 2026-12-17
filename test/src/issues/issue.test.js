@@ -1,11 +1,11 @@
-// roundhouse issue <id> --json (src/issues/issue.js), in-process on a fake kata: what the block's issue sheet and the Project
+// roundhouse issue <id> --json (src/issues/issue.ts), in-process on a fake kata: what the block's issue sheet and the Project
 // block's inspector read, and the comment and reply they post.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.js";
-import { choicesOf, issueChain, resolvePlan } from "../../../src/publish/plan.js";
+import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.ts";
+import { choicesOf, issueChain, resolvePlan } from "../../../src/publish/plan.ts";
 
 const ref = (id, status = "open") => ({ short_id: id, status });
 // kata show --json as kata 0.24 gives it: the issue, its children, its links (blocks: from blocks to) and comments

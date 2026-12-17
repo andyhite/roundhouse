@@ -1,13 +1,13 @@
-// The Overview (src/tower/overview.js): sections, their states, buttons, controls, cards, pages and rails, and the title, head, all-actions and spend.
+// The Overview (src/tower/overview.ts): sections, their states, buttons, controls, cards, pages and rails, and the title, head, all-actions and spend.
 import { expect } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { homePath } from "../../../src/runtime/platform.js";
-import { toolHash } from "../../../src/runtime/tool-root.js";
-import { issuesKey } from "../../../src/tower/issues.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { homePath } from "../../../src/runtime/platform.ts";
+import { toolHash } from "../../../src/runtime/tool-root.ts";
+import { issuesKey } from "../../../src/tower/issues.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { alive, DEAD_PID, NOW, repo, root, test, tower, world } from "../../support/tower-world.js";
-import { main as towerMain } from "../../../src/tower/tower.js";
+import { main as towerMain } from "../../../src/tower/tower.ts";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you
 const goodStatus = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });

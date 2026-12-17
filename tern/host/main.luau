@@ -1,6 +1,6 @@
 --!strict
 -- Host half (runs in the daemon). It hands the projects the block lists and the window's agents (tern.kv `agents`,
--- `asked` and `interactive`, written by tern/window/main.luau) to one long-lived `roundhouse tower --watch` (src/tower/tower.js, beside this plugin; see
+-- `asked` and `interactive`, written by tern/window/main.luau) to one long-lived `roundhouse tower --watch` (src/tower/tower.ts, beside this plugin; see
 -- "the tower watcher" in watcher.luau), which answers at once when Tern reports a change to a loop session (EVENTS
 -- there), the window says its agents changed (and they differ from what the watcher last got), a block opens, or an action
 -- or Start runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the

@@ -1,6 +1,6 @@
 // loop/intake.js: intake judgments and outcomes.
 import { describe, expect } from "bun:test";
-import { intakeOutcome, readIntake } from "../../../src/loop/intake.js";
+import { intakeOutcome, readIntake } from "../../../src/loop/intake.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("intake judgments", () => {

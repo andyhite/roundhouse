@@ -1,5 +1,5 @@
 // What `roundhouse issue <id> --json` answers for the inspector's cases (test/tern/ui/project/inspector.cases.luau), each
-// the real command's output (src/issues/issue.js's main) on a fake kata and a temp checkout's loop records, for the
+// the real command's output (src/issues/issue.ts's main) on a fake kata and a temp checkout's loop records, for the
 // proj-rich issues of project.fixtures.js:
 //   det-n601:      kite's n601: held on a question (needs you), urgent, under win; three acceptance criteria (two
 //                  passed, one needs work), blocks `long`, two comments (the second a reply to the first) and six
@@ -15,9 +15,9 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main } from "../../../../src/issues/issue.js";
-import { issueTree } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { main } from "../../../../src/issues/issue.ts";
+import { issueTree } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 import { kite2, NOW } from "./project.fixtures.js";
 
 const T0 = Date.parse("2026-12-10T09:00:00Z"), MIN = 60_000;

@@ -5,9 +5,9 @@ import { afterAll, describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { stepLines } from "../../../src/loop/records.js";
-import { createScope, dropScope, endScope, readScopes, reserveMember, settleScope } from "../../../src/loop/scopes.js";
-import { main as towerMain } from "../../../src/tower/tower.js";
+import { stepLines } from "../../../src/loop/records.ts";
+import { createScope, dropScope, endScope, readScopes, reserveMember, settleScope } from "../../../src/loop/scopes.ts";
+import { main as towerMain } from "../../../src/tower/tower.ts";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, until } from "../../support/loop-helpers.js";
 import { checksFile, claimRecord, cleanup, exited, concurrent as test, owned, readRecord, runsDir, setKata, waitFor } from "../../support/loop-fixture.js";
@@ -273,7 +273,7 @@ describe("drain and detach", () => {
 	}, 60_000);
 
 	// Windows (the platform the loop and its controls are told): no SIGUSR1, SIGUSR2 or catchable SIGTERM, so the controls
-	// reach the loop as a file it reads each second (signalLoop in src/loop/signals.js); fx.kill records any signal they send.
+	// reach the loop as a file it reads each second (signalLoop in src/loop/signals.ts); fx.kill records any signal they send.
 	const windows = async () => {
 		const fx = await fixture();
 		const kills = [];
@@ -361,7 +361,7 @@ describe("roundhouse run (no terminal)", () => {
 		expect(loop.err).toBe("");
 	}, 60_000);
 
-	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir): src/tower/tower.js's
+	// What the Tern block draws for that loop (roundhouse tower, as the plugin runs it with its data dir): src/tower/tower.ts's
 	// main on the fixture's fakes and clock. A tower with `broken` has a git that can't read main, so its status read
 	// fails; the loop's own git (fx.loopRun) is the model's, unbroken.
 	const towerIn = (fx, dataDir) => async (args, { broken = false } = {}) => {

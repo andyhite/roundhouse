@@ -36,7 +36,7 @@ end
 -- ── keeping loops running ──────────────────────────────────────────────────────────────────────
 -- A listed project's kv entry has run = true from Start until a stop: Stop or Stop now from the block, or
 -- `roundhouse supervise` finding the loop stopped or failed at startup. While any has it, this
--- asks `roundhouse supervise` (src/projects/supervise.js; the rules are supervision() and bookkeeping() in src/projects/supervise.js, where bun
+-- asks `roundhouse supervise` (src/projects/supervise.ts; the rules are supervision() and bookkeeping() in src/projects/supervise.ts, where bun
 -- test covers them) what to do about each, and applies its answer: the kv entry's fields it sets, what it keeps for the
 -- project (sent back with the next ask), a round when a start falls due, and a launch of
 -- `bun <the plugin's bin/roundhouse> run --session S --slots N` in the main checkout. A loop that's already running (its

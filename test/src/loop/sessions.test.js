@@ -1,6 +1,6 @@
 // loop/sessions.js: tabName.
 import { expect } from "bun:test";
-import { tabName } from "../../../src/loop/sessions.js";
+import { tabName } from "../../../src/loop/sessions.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 test("a tab with no title is named by its issue, never undefined", () => {

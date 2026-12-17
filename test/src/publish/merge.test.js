@@ -1,10 +1,10 @@
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { runCommand } from "../../../src/runtime/command.js";
-import { LOCK_TOOLS } from "../../../src/runtime/platform.js";
-import { startMerge } from "../../../src/publish/merge.js";
-import { fileLock } from "../../../src/runtime/file-lock.js";
+import { runCommand } from "../../../src/runtime/command.ts";
+import { LOCK_TOOLS } from "../../../src/runtime/platform.ts";
+import { startMerge } from "../../../src/publish/merge.ts";
+import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { fakeClock } from "../../support/loop-harness.js";
 import { git } from "../../support/git.js";
 import { concurrent as test, exitOf, fakeOmpBin, isolatedEnv, needs, onCleanup, scratchDir, until } from "../../support/loop-fixture.js";
@@ -865,7 +865,7 @@ const prWorld = (config = {}, github = {}) => {
 	};
 	return { w, g, kata };
 };
-// ab12's kept publication plan, as the loop leaves it before the first claim (src/publish/plan.js).
+// ab12's kept publication plan, as the loop leaves it before the first claim (src/publish/plan.ts).
 const freeze = (w, plan) => {
 	mkdirSync(join(w.common, "roundhouse/plans"), { recursive: true });
 	writeFileSync(join(w.common, "roundhouse/plans/ab12.json"), JSON.stringify({ integration: "issue", base: "main", from: {}, ...plan }));

@@ -1,7 +1,7 @@
 // loop/landings.js: readLanding and the landing schema.
 import { describe, expect } from "bun:test";
-import { ompProbe } from "../../../src/integrations/omp.js";
-import { LANDING_SCHEMA, readLanding } from "../../../src/loop/landings.js";
+import { ompProbe } from "../../../src/integrations/omp.ts";
+import { LANDING_SCHEMA, readLanding } from "../../../src/loop/landings.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("readLanding", () => {

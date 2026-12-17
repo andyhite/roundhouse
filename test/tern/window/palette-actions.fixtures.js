@@ -1,7 +1,7 @@
-// The tower answers (towerView, src/tower/tower-view.js) the selection-action cases draw, every answer computed:
+// The tower answers (towerView, src/tower/tower-view.ts) the selection-action cases draw, every answer computed:
 //   act: /r/alpha running 2 slots, r1 (a1, tab 7, an evidence folder) whose agent asks a question and is stuck (its alert is the one Needs you row of alpha), and r2 (a2, tab 8, no
 //        evidence folder) working; /r/beta stopped, an issue (q1) waiting on your reply
-import { towerView } from "../../../src/tower/tower-view.js";
+import { towerView } from "../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const at = new Date(NOW - MIN).toISOString();

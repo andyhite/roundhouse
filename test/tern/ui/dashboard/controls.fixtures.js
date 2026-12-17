@@ -10,7 +10,7 @@
 //   ctl-starting: the same as ctl with beta wanted and its loop not up yet (Cancel)
 //   ctl-no-gamma: alpha and beta: gamma no longer listed
 //   ctl-runs:     the same as ctl with beta's loop (pid 5151) running only a Run's session (scheduling off): stopped, Start offered
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
 const run = (runId, id, title, tab) => ({ runId, id, role: "generator", title, state: "running", start: NOW - 12 * MIN, tab });

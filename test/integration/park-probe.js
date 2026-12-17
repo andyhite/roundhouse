@@ -9,12 +9,12 @@
 //
 // What only a window can do (park, unpark, move a parked pane to a tab, the session's parked panes, its agents) goes
 // through the probe package test/tern/park-probe, linked into the temp daemon; the loop's side (launch, wait, close,
-// capture, inspect) is the `tern` CLI, as src/loop/tabs.js and src/integrations/tern-view.js use it, and its recovery
+// capture, inspect) is the `tern` CLI, as src/loop/tabs.ts and src/integrations/tern-view.ts use it, and its recovery
 // after a restart is theirs, run here on the temp daemon.
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { makeTernView } from "../../src/integrations/tern-view.js";
-import { makeTabs } from "../../src/loop/tabs.js";
+import { makeTernView } from "../../src/integrations/tern-view.ts";
+import { makeTabs } from "../../src/loop/tabs.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const tmp = realpathSync(mkdtempSync("/var/tmp/roundhouse-park-probe-"));
@@ -198,7 +198,7 @@ try {
 	// Restart, with real workers: a shell running `sleep` says nothing about a restorable agent (Tern runs no script
 	// again, only agent CLIs), so two stand-in omps (fixture above) run through it, one in a visible tab, one parked.
 	// Each restore is checked: what Tern reopens it as (its reopen event, the stand-in's own start log), and what the
-	// loop's own recovery (makeTernView's block, makeTabs' exitCode, as runs.js's recover uses them) makes of it once
+	// loop's own recovery (makeTernView's block, makeTabs' exitCode, as runs.ts's recover uses them) makes of it once
 	// it ends: adopted once with its real status, or settled once as gone, never a second worker.
 	const visible = launch("loop", `${fakeOmp} --name visible --session-id 1 '/roundhouse-next generator v1'`);
 	const parkedW = launch("loop", `${fakeOmp} --name parked --session-id 2 '/roundhouse-next generator p1'`);

@@ -2,7 +2,7 @@
 import { describe, expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { budgetSummary, loggedSpend } from "../../../src/loop/budget.js";
+import { budgetSummary, loggedSpend } from "../../../src/loop/budget.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

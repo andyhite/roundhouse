@@ -2,9 +2,9 @@
 import { describe, expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inLine, verifyHeld, verifyHolder, verifyState } from "../../../src/publish/checks.js";
-import { pidAlive } from "../../../src/runtime/process.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { inLine, verifyHeld, verifyHolder, verifyState } from "../../../src/publish/checks.ts";
+import { pidAlive } from "../../../src/runtime/process.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { concurrent as test, exitOf, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

@@ -44,7 +44,7 @@ Both generator and evaluator MUST follow the [design fidelity contract](fidelity
 
 **Acceptance walkthrough**
 
-Start at src/issues/status.js and handoff.js, src/loop/finalize.js and waiting.js, src/status/ and src/tower/. Use one derivation across consumers. Exercise test/src/loop/loop-waiting.test.js, test/src/tower/{issues,needs,sidebar}.test.js and the affected writer tests.
+Start at src/issues/status.ts and handoff.ts, src/loop/finalize.ts and waiting.ts, src/status/ and src/tower/. Use one derivation across consumers. Exercise test/src/loop/loop-waiting.test.js, test/src/tower/{issues,needs,sidebar}.test.js and the affected writer tests.
 
 - With the same fixture, prove that a live ask and an open dependency add zero durable requests, timeout adds exactly one and an answer removes it once. Preserve needs-human and stuck independently of the stored status.
 - Carry the structured reason through retry into the attempt, not into an unrelated future status. Map review → Awaiting revision/Revising, failed check → Awaiting fix/Fixing and conflict → Awaiting rebase/Rebasing. No parsing comment prose. An old record with no reason must not invent a cause.
@@ -124,7 +124,7 @@ Start with tern/ui/dashboard/main.luau, tern/host/{dashboard,shell}.luau, src/to
 
 ## R6 — Split native settings by scope and wire project navigation
 
-**Own:** `src/config/settings.js`, project registry, scoped preference views and navigation. Reference: Settings and navigation, [current behavior](../block.md#settings).
+**Own:** `src/config/settings.ts`, project registry, scoped preference views and navigation. Reference: Settings and navigation, [current behavior](../block.md#settings).
 
 - Derive global Roundhouse settings from current user-eligible fields. Dashboard Project settings edits display name, checkout path and regular slots once. More settings opens the right Project preferences, including for similarly named projects. Project settings handles repository configuration, routing, tasks, notifications, trust and MCP restrictions. Use native controls and cogs. Preserve search, inherited values, reset, draft handling and restart guidance.
 - Validate a replacement checkout before saving; refuse duplicates, invalid bindings and unsafe moves while work is active. Do not move files. Ensure changes affect subsequent starts, supervision, recovery and displayed identity. Do not allow hidden or unsupported settings to silently change values.
@@ -169,7 +169,7 @@ Derive projection and edge ownership in src/tower/ with deterministic cases in t
 
 **Acceptance walkthrough**
 
-Start with tern/window/{main,block,surfaces}.luau, tern/host/{selection,start}.luau, src/integrations/tern-view.js, src/loop/sessions.js, test/tern/window/palette-actions.cases.luau and the pinned agents API. The browser Discuss dialog demonstrates composition only.
+Start with tern/window/{main,block,surfaces}.luau, tern/host/{selection,start}.luau, src/integrations/tern-view.ts, src/loop/sessions.ts, test/tern/window/palette-actions.cases.luau and the pinned agents API. The browser Discuss dialog demonstrates composition only.
 
 - Resolve the interactive workspace by real checkout and window, not display name. Never repurpose a managed worker as Dojo. Reuse existing appropriate panes without altering unrelated layout. Demonstrate the absent, unique, ambiguous and same-name/wrong-repo cases.
 - Show the exact destination, qualified issue reference, concise context and editable question. Revalidate identity on Send. A worker, vanished pane, blank message, wrong project or unsafe target cannot receive a message. Retain draft and show the error. Double click must submit at most once. Never type into a terminal or dump private history.
@@ -204,7 +204,7 @@ Start with src/loop/{worktrees,admission,landings,runs}.js and src/publish/{veri
 
 **Acceptance walkthrough**
 
-Start with src/loop/{loop,runs,admission,signals,counters,budget}.js, src/runtime/owner-lock.js, src/cli/main.js and src/status/. Exercise test/src/loop/{loop-admission,loop-restarts,loop-budget}.test.js and the real process fixture only for process boundaries.
+Start with src/loop/{loop,runs,admission,signals,counters,budget}.js, src/runtime/owner-lock.ts, src/cli/main.ts and src/status/. Exercise test/src/loop/{loop-admission,loop-restarts,loop-budget}.test.js and the real process fixture only for process boundaries.
 
 - Use live descendants, not a launch snapshot. Add a nested child during the Run and show it is picked up. Remove another before claim and prove it is skipped. On removal mid-session, stop further dispatch and prevent out-of-scope publication; settle ownership without discarding work. Recheck current membership before each claim and final publication. Never chase another epic's blocker.
 - Reject overlap as a whole with conflicting IDs. If live expansion encounters an existing claim, never steal or duplicate it. Test the race against continuous admission and a second Run. Enforce shared budgets, collisions and verify/publish limits even when the loop is off.
@@ -222,7 +222,7 @@ Start with src/loop/{loop,runs,admission,signals,counters,budget}.js, src/runtim
 
 **Acceptance walkthrough**
 
-Start at src/loop/admission.js and the R10 scope controls. Carry bounded, revision-checked models through src/tower/ and the host to both native blocks. Prove behavior using test/src/loop/admission.test.js, test/src/tower/tower.test.js and paired Luau fixtures.
+Start at src/loop/admission.ts and the R10 scope controls. Carry bounded, revision-checked models through src/tower/ and the host to both native blocks. Prove behavior using test/src/loop/admission.test.js, test/src/tower/tower.test.js and paired Luau fixtures.
 
 - Four ready jobs, two conflicting with each other → three safe starts. Preview performs no claim, mutation or allocation of real capacity. Make eligibility change before apply: refuse the stale offer, show revised work, require a new decision. Test no gain, one safe job, partial retirement, durable block and a persistent increase across restart.
 - Show the same epic before and after dispatch. Edit publication from Run, return without losing worker/model choices. Live membership changes update progress. Wait for external work without holding workers. Show team approval then merge as distinct, preserve the completed result in History. Stop copy must explain draining; the prototype compresses that delay.
@@ -240,7 +240,7 @@ Start at src/loop/admission.js and the R10 scope controls. Carry bounded, revisi
 
 **Acceptance walkthrough**
 
-Start with src/loop/tabs.js, src/integrations/{tern-view,session-guard}.js, src/loop/{sessions,signals,waiting}.js, tern/host/supervisor.luau and test/integration/tern-harness.js. Do not infer terminal lifecycle guarantees from the browser's parked mode.
+Start with src/loop/tabs.ts, src/integrations/{tern-view,session-guard}.js, src/loop/{sessions,signals,waiting}.js, tern/host/supervisor.luau and test/integration/tern-harness.js. Do not infer terminal lifecycle guarantees from the browser's parked mode.
 
 - Record the actual Tern version, disposable launch method, results for each primitive and recovery evidence. A pane missing from the tab list is not an exit. Verify success, nonzero exit, diagnostics, prompt notification and reveal/re-park without disturbing a Dojo layout or switching the wrong window. Exercise restart in an isolated lifecycle probe outside the shared smoke process.
 - Prove a live ask is reachable and does not duplicate a durable hold. Timeout becomes a saved decision. Recovery must re-adopt or safely settle once, never launch a duplicate worker.

@@ -1,9 +1,9 @@
-// The Project block's Graph (src/tower/graph.js, carried on issueView and shellIssuesOf): each level's cards, its edges and
+// The Project block's Graph (src/tower/graph.ts, carried on issueView and shellIssuesOf): each level's cards, its edges and
 // their concrete pairs, containment never drawn, External cards, a projected cycle, and positions that don't move.
 import { expect, test } from "bun:test";
-import { BOARD } from "../../../src/config/load.js";
-import { graphOf } from "../../../src/tower/graph.js";
-import { ISSUE_BYTES, issueTree, issueView, shellIssuesOf } from "../../../src/tower/issues.js";
+import { BOARD } from "../../../src/config/load.ts";
+import { graphOf } from "../../../src/tower/graph.ts";
+import { ISSUE_BYTES, issueTree, issueView, shellIssuesOf } from "../../../src/tower/issues.ts";
 import { ballastIssues, NOW, trimmedIssues } from "../../support/graph-fixture.js";
 
 const viewOf = ({ open, closed = [], queue = { ready: [], notReady: [] } }) => issueView("/r/p", issueTree(open, closed, queue, NOW, 3), null, () => null, BOARD, NOW);

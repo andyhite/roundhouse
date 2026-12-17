@@ -23,7 +23,7 @@
 // removed, since nothing reads it and it runs to megabytes a shot.
 import { test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { pidAlive } from "../../src/runtime/process.js";
+import { pidAlive } from "../../src/runtime/process.ts";
 import { git } from "../support/git.js";
 import { backstop, exitOf, patient, until as fixtureUntil } from "../support/loop-fixture.js";
 import { join, resolve } from "node:path";
@@ -231,7 +231,7 @@ const start = async () => {
 	symlinkSync(resolve(import.meta.dir, "../support/fake-loop-kata.js"), join(env.HOME, ".bun/bin/kata"));
 	mkdirSync(ws, { recursive: true });
 	const repo = resolve(import.meta.dir, "../..");
-	// Under the full check's load bun can lose a child's output and still report exit 0 (src/runtime/command.js): an
+	// Under the full check's load bun can lose a child's output and still report exit 0 (src/runtime/command.ts): an
 	// empty list copied nothing, and every test then failed on a missing package. So the list must hold plugin.toml.
 	let files = [];
 	for (let i = 0; i < 3 && !files.includes("plugin.toml"); i++) files = (await git(repo, "ls-files", "-co", "--exclude-standard", "-z")).split("\0");

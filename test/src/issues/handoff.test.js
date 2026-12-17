@@ -1,7 +1,7 @@
 // issues/handoff.js: buildHandoff, parseHandoff and handoffPlan's refusals and branches.
 import { describe, expect } from "bun:test";
-import { buildHandoff, handoffPlan, parseHandoff, snapshot } from "../../../src/issues/handoff.js";
-import { parseNext } from "../../../src/loop/admission.js";
+import { buildHandoff, handoffPlan, parseHandoff, snapshot } from "../../../src/issues/handoff.ts";
+import { parseNext } from "../../../src/loop/admission.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 const sha = "a".repeat(40);

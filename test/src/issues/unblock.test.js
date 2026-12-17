@@ -1,11 +1,11 @@
-// roundhouse unblock (src/issues/unblock.js) in-process on test/support/repo-world.js: the exit codes (0 a tab opened, 1 a failure or an
+// roundhouse unblock (src/issues/unblock.ts) in-process on test/support/repo-world.js: the exit codes (0 a tab opened, 1 a failure or an
 // issue that isn't waiting, 2 a bad invocation), the tab's command line and each refusal's message. `tern new tab` is the
 // world's override, answering a block id; the issues are the world's fake kata (fake-kata.json in the repo). What the tab's
 // agent does and that the loop is left alone are test/src/loop/loop-*.test.js's.
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../../../src/issues/unblock.js";
+import { main } from "../../../src/issues/unblock.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
 

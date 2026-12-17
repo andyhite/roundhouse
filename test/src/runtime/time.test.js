@@ -1,6 +1,6 @@
 // runtime/time.js: mins and ago.
 import { describe, expect } from "bun:test";
-import { ago, dur, mins } from "../../../src/runtime/time.js";
+import { ago, dur, mins } from "../../../src/runtime/time.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("time", () => {

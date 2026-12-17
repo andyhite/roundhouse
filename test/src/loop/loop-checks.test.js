@@ -4,8 +4,8 @@
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { LANDING_SCHEMA } from "../../../src/loop/landings.js";
-import { verifyState } from "../../../src/publish/checks.js";
+import { LANDING_SCHEMA } from "../../../src/loop/landings.ts";
+import { verifyState } from "../../../src/publish/checks.ts";
 import { kataCall } from "../../support/fake-loop-kata.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, toasts, until } from "../../support/loop-helpers.js";

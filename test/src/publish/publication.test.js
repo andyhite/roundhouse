@@ -1,11 +1,11 @@
-// An issue's publication as the inspector shows it, and an edit's checks (src/publish/publication.js), on kata list's
+// An issue's publication as the inspector shows it, and an edit's checks (src/publish/publication.ts), on kata list's
 // shape: the same plan the loop makes (resolvePlan), worded, with where it comes from and what Edit may change.
 import { expect, test } from "bun:test";
-import { publicationEdit, publicationOf } from "../../../src/publish/publication.js";
+import { publicationEdit, publicationOf } from "../../../src/publish/publication.ts";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { freezePlan, issueChain, resolvePlan } from "../../../src/publish/plan.js";
+import { freezePlan, issueChain, resolvePlan } from "../../../src/publish/plan.ts";
 
 const DEFAULTS = { integration: "issue", publish: "merge", autoMerge: false, push: true };
 // kata list --status all --json's issues: short_id, title, status, labels, parent, metadata

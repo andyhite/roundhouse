@@ -1,11 +1,11 @@
-// Needs you (src/tower/needs.js): its rows, kinds and counts, the questions' and proposals' targets, and the inbox.
+// Needs you (src/tower/needs.ts): its rows, kinds and counts, the questions' and proposals' targets, and the inbox.
 import { expect } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { patchDigest } from "../../../src/publish/patch.js";
-import { inertMarkdown } from "../../../src/tower/needs.js";
-import { issueTree } from "../../../src/tower/issues.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { patchDigest } from "../../../src/publish/patch.ts";
+import { inertMarkdown } from "../../../src/tower/needs.ts";
+import { issueTree } from "../../../src/tower/issues.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you

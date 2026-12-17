@@ -4,17 +4,17 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { startLoop as start } from "../../../src/loop/loop.js";
-import { runEnvFile } from "../../../src/loop/sessions.js";
-import { GUARDED } from "../../../src/publish/guarded.js";
-import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../../../src/runtime/platform.js";
-import { localTime } from "../../../src/runtime/time.js";
-import { fileLock } from "../../../src/runtime/file-lock.js";
+import { startLoop as start } from "../../../src/loop/loop.ts";
+import { runEnvFile } from "../../../src/loop/sessions.ts";
+import { GUARDED } from "../../../src/publish/guarded.ts";
+import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../../../src/runtime/platform.ts";
+import { localTime } from "../../../src/runtime/time.ts";
+import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { kataCall } from "../../support/fake-loop-kata.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, JUDGE, probedOnce, until } from "../../support/loop-helpers.js";
 import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, refuseFileLinks, runsDir, scratchDir, setKata, until as poll, waitFor } from "../../support/loop-fixture.js";
-import { writeCopy } from "../../../src/integrations/links.js";
+import { writeCopy } from "../../../src/integrations/links.ts";
 
 afterAll(() => cleanup());
 
@@ -947,7 +947,7 @@ describe("evaluator guard", () => {
 		await gitIn(fx, "checkout", "-q", "main");
 		setKata(fx, (s) => Object.assign(s.issues.g1, { metadata: { "intake.done": "done", "work.status": "review", "work.branch": "g1-branch" } }));
 	};
-	const tool = join(import.meta.dir, "../../../omp/extensions/kata.js");
+	const tool = join(import.meta.dir, "../../../omp/extensions/kata.ts");
 	const worktreeWith = async (fx, plant) => {
 		const wt = join(fx.repo, ".worktrees/g1"), ext = join(wt, ".omp/extensions/kata.js");
 		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
@@ -1154,7 +1154,7 @@ test("a command's huge error is cut before the feed, the run record and the noti
 	expect(loop.out).not.toContain("The notify command failed");
 }, 60_000);
 
-// ── publication plans: fixed as an issue's execution starts (src/publish/plan.js) ─────────────
+// ── publication plans: fixed as an issue's execution starts (src/publish/plan.ts) ─────────────
 test("the first claim keeps the issue's publication plan, and a plan already kept is left as it is whatever the defaults say now", async () => {
 	const run = async (meta, kept) => {
 		const fx = await fixture(); // the project's defaults: issue, merge, no auto-merge
@@ -1275,7 +1275,7 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 }, 60_000);
 
-// ── watching sessions: what each session's omp reports (omp/extensions/one-shot.js's state file) ───────
+// ── watching sessions: what each session's omp reports (omp/extensions/one-shot.ts's state file) ───────
 describe("watch", () => {
 	// g1 launched, its agent lingering so the clock can pass many minutes; where its omp reports its state.
 	const launched = async (fx) => {
@@ -1381,7 +1381,7 @@ describe("watch", () => {
 		await finish(fx, next);
 	}, 90_000);
 
-	// what omp/extensions/one-shot.js reports while omp retries a failing provider: retrying since `min` minutes ago, the last
+	// what omp/extensions/one-shot.ts reports while omp retries a failing provider: retrying since `min` minutes ago, the last
 	// event `activity` minutes ago
 	const retrying = (fx, file, { min, activity = min }) => writeFileSync(file, JSON.stringify({ state: "retrying", since: ago(fx, min), activity: ago(fx, activity), tool: null,
 		retry: { attempt: 3, maxAttempts: 10, error: "429 Rate limit exceeded: too many requests", model: "anthropic/claude-x" } }));
@@ -1457,7 +1457,7 @@ describe("watch", () => {
 		expect((await cli(fx, ["history"])).out).toMatch(/generator g1 .*model gen\/A → gen\/A2/);
 	}, 60_000);
 
-	// what omp/extensions/one-shot.js reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
+	// what omp/extensions/one-shot.ts reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
 	const limited = (fx, file, usageLimit) => writeFileSync(file, JSON.stringify({ state: "usage_limit", since: ago(fx, 0), activity: ago(fx, 0), tool: null, usageLimit: { model: "anthropic/claude-x", error: "usage limit reached", ...usageLimit } }));
 	const counted = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).infra : 0; };
 	const told = (inboxFile) => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
@@ -1542,7 +1542,7 @@ test("an issue deleted while its session runs is blocked at once with one feed l
 	expect(await exited(fx, loop, "the loop to exit")).toBe(1); // g1's blocked record is left for you
 }, 60_000);
 
-// ── a session's tab program on each OS (tabProgram in src/loop/sessions.js) ─────────────────────────────────────
+// ── a session's tab program on each OS (tabProgram in src/loop/sessions.ts) ─────────────────────────────────────
 describe("a session's tab program", () => {
 	const tool = join(import.meta.dir, "../../..");
 	for (const platform of ["darwin", "linux", "win32"])
@@ -1556,7 +1556,7 @@ describe("a session's tab program", () => {
 			const envFile = runEnvFile(readRecord(fx, fx.records()[0]).configFile), vars = JSON.parse(readFileSync(envFile, "utf8"));
 			expect(vars.PATH).toBe(`${join(tool, "bin")}${platform === "win32" ? ";" : ":"}${fx.env.PATH}`);
 			expect(cmd.slice(0, omp)).toEqual(platform === "win32"
-				? [process.execPath, join(tool, "src/runtime/launch.js"), envFile]
+				? [process.execPath, join(tool, "src/runtime/launch.ts"), envFile]
 				: ["env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`)]);
 			expect(fx.lines("omp-g1.argv")).toEqual(cmd.slice(omp + 1));
 			expect(readFileSync(fx.f("omp-g1.env"), "utf8").split(" ")[1]).toBe("1"); // ROUNDHOUSE_MANAGED

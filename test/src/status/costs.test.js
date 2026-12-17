@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../../../src/status/costs.js";
+import { main } from "../../../src/status/costs.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { repoWorld } from "../../support/repo-world.js";
 

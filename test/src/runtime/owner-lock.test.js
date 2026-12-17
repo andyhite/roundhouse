@@ -3,9 +3,9 @@ import { describe, expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { verifyState } from "../../../src/publish/checks.js";
-import { acquireLock, lockOwner, releaseLock } from "../../../src/runtime/owner-lock.js";
-import { pidAlive } from "../../../src/runtime/process.js";
+import { verifyState } from "../../../src/publish/checks.ts";
+import { acquireLock, lockOwner, releaseLock } from "../../../src/runtime/owner-lock.ts";
+import { pidAlive } from "../../../src/runtime/process.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

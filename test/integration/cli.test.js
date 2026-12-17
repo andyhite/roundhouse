@@ -12,10 +12,10 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pidAlive } from "../../src/runtime/process.js";
+import { pidAlive } from "../../src/runtime/process.ts";
 import { checksFile, cleanup, cli, concurrent as test, exited, exitOf, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "../support/loop-fixture.js";
 import { gitIn } from "../support/git.js";
-import { runCommand } from "../../src/runtime/command.js";
+import { runCommand } from "../../src/runtime/command.ts";
 
 const bun = process.execPath;
 
@@ -269,7 +269,7 @@ describe("--stop, --pause, --resume and --slots", () => {
 		expect(runs(fx)).toHaveLength(1);
 	}, 60_000);
 
-	// process: on Windows `roundhouse --stop --now` leaves its signal as a file (signalLoop in src/loop/signals.js) and a real headless loop
+	// process: on Windows `roundhouse --stop --now` leaves its signal as a file (signalLoop in src/loop/signals.ts) and a real headless loop
 	// under the real bin/roundhouse reads it and exits
 	test.skipIf(process.platform !== "win32")("--stop --now makes a real headless loop exit within 5 s (Windows only, skipped elsewhere: there --stop --now is a file the loop reads, not SIGUSR1)", async () => {
 		const fx = await fixture();
@@ -439,7 +439,7 @@ describe("updates", () => {
 		const pid = fx.loopPid();
 		expect(await update()).toBeNull();
 
-		const f = join(fx.tool, "src/loop/loop.js");
+		const f = join(fx.tool, "src/loop/loop.ts");
 		writeFileSync(f, `${readFileSync(f, "utf8")}\nconsole.log("new code running");\n`);
 		for (const d of ["bin", "omp/extensions", "omp/prompts"]) writeFileSync(join(fx.tool, d, "changed.txt"), "");
 		expect(await update()).toBe("Restart runs it"); // a listed project's loop: the block's Restart
@@ -462,8 +462,8 @@ describe("updates", () => {
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
 
-	// process: the loop's modules (src/loop/loop.js's parts in files of their own) are code the running loop loaded at start, as src/loop/loop.js is
-	test("a change to any of the loop's modules under a running loop shows the update, as a change to src/loop/loop.js does", async () => {
+	// process: the loop's modules (src/loop/loop.ts's parts in files of their own) are code the running loop loaded at start, as src/loop/loop.ts is
+	test("a change to any of the loop's modules under a running loop shows the update, as a change to src/loop/loop.ts does", async () => {
 		const fx = await fixture({}, { ownTool: true });
 		const update = async () => {
 			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", "--project", fx.repo], { cwd: fx.repo, env: fx.env });
@@ -474,7 +474,7 @@ describe("updates", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(await update()).toBeNull();
 		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees", "loop/tabs", "loop/runs", "loop/admission", "issues/status"]) {
-			const f = join(fx.tool, `src/${m}.js`), was = readFileSync(f, "utf8");
+			const f = join(fx.tool, `src/${m}.ts`), was = readFileSync(f, "utf8");
 			writeFileSync(f, `${was}\n// changed\n`);
 			expect([m, await update()]).toEqual([m, "Restart runs it"]);
 			writeFileSync(f, was);
@@ -562,7 +562,7 @@ test("an installed copy run through a symlink elsewhere resolves itself: version
 	expect(prompts).toContain("roundhouse-next.md");
 	const agent = join(fx.env.HOME, ".omp/agent/prompts");
 	for (const n of prompts) expect(readlinkSync(join(agent, n))).toBe(join(fx.tool, "omp/prompts", n));
-	expect(readlinkSync(join(fx.repo, ".omp/extensions/kata.js"))).toBe(join(fx.tool, "omp/extensions/kata.js"));
+	expect(readlinkSync(join(fx.repo, ".omp/extensions/kata.js"))).toBe(join(fx.tool, "omp/extensions/kata.ts"));
 	const links = async () => JSON.parse((await rh("doctor", "--json")).out).findings.filter((f) => f.area === "links");
 	expect((await links()).filter((f) => f.status !== "ok")).toEqual([]); // setup and doctor agree
 	rmSync(join(agent, "roundhouse-plan.md"));
@@ -571,7 +571,7 @@ test("an installed copy run through a symlink elsewhere resolves itself: version
 	const loop = startLoop(fx);
 	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
 	const argv = readFileSync(fx.f("omp-g1.argv"), "utf8").split("\n").filter(Boolean);
-	expect(argv.filter((a, i) => argv[i - 1] === "-e")).toEqual([join(fx.tool, "omp/extensions/one-shot.js"), join(fx.tool, "omp/extensions/verify.js")]);
+	expect(argv.filter((a, i) => argv[i - 1] === "-e")).toEqual([join(fx.tool, "omp/extensions/one-shot.ts"), join(fx.tool, "omp/extensions/verify.ts")]);
 	expect(argv.at(-1)).toStartWith("/roundhouse-next generator g1");
 	for (const n of prompts) expect(readlinkSync(join(agent, n))).toBe(join(fx.tool, "omp/prompts", n)); // the loop relinked the missing one
 	loop.stop();
@@ -610,7 +610,7 @@ test.skipIf(process.platform === "win32")("a value with spaces, quotes, = and no
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
 // arguments and --restore, without the env or the prompt; the --session-id the loop started it with is dropped (the
 // plugin's reopen filter: omp refuses it beside --restore) and names the session restored. The loop adopts it: the session goes on there,
-// managed again (the env omp/extensions/one-shot.js reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
+// managed again (the env omp/extensions/one-shot.ts reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
 // exits with. (A restarted loop adopting a session's tab is in-process: test/src/loop/loop-*.test.js.)
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH

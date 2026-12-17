@@ -3,7 +3,7 @@ import { describe, expect } from "bun:test";
 import * as fs from "node:fs";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { toolHash } from "../../../src/runtime/tool-root.js";
+import { toolHash } from "../../../src/runtime/tool-root.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");
@@ -20,7 +20,7 @@ describe("toolHash", () => {
 		for (const f of ["plugin.toml", "tern/host/main.luau", "tern/host/watcher.luau", "tern/ui/dashboard/main.luau"]) fs.appendFileSync(join(dir, f), "\n-- edited\n");
 		expect(toolHash(dir)).toBe(before);
 		let last = before;
-		for (const f of ["src/loop/core.js", "src/tower/tower-view.js", "omp/extensions/kata.js", "omp/prompts/roundhouse-next.md"]) {
+		for (const f of ["src/loop/core.js", "src/tower/tower-view.ts", "omp/extensions/kata.ts", "omp/prompts/roundhouse-next.md"]) {
 			fs.appendFileSync(join(dir, f), "\n// edited\n");
 			expect([f, toolHash(dir)]).not.toEqual([f, last]);
 			last = toolHash(dir);

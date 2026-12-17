@@ -1,19 +1,19 @@
-// Issues and Board (src/tower/issues.js): the issue tree from kata's reads, context parents, the board and their bounds.
+// Issues and Board (src/tower/issues.ts): the issue tree from kata's reads, context parents, the board and their bounds.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { homePath } from "../../../src/runtime/platform.js";
-import { localTime, mins } from "../../../src/runtime/time.js";
-import { toolHash } from "../../../src/runtime/tool-root.js";
-import { patchDigest } from "../../../src/publish/patch.js";
-import { BOARD } from "../../../src/config/load.js";
-import { issuesKey, issueTree, issueView, missingParents } from "../../../src/tower/issues.js";
-import { inertMarkdown } from "../../../src/tower/needs.js";
-import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.js";
-import { towerView } from "../../../src/tower/tower-view.js";
-import { main as nextMain } from "../../../src/loop/next.js";
-import { main as towerMain } from "../../../src/tower/tower.js";
+import { homePath } from "../../../src/runtime/platform.ts";
+import { localTime, mins } from "../../../src/runtime/time.ts";
+import { toolHash } from "../../../src/runtime/tool-root.ts";
+import { patchDigest } from "../../../src/publish/patch.ts";
+import { BOARD } from "../../../src/config/load.ts";
+import { issuesKey, issueTree, issueView, missingParents } from "../../../src/tower/issues.ts";
+import { inertMarkdown } from "../../../src/tower/needs.ts";
+import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
+import { main as nextMain } from "../../../src/loop/next.ts";
+import { main as towerMain } from "../../../src/tower/tower.ts";
 import { alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
 
 const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } = {}) => ({
@@ -210,7 +210,7 @@ test("the rows say who waits on a person and why, how many open issues block one
 	expect(issueView("/r", [], null, () => null, BOARD, NOW).kata).toBe(null);
 });
 
-// The issue rows carry the one derivation (src/issues/status.js) with what only the loop's read knows: a claim no session
+// The issue rows carry the one derivation (src/issues/status.ts) with what only the loop's read knows: a claim no session
 // or blocked run explains is interrupted, a pull request waiting on a person is an approval wait, and a read that isn't
 // whole knows neither. Closed rows say how they closed; a parent's count is resolved children, not shipped ones.
 test("issue rows: ticket, activity with the loop's live state, closure and ancestors; a stale read invents no interruption", () => {

@@ -1,4 +1,4 @@
-// What epicState (src/publish/epic.js) proves about an epic's tip, on real git in a temp repo: the records' commits against
+// What epicState (src/publish/epic.ts) proves about an epic's tip, on real git in a temp repo: the records' commits against
 // the tip, a rebased epic by patch-equivalence, and what it can't prove (a damaged record, a done issue with no record
 // and no branch) held for a person until fixed or accepted; and what an acceptance (roundhouse reply --accept) is bound
 // to: that problem, of that record, at that tip. Real git because git's ancestry and patch-ids are the point; kata is an
@@ -6,8 +6,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acceptedFile, epicState, problemKey } from "../../../src/publish/epic.js";
-import { main as replyMain } from "../../../src/issues/reply.js";
+import { acceptedFile, epicState, problemKey } from "../../../src/publish/epic.ts";
+import { main as replyMain } from "../../../src/issues/reply.ts";
 import { scratchDir } from "../../support/loop-fixture.js";
 
 const sh = (cwd, ...args) => {

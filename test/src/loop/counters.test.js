@@ -3,8 +3,8 @@ import { describe, expect } from "bun:test";
 import * as fs from "node:fs";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "../../../src/config/load.js";
-import { makeCounters, applyClears, pendingClears, requestClear } from "../../../src/loop/counters.js";
+import { loadConfig } from "../../../src/config/load.ts";
+import { makeCounters, applyClears, pendingClears, requestClear } from "../../../src/loop/counters.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

@@ -1,7 +1,7 @@
-// An issue's ticket status, activity, causes and closure (src/issues/status.js): what each reads from kata alone, and
+// An issue's ticket status, activity, causes and closure (src/issues/status.ts): what each reads from kata alone, and
 // how work.status_reason follows the status writes through a retry, a hold and an old record that has none.
 import { describe, expect, test } from "bun:test";
-import { activityOf, causeOf, closureOf, liveActivity, statusWrites, ticketOf, waitsOnYou } from "../../../src/issues/status.js";
+import { activityOf, causeOf, closureOf, liveActivity, statusWrites, ticketOf, waitsOnYou } from "../../../src/issues/status.ts";
 
 // a kata list row with metadata m (intake done), owned by owner
 const row = (m = {}, { owner = null, status = "open", ...rest } = {}) => ({ short_id: "a1", status, owner, labels: [], metadata: { "intake.done": "done", ...m }, ...rest });

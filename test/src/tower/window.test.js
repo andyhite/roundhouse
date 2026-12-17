@@ -1,10 +1,10 @@
-// What the window and host get (src/tower/window.js): the block's status, Carly's context, toasts, the status line, waiting agents and Find….
+// What the window and host get (src/tower/window.ts): the block's status, Carly's context, toasts, the status line, waiting agents and Find….
 import { describe, expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { issueTree } from "../../../src/tower/issues.js";
-import { towerView } from "../../../src/tower/tower-view.js";
-import { FIND_ROWS, findOf, toastOf } from "../../../src/tower/window.js";
+import { issueTree } from "../../../src/tower/issues.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
+import { FIND_ROWS, findOf, toastOf } from "../../../src/tower/window.ts";
 import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you

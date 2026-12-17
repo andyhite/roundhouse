@@ -31,28 +31,28 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 
 | What | Where | Needed for | Today when missing |
 |---|---|---|---|
-| `lockf` | `src/runtime/file-lock.js`, used by `src/publish/merge.js`, `src/loop/loop.js:309`, `src/projects/init.js:111`; `TOOLS` in `src/runtime/platform.js` | Every check, merge, loop start and init | Nothing runs |
-| `cp -c -R` | `src/loop/worktrees.js:52` | `caches` | The copy fails silently; the worktree builds from scratch |
-| `caffeinate -i`/`-di`/`-dims -w <pid>` (`keepAwake`) | `src/loop/loop.js` (`inhibitorCommand` in `src/runtime/platform.js`) | Keeping the Mac awake while a loop runs; Linux uses `systemd-inhibit` | One feed line; the loop goes on, sessions keep their `power.sleepPrevention` |
-| `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop/loop.js` (`lockProbe`, `lockState` in `src/runtime/platform.js`) | `holdWhenLocked`, the screen-locked alert; Linux reads `loginctl` (`LockedHint`) | A probe that can't be read is unknown: no alert, launches go on, the feed says so once |
+| `lockf` | `src/runtime/file-lock.ts`, used by `src/publish/merge.ts`, `src/loop/loop.ts:309`, `src/projects/init.ts:111`; `TOOLS` in `src/runtime/platform.ts` | Every check, merge, loop start and init | Nothing runs |
+| `cp -c -R` | `src/loop/worktrees.ts:52` | `caches` | The copy fails silently; the worktree builds from scratch |
+| `caffeinate -i`/`-di`/`-dims -w <pid>` (`keepAwake`) | `src/loop/loop.ts` (`inhibitorCommand` in `src/runtime/platform.ts`) | Keeping the Mac awake while a loop runs; Linux uses `systemd-inhibit` | One feed line; the loop goes on, sessions keep their `power.sleepPrevention` |
+| `ioreg` (`CGSSessionScreenIsLocked`) | `src/loop/loop.ts` (`lockProbe`, `lockState` in `src/runtime/platform.ts`) | `holdWhenLocked`, the screen-locked alert; Linux reads `loginctl` (`LockedHint`) | A probe that can't be read is unknown: no alert, launches go on, the feed says so once |
 | `~/Library/Application Support/Tern/omp/bin`, Homebrew folders | `tern/host/main.luau`'s `buildPath` | The plugin's PATH on macOS only; Linux and Windows get their own folders | Skipped when absent |
 
 ### POSIX only (works on Linux, not on Windows)
 
 | What | Where | Needed for |
 |---|---|---|
-| `sh -c` | `src/publish/verify.js` (check, precheck), `src/loop/loop.js` (notify) | Running the project's commands; on Windows the `sh` is PATH's, else the one in the Git for Windows install of PATH's `git` (`findShell` in `src/runtime/platform.js`); without one `doctor` fails, the loop refuses to start and `roundhouse verify` exits 1 |
-| The verify guard, a `sh` script holding descriptor 3 | `src/publish/verify.js:91-95`, `:368` | Keeping a slot held, and stopping the check, when verify is killed; on Windows the powershell process holding the slot's lock is the guard |
-| Process groups (`detached`, `kill(-pid)`) | `killTree` in `src/runtime/command.js`, used by `runCommand`, `src/publish/merge.js`'s push and `src/publish/verify.js`'s check | Deadlines and stopping a check with its children; on Windows `taskkill /T /F` instead, and nothing is detached |
-| `SIGUSR1`, `SIGUSR2` | `src/loop/loop.js:237`, `:273`, `:280`, `src/issues/reply.js:112` | `--stop --now`, waking the loop for a reply |
-| `ps -o command= -p`, `pgrep -f` | `src/loop/main-check.js` (on Windows PowerShell's `Win32_Process`; an unreadable command line is left alone, the feed says so), `src/loop/worktrees.js:35` | A killed loop's leftover verify; `busy` |
-| `symlinkSync` | `src/integrations/links.js` (`place`), used by `src/projects/init.js` and `src/loop/worktrees.js` | Prompts, the kata extension, `shared`: on Windows a folder is a junction and a file a copy the tool records where symlinks are refused |
-| `env K=V … omp` as a tab's program | `tabProgram` in `src/loop/sessions.js`, used by `src/loop/loop.js` and `src/issues/unblock.js` | Launching a session; on Windows the tab's program is `bun src/runtime/launch.js <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
-| `:` as the PATH separator | `sessionPath` in `src/loop/sessions.js` | Sessions' PATH; `;` on Windows |
+| `sh -c` | `src/publish/verify.ts` (check, precheck), `src/loop/loop.ts` (notify) | Running the project's commands; on Windows the `sh` is PATH's, else the one in the Git for Windows install of PATH's `git` (`findShell` in `src/runtime/platform.ts`); without one `doctor` fails, the loop refuses to start and `roundhouse verify` exits 1 |
+| The verify guard, a `sh` script holding descriptor 3 | `src/publish/verify.ts:91-95`, `:368` | Keeping a slot held, and stopping the check, when verify is killed; on Windows the powershell process holding the slot's lock is the guard |
+| Process groups (`detached`, `kill(-pid)`) | `killTree` in `src/runtime/command.ts`, used by `runCommand`, `src/publish/merge.ts`'s push and `src/publish/verify.ts`'s check | Deadlines and stopping a check with its children; on Windows `taskkill /T /F` instead, and nothing is detached |
+| `SIGUSR1`, `SIGUSR2` | `src/loop/loop.ts:237`, `:273`, `:280`, `src/issues/reply.ts:112` | `--stop --now`, waking the loop for a reply |
+| `ps -o command= -p`, `pgrep -f` | `src/loop/main-check.ts` (on Windows PowerShell's `Win32_Process`; an unreadable command line is left alone, the feed says so), `src/loop/worktrees.ts:35` | A killed loop's leftover verify; `busy` |
+| `symlinkSync` | `src/integrations/links.ts` (`place`), used by `src/projects/init.ts` and `src/loop/worktrees.ts` | Prompts, the kata extension, `shared`: on Windows a folder is a junction and a file a copy the tool records where symlinks are refused |
+| `env K=V … omp` as a tab's program | `tabProgram` in `src/loop/sessions.ts`, used by `src/loop/loop.ts` and `src/issues/unblock.ts` | Launching a session; on Windows the tab's program is `bun src/runtime/launch.ts <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
+| `:` as the PATH separator | `sessionPath` in `src/loop/sessions.ts` | Sessions' PATH; `;` on Windows |
 | `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself); cmd and PowerShell run `bin/roundhouse.cmd` beside it instead |
-| Paths compared as text with `/` | `pathWithin` in `src/runtime/platform.js` and `guardedPath` in `src/publish/guarded.js`, used by `src/projects/supervise.js`, `src/tower/collect.js`, `src/projects/project.js`, `src/publish/approve.js` | Matching projects, guarded files; on Windows either separator; guarded files in any case on every platform |
-| `mode & 0o111` | `src/projects/doctor.js` | Doctor's "lock isn't executable"; not checked on Windows, which has no execute bits |
-| XDG folders as the only defaults | `userConfigFile` in `src/config/load.js`, `stateDir` in `src/runtime/platform.js` | User config, machine-scope state; `%APPDATA%` and `%LOCALAPPDATA%` on Windows |
+| Paths compared as text with `/` | `pathWithin` in `src/runtime/platform.ts` and `guardedPath` in `src/publish/guarded.ts`, used by `src/projects/supervise.ts`, `src/tower/collect.ts`, `src/projects/project.ts`, `src/publish/approve.ts` | Matching projects, guarded files; on Windows either separator; guarded files in any case on every platform |
+| `mode & 0o111` | `src/projects/doctor.ts` | Doctor's "lock isn't executable"; not checked on Windows, which has no execute bits |
+| XDG folders as the only defaults | `userConfigFile` in `src/config/load.ts`, `stateDir` in `src/runtime/platform.ts` | User config, machine-scope state; `%APPDATA%` and `%LOCALAPPDATA%` on Windows |
 
 ## Unavailable on Linux
 
@@ -69,13 +69,13 @@ What Windows doesn't get:
 
 - **Keep-awake.** No loop-level inhibitor: `keepAwake` is only passed to each session's omp as `power.sleepPrevention`, so the machine stays awake only while a session's turn runs.
 - **Screen-lock detection.** Nothing reads it, so `holdWhenLocked` can't be on and a locked screen isn't alerted.
-- **Signals to a process.** Windows has no `SIGUSR1` or `SIGUSR2` and its `SIGTERM` ends a process without its handlers: `--stop`, `--stop --now` and reply wake-ups are files the loop reads once a second, and the launcher (`src/runtime/launch.js`) has no stop request to pass on to its omp.
+- **Signals to a process.** Windows has no `SIGUSR1` or `SIGUSR2` and its `SIGTERM` ends a process without its handlers: `--stop`, `--stop --now` and reply wake-ups are files the loop reads once a second, and the launcher (`src/runtime/launch.ts`) has no stop request to pass on to its omp.
 - **The tests of those features.** `test/integration/cli.test.js`'s real-`caffeinate` test, `test/src/runtime/launch.test.js`'s SIGTERM test and `test/integration/cli.test.js`'s `env` launch test (Windows' launcher has its own in `test/src/runtime/launch.test.js`) are skipped on Windows, each saying so in its name.
 
 ## Still unverified on Windows
 
 - **The CI Windows job.** It runs on every push as `windows (experimental)`, but it is informational (`continue-on-error`): its result can't fail the workflow or the badge until Windows is supported. No run of it has been seen green yet: the fixture's fakes on Windows (`test/support/fake-exe.js` compiled and hard-linked as `kata.exe`, `tern.exe`, `omp.exe`, running their scripts through Git for Windows' `sh`) have never run there. The macOS and Linux jobs must pass.
-- **Does Tern on Windows list a session's tab as an agent?** There the tab's program is bun running `src/runtime/launch.js`, with omp as its child, not omp itself. On macOS and Linux `env` execs omp, so the tab's program is omp, which Tern lists as an agent; the block's rows, Tern's banner and the needs-you count depend on that.
+- **Does Tern on Windows list a session's tab as an agent?** There the tab's program is bun running `src/runtime/launch.ts`, with omp as its child, not omp itself. On macOS and Linux `env` execs omp, so the tab's program is omp, which Tern lists as an agent; the block's rows, Tern's banner and the needs-you count depend on that.
 - **The Tern plugin.** The smoke test (`test/integration/tern-plugin-smoke.test.js`) and the Luau cases run only on macOS and Linux: there is no pinned `luau` build for Windows.
 - **A real session.** No loop has yet run a real omp session against a real kata and Tern on Windows.
 

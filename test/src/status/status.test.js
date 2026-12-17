@@ -1,7 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { history, main } from "../../../src/status/status.js";
+import { history, main } from "../../../src/status/status.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { repoWorld } from "../../support/repo-world.js";
 

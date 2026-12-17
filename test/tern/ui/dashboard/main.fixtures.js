@@ -18,9 +18,9 @@
 //   desk-runs:     desk with atlas's loop running two manual workers (an epic Run of t1, t2) and its scheduling off
 //   desk-mixed:    desk with atlas running 3 slots, all busy (t3–t5), beside the same two manual workers
 // and desk-limits, the bounds the shell keeps (SHELL_*).
-import { issueTree } from "../../../../src/tower/issues.js";
-import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../../src/tower/overview.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { issueTree } from "../../../../src/tower/issues.ts";
+import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../../src/tower/overview.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000, HOME = "/home/sam";
 const iso = (ago) => new Date(NOW - ago).toISOString();

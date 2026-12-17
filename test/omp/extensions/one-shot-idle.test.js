@@ -1,10 +1,10 @@
-// omp/extensions/one-shot.js's shutdown pause: a check that finds the session busy is repeated until it is idle; a session stopped at
+// omp/extensions/one-shot.ts's shutdown pause: a check that finds the session busy is repeated until it is idle; a session stopped at
 // its provider's usage limit, with a reset time known, isn't finished until its next turn starts.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import oneShot from "../../../omp/extensions/one-shot.js";
+import oneShot from "../../../omp/extensions/one-shot.ts";
 
 // Run the extension against a fake pi with a manual clock (the pause is a plain setTimeout). usage: what `omp usage
 // --json` answers (the extension's only exec) as its `reports`; given, the extension also reports its state to a file.

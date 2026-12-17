@@ -1,4 +1,4 @@
-// Browser-only sample of src/config/config.js SCHEMA. No connection to user config.
+// Browser-only sample of src/config/config.ts SCHEMA. No connection to user config.
 const gearPath='M10 2h4l.6 2.8 1.8 1 2.7-.9 2 3.4-2.1 2v3.4l2.1 2-2 3.4-2.7-.9-1.8 1L14 22h-4l-.6-2.8-1.8-1-2.7.9-2-3.4 2.1-2v-3.4l-2.1-2 2-3.4 2.7.9 1.8-1ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0';
 const schemaSample=[
  {"key":"check","label":"Check command","type":"string","default":null,"doc":"Command (sh -c) that passes with exit 0; required.","user":false},

@@ -1,0 +1,19 @@
+{
+	// The typecheck test/check.js runs (`tsc --noEmit -p .`, TypeScript pinned in package.json): every shipped module.
+	// Bun runs the .ts files directly; nothing is emitted.
+	"compilerOptions": {
+		"strict": true,
+		"noEmit": true,
+		"target": "esnext",
+		"module": "preserve",
+		"moduleResolution": "bundler",
+		"allowImportingTsExtensions": true,
+		"verbatimModuleSyntax": true,
+		"allowJs": false,
+		"resolveJsonModule": true,
+		"skipLibCheck": true,
+		"lib": ["esnext"],
+		"types": ["bun"]
+	},
+	"include": ["src/**/*", "omp/extensions/**/*"]
+}

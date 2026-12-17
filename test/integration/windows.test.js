@@ -7,10 +7,10 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { runCommand } from "../../src/runtime/command.js";
-import { toolVersion } from "../../src/runtime/tool-root.js";
-import { main as doctorMain } from "../../src/projects/doctor.js";
-import { main as initMain } from "../../src/projects/init.js";
+import { runCommand } from "../../src/runtime/command.ts";
+import { toolVersion } from "../../src/runtime/tool-root.ts";
+import { main as doctorMain } from "../../src/projects/doctor.ts";
+import { main as initMain } from "../../src/projects/init.ts";
 
 const tool = join(import.meta.dir, "../..");
 const bin = join(tool, "bin");

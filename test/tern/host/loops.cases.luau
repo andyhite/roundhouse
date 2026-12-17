@@ -17,7 +17,7 @@ local BIN = "/plugin/bin/roundhouse"
 local PATH = "/usr/bin:/bin" -- the host's PATH for its processes when none of bun's usual folders exist
 local EPOCH_MS = 1800000000 * 1000
 
--- What the real CLI always sends as `notChecked` (src/loop/dry-run.js:110, no route configured): the panel must not show it.
+-- What the real CLI always sends as `notChecked` (src/loop/dry-run.ts:110, no route configured): the panel must not show it.
 local NOT_CHECKED = "whether a generator would wait for a running one (clash detection needs the judge model)"
 
 -- A dry run's answer (`roundhouse --dry-run --json`): { slots, inUse, main, paused, launch, skipped, notChecked }.
@@ -36,7 +36,7 @@ local function slotsOf(call: any, default: number): number
 end
 
 -- supervise's whole answer for a decision d (supervision()'s act, delay, quick, args, error) about ask p at now: what
--- bookkeeping() in src/projects/supervise.js adds (keep, set, wake, launch, warn), which supervise.test.js covers; the host applies it.
+-- bookkeeping() in src/projects/supervise.ts adds (keep, set, wake, launch, warn), which supervise.test.js covers; the host applies it.
 local function book(p: any, d: any, now: number): any
 	local was = { backoff = p.backoff or 0, quick = p.quick or 0, due = p.due, retrying = nil :: number? }
 	local out, set = table.clone(d), {}

@@ -1,6 +1,6 @@
 // integrations/omp.js: askModel and probeModels against the fake omp gateway.
 import { describe, expect } from "bun:test";
-import { askModel, makeJudge, ompPrint, probeModels } from "../../../src/integrations/omp.js";
+import { askModel, makeJudge, ompPrint, probeModels } from "../../../src/integrations/omp.ts";
 import { serve, slack, concurrent as test } from "../../support/loop-fixture.js";
 
 describe("askModel", () => {

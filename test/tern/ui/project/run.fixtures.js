@@ -16,8 +16,8 @@
 //   run-epic-busy: run-epic refreshed with nothing material changed: a2's session busy too (2/2), same revision and owner
 //   run-replaced: w142's Run replaced by another, run2, at revision 0 under the same loop
 //   run-restarted: run-epic under a loop restarted since (another run, LOOP2)
-import { issuesKey } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { issuesKey } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 import { kite2, NOW, rich } from "./project.fixtures.js";
 
 const MIN = 60_000;

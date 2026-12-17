@@ -3,10 +3,10 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { edited, main as configMain, fromText, leaf, reportKeys, SCHEMA } from "../../../src/config/config.js";
-import { settingsView } from "../../../src/config/settings.js";
-import { mergeConfig } from "../../../src/config/load.js";
-import { bashRefusal } from "../../../src/integrations/session-guard.js";
+import { edited, main as configMain, fromText, leaf, reportKeys, SCHEMA } from "../../../src/config/config.ts";
+import { settingsView } from "../../../src/config/settings.ts";
+import { mergeConfig } from "../../../src/config/load.ts";
+import { bashRefusal } from "../../../src/integrations/session-guard.ts";
 import { cli, fixture, gitIn as fakeGit, status } from "../../support/loop-harness.js";
 import { cleanup, concurrent as test } from "../../support/loop-fixture.js";
 import { gitIn } from "../../support/git.js";

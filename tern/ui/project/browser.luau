@@ -609,7 +609,7 @@ function Browser.draw(parent: any, c: any)
 		end
 		mark(el, r, pr.priority)
 		local s = P.state[i]
-		if s and r.activity and r.activity.run then -- an epic Run's own state on its parent (src/tower/runs.js markRuns)
+		if s and r.activity and r.activity.run then -- an epic Run's own state on its parent (src/tower/runs.ts markRuns)
 			kit.el(el, "state", "span", { class = "rhp-state", ["data-tone"] = s.tone, ["data-keep"] = true, text = s.label })
 		end
 		if not prefs then

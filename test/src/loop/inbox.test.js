@@ -3,7 +3,7 @@ import { describe, expect } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readInbox, tell, tellAnswer } from "../../../src/loop/inbox.js";
+import { readInbox, tell, tellAnswer } from "../../../src/loop/inbox.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");
@@ -40,7 +40,7 @@ describe("session inbox", () => {
 		writeFileSync(f, "");
 		tell(f, "one");
 		tell(f, "hand off now");
-		const { default: oneShot } = await import("../../../omp/extensions/one-shot.js");
+		const { default: oneShot } = await import("../../../omp/extensions/one-shot.ts");
 		const start = () => { // one omp process: the extension's factory, its session_start, its poll on a manual clock
 			const saved = { ...process.env }, handlers = {}, sent = [];
 			let poll;

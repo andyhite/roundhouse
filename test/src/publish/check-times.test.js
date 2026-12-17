@@ -1,6 +1,6 @@
 // publish/check-times.js: checkTimes, the per-check run times behind `roundhouse checks`.
 import { describe, expect } from "bun:test";
-import { checkTimes } from "../../../src/publish/check-times.js";
+import { checkTimes } from "../../../src/publish/check-times.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 

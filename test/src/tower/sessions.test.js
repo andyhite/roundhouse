@@ -1,18 +1,18 @@
-// Sessions (src/tower/sessions.js): each project's running sessions and their states, the dock's targets, session details, history, tools and targets.
+// Sessions (src/tower/sessions.ts): each project's running sessions and their states, the dock's targets, session details, history, tools and targets.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { homePath } from "../../../src/runtime/platform.js";
-import { localTime, mins } from "../../../src/runtime/time.js";
-import { toolHash } from "../../../src/runtime/tool-root.js";
-import { patchDigest } from "../../../src/publish/patch.js";
-import { issuesKey } from "../../../src/tower/issues.js";
-import { inertMarkdown } from "../../../src/tower/needs.js";
-import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.js";
-import { issueHistory } from "../../../src/tower/sessions.js";
-import { towerView } from "../../../src/tower/tower-view.js";
-import { main as nextMain } from "../../../src/loop/next.js";
+import { homePath } from "../../../src/runtime/platform.ts";
+import { localTime, mins } from "../../../src/runtime/time.ts";
+import { toolHash } from "../../../src/runtime/tool-root.ts";
+import { patchDigest } from "../../../src/publish/patch.ts";
+import { issuesKey } from "../../../src/tower/issues.ts";
+import { inertMarkdown } from "../../../src/tower/needs.ts";
+import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.ts";
+import { issueHistory } from "../../../src/tower/sessions.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
+import { main as nextMain } from "../../../src/loop/next.ts";
 import { alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
 
 // A project's running sessions with a tab as the dashboard draws them (project i's).
@@ -160,7 +160,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 test("a session whose merge found its commit already on main shows on main, already published, with no push warning", async () => {
 	const r = root(), a = await repo(r, "alpha"), sha = "f".repeat(40);
 	a.put("log.jsonl", JSON.stringify(logged("f1", "a1", 5, { role: "evaluator", status: "closed", landed: true, handoff: { reported: null, commit: sha, acceptance: { closed: 1, total: 1 } } })) + "\n");
-	// roundhouse merge's record of a no-op merge (src/publish/merge.js: push "already")
+	// roundhouse merge's record of a no-op merge (src/publish/merge.ts: push "already")
 	a.put(`published/${sha}.json`, { sha, branch: "roundhouse/a1", at: "2026-01-01T00:00:00Z", push: "already" });
 	const v = await tower(a.dir);
 	expect(v.targets["done f1"].detail.facts.find((f) => f[0] === "Commit")[1].map((s) => s.t).join("")).toBe("ffffffff already there");
@@ -289,7 +289,7 @@ test("with 60 finished sessions the dock names all 60 newest first; past 100 it 
 	expect([done(w).length, w.targets[done(w)[0]].id]).toEqual([100, "i129"]);
 });
 
-// What a session's omp reports (omp/extensions/one-shot.js's state file) is current: a reported tool is its latest line by name alone; a run without a readable report (an older loop's, or a torn file) says only its state.
+// What a session's omp reports (omp/extensions/one-shot.ts's state file) is current: a reported tool is its latest line by name alone; a run without a readable report (an older loop's, or a torn file) says only its state.
 test("an active row shows its session's reported state and tool; one without a readable report is plain working", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha");

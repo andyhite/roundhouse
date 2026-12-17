@@ -1,6 +1,6 @@
 --!strict
 -- Dojo: a project's interactive omp conversation beside its Project block, and Discuss, what a Project block sends one.
--- Which agents a project's Dojo may use is towerView's `dojo` (src/tower/dojo.js, from what main.luau's sync writes to kv
+-- Which agents a project's Dojo may use is towerView's `dojo` (src/tower/dojo.ts, from what main.luau's sync writes to kv
 -- `interactive`): by real checkout, never a loop's worker. Here each is checked again against this window as it is now
 -- (live): still listed by cx.agents:list() in the same folder, not exited, not a worker, and a pane of this window
 -- (cx.session:pane), so another window's agent is never revealed or written to from here.
@@ -46,7 +46,7 @@ local function placeOf(dir: string): any
 end
 
 -- Whether cwd is the folder the tower listed agent c in: c.cwd itself, or one of c.aliases, the other spellings the tower
--- verified on the filesystem are that folder (src/tower/collect.js's aliasesOf: macOS's /var and /tmp are /private's, and
+-- verified on the filesystem are that folder (src/tower/collect.ts's aliasesOf: macOS's /var and /tmp are /private's, and
 -- Tern reports a pane's either way). No prefix is ever taken on trust: a spelling the tower didn't verify is another folder.
 local function inDir(c: any, cwd: any): boolean
 	if type(cwd) ~= "string" or type(c.cwd) ~= "string" then

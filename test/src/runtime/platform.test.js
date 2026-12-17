@@ -1,8 +1,8 @@
 // runtime/platform.js: path rules per platform, inhibitorCommand and lockState.
 import { describe, expect } from "bun:test";
-import { userConfigFile } from "../../../src/config/load.js";
-import { verifyDir } from "../../../src/publish/checks.js";
-import { homePath, homeText, lockState, pathWithin, stateDir, inhibitorCommand } from "../../../src/runtime/platform.js";
+import { userConfigFile } from "../../../src/config/load.ts";
+import { verifyDir } from "../../../src/publish/checks.ts";
+import { homePath, homeText, lockState, pathWithin, stateDir, inhibitorCommand } from "../../../src/runtime/platform.ts";
 import { concurrent as test, exitOf, slack } from "../../support/loop-fixture.js";
 
 describe("paths the block shows", () => {

@@ -47,7 +47,7 @@ local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (tern
 -- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments, its newest DETAIL_ATTEMPTS
 -- attempts (more: how many after them), each message and blocker its first DETAIL_TEXT bytes.
 local DETAIL_BODY, DETAIL_COMMENT, DETAIL_COMMENTS, DETAIL_FILES, DETAIL_ATTEMPTS, DETAIL_TEXT = 16 * 1024, 2 * 1024, 24, 100, 30, 500
-local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue label` refuses too (src/issues/issue.js's)
+local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue label` refuses too (src/issues/issue.ts's)
 	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
 	source = "source marks a tracker ticket's mirror: the sync sets it",
 }

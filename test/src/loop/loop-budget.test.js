@@ -4,7 +4,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { tell } from "../../../src/loop/inbox.js";
+import { tell } from "../../../src/loop/inbox.ts";
 import { kataCall } from "../../support/fake-loop-kata.js";
 import { cli, fixture, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { toasts } from "../../support/loop-helpers.js";

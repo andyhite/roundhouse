@@ -9,8 +9,8 @@
 //   links-all-gone: after tab > recov went too: no edge left from Session layout
 //   links-mixed:    guide blocks WEB-142 itself and its child w3: the top's guide > web edge both solid and dashed
 //   links-trimmed:  a project too large for the shell (trimmedIssues): links cut with the rows past its limit
-import { issueTree } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { issueTree } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 import { ballastIssues, ballastRepo, NOW, trimmedIssues } from "../../../support/graph-fixture.js";
 
 const answer = (edit, requeue = (q) => q) => {

@@ -1,6 +1,6 @@
 --!strict
 -- The Settings page's reads and writes: `roundhouse config view` and the argv of a row's write. What the page shows is
--- settingsView's (src/config/settings.js). A page is one holder (Prefs.new): the dashboard keeps one for "global", each
+-- settingsView's (src/config/settings.ts). A page is one holder (Prefs.new): the dashboard keeps one for "global", each
 -- Project block one for its project's dir (project.luau); shell.luau's prefAction hands a request to it.
 local Base = require("./base")
 local Config: any = {}
@@ -35,7 +35,7 @@ end
 
 local Settings = {}
 
--- The argv a row's write runs, from settingsView's (src/config/settings.js says its parts): value fills a { value } part, as
+-- The argv a row's write runs, from settingsView's (src/config/settings.ts says its parts): value fills a { value } part, as
 -- typed (with no value the part stays, for a later fill: a `then` row's set); a { draft } part is that draft's text,
 -- trimmed (JSON-encoded with json).
 function Settings.argv(st: any, argv: { any }, value: string?): { any }

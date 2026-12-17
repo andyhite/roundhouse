@@ -1,7 +1,7 @@
-// omp/extensions/kata.js's contract: added to a main session's system prompt, whatever its shape; a failed read says why and
+// omp/extensions/kata.ts's contract: added to a main session's system prompt, whatever its shape; a failed read says why and
 // isn't retried on every prompt.
 import { expect, test } from "bun:test";
-import kata from "../../../omp/extensions/kata.js";
+import kata from "../../../omp/extensions/kata.ts";
 
 function setup(exec) {
 	const handlers = {}, notices = [];

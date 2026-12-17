@@ -1,7 +1,7 @@
-// issueStatus, statusUnderHold and releasedStatus (src/issues/status.js): an issue's one status from its work.status metadata.
+// issueStatus, statusUnderHold and releasedStatus (src/issues/status.ts): an issue's one status from its work.status metadata.
 import { describe, expect, test } from "bun:test";
-import { snapshot } from "../../../src/issues/handoff.js";
-import { issueStatus, normalizeShow, releasedStatus, statusUnderHold } from "../../../src/issues/status.js";
+import { snapshot } from "../../../src/issues/handoff.ts";
+import { issueStatus, normalizeShow, releasedStatus, statusUnderHold } from "../../../src/issues/status.ts";
 
 const row = (meta = {}, { labels = [], status = "open" } = {}) => ({ short_id: "a1", status, labels, metadata: meta });
 const st = (s, more = {}) => row({ "intake.done": "done", "work.status": s, ...more });

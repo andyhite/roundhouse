@@ -1,9 +1,9 @@
-// The facts every feature reads (src/tower/facts.js): stale, partial, unreadable and malformed reads, outages, and what a waiting agent waits for.
+// The facts every feature reads (src/tower/facts.ts): stale, partial, unreadable and malformed reads, outages, and what a waiting agent waits for.
 import { expect, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { issueTree, issuesKey } from "../../../src/tower/issues.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { issueTree, issuesKey } from "../../../src/tower/issues.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { NOW, repo, root, test, tower, towerIn, towerRaw } from "../../support/tower-world.js";
 
 const goodStatus = (over = {}) => ({ running: true, slots: 1, main: { status: "ok" }, pending: [], active: [], recent: [], ...over });
@@ -159,7 +159,7 @@ test("a waiting agent's input kind: ask only on a fresh read reporting an ask id
 	expect(v.waiting).toEqual([]);
 });
 
-// towerView is a function of its arguments: same inputs, same model, and it reads no file (the reads are collect.js's).
+// towerView is a function of its arguments: same inputs, same model, and it reads no file (the reads are collect.ts's).
 test("towerView gives identical models for identical inputs without touching the file system; home changes only the ~-shown paths", () => {
 	const now = 1_800_000_000_000, iso = (ago) => new Date(now - ago).toISOString(), DAY = 86_400_000;
 	const issue = (id, p) => ({ short_id: id, title: `Issue ${id}`, status: "open", priority: p, labels: [], created_at: iso(DAY), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" } });

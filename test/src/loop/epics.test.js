@@ -1,10 +1,10 @@
-// The loop's epic publisher (src/loop/epics.js), in-process: makeEpics on a fake kata (issues with live parent links and
+// The loop's epic publisher (src/loop/epics.ts), in-process: makeEpics on a fake kata (issues with live parent links and
 // closure reasons), a fake git (commits and branches) and a fake roundhouse merge, over a real status folder holding the
 // kept plans and integration records. No process starts and no real time passes.
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeEpics } from "../../../src/loop/epics.js";
+import { makeEpics } from "../../../src/loop/epics.ts";
 import { scratchDir } from "../../support/loop-fixture.js";
 
 const ok = (out = "") => ({ code: 0, out, err: "", signal: null, timedOut: false });

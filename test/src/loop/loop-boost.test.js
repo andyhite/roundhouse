@@ -5,8 +5,8 @@
 import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startLoop as start } from "../../../src/loop/loop.js";
-import { batchId, commitBatch, createScope, readScopes, restageScope } from "../../../src/loop/scopes.js";
+import { startLoop as start } from "../../../src/loop/loop.ts";
+import { batchId, commitBatch, createScope, readScopes, restageScope } from "../../../src/loop/scopes.ts";
 import { cli, fixture, startLoop, status } from "../../support/loop-harness.js";
 import { cleanup, exited, concurrent as test, setKata, waitFor, within } from "../../support/loop-fixture.js";
 

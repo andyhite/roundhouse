@@ -11,9 +11,9 @@
 //   dec-none:     nothing waits on you in kite
 //   dec-stopped:  kite's loop stopped: the same picks, nothing in flight
 //   dec-hold:     n601 with the hold roundhouse waiting lists for it (a reply passes it on as --hold)
-import { previewPatch } from "../../../../src/publish/patch.js";
-import { issueTree } from "../../../../src/tower/issues.js";
-import { towerView } from "../../../../src/tower/tower-view.js";
+import { previewPatch } from "../../../../src/publish/patch.ts";
+import { issueTree } from "../../../../src/tower/issues.ts";
+import { towerView } from "../../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();

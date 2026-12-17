@@ -1,9 +1,9 @@
-// What towerView says of a project's Runs (src/tower/runs.js, and the regular vs manual split in src/tower/overview.js): the
+// What towerView says of a project's Runs (src/tower/runs.ts, and the regular vs manual split in src/tower/overview.ts): the
 // starts the inspector offers, each active Run's state, its history once ended, and how manual workers count beside the
 // loop's own slots in the dashboard, its head, the Project block's head and the sidebar.
 import { expect, test } from "bun:test";
-import { issuesKey, issueTree } from "../../../src/tower/issues.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { issuesKey, issueTree } from "../../../src/tower/issues.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 
 const NOW = 1_800_000_000_000, MIN = 60_000, RUN = NOW - 30 * MIN; // RUN: the loop's run, its start in ms as owner.json keeps it
 const issue = (id, title, over = {}) => ({ short_id: id, title, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": "ready" }, ...over });

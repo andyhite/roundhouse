@@ -175,7 +175,7 @@ local function livePanes(key: string): any
 end
 
 -- ── the tower watcher ─────────────────────────────────────────────────────────────────────────
--- One `roundhouse tower --watch` (src/tower/tower.js) per host, a tern.process.spawn child. It answers at once for the inputs it
+-- One `roundhouse tower --watch` (src/tower/tower.ts) per host, a tern.process.spawn child. It answers at once for the inputs it
 -- started with, then on each line pollNow writes to its stdin (the inputs as they are now: what Tern reports, the window's
 -- agents, an action, Start, and every BACKSTOP_MS the backstop for what no file shows, such as kata's labels, a dead pid or
 -- kv projects another VM wrote) and whenever a listed repo's .git/roundhouse/ changes (a feed line, a claim, main's
@@ -408,7 +408,7 @@ end)
 
 -- Tern's events that change a loop session, each polling at once, and how one is told to be a session's: "pane",
 -- a pane the last answer's `sessions` names; "line", the command line the loop types into a session's tab
--- (src/loop/loop.js), which sets ROUNDHOUSE_SESSION. A user's own shells poll nothing.
+-- (src/loop/loop.ts), which sets ROUNDHOUSE_SESSION. A user's own shells poll nothing.
 local EVENTS = {
 	pane_exited = "pane",
 	command_started = "line",

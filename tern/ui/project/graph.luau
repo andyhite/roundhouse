@@ -1,6 +1,6 @@
 --!strict
 -- The Project browser's Graph layout (browser.luau draws it): one dependency level at a time from towerView's `graph`
--- (src/tower/graph.js: cards with grid places, edges, concrete pairs). It moves nothing and decides no relationship
+-- (src/tower/graph.ts: cards with grid places, edges, concrete pairs). It moves nothing and decides no relationship
 -- (places, direct vs indirect edges are the tower's); it draws and navigates.
 -- Wide: one native drawing (PaneUI.canvas) on the tower's grid, a card per issue filled by what happens now (accent:
 -- session on/under it; warning: needs you; muted: closed); External cards dashed; arrows prerequisite -> dependent,

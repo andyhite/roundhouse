@@ -2,10 +2,10 @@
 import { describe, expect, spyOn } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { usage } from "../../../src/cli/args.js";
-import { ompSteps, ompUsage, runUsage } from "../../../src/integrations/omp-usage.js";
-import { ompSessionsDir } from "../../../src/integrations/omp.js";
-import { budgetSummary } from "../../../src/loop/budget.js";
+import { usage } from "../../../src/cli/args.ts";
+import { ompSteps, ompUsage, runUsage } from "../../../src/integrations/omp-usage.ts";
+import { ompSessionsDir } from "../../../src/integrations/omp.ts";
+import { budgetSummary } from "../../../src/loop/budget.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");
@@ -96,7 +96,7 @@ describe("omp usage", () => {
 	test("the extension's running cost, subagents included, matches ompUsage over the transcripts", async () => {
 		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
 		const handlers = {};
-		const oneShot = (await import("../../../omp/extensions/one-shot.js")).default; // imported before the env patch: that stays synchronous, so no other concurrent test sees it
+		const oneShot = (await import("../../../omp/extensions/one-shot.ts")).default; // imported before the env patch: that stays synchronous, so no other concurrent test sees it
 		const saved = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
 		delete process.env.ROUNDHOUSE_MANAGED;
 		const savedState = process.env.ROUNDHOUSE_STATE;

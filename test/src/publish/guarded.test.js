@@ -1,6 +1,6 @@
 // publish/guarded.js: the guarded files and paths.
 import { describe, expect } from "bun:test";
-import { GUARDED, guardedFiles, guardedPath } from "../../../src/publish/guarded.js";
+import { GUARDED, guardedFiles, guardedPath } from "../../../src/publish/guarded.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("guardedFiles", () => {

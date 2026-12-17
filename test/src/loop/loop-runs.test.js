@@ -5,10 +5,10 @@
 import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startLoop as start } from "../../../src/loop/loop.js";
-import { activateScope, controlScope, createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
-import { issuesKey } from "../../../src/tower/issues.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { startLoop as start } from "../../../src/loop/loop.ts";
+import { activateScope, controlScope, createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.ts";
+import { issuesKey } from "../../../src/tower/issues.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { cli, fixture, startLoop, status } from "../../support/loop-harness.js";
 import { claimRecord, cleanup, exited, concurrent as test, runsDir, setKata, waitFor, within } from "../../support/loop-fixture.js";
 

@@ -1,6 +1,6 @@
 // integrations/gateway.js: the omp gateway child's start, restart and request timeout.
 import { describe, expect } from "bun:test";
-import { makeGateway } from "../../../src/integrations/gateway.js";
+import { makeGateway } from "../../../src/integrations/gateway.ts";
 import { concurrent as test, until } from "../../support/loop-fixture.js";
 
 describe("degraded omp", () => {

@@ -2,7 +2,7 @@
 import { describe, expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig, readConfig, routeRoles, checksProblem, committedChecks, loadConfig as loadConfigRaw, BOARD } from "../../../src/config/load.js";
+import { loadConfig, readConfig, routeRoles, checksProblem, committedChecks, loadConfig as loadConfigRaw, BOARD } from "../../../src/config/load.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 
 const tmp = () => scratchDir("roundhouse-core-");

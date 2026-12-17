@@ -1,11 +1,11 @@
-// roundhouse waiting and roundhouse reply (src/issues/reply.js) in-process on test/support/repo-world.js: the exit codes (0, 1 a failure,
+// roundhouse waiting and roundhouse reply (src/issues/reply.ts) in-process on test/support/repo-world.js: the exit codes (0, 1 a failure,
 // 2 a bad invocation or refusal), what each refusal says and what a success prints and writes. kata is the world's fake: its
 // state is fake-kata.json in the repo, its log fake-kata.log beside it. What a running loop does with a reply (it wakes, launches
 // the issue again) is test/src/loop/loop-*.test.js's.
 import { describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main } from "../../../src/issues/reply.js";
+import { main } from "../../../src/issues/reply.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { answer, repoWorld } from "../../support/repo-world.js";
 

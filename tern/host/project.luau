@@ -47,7 +47,7 @@
 --   (roundhouse://dojo/<dir>). Neither sends anything to an agent.
 -- And the Graph's dependency editing (tern/ui/project/graph.luau), a write:
 -- - link "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>": the one kata link "<blocker> blocks <dependent>" added or
---   removed by `roundhouse issue <dependent> blocked-by add|rm <blocker>` (src/issues/issue.js, which checks kata's own
+--   removed by `roundhouse issue <dependent> blocked-by add|rm <blocker>` (src/issues/issue.ts, which checks kata's own
 --   read again: self, a parent and its own child, closed, duplicate, cycle, stale). One change at a time per block (a
 --   second while one runs, a double click's too, is refused, nothing run). Refused here first: an issue this project
 --   doesn't list (add: either end; rm: the dependent), add on one issue twice, a closed end or an acceptance criterion,
@@ -57,14 +57,14 @@
 -- And the inspector's Publication editor (tern/ui/project/publication.luau), a write:
 -- - publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>": the choices the editor changes on issue id (each a value or
 --   "inherit"), run as `roundhouse issue <id> publication --rev <digest> [--integration|--publish|--auto-merge|--branch v]`
---   (src/issues/issue.js, which reads the issue's publication again and refuses a stale digest, a value or branch it
+--   (src/issues/issue.ts, which reads the issue's publication again and refuses a stale digest, a value or branch it
 --   can't use and a plan the change would break). One at a time per block, a double click's too. Refused here first: an
 --   issue this project doesn't list, an empty or unreadable change, a key or value of no publication choice. The model's
 --   issues.publication { seq, id, state (busy, done, failed), error } says how it went (an envelope refused also ends it
 --   failed); once it ran, every detail of the project is read again (a parent's change reaches its children's plans).
 -- And the inspector's Runs (tern/ui/project/run.luau), each a write, one start and one control at a time per block:
 -- - run-start "<dir>\n<id>\n<seq>\n<JSON { kind, workers?, generator?, evaluator? }>": refused here unless the issue is
---   listed and the model's runs.offers still offers that kind (src/tower/runs.js), each model is one runs.models lists and an
+--   listed and the model's runs.offers still offers that kind (src/tower/runs.ts), each model is one runs.models lists and an
 --   epic's workers run from 1 to its open issues; then spawns `roundhouse run --session <the project's session> --issue|--epic
 --   <id> [--workers N] [--generator-model m] [--evaluator-model m]`, which hands the Run to the running loop or becomes the
 --   loop itself with its scheduling off (never marking the project to keep running). The model's issues.runStart { seq,
@@ -384,7 +384,7 @@ local function sessionName(dir: string): string
 	return Base.Names.folder(dir)
 end
 
--- The model's runs for the block's project (runsOf's, src/tower/runs.js), else nil.
+-- The model's runs for the block's project (runsOf's, src/tower/runs.ts), else nil.
 local function runsIn(state: any): any
 	local _, view = rowIn(state, nil)
 	return view and view.runs

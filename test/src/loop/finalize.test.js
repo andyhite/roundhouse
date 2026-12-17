@@ -2,13 +2,13 @@
 import { describe, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { snapshot } from "../../../src/issues/handoff.js";
-import { makeCounters } from "../../../src/loop/counters.js";
-import { finalize } from "../../../src/loop/finalize.js";
-import { makeRecords } from "../../../src/loop/records.js";
+import { snapshot } from "../../../src/issues/handoff.ts";
+import { makeCounters } from "../../../src/loop/counters.ts";
+import { finalize } from "../../../src/loop/finalize.ts";
+import { makeRecords } from "../../../src/loop/records.ts";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 import { git, gitEnv } from "../../support/git.js";
-import { runCommand } from "../../../src/runtime/command.js";
+import { runCommand } from "../../../src/runtime/command.ts";
 
 const tmp = () => scratchDir("roundhouse-core-");
 const sha = "a".repeat(40);

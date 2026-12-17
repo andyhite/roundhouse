@@ -1,10 +1,10 @@
-// omp/extensions/one-shot.js's live answers: the state file's ask, and delivery of an inbox answer only to the question still open.
+// omp/extensions/one-shot.ts's live answers: the state file's ask, and delivery of an inbox answer only to the question still open.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tellAnswer } from "../../../src/loop/inbox.js";
-import oneShot from "../../../omp/extensions/one-shot.js";
+import { tellAnswer } from "../../../src/loop/inbox.ts";
+import oneShot from "../../../omp/extensions/one-shot.ts";
 
 // One omp process: the extension's factory on a fake pi, its session_start (the poll is captured, run by hand) and an
 // emit that calls every handler of an event as omp does. A second `process` on the same dir shares the module (as a

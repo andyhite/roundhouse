@@ -1,10 +1,10 @@
-// roundhouse tower as a command: its flags, --watch (refresh, folding, stdin's lines, seen), the snapshot in tower.json (merge, --forget, outage, corrupt files, concurrent reads) and what src/tower/collect.js reads per repo.
+// roundhouse tower as a command: its flags, --watch (refresh, folding, stdin's lines, seen), the snapshot in tower.json (merge, --forget, outage, corrupt files, concurrent reads) and what src/tower/collect.ts reads per repo.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { issuesKey } from "../../../src/tower/issues.js";
-import { main as towerMain } from "../../../src/tower/tower.js";
+import { issuesKey } from "../../../src/tower/issues.ts";
+import { main as towerMain } from "../../../src/tower/tower.ts";
 import { alive, NOW, repo, root, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
 
 test("a session's evidence is offered only for a real directory in its worktree's own .evidence: not a file, an executable, a link out of it or a linked .evidence", async () => {

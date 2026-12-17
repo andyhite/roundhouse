@@ -1,11 +1,11 @@
-// src/integrations/session-details.js: the context and subagents a session's omp publishes for its sheet, on a fake clock and timers
-// and fake omp calls the test answers when it likes; and omp/extensions/one-shot.js carrying them in the real state file.
+// src/integrations/session-details.ts: the context and subagents a session's omp publishes for its sheet, on a fake clock and timers
+// and fake omp calls the test answers when it likes; and omp/extensions/one-shot.ts carrying them in the real state file.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contextOf, makeSessionDetails, subagentsOf } from "../../../src/integrations/session-details.js";
-import oneShot from "../../../omp/extensions/one-shot.js";
+import { contextOf, makeSessionDetails, subagentsOf } from "../../../src/integrations/session-details.ts";
+import oneShot from "../../../omp/extensions/one-shot.ts";
 
 const breakdownOf = (used, over = {}) => ({
 	model: { id: "m", apiKey: "secret" }, contextWindow: 200_000, usedTokens: used, autoCompactBufferTokens: 20_000, freeTokens: 200_000 - used - 20_000, thresholdTokens: 180_000,
@@ -162,7 +162,7 @@ test("after the session's exit nothing is read or written, a read in flight incl
 
 // The extension end to end on a fake pi: its state file carries the details, keeps state, since and activity as the
 // events left them, and stops at shutdown.
-test("one-shot.js writes the details into the state file without moving its state, since or activity", async () => {
+test("one-shot.ts writes the details into the state file without moving its state, since or activity", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "roundhouse-details-"));
 	const saved = { ...process.env }, handlers = {}, timers = [];
 	try {

@@ -1,10 +1,10 @@
 import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../../../src/runtime/platform.js";
-import { main as doctorMain } from "../../../src/projects/doctor.js";
-import { main as initMain } from "../../../src/projects/init.js";
-import { writeCopy } from "../../../src/integrations/links.js";
+import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../../../src/runtime/platform.ts";
+import { main as doctorMain } from "../../../src/projects/doctor.ts";
+import { main as initMain } from "../../../src/projects/init.ts";
+import { writeCopy } from "../../../src/integrations/links.ts";
 import { answer, repoWorld } from "../../support/repo-world.js";
 import { concurrent as test, refuseFileLinks, scratchDir } from "../../support/loop-fixture.js";
 
@@ -31,7 +31,7 @@ function fixture({ commit = false, platform = "darwin", env = {}, symlink, name 
 		return undefined; // init: the world's fake kata writes .kata.toml
 	});
 	const init = async (...a) => { const o = await w.main(initMain, ["init", ...a], { cwd: repo, platform, env, ...(symlink && { symlink }) }); return { code: o.code, out: o.out + o.err }; };
-	// tern-kata's lanes file as src/projects/init.js finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
+	// tern-kata's lanes file as src/projects/init.ts finds it on that platform, under the world's HOME: the test reads no host file, so it runs anywhere.
 	const lanes = { darwin: join(home, "Library/Application Support/tern-kata/lanes.toml"), linux: join(home, ".config/tern-kata/lanes.toml") }[platform];
 	const seed = (text) => { mkdirSync(join(lanes, ".."), { recursive: true }); writeFileSync(lanes, text); };
 	return { w, r, repo, init, lanes, seed, bin: w.bin, kata: (p) => { projects = p; }, userNext: join(home, ".omp/agent/prompts/roundhouse-next.md"), userKata: join(home, ".omp/agent/extensions/kata.js"), projectKata: join(repo, ".omp/extensions/kata.js"), kataLog: () => log.join("\n"), kataInits: () => log.filter((l) => l.startsWith("init ")) };
@@ -163,7 +163,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", budget: { issue: 10, run: 50 }, push: false });
-	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../../../omp/extensions/kata.js"));
+	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../../../omp/extensions/kata.ts"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header
 	expect(f.r.status().join("\n")).not.toContain(".omp");
@@ -333,7 +333,7 @@ test("on Windows with symlinks refused: init copies kata.js and every prompt wit
 	expect(r.code).toBe(0);
 	expect(r.out).not.toContain("Replace .omp/extensions/kata.js");
 	expect(lstatSync(f.projectKata).isSymbolicLink()).toBe(false);
-	expect(readFileSync(f.projectKata)).toEqual(readFileSync(join(import.meta.dir, "../../../omp/extensions/kata.js")));
+	expect(readFileSync(f.projectKata)).toEqual(readFileSync(join(import.meta.dir, "../../../omp/extensions/kata.ts")));
 	for (const name of names) {
 		expect(lstatSync(join(f.userNext, "..", name)).isSymbolicLink()).toBe(false);
 		expect(readFileSync(join(f.userNext, "..", name))).toEqual(readFileSync(join(prompts, name)));

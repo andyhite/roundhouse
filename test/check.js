@@ -6,6 +6,8 @@
 // min(4, half the cores), each file in one; any group failing fails the check, and each group's own run time prints
 // beside the total. ROUNDHOUSE_TEST_PARALLEL=N sets N; ROUNDHOUSE_TEST_PARALLEL=1 runs every bun test file serially in
 // one bun test, as before, beside the Luau cases. The precheck uses the same worker count without the other groups.
+// The typecheck (test/typecheck.js: the pinned tsc on every shipped module) is a group of its own beside both the full
+// check (serial or not) and the precheck.
 // Arguments (files, filters) pass through to a single bun test; one
 // naming an existing path is resolved from the caller's directory. Every runner runs in this file's repo (the folder
 // above it), whatever directory the check starts in; with more than one, each line a runner prints starts with its
@@ -28,13 +30,17 @@ if (setting !== undefined && (!/^\d+$/.test(setting) || !Number.isSafeInteger(pa
 
 // Let Bun own argument parsing, filtering and shared output files; only split an unfiltered full check.
 // A suite with just path exclusions and optional retries (the precheck) can use the same workers.
+// The typecheck (test/typecheck.js) runs beside the full check and the precheck, never beside a run of chosen files or tests.
 const filters = args.filter((a) => !a.startsWith("--retry="));
-if (parallel > 1 && filters.length === 2 && filters[0] === "--path-ignore-patterns") args.unshift(`--parallel=${parallel}`);
+const precheck = filters.length === 2 && filters[0] === "--path-ignore-patterns";
+if (parallel > 1 && precheck) args.unshift(`--parallel=${parallel}`);
 const smoke = { name: "the Tern smoke test", label: "smoke", args: [join(import.meta.dir, "integration/tern-plugin-smoke.test.js")] };
 const luau = { name: "the Luau plugin cases", label: "luau", cmd: [process.execPath, join(import.meta.dir, "tern/run.js")] };
-const groups = args.length ? [{ name: "one bun test", args }] : parallel === 1 ? [{ name: "one bun test", label: "bun test", args }, luau] : [
+const typecheck = { name: "the typecheck", label: "tsc", cmd: [process.execPath, join(import.meta.dir, "typecheck.js")] };
+const groups = precheck ? [{ name: "one bun test", label: "bun test", args }, typecheck] : args.length ? [{ name: "one bun test", args }] : parallel === 1 ? [{ name: "one bun test", label: "bun test", args }, luau, typecheck] : [
 	smoke,
 	luau,
+	typecheck,
 	{ name: `the other files on ${parallel} workers`, label: "workers", args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin-smoke.test.js"] },
 ];
 // core.fsmonitor off for every git the tests and what they start run, whatever the user's ~/.gitconfig says:
@@ -111,5 +117,6 @@ if (groups.length > 1) groups.forEach((group, i) => console.error(`check: ${secs
 const retried = results.flatMap((r) => r.retried);
 if (retried.length) console.error(`check: retried: ${retried.length} test${retried.length === 1 ? "" : "s"}`);
 for (const name of retried) console.error(`check: retried: ${name}`);
-console.error(`check: ${secs(Date.now() - started)}, ${groups.length === 1 ? "one bun test" : parallel === 1 ? "one bun test beside the Luau cases" : `the Tern smoke test and the Luau cases beside ${parallel} workers`}`);
+const beside = groups.length === 1 ? "one bun test" : precheck ? "one bun test beside the typecheck" : parallel === 1 ? "one bun test beside the Luau cases and the typecheck" : `the Tern smoke test, the Luau cases and the typecheck beside ${parallel} workers`;
+console.error(`check: ${secs(Date.now() - started)}, ${beside}`);
 process.exit(results.find((r) => r.code !== 0)?.code ?? 0);

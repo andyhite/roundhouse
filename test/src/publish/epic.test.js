@@ -1,4 +1,4 @@
-// Epic integration through roundhouse merge (src/publish/merge.js, src/publish/plan.js, src/publish/epic.js), in-process on
+// Epic integration through roundhouse merge (src/publish/merge.ts, src/publish/plan.ts, src/publish/epic.ts), in-process on
 // the merge harness's fake git, lock, verify, push and GitHub (test/support/merge-harness.js): an epic's issues integrate
 // into its branch, checked there, and main moves only when the epic itself publishes, once.
 import { expect } from "bun:test";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { mergeWorld } from "../../support/merge-harness.js";
 import { bothPlatforms } from "../../support/verify-harness.js";
-import { problemKey } from "../../../src/publish/epic.js";
+import { problemKey } from "../../../src/publish/epic.ts";
 
 const decision = bothPlatforms(test);
 const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
@@ -311,7 +311,7 @@ decision("epic + merge-request denied, then its integrated issue moved out of th
 	const tip = await w.integrated();
 	expect(tip).toBe(w.sha); // the epic's tip is the issue's own commit: both records name the same SHA
 	expect((await w.publish(["epic/E", "--verified", tip])).code).toBe(0);
-	// the request is closed unmerged (src/publish/pulls.js rewrites its record returned); a person detaches c1 from E
+	// the request is closed unmerged (src/publish/pulls.ts rewrites its record returned); a person detaches c1 from E
 	const f = join(w.common, "roundhouse/published", `${tip}.json`);
 	writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), push: "returned" }));
 	issues.c1.parent = null;

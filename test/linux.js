@@ -9,7 +9,7 @@
 // unreachable) it prints one line saying which, runs nothing and exits 2. Neither check.js nor the precheck runs it.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MIN_BUN } from "../src/runtime/platform.js";
+import { MIN_BUN } from "../src/runtime/platform.ts";
 
 const root = join(import.meta.dir, "..");
 const precheck = JSON.parse(readFileSync(join(root, ".roundhouse.json"), "utf8")).precheck;

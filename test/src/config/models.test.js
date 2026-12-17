@@ -1,6 +1,6 @@
 // config/models.js: resolveModels, the model a session ran, presets.
 import { describe, expect } from "bun:test";
-import { modelShown, readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../../../src/config/models.js";
+import { modelShown, readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../../../src/config/models.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("resolveModels", () => {

@@ -1,5 +1,5 @@
 --!strict
--- The inspector's Runs, from issues.view.runs (src/tower/runs.js): beside Discuss, Run issue… or Run epic… on what
+-- The inspector's Runs, from issues.view.runs (src/tower/runs.ts): beside Discuss, Run issue… or Run epic… on what
 -- may start one (dialog: scope, outside blockers, workers, models, Publication summary whose Edit returns here), else
 -- Run on an active Run (Manual Run: state, workers, models, Pause or Resume, Stop Run…); progress under the status
 -- line; ended Runs in History. Sends data the host rechecks (tern/host/project.luau): run-start

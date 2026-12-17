@@ -50,7 +50,7 @@ local ACTIVITY = {
 	["awaiting-merge"] = { "merge", "muted" },
 	interrupted = { "slash-circle", "warning" },
 	unknown = { "slash-circle", "muted" },
-	run = { "activity", "accent" }, -- a Manual Run's own issue (src/tower/runs.js markRuns)
+	run = { "activity", "accent" }, -- a Manual Run's own issue (src/tower/runs.ts markRuns)
 	["run-wait"] = { "clock", "muted" },
 }
 local HOLD = { question = { "help", "Question" }, approval = { "file-code", "Proposal" } }

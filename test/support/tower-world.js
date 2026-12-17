@@ -4,7 +4,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { main as towerMain } from "../../src/tower/tower.js";
+import { main as towerMain } from "../../src/tower/tower.ts";
 import { concurrent } from "./loop-fixture.js";
 import { repoWorld } from "./repo-world.js";
 

@@ -263,9 +263,9 @@ sent = function(state: any, key: string)
 end
 
 -- Unblock with agent ("unblock"; "unblock-all" = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the
--- question's project opens an omp tab that walks you through it (src/issues/unblock.js); only on a question there is to reply
+-- question's project opens an omp tab that walks you through it (src/issues/unblock.ts); only on a question there is to reply
 -- to (towerView's target `unblock`: that project's count of them). Plan with agent ("plan"): `roundhouse plan <id>` in a
--- tracker ticket's mirror's project (towerView's target `plan`) opens an omp tab that plans it into issues (src/issues/plan.js).
+-- tracker ticket's mirror's project (towerView's target `plan`) opens an omp tab that plans it into issues (src/issues/plan.ts).
 -- Either prints { block }: the block then shows that tab, and a failure says why.
 local function agent(state: any, cx: BlockCx, kind: string): boolean
 	local t = target(state)

@@ -2,8 +2,8 @@
 import { describe, expect } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkJudges } from "../../../src/integrations/gateway.js";
-import { judgeTier, makeRouter, raiseTier } from "../../../src/loop/routing.js";
+import { checkJudges } from "../../../src/integrations/gateway.ts";
+import { judgeTier, makeRouter, raiseTier } from "../../../src/loop/routing.ts";
 import { patient, serve, slack, concurrent as test, until } from "../../support/loop-fixture.js";
 
 describe("routing", () => {

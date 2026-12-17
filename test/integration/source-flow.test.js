@@ -9,9 +9,9 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from "node:path";
 import { cleanup, cli, concurrent as test, exited, fixture, setKata, startLoop, status, waitFor } from "../support/loop-fixture.js";
 import { gitIn } from "../support/git.js";
-import { runCommand } from "../../src/runtime/command.js";
-import { signalLoop } from "../../src/loop/signals.js";
-import { lockOwner } from "../../src/runtime/owner-lock.js";
+import { runCommand } from "../../src/runtime/command.ts";
+import { signalLoop } from "../../src/loop/signals.ts";
+import { lockOwner } from "../../src/runtime/owner-lock.ts";
 
 afterAll(() => cleanup());
 

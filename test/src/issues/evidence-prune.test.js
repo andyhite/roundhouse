@@ -2,7 +2,7 @@
 // dry run reads and prints, what --run unlinks and trashes, and what it leaves (a person's attachment, a newer issue, an
 // open one), and a failed unlink that a second run finishes.
 import { expect, test } from "bun:test";
-import { main } from "../../../src/issues/evidence-prune.js";
+import { main } from "../../../src/issues/evidence-prune.ts";
 
 const NOW = Date.parse("2026-12-03T00:00:00Z");
 const DAY = 86_400_000;

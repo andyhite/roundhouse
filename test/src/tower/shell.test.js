@@ -1,13 +1,13 @@
 // The shell model towerView hands the block's dashboard (`shell`, and the per-project `shellIssues` and `shellNeeds` the
-// Project block reads, src/tower/tower-view.js; tern/ui/dashboard/*.luau draws shell, test/tern/ui/dashboard/*.cases.luau drive it on the
+// Project block reads, src/tower/tower-view.ts; tern/ui/dashboard/*.luau draws shell, test/tern/ui/dashboard/*.cases.luau drive it on the
 // fake SDK), their documented bounds, and the entry's bundle bound, Tern's 256 KiB for an entry with its modules.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree } from "../../../src/tower/issues.js";
-import { NEED_BYTES } from "../../../src/tower/needs.js";
-import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../src/tower/overview.js";
-import { towerView } from "../../../src/tower/tower-view.js";
+import { ISSUE_BYTES, ISSUE_ROWS, issuesKey, issueTree } from "../../../src/tower/issues.ts";
+import { NEED_BYTES } from "../../../src/tower/needs.ts";
+import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../src/tower/overview.ts";
+import { towerView } from "../../../src/tower/tower-view.ts";
 import { fixtures as decisionFixtures } from "../../tern/ui/project/decisions.fixtures.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
