@@ -1221,30 +1221,41 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	await closeSheet();
 	// the search below needs the browser itself: no Project settings view left over from above, its toolbar drawn
 	await until("the browser's toolbar, no Project settings", () => under(".rhp-settings").length === 0 && under(".rhp-tools").length === 1, 10_000, { why: pwhy });
-	// Type again every 2 s until the list says no match, whatever the field shows: under load a press and its keys can land
-	// while the pane remounts after a Reload or before the field has focus, and type nowhere; or the field keeps the typed
-	// text while the entry, paused on the input event that overran, never saw it (main at 58e9039), and then nothing redoes
-	// it. Escape doesn't always clear the field, so a retype can follow the text already there: the query typed whole, once
-	// or more, still matches nothing. The wait returns only on one tree read that shows the message for whole queries and
-	// its one Clear search button: the message shows as soon as a partial query matches nothing, while keys still arrive,
-	// and a second read can land on another frame (wv9e at 8724c79).
+	// Type again every 2 s until the list says no match, whatever the field shows: under load the field's keys can land
+	// while the pane remounts after a Reload, or the field keeps the typed text while the entry, paused on the input event
+	// that overran, never saw it (main at 58e9039), and then nothing redoes it. Escape doesn't always clear the field, so a
+	// retype can follow the text already there: the query typed whole, once or more, still matches nothing. The wait
+	// returns only on one tree read that shows the message for whole queries and its one Clear search button: the message
+	// shows as soon as a partial query matches nothing, while keys still arrive, and a second read can land on another
+	// frame (wv9e at 8724c79).
+	// The field takes focus by an assistive-technology focus action, not a click: under load a click aimed at the field
+	// (at a point from an earlier tree read, or at its selector's match) can land after the list has moved under it (a
+	// stale banner going away lifts the list), on the first row, which opens Release preparation's sheet, and the narrow
+	// sheet takes the toolbar's place (kgy9). Keys go only to the field once it has focus: typed into a row they act there
+	// (i opens the issue, e its evidence).
 	const query = "nothing like this", sel = `${PSEL} .rhp-empty`, noMatch = new RegExp(`No issues match “(${query})+”`);
 	let typed = 0, clears = -1;
+	const tries = []; // each focus of the field: where focus went, and the banners after it
+	const banners = () => under(".rhd-banner").map((n) => n.text.slice(0, 40)).join(" | ") || "none";
 	await until("no match", () => {
 		const nodes = ctl("tree", `${sel}, ${sel} .rhd-button`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
 		clears = nodes.filter((n) => n.class.split(" ").includes("rhd-button")).length;
 		if (nodes.some((n) => n.class.split(" ").includes("rhp-empty") && noMatch.test(n.text)) && clears === 1) return true;
-		// the field, or its label when the field has no visible box (seen once in a full run, so nothing was typed): a press
-		// on the label focuses the field
-		const find = under(".rhp-search")[0] ?? under(".rhp-find")[0];
-		if (find && Date.now() - typed > 2000) {
-			press(find, "the search field");
-			ctl("key", "Escape");
-			ctl("type", `"${query}"`);
+		// nothing here opens a sheet, and a narrow one hides the toolbar: one open fails now, naming it, rather than wait
+		const sheet = under(".rhp-sheet .rhq-title")[0];
+		if (sheet) throw new Error(`the sheet of ${sheet.text} opened over the search at the narrow width; the tries: ${tries.join(" // ") || "none"}${pwhy()}`);
+		if (under(".rhp-tools").length && Date.now() - typed > 2000) {
+			ctl("a11y", "focus", `"${PSEL} .rhp-search"`); // quoted: ctl splits its words on spaces
 			typed = Date.now();
+			const focused = String(ctl("state").focused_element);
+			tries.push(`focus ${focused}, banners ${banners()}`);
+			if (focused.startsWith("input") && focused.includes("rhp-search")) {
+				ctl("key", "Escape");
+				ctl("type", `"${query}"`);
+			}
 		}
 		return false;
-	}, 10_000, { why: () => `; Clear search buttons: ${clears}; the search field: ${JSON.stringify(ctl("tree", `${PSEL} .rhp-tools, ${PSEL} .rhp-tools *`).nodes)}${pwhy()}` });
+	}, 10_000, { why: () => `; the tries: ${tries.join(" // ") || "none"}; banners: ${banners()}; Clear search buttons: ${clears}; the toolbar: ${JSON.stringify(ctl("tree", `${PSEL} .rhp-tools, ${PSEL} .rhp-tools *`).nodes)}${pwhy()}` });
 	expect(clears).toBe(1); // Clear search, in the same read as the whole query's message
 	shot("browser-no-match");
 	await clickUntil(() => press(under(".rhp-empty .rhd-button")[0], "Clear search"), "the search cleared", () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
