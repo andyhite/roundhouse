@@ -224,3 +224,48 @@ test("issue blocked-by refuses self, containment, a closed end, a duplicate, a c
 	const failed = await issue(["c", "blocked-by", "add", "epic"], (cmd) => (cmd[1] === "edit" ? { code: 1, out: "", err: "edit refused" } : linking().run(cmd)));
 	expect([failed.code, failed.err[0]]).toEqual([1, "roundhouse issue: kata edit c: edit refused"]);
 });
+
+test("issue blocked-by tells a local issue from another project's with the same short id, on kata's real shape", async () => {
+	const at = (project, id) => ({ short_id: id, project, qualified_id: `${project}#${id}`, status: "open" });
+	// local a123 and b123; b123 is blocked only by other#a123; c1 has both a123s; x1 -> x2 -> other#x1 (never back to local x1)
+	const listed = [
+		{ ...at("local", "a123") },
+		{ ...at("local", "b123"), blocked_by: [at("other", "a123")] },
+		{ ...at("local", "c1"), blocked_by: [at("local", "a123"), at("other", "a123")] },
+		{ ...at("local", "x1") },
+		{ ...at("local", "x2"), blocked_by: [at("other", "x1")] },
+	];
+	const linkingReal = () => {
+		const runs = [];
+		return { runs, run: (cmd) => { runs.push(cmd); return cmd[1] === "list" ? { code: 0, out: JSON.stringify({ issues: listed }), err: "" } : { code: 0, out: "", err: "" }; } };
+	};
+	const list = ["kata", "list", "--status", "all", "--limit", "0", "--json"];
+	const ok = [
+		[["b123", "add", "a123"], "a123 now blocks b123.", ["kata", "edit", "b123", "--blocked-by", "a123"]], // not a duplicate
+		[["a123", "add", "b123"], "b123 now blocks a123.", ["kata", "edit", "a123", "--blocked-by", "b123"]], // not a cycle
+		[["x1", "add", "x2"], "x2 now blocks x1.", ["kata", "edit", "x1", "--blocked-by", "x2"]], // other#x1 isn't local x1
+		[["b123", "rm", "other#a123"], "other#a123 no longer blocks b123.", ["kata", "edit", "b123", "--remove-blocked-by", "other#a123"]],
+		[["c1", "rm", "a123"], "a123 no longer blocks c1.", ["kata", "edit", "c1", "--remove-blocked-by", "a123"]],
+		[["c1", "rm", "other#a123"], "other#a123 no longer blocks c1.", ["kata", "edit", "c1", "--remove-blocked-by", "other#a123"]],
+	];
+	for (const [[dependent, op, blocker], out, edit] of ok) {
+		const { runs, run } = linkingReal();
+		expect(await issue([dependent, "blocked-by", op, blocker], run)).toEqual({ code: 0, out: [out], err: [] });
+		expect(runs).toEqual([list, edit]);
+	}
+	const refused = [
+		[["b123", "rm", "a123"], "a123 no longer blocks b123."], // stale: only other#a123 blocks it
+		[["a123", "rm", "other#a123"], "other#a123 no longer blocks a123."],
+		[["c1", "add", "a123"], "a123 already blocks c1."],
+	];
+	for (const [[dependent, op, blocker], why] of refused) {
+		const { runs, run } = linkingReal();
+		const r = await issue([dependent, "blocked-by", op, blocker], run);
+		expect([r.code, r.out, r.err]).toEqual([1, [], [`${why} Nothing changed.`]]);
+		expect(runs).toEqual([list]);
+	}
+	// a true cycle through local issues is still refused
+	const cyc = [...listed, { ...at("local", "y1"), blocked_by: [at("local", "b123")] }];
+	const r = await issue(["b123", "blocked-by", "add", "y1"], (cmd) => ({ code: 0, out: JSON.stringify({ issues: cyc }), err: "" }));
+	expect([r.code, r.err[0]]).toEqual([1, "That would make a cycle: b123 already comes before y1. Nothing changed."]);
+});

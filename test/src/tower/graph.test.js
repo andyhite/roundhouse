@@ -79,6 +79,14 @@ test("an issue the read didn't list: an open one is an External card, a closed o
 	expect(g[""].edges).toEqual(["q#z9>a D: q#z9>a"]);
 });
 
+test("a local issue and another project's with the same short id are two cards, each pair its own", () => {
+	const k = (id, blocked_by = []) => ({ short_id: id, qualified_id: `p#${id}`, project: "p", title: id, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z",
+		child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, blocked_by });
+	const at = (project, id) => ({ short_id: id, project, qualified_id: `${project}#${id}`, status: "open" });
+	const g = named(viewOf({ open: [k("a123"), k("b123", [at("q", "a123")]), k("c1", [at("p", "a123"), at("q", "a123")])] }));
+	expect(g[""].edges.toSorted()).toEqual(["a123>c1 D: a123>c1", "q#a123>b123 D: q#a123>b123", "q#a123>c1 D: q#a123>c1"]);
+});
+
 test("a large generated graph: deterministic, one place per card, every edge between drawn cards and every crossing pair accounted for", () => {
 	let seed = 7;
 	const rand = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
