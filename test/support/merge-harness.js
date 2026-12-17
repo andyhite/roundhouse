@@ -246,7 +246,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			const sub = a.slice(0, 2).join(" "), opt = (k) => a[a.indexOf(k) + 1];
 			g.on[sub]?.(a);
 			if (g.fail[sub]) return answer(1, "", g.fail[sub]);
-			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && p.head === opt("--head") && p.base === opt("--base")).map((p) => ({ number: p.number, url: p.url, headRefName: p.head, baseRefName: p.base, isCrossRepository: Boolean(p.cross), ...auto(p) }))));
+			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && (!a.includes("--head") || p.head === opt("--head")) && (!a.includes("--base") || p.base === opt("--base"))).map((p) => ({ number: p.number, url: p.url, headRefName: p.head, baseRefName: p.base, isCrossRepository: Boolean(p.cross), ...auto(p) }))));
 			if (sub === "pr view") {
 				const p = g.prs.find((x) => x.number === Number(a[2]));
 				return p ? answer(0, JSON.stringify({ number: p.number, url: p.url, state: p.state, headRefName: p.head, baseRefName: p.base, headRefOid: p.oid ?? pushed(p.head), isCrossRepository: Boolean(p.cross), ...auto(p) })) : answer(1, "", `GraphQL: Could not resolve to a PullRequest with the number of ${a[2]}.`);

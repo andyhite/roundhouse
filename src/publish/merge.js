@@ -53,10 +53,11 @@
 // publish "merge-request": after the same refusals (snapshot, stale, the managed-session rule, a branch that changes
 // .roundhouse.json) it takes no publish lock and runs no check. It first records what it means to do (push "requesting":
 // branch, sha, base, issue, autoMerge), then reads the branch's head on the remote (a head this repository lacks is
-// refused, exit 1) and finds this repository's own open pull request from the branch into the plan's base (a fork's
-// branch of the same name is never adopted). With autoMerge false, a found request whose auto-merge is on, or whose
-// auto-merge state gh doesn't print, is refused before anything is pushed (exit 1): roundhouse never turns someone's
-// auto-merge off, it says how to. Then it force-pushes the branch under a lease on that head (bounded like the main
+// refused, exit 1) and lists every open pull request from the branch, whatever its base (a push changes each one's head).
+// With autoMerge false, any of this repository's requests among them whose auto-merge is on, or whose auto-merge state
+// gh doesn't print, is refused before anything is pushed (exit 1): roundhouse never turns someone's auto-merge off, it
+// says how to. It reuses only this repository's own request from the branch into the plan's base (a fork's branch of the
+// same name is never adopted, nor a request into another base). Then it force-pushes the branch under a lease on that head (bounded like the main
 // push) and reuses the request or opens one (gh pr create, titled and described from the kata issue, or "Task <name>"
 // under ROUNDHOUSE_TASK: src/loop/tasks.js). With autoMerge true it turns on auto-merge with a merge commit pinned to the
 // verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes; with
@@ -498,17 +499,22 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const theirs = read.out.split("\n").map((l) => l.split("\t")).find(([, name]) => name === ref)?.[0] ?? "";
 		if (theirs && (await git(wt, "cat-file", "-e", `${theirs}^{commit}`)).code) fail(`${branch} on ${rname} holds ${theirs}, a commit this repository doesn't have (pushed by someone else?); no pull request opened, main untouched. Fetch it (git fetch ${rname} ${branch}), fold it into ${branch}, then recheck.`);
 		const gh = async (...args) => up(await run(["gh", ...args], { cwd: wt, env: { ...env, GH_PROMPT_DISABLED: "1" } }));
-		// Find this work's request before the push: with auto-merge off, a request already set to merge by itself must
-		// not receive the verified commit.
-		const open = await gh("pr", "list", "--head", branch, "--base", plan.base, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest");
+		// Find this work's request before the push. Every open request from this repository's branch, whatever its base,
+		// gets the pushed commit as its head, so the list isn't filtered by base: with auto-merge off, none of them may be
+		// set to merge by itself (one whose repository gh doesn't state counts as this one's), or the verified commit could
+		// land on some base without review.
+		const open = await gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest");
 		let prs;
 		try { prs = open.code ? undefined : JSON.parse(open.out); } catch {}
 		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; nothing pushed, main untouched. roundhouse doctor checks gh's setup.`);
-		// Only this repository's own request from exactly this branch into the plan's base is this work's: a fork's branch
-		// of the same name is someone else's.
-		let pr = prs.find((p) => p?.isCrossRepository === false && p.headRefName === branch && p.baseRefName === plan.base) ?? null;
-		const unsafe = pr && !plan.autoMerge ? manualProblem(pr) : null;
-		if (unsafe) fail(`pull request #${pr.number} (${pr.url}) ${unsafe}; nothing pushed, main untouched. ${manualFix(pr.number)}`);
+		const ours = prs.filter((p) => p?.headRefName === branch && p.isCrossRepository !== true);
+		if (!plan.autoMerge) for (const p of ours) {
+			const unsafe = manualProblem(p);
+			if (unsafe) fail(`pull request #${p.number} (${p.url})${p.baseRefName === plan.base ? "" : ` into ${p.baseRefName}`} ${unsafe}; nothing pushed, main untouched. ${manualFix(p.number)}`);
+		}
+		// Only this repository's own request from exactly this branch into the plan's base is reused: a fork's branch of
+		// the same name is someone else's, a request into another base another publication's.
+		let pr = ours.find((p) => p.isCrossRepository === false && p.baseRefName === plan.base) ?? null;
 		if (epicRoot) await epicGate(sha); // the preflight took time: membership read again at the last point before the push
 		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
 		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);

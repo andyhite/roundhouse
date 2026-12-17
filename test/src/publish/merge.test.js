@@ -1121,6 +1121,39 @@ decision('publish "merge-request" with autoMerge false: a fork\'s auto-merging r
 	expect(w.pub(w.sha).pr.number).toBe(101);
 });
 
+// A push moves the head of every request from this repository's branch, not only the one into the plan's base.
+const release = (auto, extra = {}) => ({ number: 9, url: "https://github.com/o/r/pull/9", head: "feat", base: "release", title: "r", body: "", state: "OPEN", auto, autoBy: "carol", ...extra });
+const releaseWhy = `Stopping: pull request #9 (https://github.com/o/r/pull/9) into release has auto-merge on (merge, turned on by carol): a push to it could merge without the review this publication asks for; nothing pushed, main untouched. ${manualFix(9)}\n`;
+
+decision('publish "merge-request" with autoMerge false: an auto-merging request from the same branch into another base is refused before the push, alone, beside a safe request into the plan\'s base, and beside a fork\'s', async () => {
+	for (const others of [[], [{ number: 7, url: "https://github.com/o/r/pull/7", head: "feat", base: "main", state: "OPEN", auto: null }], [{ number: 8, url: "https://github.com/o/r/pull/8", head: "feat", base: "main", state: "OPEN", auto: "merge", cross: true }]]) {
+		const { w, g, kata } = prWorld({ autoMerge: false }), main = w.refs.get("main");
+		g.prs.push(...others, release("merge"));
+		const m = await w.publish(mergeOf(w));
+		expect([m.code, m.stdout]).toEqual([1, releaseWhy]);
+		expect(g.calls).toEqual([["pr", "list", "--head", "feat", "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest"]]);
+		expect([m.pushes, w.remotes.get("origin").branches.has("feat"), g.prs.map((p) => p.auto)]).toEqual([[], false, [...others.map((p) => p.auto), "merge"]]);
+		expect([w.pub(w.sha).push, kata.comments, w.refs.get("main")]).toEqual(["requesting", [], main]);
+	}
+});
+
+decision('publish "merge-request" with autoMerge false: a request into another base whose auto-merge state gh doesn\'t print is refused too; one with auto-merge off is pushed but never reused', async () => {
+	const u = prWorld({ autoMerge: false });
+	u.g.prs.push(release(undefined));
+	const m = await u.w.publish(mergeOf(u.w));
+	expect([m.code, m.pushes, m.stdout]).toEqual([1, [], `Stopping: pull request #9 (https://github.com/o/r/pull/9) into release doesn't say whether auto-merge is on (gh printed no autoMergeRequest), so roundhouse can't tell it would wait for review; nothing pushed, main untouched. ${manualFix(9)}\n`]);
+	for (const intended of [false, true]) {
+		const { w, g } = intended ? manualWorld(null) : prWorld({ autoMerge: false });
+		g.prs.push(release(null));
+		const s = await w.publish(mergeOf(w));
+		expect(s.code).toBe(0);
+		expect(s.stdout).toStartWith(intended ? "Reusing pull request #7 for feat:" : "Opened pull request #101 for feat:");
+		expect(w.pub(w.sha)).toMatchObject({ push: "submitted", base: "main", pr: { number: intended ? 7 : 101, head: w.sha } });
+		expect(g.calls.some((a) => a[1] === "merge" || a[2] === "9")).toBe(false);
+		expect(g.prs.find((p) => p.number === 9)).toMatchObject({ base: "release", auto: null, state: "OPEN" });
+	}
+});
+
 decision('publish "merge-request": a request read back retargeted, moved off the verified commit, from a fork, closed, or (autoMerge false) turned to auto-merge after the push is reported, never recorded as submitted', async () => {
 	for (const [autoMerge, change, why] of [
 		[false, (p) => { p.base = "release"; }, "targets release, not main"],
