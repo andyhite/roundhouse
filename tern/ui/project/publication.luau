@@ -58,6 +58,10 @@ function P.saved(): any
 	return if open then { dir = open.dir, editor = open.editor, draft = open.draft } else nil
 end
 
+function P.isOpen(): boolean
+	return open ~= nil
+end
+
 function P.restore(t: any)
 	if type(t) == "table" and type(t.dir) == "string" and type(t.editor) == "table" and type(t.editor.id) == "string" and type(t.draft) == "table" then
 		open = { dir = t.dir, editor = t.editor, draft = {} }

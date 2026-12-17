@@ -5,7 +5,9 @@
 -- workers, models, Pause or Resume, Stop Run… with what a stop does); under the status line the Run's progress; in History
 -- its ended Runs. It sends data the host half checks again (tern/host/project.luau): run-start "<dir>\n<id>\n<seq>\n<JSON>"
 -- and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<op>\n<workers>"; its word (issues.runStart, runCtl) closes the dialog on
--- done, else keeps it with the reason.
+-- done, else keeps it with the reason. A reload keeps the open dialog and its choices (R.saved), one whose word is on its
+-- way excepted: a reload never sends it again. A dialog left hidden behind an editor the reload closed or that no
+-- longer hands back (its done is gone with the old instance) comes back once that editor is gone.
 local kit = tern.kit
 local json = require("json")
 local Publication = require("publication")
@@ -36,6 +38,21 @@ local function runOf(id: string): any
 		end
 	end
 	return nil
+end
+
+function R.saved(): any
+	local d = dlg
+	return if d and not wait then { kind = d.kind, dir = d.dir, id = d.id, title = d.title, back = d.back, workers = d.workers, gen = d.gen, eval = d.eval, hidden = d.hidden } else nil
+end
+
+function R.restore(t: any)
+	local function str(v: any): string?
+		return if type(v) == "string" then v else nil
+	end
+	if type(t) == "table" and (t.kind == "start" or t.kind == "manage" or t.kind == "stop") and str(t.dir) and str(t.id) and str(t.title)
+		and type(t.workers) == "number" and t.workers >= 1 and t.workers == math.floor(t.workers) then
+		dlg = { kind = t.kind, dir = t.dir, id = t.id, title = t.title, back = str(t.back), workers = t.workers, gen = str(t.gen), eval = str(t.eval), hidden = t.hidden == true }
+	end
 end
 
 -- The model's word on what this pane sent, by seq; a newer model without one: refused before it ran.
@@ -138,6 +155,9 @@ end
 -- The open dialog over the block (main.luau draws it last). c: { dir (the block's project: another's closes it) }.
 function R.dialog(box: any, c: any)
 	local d = dlg
+	if d and d.hidden and not Publication.isOpen() then
+		d.hidden, d.heal = false, true -- its editor went without handing back (a reload): back to the dialog, nothing sent
+	end
 	if not d or d.hidden then
 		return
 	elseif d.dir ~= c.dir then
@@ -167,6 +187,9 @@ function R.dialog(box: any, c: any)
 			end,
 		} })
 	at = dl.key
+	if d.heal then
+		d.heal, refocus = nil, `{at}/publication/h/edit`
+	end
 	kit.el(dl, "title", "h2", { class = "rhp-dialog-title", text = name })
 	local go, label, why = nil, "", nil
 	if d.kind == "stop" then

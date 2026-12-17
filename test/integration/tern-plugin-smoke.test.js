@@ -1504,6 +1504,13 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 		whole(name("epic"));
 		shot(name("epic"));
 		await clickUntil(() => press(inPane(".rhq-dialog .rhq-pub-edit")[0], "Edit"), "the publication editor", () => inPane(".rhq-pub-dialog").length === 1, 10_000, { why: pwhy });
+		// light, wide and narrow: the plugin reloads under the open editor (as Reload on a paused entry does), the pane mounts
+		// again from what it kept, and the editor's Cancel still returns to the Run dialog with its workers, starting nothing
+		if (name("").includes("light")) {
+			ctl("plugins", "fixtures");
+			settle();
+			await until("the editor back after the reload", () => inPane(".rhq-pub-dialog").length === 1 && dialog("Run epic").length === 0, 30_000, { why: pwhy });
+		}
 		await clickUntil(() => press(button(".rhq-pub-dialog .rhp-actions .rhd-button", "Cancel"), "Cancel"), "back to Run epic", () => dialog("Run epic").length === 1, 10_000, { why: pwhy });
 		if (!inPane(".rhq-step-n").some((n) => n.text === "2")) seen.push(`${name("epic")}: Edit lost the workers`);
 		await cancel("Run epic");

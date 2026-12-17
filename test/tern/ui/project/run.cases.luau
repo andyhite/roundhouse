@@ -36,6 +36,8 @@ local function scene(w: any, fixture: string, o: any?): any
 				return nil
 			end
 			return if opts.ctl == nil or opts.ctl == "ok" then { stdout = "ok" } else { status = 1, stderr = opts.ctl }
+		elseif call.argv[3] == "issue" and call.argv[5] == "publication" then
+			return { stdout = `Saved {call.argv[4]}'s publication.` }
 		end
 		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
 	end)
@@ -172,6 +174,62 @@ case("Run epic: its counts, one worker by default, models, and Edit publication 
 	eq(m.node(D), nil, "handed to the loop: done")
 	eq(m.focused, NAV .. "/run", "focus back where it opened")
 	eq(m.node(Q .. "/head/title").text, "Window restoration", "the same ticket stays selected")
+end)
+
+-- Tern mounts the entry again on its own (Reload on an entry paused for overrunning its budget): the new instance has
+-- no done to hand the editor back with, yet Cancel or Save still returns to the Run dialog with its choices, sending nothing.
+case("Run epic across a reload: the dialog and its choices come back, the editor's Cancel and Save return to it, nothing sent", function(w)
+	scene(w, "run-offer")
+	local b = project(w)
+	inspect(w, b.mount, "win")
+	local m0 = b.mount
+	m0.click(NAV .. "/run")
+	w.flush()
+	m0.click(D .. "/workers/step/more")
+	m0.click(D .. "/models/gen/pick")
+	m0.pick(D .. "/models/gen/pick", "@slow")
+	w.flush()
+	local function kept(what: string)
+		local m = b.mount
+		yes(m.node(D), `{what}: back to the Run dialog`)
+		eq(m.node(D .. "/workers/step/n").text, "2", `{what}: its workers kept`)
+		eq(textOf(m, D .. "/models/gen/pick"), "@slow", `{what}: its model kept`)
+		eq(#starts(w), 0, `{what}: nothing started`)
+	end
+	b.remount()
+	w.flush()
+	kept("a reload with the dialog open")
+	-- a reload while the editor is open: the editor comes back, the dialog behind it; Cancel returns to it
+	b.mount.click(D .. "/publication/h/edit")
+	w.flush()
+	b.remount()
+	w.flush()
+	yes(b.mount.node(PD), "the editor is back")
+	eq(b.mount.node(D), nil, "the Run dialog still behind it")
+	b.mount.click(PD .. "/actions/cancel")
+	w.flush()
+	kept("Cancel after a reload")
+	eq(b.mount.focused, D .. "/publication/h/edit", "focus back on Edit")
+	-- and Save
+	b.mount.click(D .. "/publication/h/edit")
+	w.flush()
+	b.remount()
+	w.flush()
+	b.mount.click(PD .. "/fields/publish/pick")
+	b.mount.pick(PD .. "/fields/publish/pick", "merge")
+	b.mount.click(PD .. "/actions/save")
+	w.flush()
+	w.flush()
+	eq(b.mount.node(PD), nil, "saved: the editor closes")
+	kept("Save after a reload")
+	-- a start on its way isn't kept: a reload then brings back no dialog and sends nothing again
+	b.mount.click(D .. "/actions/go")
+	w.flush()
+	eq(#starts(w), 1, "one start")
+	b.remount()
+	w.flush()
+	eq(b.mount.node(D), nil, "no dialog to send it again from")
+	eq(#starts(w), 1, "still one start")
 end)
 
 case("Run issue: no worker stepper; a refusal keeps the dialog and says why", function(w)

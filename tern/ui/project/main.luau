@@ -10,7 +10,7 @@
 -- options, folds, selection, scroll, inspector section, drafts, never another pane's, even on the same project. It
 -- reads and runs nothing: sends data the host checks, each value prefixed "<mount>\n<dir>\n<rev>\n" so the host acts
 -- only for this pane, this project and (for a write) what the pane shows now:
--- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss, publication, view ("settings" while
+-- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss, publication, run, view ("settings" while
 --   settings open), settings (its page's saved: drafts, filter, category) } (each module's saved), after an event that
 --   changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
@@ -54,7 +54,7 @@ end
 
 local function saved(): any
 	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved(), discuss = Discuss.saved(),
-		publication = Publication.saved(),
+		publication = Publication.saved(), run = Run.saved(),
 		view = if inSettings then "settings" else nil, settings = if Settings then Settings.saved() else heldSettings }
 end
 
@@ -407,6 +407,7 @@ return {
 			Decide.restore(k.decide)
 			Discuss.restore(k.discuss)
 			Publication.restore(k.publication)
+			Run.restore(k.run)
 			for d, t in (if type(k.tabs) == "table" then k.tabs else {}) do
 				if type(d) == "string" and (t == "issues" or t == "queue" or t == "needs") then
 					tabs[d] = t
