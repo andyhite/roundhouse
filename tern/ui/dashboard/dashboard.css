@@ -850,8 +850,19 @@ button.rhb-identity:focus-visible,
 	line-height: 19px;
 	border-radius: 6px;
 	cursor: pointer;
-	/* the regular busy marks' green, not the accent: Tern's dark accent is the info blue, which would hide the extra rows */
-	--rhb-phase: var(--sf-c-success, currentColor);
+	/* A regular session's color is the theme's accent, but where the accent is (nearly) the extras' information color, as
+	   in Tern's default dark theme, it takes the success green of its busy slot marks. CSS can't compare colors, so the
+	   switch is computed: --rhb-near is the half-difference of the two (127.5 ± |Δ|/2 a channel), --rhb-keep 1 when
+	   their channels differ by 48 or more in all, else 0; each color then carries that weight as its alpha, and
+	   color-mix (premultiplied) adds them, the 2 × alpha undoing the 50% mixes. */
+	--rhb-a: var(--accent, #3d6fff);
+	--rhb-i: var(--sf-c-info, #3d6fff);
+	--rhb-f: var(--sf-c-success, #2fae74);
+	--rhb-near: color-mix(in srgb, var(--rhb-a) 50%, rgb(from var(--rhb-i) calc(255 - r) calc(255 - g) calc(255 - b)));
+	--rhb-keep: clamp(0, calc((max(r - 127.5, 127.5 - r) + max(g - 127.5, 127.5 - g) + max(b - 127.5, 127.5 - b) - 24) * 1000), 1);
+	--rhb-a-w: rgb(from color-mix(in srgb, var(--rhb-a) 50%, rgb(from var(--rhb-near) 0 0 0 / var(--rhb-keep))) calc(r * 2 * alpha) calc(g * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1));
+	--rhb-f-w: rgb(from color-mix(in srgb, var(--rhb-f) 50%, rgb(from var(--rhb-near) 0 0 0 / calc(1 - var(--rhb-keep)))) calc(r * 2 * alpha) calc(g * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1));
+	--rhb-phase: rgb(from color-mix(in srgb, var(--rhb-a-w) 50%, var(--rhb-f-w)) r g b / 1);
 }
 .rhb-task[data-origin="extra"] {
 	--rhb-phase: var(--sf-c-info, currentColor);
