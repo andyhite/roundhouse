@@ -69,9 +69,10 @@
 --   <id> [--workers N] [--generator-model m] [--evaluator-model m]`, which hands the Run to the running loop or becomes the
 --   loop itself with its scheduling off (never marking the project to keep running). The model's issues.runStart { seq,
 --   issue, state, error } is done once runs.active lists the Run (or the process exited 0), failed with what it said.
--- - run-ctl "<dir>\n<run id>\n<seq>\n<revision>\n<op>\n<workers>": op pause, resume, workers (an epic Run's) or stop, on a
---   Run runs.active lists at that revision, run as `roundhouse --run <id> --pause|--resume|--workers N|--stop --confirm
---   --revision N --owner <runs.owner>`, which checks scope, revision and owner again. issues.runCtl says how it went.
+-- - run-ctl "<dir>\n<run id>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>": op pause, resume, workers (an epic Run's) or
+--   stop, on a Run runs.active lists at that revision under that loop owner (runs.owner, as the pane reviewed it), run as
+--   `roundhouse --run <id> --pause|--resume|--workers N|--stop --confirm --revision N --owner <runs.owner>`, which checks
+--   scope, revision and owner again. issues.runCtl says how it went.
 -- Each block's project is also published in kv `views` ({ [pane]: { dir, mount } }, Base.publishViews) as it opens, is
 -- chosen and closes, or its project moves (Projects.edit), so the window half (tern/window/dojo.luau) reuses a Project
 -- block beside a conversation only when it shows that conversation's own project.
@@ -467,7 +468,7 @@ end
 -- The run-ctl event (see the header), rest its value after the envelope.
 local RUN_OPS = { pause = { "--pause" }, resume = { "--resume" }, stop = { "--stop", "--confirm" } }
 local function runCtl(state: any, rest: string, cx: BlockCx)
-	local dir, id, n, rv, op, arg = string.match(rest, "^([^\n]*)\n([^\n]+)\n(%d+)\n(%d+)\n(%a+)\n?(%d*)$")
+	local dir, id, n, rv, owner, op, arg = string.match(rest, "^([^\n]*)\n([^\n]+)\n(%d+)\n(%d+)\n([^\n]*)\n(%a+)\n?(%d*)$")
 	if not (dir and id and n and rv and op) then
 		return
 	end
@@ -493,6 +494,8 @@ local function runCtl(state: any, rest: string, cx: BlockCx)
 		fail("Nothing changed: the Run changed before your click. Check it and try again")
 	elseif type(runs.owner) ~= "string" then
 		fail("Nothing changed: the running loop predates Run controls. Restart it first")
+	elseif owner ~= runs.owner then
+		fail("Nothing changed: the loop running that Run restarted before your click. Check it and try again")
 	elseif not RUN_OPS[op] and not (op == "workers" and run.kind == "epic" and workers and workers >= 1 and workers <= 64) then
 		fail("Nothing changed: that control can't be used on this Run")
 	else

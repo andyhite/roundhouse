@@ -4,17 +4,20 @@
 -- Publication summary whose Edit returns here with the choices kept), else Run on an active Run (Manual Run: its state,
 -- workers, models, Pause or Resume, Stop Run… with what a stop does); under the status line the Run's progress; in History
 -- its ended Runs. It sends data the host half checks again (tern/host/project.luau): run-start "<dir>\n<id>\n<seq>\n<JSON>"
--- and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<op>\n<workers>"; its word (issues.runStart, runCtl) closes the dialog on
--- done, else keeps it with the reason. A reload keeps the open dialog and its choices (R.saved), one whose word is on its
--- way excepted: a reload never sends it again. A dialog left hidden behind an editor the reload closed or that no
--- longer hands back (its done is gone with the old instance) comes back once that editor is gone.
+-- and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word (issues.runStart, runCtl) closes the dialog
+-- on done, else keeps it with the reason. Run's dialog (and Stop's confirmation) is bound to the Run it opened on: its id,
+-- revision, loop owner and worker count. A Run replaced, changed or under a restarted loop since leaves the dialog saying
+-- so with every control off: it never acts on, nor overwrites, what the person didn't review. A reload keeps the open
+-- dialog, its binding and its choices (R.saved), one whose word is on its way excepted: a reload never sends it again. A
+-- dialog left hidden behind an editor the reload closed or that no longer hands back (its done is gone with the old
+-- instance) comes back once that editor is gone.
 local kit = tern.kit
 local json = require("json")
 local Publication = require("publication")
 
 local R = {}
 local m: any = {}
-local dlg: any = nil -- { kind (start, manage, stop), dir, id, title, back, workers, gen, eval, err, hidden }
+local dlg: any = nil -- { kind (start, manage, stop), dir, id, title, back, workers, gen, eval, err, hidden; manage and stop: run, rev, owner, base (its workers) }
 local wait: any = nil -- { seq, rev, kind (runStart, runCtl) }
 local at, seq, refocus = "", 0, nil
 local pubs: { [string]: any } = {}
@@ -42,16 +45,24 @@ end
 
 function R.saved(): any
 	local d = dlg
-	return if d and not wait then { kind = d.kind, dir = d.dir, id = d.id, title = d.title, back = d.back, workers = d.workers, gen = d.gen, eval = d.eval, hidden = d.hidden } else nil
+	return if d and not wait then { kind = d.kind, dir = d.dir, id = d.id, title = d.title, back = d.back, workers = d.workers, gen = d.gen, eval = d.eval, hidden = d.hidden,
+		run = d.run, rev = d.rev, owner = d.owner, base = d.base } else nil
 end
 
 function R.restore(t: any)
 	local function str(v: any): string?
 		return if type(v) == "string" then v else nil
 	end
-	if type(t) == "table" and (t.kind == "start" or t.kind == "manage" or t.kind == "stop") and str(t.dir) and str(t.id) and str(t.title)
-		and type(t.workers) == "number" and t.workers >= 1 and t.workers == math.floor(t.workers) then
+	local function int(v: any, min: number): boolean
+		return type(v) == "number" and v >= min and v == math.floor(v)
+	end
+	-- a manage or stop dialog without the Run it was reviewed on is dropped: it never binds to whatever runs now
+	if type(t) == "table" and (t.kind == "start" or t.kind == "manage" or t.kind == "stop") and str(t.dir) and str(t.id) and str(t.title) and int(t.workers, 1)
+		and (t.kind == "start" or (str(t.run) and int(t.rev, 0) and int(t.base, 1))) then
 		dlg = { kind = t.kind, dir = t.dir, id = t.id, title = t.title, back = str(t.back), workers = t.workers, gen = str(t.gen), eval = str(t.eval), hidden = t.hidden == true }
+		if t.kind ~= "start" then
+			dlg.run, dlg.rev, dlg.owner, dlg.base = t.run, t.rev, str(t.owner), t.base
+		end
 	end
 end
 
@@ -105,6 +116,9 @@ function R.button(nav: any, s: any)
 		title = if r then `Manage the Manual Run of {s.title}` else `Run {s.title} with workers of its own`, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				dlg = { kind = if r then "manage" else "start", dir = s.dir, id = s.id, title = s.title, back = ev.key, workers = if r then r.workers else 1 }
+				if r then
+					dlg.run, dlg.rev, dlg.owner, dlg.base = r.id, r.revision, m.runs.owner, r.workers
+				end
 				m.render(ui)
 				ui.focus(at)
 			end,
@@ -170,6 +184,12 @@ function R.dialog(box: any, c: any)
 		return
 	end
 	local busy = wait ~= nil
+	-- what it was opened on is gone: say so, act on nothing (one on its way is this pane's own, its word settles it)
+	local stale = if d.kind == "start" or busy then nil
+		elseif r.id ~= d.run then "This Run was replaced by another since you opened it. Nothing was sent: close this and review the new one"
+		elseif m.runs.owner ~= d.owner then "The loop running this Run restarted since you opened it. Nothing was sent: close this and review it again"
+		elseif r.revision ~= d.rev then "This Run changed since you opened it. Nothing was sent: close this and review it again"
+		else nil
 	local function close(ui: PaneUI)
 		if not busy then
 			dlg = nil
@@ -191,12 +211,15 @@ function R.dialog(box: any, c: any)
 		d.heal, refocus = nil, `{at}/publication/h/edit`
 	end
 	kit.el(dl, "title", "h2", { class = "rhp-dialog-title", text = name })
-	local go, label, why = nil, "", nil
-	if d.kind == "stop" then
+	local go, label, why = nil, "", stale
+	if stale then
+		kit.el(dl, "what", "div", { class = "rhq-pub-what", text = d.title })
+		label = if d.kind == "stop" then "Stop Run" else "Done"
+	elseif d.kind == "stop" then
 		kit.el(dl, "what", "p", { class = "rhq-text", text = `Stop unfinished work in {d.title}. {r.stop}` })
 		label = if busy then "Stopping…" else "Stop Run"
 		go = function(ui: PaneUI, key: string)
-			send(ui, key, "run-ctl", r.id, `{r.revision}\nstop\n`, "runCtl")
+			send(ui, key, "run-ctl", d.run, `{d.rev}\n{d.owner or ""}\nstop\n`, "runCtl")
 		end
 	elseif d.kind == "manage" then
 		kit.el(dl, "what", "div", { class = "rhq-pub-what", text = d.title })
@@ -210,7 +233,7 @@ function R.dialog(box: any, c: any)
 		local row = kit.el(dl, "ctl", "div", { class = "rhq-run-ctl" })
 		kit.button(row, "pause", { class = "rhd-button", disabled = busy, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
-				send(ui, ev.key, "run-ctl", r.id, `{r.revision}\n{if r.state == "paused" then "resume" else "pause"}\n`, "runCtl")
+				send(ui, ev.key, "run-ctl", d.run, `{d.rev}\n{d.owner or ""}\n{if r.state == "paused" then "resume" else "pause"}\n`, "runCtl")
 			end,
 		} }, nil, if r.state == "paused" then "Resume" else "Pause")
 		kit.button(row, "stop", { class = "rhq-link rhq-run-stop", disabled = busy, ["aria-haspopup"] = "dialog", on = {
@@ -222,10 +245,10 @@ function R.dialog(box: any, c: any)
 		} }, nil, "Stop Run…")
 		label = "Done"
 		go = function(ui: PaneUI, key: string)
-			if d.workers == r.workers then
-				close(ui)
+			if d.workers == d.base then
+				close(ui) -- nothing changed here: never write back what another pane set
 			else
-				send(ui, key, "run-ctl", r.id, `{r.revision}\nworkers\n{d.workers}`, "runCtl")
+				send(ui, key, "run-ctl", d.run, `{d.rev}\n{d.owner or ""}\nworkers\n{d.workers}`, "runCtl")
 			end
 		end
 	else
@@ -271,8 +294,8 @@ function R.dialog(box: any, c: any)
 			send(ui, key, "run-start", d.id, json.encode({ kind = o.kind, workers = if epic then d.workers else nil, generator = d.gen, evaluator = d.eval }), "runStart")
 		end
 	end
-	if d.err then
-		kit.el(dl, "error", "div", { class = "rhi-error", role = "alert", text = d.err })
+	if stale or d.err then
+		kit.el(dl, "error", "div", { class = "rhi-error", role = "alert", text = stale or d.err })
 	end
 	local acts = kit.el(dl, "actions", "div", { class = "rhp-actions" })
 	kit.button(acts, "cancel", { class = "rhd-button", disabled = busy, on = {

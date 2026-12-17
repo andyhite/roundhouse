@@ -12,12 +12,17 @@
 //   run-only:    kite's loop running Runs alone (scheduling off): its two manual workers and no regular slot
 //   run-only-paused: the same, its Run paused at revision 3
 //   run-unowned: run-epic under a running loop whose status names no usable run (a string): owner null
+//   run-epic-3:  run-epic after another pane set 3 workers: revision 1
+//   run-epic-busy: run-epic refreshed with nothing material changed: a2's session busy too (2/2), same revision and owner
+//   run-replaced: w142's Run replaced by another, run2, at revision 0 under the same loop
+//   run-restarted: run-epic under a loop restarted since (another run, LOOP2)
 import { issuesKey } from "../../../../src/tower/issues.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
 import { kite2, NOW, rich } from "./project.fixtures.js";
 
 const MIN = 60_000;
 const LOOP = NOW - 40 * MIN; // the loop's run: its start, what `--owner` names in decimal
+const LOOP2 = NOW - 5 * MIN; // the same loop restarted
 const config = { effective: { model: { default: "@slow" }, route: { tiers: { light: "@smol", heavy: "@slow" } } } };
 const RUN = { id: "run1", kind: "epic", issue: "w142", models: { generator: "@slow", evaluator: null }, at: new Date(NOW - 20 * MIN).toISOString(),
 	plan: { integration: "epic", publish: "merge-request", autoMerge: false, root: true, branch: "feature/WEB-142-account-recovery" },
@@ -49,11 +54,17 @@ export function fixtures() {
 		"run-only": answer([kite({ continuous: false, pid: 4242, session: "kite", runs: [RUN] }, () => [manual("m1", "a1", "11"), manual("m2", "a2", "12")]), kite2]),
 		"run-only-paused": answer([kite({ continuous: false, pid: 4242, session: "kite", runs: [{ ...RUN, paused: true, revision: 3 }] }, () => []), kite2]),
 		"run-unowned": answer([kite({ run: "loop1", runs: [RUN] }), kite2]),
+		"run-epic-3": answer([kite({ runs: [{ ...RUN, workers: 3, revision: 1 }] }, (a) => [...a, manual("m1", "a1", "11")]), kite2]),
+		"run-epic-busy": answer([kite({ runs: [RUN] }, (a) => [...a, manual("m1", "a1", "11"), manual("m2", "a2", "12")]), kite2]),
+		"run-replaced": answer([kite({ runs: [{ ...RUN, id: "run2" }] }, (a) => [...a, manual("m1", "a1", "11")]), kite2]),
+		"run-restarted": answer([kite({ run: LOOP2, runs: [RUN] }, (a) => [...a, manual("m1", "a1", "11")]), kite2]),
 	};
 	// the fixtures say what these cases take for granted, or none of them is worth reading
 	const runs = (name) => JSON.parse(out[name]).shellIssues[issuesKey("/r/kite")].runs;
 	if (runs("run-offer").offers.w142?.kind !== "epic" || runs("run-epic").active[0]?.busy !== 1 || runs("run-approval").active[0]?.state !== "approval"
 		|| runs("run-children").active[0]?.requests.length !== 2 || runs("run-waiting").active[0]?.state !== "waiting"
-		|| runs("run-epic").owner !== String(LOOP) || runs("run-only").owner !== String(LOOP) || runs("run-unowned").owner !== null) throw new Error("run fixtures drifted");
+		|| runs("run-epic").owner !== String(LOOP) || runs("run-only").owner !== String(LOOP) || runs("run-unowned").owner !== null
+		|| runs("run-epic-3").active[0]?.revision !== 1 || runs("run-epic-busy").active[0]?.busy !== 2 || runs("run-epic-busy").active[0]?.revision !== 0
+		|| runs("run-replaced").active[0]?.id !== "run2" || runs("run-restarted").owner !== String(LOOP2)) throw new Error("run fixtures drifted");
 	return out;
 }
