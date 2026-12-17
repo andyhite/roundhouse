@@ -290,7 +290,7 @@ case("a sidebar row's actions are in the palette, with their keys, only while fo
 	local m = sidebar(w)
 	same(labels(m), {}, "focus outside the sidebar")
 	eq(m.press("t"), false, "t outside the sidebar")
-	local agent = rowKey(m, "a1 Proceed")
+	local agent = rowKey(m, "a1 looks")
 	m.focus(agent)
 	same(labels(m), { "Roundhouse: Show in the dashboard (d)", "Roundhouse: Show tab (t)" }, "an item with a tab")
 	m.choose("Show tab")

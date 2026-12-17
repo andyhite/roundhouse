@@ -1170,11 +1170,12 @@ test("a clashing generator and an over-budget evaluator get no claim, assign, wo
 	await fx.rounds("admit", 3); // ticks a minute apart on the loop's clock: g2 still clashes each time
 	const writes = (id) => fx.lines("kata.log").filter((l) => new RegExp(`(^|\\s)(claim|unassign) ${id}\\b|label (add|rm) ${id}\\b|meta set ${id} work\\.|comment ${id}\\b`).test(l));
 	expect(writes("g2")).toEqual([]);
-	// g3's only writes: the move to blocked (as roundhouse, back to review, needs-human, the reason) and the comment asking you
+	// g3's only writes: the move to blocked (as roundhouse, back to review, its typed cause, needs-human, the reason) and the comment asking you
 	expect(writes("g3")).toEqual([
 		expect.stringMatching(/^meta set g3 work\.status blocked --if-value review/),
 		expect.stringMatching(/^meta set g3 work\.status_by -- roundhouse/),
 		expect.stringMatching(/^meta set g3 work\.status_before -- review/),
+		"meta set g3 work.status_reason -- budget",
 		expect.stringMatching(/^meta set g3 work\.attention -- needs-human/),
 		expect.stringMatching(/^meta set g3 work\.attention_msg -- g3's sessions spent \$5\.00 of its \$2\.00 budget/),
 		expect.stringMatching(/^comment g3 -m roundhouse: g3's sessions spent \$5\.00 of its \$2\.00 budget/),

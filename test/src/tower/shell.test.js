@@ -216,12 +216,12 @@ test("shellFeed: a long feed stays within FEED_BYTES, dropping its oldest entrie
 	expect(v.rows[0].clock).toBeDefined();
 });
 
-test("shellNeeds: every project's Needs you rows in order with their project, each scope's filters, and what each item shows and acts on", () => {
+test("shellNeeds: every project's durable Needs you rows in order with their project, each scope's filters, and what each item shows and acts on; a live ask is no row", () => {
 	const n = JSON.parse(needFixtures().need).shellNeeds;
 	expect(n.rows.map((r) => [r.id, r.project, r.item.kind])).toEqual([
 		["ask /r/alpha#q1", "alpha", "question"], ["ask /r/alpha#p1", "alpha", "question"], ["ask /r/alpha#a1", "alpha", "proposal"], ["ask /r/alpha#s1", "alpha", "question"],
-		["run r7", "alpha", "agent asks"], ["run o5", "alpha", "alert"], ["run o6", "alpha", "blocked"], ["ask /r/beta#q1", "beta", "question"], ["ask /r/beta#h2", "beta", "question"]]);
-	expect(n.inbox.all.filters.map((f) => [f.id, f.count])).toEqual([["all", 9], ["questions", 6], ["proposals", 1], ["approvals", 1]]);
+		["run o5", "alpha", "alert"], ["run o6", "alpha", "blocked"], ["ask /r/beta#q1", "beta", "question"], ["ask /r/beta#h2", "beta", "question"]]);
+	expect(n.inbox.all.filters.map((f) => [f.id, f.count])).toEqual([["all", 8], ["questions", 5], ["proposals", 1]]);
 	expect(n.inbox["/r/beta"].filters[0].count).toBe(2);
 	expect(n.more).toBe(0);
 	const t = n.targets;
@@ -229,7 +229,7 @@ test("shellNeeds: every project's Needs you rows in order with their project, ea
 	expect(t["ask /r/alpha#a1"].proposal).toMatchObject({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), parts: [{ path: "AGENTS.md", adds: 1, dels: 1 }] });
 	expect(t["ask /r/alpha#a1"].proposal.parts[0].text).toContain("+new line");
 	expect(t["ask /r/alpha#s1"].plan).toBe("PROJ-1");
-	expect(t["run r7"]).toMatchObject({ pane: 32, input: { kind: "ask", run: "r7", ask: "call-1" }, asked: "Which config format?" });
+	expect(n.targets["run r7"]).toBeUndefined(); // its session's target (shellSessions) answers its live ask
 	expect(t["run o6"].clear.steps.length).toBeGreaterThan(0);
 	expect(t["ask /r/beta#q1"]).toMatchObject({ issue: "q1", unblock: 2 });
 	for (const r of n.rows) expect(Object.keys(r).filter((k) => k === "cells" || k === "menu")).toEqual([]);

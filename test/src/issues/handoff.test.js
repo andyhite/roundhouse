@@ -133,11 +133,16 @@ describe("handoffPlan branches", () => {
 		const moves = (role, verdict, status) => handoffPlan(role, "x1", { ...input, verdict }, env({ shown: shown(status) })).writes?.slice(3);
 		expect(moves("generator", undefined, "building")).toEqual([["meta", "set", "x1", "work.status", "review", "--if-value", "building"], ["meta", "set", "x1", "work.status_by", "--", "generator"]]);
 		expect(moves("generator", undefined, "review")).toEqual([]); // a retried handoff: already there
-		expect(moves("evaluator", "fail", "reviewing")).toEqual([["meta", "set", "x1", "work.status", "rejected", "--if-value", "reviewing"], ["meta", "set", "x1", "work.status_by", "--", "evaluator"]]);
+		expect(moves("evaluator", "fail", "reviewing")).toEqual([["meta", "set", "x1", "work.status", "rejected", "--if-value", "reviewing"], ["meta", "set", "x1", "work.status_by", "--", "evaluator"], ["meta", "set", "x1", "work.status_reason", "--", "review"]]);
+		// its cause, when it names one: a failed check or a branch that can't merge, not the work
+		expect(handoffPlan("evaluator", "x1", { ...input, verdict: "fail", cause: "conflict" }, env({ shown: shown("reviewing") })).writes.at(-1)).toEqual(["meta", "set", "x1", "work.status_reason", "--", "conflict"]);
+		expect(refused("evaluator", { verdict: "pass", cause: "conflict" }, { shown: shown("reviewing") })).toContain("cause conflict: only an evaluator's fail names a cause");
+		expect(refused("evaluator", { verdict: "fail", cause: "budget" }, { shown: shown("reviewing") })).toContain("cause budget");
+		expect(refused("generator", { cause: "review" }, { shown: shown("building") })).toContain("cause review");
 		expect(moves("evaluator", "pass", "reviewing")).toEqual([["meta", "set", "x1", "work.status", "approved", "--if-value", "reviewing"], ["meta", "set", "x1", "work.status_by", "--", "evaluator"]]);
 		expect(moves("evaluator", "pass", "approved")).toEqual([]);
 		expect(moves("generator", undefined, "blocked")).toEqual([["meta", "set", "x1", "work.status_before", "--", "review"]]);
-		expect(moves("evaluator", "fail", "blocked")).toEqual([["meta", "set", "x1", "work.status_before", "--", "rejected"]]);
+		expect(moves("evaluator", "fail", "blocked")).toEqual([["meta", "set", "x1", "work.status_before", "--", "rejected"], ["meta", "set", "x1", "work.status_reason", "--", "review"]]);
 		expect(refused("generator", {}, { shown: shown("ready") })).toContain("x1's work.status is ready, not building");
 		expect(refused("evaluator", {}, { shown: shown("building") })).toContain("x1's work.status is building, not reviewing");
 		expect(handoffPlan("evaluator", "x1", { ...input, verdict: "pass" }, env({ shown: { ...shown("review"), issue: { status: "closed", metadata: { "work.status": "review", "work.branch": "feat" } } } })).writes).toHaveLength(3); // closed: no status writes
@@ -145,9 +150,10 @@ describe("handoffPlan branches", () => {
 	test("a question blocks the issue, returning to where the handoff sends it", () => {
 		const question = { decision: "Which name?", options: [{ answer: "a", consequence: "short" }, { answer: "b", consequence: "long" }], recommended: "a", why: "shorter" };
 		const w = (role, verdict) => handoffPlan(role, "x1", { ...input, verdict, question }, env({ shown: shown(role === "generator" ? "building" : "reviewing") })).writes.slice(3);
-		expect(w("generator").map((x) => x.slice(0, 5))).toEqual([["meta", "set", "x1", "work.question", expect.any(String)], ["comment", "x1", "-m", expect.any(String)], ["meta", "set", "x1", "work.status", "blocked"], ["meta", "set", "x1", "work.status_by", "--"], ["meta", "set", "x1", "work.status_before", "--"]]);
-		expect(w("generator").at(-1)).toEqual(["meta", "set", "x1", "work.status_before", "--", "review"]);
-		expect(w("evaluator", "pass").at(-1)).toEqual(["meta", "set", "x1", "work.status_before", "--", "approved"]);
-		expect(w("evaluator", "fail").at(-1)).toEqual(["meta", "set", "x1", "work.status_before", "--", "rejected"]);
+		expect(w("generator").map((x) => x.slice(0, 5))).toEqual([["meta", "set", "x1", "work.question", expect.any(String)], ["comment", "x1", "-m", expect.any(String)], ["meta", "set", "x1", "work.status", "blocked"], ["meta", "set", "x1", "work.status_by", "--"], ["meta", "set", "x1", "work.status_before", "--"], ["meta", "set", "x1", "work.status_reason", "--"]]);
+		expect(w("generator").slice(-2)).toEqual([["meta", "set", "x1", "work.status_before", "--", "review"], ["meta", "set", "x1", "work.status_reason", "--", "question"]]);
+		expect(w("evaluator", "pass").slice(-2)).toEqual([["meta", "set", "x1", "work.status_before", "--", "approved"], ["meta", "set", "x1", "work.status_reason", "--", "question"]]);
+		// an evaluator's fail that asks: held for the question, returning to rejected with the review that sent it back
+		expect(w("evaluator", "fail").slice(-3)).toEqual([["meta", "set", "x1", "work.status_before", "--", "rejected"], ["meta", "set", "x1", "work.status_reason", "--", "question"], ["meta", "set", "x1", "work.status_before_reason", "--", "review"]]);
 	});
 });

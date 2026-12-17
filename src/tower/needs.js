@@ -1,21 +1,23 @@
-// The tower's Needs you: every condition waiting on you, each listed once (one issue in two clones of its kata project
-// too) and only while its source says it holds: issues waiting on your reply or approval, agents waiting for input,
-// sessions the loop's watch alerts about, blocked runs, and a project that can't be read. Its rows and their items, the
-// questions' targets and answer controls, each scope's inbox head and filters, and the dashboard's inbox (shellNeedsOf).
+// The tower's Needs you: every durable request waiting on you, each listed once (one issue in two clones of its kata
+// project too) and only while its source says it holds: issues waiting on your reply or approval (work.attention
+// needs-human or stuck, whatever their status), sessions the loop's watch finds stuck, blocked runs (a claim the loop
+// couldn't settle), and a project that can't be read. Never a live interaction: an agent's live ask, a tool waiting for
+// approval in its tab or a provider omp retries is its session's state (sessions.js), reached from its row and the
+// sidebar, not a request here; nor a dependency or a slot wait. Its rows and their items, the questions' targets and
+// answer controls, each scope's inbox head and filters, and the dashboard's inbox (shellNeedsOf).
 // Pure, on the facts src/tower/facts.js decides; towerView (src/tower/tower-view.js) composes it.
 import { patchSections } from "../publish/patch.js";
 import { homePath } from "../runtime/platform.js";
 import { ago } from "../runtime/time.js";
-import { ALERT_WHY, targetBase, WAITING_WHY } from "./facts.js";
+import { ALERT_WHY, targetBase } from "./facts.js";
 import { issueHistory } from "./sessions.js";
 
 // The kinds: each one's text and dot tone, its inbox entry's icon and tone, and the inbox filter that shows it.
-const NEED = { question: ["question", "pending", "help", "warning", "questions"], proposal: ["proposal", "pending", "file-code", "accent", "proposals"], asks: ["agent asks", "pending", "message", "warning", "questions"],
-	approval: ["approval", "pending", "shield-alert", "warning", "approvals"], waiting: ["waiting", "pending", "app-window", "warning", null],
-	alert: ["alert", "warning", "warn", "error", "approvals"], blocked: ["blocked", "error", "lock", "error", null], unknown: ["unknown", "muted", "slash-circle", "muted", null] };
-const INBOX_FILTERS = [["all", "All"], ["questions", "Questions"], ["proposals", "Proposals"], ["approvals", "Approvals"]];
+const NEED = { question: ["question", "pending", "help", "warning", "questions"], proposal: ["proposal", "pending", "file-code", "accent", "proposals"],
+	alert: ["alert", "warning", "warn", "error", null], blocked: ["blocked", "error", "lock", "error", null], unknown: ["unknown", "muted", "slash-circle", "muted", null] };
+const INBOX_FILTERS = [["all", "All"], ["questions", "Questions"], ["proposals", "Proposals"]];
 // The Needs you tile's breakdown: each kind's words for one and for more.
-const NEED_PLURAL = { question: ["question", "questions"], proposal: ["proposal", "proposals"], "agent asks": ["agent ask", "agent asks"], approval: ["approval", "approvals"], waiting: ["waiting", "waiting"], alert: ["alert", "alerts"], blocked: ["blocked run", "blocked runs"], unknown: ["unknown", "unknown"] };
+const NEED_PLURAL = { question: ["question", "questions"], proposal: ["proposal", "proposals"], alert: ["alert", "alerts"], blocked: ["blocked run", "blocked runs"], unknown: ["unknown", "unknown"] };
 const unknown = [{ t: "unknown", s: "muted" }];
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
@@ -29,10 +31,10 @@ export const inertMarkdown = (md) => md.replace(/\](\s*)([(:])/g, "]$1\\$2").rep
 // absent), item }, item its inbox entry: its kind and the filter that shows it (none: All only), icon, tone, label (the
 // issue's title, else its id, else the project), detail (project · issue · reason), value (its age), and the selected
 // item's head: issue (its id), meta (project · who · when) and author (who wrote what it shows), and body: what it shows
-// as markdown (an issue's question, what a waiting agent said; inertMarkdown: untrusted, so no link), else null.
+// as markdown (an issue's question; inertMarkdown: untrusted, so no link), else null.
 // counted: the rows but the disabled unknown ones, which say only that nothing is known: every count of what needs you
-// counts these. rows: all of them, by rank (questions, agents asking, alerts, blocked runs, then projects that can't be
-// read), a stable sort keeping each rank's order.
+// counts these. rows: all of them, by rank (questions and proposals, stuck sessions, blocked runs, then projects that
+// can't be read), a stable sort keeping each rank's order.
 export function needsList(now) {
 	const needed = new Map();
 	const add = (key, rank, id, [kind, dot, icon, tone, filter], dir, name, issue, reason, at, { disabled = null, meta = name, author = null, body = null } = {}) => {
@@ -47,15 +49,14 @@ export function needsList(now) {
 		rows: () => [...needed.values()].sort((a, b) => a.rank - b.rank).map(({ row }) => row), reasons: () => new Map([...needed.values()].map((n) => [n.row.id, n.reason])) };
 }
 
-// A repo's own Needs you (facts f, ctx { now, agents, asked, home, targets }, needs: needsList's): its unknown row (cant),
+// A repo's own Needs you (facts f, ctx { now, home, targets }, needs: needsList's): its unknown row (cant),
 // the issues waiting on you (row id "ask <dir>#<issue>", reason its question; one with a pending proposed change to the
 // guarded files, roundhouse waiting's `proposal`, is kind "proposal", reason its question else the files it proposes;
-// their targets in ctx.targets), then, with a fresh read, the agents waiting for input (kind "agent asks" for a live ask,
-// "approval" for a pending tool approval, "waiting" for the rest; alerts from the loop's watch: approval, stuck,
-// provider) and the blocked runs, on their session rows' ids. Returns how many issues wait on your reply.
+// their targets in ctx.targets), then, with a fresh read, the sessions the loop's watch finds stuck (kind "alert") and
+// the blocked runs, on their session rows' ids. Returns how many issues wait on your reply.
 export function repoNeeds(f, ctx, needs) {
 	const { repo, dir, name, s, unreadAll, cant, waiting } = f;
-	const { now, asked, home, targets } = ctx;
+	const { now, home, targets } = ctx;
 	if (cant) needs.add(`unknown ${dir}`, 4, `unknown ${dir}`, NEED.unknown, dir, name, null, cant, NaN, { disabled: "Nothing here can be answered until its next read succeeds." });
 	let questions = 0;
 	const replyable = []; // this project's question targets: each card's Unblock with agent, and Walk me through all N once there are two
@@ -86,12 +87,12 @@ export function repoNeeds(f, ctx, needs) {
 	}
 	for (const t of replyable) t.unblock = replyable.length;
 	if (!s || unreadAll) return questions;
-	// a session's alert from the loop's watch (approval, stuck, provider), its agent's question, a blocked run: while they hold
-	for (const r of f.active) if (f.needs(r)) {
+	// a session the loop's watch finds stuck and a blocked run, while they hold; a live ask, approval or provider retry is the
+	// session's own state, not a request
+	for (const r of f.active) if (r.alert === "stuck") {
 		const at = Date.parse(r.reported?.activity ?? ""), since = Number.isFinite(at) ? at : r.start;
-		const kind = f.inputs.get(r), [look, why] = r.alert ? [NEED.alert, ALERT_WHY[r.alert]] : kind === "ask" ? [NEED.asks, asked[r.tab] || "waiting for an answer"] : kind === "approval" ? [NEED.approval, ALERT_WHY.approval] : [NEED.waiting, WAITING_WHY];
-		needs.add(`run ${r.runId}`, r.alert ? 2 : 1, `run ${r.runId}`, look, dir, name, { id: r.id, title: r.title }, why, since,
-			{ meta: [name, r.role, ago(now, since) && `waiting ${ago(now, since, { bare: true })}`].filter(Boolean).join(" · "), author: [r.id, r.role].filter(Boolean).join(" "), body: !r.alert && kind === "ask" ? asked[r.tab] : null });
+		needs.add(`run ${r.runId}`, 2, `run ${r.runId}`, NEED.alert, dir, name, { id: r.id, title: r.title }, ALERT_WHY.stuck, since,
+			{ meta: [name, r.role, ago(now, since) && `waiting ${ago(now, since, { bare: true })}`].filter(Boolean).join(" · "), author: [r.id, r.role].filter(Boolean).join(" ") });
 	}
 	for (const r of s.pending) needs.add(`run ${r.runId}`, 3, `run ${r.runId}`, NEED.blocked, dir, name, { id: r.id, title: r.title }, r.reason ?? r.lockPending ?? r.state, r.start, { meta: [name, r.role].filter(Boolean).join(" · ") });
 	return questions;

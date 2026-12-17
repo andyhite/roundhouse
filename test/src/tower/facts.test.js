@@ -148,7 +148,7 @@ test("a waiting agent's input kind: ask only on a fresh read reporting an ask id
 		{ kind: "ask", run: "r1", ask: "call-1" }, { kind: "approval", run: "r2", ask: null }, { kind: "unknown", run: "r3", ask: null }, { kind: "unknown", run: "r4", ask: null }, { kind: "unknown", run: "r5", ask: null },
 	]);
 	expect([1, 2, 3, 4, 5].map((n) => t(n).asked)).toEqual(["Pick one", null, null, null, null]); // another kind's words are never offered as a question
-	expect(v.status[0].segments[2].text).toBe("5 need you: 1 question, 1 approval, 3 other");
+	expect(v.status[0].segments[2].text).toBe("none need you"); // five agents waiting live: Tern reports them, the loop asks nothing durable of you
 	expect(v.waiting).toEqual([1, 2, 3, 4, 5].map((n) => ({ pane: n, project: "alpha", issue: `a${n}`, role: "generator", title: `T${n}`, input: ["ask", "approval", "unknown", "unknown", "unknown"][n - 1], run: `r${n}`, ask: n === 1 ? "call-1" : null, dir: "/x/alpha", asked: n === 1 ? "Pick one" : "" })));
 	expect(v.carly.loops[0].needsYou.map((x) => [x.why, x.question])).toEqual([["asks a question", "Pick one"], ["wants approval", null], ["waiting in its tab", null], ["waiting in its tab", null], ["waiting in its tab", null]]);
 	// a stale or partial read of the same session is unknown whatever it last reported: the question may be gone

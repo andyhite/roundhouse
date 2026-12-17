@@ -10,6 +10,7 @@ import { patchDigest } from "../../../src/publish/patch.js";
 import { issuesKey } from "../../../src/tower/issues.js";
 import { inertMarkdown } from "../../../src/tower/needs.js";
 import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.js";
+import { issueHistory } from "../../../src/tower/sessions.js";
 import { towerView } from "../../../src/tower/tower-view.js";
 import { main as nextMain } from "../../../src/loop/next.js";
 import { alive, DEAD_PID, endLive, NOW, recentOf, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
@@ -160,7 +161,7 @@ test("each free slot is its own muted placeholder after the busy ones, on the pr
 	expect(rowsOf(section(4)).map((r) => r.id)).toEqual(["run r0", "run r1", "run r2", "run r3"]);
 });
 
-test("agents' live states show on their sessions' rows; one waiting for input needs you; the status line covers a running loop's repo and its worktrees", async () => {
+test("agents' live states show on their sessions' rows, never as Needs you requests; the status line covers a running loop's repo and its worktrees", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
@@ -173,14 +174,15 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	// a worktree outside the repo's folder, and no pane in it: the status line still covers it
 	a.r.worktree(join(r, "alpha-w1"), "w1");
 	const view = (agents, asked = {}) => tower("--agents", JSON.stringify(agents), "--asked", JSON.stringify(asked), a.dir, b.dir);
-	// r4's approval alert outranks its agent's state and counts once; r1 has no agent listed
+	// r4's approval alert outranks its agent's state; r1 has no agent listed. A live ask and a live approval are their
+	// sessions' states, reached on their rows: no durable request, so nothing counts as needing you
 	let v = await view({ 12: "working", 13: "waiting_input", 14: "waiting_input", 21: "idle" }, { 12: "stale", 13: "Pick one" });
-	expect(v.title).toBe("Roundhouse · 4/4 busy · 2 need you");
+	expect(v.title).toBe("Roundhouse · 4/4 busy");
 	expect(rowsOf(v).map((r) => [stateOf(r), r.agent.name, lineOf(r)])).toEqual([
 		["asks you", "ar3", "Pick one"], ["wants approval", "ar4", "wants approval for a tool in its tab"], ["running", "ar1", "Working…"], ["running", "ar2", "Working…"],
 	]);
 	const alphaTabs = v.shell.projects[0].tabs;
-	expect([alphaTabs.find((t) => t.id === "sessions").count, v.shell.projects[0].needs]).toEqual([4, 2]);
+	expect([alphaTabs.find((t) => t.id === "sessions").count, v.shell.projects[0].needs, v.sidebar.totals.needs]).toEqual([4, 0, 0]);
 	expect(rowsOf(v, 1).map((r) => [stateOf(r), r.cols.state?.tone])).toEqual([["idle", "muted"]]); // idle: nothing to act on
 	expect(rowsOf(v)[1].cols.state).toEqual({ text: "wants approval", tone: "warning" });
 	expect(v.sessions["13"]).toEqual({ project: "alpha", issue: "ar3", role: "generator", title: "Tr3" });
@@ -193,7 +195,7 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	const segments = [
 		{ text: "alpha 4/4 busy", icon: "repeat", command: "plugin.roundhouse.loops" },
 		{ text: "main ✓ ok", tone: "success" },
-		{ text: "2 need you: 1 question, 1 approval", tone: "warning" },
+		{ text: "none need you", tone: "muted" },
 		{ text: "updated just now", tone: "muted" },
 	];
 	expect(v.status).toEqual([{ dirs: expect.any(Array), segments }]); // beta runs no loop: nothing
@@ -202,11 +204,14 @@ test("agents' live states show on their sessions' rows; one waiting for input ne
 	expect(v.status[0].dirs.toSorted()).toEqual([a.dir, join(r, "alpha-w1"), ...unresolved(a.dir), ...unresolved(join(r, "alpha-w1"))].toSorted());
 	// a stopped loop's section still names its dirs: Open this pane's project finds it from a pane there
 	expect(v.sections[1].dirs).toContain(b.dir);
-	// the agent working again stops counting; exited or unknown falls back to the record's state
+	// the agent working again: no longer asking; exited or unknown falls back to the record's state
 	v = await view({ 13: "working", 14: "exited" }, { 13: "Pick one" });
 	expect(v.targets["run r3"].asked).toBe(null);
-	expect(v.title).toBe("Roundhouse · 4/4 busy · 1 needs you");
-	expect(v.status[0].segments[2]).toEqual({ text: "1 needs you: 1 approval", tone: "warning" });
+	expect(v.title).toBe("Roundhouse · 4/4 busy");
+	// a session the watch finds stuck is a durable request: it counts, on the status line too
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r4: "stuck" } });
+	v = await view({ 13: "working", 14: "working" });
+	expect([v.title, v.status[0].segments[2]]).toEqual(["Roundhouse · 4/4 busy · 1 needs you", { text: "1 needs you: 1 alert", tone: "warning" }]);
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	expect((await view({ 13: "garbage" })).status[0].segments[2]).toEqual({ text: "none need you", tone: "muted" });
 });
@@ -437,20 +442,25 @@ test("an active row shows its session's reported state and tool; one without a r
 		a.put(`runs/r${n}.json`, { runId: `r${n}`, id: `a${n}`, role: "generator", title, state: "running", start: now - (20 - n) * 60_000, stateFile });
 		if (reported !== undefined) a.put(`runs/r${n}.state.json`, reported);
 	};
-	run(1, "Tool", { state: "working", since: at(9), activity: at(4), tool: { name: "bash", command: "bun test\nmore", since: at(4) } });
+	// an older extension's state file kept a bash command's first line, here holding a synthetic token
+	run(1, "Tool", { state: "working", since: at(9), activity: at(4), tool: { name: "bash", command: "API_TOKEN=sk-synthetic0123456789abcdef bun test\nmore", since: at(4) } });
 	run(2, "Approval", { state: "waiting_approval", since: at(1), activity: at(1), tool: { name: "bash", command: "rm x", since: at(1) } });
 	run(3, "Idle", { state: "idle", since: at(0), activity: at(0), tool: null });
 	run(4, "Asking", { state: "waiting_input", since: at(2), activity: at(2), tool: { name: "ask", since: at(2) } });
 	run(5, "Unreported");
 	run(6, "Torn", "{ not json");
-	expect(rowsOf(await tower(a.dir)).map((r) => [r.agent.name, stateOf(r), r.cols.line])).toEqual([
-		["a1", "running", { tool: { name: "bash", intent: "bun test", age: 240_000 } }],
-		["a2", "running", { tool: { name: "bash", intent: "rm x", age: 60_000 } }],
+	const v = await tower(a.dir);
+	expect(rowsOf(v).map((r) => [r.agent.name, stateOf(r), r.cols.line])).toEqual([
+		["a1", "running", { tool: { name: "bash", age: 240_000 } }], // a reported tool by its name alone, never its command
+		["a2", "running", { tool: { name: "bash", age: 60_000 } }],
 		["a3", "running", { text: "Working…" }],
 		["a4", "running", { tool: { name: "ask", age: 120_000 } }],
 		["a5", "running", { text: "Working…" }],
 		["a6", "running", { text: "Working…" }],
 	]);
+	// the command reaches no part of the answer: not the rows, the sidebar, the details or the status line
+	expect(JSON.stringify(v)).not.toContain("sk-synthetic");
+	expect(JSON.stringify(v)).not.toContain("rm x");
 });
 
 test("a recent run record without end renders in the dock with an empty date", async () => {
@@ -496,7 +506,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	run("r1", "generator", "running", transcript("t1", [
-		call("c1", "bash", { command: "bun test test/x.test.js\nsecond line" }, 50),
+		call("c1", "bash", { command: "GH_TOKEN=ghp_synthetic0123456789abcdefghij bun test test/x.test.js\nsecond line" }, 50, "Running the x test"),
 		result("c1", "bash", 49, { isError: true, details: { exitCode: 101 } }),
 		call("c2", "verify", {}, 40, "Running the precheck"),
 		result("c2", "verify", 30, { isError: true, content: [{ type: "text", text: "the precheck failed\n 2 fail\n 10 pass" }] }),
@@ -520,7 +530,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 			recent: [
 				{ name: "read", target: "src/loop/core.js:1-50", ok: true, note: null, ms: 1000 },
 				{ name: "verify", target: "Running the precheck", ok: false, note: "2 failed", ms: 10_000 },
-				{ name: "bash", target: "bun test test/x.test.js", ok: false, note: "exit 101", ms: 1000 },
+				{ name: "bash", target: "Running the x test", ok: false, note: "exit 101", ms: 1000 },
 			],
 		});
 		expect(d("r4").tools).toEqual({ count: 0, current: null, recent: [] });
@@ -528,12 +538,14 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 		expect(rowsOf(v).filter((x) => "tool" in x.agent).map((x) => x.id)).toEqual(["run r1"]);
 		// the sheet's trace: the steps oldest first, a failed one an error with its note, the call in progress last
 		expect(d("r1").trace).toEqual([
-			{ id: "s0", icon: "terminal", title: "Ran", target: "bun test test/x.test.js", status: "error", took: 1000, detail: "exit 101" },
+			{ id: "s0", icon: "terminal", title: "Ran", target: "Running the x test", status: "error", took: 1000, detail: "exit 101" },
 			{ id: "s1", icon: "check", title: "Checked", target: "Running the precheck", status: "error", took: 10_000, detail: "2 failed" },
 			{ id: "s2", icon: "doc", title: "Read", target: "src/loop/core.js:1-50", status: "done", took: 1000 },
 			{ id: "now", icon: "pen", title: "Editing", target: "Patching core", status: "running", age: 10_000 },
 		]);
 		expect(d("r4").trace).toEqual([]);
+		// a step shows its intent, never its command: the command's token reaches no part of the answer
+		expect(JSON.stringify(v)).not.toContain("ghp_synthetic");
 		for (const id of ["r2", "r3", "r5", "r6"]) expect([id, "trace" in d(id)]).toEqual([id, false]);
 		// its lifecycle at the stage: the precheck active after the generator's work; an unknown stage guesses nothing
 		const life = (id) => d(id).lifecycle.map((s) => s.status).join(" ");
@@ -546,8 +558,8 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 });
 
 // Tern's agent node draws line 2 as the tool's name then its intent: a call with nothing to show but its name must leave the
-// intent out, or the row reads "wait wait".
-test("an agent row's tool carries an intent only when the call has a target or the reported tool a command", async () => {
+// intent out, or the row reads "wait wait". A command is never an intent.
+test("an agent row's tool carries an intent only when the call has one or a target; never a command", async () => {
 	const r = root(), now = NOW, a = await repo(r, "alpha");
 	const at = (s) => new Date(now - s * 1000).toISOString();
 	const call = (id, name, args) => JSON.stringify({ type: "message", timestamp: at(5), message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] } });
@@ -570,9 +582,9 @@ test("an agent row's tool carries an intent only when the call has a target or t
 	reported("r4", { name: "bash", command: "bun test\nmore", since: at(4) });
 	const v = await tower(a.dir), tool = (id) => rowsOf(v).find((x) => x.id === `run ${id}`).agent.tool;
 	expect(tool("r1")).toEqual({ name: "wait", age: 5000 });
-	expect(tool("r2")).toEqual({ name: "bash", intent: "bun test", age: 5000 });
+	expect(tool("r2")).toEqual({ name: "bash", age: 5000 });
 	expect(tool("r3")).toEqual({ name: "wait", age: 4000 });
-	expect(tool("r4")).toEqual({ name: "bash", intent: "bun test", age: 4000 });
+	expect(tool("r4")).toEqual({ name: "bash", age: 4000 });
 });
 
 // A kata issue as `kata list --json` gives it, in project p; a body to show it never reaches the answer.
@@ -592,3 +604,13 @@ const setUp = async (r, name, issues) => {
 	return p;
 };
 
+
+// History keeps each attempt's own cause: the retry that took a sent-back issue says what it revised, fixed or rebased;
+// a first attempt and an old record with no cause say nothing of one; a cost the log lacks is unknown, never 0.
+test("History: each attempt's role with the cause it worked on, and the known costs' sum naming the unknown ones", () => {
+	const at = (m) => new Date(NOW - m * 60_000).toISOString();
+	const rec = (role, cause, cost, start) => ({ role, ...(cause && { cause }), start: at(start), end: at(start - 5), omp: cost == null ? null : { cost }, handoff: null, status: "open", work: "review", exit: 0 });
+	const [, attempts] = issueHistory([rec("generator", null, 1, 60), rec("evaluator", null, null, 50), rec("generator", "review", 0.5, 40), rec("generator", "verification", 2, 30), rec("generator", "conflict", null, 20)], null, NOW, "/home");
+	expect(attempts.rows.slice(0, -1).map((r) => r[1].map((s) => s.t).join(""))).toEqual(["generator", "evaluator", "generator · Revising", "generator · Fixing", "generator · Rebasing"]);
+	expect(attempts.rows.at(-1)[5]).toEqual([{ t: "$3.50", s: "mono" }, { t: " + 2 unknown", s: "muted" }]);
+});

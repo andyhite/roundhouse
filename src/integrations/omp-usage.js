@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { ompSessionsDir } from "./omp.js";
 import { readJsonSafe } from "../runtime/files.js";
+import { redact } from "../status/diagnostic.js";
 import { readReported } from "../status/reported.js";
 
 function ompSidecar(rec) {
@@ -55,17 +56,19 @@ export function runUsage(rec, sessions) {
 // ponytail: reads the whole file each poll (only lines that mention a tool are parsed); an offset cache if transcripts get big.
 export const STEPS = 5;
 
+// A step's target: its intent, else the path, pattern or query it names, credentials redacted; never a command's text.
 const stepTarget = (a, intent) => {
-	const t = [a?.command, a?.path, a?.pattern, a?.query, intent].find((v) => typeof v === "string" && v.trim());
-	return t ? t.split("\n")[0].trim().slice(0, 120) : "";
+	const t = [intent, a?.path, a?.pattern, a?.query].find((v) => typeof v === "string" && v.trim());
+	return t ? redact(t.split("\n")[0].trim()).slice(0, 120) : "";
 };
 
+// A failed step's note: its exit code, the failure count it reports, else its first line of output, credentials redacted.
 const stepNote = (m) => {
 	const code = m.details?.exitCode;
 	if (Number.isInteger(code) && code) return `exit ${code}`;
 	const text = (Array.isArray(m.content) ? m.content : []).map((c) => c?.text ?? "").join("\n");
 	const n = /(\d+)\s+fail(?:ed|ures?)?\b/i.exec(text);
-	return n ? `${n[1]} failed` : text.split("\n").find((l) => l.trim())?.trim().slice(0, 60) ?? "failed";
+	return n ? `${n[1]} failed` : redact(text.split("\n").find((l) => l.trim())?.trim() ?? "").slice(0, 60) || "failed";
 };
 
 export function ompSteps(rec, sessions = ompSessionsDir()) {

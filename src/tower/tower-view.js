@@ -15,7 +15,7 @@ import { feedOf, landedByHour, landedCharts, shellFeedOf } from "./feed.js";
 import { issuesKey, issueView, shellIssuesOf } from "./issues.js";
 import { inboxAnswer, inboxOf, needKinds, needsList, repoNeeds, shellNeedsOf } from "./needs.js";
 import { labelsOf, overviewOf, sectionOf, shellButton, shellOf } from "./overview.js";
-import { dockOf, sessionsOf, shellSessionsOf } from "./sessions.js";
+import { dockOf, inReview, mergingOf, sessionsOf, shellSessionsOf } from "./sessions.js";
 import { sidebarOf } from "./sidebar.js";
 import { alertsOf, blockStatusOf, carlyContext, carlyLoopOf, findOf, noticesOf, statusLineOf, toastOf, waitingOf } from "./window.js";
 
@@ -57,9 +57,14 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		questions += repoNeeds(f, ctx, needs);
 		const sess = f.s ? sessionsOf(f, ctx) : null;
 		const section = sectionOf(f, sess, ctx);
-		return { f, section, sess, issueView: issueView(f.dir, repo.issues ?? null, repo.issuesError ?? null, evidenceOf(repo, home), repo.board ?? BOARD, now),
-			fed: feedOf(f, now), alerts: alertsOf(f, agents), notices: f.s ? noticesOf(f, section.controls) : [], landed: Array.isArray(f.s?.landings) ? landedByHour(f.s.landings, now) : null };
+		return { f, section, sess, fed: feedOf(f, now), alerts: alertsOf(f, agents), notices: f.s ? noticesOf(f, section.controls) : [], landed: Array.isArray(f.s?.landings) ? landedByHour(f.s.landings, now) : null };
 	});
+	// the issues a loop's session or blocked run holds, across the whole reads: a claim none of them explains reads interrupted
+	// on a repo whose own read is whole (another clone of its kata project may hold it, so every whole read counts)
+	const whole = (f) => f.fresh && !f.partial;
+	const live = new Set(parts.filter(({ f }) => whole(f)).flatMap(({ f }) => [...f.s.active, ...f.s.pending].map((r) => r.id)));
+	for (const p of parts) p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
+		{ live: whole(p.f) ? live : null, approving: new Set(p.f.s ? mergingOf(p.f.s).filter(inReview).map((m) => m.id) : []) });
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
 	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));
 	const own = (list, dir) => list.filter((r) => r.dir === dir);
@@ -92,7 +97,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const panes = Object.assign({}, ...parts.map((p) => p.sess?.panes ?? {}));
 	return { title, head, all, sections, targets, ids, notices, toast: shown.toast, seen: shown.seen,
 		sessions: Object.fromEntries(Object.entries(panes).map(([pane, { wait, ...s }]) => [pane, s])), waiting: waitingOf(panes, agents, asked),
-		status: parts.map((p) => (p.f.s ? statusLineOf(p.f) : null)).filter(Boolean),
+		status: parts.map((p) => { const mine = counted.filter((n) => n.row.dir === p.f.dir); return p.f.s ? statusLineOf(p.f, { count: mine.length, kinds: needKinds(mine) }) : null; }).filter(Boolean),
 		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly), loops: carly },
 		find: findOf(parts.map(({ f, section, issueView: v }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
 		places: sections.filter((s) => s.listed).map((s) => ({ dir: s.dir, name: label(s.dir), path: s.path, dirs: (s.dirs ?? []).filter((d) => d !== s.dir) })),

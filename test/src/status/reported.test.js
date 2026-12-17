@@ -31,11 +31,11 @@ describe("the block's small texts", () => {
 		expect(retryLabel({ model: "stub/m1", error: "x".repeat(200) })).toBe(`stub/m1 (${"x".repeat(120)})`);
 		expect([retryLabel({ model: "stub/m1" }), retryLabel({ error: "down" }), retryLabel(null)]).toEqual(["stub/m1", "its model (down)", "its model"]);
 	});
-	test("reportedText: approval, an answer, retrying with its model and minutes, a running tool's first line and minutes, else the state", () => {
+	test("reportedText: approval, an answer, retrying with its model and minutes, a running tool's name (never its command) and minutes, else the state", () => {
 		expect(reportedText({ state: "waiting_approval", tool: { name: "bash", since: at(9) } }, now)).toBe("waiting for approval");
 		expect(reportedText({ state: "waiting_input" }, now)).toBe("waiting for an answer");
 		expect(reportedText({ state: "retrying", since: at(3), retry: { model: "stub/m1", error: "503" } }, now)).toBe("retrying stub/m1 (503) · 3 min");
-		expect(reportedText({ state: "working", tool: { name: "bash", command: "  bun test\n--watch", since: at(4) } }, now)).toBe("running bun test · 4 min");
+		expect(reportedText({ state: "working", tool: { name: "bash", command: "  GH_TOKEN=ghp_synthetic0123456789abcdefghij bun test\n--watch", since: at(4) } }, now)).toBe("running bash · 4 min");
 		expect(reportedText({ state: "working", tool: { name: "read", since: at(61) } }, now)).toBe("running read · 61 min");
 		expect(reportedText({ state: "working", tool: { name: "read", since: new Date(now + 60_000).toISOString() } }, now)).toBe("running read · 0 min"); // a clock ahead is never negative
 		expect(reportedText({ state: "idle" }, now)).toBe("idle");

@@ -40,7 +40,7 @@ local drafts: { [string]: any } = {} -- by row id: { text, ask (a waiting agent'
 local confirms: { [string]: any } = {} -- by row id: an open Approve or Reject strip: { op, digest }
 local notes: { [string]: string } = {} -- by row id: why a strip closed by itself, until the next press there
 local sending: { [string]: number } = {} -- by row id: the model rev a request was sent on, until a newer model says
-local FILTERS = { "all", "questions", "proposals", "approvals" }
+local FILTERS = { "all", "questions", "proposals" }
 local SHARE_MIN, SHARE_MAX, SHARE_STEP = 2500, 7000, 500 -- the list's share of the split, in basis points
 
 local function trim(s: string): string

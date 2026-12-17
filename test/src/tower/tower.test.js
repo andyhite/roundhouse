@@ -181,7 +181,7 @@ test("--agents or --asked JSON that isn't an object is ignored: the block draws 
 	a.put("runs/r1.json", { runId: "r1", id: "g1", role: "generator", title: "Issue one", state: "running", start: NOW, tab: "0" });
 	const waiting = JSON.stringify({ 0: "waiting_input" });
 	const plain = await tower(a.dir), asking = await tower("--agents", waiting, a.dir);
-	expect([plain.shellNeeds.rows.map((row) => row.id), asking.shellNeeds.rows.map((row) => row.id)]).toEqual([[], ["run r1"]]); // an object still counts
+	expect([plain.targets["run r1"].input, asking.targets["run r1"].input]).toEqual([null, { kind: "unknown", run: "r1", ask: null }]); // an object still counts
 	for (const bad of ['"x"', "[1]", '["waiting_input"]', '"waiting_input"', "42", "null", "{"]) {
 		expect([bad, await tower("--agents", bad, a.dir)]).toEqual([bad, plain]);
 		expect([bad, await tower("--agents", waiting, "--asked", bad, a.dir)]).toEqual([bad, asking]);

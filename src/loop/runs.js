@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { presetRoles, readOmpModels, resolveModel, selectorRole } from "../config/models.js";
 import { ompSessionsDir } from "../integrations/omp.js";
 import { snapshot } from "../issues/handoff.js";
-import { issueStatus, moveStatus, releasedStatus } from "../issues/status.js";
+import { causeOf, issueStatus, moveStatus, releasedStatus } from "../issues/status.js";
 import { kataProject } from "../projects/setup.js";
 import { atomicWrite } from "../runtime/files.js";
 import { retry } from "../runtime/retry.js";
@@ -214,6 +214,8 @@ export function makeRuns({ config, env, platform, tool, root, wtDir, ternSession
 		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
 		// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
 		const project = kataProject(root), sentBack = role === "generator" && shown.issue.metadata?.["work.status_before"] === "rejected";
+		// the attempt's cause, kept on its record and log line (History): why it was sent back, as the issue carries it
+		if (sentBack) rec.cause = causeOf(shown).returned;
 		// The run's omp session id, fresh for every launch and on the record before omp can run (rec.ompSession): status and
 		// log.jsonl name it before (or without) the sidecar, and only a sidecar with this id counts (ompUsage in src/integrations/omp-usage.js). A Tern
 		// restart keeps omp's arguments, and omp refuses --session-id beside --restore: the plugin's reopen filter

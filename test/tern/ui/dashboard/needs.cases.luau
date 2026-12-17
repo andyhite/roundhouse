@@ -141,8 +141,8 @@ end
 
 case("Needs you lists every project's items under its name, with the filters and their counts; nothing runs", function(w)
 	local m = scene(w, "need")
-	has(textOf(m.node(ALL .. "/head")), "9 items · oldest 11m All 9 Questions 6 Proposals 1 Approvals 1", "its count line and filters")
-	same(rows(m), { part(Q1), part(P1), part(A1), part(S1), part(R7), part(O5), part(O6), part(BQ1), part(BH2) }, "every item, in towerView's order")
+	has(textOf(m.node(ALL .. "/head")), "8 items · oldest 11m All 8 Questions 5 Proposals 1", "its count line and filters")
+	same(rows(m), { part(Q1), part(P1), part(A1), part(S1), part(O5), part(O6), part(BQ1), part(BH2) }, "every durable item, in towerView's order: r7's live ask is its session's state, not a row")
 	has(textOf(m.node(`{ALL}/body/list/g {part(ALPHA)}/name`)), "alpha", "alpha's heading")
 	has(textOf(m.node(`{ALL}/body/list/g {part(BETA)}/name`)), "beta", "beta's")
 	has(textOf(m.node(row(Q1))), "question Name the command q1 6m", "its kind, title, id and age")
@@ -158,12 +158,10 @@ case("the filter shows its kind alone; a project's tab shows its own items, coun
 	local m = scene(w, "need")
 	m.click(ALL .. "/head/filter/proposals")
 	same(rows(m), { part(A1) }, "Proposals")
-	m.click(ALL .. "/head/filter/approvals")
-	same(rows(m), { part(O5) }, "Approvals: the alert")
 	m.click(ALL .. "/head/filter/questions")
-	eq(#rows(m), 6, "Questions: questions and the agent asking")
+	eq(#rows(m), 5, "Questions: the questions alone")
 	m.click(ALL .. "/head/filter/all")
-	eq(#rows(m), 9, "All")
+	eq(#rows(m), 8, "All")
 	m.click("shell/body/rail/" .. part(BETA))
 	m.click("shell/body/page/tabs/needs")
 	has(textOf(m.node(TAB .. "/head")), "2 items · oldest 5m All 2 Questions 2 Proposals 0", "beta's own count")
@@ -249,26 +247,6 @@ case("a draft stays through new answers and is never written back over what's be
 	settle(w)
 end)
 
-case("a waiting agent's answer is bound to the question it was typed on: another one disables Reply and the host refuses the old one", function(w)
-	local m, b = scene(w, "need")
-	m.click(row(R7))
-	local it = item()
-	has(textOf(m.node(it .. "/asked")), "Which config format?", "what it asks")
-	m.type(it .. "/answer/field", "TOML")
-	answer(w, "need-asks")
-	has(textOf(m.node(it .. "/asked")), "Which shell?", "it asks something else now")
-	eq(m.node(it .. "/answer/buttons/reply").attrs.disabled, "true", "Reply off")
-	has(textOf(m.node(it .. "/answer/off")), "Its agent asks something else now", "saying why")
-	need(b, { op = "reply", id = R7, text = "TOML", ask = "call-1" })
-	eq(#tool(w, "answer"), 0, "the old question's answer goes nowhere")
-	eq(w.toasts[#w.toasts].text, "Its agent isn't asking that question now: nothing was sent", "said")
-	m.type(it .. "/answer/field", "")
-	m.type(it .. "/answer/field", "zsh")
-	m.click(it .. "/answer/buttons/reply")
-	same(args(tool(w, "answer")[1]), { "answer", "r7", "--ask", "call-2", "-m", "zsh" }, "bound to call-2")
-	settle(w)
-end)
-
 -- ---- proposals
 
 case("a proposal: its facts, a card per file with its diff a line each; Approve asks in place, Cancel and Esc send nothing, Approve runs the patch shown", function(w)
@@ -342,14 +320,14 @@ end)
 
 -- ---- holds, alerts, plan and agents
 
-case("holds and alerts: a blocked run's steps, an approval answered in its tab; Plan, Unblock and Walk me through all run", function(w)
+case("holds and alerts: a blocked run's steps, a stuck session's alert pointing at its tab; Plan, Unblock and Walk me through all run", function(w)
 	local m, b = scene(w, "need")
 	m.click(row(O6))
 	has(textOf(m.node(item() .. "/clear")), "blocked: claim intent left by a crashed loop", "why it's held")
 	yes(#m.node(item() .. "/clear/steps").children > 1, "the steps that clear it")
 	eq(m.node(item() .. "/answer"), nil, "nothing to answer")
 	m.click(row(O5))
-	has(textOf(m.node(item() .. "/alert")), "o5 wants approval for a tool in its tab", "the alert")
+	has(textOf(m.node(item() .. "/alert")), "o5 looks stuck: no activity from its agent for a while", "the alert")
 	has(textOf(m.node(item() .. "/note")), "in its tab", "where to answer it")
 	yes(m.node(item() .. "/acts/show-tab"), "Show tab")
 	m.click(row(S1))
@@ -382,7 +360,7 @@ case("Show tab, Evidence and Open issue run here, each in its own project: one i
 		end
 		return nil
 	end)
-	table.insert(w.panes, 32) -- r7's agent tab
+	table.insert(w.panes, 31) -- o5's agent tab
 	local m = scene(w, "need")
 	m.click(row(P1))
 	m.click(item() .. "/acts/evidence")
@@ -397,9 +375,9 @@ case("Show tab, Evidence and Open issue run here, each in its own project: one i
 	local ui = w.callsWith("ui")[1]
 	same({ ui.argv[5], ui.argv[6], ui.cwd }, { "ui", "q1", BETA }, "beta's q1, in beta")
 	same(opens(w), { "roundhouse://browse/http://127.0.0.1:7777//r/beta/q1" }, "its web UI opened beside")
-	m.click(row(R7))
+	m.click(row(O5))
 	m.click(item() .. "/acts/show-tab")
-	same(opens(w)[2], "roundhouse://focus/32", "its session's tab")
+	same(opens(w)[2], "roundhouse://focus/31", "its session's tab")
 	eq(#tool(w, "reply") + #tool(w, "answer"), 0, "no answer run for these")
 end)
 
@@ -521,16 +499,6 @@ case("a reply runs roundhouse reply in its own project: busy in the work while i
 	has(work(b).needs[BQ1].error, "kata: locked", "a failure says why")
 end)
 
-case("a waiting agent's answer goes through roundhouse answer for the question it names; another is refused", function(w)
-	local _, b = scene(w, "need")
-	need(b, { op = "reply", id = R7, text = "zsh", ask = "call-9" })
-	eq(#tool(w, "answer"), 0, "not the question it asks")
-	eq(w.toasts[#w.toasts].text, "Its agent isn't asking that question now: nothing was sent", "said")
-	need(b, { op = "reply", id = R7, text = "TOML", ask = "call-1" })
-	same(args(tool(w, "answer")[1]), { "answer", "r7", "--ask", "call-1", "-m", "TOML" }, "the block's command")
-	settle(w)
-end)
-
 case("Approve and Reject run roundhouse approve with the patch shown; a replaced patch, a blank reason or no proposal runs nothing", function(w)
 	local _, b = scene(w, "need")
 	local digest = decode(FIXTURES.need).shellNeeds.targets[A1].proposal.digest
@@ -604,14 +572,15 @@ local function hostScene(w: any, fixture: string): (any, any)
 	return b, watcher
 end
 
-case("Needs you lists the answer's question and waiting agent, each with what it asks", function(w)
+case("Needs you lists the answer's question; a waiting agent's live ask is its session's state, not a row", function(w)
 	local b = hostScene(w, "running")
 	lacks(b.mount.text(), "Red or blue?", "the Overview")
 	b.event({ ev = "action", act = "item", value = "ask /r/alpha#q1" })
 	local main = b.mount.text()
-	for _, t in { "Which colour?", "Red or blue?", "Fix the widget", "Proceed?" } do
+	for _, t in { "Which colour?", "Red or blue?" } do
 		has(main, t, "the Needs you inbox")
 	end
+	lacks(main, "Proceed?", "the live ask isn't a need")
 end)
 end
 
@@ -729,9 +698,9 @@ case("a Needs you row's menu offers its item's actions as the item draws them, a
 	m.event(needRow(S1), "contextmenu")
 	same(labels(m.menus[needRow(S1)]), { "Open issue", "Plan with agent" }, "a plan")
 	m.pick(needRow(S1), "")
-	m.event(needRow(R7), "contextmenu")
-	same(labels(m.menus[needRow(R7)]), { "Show tab", "Open issue" }, "a waiting agent with a tab")
-	m.pick(needRow(R7), "")
+	m.event(needRow(O5), "contextmenu")
+	same(labels(m.menus[needRow(O5)]), { "Show tab", "Open issue" }, "a stuck session with a tab")
+	m.pick(needRow(O5), "")
 	m.event(needRow(A1), "contextmenu")
 	same(labels(m.menus[needRow(A1)]), { "Open issue", "Reject…", "Approve…" }, "a proposal")
 	yes(m.menus[needRow(A1)].rows[2].disabled, "Reject waits for a reason, as its button does")
@@ -740,7 +709,7 @@ case("a Needs you row's menu offers its item's actions as the item draws them, a
 end)
 
 case("a Needs you row's choices send what its buttons send; Approve… and Reject… only open the in-place strip", function(w)
-	table.insert(w.panes, 32) -- r7's agent tab
+	table.insert(w.panes, 31) -- o5's agent tab
 	local m = needScene(w)
 	m.event(needRow(P1), "contextmenu")
 	m.pick(needRow(P1), "unblock")
@@ -751,9 +720,9 @@ case("a Needs you row's choices send what its buttons send; Approve… and Rejec
 	same({ table.unpack(tool(w, "unblock")[1].argv, 3) }, { "unblock", "p1" }, "Unblock ran")
 	same({ table.unpack(tool(w, "unblock")[2].argv, 3) }, { "unblock", "--all" }, "Walk me through all ran")
 	same({ table.unpack(tool(w, "plan")[1].argv, 3) }, { "plan", "s1" }, "Plan ran")
-	m.event(needRow(R7), "contextmenu")
-	m.pick(needRow(R7), "show-tab")
-	same(opens(w), { "roundhouse://focus/32" }, "Show tab: its session's tab")
+	m.event(needRow(O5), "contextmenu")
+	m.pick(needRow(O5), "show-tab")
+	same(opens(w), { "roundhouse://focus/31" }, "Show tab: its session's tab")
 	m.event(needRow(A1), "contextmenu")
 	m.pick(needRow(A1), "approve")
 	local it = ALL .. "/body/item/need"

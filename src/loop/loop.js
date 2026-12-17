@@ -266,10 +266,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const kataDo = (args, who) => must(["kata", ...args], as(who));
 	// A hold the loop puts on an issue (a budget or a limit reached, a run it can't finish cleanly, a branch no evaluator may
 	// see): blocked, work.attention needs-human with the reason, message as a comment; back to before when it's answered
-	// (else where it is, its claim released). Read first, so the move is conditional on the status it holds; one lost race is read again.
-	const escalate = async (id, message, { before = null } = {}) => {
+	// (else where it is, its claim released). cause: the hold's typed cause (CAUSES.blocked in src/issues/status.js), when one fits.
+	// Read first, so the move is conditional on the status it holds; one lost race is read again.
+	const escalate = async (id, message, { before = null, cause = null } = {}) => {
 		for (let tries = 0; ; tries++) {
-			try { return await moveStatus(kataDo, id, await showIssue(id), undefined, "blocked", { comment: message, as: "roundhouse", attention: "needs-human", reason: holdReason(message), before }); } catch (e) { if (!e.lost || tries) throw e; }
+			try { return await moveStatus(kataDo, id, await showIssue(id), undefined, "blocked", { comment: message, as: "roundhouse", attention: "needs-human", reason: holdReason(message), before, cause }); } catch (e) { if (!e.lost || tries) throw e; }
 		}
 	};
 

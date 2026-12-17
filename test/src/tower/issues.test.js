@@ -67,7 +67,12 @@ test("a stopped, set-up project's issues come as a tree with each open one's pla
 	const row = (id) => rows.find((i) => i.id === id);
 	expect(row("blk").blockedBy).toEqual(["bby"]);
 	expect(row("par").children).toEqual({ open: 1, closed: 1 });
-	expect(row("kid2").closed).toEqual({ at: new Date(NOW - DAY / 4).toISOString(), reason: "done" });
+	expect(row("kid2").closed).toEqual({ at: new Date(NOW - DAY / 4).toISOString(), reason: "done", label: "Done", delivered: true });
+	// the ticket status apart from attention: a held one is Blocked and waits on you; a ready one behind an open blocked-by
+	// issue is Blocked by that relationship alone and waits on no one; its ancestors in order
+	expect(row("gk")).toMatchObject({ ticket: "blocked", activity: null, path: ["par", "kid1"] });
+	expect(row("blk")).toMatchObject({ ticket: "blocked", attention: null, path: [] });
+	expect([row("bby").ticket, row("par").ticket]).toEqual(["todo", "todo"]);
 	expect(row("gk")).toMatchObject({ parent: "kid1", status: "blocked", attention: { state: "needs-human", message: "which name?" } });
 	expect(row("par").attention).toBeNull();
 	expect(rows.some((i) => "body" in i || "comments" in i)).toBe(false);
@@ -173,7 +178,7 @@ test("an open issue whose parent closed past doneDays sits at depth 1 under that
 	expect(issueTree([child], [par], queue, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["par", 0], ["kid", 1]]);
 	// the view: muted closed context rows with their reason; no card, not counted among the open
 	const v = issueView("/r", rows, null, () => null, BOARD, NOW);
-	expect(v.rows.map((r) => [r.issue, r.context ?? false, r.note ?? null])).toEqual([["gp", true, "closed: done"], ["par", true, "closed: done"], ["kid", false, null]]);
+	expect(v.rows.map((r) => [r.issue, r.context ?? false, r.note ?? null])).toEqual([["gp", true, "Done"], ["par", true, "Done"], ["kid", false, null]]);
 	expect(v.board.flatMap((c) => c.cards.map((k) => v.rows[k.at - 1].issue))).toEqual(["kid"]);
 	// a context row with no issue left under it isn't drawn
 	expect(issueTree([], [par], queue, NOW, 3, [gp])).toEqual([]);
@@ -183,4 +188,32 @@ test("an issue whose parent is in another project stays at depth 0, and that par
 	const child = { short_id: "kid", qualified_id: "p#kid", title: "kid", status: "open", labels: [], parent: { short_id: "far", project: "other", qualified_id: "other#far", status: "closed" } };
 	expect(missingParents([child], [], NOW, 3)).toEqual([]);
 	expect(issueTree([child], [], { ready: [], notReady: [] }, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["kid", 0]]);
+});
+
+// The issue rows carry the one derivation (src/issues/status.js) with what only the loop's read knows: a claim no session
+// or blocked run explains is interrupted, a pull request waiting on a person is an approval wait, and a read that isn't
+// whole knows neither. Closed rows say how they closed; a parent's count is resolved children, not shipped ones.
+test("issue rows: ticket, activity with the loop's live state, closure and ancestors; a stale read invents no interruption", () => {
+	const now = NOW, q = { ready: [], notReady: [] };
+	const k = (id, m, more = {}) => kataIssue(id, { metadata: { "intake.done": "done", ...m }, ...more });
+	const open = [
+		k("ep", { "work.status": "ready" }, { kids: [3, 6] }),
+		k("held", { "work.status": "building", "work.status_before": "ready" }, { owner: "generator", parent: "ep" }),
+		k("runs", { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" }, { owner: "generator", parent: "ep" }),
+		k("pr", { "work.status": "approved" }, { parent: "runs" }),
+	];
+	const closed = [["done1", "done"], ["nope", "wontfix"], ["dup", "duplicate"], ["old", null]].map(([id, reason]) => kataIssue(id, { closedAgo: 60_000, parent: "ep", closed_reason: reason }));
+	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "runs", role: "generator", title: "runs", state: "running", start: now }],
+		merging: [{ id: "pr", title: "pr", pr: { number: 7 }, state: "waiting for review" }] };
+	const view = (over) => towerView([{ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], status, issues: issueTree(open, closed, q, now, 3), ...over }], now, {}, {});
+	const rows = (v) => Object.fromEntries(v.shellIssues[issuesKey("/r/alpha")].rows.map((r) => [r.issue, r]));
+	const r = rows(view());
+	expect(["ep", "held", "runs", "pr"].map((id) => [id, r[id].ticket, r[id].activity?.label ?? null, r[id].badge?.text])).toEqual([
+		["ep", "todo", null, "To do"], ["held", "in-progress", "Interrupted", "Interrupted"], ["runs", "in-progress", "Fixing", "Fixing"], ["pr", "in-progress", "Awaiting approval", "Awaiting approval"]]);
+	expect(r.pr.path).toEqual(["ep", "runs"]);
+	expect(["done1", "nope", "dup", "old"].map((id) => [id, r[id].note, r[id].badge.text])).toEqual([["done1", "Done", "Closed"], ["nope", "Won't fix", "Closed"], ["dup", "Duplicate", "Closed"], ["old", "closed", "Closed"]]);
+	expect(r.ep.children).toBe("3/6"); // resolved, whichever way: the closure notes tell what shipped
+	// the same issues on a stale read: whether a session holds held isn't known, so it reads as kata says
+	const stale = rows(view({ status: null, last: { at: now - 60_000, status }, error: "status timed out" }));
+	expect([stale.held.activity.label, stale.runs.activity.label]).toEqual(["Implementing", "Fixing"]);
 });

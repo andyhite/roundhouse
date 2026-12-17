@@ -97,13 +97,13 @@ case("the block mounts its dashboard in the pane's body with the Overview: tiles
 	local text = m.text()
 	has(text, "2 projects · 1 loop running", "the head's meta")
 	has(text, "updated just now", "its freshness")
-	for _, t in { "Busy 2/2", "Needs you 2 1 question · 1 agent ask", "Main all ok", "Spent today" } do
+	for _, t in { "Busy 2/2", "Needs you 1 1 question", "Main all ok", "Spent today" } do
 		has(text, t, "a tile")
 	end
-	has(textOf(m.node(find(m, "alpha", "rhd-card"))), "alpha running 1 needs you Slots 2/2 busy Main ok Queue 0 Waiting 1 for input Pause Stop… Slots… asks you a1 Parse the config generator working a2 Check the parser generator", "alpha's card")
+	has(textOf(m.node(find(m, "alpha", "rhd-card"))), "alpha running Slots 2/2 busy Main ok Queue 0 Waiting 1 for input Pause Stop… Slots… asks you a1 Parse the config generator working a2 Check the parser generator", "alpha's card")
 	has(textOf(m.node(find(m, "beta", "rhd-card"))), "beta stopped 1 needs you", "beta's card, folded: no loop and no session")
-	same(rail(m), { "Overview *", "Needs you 2", "alpha 1 2/2 · running", "beta 1 0/? · stopped", "Add project", "Settings" }, "the rail, the Overview current, Add project and Settings last")
-	eq(textOf(m.node("shell/dock")), "1 loop running · 2/2 busy 2 need you spend unknown updated just now ?", "the dock, ending in the Keys button")
+	same(rail(m), { "Overview *", "Needs you 1", "alpha 2/2 · running", "beta 1 0/? · stopped", "Add project", "Settings" }, "the rail, the Overview current, Add project and Settings last")
+	eq(textOf(m.node("shell/dock")), "1 loop running · 2/2 busy 1 needs you spend unknown updated just now ?", "the dock, ending in the Keys button")
 	eq(m.focused, "shell/body/rail/overview", "focus on the selected entry")
 	lacks(text, "not updated", "live")
 	eq(m.node("shell/body").split.bp, 2400, "the rail's share")
@@ -230,11 +230,11 @@ case("the rail opens Needs you and a project's page, whose tabs switch; each mov
 	end
 	same(navOf(), { entry = "needs", tab = "sessions", rail = 2400 }, "kept")
 	m.click("shell/body/rail/%2Fr%2Falpha")
-	same(rail(m)[3], "alpha 1 2/2 · running *", "alpha current")
+	same(rail(m)[3], "alpha 2/2 · running *", "alpha current")
 	has(m.text(), "alpha running /r/alpha Pause Stop… Slots… Move up Move down Settings Remove… Slots 2 / 2 2 generators", "its head, controls, management and tiles")
 	eq(m.node("shell/body/page/tabs/sessions").attrs["aria-selected"], "true", "Sessions first")
 	m.click("shell/body/page/tabs/needs")
-	has(textOf(m.node("shell/body/page/tab")), "alpha", "its own Needs you inbox")
+	has(textOf(m.node("shell/body/page/tab")), "Nothing needs you", "its own Needs you inbox: a live ask is the session's state, not a need")
 	lacks(textOf(m.node("shell/body/page/tab")), "q1", "not beta's")
 	m.click("shell/body/page/tabs/issues")
 	same(navOf(), { entry = ALPHA, tab = "issues", rail = 2400 }, "kept")
@@ -264,7 +264,7 @@ case("two blocks keep one navigation: what one moves to, a block opened after st
 	same(rail(b)[1], "Overview *", "the other block stays put")
 	b.click("shell/body/rail/needs")
 	same(rail(a)[4], "beta 1 0/? · stopped *", "and this one")
-	same(rail(w.open(7).mount)[2], "Needs you 2 *", "the next block: the last move")
+	same(rail(w.open(7).mount)[2], "Needs you 1 *", "the next block: the last move")
 end)
 
 case("narrow navigation: the head's jump menu lists every entry with its count and opens the one picked; a cancel changes nothing", function(w)
@@ -277,7 +277,7 @@ case("narrow navigation: the head's jump menu lists every entry with its count a
 	for _, r in menu.rows do
 		table.insert(items, r.label)
 	end
-	same(items, { "Overview", "Needs you · 2", "alpha · 1", "beta · 1", "Add project", "Settings" }, "every entry")
+	same(items, { "Overview", "Needs you · 1", "alpha", "beta · 1", "Add project", "Settings" }, "every entry")
 	eq(menu.opts.select, "overview", "on the page shown")
 	m.pick(jump, BETA)
 	eq(textOf(m.node(jump)), "beta", "beta shown")
@@ -564,7 +564,7 @@ case("a project that can't be read is listed, drawn as an error and counted nowh
 	w.close(5)
 	w.kv.set("dashboard", { entry = "needs", tab = "", rail = 2400 })
 	text = w.open(5).mount.text()
-	has(text, "2 items · oldest 12m", "only what was read counts as needing you")
+	has(text, "1 item · oldest 12m", "only what was read counts as needing you")
 	has(text, "delta unknown delta delta · ENOTDIR: not a directory, scandir '/r/delta/.git/roundhouse/runs'", "delta, unknown, with why")
 	has(text, "gamma unknown gamma gamma · Unreadable state: /r/gamma/.git/roundhouse/runs/torn.json", "gamma, unknown, with why")
 	w.close(5)

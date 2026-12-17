@@ -90,7 +90,7 @@ case("the block's title is Roundhouse until an answer, then counts busy slots an
 	eq(w.blockDefs.loops.title(b.state), "Roundhouse", "the title with no project listed")
 	eq(b.mount.model.state, "live", "answered")
 	w.say(watcher, fx("overview"))
-	eq(w.blockDefs.loops.title(b.state), "Roundhouse · 2/5 busy · 2 need you", "a2's approval and a3's blocked run; gamma and delta, unreadable, aren't counted")
+	eq(w.blockDefs.loops.title(b.state), "Roundhouse · 2/5 busy · 1 needs you", "a3's blocked run (a2's live approval is its session's state, not a need); gamma and delta, unreadable, aren't counted")
 end)
 
 -- ---- Carly
@@ -225,7 +225,7 @@ case("panes in a looped repo or its worktrees show that loop in the status line;
 		return table.concat(out, " | ")
 	end
 	answer("mainb-status")
-	local alphaLine = "alpha 2/3 busy | main ✓ ok | 1 needs you: 1 approval | updated just now"
+	local alphaLine = "alpha 2/3 busy | main ✓ ok | none need you | updated just now"
 	eq(line("/r/alpha"), alphaLine, "alpha")
 	eq(line("/outside"), nil, "a folder outside any repo")
 	eq(line("/r/alpha/.worktrees/w1"), alphaLine, "a worktree inside alpha's folder")
@@ -260,8 +260,8 @@ case("the status line of a pane in pmb's checkout is pmb's loop and counts every
 	local segs = w.status({ pane = 3, cwd = "/r/pmb" })
 	yes(segs, "segments in pmb's checkout")
 	eq(segs[1].text, "pmb 1/2 busy", "the loop segment")
-	eq(segs[3].text, "1 needs you: 1 other", "the needs segment")
-	has(w.blockDefs.loops.title(b.state), "3 need you", "the title")
+	eq(segs[3].text, "1 needs you: 1 alert", "the needs segment")
+	has(w.blockDefs.loops.title(b.state), "2 need you", "the title")
 end)
 
 -- ---- the palette's agent commands (tern/window/main.luau), on two loop sessions whose agents wait for input

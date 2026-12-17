@@ -182,14 +182,14 @@ test("the rail lists Overview, Needs you and each project with busy/slots, state
 	const row = (id) => sess(v, a.dir).rows.find((x) => x.id === id);
 	const agent = (id) => row(id).agent;
 	expect(agent("run r1")).toEqual({ name: "a1", task: "First", status: "running", badges: [{ text: "generator", tone: "info" }], model: "opus",
-		tool: { name: "edit", intent: "src/menubar.rs", age: 3000 }, stats: { cost: 1.5, age: 5 * 60_000 } });
+		tool: { name: "edit", age: 3000 }, stats: { cost: 1.5, age: 5 * 60_000 } });
 	// a session waiting on you: its state as a badge, a hollow glyph
 	expect(agent("run r2")).toMatchObject({ name: "a2", status: "pending", badges: [{ text: "evaluator", tone: "accent" }, { text: "needs you", tone: "warning" }] });
 	expect(agent("run r3")).toMatchObject({ name: "a3", task: "Third", status: "failed", badges: [{ text: "generator", tone: "info" }, { text: "blocked", tone: "error" }] });
 	expect(agent(`idle ${a.dir} 1`)).toEqual({ name: "idle", task: "Waiting for a ready issue", status: "idle" });
 	// Sessions' columns: role and state badges apart, and the second line: the tool a plain working session runs, what a
 	// state means (never "Working…" on one that isn't working), a blocked run's reason, an empty line for a free slot
-	expect(row("run r1").cols).toEqual({ role: { text: "generator", tone: "info" }, state: null, line: { tool: { name: "edit", intent: "src/menubar.rs", age: 3000 } } });
+	expect(row("run r1").cols).toEqual({ role: { text: "generator", tone: "info" }, state: null, line: { tool: { name: "edit", age: 3000 } } });
 	expect(row("run r2").cols).toEqual({ role: { text: "evaluator", tone: "accent" }, state: { text: "needs you", tone: "warning" }, line: { text: "waiting in its tab: open it to see what for" } }); // no ask reported: unknown, never offered a reply
 	expect(row("run r3").cols).toEqual({ role: { text: "generator", tone: "info" }, state: { text: "blocked", tone: "error" }, line: { text: "tab vanished" } });
 	expect(row(`idle ${a.dir} 1`).cols).toEqual({ role: null, state: null, line: { text: "" } });

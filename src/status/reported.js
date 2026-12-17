@@ -4,9 +4,16 @@ import { localTime } from "../runtime/time.js";
 
 // What omp/extensions/one-shot.js writes to a run's stateFile ({state, since, activity, tool, retry?, fallback?}); null when it's
 // missing or unreadable (a session an older loop started), which the watch and the block treat as unknown, never a guess.
-export const readReported = (file) => { try { return file ? readJson(file, null) : null; } catch { return null; } };
+// A tool's command (an older extension wrote a bash command's first line) is dropped here: what's read goes to status
+// --json, the block and alerts, and a command line can carry a token.
+export const readReported = (file) => {
+	let r;
+	try { r = file ? readJson(file, null) : null; } catch { return null; }
+	if (r?.tool && typeof r.tool === "object") r.tool = { name: r.tool.name, since: r.tool.since };
+	return r;
+};
 
-const toolLabel = (tool) => tool.command?.split("\n")[0].trim() || tool.name;
+const toolLabel = (tool) => tool.name;
 
 const ranFor = (since, now) => `${Math.floor(Math.max(0, now - Date.parse(since)) / 60_000)} min`;
 

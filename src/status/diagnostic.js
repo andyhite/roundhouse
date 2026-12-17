@@ -35,14 +35,19 @@ const PATHS = /(?<![\w.:/\\-])(?:~?\/|[A-Za-z]:\\)(?:[^\s"'`<>()[\]{}|,;:\\/]+[\
 // and the bidirectional overrides that make text read as something else.
 const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]?|\x1b[@-_]?|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 
+// text with terminal escapes removed and credentials replaced, nothing else changed.
+export function redact(text) {
+	let s = String(text ?? "").replace(/\r\n?/g, "\n").replace(ESCAPES, "");
+	for (const re of SECRETS) s = s.replace(re, MARK);
+	return s.replace(NAMED, (_, name, sep) => `${name}${sep}${MARK}`);
+}
+
 // text with escapes removed, credentials and paths replaced; the whole of it, however long (read from its last RAW
 // characters). home: the user's home folder, which no path may name.
 export function sanitize(text, home = process.env.HOME || homedir()) {
 	let s = String(text ?? "");
 	if (s.length > RAW) s = s.slice(-RAW);
-	s = s.replace(/\r\n?/g, "\n").replace(ESCAPES, "");
-	for (const re of SECRETS) s = s.replace(re, MARK);
-	s = s.replace(NAMED, (_, name, sep) => `${name}${sep}${MARK}`);
+	s = redact(s);
 	if (home && home !== "/") s = s.split(home).join("~");
 	// a path names its last part only: where a checkout, a worktree or a home folder sits is not the report's business
 	return s.replace(PATHS, (p) => `…/${p.replace(/[\\/]+$/, "").split(/[\\/]/).pop()}`);

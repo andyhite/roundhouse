@@ -231,7 +231,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...guardedSpecs()], { cwd: wt }));
 		if (!files.length) return true;
 		const list = files.join(", ");
-		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand, or remove them from the branch; then reply and it goes back for review.`);
+		await escalate(id, `roundhouse: ${branch ?? "the worktree"} changes ${list}. A session that builds the work must not decide what the evaluator loads, follows or trusts, so no evaluator is launched. Read those changes: if they're intended, merge them by hand, or remove them from the branch; then reply and it goes back for review.`, { cause: "approval" });
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
 		return false;
 	}
@@ -240,14 +240,14 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
 		const over = budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id]);
 		if (over) {
-			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, reply with \`roundhouse reply ${id} --budget <usd>\` (more than it has spent), which raises the limit for this issue alone with no restart.`);
+			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, reply with \`roundhouse reply ${id} --budget <usd>\` (more than it has spent), which raises the limit for this issue alone with no restart.`, { cause: "budget" });
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${over}: needs you`);
 			return false;
 		}
 		applyClears(statusDir, counters); // a reply from another terminal clears the counters before they're read
 		const why = counters.blockedReason(role, id);
 		if (why && !counters.state.escalated[id]) {
-			await escalate(id, `roundhouse: ${why}, so it isn't launched again; read their comments, then reply with what to do next and it runs again.`);
+			await escalate(id, `roundhouse: ${why}, so it isn't launched again; read their comments, then reply with what to do next and it runs again.`, { cause: "retry_limit" });
 			counters.escalated(id);
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 			return false;

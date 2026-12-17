@@ -65,7 +65,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
 					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
 					// asked: held, waiting on you, and admitted (ready) once you reply
-					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse", before: "ready", attention: "needs-human", reason: o.reason });
+					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse", before: "ready", attention: "needs-human", reason: o.reason, cause: "question" });
 					else if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
 					await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
 					intakeWarned.delete(id);

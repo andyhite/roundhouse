@@ -1,6 +1,6 @@
 // Handoffs: what a session leaves (snapshot, work.handoff), and what the handoff tool checks and writes.
 import { questionProblems, questionWrites } from "./questions.js";
-import { issueStatus, statusWrites } from "./status.js";
+import { CAUSES, issueStatus, statusWrites } from "./status.js";
 import { GUARDED, guardedPath } from "../publish/guarded.js";
 
 // work.branch is metadata any session can write and reaches git by name: a leading `-` would be an option, `main`
@@ -111,7 +111,9 @@ export function commitProblems(commits, project, id) {
 // move: a generator's to review; an evaluator's pass to approved (it publishes next: roundhouse merge publishes only an
 // approved issue), its fail to rejected. From building (generator) or reviewing (evaluator), or where an earlier try of
 // the same handoff left it; on an issue already blocked (a hold put on it while the session ran) only where it returns
-// to changes; on a closed one, none.
+// to changes; on a closed one, none. cause (an evaluator's fail): why it goes back, one of CAUSES.rejected (review
+// when not given: its verdict; verification, a check failed; conflict, its branch can't merge), stored as the
+// rejected status's work.status_reason (or the one its hold returns to).
 export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], commits = [], project = null, proposal = null, now = new Date().toISOString() }) {
 	const snap = snapshot(shown), bad = [];
 	const { acceptance, evidence, message, verdict, question = null } = input;
@@ -124,6 +126,8 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	else if (question && attention !== "needs-human") bad.push(`a \`question\` puts the issue in front of a person: attention must be needs-human, not ${attention}`);
 	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
 	const target = role === "generator" ? "review" : verdict === "fail" ? "rejected" : "approved", cur = issueStatus(shown);
+	const cause = target === "rejected" ? input.cause ?? "review" : null;
+	if (input.cause != null && !(target === "rejected" && CAUSES.rejected.includes(input.cause))) bad.push(`cause ${input.cause}: only an evaluator's fail names a cause, one of ${CAUSES.rejected.join(", ")}`);
 	const froms = role === "generator" ? ["building", "review", "blocked"] : ["reviewing", "approved", "rejected", "blocked"];
 	if (cur !== null && !froms.includes(cur)) bad.push(`${id}'s work.status is ${cur}, not ${role === "generator" ? "building" : "reviewing"}: this session doesn't hold it`);
 	if (!commit) bad.push(`commit ${input.commit} is not a commit in this repository`);
@@ -153,7 +157,7 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 		["meta", "set", id, "work.attention_msg", "--", message], // `--`: kata reads a message starting with "-" as flags
 	];
 	if (cur === null) return { writes };
-	if (question) writes.push(...questionWrites(role, id, question, shown, now, { before: target }));
-	else writes.push(...(cur === "blocked" ? statusWrites(id, shown, undefined, "blocked", { before: target }) : statusWrites(id, shown, cur, target, { by: role })));
+	if (question) writes.push(...questionWrites(role, id, question, shown, now, { before: target, returned: cause }));
+	else writes.push(...(cur === "blocked" ? statusWrites(id, shown, undefined, "blocked", { before: target, returned: cause }) : statusWrites(id, shown, cur, target, { by: role, cause })));
 	return { writes };
 }

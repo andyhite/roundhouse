@@ -88,7 +88,7 @@ case("the sidebar groups Needs you items and running sessions under their projec
 		table.insert(list, r.text)
 	end
 	same(list, {
-		"Parse the config a1 Proceed with the rename?",
+		"Parse the config a1 looks stuck: no activity from its agent for a while",
 		"Parse the config a1 generator",
 		"Check the parser a2 generator",
 		"Name the parser q1 Which name for q1?",
@@ -117,12 +117,12 @@ case("a row is two lines: a toned status icon then the title, then the id and th
 	same({ meta.children[1].text, meta.children[2].text }, { "a2", "generator" }, "line 2: id, role")
 	eq(m.node(row(m, "a2 generator")).attrs.title, "working · generator", "the tooltip names the state")
 	eq(m.node(row(m, "a2 generator")).attrs["aria-label"], "working, Check the parser, a2, generator", "the aria-label names it too")
-	line, meta = parts("a1 Proceed")
-	same({ line.children[1].icon, line.children[1].attrs["data-tone"], line.children[2].text }, { "message", "warning", "Parse the config" }, "an agent's question: its kind's icon")
-	same({ meta.children[1].text, meta.children[2].text }, { "a1", "Proceed with the rename?" }, "line 2: id, why")
-	eq(m.node(row(m, "a1 Proceed")).attrs["aria-label"], "agent asks, Parse the config, a1, Proceed with the rename?", "the kind in the aria-label")
+	line, meta = parts("a1 looks")
+	same({ line.children[1].icon, line.children[1].attrs["data-tone"], line.children[2].text }, { "warn", "error", "Parse the config" }, "a stuck agent's alert: its kind's icon")
+	same({ meta.children[1].text, meta.children[2].text }, { "a1", "looks stuck: no activity from its agent for a while" }, "line 2: id, why")
+	eq(m.node(row(m, "a1 looks")).attrs["aria-label"], "alert, Parse the config, a1, looks stuck: no activity from its agent for a while", "the kind in the aria-label")
 	lacks(m.text(), "working", "no state word drawn")
-	lacks(m.text(), "agent asks", "no kind word drawn")
+	lacks(m.text(), "alert", "no kind word drawn")
 end)
 
 case("a project with no session and nothing needing you has no section, even with its loop running", function(w)
@@ -248,16 +248,16 @@ end)
 
 -- ---- what a press does
 
-case("a waiting agent's row shows its tab, switching Tern session; its d key opens its selection in the dashboard", function(w)
+case("a stuck agent's row shows its tab, switching Tern session; its d key opens its selection in the dashboard", function(w)
 	w.sessionList = { { id = 1, name = "Default", current = true, tabs = { 1 } }, { id = 2, name = "loops", current = false, tabs = { 3 } } }
 	w.tabOf[7] = 3
 	local m = scene(w, "side")
-	m.click(row(m, "a1 Proceed"))
+	m.click(row(m, "a1 looks"))
 	eq(w.focused, 7, "the agent's pane focused")
 	yes(w.sessionList[2].current, "its Tern session shown")
 	eq(#w.newBlocks, 0, "no dashboard opened")
 	-- no dashboard open: one opens with the item as its argument
-	m.focus(row(m, "a1 Proceed"))
+	m.focus(row(m, "a1 looks"))
 	m.choose("Show in the dashboard")
 	same(w.newBlocks[1], { kind = "roundhouse.loops", args = { "item", "run r1" }, how = "beside" }, "the dashboard opened on the item")
 	-- one open: it's shown and told
@@ -292,7 +292,7 @@ end)
 case("a press on an item the summary no longer lists says so, opens nothing and redraws", function(w)
 	w.tabOf[7] = 3
 	local m = scene(w, "side")
-	local stale = row(m, "a1 Proceed")
+	local stale = row(m, "a1 looks")
 	write(w, "side-empty") -- written since the last read: the rows on screen are gone
 	m.click(stale)
 	eq(w.focused, nil, "no tab shown")
@@ -392,7 +392,7 @@ case("what the host half sets is what the sidebar draws", function(w)
 	w.kv.set("shown", true)
 	w.load("window")
 	w.flush()
-	has(w.mounts.roundhouse.text(), "Parse the config a1 Proceed", "the sidebar")
+	has(w.mounts.roundhouse.text(), "Parse the config a1 looks stuck", "the sidebar")
 end)
 
 case("the dashboard opened with an item selects it once the answer is in: a waiting agent in Needs you, a session in its project's Sessions", function(w)
@@ -512,9 +512,9 @@ case("a press opens the overview in the status bar's popover from the sidebar's 
 	eq(pop.model.popover, true, "drawn as a popover")
 	eq(pop.entry, "overview", "the sidebar's program, as its own entry")
 	same(texts(rows(pop)), {
-		"agent asks a1 Parse the config alpha · Proceed with the rename?",
+		"alert a1 Parse the config alpha · looks stuck: no activity from its agent for a while",
 		"question q1 Name the parser beta · Which name for q1?",
-		"asks you a1 Parse the config alpha · generator",
+		"looks stuck a1 Parse the config alpha · generator",
 		"working a2 Check the parser alpha · generator",
 		"alpha 1 2/2 · running",
 		"beta 1 0/? · stopped",
@@ -613,7 +613,7 @@ case("a control, project or item the summary no longer lists says so, opens noth
 	has(pop.text(), "No projects yet", "redrawn at once")
 	write(w, "side")
 	w.advance(2000)
-	local item = row(pop, "agent asks a1")
+	local item = row(pop, "alert a1")
 	write(w, "side-empty")
 	pop.click(item)
 	eq(w.toasts[2].text, "That item is no longer listed", "an item that went too")
@@ -625,13 +625,13 @@ case("in the popover a session whose tab went opens its dashboard selection, and
 	local ind = barScene(w, "side")
 	ind.click("ind")
 	local pop = w.mounts[POP]
-	pop.click(row(pop, "agent asks a1")) -- pane 7's tab is gone
+	pop.click(row(pop, "alert a1")) -- pane 7's tab is gone
 	same(w.newBlocks[1].args, { "item", "run r1" }, "the dashboard opened on it")
 	eq(w.mounts[POP], nil, "ended")
 	w.tabOf[7] = 3
 	ind.click("ind")
 	pop = w.mounts[POP]
-	pop.click(row(pop, "agent asks a1"))
+	pop.click(row(pop, "alert a1"))
 	eq(w.focused, 7, "its tab shown")
 	yes(w.sessionList[2].current, "in its Tern session")
 	eq(#w.newBlocks, 1, "no dashboard")

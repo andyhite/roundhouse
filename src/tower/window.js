@@ -10,24 +10,20 @@ const CARLY_WHY = { ask: "asks a question", approval: "wants approval", unknown:
 const plural = (n) => `${n} need${n === 1 ? "s" : ""} you`;
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
-// A running loop's status-line segments (facts f with a read), for a pane at or under any of its dirs: loop, main, who
-// needs you ("2 need you: 1 question, 1 approval": after the count, among the sessions that need you, N question(s) (a
-// live ask), N approval(s) (a waiting approval, or the watch's approval alert) and N other, the nonzero parts), then
+// A running loop's status-line segments (facts f with a read), for a pane at or under any of its dirs: loop, main, what
+// needs you (its Needs you rows, needed: their count and needKinds breakdown, "2 need you: 1 question, 1 blocked run":
+// the same durable requests the block counts, never an agent's live ask, which Tern reports itself), then
 // `updated just now` (muted; `partly read`, warning, for a partial status), or while stale the muted loop and
 // `stale · updated <age> ago` (warning). null while its loop isn't running.
-export function statusLineOf(f) {
+export function statusLineOf(f, needed = { count: 0, kinds: [] }) {
 	const { name, s, active, main, dirs, partial, staleLine } = f;
 	if (!s.running) return null;
 	const loop = { text: `${name} ${active.length}/${s.slots ?? "?"} busy`, icon: "repeat", command: "plugin.roundhouse.loops" };
 	if (staleLine) return { dirs, segments: [{ ...loop, tone: "muted" }, { text: staleLine, tone: "warning" }] };
-	const needing = active.filter(f.needs);
-	const wants = (r) => (r.alert ? (r.alert === "approval" ? "approval" : "other") : { ask: "question", approval: "approval" }[f.inputs.get(r)] ?? "other");
-	const kinds = needing.map(wants);
-	const parts = [["question", "questions"], ["approval", "approvals"], ["other", "other"]].map(([one, many]) => [kinds.filter((k) => k === one).length, one, many]).filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
 	return { dirs, segments: [
 		loop,
 		{ text: main.line.t, tone: main.line.s },
-		needing.length ? { text: `${plural(needing.length)}${parts.length ? `: ${parts.join(", ")}` : ""}`, tone: "warning" } : { text: "none need you", tone: "muted" },
+		needed.count ? { text: `${plural(needed.count)}${needed.kinds.length ? `: ${needed.kinds.join(", ")}` : ""}`, tone: "warning" } : { text: "none need you", tone: "muted" },
 		{ text: partial ? "partly read" : "updated just now", tone: partial ? "warning" : "muted" },
 	] };
 }

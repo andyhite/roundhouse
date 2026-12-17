@@ -64,7 +64,7 @@ describe("omp usage", () => {
 		writeFileSync(rec.ompFile, JSON.stringify({ id, file }));
 		expect(ompUsage(rec, d)).toEqual({ session: id, cost: 1.25, turns: 1 });
 		expect(runUsage(rec, d)).toEqual({ session: id, cost: 1.25 });
-		expect(ompSteps(rec, d)).toMatchObject({ count: 1, current: { name: "bash", target: "ls" } });
+		expect(ompSteps(rec, d)).toMatchObject({ count: 1, current: { name: "bash", target: "" } }); // a command is never a target
 		// an old record: any sidecar is its own, none is no session
 		const old = { ompFile: join(d, "old.json"), stateFile: join(d, "none.json") };
 		expect([ompUsage(old, d), runUsage(old, d), ompSteps(old, d)]).toEqual([null, null, null]);

@@ -10,8 +10,8 @@
 // session spawns runs on it, whatever omp's roles would pick; unset, subagents are left alone.
 // Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's
 // watch reads instead of the screen: { state: working | idle | retrying | usage_limit | waiting_approval | waiting_input, since
-// (when state last changed), activity (last event of any agent, subagents included), tool: { name, command (bash
-// only, first 200 chars), since } | null (the longest-running tool of the main agent), cost (USD, running
+// (when state last changed), activity (last event of any agent, subagents included), tool: { name, since } | null (the
+// longest-running tool of the main agent; never its arguments: a command line can carry a token), cost (USD, running
 // total of every assistant message of the main agent and its subagents: what src/integrations/omp-usage.js's ompUsage sums from the
 // transcripts, kept here so status needn't re-read them), retry (while retrying: { attempt, maxAttempts, error (the
 // last failure), model (provider/id omp retries on) }, until the provider answers), usageLimit (while it waits for a usage limit
@@ -107,6 +107,7 @@ function guard(pi) {
 			message: z.string().describe("work.attention_msg: the handoff in one line"),
 			attention: z.enum(["ok", "stuck", "needs-human"]).optional().describe("work.attention; default ok, stuck when blocker is set, needs-human when question is set (needs-human needs a question; stuck needs a blocker)"),
 			verdict: z.enum(["pass", "fail"]).optional().describe("Evaluator only: whether every acceptance criterion passed"),
+			cause: z.enum(["review", "verification", "conflict"]).optional().describe("Evaluator's fail only: why it goes back. review (default): the work doesn't meet its criteria; verification: the check failed on it; conflict: its branch can't merge onto main. The next generator revises, fixes or rebases accordingly"),
 			proposal: z.string().optional().describe("A change to a guarded path (AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or paths under .omp, .claude, .agents, .agent or .codex), which no branch may make: the path to a patch (what `git diff -- <files>` prints after editing them in place; restore them with `git checkout -- <files>` before committing). It is saved outside the branch for the human to apply to main with `roundhouse approve`, once the branch is in main; it replaces this issue's earlier proposal"),
 			question: z.object({
 				decision: z.string().describe("The decision, in one sentence a person who has not read the issue understands"),
@@ -346,10 +347,8 @@ export default function oneShot(pi) {
 	on("agent_start", () => { base = "working"; });
 	on("agent_end", () => { base = "idle"; tools.clear(); approvals = 0; });
 	on("message_end");
-	on("tool_execution_start", (e) => {
-		const command = e.toolName === "bash" && typeof e.args?.command === "string" ? e.args.command.slice(0, 200) : undefined;
-		tools.set(e.toolCallId, { name: e.toolName, ...(command !== undefined && { command }), since: now() });
-	});
+	// the tool's name only: the state file is read into status --json, the block and alerts, and a command line can carry a token
+	on("tool_execution_start", (e) => { tools.set(e.toolCallId, { name: e.toolName, since: now() }); });
 	on("tool_execution_end", (e) => { tools.delete(e.toolCallId); });
 	on("tool_approval_requested", () => { approvals++; });
 	on("tool_approval_resolved", () => { approvals = Math.max(0, approvals - 1); });

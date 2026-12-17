@@ -120,7 +120,7 @@ case("the Board draws the project's own columns in order with their counts, hidd
 	has(textOf(m.node(card("ready", "p1"))), "0/2 children", "a parent's children closed/total")
 	has(textOf(m.node(card("ready", "b1"))), "blocked by c2", "a blocked badge naming its blocker")
 	has(textOf(m.node(card("building", "w1"))), "● Pick a name", "a waiting marker")
-	has(textOf(m.node(card("done", "x1"))), "closed: done", "a Done card's reason")
+	has(textOf(m.node(card("done", "x1"))), "x1 P2 Done", "a Done card's reason")
 	eq(m.node(card("ready", "c2")).attrs.tabindex, "-1", "nothing selected yet")
 	eq(#w.calls, 0, "reading the board runs nothing: no claim, no queue read")
 	same(m.scrolled, {}, "nothing to scroll to")

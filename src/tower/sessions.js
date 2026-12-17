@@ -4,6 +4,7 @@
 // (shellSessionsOf). Pure, on the facts src/tower/facts.js decides; towerView (src/tower/tower-view.js) composes it.
 import { modelShown } from "../config/models.js";
 import { parseHandoff } from "../issues/handoff.js";
+import { reworkLabel } from "../issues/status.js";
 import { landedOf, outcomeOf } from "../loop/records.js";
 import { homePath } from "../runtime/platform.js";
 import { ago, mins } from "../runtime/time.js";
@@ -67,14 +68,14 @@ export function sessionState(f, r, agents) {
 // Anything the log doesn't hold reads "unknown", never 0 or blank.
 export function issueHistory(records, live, now, home) {
 	const money = (n) => `$${n.toFixed(2)}`;
-	const attempts = [...records.map((r) => { const o = outcomeOf(r); return { role: r.role, start: Date.parse(r.start), end: Date.parse(r.end), cost: r.omp?.cost, outcome: [{ t: o, s: OUTCOME_TONE[o] ?? "muted" }] }; }),
-		...(live ? [{ role: live.role, start: live.start ?? NaN, cost: live.omp?.cost, outcome: live.outcome, live: true }] : [])];
+	const attempts = [...records.map((r) => { const o = outcomeOf(r); return { role: r.role, cause: r.cause, start: Date.parse(r.start), end: Date.parse(r.end), cost: r.omp?.cost, outcome: [{ t: o, s: OUTCOME_TONE[o] ?? "muted" }] }; }),
+		...(live ? [{ role: live.role, cause: live.cause, start: live.start ?? NaN, cost: live.omp?.cost, outcome: live.outcome, live: true }] : [])];
 	const known = attempts.filter((a) => typeof a.cost === "number");
 	const unknownCost = attempts.length - known.length;
 	const spent = known.length ? [{ t: money(known.reduce((s, a) => s + a.cost, 0)), s: "mono" }, ...(unknownCost ? [{ t: ` + ${unknownCost} unknown`, s: "muted" }] : [])] : unknown;
 	const attemptRows = attempts.map((a, i) => [
 		[{ t: String(i + 1), s: "mono" }],
-		[{ t: a.role ?? "unknown", ...(a.role ? {} : { s: "muted" }) }],
+		[{ t: a.role ?? "unknown", ...(a.role ? {} : { s: "muted" }) }, ...(reworkLabel(a.cause) ? [{ t: ` · ${reworkLabel(a.cause)}`, s: "muted" }] : [])],
 		Number.isFinite(a.start) ? [{ t: ago(now, a.start), s: "mono" }] : unknown,
 		a.live ? [{ t: "—", s: "muted" }] : Number.isFinite(a.start) && Number.isFinite(a.end) ? [{ t: mins(a.end - a.start), s: "mono" }] : unknown,
 		a.outcome,
@@ -236,13 +237,13 @@ export function sessionsOf(f, ctx) {
 			stats: { ...(a.tools ? { tools: a.tools } : {}), ...(typeof a.cost === "number" ? { cost: a.cost } : {}), ...(Number.isFinite(a.start) ? { age: Math.max(0, now - a.start) } : {}) } },
 			cols: { role, state: stateBadge, line: typeof line === "string" ? { text: line } : line } };
 	};
-	// the tool it runs now: its transcript's call in progress (its steps), else what its state file reports
+	// the tool it runs now: its transcript's call in progress (its steps, whose target is never a command), else the
+	// tool its state file reports, by name alone
 	const toolNow = (r) => {
 		const t0 = toolsOf(r, now)?.current;
 		if (t0) return { name: t0.name, ...(t0.target ? { intent: t0.target } : {}), age: t0.ran };
 		const t = r.reported?.tool;
-		const cmd = t?.command?.split("\n")[0].trim();
-		return t?.name ? { name: t.name, ...(cmd ? { intent: cmd } : {}), ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
+		return t?.name ? { name: t.name, ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
 	};
 	// a session's second line: the tool a plain working one runs, "Working…" without one; else what its state means
 	// (the state badge names it): an alert's why, its check's place, the question it asks, its provider's retry or limit

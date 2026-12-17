@@ -3,7 +3,7 @@
 // (shellIssuesOf, under issuesKey). Pure; towerView (src/tower/tower-view.js) composes it.
 import { createHash } from "node:crypto";
 import { BOARD } from "../config/load.js";
-import { STATUSES } from "../issues/status.js";
+import { activityOf, causeOf, closureOf, liveActivity, STATUSES, TICKETS, ticketOf } from "../issues/status.js";
 
 // A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
 // closed ones, of which those closed in the last doneDays (board.doneDays) are kept) and queue (roundhouse next --queue's answer)
@@ -14,10 +14,14 @@ import { STATUSES } from "../issues/status.js";
 // (depth 0), and so is one the walk never reaches (a parent
 // cycle: two issues each other's parent), each issue once. Siblings: open before closed, then the pick
 // order's priority (none last) and age. A row: { id, title, state (open or closed), status (work.status, null without
-// one), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, parent (its
-// id or null), children ({ open, closed } counts), blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed
-// ({ at, reason } for a closed issue, else null) and queue (an open issue's place in the picks, 1 the next, else null) },
-// and held ({ at: its place in --queue's notReady, why }) on an open issue the loop holds back.
+// one), ticket (ticketOf: backlog, todo, in-progress, blocked or closed; null for an open acceptance or source issue),
+// activity (activityOf, read from kata alone: { key, label, waiting } while in progress, else null), cause (causeOf's
+// { hold, returned } while either is set, else null), attention ({ state, message } while work.attention isn't ok, else
+// null: durable, whatever the status), owner, priority, labels, parent (its id or null), path (its ancestors' ids in the
+// tree, outermost first), children ({ open, closed } counts: closed counts every resolved child, shipped or not),
+// blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed ({ at, reason, label,
+// delivered }: closureOf's, for a closed issue, else null) and queue (an open issue's place in the picks, 1 the next,
+// else null) }, and held ({ at: its place in --queue's notReady, why }) on an open issue the loop holds back.
 // Never a body or a comment.
 export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, context = []) {
 	const { all: listed, ctx } = treeIssues(open, closed, now, doneDays, context);
@@ -28,20 +32,20 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, c
 	const order = (a, b) => (a.status === "closed") - (b.status === "closed") || (a.priority ?? 1e9) - (b.priority ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
 	const rows = [], reached = new Set();
-	const add = (i, depth) => {
+	const add = (i, depth, path) => {
 		if (reached.has(key(i))) return;
 		reached.add(key(i));
-		const m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", c = i.child_counts ?? { open: 0, total: 0 };
-		rows.push({ id: i.short_id, title: i.title ?? null, state: i.status, status: m["work.status"] ?? null,
-			attention: att && att !== "ok" ? { state: att, message: m["work.attention_msg"] ?? null } : null,
-			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, depth,
+		const m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", c = i.child_counts ?? { open: 0, total: 0 }, cause = causeOf(i);
+		rows.push({ id: i.short_id, title: i.title ?? null, state: i.status, status: m["work.status"] ?? null, ticket: ticketOf(i), activity: activityOf(i),
+			cause: cause.hold || cause.returned ? cause : null, attention: att && att !== "ok" ? { state: att, message: m["work.attention_msg"] ?? null } : null,
+			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, path, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
-			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, reason: i.closed_reason ?? null },
+			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, ...closureOf(i) },
 			queue: isOpen ? pos.get(i.short_id) ?? null : null, ...(aside.has(i) ? { context: true } : {}), ...(isOpen && held.has(i.short_id) ? { held: held.get(i.short_id) } : {}) });
-		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1);
+		for (const k of kids.get(key(i)) ?? []) add(k, depth + 1, [...path, i.short_id]);
 	};
-	for (const i of kids.get(null) ?? []) add(i, 0);
-	for (const i of all.toSorted(order)) add(i, 0);
+	for (const i of kids.get(null) ?? []) add(i, 0, []);
+	for (const i of all.toSorted(order)) add(i, 0, []);
 	return rows;
 }
 
@@ -69,16 +73,21 @@ function treeIssues(open, closed, now, doneDays, context) {
 export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, context = []) => treeIssues(open, closed, now, doneDays, context).missing;
 
 // A project's Issues and Board tabs, from issueTree's rows (null: none read), the read's error, evidence(id) ({ path,
-// shown } of the issue's evidence folder, null without one), its board config and now: { error, statuses (the status
-// control's choices past All), rows, orders, board }, kept small: an answer carries every project's. rows, in issueTree's
-// order: { id ("issue <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent
-// at the top), depth, kids (how many rows are its children), context (true for an ancestor issueTree added only for
-// the issues under it: never a card, never counted, never a match of the block's filters), closed (true for a closed one), status (work.status),
-// title, note (a closed one's `closed: <reason>`), badge (the status cell: `blocked` in error, `blocked by <ids>` its
-// tooltip, while an open issue blocks it; closed muted; else its status), owner, priority
-// (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent), queue (an open
-// issue's place in the loop's picks, 1 the next), held (why the loop holds an open issue back, --queue's), evidence and updated
-// (updated_at: the issue sheet reads it again when it changes) }; absent fields are
+// shown } of the issue's evidence folder, null without one), its board config, now and what only the loop knows: live
+// (the ids a session or a blocked run of a loop holds, across the answer's fresh reads; null: not known) and approving
+// (the ids whose pull request waits for a person's approval): { error, statuses (the status control's choices past
+// All), rows, orders, board }, kept small: an answer carries every project's. rows, in issueTree's order: { id ("issue
+// <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent at the top), path
+// (issueTree's: its ancestors' ids, outermost first), depth, kids (how many rows are its children), context (true for an
+// ancestor issueTree added only for the issues under it: never a card, never counted, never a match of the block's
+// filters), closed (true for a closed one), status (work.status), ticket (issueTree's), activity (issueTree's, with
+// liveActivity: a working one no live session holds is interrupted), title, note (how a closed one was closed: Done,
+// Won't fix, Duplicate, Superseded, No change needed; closed when kata gave no reason), badge (the status cell: Blocked
+// in error, `blocked by <ids>` its tooltip, while an open issue blocks it; a closed one's Closed muted; else its
+// activity's label, else its ticket's, toned by its status), owner, priority
+// (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent: resolved, not
+// necessarily delivered), queue (an open issue's place in the loop's picks, 1 the next), held (why the loop holds an
+// open issue back, --queue's), evidence and updated (updated_at: the issue sheet reads it again when it changes) }; absent fields are
 // empty. orders: { queue (the loop's picks alone, in pick order: the Issues tab's flat Queue list), priority, updated,
 // created: every row's place, each child under its parent, siblings open first, then by priority (none last), updated
 // and created newest first; ties keep issueTree's order }. board (the project's config: { columns: [{ title, statuses }], doneDays }, BOARD
@@ -95,18 +104,21 @@ const age = (now, t) => {
 	const m = Math.floor((now - Date.parse(t)) / 60_000);
 	return !(m >= 0) ? "" : m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 };
-export function issueView(dir, issues, error, evidence, board, now) {
+export function issueView(dir, issues, error, evidence, board, now, { live = null, approving = new Set() } = {}) {
 	const list = issues ?? [], stack = [];
 	const rows = list.map((i, n) => {
 		const closed = i.state === "closed", total = i.children.open + i.children.closed, ev = evidence(i.id);
 		stack.length = i.depth;
 		const up = stack[i.depth - 1];
 		stack.push(n + 1);
-		const badge = i.blockedBy.length ? { text: "blocked", tone: "error", title: `blocked by ${i.blockedBy.join(", ")}` }
-			: closed ? { text: "closed", tone: "muted" } : i.status ? { text: i.status, tone: STATUS_TONE[i.status] ?? "muted" } : null;
+		const activity = liveActivity(i.activity ?? null, { live: live ? live.has(i.id) : undefined, approval: approving.has(i.id) });
+		const word = activity?.label ?? TICKETS[i.ticket];
+		const badge = i.blockedBy.length && !closed ? { text: TICKETS.blocked, tone: "error", title: `blocked by ${i.blockedBy.join(", ")}` }
+			: closed ? { text: TICKETS.closed, tone: "muted" } : word ? { text: word, tone: activity?.key === "interrupted" ? "warning" : STATUS_TONE[i.status] ?? "muted" } : null;
 		const since = i.updated ? age(now, i.updated) : "";
-		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}), ...(closed ? { closed, note: i.closed?.reason ? `closed: ${i.closed.reason}` : "closed" } : {}),
-			...(i.status ? { status: i.status } : {}), title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
+		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), ...(i.path?.length ? { path: i.path } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}),
+			...(closed ? { closed, note: i.closed?.reason ? i.closed.label : "closed" } : {}), ...(i.status ? { status: i.status } : {}), ...(i.ticket ? { ticket: i.ticket } : {}), ...(activity ? { activity } : {}),
+			title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(since ? { age: since } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
 			...(i.queue != null ? { queue: i.queue } : {}), ...(i.held ? { held: i.held.why } : {}),
 			...(ev ? { evidence: ev } : {}), ...(i.updated ? { updated: i.updated } : {}) };

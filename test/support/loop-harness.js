@@ -209,7 +209,7 @@ async function agent(fx, block, cwd, command) {
 			try { q = JSON.parse(text); } catch {}
 			const shown = JSON.parse((await kataCall(["show", id, "--json"], env)).out);
 			const writes = q?.decision ? questionWrites(env.KATA_AUTHOR, id, q, shown, "2026-01-03T00:00:00Z", { attention: "needs-human" })
-				: [["comment", id, "-m", text], ...statusWrites(id, shown, undefined, "blocked", { by: env.KATA_AUTHOR, attention: "needs-human" })];
+				: [["comment", id, "-m", text], ...statusWrites(id, shown, undefined, "blocked", { by: env.KATA_AUTHOR, attention: "needs-human", cause: "question" })];
 			for (const w of writes) await kataCall(w, env);
 			return exit(0);
 		}

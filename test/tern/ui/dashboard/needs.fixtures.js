@@ -1,8 +1,9 @@
 // The tower answers the dashboard's Needs you cases draw, each computed by towerView (whole, as the watcher prints it):
 //   need:          /r/alpha running: q1 a structured question (sync or pull, sync recommended), p1 a prose one, a1 a
 //                  proposal to AGENTS.md, s1 a tracker ticket's mirror (PROJ-1: Plan with agent), r7 a session whose agent
-//                  asks call-1 "Which config format?" (tab 32), o5 a session wanting approval (alert, tab 31), o6 a blocked
-//                  run with the steps that clear it; /r/beta: q1 too (the same issue id, another project) and h2, both prose
+//                  asks call-1 "Which config format?" live (tab 32: its session's state, no Needs you row), o5 a session
+//                  the watch finds stuck (alert, tab 31), o6 a blocked run with the steps that clear it; /r/beta: q1 too
+//                  (the same issue id, another project) and h2, both prose
 //   need-replaced: a1's proposal replaced by another patch (its digest changed)
 //   need-asks:     r7's agent asks another question (call-2)
 //   need-gone:     alpha's q1 answered elsewhere: no longer listed
@@ -30,7 +31,7 @@ function alpha({ a1 = patch, limit, ask = "call-1", gone = false } = {}) {
 			running: true, slots: 4, main: { status: "ok" }, recent: [],
 			active: [
 				{ runId: "r7", id: "c7", role: "generator", title: "Parse the config", state: "running", start: NOW - 9 * MIN, tab: "32", reported: { state: "waiting_input", since: iso(MIN), ask: { id: ask, since: iso(MIN) } } },
-				{ runId: "o5", id: "o5", role: "generator", title: "Run the migration", state: "running", start: NOW - 8 * MIN, tab: "31", alert: "approval" },
+				{ runId: "o5", id: "o5", role: "generator", title: "Run the migration", state: "running", start: NOW - 8 * MIN, tab: "31", alert: "stuck" },
 			],
 			pending: [{ runId: "o6", id: "o6", role: "generator", title: "Blocked work", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 2 * MIN,
 				clear: clearSteps({ runId: "o6", id: "o6", role: "generator", session: "alpha-o6", token: "t" }, "/r/alpha/.git/roundhouse/runs/o6.json") }],

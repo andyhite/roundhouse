@@ -513,9 +513,9 @@ case("a live approval Tern announces raises no toast: on a restart, repeated pol
 	local watcher = hostScene(w, { projects = { { path = DIR }, { path = "/r/beta" } } })
 	w.open(5)
 	same(toastsOver(w, watcher, { "live-restart", "live-approval", "live-again", "live-resolved", "live-recurs" }), { "", "", "", "", "" }, "toasts while Tern lists the agent")
-	-- the needs-you count still counts it
+	-- a live approval is the session's state, not a need: the count stays empty
 	w.say(watcher, FIXTURES["live-recurs"])
-	has(segments(w), "1 needs you: 1 approval", "the status line")
+	has(segments(w), "none need you", "the status line")
 	same(toastsOver(w, watcher, { "live-uncovered" }), { "error: alpha: g1 (Fix the widget) is waiting for you to approve write in its tab." }, "the fallback toast")
 end)
 

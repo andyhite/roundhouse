@@ -821,7 +821,8 @@ describe("pull requests", () => {
 		expect(fx.issue().comments.at(-1).body).toContain("1 evaluation rounds sent g1 back for work");
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-		expect(fx.issue().metadata).toMatchObject({ "work.status": "blocked", "work.status_before": "rejected", "work.attention": "needs-human" });
+		// held for the round limit, and still carrying why it was sent back: a failed check, to fix once you answer
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "blocked", "work.status_before": "rejected", "work.attention": "needs-human", "work.status_reason": "retry_limit", "work.status_before_reason": "verification" });
 		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "failed" });
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 	}, 60_000);
@@ -836,10 +837,14 @@ describe("pull requests", () => {
 		// with limits.rounds 1 the generator still runs: the round wasn't counted
 		await waitFor(fx, "a generator for g1", () => fx.count("tern.log", /^tern new /) === 1);
 		expect(countersOf(fx).rounds?.g1).toBeUndefined();
+		// the cause rides into the attempt that takes it again: the issue reads Rebasing, the run record and its log line say conflict
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "building", "work.status_before": "rejected", "work.status_reason": "conflict" });
+		expect(fx.records().map((f) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/runs", f), "utf8"))).map((r) => [r.id, r.cause])).toEqual([["g1", "conflict"]]);
 		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "conflict" });
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.jsonl().at(-1)).toMatchObject({ id: "g1", role: "generator", cause: "conflict" });
 	}, 60_000);
 
 	test("closed without merging asks you a plain question", async () => {

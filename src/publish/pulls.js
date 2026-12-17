@@ -93,8 +93,8 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		}
 		if (st.kind === "merged") return landPull(i, pub);
 		// back to work, the record last, so a retry finds it again. Closed unmerged is held (blocked), back to ready once answered.
-		const back = async (to, why) => {
-			await moveStatus(kataDo, id, i, "approved", to, { comment: why, as: "roundhouse", ...(to === "blocked" ? { before: "ready", attention: "needs-human", reason: holdReason(why) } : {}) });
+		const back = async (to, why, cause = null) => {
+			await moveStatus(kataDo, id, i, "approved", to, { comment: why, as: "roundhouse", cause, ...(to === "blocked" ? { before: "ready", attention: "needs-human", reason: holdReason(why) } : {}) });
 			saveRecord(pub, { push: "returned", outcome: st.kind });
 			merging.delete(id);
 		};
@@ -103,11 +103,11 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} was closed without merging: needs you`);
 		}
 		if (st.kind === "conflict") {
-			await back("rejected", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`);
+			await back("rejected", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`, "conflict");
 			return say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)} ${st.text}: back to rebase`);
 		}
 		counters.failedRound(`pr ${n} ${pub.sha}`, id);
-		await back("rejected", `roundhouse: ${prWords(pub)} can't merge: its checks failed.\n${st.checks.map((c) => `- ${c.name}${c.url ? `: ${c.url}` : ""}`).join("\n")}\nFix them on ${pub.branch} and hand it off; the evaluator submits it again. This counts as a failed round (limits.rounds).`);
+		await back("rejected", `roundhouse: ${prWords(pub)} can't merge: its checks failed.\n${st.checks.map((c) => `- ${c.name}${c.url ? `: ${c.url}` : ""}`).join("\n")}\nFix them on ${pub.branch} and hand it off; the evaluator submits it again. This counts as a failed round (limits.rounds).`, "verification");
 		say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)}: ${st.checks.map((c) => c.name).join(", ")} failed: needs work`);
 	}
 	// A merged pull request lands as a local publish does: main fetched and fast-forwarded, the acceptance entries (the

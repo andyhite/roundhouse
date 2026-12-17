@@ -182,15 +182,16 @@ test("one rule: the title, the Needs you tab and the stats count the Needs you r
 	], pending: [{ runId: "r3", id: "a3", role: "generator", title: "Third", state: "recovery", reason: "tab vanished", start: now }] }))], now);
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you");
 	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 2 }, filtered: { alpha: 2 } });
-	// the stats fixture: an agent asking and a blocked run in alpha, a question in beta, an unreadable gamma (its row uncounted)
+	// the stats fixture: an agent asking live (its session's state, no request) and a blocked run in alpha, a question in
+	// beta, an unreadable gamma (its row uncounted)
 	v = towerView([
 		listed("alpha", goodStatus({ slots: 2, main: { status: "fail" }, active: [{ runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7", reported: { state: "waiting_input", ask: { id: "call-1" } } }],
 			pending: [{ runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now }] })),
 		listed("beta", goodStatus({ slots: 2 }), { waiting: [{ id: "h1", title: "Name it", question: { author: "generator", at: new Date(now).toISOString(), body: "Which name?" } }] }),
 		listed("gamma", null, { error: "status timed out" }),
 	], now, { 7: "waiting_input" });
-	expect(v.title).toBe("Roundhouse · 1/4 busy · 3 need you");
-	expect(counts(v)).toEqual({ title: 3, tab: 3, needsTile: 3, projects: { alpha: 2, beta: 1, gamma: 0 }, filtered: { alpha: 2, beta: 1, gamma: 0 } });
+	expect(v.title).toBe("Roundhouse · 1/4 busy · 2 need you");
+	expect(counts(v)).toEqual({ title: 2, tab: 2, needsTile: 2, projects: { alpha: 1, beta: 1, gamma: 0 }, filtered: { alpha: 1, beta: 1, gamma: 0 } });
 });
 
 test("a tracker ticket's mirror offers plan, a question unblock; open-issue's target names the issue's repo", async () => {

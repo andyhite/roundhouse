@@ -59,10 +59,11 @@ export function storedQuestion(issue, asked) {
 
 // The kata writes that leave a question (questionProblems' shape, already checked) on issue id (row: as read): work.question
 // with by (role) and at (now), its questionText as a comment, and the issue blocked by role, returning to before (else
-// where its claim would release it), with attention and reason when given (statusWrites).
-export function questionWrites(role, id, question, row, now, { before = null, attention = null, reason = null } = {}) {
+// where its claim would release it), with attention and reason when given (statusWrites), its cause question, and
+// returned: the rejected cause it returns to (an evaluator's failing handoff that asks).
+export function questionWrites(role, id, question, row, now, { before = null, attention = null, reason = null, returned = null } = {}) {
 	const { decision, options, recommended, why, context = null } = question;
 	const q = { decision, options: options.map(({ answer, consequence }) => ({ answer, consequence })), recommended, why, context, by: role, at: now };
 	// ponytail: a retry after the comment went out but the label didn't posts the comment again; kata has no idempotent comment
-	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)], ...statusWrites(id, row, undefined, "blocked", { by: role, before, attention, reason })];
+	return [["meta", "set", id, "work.question", JSON.stringify(q), "--json-value"], ["comment", id, "-m", questionText(q)], ...statusWrites(id, row, undefined, "blocked", { by: role, before, attention, reason, cause: "question", returned })];
 }

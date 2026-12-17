@@ -54,6 +54,73 @@ export const releasedRow = (row) => ({ ...row, owner: null, metadata: { ...metaO
 // you (roundhouse waiting, the block's Needs you, the loop's Waiting on you) is the open issues it holds for, whatever their status.
 export const waitsOnYou = (row) => ["needs-human", "stuck"].includes(metaOf(row)["work.attention"]);
 
+// A status's typed cause, work.status_reason: what no other field says about why an issue is where it is. rejected:
+// review (the evaluator's verdict), verification (a failed check) or conflict (its branch can't merge); blocked:
+// question, retry_limit, budget, stuck or approval. Free text stays in work.attention_msg and the comments; a cause is
+// read only where it fits the status (causeOf), so a stale or hand-written one is no cause, and an old record has none.
+export const CAUSES = { rejected: ["review", "verification", "conflict"], blocked: ["question", "retry_limit", "budget", "stuck", "approval"] };
+const fits = (status, c) => CAUSES[status].includes(c);
+
+// An issue's causes: hold, why a blocked one is held; returned, why it was sent back, carried from rejected into the
+// attempt that builds it again (building claimed from rejected) and under a hold that returns to rejected
+// (work.status_before_reason keeps it while work.status_reason names the hold). null where none fits.
+export function causeOf(row) {
+	const s = issueStatus(row), m = metaOf(row), r = m["work.status_reason"], b = m["work.status_before_reason"];
+	const back = s === "rejected" || (["building", "blocked"].includes(s) && m["work.status_before"] === "rejected");
+	return { hold: s === "blocked" && fits("blocked", r) ? r : null,
+		returned: !back ? null : s === "blocked" && fits("rejected", b) ? b : fits("rejected", r) ? r : null };
+}
+
+// The ticket status a person reads, apart from what runs now and from who must act: backlog (triage), todo (ready),
+// in-progress (claimed, handed off, sent back or publishing), blocked (held, or ready behind an open blocked-by
+// issue: kata's own relationship), closed. null for an open issue that is no pipeline item (acceptance, source).
+export const TICKETS = { backlog: "Backlog", todo: "To do", "in-progress": "In progress", blocked: "Blocked", closed: "Closed" };
+export function ticketOf(row) {
+	if ((row?.status ?? rowIssue(row).status) === "closed") return "closed";
+	const s = issueStatus(row), blockers = (row?.blocked_by ?? rowIssue(row).blocked_by ?? []).filter((b) => b.status !== "closed");
+	return s === null ? null : s === "triage" ? "backlog" : s === "blocked" || (s === "ready" && blockers.length) ? "blocked" : s === "ready" ? "todo" : "in-progress";
+}
+
+// What happens to an in-progress issue now: { key, label, waiting (no session works on it: it waits for the next one) },
+// null for any other. A sent-back issue and the attempt that takes it again say their cause (review → revision,
+// verification → fix, conflict → rebase); one with no cause (an old record) says it was sent back, never why. live:
+// whether a session of the loop holds it now (undefined: not known); a claim no session holds reads interrupted.
+// approval: its pull request waits for a person's approval.
+const ACTIVITY = { implementing: "Implementing", revising: "Revising", fixing: "Fixing", rebasing: "Rebasing", reworking: "Reworking",
+	"awaiting-review": "Awaiting review", reviewing: "Reviewing", "awaiting-revision": "Awaiting revision", "awaiting-fix": "Awaiting fix",
+	"awaiting-rebase": "Awaiting rebase", "sent-back": "Sent back", "awaiting-approval": "Awaiting approval", "awaiting-merge": "Awaiting merge",
+	merging: "Merging", interrupted: "Interrupted" };
+const REWORK = { review: ["revising", "awaiting-revision"], verification: ["fixing", "awaiting-fix"], conflict: ["rebasing", "awaiting-rebase"] };
+export function activityOf(row, { live, approval = false } = {}) {
+	const s = issueStatus(row), { returned } = causeOf(row), owned = (row?.owner ?? rowIssue(row).owner) != null;
+	const working = s === "building" || s === "reviewing" || (s === "approved" && owned);
+	const key = s === "building" ? (returned ? REWORK[returned][0] : metaOf(row)["work.status_before"] === "rejected" ? "reworking" : "implementing")
+		: s === "reviewing" ? "reviewing" : s === "review" ? "awaiting-review" : s === "rejected" ? (returned ? REWORK[returned][1] : "sent-back")
+		: s === "approved" ? (owned ? "merging" : "awaiting-merge") : null;
+	return liveActivity(key && { key, label: ACTIVITY[key], waiting: !working }, { live, approval });
+}
+// An activity (activityOf's, read without what only the loop knows) once that is known: a working one no session of
+// the loop holds (live false: its claim outlived its session) is interrupted; awaiting merge while its pull request
+// waits for a person's approval is awaiting approval. live undefined: not known, so as it was.
+export function liveActivity(activity, { live, approval = false }) {
+	if (activity && !activity.waiting && live === false) return { key: "interrupted", label: ACTIVITY.interrupted, waiting: true };
+	if (activity?.key === "awaiting-merge" && approval) return { key: "awaiting-approval", label: ACTIVITY["awaiting-approval"], waiting: true };
+	return activity;
+}
+// The activity of an attempt that took a sent-back issue again, by its cause (a run record's): Revising, Fixing or
+// Rebasing; null for none (an old record, or a first attempt).
+export const reworkLabel = (cause) => (Object.hasOwn(REWORK, cause ?? "") ? ACTIVITY[REWORK[cause][0]] : null);
+
+// How a closed issue was closed, from kata's closed_reason: { reason, label, delivered } (delivered only for done: a
+// resolved issue didn't always ship); a reason kata never gave reads Closed, delivered unknown (null). null while open.
+const CLOSURES = { done: "Done", wontfix: "Won't fix", duplicate: "Duplicate", superseded: "Superseded", "audit-no-change": "No change needed" };
+export function closureOf(row) {
+	const i = rowIssue(row);
+	if ((row?.status ?? i.status) !== "closed") return null;
+	const reason = row?.closed_reason ?? i.closed_reason ?? null, known = Object.hasOwn(CLOSURES, reason ?? "");
+	return { reason, label: known ? CLOSURES[reason] : "Closed", delivered: reason === "done" ? true : known ? false : null };
+}
+
 // The one way an issue moves between statuses: the kata writes for issue id going from status `from` to `to`, as
 // argument lists in order. The first is the move itself, `kata meta set id work.status <to>` on the condition that it
 // still holds what row shows (--if-value, or --if-absent for a row with no work.status yet): a failed condition is a
@@ -65,33 +132,43 @@ export const waitsOnYou = (row) => ["needs-human", "stuck"].includes(metaOf(row)
 //   work.attention_msg cleared. work.status_before stays (it now names the status the issue is in, as after any other
 //   move): a claim made as soon as the move lands writes it too, the same value, and an unset after it would erase the claim's.
 // - to building: work.status_before is what it was claimed from (the status row shows).
-// - to the status row already shows: no move (a retried write is idempotent), only the comment.
+// - to the status row already shows: no move (a retried write is idempotent), only the comment (and cause, when it differs).
+// Its cause (work.status_reason, CAUSES) follows each move, written after it: cause, the new status's own (rejected's,
+// or a hold's); returned, the rejected cause a hold returns to (else the one row carries, when it returns to rejected).
+// A move from rejected to building, or back, keeps it (the attempt's cause); unblocking to rejected restores it; any
+// other move clears it, and work.status_before_reason with it.
 // comment, when given, is posted last. row is the issue as the caller read it: from, a status or an array of them, must be
 // the one it shows, else nothing is written and this throws a lost race (status 5, kata's conflict exit, and lost). row
 // null (unread): unconditional unless from names one status; from undefined: no expected status (a hold put on whatever
 // the issue is in); from null: a closed issue (no status).
 const lostRace = (message) => Object.assign(new Error(message), { status: 5, lost: true });
 
-export function statusWrites(id, row, from, to, { comment = null, by = null, before = null, attention = null, reason = null } = {}) {
+export function statusWrites(id, row, from, to, { comment = null, by = null, before = null, attention = null, reason = null, cause = null, returned = null } = {}) {
 	const froms = from === undefined || from === null ? [] : [from].flat(), shown = row ? issueStatus(row) : undefined;
 	if (row && from !== undefined && from !== null && !froms.includes(shown)) throw lostRace(`${id} is ${shown ?? "closed"}, not ${froms.join(" or ")}: it moved under this write, which wrote nothing`);
-	const raw = row ? metaOf(row)["work.status"] : undefined;
+	const m = row ? metaOf(row) : {}, raw = m["work.status"];
 	const guard = row ? (raw != null ? ["--if-value", raw] : ["--if-absent"]) : froms.length === 1 ? ["--if-value", froms[0]] : [];
 	const set = (k, v) => ["meta", "set", id, k, "--", v];
 	const move = (s) => [["meta", "set", id, "work.status", s, ...guard], ...(by ? [set("work.status_by", by)] : [])];
 	const say = comment == null ? [] : [["comment", id, "-m", comment]];
 	const flag = [...(attention ? [set("work.attention", attention)] : []), ...(reason ? [set("work.attention_msg", reason)] : [])];
+	// the cause writes: only what changes, so a retried move writes none
+	const R = "work.status_reason", RB = "work.status_before_reason", carried = row ? causeOf(row) : { hold: null, returned: null };
+	const put = (k, v) => (m[k] === v ? [] : [set(k, v)]), drop = (...ks) => ks.filter((k) => m[k] != null).map((k) => ["meta", "unset", id, k]);
+	const causes = (hold, ret) => (hold ? [...put(R, hold), ...(ret ? put(RB, ret) : drop(RB))] : ret ? [...put(R, ret), ...drop(RB)] : drop(R, RB));
 	if (to === "blocked") {
-		if (shown === "blocked") return [...(before ? [set("work.status_before", before)] : []), ...flag, ...say];
-		const back = before ?? (row ? releasedStatus(row) : null);
-		return [...move("blocked"), ...(back ? [set("work.status_before", back)] : []), ...flag, ...say];
+		const back = shown === "blocked" ? before ?? m["work.status_before"] : before ?? (row ? releasedStatus(row) : null);
+		const why = causes(cause ?? (shown === "blocked" ? carried.hold : null), returned ?? (back === "rejected" ? carried.returned : null));
+		if (shown === "blocked") return [...(before ? [set("work.status_before", before)] : []), ...why, ...flag, ...say];
+		return [...move("blocked"), ...(back ? [set("work.status_before", back)] : []), ...why, ...flag, ...say];
 	}
 	if (to === undefined) {
 		const back = before ?? statusUnderHold(row);
-		return [...move(back), set("work.attention", "ok"), ["meta", "unset", id, "work.attention_msg"], ...say];
+		return [...move(back), ...causes(null, back === "rejected" ? carried.returned : null), set("work.attention", "ok"), ["meta", "unset", id, "work.attention_msg"], ...say];
 	}
-	if (row && shown === to) return say;
-	return [...move(to), ...(to === "building" && shown ? [set("work.status_before", shown)] : []), ...say];
+	if (row && shown === to) return [...(cause ? put(R, cause) : []), ...say];
+	const keep = (to === "building" && shown === "rejected") || (to === "rejected" && shown === "building");
+	return [...move(to), ...(to === "building" && shown ? [set("work.status_before", shown)] : []), ...(cause ? causes(cause, null) : keep ? drop(RB) : drop(R, RB)), ...say];
 }
 
 // statusWrites, run in order through kata(args, as), as actor as (by defaults to it). A refused move (kata's conflict
