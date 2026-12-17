@@ -42,7 +42,7 @@
 local Block = require("./block")
 require("./surfaces")
 local Dojo = require("./dojo")
-local get, focus, toPane, toBlock, BLOCK = Block.get, Block.focus, Block.toPane, Block.toBlock, Block.BLOCK
+local get, show, toPane, toBlock, BLOCK = Block.get, Block.show, Block.toPane, Block.toBlock, Block.BLOCK
 
 -- the agents' backstop (their events sync them at once), scaled down by the tests as the host's periods are
 local SCALE = tonumber(tern.getenv("ROUNDHOUSE_TIME_SCALE") or "") or 1
@@ -309,9 +309,7 @@ tern.command({
 			if not r then
 				cx2:toast("info", "That's no longer listed", item.label)
 			elseif r.kind == "session" then
-				if not focus(cx2, r.pane) then
-					cx2:toast("error", "That session's tab is gone")
-				end
+				show(cx2, r.pane)
 			elseif r.kind == "project" then
 				toBlock(cx2, { ev = "action", act = "project", value = r.dir }, { "project", r.dir })
 			else
@@ -350,8 +348,8 @@ tern.command({
 		end
 		if not pick then
 			cx:toast("info", "No loop session's agent is waiting")
-		elseif not focus(cx, pick.pane) then
-			cx:toast("error", "That session's tab is gone")
+		else
+			show(cx, pick.pane)
 		end
 	end,
 })
@@ -483,8 +481,6 @@ tern.route.link(function(req, cx)
 	if not pane then
 		return nil
 	end
-	if not focus(cx, pane) then
-		cx:toast("error", "That session's tab is gone")
-	end
+	show(cx, pane)
 	return { handled = true }
 end)

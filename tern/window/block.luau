@@ -35,14 +35,36 @@ function M.toPane(pane: number, ev: any): boolean
 	end))
 end
 
--- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone. A parked pane (no
--- tab: Tern's Park pane) is dealt into a new tab of its own session and shown there, so the shown session's
--- arrangement (the user's Dojo) stays as it was; unpark would deal it into the shown tab instead.
-function M.focus(cx: WindowCx, pane: number): boolean
+-- Whether the loops still run a session on pane, as kv `tower` (the host's last answer) lists them: a Find session row
+-- or a waiting entry. The loop drops a session once it has seen it end (its omp exited or its tab closed).
+function M.listed(pane: number): boolean
+	local tower = M.get("tower") or {}
+	for _, r in tower.find or {} do
+		if r.kind == "session" and r.pane == pane then
+			return true
+		end
+	end
+	for _, w in tower.waiting or {} do
+		if w.pane == pane then
+			return true
+		end
+	end
+	return false
+end
+
+-- Shows pane's tab, switching to the Tern session it lives in first: "shown". A parked pane (no tab: Tern's Park
+-- pane) is dealt into a new tab of its own session and shown there, so the shown session's arrangement (the user's
+-- Dojo) stays as it was; unpark would deal it into the shown tab instead. A pane this window doesn't have is
+-- "elsewhere" while the loops still list it (a second window sees only its own sessions: the worker runs on), else
+-- "gone": its session ended.
+function M.focus(cx: WindowCx, pane: number): "shown" | "elsewhere" | "gone"
 	local tab = cx.session:tab_of(pane)
 	if not tab then
 		local info = cx.session:pane(pane)
-		return info ~= nil and info.parked == true and cx.layout:move_to_new_tab(pane) ~= nil
+		if info ~= nil and info.parked == true and cx.layout:move_to_new_tab(pane) ~= nil then
+			return "shown"
+		end
+		return if info == nil and M.listed(pane) then "elsewhere" else "gone"
 	end
 	for _, s in cx.session:sessions() do
 		if table.find(s.tabs, tab) then
@@ -53,7 +75,18 @@ function M.focus(cx: WindowCx, pane: number): boolean
 		end
 	end
 	cx.layout:focus(pane)
-	return true
+	return "shown"
+end
+
+-- M.focus for a session the user asked to see (Show tab, Find, Next): says why when it can't. Redirects nothing:
+-- a worker in another window stays there, and no tab here is rearranged for it.
+function M.show(cx: WindowCx, pane: number)
+	local how = M.focus(cx, pane)
+	if how == "elsewhere" then
+		cx:toast("info", "That session isn't in this window", "It still runs: show it from the Tern window that has it")
+	elseif how == "gone" then
+		cx:toast("error", "That session's tab is gone")
+	end
 end
 
 -- One Roundhouse block per window: everything that shows it goes to the first one M.focus can show (a parked one is
@@ -62,7 +95,7 @@ end
 -- whatever `where` says. Loops don't depend on it: they run in the host whatever blocks are open.
 function M.toBlock(cx: WindowCx, ev: any?, args: { string }?)
 	for _, p in cx.session:panes() do
-		if p.block == M.BLOCK and M.focus(cx, p.pane) then
+		if p.block == M.BLOCK and M.focus(cx, p.pane) == "shown" then
 			if ev then
 				M.toPane(p.pane, ev)
 			end

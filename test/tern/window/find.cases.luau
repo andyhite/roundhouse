@@ -144,7 +144,7 @@ case("find: choosing a session shows its own tab, switching Tern session; choosi
 	same({ b.mount.model.nav.entry, b.mount.model.go.entry, #opens(w, n) }, { "/r/beta", "/r/beta", 0 }, "beta's row, no block opened")
 end)
 
-case("find: a choice gone since the picker opened says so: a row the tower no longer lists, a session whose tab closed, an issue the block no longer lists", function(w)
+case("find: a choice gone since the picker opened says so: a row the tower no longer lists, a session this window has no tab for, an issue the block no longer lists", function(w)
 	local b = scene(w, "find-two", true)
 	-- the row is gone from kv by the time it's chosen (the tower answered without it)
 	local pick = find(w)
@@ -158,7 +158,7 @@ case("find: a choice gone since the picker opened says so: a row the tower no lo
 	tower.find = kept
 	w.kv.set("tower", tower)
 	choose(w, pick, "low Low task")
-	-- its tab closed
+	-- no tab for it here, while the tower still lists it running: it's in another window, not gone
 	w.tabOf[7] = nil
 	choose(w, find(w), "g1 Fix the widget")
 	-- the block's answer lost alpha's top before the event reached it
@@ -166,7 +166,8 @@ case("find: a choice gone since the picker opened says so: a row the tower no lo
 	choose(w, find(w), "top Top task")
 	w.say(w.children[1], FIXTURES["find-notop"])
 	deliver(b, w, n)
-	same(toasts(w), { "info: That's no longer listed | low Low task", "error: That session's tab is gone", "info: That issue is no longer listed | top" }, "the toasts")
+	same(toasts(w), { "info: That's no longer listed | low Low task", "info: That session isn't in this window | It still runs: show it from the Tern window that has it", "info: That issue is no longer listed | top" }, "the toasts")
+	eq(#w.moved, 0, "nothing moved into this window for it")
 	same(opens(w, n), { "roundhouse://project/%2Fr%2Falpha" }, "alpha's Project block, nothing selected")
 end)
 

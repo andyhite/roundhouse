@@ -1596,7 +1596,8 @@ function M.world(sources: any)
 			end,
 			pane = function(_self: any, pane: number): any?
 				if table.find(w.panes, pane) then
-					return { pane = pane, block = if w.blocks[pane] then w.blocks[pane].kind else "roundhouse.loops" }
+					-- w.paneInfo[pane].parked parks an open block too (Tern's Park pane: its tab is gone, it runs on)
+					return { pane = pane, block = if w.blocks[pane] then w.blocks[pane].kind else "roundhouse.loops", parked = if w.paneInfo[pane] then w.paneInfo[pane].parked else nil }
 				end
 				return w.paneInfo[pane]
 			end,

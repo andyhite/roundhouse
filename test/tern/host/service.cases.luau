@@ -333,6 +333,13 @@ case("palette: Answer waiting agent and Next waiting agent are offered only whil
 	end)
 	w.commands.add.run(w.cx)
 	same({ w.events[#w.events], #w.newBlocks }, { { pane = pane, ev = { ev = "action", act = "add" } }, 1 }, "Add project's event, and blocks opened")
+	-- the block parked (Tern's Park pane: no tab, still running): Open overview deals it into a tab of its own session and
+	-- shows it there, and opens no second block
+	w.tabOf = {}
+	w.paneInfo[pane] = { pane = pane, parked = true }
+	w.commands.loops.run(w.cx)
+	same({ w.moved, w.focused, #w.newBlocks }, { { { pane = pane } }, pane, 1 }, "the parked block moved to a new tab and shown, and blocks opened")
+	same(w.events[#w.events], { pane = pane, ev = { ev = "action", act = "back" } }, "the event it sent the parked block")
 end)
 
 case("palette: Next waiting agent cycles through the waiting sessions' tabs, switching to the Tern session they live in: e1's, then e2's, then e1's again", function(w)
@@ -342,6 +349,11 @@ case("palette: Next waiting agent cycles through the waiting sessions' tabs, swi
 		same({ w.focused, currentSession(w) }, { pane, "agents" }, `Next to show pane {pane}'s tab`)
 	end
 	eq(#w.toasts, 0, "no toast")
+	-- e2 has no tab in this window (the loop's session is in another window) while the loop still lists it waiting: Next
+	-- says so, and shows or moves nothing here
+	w.tabOf[22] = nil
+	w.commands.next.run(w.cx)
+	same({ w.focused, #w.moved, toastTexts(w) }, { 21, 0, { "info: That session isn't in this window | It still runs: show it from the Tern window that has it" } }, "Next to a session in another window")
 end)
 
 case("palette: Next waiting agent from a pane past the last waiting one wraps to the first, and from one before them goes to the first", function(w)
@@ -493,7 +505,7 @@ end)
 
 -- ---- links the window claims
 
-case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show tab and a double-click: it shows the session's tab, in the Tern session it lives in; a parked tab is dealt into a new tab of its own session; a tab that's gone says so", function(w)
+case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show tab and a double-click: it shows the session's tab, in the Tern session it lives in; a parked tab is dealt into a new tab of its own session; one this window lacks says whether it ended or runs in another window", function(w)
 	local b = zeta(w)
 	w.load("window")
 	w.tabOf = { [12] = 3 }
@@ -507,10 +519,16 @@ case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show 
 	same({ w.focused, currentSession(w) }, { 12, "work" }, "z1's tab shown in the work session")
 	w.tabOf = {}
 	w.link({ url = link, pane = 5 }, w.cx)
-	same(toastTexts(w), { "error: That session's tab is gone" }, "a tab that's gone")
+	same(toastTexts(w), { "error: That session's tab is gone" }, "a tab that's gone: the loops no longer list it")
+	-- pane 16 isn't in this window, but the loops still list a session on it running: another window has it
+	local tower = w.kv.get("tower")
+	w.kv.set("tower", { find = { { id = "z1", kind = "session", pane = 16 } } })
+	w.link({ url = "roundhouse://focus/16", pane = 5 }, w.cx)
+	same({ w.focused, #w.moved, toastTexts(w)[2] }, { 12, 0, "info: That session isn't in this window | It still runs: show it from the Tern window that has it" }, "a session in another window: nothing moved here")
+	w.kv.set("tower", tower)
 	w.paneInfo[14] = { pane = 14, parked = true } -- z1's tab, parked in Tern's deck: in no tab
 	w.link({ url = "roundhouse://focus/14", pane = 5 }, w.cx)
-	same({ w.moved, w.focused, #toastTexts(w) }, { { { pane = 14 } }, 14, 1 }, "dealt into a new tab of its own session and shown, not into the shown tab")
+	same({ w.moved, w.focused, #toastTexts(w) }, { { { pane = 14 } }, 14, 2 }, "dealt into a new tab of its own session and shown, not into the shown tab")
 	eq(w.link({ url = "https://example.com", pane = 5 }, w.cx), nil, "any other link is left alone")
 end)
 

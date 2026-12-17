@@ -314,7 +314,7 @@ local function open(cx: WindowCx, kind: string, value: string): boolean
 		if not x then
 			cx:toast("info", "That item is no longer listed", "The sidebar shows what Roundhouse lists now")
 		else
-			if kind == "dash" or not (type(x.pane) == "number" and focus(cx, x.pane)) then
+			if kind == "dash" or not (type(x.pane) == "number" and focus(cx, x.pane) == "shown") then
 				toBlock(cx, { ev = "action", act = "item", value = value }, { "item", value })
 			end
 			return true

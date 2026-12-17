@@ -1,5 +1,8 @@
 -- The park-probe host half: every 500 ms it writes the host's panes (tern.pane.list, what the Roundhouse host's
 -- Show tab checks before it asks the window) to <plugin data>/host-panes.json, for test/integration/park-probe.js.
+-- Its reopen filter appends each reopen event Tern raises to <plugin data>/reopen.jsonl and reopens the chat with the
+-- probe's stand-in omp ($PARK_PROBE_OMP, an absolute path): Tern would otherwise type plain `omp` at a login
+-- shell's prompt, which finds the user's real omp.
 local function tick()
 	tern.timer(500, tick)
 	local ids = {}
@@ -12,3 +15,14 @@ local function tick()
 	end)
 end
 tern.timer(500, tick)
+
+local omp = tern.getenv("PARK_PROBE_OMP")
+tern.on("reopen", function(ev: ReopenEvent): string?
+	pcall(function()
+		tern.fs.mkdir(tern.plugin.data)
+		local file = tern.plugin.data .. "/reopen.jsonl"
+		local ok, was = pcall(tern.fs.read, file, 1048576)
+		tern.fs.write(file, (if ok and was then was else "") .. tern.json.encode(ev) .. "\n")
+	end)
+	return omp
+end)

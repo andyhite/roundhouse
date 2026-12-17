@@ -64,7 +64,7 @@ local STATES = { idle = "idle", working = "working", waiting_input = "waiting fo
 
 -- Shows agent c of project p, and a Project block beside it on p unless its tab has one.
 local function reveal(cx: WindowCx, p: any, c: any)
-	if not Block.focus(cx, c.pane) then
+	if Block.focus(cx, c.pane) ~= "shown" then
 		cx:toast("error", "That conversation's tab is gone")
 		return
 	end
