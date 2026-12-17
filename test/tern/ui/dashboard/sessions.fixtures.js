@@ -50,7 +50,8 @@ function alpha({ ask = "call-1", ended = false, tab = "12", report, big = false 
 		active: [...(ended ? [] : [a1(ask)]), a2(tab)],
 		pending: [{ runId: "r3", id: "a3", role: "generator", title: "Old claim", state: "blocked", reason: "claim intent left by a crashed loop", start: NOW - 9 * MIN,
 			clear: clearSteps({ runId: "r3", id: "a3", role: "generator", session: "alpha-a3", token: "t" }, "/r/alpha/.git/roundhouse/runs/r3.json") }],
-		merging: [{ id: "m1", title: "Merge the lexer", state: "waiting for review", pr: { number: 12, url: "https://example.com/pr/12" }, since: NOW - 30 * MIN }],
+		merging: [{ id: "m1", title: "Merge the lexer", state: "waiting for review", pr: { number: 12, url: "https://example.com/pr/12" }, since: NOW - 30 * MIN },
+			{ id: "m2", title: "Ship the parser", state: "waiting for someone to merge it", wait: "merge", pr: { number: 13, url: "https://example.com/pr/13" }, since: NOW - 20 * MIN }],
 		recent: big ? finished({ n: 120, title: (i) => `Ünïcödé 🚀 ${"rewrite ".repeat(40)}${i}` }) : finished({ ended, report, n: ended ? 24 : 25 }),
 	};
 	return { dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], feed: [], evidence: ["z1"], status };

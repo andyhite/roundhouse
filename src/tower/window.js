@@ -75,7 +75,8 @@ export function alertsOf(f, agents) {
 // outcome), a publication whose push failed and is still unpushed, an installed update a running loop waits on (once per
 // loop; Restart runs it where the loop offers Restart), a loop that failed to start (its error's first line below), an
 // issue waiting on you (named by its title, its id and why below), and a pull request the loop follows coming to wait
-// for review. Each has a key that stays the same while it's true, its repo's dir, and the toast's level, text and sub line.
+// for review, then (autoMerge off) for someone to merge it: two keys, so approval and merge each toast once.
+// Each has a key that stays the same while it's true, its repo's dir, and the toast's level, text and sub line.
 export function noticesOf(f, controls) {
 	const { dir, name, s, update, failedStart } = f, notices = [];
 	const runsIt = controls.some((c) => c.act === "restart") ? "Restart runs it" : "Stop, then Start, runs it";
@@ -86,7 +87,11 @@ export function noticesOf(f, controls) {
 	if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: runsIt });
 	if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });
 	for (const w of s.waitingOnYou) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
-	for (const m of mergingOf(s)) if (inReview(m)) notices.push({ key: `review ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for review`, sub: prLine(m) });
+	for (const m of mergingOf(s)) {
+		if (inReview(m)) notices.push({ key: `review ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for review`, sub: prLine(m) });
+		// its last known wait: a round that couldn't read the request keeps the key, so recovering repeats nothing
+		else if (m.wait === "merge") notices.push({ key: `merge ${dir} ${m.id} ${m.pr.number}`, dir, level: "info", text: `${name}: ${m.title ?? m.id} waits for someone to merge it`, sub: prLine(m) });
+	}
 	return notices;
 }
 // The toast this answer raises (toast), and what it shows for the next one to compare (seen: { [notice key or

@@ -138,7 +138,8 @@ test("shellSessions: each listed project's Sessions tab by its file's key: every
 	const f = sessionFixtures(), key = issuesKey("/r/alpha");
 	const s = JSON.parse(f.ses).shellSessions[key];
 	expect(s.rows.map((r) => [r.id, r.disabled ? "disabled" : "", r.cols.state?.text ?? null])).toEqual([
-		["run r1", "", "asks you"], ["run r2", "", null], ["idle /r/alpha 1", "disabled", null], ["run r3", "", "blocked"], ["merging /r/alpha m1", "disabled", "waiting for review"]]);
+		["run r1", "", "asks you"], ["run r2", "", null], ["idle /r/alpha 1", "disabled", null], ["run r3", "", "blocked"], ["merging /r/alpha m1", "disabled", "waiting for review"],
+		["merging /r/alpha m2", "disabled", "waiting for someone to merge it"]]);
 	expect(s.held).toBe("1 held back: a4 waits for a1 (both touch the parser)");
 	expect(s.recent).toMatchObject({ size: 20, more: 0 });
 	expect(s.recent.rows.map((r) => r.id).slice(0, 2)).toEqual(["done f0", "done f1"]);
@@ -165,7 +166,7 @@ test("shellSessions: a project with many long finished sessions stays within SES
 	expect(bytes).toBeLessThanOrEqual(SESSION_BYTES);
 	expect(s.recent.more).toBeGreaterThan(0);
 	expect(s.recent.rows.length + s.recent.more).toBe(100); // towerView's dock: the latest 100 finished sessions
-	expect(s.rows).toHaveLength(5); // the running rows are never dropped
+	expect(s.rows).toHaveLength(6); // the running rows are never dropped
 	for (const r of s.recent.rows) expect(s.targets[r.id]).toBeDefined();
 	expect(Object.keys(s.targets)).toHaveLength(3 + s.recent.rows.length);
 });

@@ -83,6 +83,58 @@ test("an issue waiting on you and an alert new in the same answer share one toas
 	expect((await tower(a.dir, "--outage", "down", "--seen", JSON.stringify(before.seen))).toast).toBeNull(); // an outage draws old news
 });
 
+// A followed request (board merging) toasts once on entering each wait on a person: review, then (autoMerge off) a manual
+// merge. Checks running, a failure, a round that couldn't read it, landing and reloads raise nothing; the session row of
+// a manual merge reads warning with what to do.
+test("a team-reviewed request toasts once on approval → awaiting merge, once on a direct merge wait, never on polls, reloads, checks or landing; equal PR numbers in two projects are two notices", async () => {
+	const r = root();
+	const a = await repo(r, "alpha"), b = await repo(r, "beta");
+	for (const p of [a, b]) p.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	const URL7 = "https://example.com/pr/7";
+	const m = (state, wait, extra = {}) => ({ id: "m1", title: "Merge the lexer", pr: { number: 7, url: URL7 }, state, wait, approvers: null, since: NOW, ...extra });
+	const board = (p, ...merging) => p.put("loop.lock/board.json", { merging });
+	const step = async (seen, ...dirs) => tower(...dirs, ...(seen ? ["--seen", JSON.stringify(seen)] : []));
+	const row = (v) => Object.values(v.shellSessions)[0].rows.find((x) => x.id.startsWith("merging "));
+
+	board(a, m("checks running", null));
+	let v = await step(null, a.dir);
+	expect(v.toast).toBeNull(); // the first answer only learns
+	expect(row(v)).toMatchObject({ disabled: expect.stringContaining("nothing to do here") });
+	v = await step(v.seen, a.dir);
+	expect(v.toast).toBeNull(); // checks running: no prompt
+	board(a, m("waiting for review", "approval", { approvers: ["team web"] }));
+	v = await step(v.seen, a.dir);
+	expect(v.toast).toEqual({ level: "info", text: "alpha: Merge the lexer waits for review", sub: `pull request #7 · team web can approve · ${URL7}` });
+	board(a, m("waiting for someone to merge it", "merge"));
+	v = await step(v.seen, a.dir);
+	expect(v.toast).toEqual({ level: "info", text: "alpha: Merge the lexer waits for someone to merge it", sub: `pull request #7 · anyone allowed to merge it can merge · ${URL7}` });
+	expect(row(v)).toMatchObject({ disabled: expect.stringContaining("merge it at its link") });
+	expect(JSON.stringify(row(v))).toContain("warning");
+	expect([v.shell.needs, v.blockStatus]).toEqual([[], null]); // no Needs you row, no blocked status
+	expect((v = await step(v.seen, a.dir)).toast).toBeNull(); // an unchanged poll
+	expect((await step(null, a.dir)).toast).toBeNull(); // a reload (no seen) repeats nothing
+	board(a, m("not followed: gh failed", "merge"));
+	v = await step(v.seen, a.dir);
+	expect(v.toast).toBeNull(); // a round that couldn't read it
+	expect(row(v).disabled).toContain("nothing to do here");
+	board(a, m("waiting for someone to merge it", "merge"));
+	expect((v = await step(v.seen, a.dir)).toast).toBeNull(); // read again: still the same wait
+	board(a);
+	expect((v = await step(v.seen, a.dir)).toast).toBeNull(); // merged and gone: no merge prompt
+
+	// a direct merge wait (no review needed), and the same pull request number in another project: each toasts once
+	board(a, m("checks running", null));
+	board(b, m("checks running", null));
+	v = await step(null, a.dir, b.dir);
+	board(a, m("waiting for someone to merge it", "merge"));
+	v = await step(v.seen, a.dir, b.dir);
+	expect(v.toast.text).toBe("alpha: Merge the lexer waits for someone to merge it");
+	board(b, m("waiting for someone to merge it", "merge"));
+	v = await step(v.seen, a.dir, b.dir);
+	expect(v.toast.text).toBe("beta: Merge the lexer waits for someone to merge it");
+	expect((await step(v.seen, a.dir, b.dir)).toast).toBeNull();
+});
+
 test("findOf lists held issues in --queue's notReady order with why, not the tree's; caps each text; counts sessions toward its row bound", () => {
 	const NOW = 1_800_000_000_000;
 	const issue = (id, priority) => ({ short_id: id, title: id, status: "open", priority, labels: [], created_at: "2026-01-01T00:00:00Z", child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" } });

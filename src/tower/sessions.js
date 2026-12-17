@@ -25,9 +25,10 @@ const DOCK = 100, DOCK_PAGE = 20;
 // A session's state while the loop's watch alerts about it, and while its agent waits for input (by its input kind).
 export const ALERT_STATE = { approval: { dot: "warning", text: "wants approval" }, stuck: { dot: "error", text: "looks stuck" }, provider: { dot: "error", text: "provider failing" } };
 const WAITING_STATE = { ask: { dot: "warning", text: "asks you" }, approval: { dot: "warning", text: "wants approval" }, unknown: { dot: "warning", text: "needs you" } };
-// the tooltips of a project's Sessions rows that take no click: a free slot's and a followed merge's
+// the tooltips of a project's Sessions rows that take no click: a free slot's, a followed merge's and one a person must merge
 const IDLE_TIP = "A free slot: the loop starts a session here when it can.";
 const MERGING_TIP = "Roundhouse follows this pull request until it merges; nothing to do here.";
+const MERGE_TIP = "Approved and checked, but nobody has merged this pull request: merge it at its link. Roundhouse closes the issue the round after.";
 // An agent's question as a line or another model reads it: its first CUT_TEXT characters.
 const CUT_TEXT = 200;
 export const cutText = (s) => (!s ? null : s.length > CUT_TEXT ? `${s.slice(0, CUT_TEXT - 1)}…` : s);
@@ -35,10 +36,13 @@ const roleBadge = (role) => (role ? { text: role, tone: role === "evaluator" ? "
 const unknown = [{ t: "unknown", s: "muted" }];
 
 // Issues whose pull request the loop follows (status merging, board merging), and its line: the pull request, who can
-// approve it while it waits for review, its link.
+// approve it while it waits for review, who merges it while it waits for a person to (wait "merge": autoMerge off,
+// approved or needing no approval, checks done; not while a round couldn't read it, which keeps its last wait), its link.
 export const mergingOf = (s) => rowsOf(s.merging).filter((m) => m.pr?.number);
 export const inReview = (m) => String(m.state).startsWith("waiting for review");
-export const prLine = (m) => [`pull request #${m.pr.number}`, inReview(m) ? `${m.approvers?.length ? m.approvers.join(", ") : "anyone allowed to approve it"} can approve` : null, m.pr.url].filter(Boolean).join(" · ");
+const notFollowed = (m) => String(m.state).startsWith("not followed");
+export const awaitingMerge = (m) => m.wait === "merge" && !notFollowed(m);
+export const prLine = (m) => [`pull request #${m.pr.number}`, inReview(m) ? `${m.approvers?.length ? m.approvers.join(", ") : "anyone allowed to approve it"} can approve` : awaitingMerge(m) ? "anyone allowed to merge it can merge" : null, m.pr.url].filter(Boolean).join(" · ");
 
 // A running or blocked session's state ({ dot, text }): muted for idle (nothing to do), warning for what wants you
 // (approval, input), error for a failure to act on; a stale or partly read one's is what it was, its dot muted.
@@ -264,8 +268,9 @@ export function sessionsOf(f, ctx) {
 		...c.otherHolds.map((h) => ({ id: `verify ${dir} ${h.pid}`, ...sessionView({ dot: c.tone(h), text: "checking" }, { name: c.short(h), task: `${c.prefix(h)}${h.for}` }, c.holdText(h)) })),
 		...c.otherWaits.map((w) => ({ id: `verify ${dir} ${w.pid}`, ...sessionView({ dot: c.tone(w), text: "waiting for verification" }, { name: c.short(w), task: `${c.prefix(w)}${w.for}` }, c.waitText(w)) })),
 		...s.pending.map((r) => ({ id: `run ${r.runId}`, ...sessionView({ dot: "error", text: r.state }, { name: r.id, task: r.title ?? r.id, role: r.role, model: modelShown(r), cost: r.omp?.cost, start: r.start }, r.reason ?? r.lockPending ?? "") })),
-		// merging: no slot and nothing to act on here (disabled); its pull request's state, who can approve and its link
-		...mergingOf(s).map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: MERGING_TIP, ...sessionView({ dot: inReview(m) ? "warning" : "info", text: followed(m) }, { name: m.id, task: m.title ?? m.id }, prLine(m)) })),
+		// merging: no slot and nothing to act on here (disabled); its pull request's state, who can approve or merge it and its
+		// link. Waiting on a person (review or a manual merge) reads warning; a manual merge's tip says what to do.
+		...mergingOf(s).map((m) => ({ id: `merging ${dir} ${m.id}`, disabled: awaitingMerge(m) ? MERGE_TIP : MERGING_TIP, ...sessionView({ dot: inReview(m) || awaitingMerge(m) ? "warning" : "info", text: followed(m) }, { name: m.id, task: m.title ?? m.id }, prLine(m)) })),
 	];
 	return { rows, idle: idleRows.map((r) => r.id), held: holds.length ? `${holds.length} held back: ${holds.join("; ")}` : null, side, panes };
 }
