@@ -334,7 +334,8 @@ end
 
 -- ── the shown project's Issues, Sessions, Needs you and Feed parts of the model ──────────────────────────────────────
 -- The issue parts take a store d: { want ({ dir, issue }: the selected issue), details (by "<dir>\n<id>"), labelNames
--- (by dir) }, a `loops` block's state.dash or a `project` block's state (project.luau): each block its own.
+-- (by dir), posted (optional: (k, cx) once a post of issue k ran, so a block can drop the draft it keeps) }, a `loops`
+-- block's state.dash or a `project` block's state (project.luau): each block its own.
 -- Reads issue's detail in dir again (its row's updated, as asked); what's shown stays while it reads, a failure
 -- replaces it with why.
 local function readDetail(store: any, cx: BlockCx, dir: string, issue: string, updated: any)
@@ -925,6 +926,22 @@ local function openDash(state: any, cx: BlockCx, kind: string, value: string)
 	end
 end
 
+-- A comment or reply ("<dir>\n<id>\n<seq>\n…") refused before anything ran: its post ends failed, saying why, so the UI
+-- that sent it gets its draft back to edit or post again. Never over a post of that issue still on its way: that one's
+-- own result is still to come. Store d as readDetail's.
+local function refusePost(d: any, v: string, why: string)
+	local dir, issue, seq = string.match(v, "^([^\n]+)\n([^\n]+)\n(%d+)\n")
+	if not (dir and issue and seq) then
+		return
+	end
+	local k = dir .. "\n" .. issue
+	local x = d.details[k] or { seq = 0 }
+	if not (x.post and x.post.state == "busy") then
+		x.post = { seq = tonumber(seq), state = "failed", error = why }
+		d.details[k] = x
+	end
+end
+
 -- ── the UI's events ──────────────────────────────────────────────────────────────────────────────────────────────────
 -- The Issues tab's and sheet's events (a Project block's too, project.luau), each "<dir>\n…", on the block's store d (see
 -- readDetail), checked against the answer as it is now (its project listed, the issue in its rows; a write not on a
@@ -949,6 +966,9 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 	local view, p = projectFile(shellNow(), "shellIssues", dir)
 	if not p then
 		cx:toast("info", "That project is no longer listed")
+		if name == "comment" or name == "reply" then
+			refusePost(d, v, "Not posted: this project is no longer listed")
+		end
 		return
 	end
 	if name == "labels" then
@@ -976,6 +996,10 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 	local r = if issue then rowOf(view, issue) else nil
 	if not r then
 		cx:toast("info", "That issue is no longer listed", "The Issues tab shows what Roundhouse lists now")
+		if name == "comment" or name == "reply" then
+			refusePost(d, v, `Not posted: {issue or "that issue"} is no longer listed`)
+			rerender(cx)
+		end
 		return
 	end
 	local k = dir .. "\n" .. r.issue
@@ -992,6 +1016,10 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 			return
 		elseif r.closed then
 			cx:toast("info", "This issue is closed", "Its comments and labels can't change")
+			if name ~= "label" then
+				refusePost(d, v, `Not posted: {r.issue} is closed`)
+				rerender(cx)
+			end
 			return
 		end
 		local x = d.details[k] or { seq = 0 }
@@ -999,6 +1027,9 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 		local n = tonumber(seq)
 		local function finished(field: string, res: any)
 			x[field] = if res.status == 0 then { seq = n, state = "done" } else { seq = n, state = "failed", error = failureText(res, "roundhouse issue", 30000) }
+			if field == "post" and res.status == 0 and d.posted then
+				d.posted(k, cx)
+			end
 			readDetail(d, cx, dir, r.issue, r.updated)
 			rerender(cx)
 		end
@@ -1609,6 +1640,7 @@ Dashboard.cut = cut
 Dashboard.issuesPart = issuesPart
 Dashboard.wantDetail = wantDetail
 Dashboard.issueEvent = issueEvent
+Dashboard.refusePost = refusePost
 Dashboard.ISSUE_EVENTS = ISSUE_EVENTS
 Dashboard.KEEP_READ = KEEP_READ
 return Dashboard

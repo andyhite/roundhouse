@@ -10,9 +10,10 @@
 -- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵ in the field);
 -- - reply "<dir>\n<id>\n<seq>\n<c:handle>\n<text>": Post reply, answering the comment its Reply chose (kata's own
 --   threading). The target is checked before anything is sent: one no longer on the issue disables Post reply and says
---   so, the draft kept. One post at a time per issue (the host half's too); a failure keeps the draft and its target,
---   saying why under it. Neither changes the issue's status: a comment never releases a hold, and the field says so
---   while the issue waits on a person;
+--   so, the draft kept. One post at a time per issue (the host half's too): while one is on its way its text and target
+--   can't change. A failure, or a refusal before anything ran (the host half ends the post failed, saying why), gives
+--   the draft and its target back, the reason under it; nothing is sent again until Post is pressed. Neither changes
+--   the issue's status: a comment never releases a hold, and the field says so while the issue waits on a person;
 -- - the label, labels and issue-act events of the labels, attachments and actions it shares with the dashboard's sheet
 --   (issue-sheet.luau's Sheet.labels, Sheet.files and Sheet.foot).
 -- Issue: (the place R4c's intervention takes, above the description), the description, the acceptance criteria (Passed,
@@ -53,11 +54,12 @@ local function text(s: any): string
 	return if type(s) == "string" or type(s) == "number" then tostring(s) else ""
 end
 
--- What a reload keeps: the sections shown and each draft (not one on its way).
+-- What a reload keeps: the sections shown and each draft, one on its way too (whether it posts is unknown to a reload;
+-- the host half drops it from what it keeps once it posted).
 function Inspector.saved(): any
 	local out = { tabs = tabs, drafts = {} }
 	for k, d in drafts do
-		if (d.text ~= "" or d.to) and not sent[k] then
+		if d.text ~= "" or d.to then
 			out.drafts[k] = d
 		end
 	end
@@ -298,6 +300,8 @@ function Inspector.draw(parent: any, s: any): any
 			return if #t > 160 then string.sub(t, 1, 157) .. "…" else t
 		end
 		local draft = drafts[k] or { text = "" }
+		local posting = d.post ~= nil and d.post.state == "busy"
+		local busy = posting or sent[k] ~= nil
 		local shut = if r.closed then Sheet.SHUT else nil
 		if (tonumber(v.earlier) or 0) > 0 then
 			kit.el(pane, "earlier", "div", { class = "rhs-more", text = `{v.earlier} earlier comment{if v.earlier == 1 then "" else "s"} not shown: Open issue shows them` })
@@ -312,7 +316,7 @@ function Inspector.draw(parent: any, s: any): any
 				kit.el(top, "author", "span", { class = "rhq-author", text = text(c.author) })
 				kit.el(top, "at", "span", { class = "rhq-quiet", text = when(c.at) })
 				if type(c.ref) == "string" then
-					kit.button(top, "reply", { class = "rhq-link", title = shut or `Reply to {text(c.author)}`, disabled = shut ~= nil, on = {
+					kit.button(top, "reply", { class = "rhq-link", title = shut or (if busy then "Wait for the post on its way" else `Reply to {text(c.author)}`), disabled = shut ~= nil or busy, on = {
 						click = function(ui: PaneUI, _ev: PaneEvent)
 							local dr = drafts[k] or { text = "" }
 							dr.to = c.ref
@@ -331,7 +335,6 @@ function Inspector.draw(parent: any, s: any): any
 		end
 
 		-- the field: Comment, or Post reply while it answers a comment; ⌘↵ posts
-		local posting = d.post ~= nil and d.post.state == "busy"
 		local target = if draft.to then byRef[draft.to] else nil
 		local stale = draft.to ~= nil and target == nil
 		local function post(ui: PaneUI, key: string)
@@ -352,7 +355,7 @@ function Inspector.draw(parent: any, s: any): any
 		if draft.to then
 			local bar = kit.el(compose, "to", "div", { class = "rhq-replying" })
 			kit.el(bar, "t", "span", { class = "rhq-replying-text", text = if target then `Replying to {text(target.author)}: {excerpt(target)}` else "The comment this answers is no longer on the issue" })
-			kit.button(bar, "cancel", { class = "rhq-link", title = "Comment without replying", on = {
+			kit.button(bar, "cancel", { class = "rhq-link", title = if busy then "Wait for the post on its way" else "Comment without replying", disabled = busy, on = {
 				click = function(ui: PaneUI, _ev: PaneEvent)
 					draft.to = nil
 					s.render(ui)
@@ -360,7 +363,6 @@ function Inspector.draw(parent: any, s: any): any
 				end,
 			} }, nil, "Cancel")
 		end
-		local busy = posting or sent[k] ~= nil
 		kit.el(compose, "field", "textarea", { class = "rhi-input", rows = 3, placeholder = if draft.to then "Write a reply…" else "Write a comment…",
 			["aria-label"] = if draft.to then "Reply" else `Comment on {s.ref}`, value = draft.text, disabled = shut ~= nil or busy, title = shut,
 			keys = { ["cmd+enter"] = "post" }, on = {

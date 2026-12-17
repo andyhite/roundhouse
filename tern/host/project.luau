@@ -14,7 +14,9 @@
 -- and unmount drops it: a closed block hears nothing more, and a read it started finds it gone and draws nothing.
 -- The UI sends data, each value "<mount>\n<dir>\n<rev>\n<event's own value>". One naming another mount or another
 -- project runs nothing; a write (comment, reply, label, issue-act) from a model since replaced (its rev isn't the last
--- handed) runs nothing either. Each refusal toasts why. The events: keep (the UI's JSON), choose (a listed project's dir:
+-- handed) runs nothing either. Each refusal toasts why; a comment or reply refused for this mount also ends its post
+-- failed (Dashboard.refusePost), so the UI that sent it gets its draft back. A post that ran drops its draft from keep,
+-- so a reload doesn't bring back text already posted. The events: keep (the UI's JSON), choose (a listed project's dir:
 -- the block shows it), and the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
 -- reply, label, labels, issue-act), whose own value names this block's project.
 local Base = require("./base")
@@ -76,6 +78,13 @@ tern.block.define("project", {
 			state.want = { dir = dir, issue = s.sel }
 		end
 		projectBlocks[cx] = state
+		state.posted = function(k: string, bcx: BlockCx)
+			local ins = state.keep and state.keep.inspector
+			if type(ins) == "table" and type(ins.drafts) == "table" and ins.drafts[k] ~= nil then
+				ins.drafts[k] = nil
+				bcx:save()
+			end
+		end
 		tern.timer(0, function()
 			if projectBlocks[cx] then
 				settle(state, cx)
@@ -119,6 +128,10 @@ tern.block.define("project", {
 		local why, sub = refusal(state, name, mount, dir, rev)
 		if why then
 			cx:toast("info", why, sub)
+			if mount == state.mount and (name == "comment" or name == "reply") then
+				Dashboard.refusePost(state, rest, `Not posted: {if dir ~= (state.dir or "") then "that was for another project" else "the issues changed before it was sent"}`)
+				cx:render()
+			end
 			return
 		end
 		if name == "keep" then
@@ -139,6 +152,10 @@ tern.block.define("project", {
 			cx:save()
 		else
 			cx:toast("info", "Nothing done: that was for another project", `This pane shows {if state.dir then Base.Names.folder(state.dir) else "no project"}`)
+			if name == "comment" or name == "reply" then
+				Dashboard.refusePost(state, rest, "Not posted: that was for another project")
+				cx:render()
+			end
 		end
 	end,
 	unmount = function(_state, cx)

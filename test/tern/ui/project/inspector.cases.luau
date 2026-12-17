@@ -2,7 +2,8 @@
 -- The Project block's inspector (tern/ui/project/inspector.luau, drawn by browser.luau, its events run by tern/host/project.luau
 -- and dashboard.luau's issueEvent) on the fake SDK: an issue and a parent inspected (head, criteria, relations that
 -- navigate), from the Tree and from the Board; comments with kata's threaded replies, the hold note, one post at a time,
--- a failed reply that keeps its draft and target, a refresh while typing, a stale reply target refused; History with
+-- a failed reply that keeps its draft and target, a refresh while typing, a stale reply target refused, a post refused
+-- before it ran (on its way across a new model; on a closed or unlisted issue) giving its draft back; History with
 -- several attempts and with none; the same id in two projects; keys between the tabs and back to the row. FIXTURES:
 -- `proj-rich` (project.fixtures.js, real towerView output) and `det-*` (inspector.fixtures.js, real `roundhouse issue
 -- --json` output). Every name starts with "inspector:".
@@ -286,6 +287,98 @@ case("a reply whose target left the issue is refused before anything runs, by th
 	w.flush()
 	eq(#posts(w), 0, "nothing posted")
 	eq(m.model.issues.detail.post.error, "That comment is no longer on n601: nothing posted", "the host says why")
+end)
+
+case("a reply refused before it ran (the issues changed on its way) gives its draft and target back, through a reload; Post sends it once", function(w)
+	local o = scene(w, { post = "hold" })
+	local b = project(w, 11, KITE)
+	local m = b.mount
+	local L = Q .. "/comments/list"
+	local K = `{KITE}\nn601`
+	inspect(w, m, "n601")
+	m.click(TABS .. "/comments")
+	m.click(L .. "/01C1/by/reply")
+	m.type(FIELD, "Restore wins.")
+	-- the click's events held on their way to the host while a new answer moves the pane's model on
+	local deliver, held = m.spec.event, {}
+	m.spec.event = function(ev: any)
+		table.insert(held, ev)
+	end
+	m.click(POST)
+	m.spec.event = deliver
+	eq(textOf(m, POST), "Posting…", "on its way")
+	eq(m.node(L .. "/01C2/by/reply").attrs.disabled, "true", "Reply can't retarget a post on its way")
+	eq(m.node(Q .. "/comments/compose/to/cancel").attrs.disabled, "true", "nor can Cancel")
+	local rev = m.model.rev
+	w.say(w.children[1], FIXTURES["proj-rich-moved"])
+	w.flush()
+	yes(m.model.rev > rev, "the model moved on")
+	for _, ev in held do
+		deliver(ev)
+	end
+	w.flush()
+	eq(#posts(w), 0, "nothing posted")
+	local t = w.toasts[#w.toasts]
+	eq(t.text, "Nothing done: that changed before your click", "the refusal says why")
+	eq(m.node(Q .. "/comments/compose/error").text, "Not posted: the issues changed before it was sent", "and under the field")
+	eq(m.node(FIELD).attrs.disabled, nil, "the field editable again")
+	eq(m.node(FIELD).value, "Restore wins.", "the text kept")
+	has(m.node(Q .. "/comments/compose/to/t").text, "Replying to evaluator", "and its original target")
+	eq(textOf(m, POST), "Post reply", "Post reply again, not Posting…")
+	eq(m.node(L .. "/01C2/by/reply").attrs.disabled, nil, "Reply free again")
+	eq(#posts(w), 0, "nothing sent again on its own")
+	-- a reload brings back the same draft and target
+	local w2 = fake.world(fake.sources)
+	scene(w2)
+	local m2 = project(w2, 11, KITE, b.saved).mount
+	eq(m2.node(FIELD).value, "Restore wins.", "the text after a reload")
+	has(m2.node(Q .. "/comments/compose/to/t").text, "Replying to evaluator", "the target after a reload")
+	eq(m2.node(FIELD).attrs.disabled, nil, "editable after a reload")
+	w2.finish()
+	-- Post, pressed: exactly one threaded reply
+	m.click(POST)
+	w.flush()
+	same(posts(w), { "/r/kite: issue n601 comment -m Restore wins. --reply c:aaaa01" }, "one write, to the original target")
+	o.post = "ok"
+	for _, c in w.calls do
+		if not c.answered and c.argv[5] == "comment" then
+			w.reply(c, { stdout = "Posted your reply on n601." })
+		end
+	end
+	w.flush()
+	eq(m.node(FIELD).value or "", "", "posted: the draft went")
+	eq(m.node(Q .. "/comments/compose/to"), nil, "and its target")
+	eq(b.saved.keep.inspector.drafts[K], nil, "and what a reload keeps")
+	eq(#posts(w), 1, "one write in all")
+end)
+
+case("a comment refused on a closed or unlisted issue ends its post failed, saying why; one on its way isn't overwritten", function(w)
+	scene(w, { post = "hold" })
+	local b = project(w, 11, KITE)
+	local m = b.mount
+	local function comment(id: string, n: number)
+		b.event({ ev = "comment", value = `{m.model.mount}\n{KITE}\n{m.model.rev}\n{KITE}\n{id}\n{n}\nHello` })
+		w.flush()
+	end
+	b.event({ ev = "issue", value = `{m.model.mount}\n{KITE}\n{m.model.rev}\n{KITE}\nd1` }) -- closed rows wait behind a row
+	w.flush()
+	comment("d1", 4)
+	same(m.model.issues.detail.post, { seq = 4, state = "failed", error = "Not posted: d1 is closed" }, "closed: refused, with its seq")
+	comment("gone", 5)
+	eq(w.toasts[#w.toasts].text, "That issue is no longer listed", "an issue no longer listed says so")
+	inspect(w, m, "n601")
+	comment("n601", 6)
+	eq(#posts(w), 1, "a post on its way")
+	b.event({ ev = "comment", value = `{m.model.mount}\n{KITE}\n0\n{KITE}\nn601\n7\nAgain` })
+	w.flush()
+	same(m.model.issues.detail.post, { seq = 6, state = "busy" }, "a stale second one leaves the first on its way")
+	eq(#posts(w), 1, "and posts nothing")
+	for _, c in w.calls do
+		if not c.answered then
+			w.reply(c, { stdout = "Posted." })
+		end
+	end
+	w.flush()
 end)
 
 case("history: newest first, the newest open, older ones folded and opened on a press; unknown cost apart from zero", function(w)
