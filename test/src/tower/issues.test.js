@@ -231,7 +231,7 @@ test("issue rows: ticket, activity with the loop's live state, closure and ances
 	expect(["ep", "held", "runs", "pr"].map((id) => [id, r[id].ticket, r[id].activity?.label ?? null, r[id].badge?.text])).toEqual([
 		["ep", "todo", null, "To do"], ["held", "in-progress", "Interrupted", "Interrupted"], ["runs", "in-progress", "Fixing", "Fixing"], ["pr", "in-progress", "Awaiting approval", "Awaiting approval"]]);
 	expect(r.pr.path).toEqual(["ep", "runs"]);
-	expect(["done1", "nope", "dup", "old"].map((id) => [id, r[id].note, r[id].badge.text])).toEqual([["done1", "Done", "Closed"], ["nope", "Won't fix", "Closed"], ["dup", "Duplicate", "Closed"], ["old", "closed", "Closed"]]);
+	expect(["done1", "nope", "dup", "old"].map((id) => [id, r[id].note, r[id].badge.text])).toEqual([["done1", "Done", "Closed"], ["nope", "Won't fix", "Closed"], ["dup", "Duplicate", "Closed"], ["old", "Closed", "Closed"]]);
 	expect(r.ep.children).toBe("3/6"); // resolved, whichever way: the closure notes tell what shipped
 	// how long the live session has run, on its own issue alone: none for one no session holds, none guessed from updated
 	expect([r.runs.elapsed, r.held.elapsed, r.pr.elapsed, r.done1.elapsed]).toEqual(["3m", undefined, undefined, undefined]);

@@ -17,7 +17,9 @@
 -- - label, labels, issue-act events of the labels, attachments and actions shared with the dashboard's sheet
 --   (issue-sheet.luau's Sheet.labels, Sheet.files, Sheet.foot).
 -- Issue tab: what it asks of you first (decide.luau's panel), where the loop has it (queue place or why held back, with
--- the issue it shares files with a press away), description, acceptance criteria, work children, Blocked by, Blocks,
+-- the issue it shares files with a press away), description, acceptance criteria, work children (each with its status
+-- as the list draws it: Inspector.state of the list's row, which knows what the loop does, else of the detail's, kata's
+-- alone; Unknown when neither says), Blocked by, Blocks,
 -- Publication (publication.luau), labels, attachments, actions. Comments: oldest first, Reply on each (a reply quotes
 -- its comment), then the field. History: attempts newest first, newest open, rest folded: role, outcome, duration,
 -- cost; opened: model, why sent back, handoff, blocker, what verified, commit, branch, worktree, run, diagnostics.
@@ -41,6 +43,59 @@ local TABS = { { id = "issue", label = "Issue" }, { id = "comments", label = "Co
 local RETURNED = { review = "Review asked for changes", verification = "A check failed", conflict = "Its branch had a merge conflict" }
 local KINDS = { reply = "Replying to", supersede = "Superseding", refute = "Refuting", confirm = "Confirming" }
 local CRITERIA = { passed = { "check", "success" }, ["needs-work"] = { "wrench", "warning" }, ["not-reviewed"] = { "ring", "muted" }, closed = { "minus", "muted" } }
+-- An activity's symbol and tone: working ones in the accent, waiting ones muted.
+local ACTIVITY = {
+	implementing = { "code", "accent" },
+	revising = { "pen", "accent" },
+	reworking = { "pen", "accent" },
+	fixing = { "wrench", "accent" },
+	rebasing = { "rebase", "accent" },
+	reviewing = { "eye", "accent" },
+	merging = { "merge", "accent" },
+	verifying = { "check", "accent" },
+	["awaiting-verification"] = { "clock", "muted" },
+	["awaiting-review"] = { "eye", "muted" },
+	["awaiting-revision"] = { "undo", "muted" },
+	["awaiting-fix"] = { "wrench", "muted" },
+	["awaiting-rebase"] = { "rebase", "muted" },
+	["sent-back"] = { "undo", "muted" },
+	["awaiting-approval"] = { "shield", "muted" },
+	["awaiting-merge"] = { "merge", "muted" },
+	interrupted = { "slash-circle", "warning" },
+	unknown = { "slash-circle", "muted" },
+	run = { "activity", "accent" }, -- a Manual Run's own issue (src/tower/runs.js markRuns)
+	["run-wait"] = { "clock", "muted" },
+}
+-- What a hold that needs you says: the request itself, not its plumbing.
+local HOLD = { question = { "help", "Question" }, approval = { "file-code", "Proposal" } }
+
+-- A row's status (an issues view row, or a child of the detail, which has the same fields): { icon (a glyph, or "ring":
+-- Ready's open circle), label, tone, keep (its text stays at any width: what needs you) }, nil for an issue with none.
+-- Every collection and the inspector's children draw this one.
+function Inspector.state(r: any): any
+	if r.closed then
+		return { icon = if r.note == "Done" then "check" else "minus", label = r.note or "Closed", tone = "muted" }
+	elseif r.attention then
+		local h = HOLD[r.hold or ""] or { "warn", "Needs you" }
+		return { icon = h[1], label = h[2], tone = "warning", keep = true }
+	elseif r.activity and ACTIVITY[r.activity.key] then
+		local a = ACTIVITY[r.activity.key]
+		return { icon = a[1], label = r.activity.label, tone = a[2] }
+	elseif r.blockers then
+		return { icon = "lock", label = `Blocked by {r.blockers}`, tone = "muted" }
+	elseif r.held then
+		return { icon = "lock", label = "Held back", tone = "muted", why = r.held }
+	elseif r.ticket == "blocked" then
+		return { icon = "lock", label = "Blocked", tone = "muted" }
+	elseif r.ticket == "todo" then
+		return { icon = "ring", label = "Ready", tone = "muted" }
+	elseif r.ticket == "backlog" then
+		return { icon = "inbox", label = "Not scheduled", tone = "muted" }
+	elseif r.ticket == "in-progress" then
+		return { icon = "activity", label = "In progress", tone = "muted" }
+	end
+	return nil
+end
 
 local tabs: { [string]: string } = {} -- the section shown, by project
 local drafts: { [string]: any } = {} -- each issue's draft { text, caret, to (the c:handle it answers) }, by dir .. "\n" .. id
@@ -110,9 +165,10 @@ local function heading(parent: any, key: string, label: string, count: string?)
 end
 
 -- s: { dir, row (the issues view's, or one caller made for issue it doesn't list), ref (its qualified id), up ({ id,
--- title } of its parent in the list, or nil), state (Browser.state's), detail (the host half's, or nil before its first
--- answer), session, listed (id -> whether list has it), go (ui, id), back (ui), from (the collection Back returns to:
--- Issues when nil), need (decide.luau's need for this issue, or nil), queue (its place: { rank, role } while it's a
+-- title } of its parent in the list, or nil), state (Inspector.state's), detail (the host half's, or nil before its first
+-- answer), session, listed (id -> whether list has it), rowOf (id -> the list's row, or nil), go (ui, id), back (ui),
+-- from (the collection Back returns to: Issues when nil), need (decide.luau's need for this issue, or nil), queue (its
+-- place: { rank, role } while it's a
 -- pick, { held = { kind, why, with } } while it's held back, else nil), stopped (the loop is stopped), title (id -> a
 -- listed issue's title), dialogKey (where caller draws Decide.dialog), send (ui, key, ev, value), needSend (ui, key,
 -- op, id, extra), render (ui), link (ui: Graph's Link from this issue, while Graph shows it; nil elsewhere) }. Returns
@@ -261,8 +317,9 @@ function Inspector.draw(parent: any, s: any): any
 		return box
 	end
 
-	-- a related issue: its title (a press inspects it, when the list has it) and its status
-	local function rel(at: any, key: string, x: any, status: string)
+	-- a related issue: its title (a press inspects it, when the list has it) and its status, with its symbol when st
+	-- (Inspector.state's) gives one
+	local function rel(at: any, key: string, x: any, status: string, st: any?)
 		local listed = s.listed(x.id)
 		local title = if type(x.title) == "string" then x.title else x.id
 		local b = kit.el(at, key, "button", { class = "rhq-rel", type = "button", disabled = not listed,
@@ -271,6 +328,10 @@ function Inspector.draw(parent: any, s: any): any
 					s.go(ui, x.id)
 				end,
 			} })
+		if st then
+			kit.el(b, "sym", "span", { class = if st.icon == "ring" then "rhp-sym rhp-ring" else "rhp-sym", icon = if st.icon == "ring" then nil else st.icon,
+				["data-tone"] = st.tone, ["aria-hidden"] = "true" })
+		end
 		kit.el(b, "title", "span", { class = "rhq-rel-title", text = title })
 		if status ~= "" then
 			kit.el(b, "status", "span", { class = "rhq-rel-status", text = status })
@@ -319,14 +380,17 @@ function Inspector.draw(parent: any, s: any): any
 		for _, c in (if type(v.children) == "table" then v.children else {}) do
 			if type(c) == "table" and type(c.id) == "string" and not isCriterion[c.id] then
 				table.insert(kids, c)
-				closed += if c.status == "closed" then 1 else 0
+				closed += if c.closed then 1 else 0
 			end
 		end
 		if #kids > 0 then
 			local sec = kit.el(pane, "children", "section", { class = "rhq-section" })
 			heading(sec, "h", "Children", `{closed}/{#kids}`)
 			for i, c in kids do
-				rel(sec, `{i}`, c, text(c.status))
+				-- the list's row knows what the loop does (a live session, its check, a followed pull request); the detail's only kata
+				local listedRow = if s.rowOf and not c.closed then s.rowOf(c.id) else nil
+				local st = (listedRow and Inspector.state(listedRow)) or Inspector.state(c)
+				rel(sec, `{i}`, c, if st then st.label else "Unknown", st or { icon = "slash-circle", tone = "muted" })
 			end
 		end
 		for _, part in { { "blockedBy", "Blocked by" }, { "blocks", "Blocks" } } do

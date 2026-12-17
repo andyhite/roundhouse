@@ -7,10 +7,18 @@
 //   det-n601-gone: the same read again after the first comment was removed: the reply's target is gone
 //   det-win:       kite's win, a parent: its children (one closed), no comments and no attempts yet
 //   det-k1:        kite's k1; det-k1-2: kite-2's own k1 (the same id, another issue)
+//   proj-mix, det-mix: kite's mix, a parent, as the list (real towerView output, its loop running) and the detail read
+//                  it from the same kata issues: a revision its session works on, a failed check, a dependency on an
+//                  open issue, a question that needs you, an implementation whose session runs the check (Verifying:
+//                  only the loop knows), publishing no session holds, a source mirror (nothing says), an acceptance
+//                  criterion and closed ones by each reason (Done, Won't fix, Duplicate, Superseded, none given)
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../../../src/issues/issue.js";
+import { issueTree } from "../../../../src/tower/issues.js";
+import { towerView } from "../../../../src/tower/tower-view.js";
+import { kite2, NOW } from "./project.fixtures.js";
 
 const T0 = Date.parse("2026-12-10T09:00:00Z"), MIN = 60_000;
 const at = (m) => new Date(T0 + m * MIN).toISOString();
@@ -42,6 +50,32 @@ const SHOWN = {
 	},
 	"kite-2": { k1: { issue: { short_id: "k1", title: "Kite-2's own first issue", status: "open", body: "kite-2's own k1.", metadata: { "work.status": "ready" } }, labels: [], links: [], comments: [] } },
 };
+
+// mix and its children as kata lists them (and kata show gives a child), recent enough for the list's closed ones
+const mixAt = (m) => new Date(NOW + m * MIN).toISOString();
+const mixIssue = (id, title, metadata, extra = {}) => ({ short_id: id, qualified_id: `kite#${id}`, project: "kite", title, status: "open", priority: 2, labels: [],
+	created_at: mixAt(-600), updated_at: mixAt(-60), child_counts: { open: 0, total: 0 }, metadata, parent: { short_id: "mix", project: "kite", qualified_id: "kite#mix", status: "open" }, ...extra });
+const mixShut = (id, title, closed_reason) => mixIssue(id, title, { "work.status": "approved" }, { status: "closed", closed_at: mixAt(-30), closed_reason });
+const MIX = mixIssue("mix", "Release checklist", { "work.status": "ready" }, { parent: undefined, child_counts: { open: 8, total: 13 } });
+const MIX_KIDS = [
+	mixIssue("rev", "Tighten the restore path", { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "review" }, { owner: "generator" }),
+	mixIssue("fix", "Repair the launch test", { "work.status": "rejected", "work.status_reason": "verification" }),
+	mixIssue("dep", "Publish the notes", { "work.status": "ready" }, { blocked_by: [{ short_id: "fix", qualified_id: "kite#fix", project: "kite", status: "open" }] }),
+	mixIssue("ask", "Choose the default theme", { "work.status": "blocked", "work.status_before": "ready", "work.status_reason": "question", "work.attention": "needs-human", "work.attention_msg": "Light or dark?" }),
+	mixIssue("ver", "Sign the build", { "work.status": "building", "work.status_before": "ready" }, { owner: "generator" }),
+	mixIssue("pub", "Merge the changelog", { "work.status": "approved" }),
+	mixIssue("src", "WEB-7 mirror", {}, { labels: ["source"] }),
+	mixIssue("acm", "The build is signed", {}, { labels: ["acceptance"] }),
+	mixShut("dn", "Bump the version", "done"), mixShut("wf", "Drop the legacy installer", "wontfix"), mixShut("du", "Bump the version again", "duplicate"),
+	mixShut("sp", "Old release script", "superseded"), mixShut("nr", "Tidy the readme", null),
+];
+SHOWN.kite.mix = { issue: { ...MIX, body: "" }, labels: [], links: [], comments: [], children: MIX_KIDS };
+// the loop runs rev's and ver's sessions; ver's holds the check
+const run = (runId, id, session) => ({ runId, id, role: "generator", title: id, state: "running", start: NOW - 4 * MIN, tab: runId, session });
+const mixRepo = { dir: "/r/kite", dirs: ["/r/kite"], name: "kite", listed: true, last: null, error: null, waiting: [], feed: [],
+	status: { running: true, slots: 3, main: { status: "ok" }, pending: [], recent: [], active: [run("7", "rev", "s-rev"), run("8", "ver", "s-ver")],
+		verify: { concurrent: 1, holders: [{ pid: 7, for: "ver", issue: "ver", session: "s-ver", slot: 0, since: NOW - MIN }], waiting: [] } },
+	issues: issueTree([MIX, ...MIX_KIDS.filter((i) => i.status === "open")], MIX_KIDS.filter((i) => i.status === "closed"), { ready: [], notReady: [] }, NOW, 3) };
 
 // n601's sessions: implementation, then three reviews that sent it back and two revisions; the last review's message
 const rec = (runId, role, from, mins, work, extra = {}) => ({ runId, id: "n601", role, start: at(from), end: at(from + mins), exit: 0, status: "open", work, model: role === "evaluator" ? "anthropic/claude-opus:high" : "openai/gpt-6:medium", modelRole: null, wt: "/r/kite/.worktrees/n601", ...extra });
@@ -87,5 +121,7 @@ export async function fixtures() {
 		"det-win": await read("kite", "win", []),
 		"det-k1": await read("kite", "k1", []),
 		"det-k1-2": await read("kite-2", "k1", []),
+		"det-mix": await read("kite", "mix", []),
+		"proj-mix": JSON.stringify(towerView([mixRepo, kite2], NOW, { 7: "working", 8: "working" }, {})),
 	};
 }

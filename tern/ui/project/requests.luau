@@ -12,7 +12,6 @@
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
-local Browser = require("browser")
 
 local Requests = {}
 
@@ -288,7 +287,7 @@ function Requests.draw(parent: any, c: any)
 		end
 		Inspector.draw(sheet, {
 			dir = dir, row = r, ref = if view and view.kata then `{view.kata}#{issue}` else issue, up = if up then { id = up.issue, title = up.title } else nil,
-			state = Browser.state(r), detail = if m.detail and m.detail.issue == issue then m.detail else nil, session = session,
+			state = Inspector.state(r), rowOf = c.rowOf, detail = if m.detail and m.detail.issue == issue then m.detail else nil, session = session,
 			back = back, from = "Needs you",
 			-- a related issue is a press away while it has a request of its own here: Issues and Queue reach rest
 			listed = function(x: string): boolean

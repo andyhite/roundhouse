@@ -5,7 +5,8 @@
 //     running sessions' records under the git common dir's roundhouse/) for its attempts. Prints { id, title, status
 //     (work.status), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created,
 //     updated, closed ({ at, reason } once closed, else null), branch (work.branch or null), parent ({ id, title } or null),
-//     children ([{ id, title, status: work.status, or "closed" }]), criteria (the children labelled acceptance: [{ id, title,
+//     children (childOf's: [{ id, title, and the fields the Issues list draws a status from }]), criteria (the children
+//     labelled acceptance: [{ id, title,
 //     state, label }], criteriaOf), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
 //     order; [] where kata has no Docbank), body, comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
 //     author, at, body, reply ({ id, ref, kind, author, body (its first QUOTE characters) } when it answers another comment,
@@ -41,7 +42,7 @@ import { basename, dirname, join } from "node:path";
 import { runCommand, commands } from "../runtime/command.js";
 import { modelShown } from "../config/models.js";
 import { loadRecords, outcomeOf } from "../loop/records.js";
-import { closureOf, normalizeShow, reworkLabel } from "./status.js";
+import { activityOf, causeOf, closureOf, normalizeShow, reworkLabel, ticketOf } from "./status.js";
 import { linkRefusal } from "./links.js";
 import { SAVE_CHOICE, readPlan } from "../publish/plan.js";
 import { publicationEdit, publicationOf } from "../publish/publication.js";
@@ -64,6 +65,19 @@ export function criteriaOf(children, logged) {
 			: reopened.has(c.short_id) || reviews.some((t) => !(t < made)) ? "needs-work" : "not-reviewed";
 		return { id: c.short_id, title: c.title ?? null, state, label: { passed: "Passed", "needs-work": "Needs work", "not-reviewed": "Not yet reviewed" }[state] ?? closure.label };
 	});
+}
+
+// A child as the Issues list reads an issue (issueView's row fields its status is drawn from, the same rules): closed and
+// note (closureOf's label) once closed; else ticket (ticketOf), activity (activityOf, kata's alone: what only the loop
+// knows is the list's own row's), attention (work.attention while it isn't ok), hold (a blocked one's cause) and blockers
+// (its open blocked-by issues), each only when set.
+function childOf(c) {
+	const head = { id: c.short_id, title: c.title ?? null }, closure = closureOf(c);
+	if (closure) return { ...head, closed: true, note: closure.label };
+	const ticket = ticketOf(c), activity = activityOf(c), att = c.metadata?.["work.attention"], { hold } = causeOf(c);
+	const blockers = (c.blocked_by ?? []).filter((b) => b.status !== "closed").length;
+	return { ...head, ...(ticket ? { ticket } : {}), ...(activity ? { activity } : {}), ...(att && att !== "ok" ? { attention: att } : {}),
+		...(hold ? { hold } : {}), ...(blockers ? { blockers } : {}) };
 }
 
 // What an attempt's outcome says to a person (outcomeOf's, per role).
@@ -251,7 +265,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
 		branch: m["work.branch"] ?? null,
 		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id) ?? null } : null,
-		children: shown.children.map((c) => ({ id: c.short_id, title: c.title ?? null, status: c.status === "closed" ? "closed" : c.metadata?.["work.status"] ?? null })),
+		children: shown.children.map(childOf),
 		criteria: criteriaOf(shown.children, records?.logged ?? []),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
 		body: i.body ?? "",

@@ -1275,9 +1275,11 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 // The inspector's Publication (tern/ui/project/publication.luau; test/tern/ui/project/publication.cases.luau runs what it
 // decides on the fake SDK) in a real Tern, on the design's WEB-142 (docs/redesign/references/publication.png, run-issue.png):
 // an epic root choosing epic integration, one merge request, team review and its feature branch; a child inheriting it;
-// a lone issue on the project's defaults; one whose plan the loop already kept. In a Project pane beside a terminal, wide
-// and narrow (about 930 and 430 px of pane), light then dark, a shot each (`pub-<theme>-<width>-<state>.png`) of: the
-// epic's summary, its editor, the child's summary; then the fixed plan and the defaults, and one real Save (auto-merge
+// a lone issue on the project's defaults; one whose plan the loop already kept. The epic's other children say what the
+// Issues list says of each (inspector.cases.luau's mixed children on the fake SDK): a revision and a check its running
+// sessions do, a failed check, a blocked dependency, a question, and closed ones by each reason. In a Project pane beside
+// a terminal, wide and narrow (about 930 and 430 px of pane), light then dark, a shot each (`pub-<theme>-<width>-<state>.png`)
+// of: the epic's summary, its editor, the child's summary; then the fixed plan and the defaults, and one real Save (auto-merge
 // turned on: the fake kata's metadata written, the summary following), with no button outside the pane at its sides and
 // the editor inside it.
 test("the inspector's Publication draws the epic's, a child's, the defaults' and a fixed plan, and its editor, wide and narrow, light and dark, and saves for real", async () => {
@@ -1289,13 +1291,25 @@ test("the inspector's Publication draws the epic's, a child's, the defaults' and
 		revision: 1, child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, comments: [], body: `About ${title}.`, ...extra });
 	const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
 	const list = [
-		issue("w142", "WEB-142 · Account recovery", { priority: 1, child_counts: { open: 3, total: 3 }, metadata: EPIC, body: "Let a person recover an account with a single-use email link. Submit the complete flow for team review." }),
+		issue("w142", "WEB-142 · Account recovery", { priority: 1, child_counts: { open: 8, total: 13 }, metadata: EPIC, body: "Let a person recover an account with a single-use email link. Submit the complete flow for team review." }),
 		issue("a7ks", "Create single-use recovery tokens", { parent: ref("w142") }),
 		issue("b2", "Build the recovery form", { parent: ref("w142") }),
 		issue("c3", "Connect the form to the recovery API", { parent: ref("w142") }),
+		issue("e1", "Tighten the token expiry", { parent: ref("w142"), owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "review" } }),
+		issue("e2", "Repair the recovery link test", { parent: ref("w142"), metadata: { "work.status": "rejected", "work.status_reason": "verification" } }),
+		issue("e3", "Translate the recovery emails", { parent: ref("w142"), blocked_by: [ref("e2")] }),
+		issue("e4", "Choose how long a link lives", { parent: ref("w142"), metadata: { "work.status": "blocked", "work.status_before": "ready", "work.status_reason": "question", "work.attention": "needs-human" } }),
+		issue("e5", "Sign the recovery links", { parent: ref("w142"), owner: "generator", metadata: { "work.status": "building", "work.status_before": "ready" } }),
+		...[["f1", "Store tokens hashed", "done"], ["f2", "Recover by SMS", "wontfix"], ["f3", "Hash the tokens", "duplicate"], ["f4", "Old reset page", "superseded"], ["f5", "Tidy the reset copy", null]]
+			.map(([id, title, closed_reason]) => issue(id, title, { parent: ref("w142"), status: "closed", closed_at: at, closed_reason, metadata: { "work.status": "approved" } })),
 		issue("k9", "Refresh the troubleshooting guide"),
 		issue("k10", "Check launch performance"),
 	];
+	// the loop runs e1's and e5's sessions, e5's holding the check
+	owner(a, 3);
+	for (const [runId, id] of [["s1", "e1"], ["s5", "e5"]]) running(a, { runId, id, title: id, tab: `98${runId.at(-1)}`, session: `rh-${id}`, start: Date.now() - 4 * 60_000 });
+	a.put("verify/holder.0.json", { pid: process.pid, for: "e5", issue: "e5", session: "rh-e5", since: Date.now() - 60_000, cwd: a.dir });
+	const KIDS = ["Ready", "Ready", "Ready", "Revising", "Awaiting fix", "Blocked by 1", "Question", "Verifying", "Done", "Won't fix", "Duplicate", "Superseded", "Closed"];
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
 	a.put("plans/k9.json", { integration: "issue", publish: "merge", autoMerge: false, base: "main", at, from: { integration: "project", publish: "project", autoMerge: "project" } });
 	setProjects(a.dir);
@@ -1330,7 +1344,8 @@ test("the inspector's Publication draws the epic's, a child's, the defaults' and
 	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
 	ctl("plugins", "run", "plugin.roundhouse.project-beside");
 	await until("the browser's tree", () => under(".rhp-row").some((n) => n.text.includes("WEB-142")), 30_000, { why: pwhy });
-	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
+	// about 930 and 430 px of Project pane, tall enough for the epic's thirteen children above its Publication
+	const SIZES = { wide: ["2600", "1200"], narrow: ["1200", "1200"] };
 	for (const theme of ["light", "dark"]) {
 		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
 		ctl("wait", "400");
@@ -1342,6 +1357,9 @@ test("the inspector's Publication draws the epic's, a child's, the defaults' and
 			await inspect("WEB-142", "One merge request for the epic · Team review");
 			if (!pub().includes("feature/WEB-142-account-recovery → main")) seen.push(`${name("epic")}: no branch path in ${pub()}`);
 			if (/Override/.test(pub())) seen.push(`${name("epic")}: an Override badge`);
+			const kids = () => under(".rhq-rel-status").map((n) => n.text);
+			await until(`${name("epic")}'s children as the list says them`, () => JSON.stringify(kids()) === JSON.stringify(KIDS), 30_000, { why: () => `; children: ${JSON.stringify(kids())}` });
+			if (!under(".rhq-h .rhs-count").some((n) => n.text === "5/13")) seen.push(`${name("epic")}: no Children 5/13 in ${under(".rhq-h .rhs-count").map((n) => n.text)}`);
 			whole(name("epic"));
 			shot(name("epic"));
 			await clickUntil(() => press(under(".rhq-pub-edit")[0], "Edit"), `the editor at the ${width} width`, () => editor().length === 1, 10_000, { why: pwhy });

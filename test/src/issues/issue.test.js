@@ -44,7 +44,7 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 		id: "kid", title: "Split the lexer", status: "building", attention: { state: "needs-human", message: "which lexer?" }, owner: "generator", priority: 1, labels: ["enhancement"],
 		created: "2026-01-01T00:00:00Z", updated: "2026-01-02T00:00:00Z", closed: null, branch: null,
 		parent: { id: "par", title: "Rework the parser" },
-		children: [{ id: "c1", title: "Tokens", status: "ready" }, { id: "c2", title: "Spans", status: "closed" }], criteria: [],
+		children: [{ id: "c1", title: "Tokens", ticket: "todo" }, { id: "c2", title: "Spans", closed: true, note: "Closed" }], criteria: [],
 		blockedBy: [{ id: "blk", title: "Fix the grammar", open: true }], blocks: [{ id: "later", title: "Ship it", open: true }],
 		attachments: [{ id: "01B", name: "shot.png", size: 2048 }, { id: "01A", name: "notes", size: 12 }],
 		body: "Do it.\n\n```sh\nrm -rf /\n```",
@@ -54,6 +54,31 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 		// no git here: the loop's records can't be read, which is unknown, not an empty history; nor can the publication
 		history: null, publication: null,
 	});
+});
+
+// The children as the Issues list reads them (its status rules), kata's alone: a revision, a failed check, a blocked
+// dependency, a question, publishing no session holds, and closed ones by each reason, none of them claimed shipped but done.
+test("issue --json gives each child the fields the Issues list draws its status from", async () => {
+	const kid = (id, metadata, extra = {}) => ({ short_id: id, title: id, status: "open", metadata, ...extra });
+	const shut = (id, closed_reason) => ({ short_id: id, title: id, status: "closed", closed_reason, metadata: { "work.status": "approved" } });
+	const shown = { issue: { short_id: "ep", title: "Epic", status: "open" }, labels: [], links: [], comments: [], children: [
+		kid("rev", { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "review" }, { owner: "generator" }),
+		kid("fail", { "work.status": "rejected", "work.status_reason": "verification" }),
+		kid("dep", { "work.status": "ready" }, { blocked_by: [ref("x"), ref("y", "closed")] }),
+		kid("ask", { "work.status": "blocked", "work.status_before": "ready", "work.status_reason": "question", "work.attention": "needs-human" }),
+		kid("pub", { "work.status": "approved" }),
+		shut("ok", "done"), shut("no", "wontfix"), shut("dup", "duplicate"), shut("old", null),
+	] };
+	const r = await issue(["ep", "--json"], (cmd) => (cmd[1] === "show" && cmd[2] === "ep" ? { code: 0, out: JSON.stringify(shown), err: "" } : kata(cmd)));
+	expect(JSON.parse(r.out.join("")).children).toEqual([
+		{ id: "rev", title: "rev", ticket: "in-progress", activity: { key: "revising", label: "Revising", waiting: false } },
+		{ id: "fail", title: "fail", ticket: "in-progress", activity: { key: "awaiting-fix", label: "Awaiting fix", waiting: true } },
+		{ id: "dep", title: "dep", ticket: "blocked", blockers: 1 },
+		{ id: "ask", title: "ask", ticket: "blocked", attention: "needs-human", hold: "question" },
+		{ id: "pub", title: "pub", ticket: "in-progress", activity: { key: "unknown", label: "Unknown", waiting: true } },
+		{ id: "ok", title: "ok", closed: true, note: "Done" }, { id: "no", title: "no", closed: true, note: "Won't fix" },
+		{ id: "dup", title: "dup", closed: true, note: "Duplicate" }, { id: "old", title: "old", closed: true, note: "Closed" },
+	]);
 });
 
 test("issue --json gives no attachments, and no error, where kata has no Docbank; any other failure of the list fails the read", async () => {

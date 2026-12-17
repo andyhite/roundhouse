@@ -90,8 +90,8 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // ancestor issueTree added only for the issues under it: never a card, never counted, never a match of the block's
 // filters), closed (true for a closed one), status (work.status), ticket (issueTree's), activity (issueTree's, with
 // liveActivity: a working one no live session holds is interrupted, its session's check is a verification stage, a
-// followed pull request says what it waits for), title, note (how a closed one was closed: Done,
-// Won't fix, Duplicate, Superseded, No change needed; closed when kata gave no reason), badge (the status cell: Blocked
+// followed pull request says what it waits for), title, note (how a closed one was closed, closureOf's label: Done,
+// Won't fix, Duplicate, Superseded, No change needed; Closed when kata gave no reason), badge (the status cell: Blocked
 // in error, `blocked by <ids>` its tooltip, while an open issue blocks it; a closed one's Closed muted; else its
 // activity's label, else its ticket's, toned by its status), owner, priority
 // (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent: resolved, not
@@ -175,7 +175,7 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null,
 			: closed ? { text: TICKETS.closed, tone: "muted" } : word ? { text: word, tone: { interrupted: "warning", unknown: "muted" }[activity?.key] ?? STATUS_TONE[i.status] ?? "muted" } : null;
 		const since = i.updated ? age(now, i.updated) : "", elapsed = !closed && lp.since != null ? ago(now, lp.since, { secs: true, bare: true }) : "";
 		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), ...(i.path?.length ? { path: i.path } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}),
-			...(closed ? { closed, note: i.closed?.reason ? i.closed.label : "closed" } : {}), ...(i.status ? { status: i.status } : {}), ...(i.ticket ? { ticket: i.ticket } : {}), ...(activity ? { activity } : {}),
+			...(closed ? { closed, note: i.closed?.label ?? "Closed" } : {}), ...(i.status ? { status: i.status } : {}), ...(i.ticket ? { ticket: i.ticket } : {}), ...(activity ? { activity } : {}),
 			title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(since ? { age: since } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
 			...(elapsed ? { elapsed } : {}), ...(i.queue != null ? { queue: i.queue } : {}), ...(i.held ? { held: i.held.why } : {}),

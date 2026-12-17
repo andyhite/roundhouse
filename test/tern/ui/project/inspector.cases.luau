@@ -162,7 +162,9 @@ case("a parent: its children with closed/total, each a press away, and no histor
 	inspect(w, m, "win")
 	eq(m.node(Q .. "/head/nav/up"), nil, "a top-level parent has no parent crumb")
 	eq(textOf(m, Q .. "/issue/children/h"), "Children 1/3", "closed/total of its children")
-	has(textOf(m, Q .. "/issue/children"), "Session layout ready", "a child and its status")
+	has(textOf(m, Q .. "/issue/children"), "Session layout Ready", "a child and its status, as the list says it")
+	eq(textOf(m, Q .. "/issue/children/1"), "Restore windows after a crash without reopening the last active window twice Question",
+		"the list's row says what needs you where kata's own read only knows it is blocked")
 	has(textOf(m, Q .. "/issue/desc"), "No description", "an empty description said so")
 	eq(textOf(m, TABS), "Issue Comments 0 History 0", "nothing yet, counted as 0")
 	m.click(TABS .. "/history")
@@ -173,6 +175,59 @@ case("a parent: its children with closed/total, each a press away, and no histor
 	m.click(Q .. "/issue/children/2")
 	w.flush()
 	eq(m.model.issues.detail.issue, "lay", "a child inspected")
+end)
+
+local MIX = {
+	{ "Tighten the restore path Revising", "pen", "accent" },
+	{ "Repair the launch test Awaiting fix", "wrench", "muted" },
+	{ "Publish the notes Blocked by 1", "lock", "muted" },
+	{ "Choose the default theme Question", "help", "warning" },
+	{ "Sign the build Verifying", "check", "accent" },
+	{ "Merge the changelog Unknown", "slash-circle", "muted" },
+	{ "WEB-7 mirror Unknown", "slash-circle", "muted" },
+	{ "Bump the version Done", "check", "muted" },
+	{ "Drop the legacy installer Won't fix", "minus", "muted" },
+	{ "Bump the version again Duplicate", "minus", "muted" },
+	{ "Old release script Superseded", "minus", "muted" },
+	{ "Tidy the readme Closed", "minus", "muted" },
+}
+
+local function childRows(m: any): { string }
+	local out = {}
+	for i = 1, #MIX do
+		local sym = m.node(`{Q}/issue/children/{i}/sym`)
+		table.insert(out, `{textOf(m, `{Q}/issue/children/{i}`)} [{sym and sym.icon or ""} {sym and sym.attrs["data-tone"] or ""}]`)
+	end
+	return out
+end
+
+local function mixWant(over: { [number]: string }?): { string }
+	local out = {}
+	for i, x in MIX do
+		table.insert(out, (over and over[i]) or `{x[1]} [{x[2]} {x[3]}]`)
+	end
+	return out
+end
+
+case("a parent's children say what the Issues list says: what runs, what needs you, what blocks them and how each closed", function(w)
+	scene(w, { fixture = "proj-mix" })
+	local m = project(w, 11, KITE).mount
+	inspect(w, m, "mix")
+	eq(textOf(m, Q .. "/issue/children/h"), "Children 5/12", "every resolved child counted, shipped or not; the criterion apart")
+	same(childRows(m), mixWant(), "each child with the list's status, symbol and tone; the check its session runs is the loop's to say")
+	has(textOf(m, Q .. "/issue/criteria"), "The build is signed Not yet reviewed", "the acceptance criterion kept apart")
+	m.click(Q .. "/issue/children/2")
+	w.flush()
+	eq(m.model.issues.detail.issue, "fix", "a child inspected")
+end)
+
+case("children the list doesn't have say what kata alone says, Unknown where that is nothing, and aren't a press away", function(w)
+	scene(w, { details = { [`{KITE} win`] = "det-mix" } })
+	local m = project(w, 11, KITE).mount
+	inspect(w, m, "win")
+	eq(textOf(m, Q .. "/issue/children/h"), "Children 5/12", "closed/total from the detail")
+	same(childRows(m), mixWant({ [5] = "Sign the build Implementing [code accent]" }), "no loop facts: its check isn't known, and nothing is invented")
+	eq(m.node(Q .. "/issue/children/2").attrs.disabled, "true", "not in this list: no press")
 end)
 
 case("the Board's card opens the same inspector, beside the lanes", function(w)

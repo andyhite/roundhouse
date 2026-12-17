@@ -35,30 +35,6 @@ local Browser = {}
 local PRI = { "Urgent", "High", "Normal", "Low", "Lowest" }
 local TICKETS = { backlog = "Backlog", todo = "To do", ["in-progress"] = "In progress", blocked = "Blocked", closed = "Closed" }
 local STATUS_ORDER = { "backlog", "todo", "in-progress", "blocked", "closed", "none" }
-local ACTIVITY = {
-	implementing = { "code", "accent" },
-	revising = { "pen", "accent" },
-	reworking = { "pen", "accent" },
-	fixing = { "wrench", "accent" },
-	rebasing = { "rebase", "accent" },
-	reviewing = { "eye", "accent" },
-	merging = { "merge", "accent" },
-	verifying = { "check", "accent" },
-	["awaiting-verification"] = { "clock", "muted" },
-	["awaiting-review"] = { "eye", "muted" },
-	["awaiting-revision"] = { "undo", "muted" },
-	["awaiting-fix"] = { "wrench", "muted" },
-	["awaiting-rebase"] = { "rebase", "muted" },
-	["sent-back"] = { "undo", "muted" },
-	["awaiting-approval"] = { "shield", "muted" },
-	["awaiting-merge"] = { "merge", "muted" },
-	interrupted = { "slash-circle", "warning" },
-	unknown = { "slash-circle", "muted" },
-	run = { "activity", "accent" }, -- a Manual Run's own issue (src/tower/runs.js markRuns)
-	["run-wait"] = { "clock", "muted" },
-}
--- What a hold that needs you says: request itself, not its plumbing.
-local HOLD = { question = { "help", "Question" }, approval = { "file-code", "Proposal" } }
 
 local uis: { [string]: any } = {}
 local pending: ((PaneUI) -> ())? = nil -- what Browser.after runs once the view is drawn
@@ -132,33 +108,6 @@ local function prio(r: any): number?
 	return if type(r.priority) == "string" then tonumber(string.sub(r.priority, 2)) else nil
 end
 
--- A row's status: { icon (a glyph, or "ring": Ready's open circle), label, tone, keep (its text stays at any width:
--- what needs you) }, nil for issue with none.
-function Browser.state(r: any): any
-	if r.closed then
-		return { icon = if r.note == "Done" then "check" else "minus", label = r.note or "Closed", tone = "muted" }
-	elseif r.attention then
-		local h = HOLD[r.hold or ""] or { "warn", "Needs you" }
-		return { icon = h[1], label = h[2], tone = "warning", keep = true }
-	elseif r.activity and ACTIVITY[r.activity.key] then
-		local a = ACTIVITY[r.activity.key]
-		return { icon = a[1], label = r.activity.label, tone = a[2] }
-	elseif r.blockers then
-		return { icon = "lock", label = `Blocked by {r.blockers}`, tone = "muted" }
-	elseif r.held then
-		return { icon = "lock", label = "Held back", tone = "muted", why = r.held }
-	elseif r.ticket == "blocked" then
-		return { icon = "lock", label = "Blocked", tone = "muted" }
-	elseif r.ticket == "todo" then
-		return { icon = "ring", label = "Ready", tone = "muted" }
-	elseif r.ticket == "backlog" then
-		return { icon = "inbox", label = "Not scheduled", tone = "muted" }
-	elseif r.ticket == "in-progress" then
-		return { icon = "activity", label = "In progress", tone = "muted" }
-	end
-	return nil
-end
-
 -- The rows as this pane reads them: { rows, kids (by parent's place, 0 top: its children that are work, in the sort's
 -- order), parent (by place: true for a parent), root (by place: its top-level ancestor's), match (by place: the search
 -- keeps it, itself or through ancestor), state, ref (by place: its qualified id) }.
@@ -167,7 +116,7 @@ function Browser.prep(view: any, u: any): any
 	local P: any = { rows = rows, kids = {}, parent = {}, root = {}, match = {}, state = {}, ref = {} }
 	local q = if u.q ~= "" then string.lower(u.q) else nil
 	for i, r in rows do
-		P.state[i] = Browser.state(r)
+		P.state[i] = Inspector.state(r)
 		P.ref[i] = if view.kata then `{view.kata}#{r.issue}` else r.issue
 		if not r.acceptance then
 			local up = r.up or 0
@@ -821,7 +770,7 @@ function Browser.draw(parent: any, c: any)
 			end
 		end
 	elseif layout == "graph" then
-		gs = { view = view, P = P, u = u, project = if c.project then c.project.name else dir, state = Browser.state, rowsByIssue = rowsByIssue,
+		gs = { view = view, P = P, u = u, project = if c.project then c.project.name else dir, state = Inspector.state, rowsByIssue = rowsByIssue,
 			keyOf = keyOf, issueAt = issueAt, nav = nav, render = c.render, links = Links, dir = dir, send = c.send, linkState = m.link,
 			dialogKey = `{box.key}/veil/link`,
 			after = function(f: (PaneUI) -> ())
@@ -940,6 +889,7 @@ function Browser.draw(parent: any, c: any)
 			ref = P.ref[si],
 			up = if up then { id = up.issue, title = up.title } else nil,
 			state = P.state[si],
+			rowOf = c.rowOf,
 			detail = if d and d.issue == r.issue then d else nil,
 			session = session[r.issue] == true,
 			back = back,

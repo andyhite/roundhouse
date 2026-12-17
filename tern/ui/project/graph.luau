@@ -262,7 +262,7 @@ local function roundRect(x: number, y: number, w: number, h: number, r: number):
 	return pts
 end
 
--- What tower's level and rows say of each card: g = { view, P (browser's prep), state (row -> Browser.state) }. ->
+-- What tower's level and rows say of each card: g = { view, P (browser's prep), state (row -> Inspector.state) }. ->
 -- cards { key, at?, ref?, x, y, row?, ext, title, … } with px places, and the level's edges.
 local function cardsOf(level: any, g: any): { any }
 	local rows = g.view.rows

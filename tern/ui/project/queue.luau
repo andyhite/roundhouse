@@ -12,7 +12,6 @@
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
-local Browser = require("browser")
 
 local Queue = {}
 
@@ -100,7 +99,7 @@ function Queue.draw(parent: any, c: any)
 			local r = view.rows[x.at]
 			if r then
 				total += 1
-				local s = Browser.state(r)
+				local s = Inspector.state(r)
 				local hay = string.lower(`{r.title} {r.issue} {x.role or ""} {x.why or ""} {if s then s.label else ""}`)
 				if qtext == "" or string.find(hay, qtext, 1, true) then
 					table.insert(kept[g.id], { x = x, r = r, s = s })
@@ -282,7 +281,7 @@ function Queue.draw(parent: any, c: any)
 		end
 		Inspector.draw(sheet, {
 			dir = dir, row = r, ref = if view.kata then `{view.kata}#{r.issue}` else r.issue, up = if up then { id = up.issue, title = up.title } else nil,
-			state = Browser.state(r), detail = if m.detail and m.detail.issue == r.issue then m.detail else nil, session = session,
+			state = Inspector.state(r), rowOf = c.rowOf, detail = if m.detail and m.detail.issue == r.issue then m.detail else nil, session = session,
 			back = back, from = "Queue",
 			listed = function(id: string): boolean
 				return c.rowOf(id) ~= nil
