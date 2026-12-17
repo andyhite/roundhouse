@@ -212,13 +212,15 @@ describe("roundhouse config", () => {
 		expect(rows["limits.rounds@global"]).toMatchObject({ page: "global", section: "Budget and limits", changed: true, defaultLabel: "Default: 3", control: { k: "number", value: 5, min: 1 } });
 		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
 		const at = (k) => rows[`${k}@${fx.repo}`];
-		// every key but those a lone leaf can't write while there's no route (route.roles.*, route.subagents), and Turn on routing
-		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).filter((id) => !/^task/.test(id)).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k)), "route-on"].sort());
+		// every key but those a lone leaf can't write while there's no route (route.roles.*, route.subagents) and autoMerge,
+		// which only a merge request reads (publish is merge here), and Turn on routing
+		expect(v.sections.filter((s) => s.page === fx.repo).flatMap((s) => s.rows).map((r) => r.id.split("@")[0]).filter((id) => !/^task/.test(id)).sort()).toEqual([...SCHEMA.map((s) => s.key).filter((k) => !/^route\.(roles|subagents)/.test(k) && k !== "autoMerge"), "route-on"].sort());
 		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
 		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
 		expect(at("publish").control).toEqual({ k: "choice", value: "merge", options: [{ value: "merge", label: "Merge to main" }, { value: "merge-request", label: "Merge request" }] });
-		expect(at("autoMerge")).toMatchObject({ section: "Publishing", changed: false, control: { k: "switch", on: false } });
+		expect(at("autoMerge")).toBeUndefined(); // nothing reads it while publish is merge
+		expect(at("integration")).toMatchObject({ section: "Publishing", changed: false, control: { k: "choice", value: "issue" } });
 		expect(at("publish")).toMatchObject({ label: "Publish method", hint: expect.stringContaining("(publish)") });
 		expect(at("limits.rounds")).toMatchObject({ label: "Review rounds", hint: "Evaluations in a row that may send an issue back. (limits.rounds)" });
 		expect(at("route.tiers.light")).toMatchObject({ section: "Routing", draft: true, control: { k: "text", value: "" } });
@@ -259,8 +261,8 @@ describe("roundhouse config", () => {
 			if (s.optionLabels) expect(Object.keys(s.optionLabels).every((v) => s.enum.includes(v))).toBe(true);
 		}
 		expect(new Set(SCHEMA.map((s) => s.label)).size).toBe(SCHEMA.length);
-		// a page with a route: every key its own row but the role models (a route launches on its tiers), beside Turn off routing
-		const keys = SCHEMA.map((s) => ({ ...s, value: s.key === "route.tiers.light" ? "l" : s.default }));
+		// a page with a route and merge requests: every key its own row but the role models (a route launches on its tiers), beside Turn off routing
+		const keys = SCHEMA.map((s) => ({ ...s, value: s.key === "route.tiers.light" ? "l" : s.key === "publish" ? "merge-request" : s.default }));
 		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys } }]);
 		for (const s of v.sections) for (const row of s.rows) expect({ id: row.id, label: row.label }).not.toEqual({ id: row.id, label: row.id.split("@")[0] });
 		const rows = v.sections.flatMap((s) => s.rows).filter((r) => r.id.endsWith("@/r/a") && r.control.k !== "action" && !/^task/.test(r.id));

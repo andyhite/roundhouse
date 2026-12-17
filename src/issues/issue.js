@@ -9,7 +9,9 @@
 //     state, label }], criteriaOf), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
 //     order; [] where kata has no Docbank), body, comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
 //     author, at, body, reply ({ id, ref, kind, author, body (its first QUOTE characters) } when it answers another comment,
-//     else null) }], oldest first), history (attemptsOf: null when the loop's records can't be found) }.
+//     in one line), history (attemptsOf: null when the loop's records can't be found), publication (publicationOf in
+//     src/publish/publication.js, from main's .roundhouse.json, `kata list --status all` and the plans the loop kept under the
+//     git common dir: null outside a git repo; { error } when the config can't be read) }.
 //   issue <id> comment -m <text> [--reply c:<handle>] posts the text as a kata comment, a reply to that comment of the issue
 //     when --reply names one: one no longer on the issue is refused, nothing posted. Only `kata comment` runs: a comment,
 //     reply or not, never changes the issue's status or releases a hold (`roundhouse reply` is that, apart).
@@ -19,19 +21,29 @@
 //     project (`kata list --status all`) is checked first (links.js's linkRefusal: self, a parent and its own child, a
 //     closed end, a duplicate, a cycle, a pair no longer linked): a refusal exits 1 with why and runs no edit. rm's blocker
 //     may be another project's qualified id, as kata lists it.
+//   issue <id> publication --rev <digest> [--integration issue|epic|inherit] [--publish merge|merge-request|inherit]
+//     [--auto-merge true|false|inherit] [--branch <name>|inherit] changes the publication choices the issue sets (kata
+//     metadata publication.*; inherit unsets one), the Project block's Publication editor. Checked first, with nothing
+//     written on a refusal (exit 1, why on stderr): the issue's publication as `--json` shows it now must still have
+//     editor.id <id> and editor.rev <digest> (else it changed since it was shown: stale), then publicationEdit's own checks
+//     (src/publish/publication.js: values, branch, kept plans, every plan the change reaches). Then one kata meta set or
+//     unset per changed key.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
 // may run in a session's pane, and a comment must never be signed with a loop role.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { runCommand, commands } from "../runtime/command.js";
 import { modelShown } from "../config/models.js";
 import { loadRecords, outcomeOf } from "../loop/records.js";
 import { closureOf, normalizeShow, reworkLabel } from "./status.js";
 import { linkRefusal } from "./links.js";
+import { readPlan } from "../publish/plan.js";
+import { publicationEdit, publicationOf } from "../publish/publication.js";
+import { readConfig } from "../config/load.js";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue --labels";
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
 const LOCKED_LABELS = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
 const QUOTE = 200;
@@ -94,6 +106,22 @@ async function recordsOf(run, cwd, env, id) {
 	return { logged, running: loadRecords(join(dir, "runs")).records.filter((r) => r.id === id) };
 }
 
+// What publication reads besides kata: { defaults (main's config), kept (readPlan's), branchTaken (name) }, { error } when
+// the config can't be read, or null outside a git repo. Main's config is the main checkout's (the common dir's parent; a
+// separate git dir: this checkout's top), as the loop reads it.
+async function planning(run, cwd, env) {
+	const g = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { cwd, env });
+	if (g.code) return null;
+	const [common, top] = g.out.trim().split("\n");
+	const statusDir = join(common, "roundhouse");
+	const root = basename(common) === ".git" ? dirname(common) : top;
+	try {
+		return { defaults: readConfig(root, env).config, kept: (id) => readPlan(statusDir, id),
+			branchTaken: async (name) => (await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${name}`], { cwd, env })).code === 0 };
+	} catch (e) { return { error: e.message.split("\n")[0] }; }
+}
+const listed = (l) => (Array.isArray(l) ? l : l.issues ?? []);
+
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
@@ -141,6 +169,33 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		stdout(comment ? `Posted your ${reply ? "reply" : "comment"} on ${id}.` : `${a === "add" ? "Added" : "Removed"} label ${b.trim()} ${a === "add" ? "to" : "from"} ${id}.`);
 		return 0;
 	}
+	if (id && !id.startsWith("-") && !id.includes("#") && verb === "publication") {
+		const FLAGS = { "--rev": "rev", "--integration": "integration", "--publish": "publish", "--auto-merge": "autoMerge", "--branch": "branch" };
+		const opts = {};
+		for (let k = 0; k < rest.length; k += 2) {
+			const f = FLAGS[rest[k]];
+			if (!f || rest[k + 1] === undefined || f in opts) { stderr(usage); return 2; }
+			opts[f] = rest[k + 1];
+		}
+		const { rev, ...asked } = opts;
+		if (!rev || !Object.keys(asked).length) { stderr(usage); return 2; }
+		const changes = Object.fromEntries(Object.entries(asked).map(([k, v]) => [k, v === "inherit" ? null : k === "autoMerge" ? (v === "true" ? true : v === "false" ? false : v) : v]));
+		try {
+			const p = await planning(run, cwd, env);
+			if (!p) { stderr("roundhouse issue: not in a git repo: nothing changed."); return 1; }
+			if (p.error) { stderr(`roundhouse issue: ${p.error}: nothing changed.`); return 1; }
+			const issues = listed(await kata("list", "--status", "all", "--limit", "0"));
+			const shown = publicationOf(p.defaults, issues, p.kept, id);
+			if (!shown) { stderr(`${id} isn't one of this project's issues: nothing changed.`); return 1; }
+			if (shown.editor?.id !== id || shown.editor.rev !== rev) { stderr(`${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`); return 1; }
+			const taken = changes.branch ? await p.branchTaken(changes.branch) : false;
+			const edit = publicationEdit(p.defaults, issues, p.kept, id, changes, () => taken);
+			if (edit.problem) { stderr(`${edit.problem}: nothing changed.`); return 1; }
+			for (const [op, key, value] of edit.writes) await must(op === "set" ? ["kata", "meta", "set", id, key, value] : ["kata", "meta", "unset", id, key]);
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+		stdout(`Saved ${id}'s publication.`);
+		return 0;
+	}
 	const ids = args.filter((a) => a !== "--json");
 	if (ids.length !== 1 || ids[0].startsWith("-") || ids[0].includes("#") || !argv.includes("--json")) { stderr(usage); return 2; }
 	let shown;
@@ -158,13 +213,15 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	// the code docbank_not_configured, which is no files, not a failed read
 	const files = () => kata("docbank", "attachments", "ls", ids[0]).then((r) => Object.entries(r.attachments ?? {}).map(([id, a]) => ({ id, name: a.name ?? id, size: a.size ?? null })),
 		(e) => (String(e.message).includes("docbank_not_configured") ? [] : Promise.reject(e)));
-	let titles, attachments, records;
+	let titles, attachments, records, publication;
 	try {
-		[titles, attachments, records] = await Promise.all([
+		[titles, attachments, records, publication] = await Promise.all([
 			Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter(Boolean))]
 				.map(async (ref) => [ref, await kata("show", ref).then((s) => s.issue?.title ?? null, () => null)])).then((e) => new Map(e)),
 			files(),
 			recordsOf(run, cwd, env, i.short_id),
+			planning(run, cwd, env).then(async (p) => (!p || p.error ? p
+				: publicationOf(p.defaults, listed(await kata("list", "--status", "all", "--limit", "0")), p.kept, i.short_id))).catch((e) => ({ error: line(e) })),
 		]);
 	} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 	const rel = (b) => ({ id: b.short_id, title: titles.get(b.short_id) ?? null, open: b.status !== "closed" });
@@ -184,6 +241,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			id: c.uid ?? null, ref: c.handle ?? null, author: c.author ?? null, at: c.created_at ?? null, body: c.body ?? "",
 			reply: c.reply_to_uid ? { id: c.reply_to_uid, ref: c.reply?.handle ?? null, kind: c.reply_kind ?? c.reply?.kind ?? "reply", author: c.reply?.author ?? null, body: String(c.reply?.body ?? "").slice(0, QUOTE) } : null })),
 		history: records ? attemptsOf(records.logged, records.running) : null,
+		publication: publication ? (publication.error ? { error: publication.error } : publication) : null,
 	}));
 	return 0;
 }

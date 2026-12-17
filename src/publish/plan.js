@@ -40,7 +40,7 @@ export function rootPlans(statusDir) {
 }
 
 // kata keeps a metadata value as a string unless it was set with --json-value: "true" and "false" are autoMerge's too.
-const value = (k, v) => (k === "autoMerge" && (v === "true" || v === "false") ? v === "true" : v);
+export const choiceValue = (k, v) => (k === "autoMerge" && (v === "true" || v === "false") ? v === "true" : v);
 const set = (c, key) => c.metadata?.[key] !== undefined && c.metadata[key] !== null;
 const keep = (statusDir, id, plan) => {
 	mkdirSync(join(statusDir, "plans"), { recursive: true, mode: 0o700 });
@@ -48,12 +48,12 @@ const keep = (statusDir, id, plan) => {
 };
 
 // The plan the choices of chain (from its first entry up) give with the project's defaults: nearest choice wins.
-function own(defaults, chain) {
+export function chosenPlan(defaults, chain) {
 	const plan = { integration: defaults.integration ?? "issue", publish: defaults.publish ?? "merge", autoMerge: defaults.autoMerge ?? false, base: "main", from: {} };
 	for (const [k, key] of Object.entries(CHOICES)) {
 		const by = chain.find((c) => set(c, key));
 		plan.from[k] = by ? by.id : "project";
-		if (by) plan[k] = value(k, by.metadata[key]);
+		if (by) plan[k] = choiceValue(k, by.metadata[key]);
 	}
 	return plan;
 }
@@ -69,9 +69,9 @@ const problemOf = (plan, push) => {
 // the issue whose choice is refused. kept(id): an issue's kept plan or null; an epic root's kept plan is its frozen target.
 // An epic child's plan is returned with root, the epic's plan to keep first if it isn't kept yet ({ id, plan, metadata }).
 export function resolvePlan(defaults, chain = [], kept = () => null) {
-	const mine = own(defaults, chain);
+	const mine = chosenPlan(defaults, chain);
 	let e = -1;
-	for (let k = 1; k < chain.length; k++) if (own(defaults, chain.slice(k)).integration === "epic") e = k;
+	for (let k = 1; k < chain.length; k++) if (chosenPlan(defaults, chain.slice(k)).integration === "epic") e = k;
 	if (e < 0) {
 		const why = problemOf(mine, defaults.push);
 		if (why) return { problem: why };
@@ -83,7 +83,7 @@ export function resolvePlan(defaults, chain = [], kept = () => null) {
 	const inner = chain.slice(1, e).find((c) => kept(c.id)?.root);
 	if (inner) return { problem: `${inner.id} already integrates its own epic branch ${kept(inner.id).branch}, so ${E.id} (an epic around it) can't take it over: an epic's target is fixed once it starts` };
 	const keptRoot = kept(E.id)?.root ? kept(E.id) : null;
-	const rootPlan = keptRoot ?? { ...own(defaults, chain.slice(e)), epic: E.id, root: true, branch: E.metadata?.[BRANCH_CHOICE] ?? `epic/${E.id}` };
+	const rootPlan = keptRoot ?? { ...chosenPlan(defaults, chain.slice(e)), epic: E.id, root: true, branch: E.metadata?.[BRANCH_CHOICE] ?? `epic/${E.id}` };
 	if (!keptRoot) {
 		const why = problemOf(rootPlan, defaults.push);
 		if (why) return { problem: `epic ${E.id}: ${why}` };
@@ -91,7 +91,7 @@ export function resolvePlan(defaults, chain = [], kept = () => null) {
 	// No issue under the epic may choose otherwise: its work reaches main only with the epic.
 	for (const c of chain.slice(0, e)) {
 		for (const [k, key] of Object.entries(CHOICES)) {
-			if (!set(c, key) || value(k, c.metadata[key]) === rootPlan[k]) continue;
+			if (!set(c, key) || choiceValue(k, c.metadata[key]) === rootPlan[k]) continue;
 			return { problem: `${c.id}'s ${key} ${JSON.stringify(c.metadata[key])} conflicts with epic ${E.id}'s ${JSON.stringify(rootPlan[k])}: an epic's issues integrate into its branch and publish with it` };
 		}
 		if (set(c, BRANCH_CHOICE) && c.metadata[BRANCH_CHOICE] !== rootPlan.branch) return { problem: `${c.id}'s ${BRANCH_CHOICE} ${JSON.stringify(c.metadata[BRANCH_CHOICE])} conflicts with epic ${E.id}'s branch ${rootPlan.branch}` };

@@ -10,8 +10,8 @@ const userReport = (raw = {}) => ({ keys: reportKeys(raw, null, config(raw), tru
 const projectReport = (raw = {}) => ({ running: false, keys: reportKeys({}, raw, config(raw), false), tasks: [] });
 const view = (user, project) => settingsView(user, [{ dir: "/p/demo", name: "demo", report: project }]);
 const rowsOf = (v, page) => new Map(v.sections.filter((s) => s.page === page).flatMap((s) => s.rows).map((r) => [r.id, r]));
-const unrouted = view(userReport(), projectReport()), routed = view(userReport(ROUTE), projectReport(ROUTE));
-const on = (key, page) => (page === "global" ? [unrouted, routed] : [unrouted, routed]).map((v) => rowsOf(v, page).get(`${key}@${page}`)).find(Boolean);
+const unrouted = view(userReport(), projectReport()), routed = view(userReport(ROUTE), projectReport(ROUTE)), requests = view(userReport(), projectReport({ publish: "merge-request" }));
+const on = (key, page) => [unrouted, routed, requests].map((v) => rowsOf(v, page).get(`${key}@${page}`)).find(Boolean);
 
 test("every user key has a global row, and no project-only key has one", () => {
 	for (const k of SCHEMA) expect(Boolean(on(k.key, "global")), k.key).toBe(k.user);
@@ -52,4 +52,10 @@ test("an unrouted page takes the route as three drafts and Turn on routing; a ro
 
 test("no page has a Name row: the display name lives in the Dashboard's project dialog", () => {
 	for (const v of [unrouted, routed]) for (const s of v.sections) for (const r of s.rows) expect(r.id.startsWith("name@")).toBe(false);
+});
+
+test("Auto-merge is offered only while the publish method is a merge request, the only publishing it acts on", () => {
+	expect(rowsOf(unrouted, "/p/demo").has("autoMerge@/p/demo")).toBe(false);
+	expect(rowsOf(requests, "/p/demo").get("autoMerge@/p/demo").control).toEqual({ k: "switch", on: false });
+	for (const key of ["integration", "publish", "push"]) expect(rowsOf(unrouted, "/p/demo").has(`${key}@/p/demo`), key).toBe(true);
 });

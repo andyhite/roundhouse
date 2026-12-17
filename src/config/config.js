@@ -64,6 +64,7 @@ export const SCHEMA = [
 	{ key: "clone", label: "Clone worktrees", type: "boolean", default: DEFAULTS.clone, doc: "New worktrees are clones of the main checkout (omp worktree add), ignored files carried; false: plain checkouts." },
 	{ key: "lock", label: "Resource lock", type: "string|null", default: null, doc: "Executable guarding a resource one session uses at a time." },
 	{ key: "push", label: "Push main after publishing", type: "boolean", default: DEFAULTS.push, doc: "Push main after publishing." },
+	{ key: "integration", label: "Integration", type: "enum", enum: ["issue", "epic"], default: DEFAULTS.integration, doc: "What an issue that doesn't choose lands on: issue (each issue on main by itself) or epic (an issue with children integrates them on its own branch, which publishes once)." },
 	{ key: "publish", label: "Publish method", type: "enum", enum: ["merge", "merge-request"], optionLabels: { merge: "Merge to main", "merge-request": "Merge request" }, default: DEFAULTS.publish, doc: "How roundhouse merge publishes an issue that doesn't choose: the check, then main fast-forwarded; or a merge request (pull request) CI checks." },
 	{ key: "autoMerge", label: "Merge requests merge themselves", type: "boolean", default: DEFAULTS.autoMerge, doc: "A merge request merges once its checks pass; off: it waits for a person to approve and merge it." },
 	{ key: "holdWhenLocked", label: "Hold while screen is locked", type: "boolean", default: DEFAULTS.holdWhenLocked, doc: "Hold new sessions while the screen is locked (macOS and Linux)." },

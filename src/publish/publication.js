@@ -1,0 +1,147 @@
+// An issue's publication as the Project block's inspector shows it, and the checks an edit of it passes before anything is
+// written (roundhouse issue <id> publication, src/issues/issue.js). Both read the plan exactly as the loop would make it
+// (resolvePlan in src/publish/plan.js) from the project's defaults (.roundhouse.json integration, publish, autoMerge,
+// push), the issues as `kata list --status all` lists them, and the plans the loop already kept (kept(id): readPlan's).
+//
+// publicationOf(defaults, issues, kept, id): { rev, integration, publish, autoMerge, role, branch, frozen, source, path,
+// line, problem, editor }, or null when the list lacks id. role: "issue" (lands by itself), "epic" (an epic root: its
+// branch publishes once) or "child" (integrates into an epic's branch). frozen: the kept plan's time ({ at }) once the
+// loop fixed it, when the plan shown is that one and nothing edits it. source: where the plan comes from, worded
+// ("Project defaults", "Inherited from <title>", "Fixed at start"; null when it is the issue's own choice). path: the
+// epic branch and where it goes ("<branch> → main"; the branch alone for a child), else null. line: what publishing does,
+// worded. problem: why the loop can't plan it (the plan fields are then the project's defaults). editor: what Edit
+// changes, or null when nothing may (why: editLocked): { id (the issue whose choices it edits: the epic root for an issue
+// that only inherits its epic's, else the issue itself), title, parent (it has issues under it, so integration and an
+// epic branch apply), rev (the edit's stale guard: a digest of everything its plan depends on), own ({ integration,
+// publish, autoMerge, branch }: what it sets, null where it inherits), inherit (what each would be without its own
+// choice) }. A view whose editor is null says why in locked.
+//
+// publicationEdit(defaults, issues, kept, id, changes, branchTaken): { writes } or { problem }. changes: { integration?,
+// publish?, autoMerge?, branch? }, each a value or null (inherit); keys left out stay. Refused: an issue not listed, a
+// closed one, a plan already kept (its own, or its epic's for an epic choice), a value the engine doesn't take, an
+// integration or branch on an issue with nothing under it, a branch name git or roundhouse can't use (main included) or
+// one that already exists and isn't the epic's own (branchTaken(name)), nothing changed, and any plan the change would
+// break: the issue's own and that of every open issue under it that has no kept plan. writes: [["set", key, value] |
+// ["unset", key]] in order.
+import { createHash } from "node:crypto";
+import { validBranch } from "../issues/handoff.js";
+import { BRANCH_CHOICE, CHOICES, choiceValue, chosenPlan, resolvePlan } from "./plan.js";
+
+const KEYS = { ...CHOICES, branch: BRANCH_CHOICE };
+const VALUES = { integration: ["issue", "epic"], publish: ["merge", "merge-request"], autoMerge: [true, false] };
+const isAcceptance = (i) => (i.labels ?? []).some((l) => (l?.label ?? l) === "acceptance");
+const parentOf = (i) => i.parent?.short_id ?? null;
+
+// The list as lookups: byId, and each issue's work children (acceptance entries aside).
+function index(issues) {
+	const byId = new Map(issues.map((i) => [i.short_id, i]));
+	const kids = new Map();
+	for (const i of issues) {
+		const p = parentOf(i);
+		if (p && !isAcceptance(i)) kids.set(p, [...(kids.get(p) ?? []), i.short_id]);
+	}
+	return { byId, kids };
+}
+
+// resolvePlan's chain for id, nearest first, from the list (issueChain's shape, plus title).
+function chainOf({ byId, kids }, id, meta = (i) => i.metadata ?? {}) {
+	const chain = [];
+	for (let ref = id, seen = new Set(); ref && byId.has(ref) && !seen.has(ref); ref = parentOf(byId.get(ref))) {
+		seen.add(ref);
+		const i = byId.get(ref);
+		chain.push({ id: ref, title: i.title ?? ref, metadata: meta(i), parent: (kids.get(ref) ?? []).length > 0 });
+	}
+	return chain;
+}
+
+const own = (c) => Object.fromEntries(Object.entries(KEYS).map(([k, key]) => [k, c.metadata?.[key] == null ? null : choiceValue(k, c.metadata[key])]));
+const chooses = (c) => Object.values(own(c)).some((v) => v !== null);
+
+// The digest of what id's plan depends on: the defaults, every choice on its chain, its children, and the kept plans there.
+function digest(defaults, chain, kept) {
+	const d = { integration: defaults.integration ?? "issue", publish: defaults.publish ?? "merge", autoMerge: defaults.autoMerge ?? false, push: defaults.push ?? true };
+	const parts = chain.map((c) => [c.id, own(c), c.parent, kept(c.id)?.at ?? null]);
+	return createHash("sha256").update(JSON.stringify([d, parts])).digest("hex").slice(0, 16);
+}
+
+// What publishing does, worded for the inspector (prototype copy).
+function lineOf(role, plan, leaf) {
+	if (role === "child") return "Integrate on the epic branch. This issue won't publish the epic.";
+	const review = plan.autoMerge ? "Auto-merge" : "Team review";
+	if (role === "epic") return plan.publish === "merge-request" ? `One merge request for the epic · ${review}` : "Merge the finished epic into main";
+	if (plan.publish === "merge-request") return `${leaf ? "A merge request for this issue" : "A merge request per issue"} · ${review}`;
+	return leaf ? "Merge this issue into main" : "Merge each issue into main";
+}
+
+// The outermost ancestor of chain[0] whose plan resolves to epic integration (resolvePlan's E), or null.
+function epicOf(defaults, chain) {
+	let e = null;
+	for (let k = 1; k < chain.length; k++) if (chosenPlan(defaults, chain.slice(k)).integration === "epic") e = chain[k];
+	return e;
+}
+
+export function publicationOf(defaults, issues, kept, id) {
+	const ix = index(issues);
+	if (!ix.byId.has(id)) return null;
+	const chain = chainOf(ix, id);
+	const mine = kept(id);
+	const r = mine ? { plan: mine } : resolvePlan(defaults, chain, kept);
+	const E = epicOf(defaults, chain);
+	// Edit changes the epic's choices for an issue that only inherits them, else the issue's own.
+	const target = E && !chooses(chain[0]) ? chain.slice(chain.indexOf(E)) : chain;
+	const T = target[0];
+	const locked = mine ? "Its work started on this plan, so it stays as it is"
+		: kept(T.id) && T.id !== id ? `${T.title}'s plan is fixed: its work started on it`
+		: ix.byId.get(id).status === "closed" ? "It's closed" : null;
+	const editor = locked ? null : {
+		id: T.id, title: T.title, parent: T.parent, rev: digest(defaults, target, kept), own: own(T),
+		inherit: { ...Object.fromEntries(Object.keys(CHOICES).map((k) => [k, chosenPlan(defaults, target.slice(1))[k]])), branch: `epic/${T.id}` },
+	};
+	if (r.problem) {
+		const p = chosenPlan(defaults, []);
+		return { rev: digest(defaults, chain, kept), integration: p.integration, publish: p.publish, autoMerge: p.autoMerge, role: "issue", branch: null, frozen: null, source: null, path: null, line: null, problem: r.problem, editor, locked };
+	}
+	const plan = r.plan;
+	const role = plan.root ? "epic" : plan.integration === "epic" ? "child" : "issue";
+	const branch = role === "epic" ? plan.branch : role === "child" ? plan.base : null;
+	const from = Object.values(plan.from ?? {}).find((f) => f !== "project" && f !== id);
+	const source = mine ? "Fixed at start"
+		: role === "child" ? `Inherited from ${ix.byId.get(plan.epic)?.title ?? plan.epic}`
+		: from ? `Inherited from ${ix.byId.get(from)?.title ?? from}`
+		: Object.values(plan.from ?? {}).every((f) => f === "project") ? "Project defaults" : null;
+	return {
+		rev: digest(defaults, chain, kept), integration: plan.integration, publish: plan.publish, autoMerge: plan.autoMerge, role, branch,
+		frozen: mine ? { at: mine.at ?? null } : null, source, path: branch ? (role === "child" ? branch : `${branch} → main`) : null,
+		line: lineOf(role, plan, !chain[0].parent), problem: null, editor, locked,
+	};
+}
+
+export function publicationEdit(defaults, issues, kept, id, changes, branchTaken = () => false) {
+	const ix = index(issues);
+	const i = ix.byId.get(id);
+	if (!i) return { problem: `${id} isn't one of this project's issues` };
+	if (i.status === "closed") return { problem: `${id} is closed` };
+	if (kept(id)) return { problem: `${id}'s work started on its plan, which stays as it is` };
+	const chain = chainOf(ix, id), T = chain[0];
+	for (const [k, v] of Object.entries(changes)) {
+		if (!(k in KEYS)) return { problem: `${k} isn't a publication choice` };
+		if (v === null) continue;
+		if (k === "branch" ? !validBranch(v) : !VALUES[k].includes(v)) return { problem: `${JSON.stringify(v)} isn't a ${k === "branch" ? "usable branch name (a plain git branch, never main)" : `value of ${k}: ${VALUES[k].join(" or ")}`}` };
+	}
+	if (!T.parent && (changes.integration === "epic" || (changes.branch ?? null) !== null)) return { problem: `${id} has no issues under it: ${changes.integration === "epic" ? "epic integration" : "an epic branch"} applies only to an issue with children` };
+	const before = own(T);
+	const after = { ...before, ...changes };
+	if (after.branch !== null && after.branch !== before.branch && branchTaken(after.branch)) return { problem: `a branch named ${after.branch} already exists: roundhouse won't take over a branch it didn't make. Choose another name` };
+	const writes = Object.keys(KEYS).filter((k) => after[k] !== before[k]).map((k) => (after[k] === null ? ["unset", KEYS[k]] : ["set", KEYS[k], String(after[k])]));
+	if (!writes.length) return { problem: "Nothing changed" };
+	// every plan the change reaches, resolved with it: the issue's and each open, not yet planned issue under it
+	const meta = (x) => (x.short_id === id ? { ...Object.fromEntries(Object.entries(x.metadata ?? {}).filter(([k]) => !Object.values(KEYS).includes(k))), ...Object.fromEntries(Object.entries(after).filter(([, v]) => v !== null).map(([k, v]) => [KEYS[k], String(v)])) } : x.metadata ?? {});
+	const reached = [id];
+	for (let n = 0; n < reached.length; n++) reached.push(...(ix.kids.get(reached[n]) ?? []));
+	for (const ref of reached) {
+		if (ix.byId.get(ref).status === "closed" || kept(ref)) continue;
+		const r = resolvePlan(defaults, chainOf(ix, ref, meta), kept);
+		if (r.problem) return { problem: ref === id ? r.problem : `${ref} (${ix.byId.get(ref).title ?? ref}) couldn't be planned then: ${r.problem}` };
+	}
+	return { writes };
+}

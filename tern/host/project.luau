@@ -54,6 +54,14 @@
 --   rm of a pair the graph shown no longer has. The model's issues.link { seq, op, state (busy, done, failed), error }
 --   says how it went (an envelope refused also ends it failed); once it ran, the watcher polls at once (the Graph, the
 --   Queue's eligibility) and both ends' details are read again (the inspector).
+-- And the inspector's Publication editor (tern/ui/project/publication.luau), a write:
+-- - publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>": the choices the editor changes on issue id (each a value or
+--   "inherit"), run as `roundhouse issue <id> publication --rev <digest> [--integration|--publish|--auto-merge|--branch v]`
+--   (src/issues/issue.js, which reads the issue's publication again and refuses a stale digest, a value or branch it
+--   can't use and a plan the change would break). One at a time per block, a double click's too. Refused here first: an
+--   issue this project doesn't list, an empty or unreadable change, a key or value of no publication choice. The model's
+--   issues.publication { seq, id, state (busy, done, failed), error } says how it went (an envelope refused also ends it
+--   failed); once it ran, every detail of the project is read again (a parent's change reaches its children's plans).
 -- Each block's project is also published in kv `views` ({ [pane]: { dir, mount } }, Base.publishViews) as it opens, is
 -- chosen and closes, or its project moves (Projects.edit), so the window half (tern/window/dojo.luau) reuses a Project
 -- block beside a conversation only when it shows that conversation's own project.
@@ -65,7 +73,7 @@ local Shell = require("./shell")
 local Config = require("./settings")
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
-local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true }
+local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true, publication = true }
 local DISCUSS = { discuss = true, ["discuss-cancel"] = true, ["copy-ref"] = true, dojo = true }
 local DISCUSS_MAX = 8000
 local DISCUSS_MS = 15000 * Base.SCALE
@@ -288,6 +296,68 @@ local function link(state: any, rest: string, cx: BlockCx)
 	cx:render()
 end
 
+-- The publication event (see the header), rest its value after the envelope.
+local PUB_FLAGS = { integration = "--integration", publish = "--publish", autoMerge = "--auto-merge", branch = "--branch" }
+local function publication(state: any, rest: string, cx: BlockCx)
+	local dir, id, n, digest, body = string.match(rest, "^([^\n]*)\n([^\n]+)\n(%d+)\n(%x+)\n(.*)$")
+	if not (dir and id and n and digest and body) then
+		return
+	end
+	local s = tonumber(n)
+	if state.publication and state.publication.state == "busy" then
+		cx:toast("info", "Nothing saved: another publication change is on its way", "Try again once it's done")
+		return
+	end
+	local function fail(why: string)
+		state.publication = { seq = s, id = id, state = "failed", error = why }
+	end
+	local ok, want = pcall(tern.json.decode, body)
+	local argv = { "issue", id, "publication", "--rev", digest }
+	local bad = not (ok and type(want) == "table")
+	for k, v in (if bad then {} else want) do
+		if not PUB_FLAGS[k] or type(v) ~= "string" or v == "" or string.find(v, "^%-") then
+			bad = true
+		else
+			table.insert(argv, PUB_FLAGS[k])
+			table.insert(argv, v)
+		end
+	end
+	if dir ~= state.dir then
+		fail("Nothing saved: that was for another project")
+	elseif not rowIn(state, id) then
+		fail("Nothing saved: this project no longer lists that issue")
+	elseif bad or #argv == 5 then
+		fail("Nothing saved: that change can't be read")
+	else
+		state.publication = { seq = s, id = id, state = "busy" }
+		local here = state.dir
+		local okRun, err = pcall(Base.roundhouse, argv, here, 30000, function(res: any)
+			if res.status == 0 then
+				state.publication = { seq = s, id = id, state = "done" }
+				cx:toast("success", "Saved the publication", (rowIn(state, id) or {}).title or id)
+			else
+				state.publication = { seq = s, id = id, state = "failed", error = Base.failureText(res, "roundhouse issue", 30000) }
+			end
+			-- a parent's choices reach its children's plans: every detail of the project is read again, each shown as it
+			-- was until its new answer comes
+			for k, x in state.details do
+				if string.sub(k, 1, #here + 1) == here .. "\n" then
+					x.updated = false -- matches no row's updated: wantDetail reads it again
+				end
+			end
+			Watcher.pollNow()
+			if projectBlocks[cx] then
+				Dashboard.wantDetail(state, cx, here)
+				cx:render()
+			end
+		end)
+		if not okRun then
+			fail(Base.errorLine(err))
+		end
+	end
+	cx:render()
+end
+
 -- ── the settings view (pref) ────────────────────────────────────────────────────────────────────────────────────────
 -- The block's settings page holder (settings.luau's Prefs) for the project it shows now; one for a project it no longer
 -- shows (chosen, or retargeted by a changed checkout path) is dropped, and the new one reads when the view asks.
@@ -429,6 +499,9 @@ tern.block.define("project", {
 		if m.issues and state.link then
 			m.issues.link = { seq = state.link.seq, op = state.link.op, state = state.link.state, error = state.link.error }
 		end
+		if m.issues and state.publication then
+			m.issues.publication = { seq = state.publication.seq, id = state.publication.id, state = state.publication.state, error = state.publication.error }
+		end
 		local text = tern.json.encode(m)
 		if text ~= state.sent then
 			state.sent = text
@@ -446,7 +519,7 @@ tern.block.define("project", {
 			local ok, body = pcall(tern.json.decode, rest)
 			write = not (ok and type(body) == "table" and body.op == "read")
 		end
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "publication" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, mount, dir, rev, write)
@@ -463,6 +536,11 @@ tern.block.define("project", {
 				local s, op = string.match(rest, "^[^\n]*\n(%d+)\n(%a+)\n")
 				state.link = { seq = tonumber(s), op = op, state = "failed", error = if dir ~= (state.dir or "") then "Nothing changed: that was for another project"
 					else "Nothing changed: the graph changed before your click. Check it and confirm again" }
+				cx:render()
+			elseif mount == state.mount and name == "publication" and not (state.publication and state.publication.state == "busy") then
+				local id, s = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)\n")
+				state.publication = { seq = tonumber(s), id = id, state = "failed", error = if dir ~= (state.dir or "") then "Nothing saved: that was for another project"
+					else "Nothing saved: the issues changed before your click. Check and save again" }
 				cx:render()
 			end
 			return
@@ -495,6 +573,8 @@ tern.block.define("project", {
 			discuss(state, rest, cx)
 		elseif name == "link" then
 			link(state, rest, cx)
+		elseif name == "publication" then
+			publication(state, rest, cx)
 		elseif name == "discuss-cancel" then
 			local id, n = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)$")
 			local d = state.discuss

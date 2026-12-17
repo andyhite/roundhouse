@@ -20,7 +20,8 @@
 -- a proposal's review; the same whichever collection selected it), then where the loop has it (its place in the queue and
 -- what the session will do, or why it's held back, with the issue it shares files with a press away), the description,
 -- the acceptance criteria (Passed, Needs work, Not yet reviewed, or how a closed one was closed), the children that are
--- work with closed/total, Blocked by and Blocks (a related issue the list has is a press away: it is inspected), labels,
+-- work with closed/total, Blocked by and Blocks (a related issue the list has is a press away: it is inspected), its
+-- Publication (publication.luau: the effective plan, where it comes from and Edit), labels,
 -- attachments and actions. Comments: oldest first, each its author, time and text, a reply the comment it answers quoted
 -- above it, Reply on each, then the field. History: the attempts newest first, the newest open and the rest folded, each
 -- its role's work (Implementation, Revision, Fix, Rebase, Review), outcome, duration and cost, and opened its model, why
@@ -34,6 +35,7 @@ local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")
 local Discuss = require("discuss")
+local Publication = require("publication")
 
 local Inspector = {}
 
@@ -341,6 +343,7 @@ function Inspector.draw(parent: any, s: any): any
 				end
 			end
 		end
+		Publication.summary(pane, { dir = s.dir, issue = id, pub = v.publication, render = s.render })
 		local more = kit.el(pane, "more", "section", { class = "rhq-section" })
 		Sheet.labels(more, s)
 		Sheet.files(more, s)

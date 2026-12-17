@@ -43,7 +43,7 @@ const SECTIONS = [
 	["budget", "Budget and limits", (k) => /^(budget|limits)\.|^(holdWhenLocked|keepAwake)$/.test(k)],
 	["checks", "Checks", (k) => /^(check|precheck|lock)$|^checks\./.test(k)],
 	["worktrees", "Worktrees", (k) => ["worktrees", "shared", "clone"].includes(k)],
-	["publishing", "Publishing", (k) => ["push", "publish", "autoMerge"].includes(k)],
+	["publishing", "Publishing", (k) => ["push", "integration", "publish", "autoMerge"].includes(k)],
 	["intake", "Intake and questions", (k) => k === "authors" || /^(intake|ask)\./.test(k)],
 	["source", "Source", (k) => k.startsWith("source.")],
 	["board", "Board", (k) => k.startsWith("board.")],
@@ -88,7 +88,9 @@ const ROLE_MODELS = /^model\.(default|generator|evaluator)$/;
 function rows(page, keys, row, off) {
 	const routed = keys.find((k) => k.key === "route.tiers.light")?.value != null;
 	return SECTIONS.map(([id, title, has]) => {
-		let list = keys.filter((k) => has(k.key) && !(routed && ROLE_MODELS.test(k.key))).map(row);
+		// autoMerge only acts on a merge request: with merge as the publish method nothing reads it, so it isn't offered
+		const merging = keys.find((k) => k.key === "publish")?.value !== "merge-request";
+		let list = keys.filter((k) => has(k.key) && !(routed && ROLE_MODELS.test(k.key)) && !(merging && k.key === "autoMerge")).map(row);
 		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", run: off === "null" ? ["config", "set", scope(page), "route", "null"] : ["config", "unset", scope(page), "route"], control: { k: "action", act: "route-off", label: "Turn off" } });
 		else if (id === "routing") {
 			const tiers = keys.filter((k) => ROUTE_NEEDS.test(k.key));

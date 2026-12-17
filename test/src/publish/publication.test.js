@@ -1,0 +1,101 @@
+// An issue's publication as the inspector shows it, and an edit's checks (src/publish/publication.js), on kata list's
+// shape: the same plan the loop makes (resolvePlan), worded, with where it comes from and what Edit may change.
+import { expect, test } from "bun:test";
+import { publicationEdit, publicationOf } from "../../../src/publish/publication.js";
+
+const DEFAULTS = { integration: "issue", publish: "merge", autoMerge: false, push: true };
+// kata list --status all --json's issues: short_id, title, status, labels, parent, metadata
+const issue = (id, title, parent = null, metadata = {}, extra = {}) => ({ short_id: id, title, status: "open", labels: [], parent: parent ? { short_id: parent } : null, metadata, ...extra });
+const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
+const world = (rootMeta = EPIC, kids = {}) => [
+	issue("r142", "WEB-142 · Account recovery", null, rootMeta),
+	issue("q82m", "Build the recovery form", "r142", kids.q82m ?? {}),
+	issue("t1", "Create single-use recovery tokens", "r142", kids.t1 ?? {}),
+	issue("acc", "The form submits", "q82m", {}, { labels: ["acceptance"] }),
+	issue("solo", "Fix the sidebar"),
+];
+const none = () => null;
+
+test("default: an issue no one chose for lands by itself on the project's defaults", () => {
+	const p = publicationOf(DEFAULTS, world({}), none, "solo");
+	expect(p).toMatchObject({ integration: "issue", publish: "merge", autoMerge: false, role: "issue", branch: null, path: null,
+		source: "Project defaults", line: "Merge this issue into main", frozen: null, problem: null });
+	expect(p.editor).toMatchObject({ id: "solo", parent: false, own: { integration: null, publish: null, autoMerge: null, branch: null },
+		inherit: { integration: "issue", publish: "merge", autoMerge: false } });
+	expect(publicationOf(DEFAULTS, world({}), none, "nope")).toBeNull();
+});
+
+test("the four integration/publish combinations, and team review versus auto-merge", () => {
+	const of = (meta, id = "r142") => publicationOf(DEFAULTS, world(meta), none, id);
+	expect(of({})).toMatchObject({ role: "issue", line: "Merge each issue into main", path: null });
+	expect(of({ "publication.publish": "merge-request" })).toMatchObject({ role: "issue", line: "A merge request per issue · Team review", source: null });
+	expect(of({ "publication.publish": "merge-request", "publication.autoMerge": "true" })).toMatchObject({ line: "A merge request per issue · Auto-merge" });
+	expect(of({ "publication.integration": "epic" })).toMatchObject({ role: "epic", branch: "epic/r142", path: "epic/r142 → main", line: "Merge the finished epic into main" });
+	expect(of(EPIC)).toMatchObject({ role: "epic", integration: "epic", publish: "merge-request", autoMerge: false, branch: "feature/WEB-142-account-recovery",
+		path: "feature/WEB-142-account-recovery → main", line: "One merge request for the epic · Team review", source: null });
+	expect(of({ ...EPIC, "publication.autoMerge": "true" }).line).toBe("One merge request for the epic · Auto-merge");
+	// the project's defaults choose epic integration: the parent is an epic by them
+	expect(publicationOf({ ...DEFAULTS, integration: "epic" }, world({}), none, "r142")).toMatchObject({ role: "epic", source: "Project defaults" });
+});
+
+test("an inherited child integrates on its epic's branch, and its Edit changes the epic's choices", () => {
+	const p = publicationOf(DEFAULTS, world(), none, "q82m");
+	expect(p).toMatchObject({ role: "child", integration: "epic", branch: "feature/WEB-142-account-recovery", path: "feature/WEB-142-account-recovery",
+		source: "Inherited from WEB-142 · Account recovery", line: "Integrate on the epic branch. This issue won't publish the epic." });
+	expect(p.editor).toMatchObject({ id: "r142", title: "WEB-142 · Account recovery", parent: true, own: { integration: "epic", publish: "merge-request", autoMerge: false, branch: "feature/WEB-142-account-recovery" } });
+	expect(p.editor.rev).toBe(publicationOf(DEFAULTS, world(), none, "r142").editor.rev);
+	// a project-level publish reaches the child through the epic, not by itself
+	expect(publicationOf({ ...DEFAULTS, integration: "epic" }, world({}), none, "t1")).toMatchObject({ role: "child", source: "Inherited from WEB-142 · Account recovery", path: "epic/r142" });
+});
+
+test("a conflicting nested choice can't be planned: the summary says why and Edit opens the issue's own choices", () => {
+	const p = publicationOf(DEFAULTS, world(EPIC, { q82m: { "publication.publish": "merge" } }), none, "q82m");
+	expect(p.problem).toContain("conflicts with epic r142");
+	expect([p.role, p.line, p.editor.id, p.editor.own.publish]).toEqual(["issue", null, "q82m", "merge"]);
+});
+
+test("a plan the loop kept is fixed: shown as it was kept, with no Edit, whatever the choices say now", () => {
+	const kept = { r142: { integration: "epic", publish: "merge", autoMerge: false, base: "main", epic: "r142", root: true, branch: "epic/old", at: "2026-12-01T00:00:00Z", created: true, from: {} } };
+	const p = publicationOf(DEFAULTS, world(), (id) => kept[id] ?? null, "r142");
+	expect(p).toMatchObject({ role: "epic", publish: "merge", path: "epic/old → main", frozen: { at: "2026-12-01T00:00:00Z" }, source: "Fixed at start", editor: null });
+	expect(p.locked).toContain("stays as it is");
+	// a child not yet planned: its epic's plan is fixed, so its Edit (the epic's) is locked too
+	const c = publicationOf(DEFAULTS, world(), (id) => kept[id] ?? null, "q82m");
+	expect([c.path, c.editor, c.locked]).toEqual(["epic/old", null, "WEB-142 · Account recovery's plan is fixed: its work started on it"]);
+	expect(publicationEdit(DEFAULTS, world(), (id) => kept[id] ?? null, "r142", { publish: "merge" }).problem).toContain("stays as it is");
+});
+
+test("an edit writes only what changed: set for a value, unset for inherit", () => {
+	expect(publicationEdit(DEFAULTS, world(), none, "r142", { publish: "merge", autoMerge: null })).toEqual({
+		writes: [["set", "publication.publish", "merge"], ["unset", "publication.autoMerge"]] });
+	expect(publicationEdit(DEFAULTS, world({}), none, "solo", { publish: "merge-request", autoMerge: true })).toEqual({
+		writes: [["set", "publication.publish", "merge-request"], ["set", "publication.autoMerge", "true"]] });
+	expect(publicationEdit(DEFAULTS, world(), none, "r142", { publish: "merge-request" })).toEqual({ problem: "Nothing changed" });
+});
+
+test("an edit refuses values, targets and plans the engine can't take, before any write", () => {
+	const refuse = (changes, id = "r142", w = world(), taken = () => false) => publicationEdit(DEFAULTS, w, none, id, changes, taken).problem;
+	expect(refuse({ publish: "pr" })).toContain('"pr" isn\'t a value of publish');
+	expect(refuse({ autoMerge: "yes" })).toContain("isn't a value of autoMerge");
+	expect(refuse({ branch: "main" })).toContain("never main");
+	expect(refuse({ branch: "../x" })).toContain("usable branch name");
+	expect(refuse({ branch: "taken" }, "r142", world(), (b) => b === "taken")).toContain("already exists");
+	expect(refuse({ integration: "epic" }, "solo")).toContain("no issues under it");
+	expect(refuse({ branch: "feature/x" }, "solo")).toContain("no issues under it");
+	expect(refuse({ owner: "x" })).toContain("isn't a publication choice");
+	expect(refuse({ publish: "merge" }, "zz")).toContain("isn't one of this project's issues");
+	expect(refuse({ publish: "merge" }, "solo", world().map((i) => (i.short_id === "solo" ? { ...i, status: "closed" } : i)))).toContain("closed");
+	// merge-request pushes: a project that doesn't push can't take it
+	expect(publicationEdit({ ...DEFAULTS, push: false }, world({}), none, "solo", { publish: "merge-request" }).problem).toContain("needs push true");
+});
+
+test("an edit that would leave an issue under it unplannable is refused naming it; closed and already planned ones don't count", () => {
+	const w = world({}, { t1: { "publication.publish": "merge" } });
+	expect(publicationEdit(DEFAULTS, w, none, "r142", { integration: "epic", publish: "merge-request" }).problem).toMatch(/^t1 \(Create single-use recovery tokens\) couldn't be planned then: .*conflicts with epic r142/);
+	const closed = w.map((i) => (i.short_id === "t1" ? { ...i, status: "closed" } : i));
+	expect(publicationEdit(DEFAULTS, closed, none, "r142", { integration: "epic", publish: "merge-request" }).writes).toHaveLength(2);
+	const planned = (id) => (id === "t1" ? { integration: "issue", publish: "merge", autoMerge: false, base: "main", from: {} } : null);
+	expect(publicationEdit(DEFAULTS, w, planned, "r142", { integration: "epic", publish: "merge-request" }).writes).toHaveLength(2);
+	// the child itself can take back its own conflicting choice
+	expect(publicationEdit(DEFAULTS, world(EPIC, { q82m: { "publication.publish": "merge" } }), none, "q82m", { publish: null })).toEqual({ writes: [["unset", "publication.publish"]] });
+});

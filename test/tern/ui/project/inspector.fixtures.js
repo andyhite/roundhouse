@@ -60,13 +60,17 @@ async function read(project, id, logged) {
 	writeFileSync(join(common, "roundhouse", "log.jsonl"), logged.map((r) => JSON.stringify(r)).join("\n"));
 	const shown = SHOWN[project];
 	const run = (cmd) => {
+		// main's config sits at the checkout's top (here the common dir itself); kata lists none of these issues, so no
+		// publication is drawn: publication.fixtures.js covers it
+		if (cmd.includes("--show-toplevel")) { writeFileSync(join(common, ".roundhouse.json"), '{"check":"true"}'); return { code: 0, out: `${common}\n${common}`, err: "" }; }
 		if (cmd[0] === "git") return { code: 0, out: common, err: "" };
+		if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues: [] }), err: "" };
 		if (cmd[1] === "docbank") return { code: 0, out: JSON.stringify({ attachments: id === "n601" ? { "01F": { name: "restore.png", size: 48_213 } } : {} }), err: "" };
 		const s = cmd[1] === "show" ? shown[cmd[2]] : null;
 		return s ? { code: 0, out: JSON.stringify(s), err: "" } : { code: 4, out: "", err: "not found" };
 	};
 	const out = [];
-	const code = await main({ argv: ["issue", id, "--json"], env: {}, run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => out.push(s) });
+	const code = await main({ argv: ["issue", id, "--json"], env: { HOME: common }, run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => out.push(s) });
 	if (code !== 0) throw new Error(`issue ${id}: ${out.join("\n")}`);
 	return out.join("");
 }

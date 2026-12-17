@@ -1272,6 +1272,118 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	expect(seen).toEqual([]);
 }, 300_000);
 
+// The inspector's Publication (tern/ui/project/publication.luau; test/tern/ui/project/publication.cases.luau runs what it
+// decides on the fake SDK) in a real Tern, on the design's WEB-142 (docs/redesign/references/publication.png, run-issue.png):
+// an epic root choosing epic integration, one merge request, team review and its feature branch; a child inheriting it;
+// a lone issue on the project's defaults; one whose plan the loop already kept. In a Project pane beside a terminal, wide
+// and narrow (about 930 and 430 px of pane), light then dark, a shot each (`pub-<theme>-<width>-<state>.png`) of: the
+// epic's summary, its editor, the child's summary; then the fixed plan and the defaults, and one real Save (auto-merge
+// turned on: the fake kata's metadata written, the summary following), with no button outside the pane at its sides and
+// the editor inside it.
+test("the inspector's Publication draws the epic's, a child's, the defaults' and a fixed plan, and its editor, wide and narrow, light and dark, and saves for real", async () => {
+	install();
+	const a = await project("ballast");
+	const at = new Date().toISOString();
+	const ref = (id) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, status: "open" });
+	const issue = (id, title, extra = {}) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, title, status: "open", labels: [], priority: 2, created_at: at, updated_at: at,
+		child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, comments: [], body: `About ${title}.`, ...extra });
+	const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
+	const list = [
+		issue("w142", "WEB-142 · Account recovery", { priority: 1, child_counts: { open: 3, total: 3 }, metadata: EPIC, body: "Let a person recover an account with a single-use email link. Submit the complete flow for team review." }),
+		issue("a7ks", "Create single-use recovery tokens", { parent: ref("w142") }),
+		issue("b2", "Build the recovery form", { parent: ref("w142") }),
+		issue("c3", "Connect the form to the recovery API", { parent: ref("w142") }),
+		issue("k9", "Refresh the troubleshooting guide"),
+		issue("k10", "Check launch performance"),
+	];
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+	a.put("plans/k9.json", { integration: "issue", publish: "merge", autoMerge: false, base: "main", at, from: { integration: "project", publish: "project", autoMerge: "project" } });
+	setProjects(a.dir);
+	ctl("plugins", "fixtures");
+	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
+	const panes = () => ctl("tree", PSEL).nodes.filter((n) => n.rect[2] > 0);
+	const under = (sel) => ctl("tree", `${PSEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const pwhy = () => `; the Project pane: ${JSON.stringify(ctl("tree", PSEL).nodes).slice(0, 3000)}`;
+	onEnd(() => { for (let i = 0; i < 3 && panes().length; i++) { press(panes()[0]); try { ctl("close"); } catch {} } setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	const seen = [];
+	const whole = (what) => {
+		const p = panes()[0];
+		for (const n of under("button")) if (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+		for (const d of under(".rhq-pub-dialog")) if (!inside(d.rect, p.rect)) seen.push(`${what}: the editor at ${d.rect} leaves its pane ${p.rect}`);
+	};
+	const pub = () => under(".rhq-pub").map((n) => n.text ?? "").join(" ");
+	const closeSheet = async () => {
+		if (!under(".rhp-sheet").length) return;
+		await clickUntil(() => { press(under(".rhq-title")[0] ?? under(".rhp-sheet")[0], "the sheet"); ctl("key", "Escape"); }, "the sheet closed", () => under(".rhp-sheet").length === 0, 10_000, { why: pwhy });
+	};
+	const inspect = async (title, shows) => {
+		await closeSheet();
+		await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes(title)), title), `${title} inspected`, () => under(".rhq-pub-title").length === 1 && pub().includes(shows), 30_000, { why: pwhy });
+		settle();
+	};
+	const editor = () => under(".rhq-pub-dialog");
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	ctl("type", `"cd ${a.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("the browser's tree", () => under(".rhp-row").some((n) => n.text.includes("WEB-142")), 30_000, { why: pwhy });
+	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
+	for (const theme of ["light", "dark"]) {
+		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+		ctl("wait", "400");
+		if (ctl("state").theme !== theme) seen.push(`the ${theme} theme didn't take: ${ctl("state").theme}`);
+		for (const [width, size] of Object.entries(SIZES)) {
+			const name = (s) => `pub-${theme}-${width}-${s}`;
+			ctl("resize", ...size);
+			settle();
+			await inspect("WEB-142", "One merge request for the epic · Team review");
+			if (!pub().includes("feature/WEB-142-account-recovery → main")) seen.push(`${name("epic")}: no branch path in ${pub()}`);
+			if (/Override/.test(pub())) seen.push(`${name("epic")}: an Override badge`);
+			whole(name("epic"));
+			shot(name("epic"));
+			await clickUntil(() => press(under(".rhq-pub-edit")[0], "Edit"), `the editor at the ${width} width`, () => editor().length === 1, 10_000, { why: pwhy });
+			settle();
+			const fields = under(".rhq-pub-dialog .rhp-field-name").map((n) => n.text).join(", ");
+			if (fields !== "Integration, Publish, Auto-merge, Epic branch") seen.push(`${name("editor")}: fields ${fields}`);
+			whole(name("editor"));
+			shot(name("editor"));
+			await clickUntil(() => press(under(".rhq-pub-dialog .rhp-actions .rhd-button").find((n) => n.text === "Cancel"), "Cancel"), "the editor cancelled", () => editor().length === 0, 10_000, { why: pwhy });
+			await inspect("Build the recovery form", "Inherited from WEB-142 · Account recovery");
+			if (!pub().includes("This issue won't publish the epic.")) seen.push(`${name("child")}: ${pub()}`);
+			whole(name("child"));
+			shot(name("child"));
+		}
+		ctl("prefs", "close");
+		ctl("wait", "400");
+	}
+	ctl("resize", ...SIZES.wide);
+	settle();
+	await inspect("Refresh the troubleshooting guide", "Fixed at start");
+	if (under(".rhq-pub-edit").length) seen.push("pub-fixed: Edit on a kept plan");
+	shot("pub-fixed");
+	await inspect("Check launch performance", "Project defaults");
+	shot("pub-defaults");
+	// one real Save: auto-merge on for WEB-142 (the select stepped by keys), the fake kata's metadata written, the summary following
+	await inspect("WEB-142", "Team review");
+	await clickUntil(() => press(under(".rhq-pub-edit")[0], "Edit"), "the editor", () => editor().length === 1, 10_000, { why: pwhy });
+	settle();
+	press(under(".rhq-pub-dialog .rhp-select[aria-label='Auto-merge']")[0], "the Auto-merge select");
+	settle();
+	ctl("key", "Down");
+	ctl("key", "Enter");
+	settle();
+	await until("Auto-merge chosen", () => under(".rhq-pub-dialog .rhp-select[aria-label='Auto-merge']").some((n) => n.text === "On"), 10_000, { why: pwhy });
+	shot("pub-editing");
+	await clickUntil(() => press(under(".rhq-pub-dialog .rhp-actions .rhd-button").find((n) => n.text === "Save"), "Save"), "saved", () => editor().length === 0, 30_000, { why: pwhy });
+	await until("the summary following the save", () => pub().includes("One merge request for the epic · Auto-merge"), 30_000, { why: pwhy });
+	expect(JSON.parse(readFileSync(join(a.dir, "fake-kata.json"), "utf8")).issues.w142.metadata["publication.autoMerge"]).toBe("true");
+	shot("pub-saved");
+	expect(seen).toEqual([]);
+}, 300_000);
+
 // The Project block's Queue and Needs you and the inspector's decisions (tern/ui/project/queue.luau, requests.luau,
 // decide.luau; test/tern/ui/project/decisions.cases.luau runs what they decide on the fake SDK) in a real Tern, on a project
 // like the design's: a running loop with two sessions, a pick a clash holds back, kata blockers, and three requests that

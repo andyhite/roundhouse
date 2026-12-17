@@ -1246,6 +1246,60 @@
 .rhq-note-text > .rhq-quiet {
 	overflow-wrap: anywhere;
 }
+/* the inspector's Publication: a quiet surface, the title and where the plan comes from on one line with Edit at its
+   end, then the branch path (mono) and what publishing does */
+.rhq-pub {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	padding: 12px 14px;
+	border-radius: var(--r-ctl, 10px);
+	background: var(--fill-2, rgba(128, 128, 128, 0.1));
+}
+.rhq-pub-h {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+.rhq-pub-title {
+	flex: none;
+	font-weight: 600;
+}
+.rhq-pub-source {
+	flex: 1 1 auto;
+	min-width: 0;
+	text-align: right;
+	overflow-wrap: anywhere;
+}
+.rhq-pub-h > .rhq-pub-edit {
+	flex: none;
+	margin-left: auto;
+}
+.rhq-pub-source + .rhq-pub-edit {
+	margin-left: 0;
+}
+.rhq-pub-path {
+	margin-top: 2px;
+	overflow-wrap: anywhere;
+}
+.rhq-pub-problem {
+	font-size: 12px;
+	color: var(--warn, var(--sf-c-warning, currentColor));
+	overflow-wrap: anywhere;
+}
+.rhq-pub-what {
+	margin-top: -6px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.rhq-pub-branch {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-top: 4px;
+}
 .rhq-decide-acts {
 	display: flex;
 	flex-wrap: wrap;

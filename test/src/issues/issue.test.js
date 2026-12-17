@@ -1,7 +1,7 @@
 // roundhouse issue <id> --json (src/issues/issue.js), in-process on a fake kata: what the block's issue sheet and the Project
 // block's inspector read, and the comment and reply they post.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.js";
@@ -50,8 +50,8 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 		comments: [{ id: "U1", ref: "c:aaa1", author: "generator", at: "2026-01-01T01:00:00Z", body: "first", reply: null },
 			{ id: "U2", ref: "c:aaa2", author: "human", at: "2026-01-01T02:00:00Z", body: "second", reply: null },
 			{ id: "U3", ref: "c:aaa3", author: "evaluator", at: "2026-01-01T03:00:00Z", body: "third", reply: { id: "U1", ref: "c:aaa1", kind: "reply", author: "generator", body: "first" } }],
-		// no git here: the loop's records can't be read, which is unknown, not an empty history
-		history: null,
+		// no git here: the loop's records can't be read, which is unknown, not an empty history; nor can the publication
+		history: null, publication: null,
 	});
 });
 
@@ -268,4 +268,61 @@ test("issue blocked-by tells a local issue from another project's with the same 
 	const cyc = [...listed, { ...at("local", "y1"), blocked_by: [at("local", "b123")] }];
 	const r = await issue(["b123", "blocked-by", "add", "y1"], (cmd) => ({ code: 0, out: JSON.stringify({ issues: cyc }), err: "" }));
 	expect([r.code, r.err[0]]).toEqual([1, "That would make a cycle: b123 already comes before y1. Nothing changed."]);
+});
+
+// The Publication editor's read and write: main's config, kata's list and the plans the loop kept, in a temp checkout.
+const publishing = (plans = {}) => {
+	const root = mkdtempSync(join(tmpdir(), "rh-pub-"));
+	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "true", publish: "merge-request" }));
+	mkdirSync(join(root, ".git", "roundhouse", "plans"), { recursive: true });
+	for (const [id, p] of Object.entries(plans)) writeFileSync(join(root, ".git", "roundhouse", "plans", `${id}.json`), JSON.stringify(p));
+	const issues = [
+		{ short_id: "ep1", title: "Account recovery", status: "open", labels: [], parent: null, metadata: { "publication.integration": "epic" } },
+		{ short_id: "kid", title: "Split the lexer", status: "open", labels: [], parent: { short_id: "ep1" }, metadata: {} },
+	];
+	const runs = [];
+	const run = (cmd) => {
+		runs.push(cmd);
+		if (cmd[0] === "git" && cmd.includes("--git-common-dir")) return { code: 0, out: `${join(root, ".git")}\n${root}\n`, err: "" };
+		if (cmd[0] === "git" && cmd[1] === "rev-parse") return { code: cmd.at(-1) === "refs/heads/taken" ? 0 : 1, out: "", err: "" };
+		if (cmd[0] === "git") return { code: 1, out: "", err: "no worktrees here" };
+		if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues }), err: "" };
+		if (cmd[1] === "meta") return { code: 0, out: "", err: "" };
+		return kata(cmd);
+	};
+	return { root, runs, run, env: { HOME: root } };
+};
+
+test("issue --json carries the publication as the loop would plan it, and a kept plan as fixed", async () => {
+	const fx = publishing();
+	const p = JSON.parse((await issue(["kid", "--json"], fx.run, fx.env)).out.join("")).publication;
+	expect(p).toMatchObject({ role: "child", path: "epic/ep1", source: "Inherited from Account recovery", editor: { id: "ep1", parent: true } });
+	const kept = publishing({ kid: { integration: "issue", publish: "merge", autoMerge: false, base: "main", at: "2026-12-01T00:00:00Z", from: {} } });
+	expect(JSON.parse((await issue(["kid", "--json"], kept.run, kept.env)).out.join("")).publication).toMatchObject({ source: "Fixed at start", line: "Merge this issue into main", editor: null });
+	// a config that can't be read is said, not an empty publication
+	writeFileSync(join(fx.root, ".roundhouse.json"), JSON.stringify({ check: "true", publish: "pr" }));
+	expect(JSON.parse((await issue(["kid", "--json"], fx.run, fx.env)).out.join("")).publication.error).toContain('publish "pr" is no longer a value');
+});
+
+test("issue publication writes the changed choices as you, only on the editor's own issue and current digest", async () => {
+	const fx = publishing();
+	const rev = JSON.parse((await issue(["kid", "--json"], fx.run, fx.env)).out.join("")).publication.editor.rev;
+	fx.runs.length = 0;
+	const ok = await issue(["ep1", "publication", "--rev", rev, "--branch", "feature/WEB-142", "--auto-merge", "false"], fx.run, { ...fx.env, KATA_AUTHOR: "generator" });
+	expect([ok.code, ok.out, ok.err]).toEqual([0, ["Saved ep1's publication."], []]);
+	expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([["kata", "meta", "set", "ep1", "publication.autoMerge", "false"], ["kata", "meta", "set", "ep1", "publication.branch", "feature/WEB-142"]]);
+	// stale: a digest from before a change, or an issue that isn't the editor's own (a child inheriting its epic's)
+	for (const [id, r] of [["ep1", "0000000000000000"], ["kid", rev]]) {
+		fx.runs.length = 0;
+		const stale = await issue([id, "publication", "--rev", r, "--publish", "merge"], fx.run, fx.env);
+		expect([stale.code, stale.err[0]]).toEqual([1, `${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`]);
+		expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([]);
+	}
+	// a branch someone else has, refused before any write; a usage error runs nothing
+	fx.runs.length = 0;
+	const taken = await issue(["ep1", "publication", "--rev", rev, "--branch", "taken"], fx.run, fx.env);
+	expect([taken.code, taken.err[0]]).toEqual([1, "a branch named taken already exists: roundhouse won't take over a branch it didn't make. Choose another name: nothing changed."]);
+	expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([]);
+	for (const argv of [["ep1", "publication", "--publish", "merge"], ["ep1", "publication", "--rev", rev], ["ep1", "publication", "--rev", rev, "--colour", "red"]]) expect((await issue(argv, () => { throw new Error("ran"); })).code).toBe(2);
+	expect(readFileSync(join(fx.root, ".roundhouse.json"), "utf8")).toBe(JSON.stringify({ check: "true", publish: "merge-request" })); // never the config
 });

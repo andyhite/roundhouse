@@ -15,11 +15,12 @@
 -- wait, in the warning tone while any do: ←/→ move between them), a banner for an answer that's missing, stale or
 -- failing, the body (the destination shown, each with the one inspector; a project no longer listed: a choice of the
 -- listed ones) and the foot (Issues: how many are open and recently closed; Queue: queued, in flight and held back;
--- Needs you: how many are outstanding, oldest first) and, over it all, the inspector's Discuss dialog (discuss.luau). It reads nothing and runs nothing: what it sends is data the host
+-- Needs you: how many are outstanding, oldest first) and, over it all, the inspector's Discuss dialog (discuss.luau) and
+-- Publication editor (publication.luau). It reads nothing and runs nothing: what it sends is data the host
 -- checks, each value prefixed "<mount>\n<dir>\n<rev>\n" so the host acts only for this pane, this project and (for a
 -- write) what this pane shows now:
--- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss, view ("settings" while the settings view is open),
---   settings (its page's saved: drafts, filter, category) } (each module's saved), after an event that changed it;
+-- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss, publication, view ("settings" while the
+--   settings view is open), settings (its page's saved: drafts, filter, category) } (each module's saved), after an event that changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
 -- - followed "<seq>": the model's go (one-shot: { seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? }) was
 --   followed: its tab shown with that issue selected and its inspector open (or that request, or the settings view), once per
@@ -40,6 +41,7 @@ local Queue = require("queue")
 local Requests = require("requests")
 local Decide = require("decide")
 local Discuss = require("discuss")
+local Publication = require("publication")
 
 local view = kit.view()
 local model: any = nil
@@ -59,6 +61,7 @@ end
 
 local function saved(): any
 	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved(), discuss = Discuss.saved(),
+		publication = Publication.saved(),
 		view = if inSettings then "settings" else nil, settings = if Settings then Settings.saved() else heldSettings }
 end
 
@@ -343,6 +346,7 @@ local function draw(root: any, _ui: PaneUI)
 		Decide.settle(model.rev, model.needs.work)
 	end
 	Discuss.settle(model.rev, model.dojo)
+	Publication.settle(model.rev, model.issues.publication)
 	local c = { issues = model.issues, needs = model.needs, project = p, send = send, render = render, need = s.need, needAt = s.needAt, queued = s.queued,
 		title = s.title, rowOf = s.rowOf, stopped = s.stopped, needSend = s.needSend }
 	if tab == "queue" then
@@ -367,6 +371,7 @@ local function draw(root: any, _ui: PaneUI)
 		end
 	end
 	Discuss.dialog(box, { dir = dir, project = if p then p.name else dir, dojo = model.dojo, rev = model.rev, render = render, send = send })
+	Publication.dialog(box, { dir = dir, rev = model.rev, render = render, send = send })
 end
 
 function render(ui: PaneUI)
@@ -385,6 +390,7 @@ function render(ui: PaneUI)
 	else
 		Browser.after(ui)
 		Requests.after(ui)
+		Publication.after(ui)
 	end
 end
 
@@ -399,6 +405,7 @@ return {
 			Requests.restore(k.needs)
 			Decide.restore(k.decide)
 			Discuss.restore(k.discuss)
+			Publication.restore(k.publication)
 			for d, t in (if type(k.tabs) == "table" then k.tabs else {}) do
 				if type(d) == "string" and (t == "issues" or t == "queue" or t == "needs") then
 					tabs[d] = t

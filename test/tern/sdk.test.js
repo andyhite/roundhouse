@@ -1,6 +1,8 @@
 // test/tern/run.js's SDK check over the plugin's files and the test packages': a tern.* call the pinned snapshot lacks, in
 // any of them (each host module included), fails the Luau run before a case runs, naming the file and the call.
 import { expect, test } from "bun:test";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { pluginSources, runCases, SNAPSHOT_NAME, testPackageSources } from "./run.js";
 
 const failsNamed = async (name, text, call) => {
@@ -24,4 +26,15 @@ test("a tern.* call missing from the SDK snapshot in any plugin or test package 
 test("a tern.ui member in neither the window mounts nor the view builders fails, named", async () => {
 	const { "tern/window/surfaces.luau": text } = pluginSources();
 	await failsNamed("tern/window/surfaces.luau", text, "tern.ui.mountt");
+});
+
+// Tern refuses to install a package whose UI entry with its modules passes 256 KiB of source ("UI source limit exceeded"),
+// which no fake shows: each entry is measured here, so the precheck finds it before the native smoke test does.
+test("each UI entry with its modules stays within Tern's 256 KiB of source", () => {
+	const root = new URL("../../", import.meta.url).pathname;
+	const ui = Bun.TOML.parse(readFileSync(join(root, "plugin.toml"), "utf8")).ui;
+	for (const [name, e] of Object.entries(ui)) {
+		const bytes = [e.entry, ...(e.modules ?? [])].reduce((n, f) => n + statSync(join(root, f)).size, 0);
+		expect(bytes, `[ui.${name}]`).toBeLessThanOrEqual(256 * 1024);
+	}
 });
