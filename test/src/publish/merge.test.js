@@ -1132,8 +1132,29 @@ decision('publish "merge-request" with autoMerge false: an auto-merging request 
 		g.prs.push(...others, release("merge"));
 		const m = await w.publish(mergeOf(w));
 		expect([m.code, m.stdout]).toEqual([1, releaseWhy]);
-		expect(g.calls).toEqual([["pr", "list", "--head", "feat", "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest"]]);
+		expect(g.calls).toEqual([["pr", "list", "--head", "feat", "--state", "open", "--limit", "100", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest"]]);
 		expect([m.pushes, w.remotes.get("origin").branches.has("feat"), g.prs.map((p) => p.auto)]).toEqual([[], false, [...others.map((p) => p.auto), "merge"]]);
+		expect([w.pub(w.sha).push, kata.comments, w.refs.get("main")]).toEqual(["requesting", [], main]);
+	}
+});
+
+// gh pr list answers at most its --limit and says nothing of the rest: a full page can't show that no unsafe request is beyond it.
+const safeOnes = (n) => Array.from({ length: n }, (_, i) => ({ number: 200 + i, url: `https://github.com/o/r/pull/${200 + i}`, head: "feat", base: `b${i}`, state: "OPEN", auto: null }));
+const fullPage = (n) => `Stopping: gh pr list returned ${n} open pull requests from feat, as many as roundhouse asks for, so it can't tell none of the rest is set to merge by itself; nothing pushed, main untouched. Close the pull requests from feat that you don't need, then run roundhouse merge again.\n`;
+
+decision('publish "merge-request" with autoMerge false: a request list below gh\'s cap still authorizes the push; a full page, even of safe requests with an unsafe one beyond it, is refused before the push', async () => {
+	const below = prWorld({ autoMerge: false });
+	below.g.prs.push(...safeOnes(99));
+	const ok = await below.w.publish(mergeOf(below.w));
+	expect([ok.code, ok.stdout]).toEqual([0, expect.stringContaining("Opened pull request #199 for feat:")]);
+	expect(below.g.calls[0].slice(6, 8)).toEqual(["--limit", "100"]);
+
+	for (const [safe, unseen] of [[100, 0], [100, 1]]) {
+		const { w, g, kata } = prWorld({ autoMerge: false }), main = w.refs.get("main");
+		g.prs.push(...safeOnes(safe), ...(unseen ? [{ ...release("merge"), number: 999 }] : []));
+		const m = await w.publish(mergeOf(w));
+		expect([m.code, m.stdout]).toEqual([1, fullPage(100)]);
+		expect([m.pushes, w.remotes.get("origin").branches.has("feat"), g.calls.map((a) => a[1])]).toEqual([[], false, ["list"]]);
 		expect([w.pub(w.sha).push, kata.comments, w.refs.get("main")]).toEqual(["requesting", [], main]);
 	}
 });

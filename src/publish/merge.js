@@ -147,6 +147,7 @@ const KEEP = 200; // publish records kept, newest by mtime (plus every unresolve
 // Credentials in a URL (scheme://user:token@host) never reach a record or the output.
 export const clean = (s) => s.replace(/:\/\/[^/@\s]*@/g, "://");
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+const PR_LIST_LIMIT = 100;
 // Why a pull request gh printed (pr list or pr view with autoMergeRequest) can't be left for a person's review, or null.
 // Only an explicit null says auto-merge is off: a missing or malformed field is a state roundhouse can't vouch for.
 const manualProblem = (p) => {
@@ -569,10 +570,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		// gets the pushed commit as its head, so the list isn't filtered by base: with auto-merge off, none of them may be
 		// set to merge by itself (one whose repository gh doesn't state counts as this one's), or the verified commit could
 		// land on some base without review.
-		const open = await gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest");
+		const open = await gh("pr", "list", "--head", branch, "--state", "open", "--limit", String(PR_LIST_LIMIT), "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest");
 		let prs;
 		try { prs = open.code ? undefined : JSON.parse(open.out); } catch {}
 		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; nothing pushed, main untouched.${await setup()}`);
+		// gh pr list stops at --limit without saying so: a full page may hide an unsafe request, so with auto-merge off it can't authorize the push.
+		if (!plan.autoMerge && prs.length >= PR_LIST_LIMIT) fail(`gh pr list returned ${prs.length} open pull requests from ${branch}, as many as roundhouse asks for, so it can't tell none of the rest is set to merge by itself; nothing pushed, main untouched. Close the pull requests from ${branch} that you don't need, then run roundhouse merge again.`);
 		const ours = prs.filter((p) => p?.headRefName === branch && p.isCrossRepository !== true);
 		if (!plan.autoMerge) for (const p of ours) {
 			const unsafe = manualProblem(p);

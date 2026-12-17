@@ -233,7 +233,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	// auto-merge is on with (null: off; undefined: gh prints no autoMergeRequest), autoBy: who turned it on, cross: from a
 	// fork's branch of that name, oid: its head commit when not what the branch's last push left }), g.calls (each gh argv)
 	// and g.envs (its env). autoMergeAllowed false refuses gh pr merge --auto as GitHub does; fail: a gh subcommand
-	// ("pr list", "pr create", "pr merge", "pr view", "auth status") that fails with that message; on: a gh subcommand to
+	// ("pr list" (capped at --limit, gh's default 30 without one, as gh does), "pr create", "pr merge", "pr view", "auth status") that fails with that message; on: a gh subcommand to
 	// the callback run before it answers (someone acting on GitHub meanwhile). A pull request's head commit is what the
 	// branch's last push left on the remote (the world's first). repo view answers the repo's settings (o/r, merge
 	// commits allowed unless mergeCommitAllowed is false); api answers no ruleset and no classic protection.
@@ -250,7 +250,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			if (sub === "auth status") return answer(0, "Logged in to github.com");
 			if (sub === "repo view") return answer(0, JSON.stringify({ nameWithOwner: "o/r", mergeCommitAllowed, autoMergeAllowed: g.autoMergeAllowed }));
 			if (a[0] === "api") return a[1].endsWith("/rules/branches/main") ? answer(0, "[]") : answer(1, "", "gh: Not Found (HTTP 404)");
-			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && (!a.includes("--head") || p.head === opt("--head")) && (!a.includes("--base") || p.base === opt("--base"))).map((p) => ({ number: p.number, url: p.url, headRefName: p.head, baseRefName: p.base, isCrossRepository: Boolean(p.cross), ...auto(p) }))));
+			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && (!a.includes("--head") || p.head === opt("--head")) && (!a.includes("--base") || p.base === opt("--base"))).slice(0, a.includes("--limit") ? Number(opt("--limit")) : 30).map((p) => ({ number: p.number, url: p.url, headRefName: p.head, baseRefName: p.base, isCrossRepository: Boolean(p.cross), ...auto(p) }))));
 			if (sub === "pr view") {
 				const p = g.prs.find((x) => x.number === Number(a[2]));
 				return p ? answer(0, JSON.stringify({ number: p.number, url: p.url, state: p.state, headRefName: p.head, baseRefName: p.base, headRefOid: p.oid ?? pushed(p.head), isCrossRepository: Boolean(p.cross), ...auto(p) })) : answer(1, "", `GraphQL: Could not resolve to a PullRequest with the number of ${a[2]}.`);
