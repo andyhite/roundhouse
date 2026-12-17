@@ -1105,6 +1105,8 @@ test("another process can't release a live holder's lock: deleting its records c
 	const r = await repo()
 	verify(r, "a");
 	await until("a to hold", () => r.order().includes("enter-a"));
+	// enter-a can print before verify rewrites its holder record with the guard's pid; deleted in that gap the rewrite brings it back
+	await until("the holder record to name its guard", () => { try { return Number.isInteger(JSON.parse(readFileSync(join(r.vdir, "holder.0.json"), "utf8")).guard); } catch { return false; } });
 	rmSync(join(r.vdir, "holder.0.json")); // all a third party could do short of deleting the lock file itself
 	const b = verify(r, "b", { env: { ROUNDHOUSE_VERIFY_TIMEOUT: "1" } });
 	expect(await b.done).toBe(75);
