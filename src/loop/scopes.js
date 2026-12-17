@@ -4,8 +4,11 @@
 // ({ generator, evaluator }: a selector each, null for the project's model or route), plan (the issue's frozen publication
 // plan, src/publish/plan.js), at }. Its file's name is its issue, made with link(2), so two Runs of one issue can't both
 // exist. An ended Run moves to scopes/ended/<scope id>.json with ended and outcome, its history.
+// Who has a Run once it is saved is decided once, in scopes/<scope id>.decided, made with link(2) too: "taken" by the
+// loop's first claim under it (takeScope), "withdrawn" by a start refused after saving it (dropScope). The first to make
+// it wins, so a refused start never leaves a claim running without its Run, nor drops a Run the loop already holds.
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, readJsonSafe } from "../runtime/files.js";
 import { skipReason } from "./admission.js";
@@ -30,27 +33,50 @@ export function readScopes(statusDir) {
 
 // The active Run's id for issue, or null; read on every claim, so a claim and a Run's start never both take one issue.
 export const scopeOf = (statusDir, issue) => (validIssue(issue) ? readJsonSafe(scopeFile(statusDir, issue), null)?.id ?? null : null);
+// Makes path hold text, or leaves the text another writer put there first: returns what the file holds (null: it was
+// removed meanwhile).
+function linkOnce(path, text) {
+	const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+	const fd = openSync(tmp, "w");
+	try {
+		try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+		linkSync(tmp, path);
+		return text;
+	} catch (e) {
+		if (e.code === "EEXIST") { try { return readFileSync(path, "utf8"); } catch { return null; } }
+		throw e;
+	} finally { rmSync(tmp, { force: true }); }
+}
+const decidedFile = (statusDir, scope) => join(dirOf(statusDir), `${scope.id}.decided`);
 
 // Saves a new Run for issue, or returns null when one already exists. Exclusive: the whole file is written aside, then
 // linked to its name, which fails if the name is taken.
 export function createScope(statusDir, { issue, models, plan }, now = Date.now()) {
 	mkdirSync(dirOf(statusDir), { recursive: true, mode: 0o700 });
 	const scope = { id: randomBytes(8).toString("hex"), kind: "issue", issue, models, plan, at: new Date(now).toISOString() };
-	const tmp = `${scopeFile(statusDir, issue)}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-	const fd = openSync(tmp, "w");
-	try {
-		try { writeFileSync(fd, JSON.stringify(scope)); fsyncSync(fd); } finally { closeSync(fd); }
-		linkSync(tmp, scopeFile(statusDir, issue));
-		return scope;
-	} catch (e) {
-		if (e.code === "EEXIST") return null;
-		throw e;
-	} finally { rmSync(tmp, { force: true }); }
+	const text = JSON.stringify(scope);
+	return linkOnce(scopeFile(statusDir, issue), text) === text ? scope : null;
 }
 
-// Removes a Run that never started (its start was refused after it was saved): only while the file is still that scope's.
+// The loop claims under scope (src/loop/runs.js reserve, its record already saved): true when the Run is the loop's,
+// false when its start was withdrawn. The scope is read after the decision, so a withdrawal that removed the file (and
+// its decision) before this made a new one still refuses the claim.
+export function takeScope(statusDir, scope) {
+	const path = decidedFile(statusDir, scope);
+	if (linkOnce(path, "taken") !== "taken") return false;
+	if (scopeOf(statusDir, scope.issue) === scope.id) return true;
+	rmSync(path, { force: true });
+	return false;
+}
+
+// Removes a Run whose start was refused after it was saved, unless the loop already took it: true when it was removed,
+// false when the loop holds it (the Run started after all).
 export function dropScope(statusDir, scope) {
+	const path = decidedFile(statusDir, scope);
+	if (linkOnce(path, "withdrawn") !== "withdrawn") return false;
 	if (scopeOf(statusDir, scope.issue) === scope.id) rmSync(scopeFile(statusDir, scope.issue), { force: true });
+	rmSync(path, { force: true });
+	return true;
 }
 
 // Ends a Run: its record goes to scopes/ended with its outcome, then its active file goes. Ending one already ended is a no-op.
@@ -59,6 +85,7 @@ export function endScope(statusDir, scope, outcome, now = Date.now()) {
 	mkdirSync(join(dirOf(statusDir), "ended"), { recursive: true, mode: 0o700 });
 	atomicWrite(join(dirOf(statusDir), "ended", `${scope.id}.json`), JSON.stringify({ ...scope, ended: new Date(now).toISOString(), outcome }));
 	rmSync(scopeFile(statusDir, scope.issue), { force: true });
+	rmSync(decidedFile(statusDir, scope), { force: true });
 	return true;
 }
 

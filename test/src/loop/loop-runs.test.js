@@ -6,7 +6,7 @@ import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.js";
-import { createScope, scopeFile } from "../../../src/loop/scopes.js";
+import { createScope, dropScope, scopeFile, takeScope } from "../../../src/loop/scopes.js";
 import { fixture, startLoop, status } from "../../support/loop-harness.js";
 import { claimRecord, cleanup, exited, concurrent as test, runsDir, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
@@ -166,3 +166,102 @@ test("a Run that starts between the loop's pick and its claim keeps the issue: t
 	fx.release("g2");
 	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
 }, 90_000);
+
+// `roundhouse run --session pane <args>` against loop, its commands through cliRun(cmd, opts, run) where run is the fixture's.
+// Untracked, unlike hand: the hook may wait for the loop (waitFor moves its clock) while this start is mid-way.
+async function handVia(fx, loop, args, cliRun) {
+	const out = [], err = [], run = fx.loopRun;
+	const h = start({ argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: (cmd, opts) => cliRun(cmd, opts, run), spawn: fx.loopSpawn, clock: fx.clock, exit: () => {},
+		kill: (pid, signal) => loop.handle.signal(signal), stdout: (t) => out.push(String(t)), stderr: (t) => err.push(String(t?.stack ?? t)) });
+	const code = await within(h.exited, 30_000, `run ${args.join(" ")}`);
+	return { code, out: out.join("\n"), err: err.join("\n") };
+}
+const scopesDir = (fx) => join(statusDir(fx), "scopes");
+const afterScope = (fx) => (cmd) => cmd[0] === "kata" && cmd[1] === "list" && existsSync(scopeFile(statusDir(fx), "g2"));
+
+for (const when of ["before", "after"]) {
+	test(`a live loop that claims a Run's issue ${when} its kata claim, between the Run's save and its second read, runs it once: the start says it was handed over and its models hold through review`, async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 3 }); });
+		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the Run beside g1
+		writeFileSync(fx.f("linger-g1"), "");
+		writeFileSync(fx.f("evaluate-g2"), "close");
+		// The loop's claim of g2 waits ("before") until the start has returned: its record is saved and the Run taken.
+		let atClaim = false, letClaim;
+		const claimGate = new Promise((r) => { letClaim = r; });
+		const run = fx.loopRun;
+		fx.loopRun = async (cmd, opts) => {
+			if (when === "before" && cmd[0] === "kata" && cmd.slice(3, 5).join(" ") === "claim g2") { atClaim = true; await claimGate; } // kata --as <role> claim g2
+			return run(cmd, opts);
+		};
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
+
+		let ticked = false, hookError = null;
+		const r = await handVia(fx, loop, ["--issue", "g2", "--generator-model", "good/gen", "--evaluator-model", "good/eval"], async (cmd, opts, run) => {
+			if (!ticked && afterScope(fx)(cmd)) { // the owner's admission tick, between the save and the second read
+				ticked = true;
+				loop.handle.signal("SIGUSR2");
+				// a failed wait would read as a refusal of the start: kept, to fail the test itself
+				await waitFor(fx, `the loop's claim of g2 (${when})`, () => (when === "before" ? atClaim : existsSync(fx.f("omp-g2.started")))).catch((e) => { hookError = e; });
+			}
+			return run(cmd, opts);
+		});
+		letClaim();
+		if (hookError) throw hookError;
+		expect(ticked).toBe(true);
+		expect(r).toMatchObject({ code: 0, out: expect.stringContaining(`Handed to loop ${process.pid}`) });
+		expect(r.err).toBe("");
+		await waitFor(fx, "g2's generator", () => existsSync(fx.f("omp-g2.started")));
+		expect(readFileSync(fx.f("omp-g2.argv"), "utf8")).toContain("--model\ngood/gen\n");
+		const scope = JSON.parse(readFileSync(scopeFile(statusDir(fx), "g2"), "utf8"));
+		expect(scope.models).toEqual({ generator: "good/gen", evaluator: "good/eval" });
+		fx.release("g2");
+		await waitFor(fx, "g2's generator finalized", () => fx.jsonl().filter((x) => x.id === "g2").length === 1);
+		fx.release("g2");
+		await waitFor(fx, "g2's evaluator finalized", () => fx.jsonl().filter((x) => x.id === "g2").length === 2);
+		expect(fx.jsonl().filter((x) => x.id === "g2").map((x) => [x.role, x.model, x.scope])).toEqual([["generator", "good/gen", scope.id], ["evaluator", "good/eval", scope.id]]);
+		expect(claims(fx, "g2")).toBe(2); // one claim per role: exactly one launch of each
+		expect(fx.lines("tern.log").filter((l) => l.startsWith("tern new") && l.includes("g2-")).length).toBe(2);
+		expect(issues(fx).g2).toMatchObject({ status: "closed" });
+		expect(ended(fx)).toMatchObject([{ id: scope.id, issue: "g2", outcome: { status: "closed" } }]);
+		expect(readdirSync(scopesDir(fx)).filter((n) => n !== "ended")).toEqual([]);
+		loop.stop();
+		fx.release("g1");
+		expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+	}, 90_000);
+}
+
+test("a Run refused at its second read, with no claim under it, is withdrawn: nothing is claimed or launched and no scope file is left", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 3 }); });
+	writeFileSync(fx.f("linger-g1"), "");
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
+	const r = await handVia(fx, loop, ["--issue", "g2"], async (cmd, opts, run) => {
+		if (afterScope(fx)(cmd)) setKata(fx, (s) => { Object.assign(s.issues.g2, { owner: "generator", metadata: { ...s.issues.g2.metadata, "work.status": "building" } }); });
+		return run(cmd, opts);
+	});
+	expect(r).toMatchObject({ code: 1, err: expect.stringContaining("No Run started: g2 can't run now: owned by generator (building)") });
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	loop.handle.signal("SIGUSR2");
+	await fx.assertQuiet(3, "g2 launched after its Run was withdrawn", () => !existsSync(fx.f("omp-g2.started")));
+	expect(claims(fx, "g2")).toBe(0);
+	loop.stop();
+	fx.release("g1");
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+});
+
+test("a Run's take and its withdrawal decide once, whichever comes first: a withdrawn Run refuses the claim, a taken one stays", async () => {
+	const fx = await fixture();
+	const dir = statusDir(fx), save = () => createScope(dir, { issue: "g2", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" } });
+	const withdrawn = save();
+	expect(dropScope(dir, withdrawn)).toBe(true);
+	expect(takeScope(dir, withdrawn)).toBe(false); // its file is gone: the claim backs out
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	const taken = save();
+	expect(takeScope(dir, taken)).toBe(true);
+	expect(takeScope(dir, taken)).toBe(true); // the evaluator's claim under the same Run
+	expect(dropScope(dir, taken)).toBe(false); // the loop holds it: the start reports it started
+	expect(JSON.parse(readFileSync(scopeFile(dir, "g2"), "utf8")).id).toBe(taken.id);
+});

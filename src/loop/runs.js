@@ -20,7 +20,7 @@ import { causeOf, issueStatus, moveStatus, releasedStatus } from "../issues/stat
 import { kataProject } from "../projects/setup.js";
 import { freezePlan } from "../publish/plan.js";
 import { atomicWrite } from "../runtime/files.js";
-import { scopeOf } from "./scopes.js";
+import { scopeOf, takeScope } from "./scopes.js";
 import { retry } from "../runtime/retry.js";
 import { mins } from "../runtime/time.js";
 import { ONE_SHOT, VERIFY_TOOL } from "../runtime/tool-root.js";
@@ -102,8 +102,9 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		onReserve();
 		// A Run's issue is that Run's alone, and only while it is active: the record is saved before the scope file is read
 		// here, as roundhouse run --issue saves the scope before it reads the records, so a claim and a Run's start racing
-		// for one issue never both go ahead (src/loop/scopes.js).
-		if (scopeOf(statusDir, id) !== (rec.scope ?? null)) { running.delete(token); records.remove(token); return null; }
+		// for one issue never both go ahead. A claim under a Run also takes it, so a start refused meanwhile can't drop
+		// it from under the claim (src/loop/scopes.js).
+		if (scopeOf(statusDir, id) !== (rec.scope ?? null) || (rec.scope && !takeScope(statusDir, { id: rec.scope, issue: id }))) { running.delete(token); records.remove(token); return null; }
 		let out;
 		try { out = await next("--claim", "--only", id, "--role", role, "--run", token); } catch (e) {
 			// A deadline means the outcome is unknown (a submitted claim may still land): never reconcile it away.

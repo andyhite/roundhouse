@@ -334,12 +334,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const r = kept ? { plan: kept } : resolvePlan(config, await issueChain(showIssue, id), (ref) => readPlan(statusDir, ref));
 		return r.plan?.root ? { problem: `${id} is an epic: its children are the work, and a Run takes one issue` } : r;
 	};
-	const runRefusal = async () => {
+	// own: a Run's id, whose run records (the loop's claims under it) are that Run's progress, not a reason to refuse it.
+	const runRefusal = async (own = null) => {
 		const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
-		return issueRefusal(args.issue, { open, ready, records: loadRecords(join(statusDir, "runs")).records }) ?? (await runPlan()).problem ?? null;
+		const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own || r.scope !== own);
+		return issueRefusal(args.issue, { open, ready, records }) ?? (await runPlan()).problem ?? null;
 	};
 	// Saves the Run (its models and frozen plan) once the issue can run, then checks again: a claim the loop made meanwhile
-	// (it saves its run record before it reads the scope file, src/loop/runs.js reserve) refuses it. Returns the scope.
+	// (it saves its run record before it reads the scope file, src/loop/runs.js reserve) refuses it. A live loop may also
+	// have claimed under the Run meanwhile (the issue is then no longer ready): the refusal withdraws the Run only if the
+	// loop hasn't taken it (dropScope), and one the loop took has started. Returns the scope.
 	async function startRun() {
 		const why = await runRefusal().catch((e) => e.message);
 		if (why) refuse(`No Run started: ${why}.`);
@@ -347,8 +351,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (frozen.problem) refuse(`No Run started: ${args.issue}'s publication can't be planned: ${frozen.problem}.`);
 		const scope = createScope(statusDir, { issue: args.issue, models: runModels, plan: frozen.plan }, time.now());
 		if (!scope) refuse(`No Run started: a Run of ${args.issue} is already active.`);
-		const again = await runRefusal().catch((e) => e.message);
-		if (again) { dropScope(statusDir, scope); refuse(`No Run started: ${again}.`); }
+		const again = await runRefusal(scope.id).catch((e) => e.message);
+		if (again && dropScope(statusDir, scope)) refuse(`No Run started: ${again}.`);
 		return scope;
 	}
 	const runLine = (scope) => `Run ${scope.id} of ${scope.issue}: generator on ${scope.models.generator ?? "the project's model"}, evaluator on ${scope.models.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.publish} into ${scope.plan.base}`;
