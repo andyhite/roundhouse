@@ -1,10 +1,11 @@
 // Which interactive agents each listed project's Dojo and Discuss may use (towerView's `dojo`). Pure.
 //
-// dojoOf(repos, interactive, agents, loops) -> { [listed repo's dir]: [{ pane, cwd, state }] }, by pane.
-// - interactive: { [pane]: { cwd, managed } }, the window's agents (cx.agents:list): each one's working directory, and
+// dojoOf(repos, interactive, agents, loops) -> { [listed repo's dir]: [{ pane, cwd, state, aliases? }] }, by pane.
+// - interactive: { [pane]: { cwd, managed, aliases? } }, the window's agents (cx.agents:list): each one's working directory,
 //   whether its command names ROUNDHOUSE_MANAGED=1 (a loop's worker: tern/window/dojo.luau decides that much, so no
-//   command line leaves the window). agents: { [pane]: state } (working, waiting_input, idle, exited). loops: the panes
-//   the loops' sessions run (a Set of pane ids as strings).
+//   command line leaves the window) and the other spellings of cwd verified as that folder (src/tower/tower.js fills them in
+//   from the filesystem; passed on when there are any). agents: { [pane]: state } (working, waiting_input, idle, exited).
+//   loops: the panes the loops' sessions run (a Set of pane ids as strings).
 // - An agent belongs to the listed repo whose folder holds its cwd at the deepest level, any spelling of it in repo.dirs
 //   (its worktrees too): a project named like another, in another checkout, never gets it, and a repo inside another's
 //   folder gets its own; one at the same depth in two at once (a checkout that is the other's worktree) is in both.
@@ -24,7 +25,8 @@ export function dojoOf(repos, interactive, agents, loops) {
 			if (d > depth) [best, depth] = [[r], d];
 			else if (d && d === depth) best.push(r);
 		}
-		for (const r of best) if (!under(a.cwd, r.worktrees ?? `${r.dir}/.worktrees`)) out[r.dir].push({ pane: Number(pane), cwd: a.cwd, state });
+		const aliases = Array.isArray(a.aliases) ? a.aliases.filter((x) => typeof x === "string") : [];
+		for (const r of best) if (!under(a.cwd, r.worktrees ?? `${r.dir}/.worktrees`)) out[r.dir].push({ pane: Number(pane), cwd: a.cwd, state, ...(aliases.length ? { aliases } : {}) });
 	}
 	for (const list of Object.values(out)) list.sort((x, y) => x.pane - y.pane);
 	return out;

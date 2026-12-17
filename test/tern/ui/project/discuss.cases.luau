@@ -202,6 +202,19 @@ case("refusals send nothing and keep the draft: blank, busy, vanished, another p
 	eq(#w.asks, 0, "nothing ever asked")
 end)
 
+case("a stale listing: the conversation now in an unverified /private/… folder gets nothing, the window says why, the draft kept", function(w)
+	handed = 0
+	local b = scene(w, "dojo-one", { [21] = "idle" })
+	local m = b.mount
+	m.type(D .. "/field", "Ready?")
+	w.agents[1].cwd = "/private" .. KITE -- the tower still lists /r/kite and verified no other spelling
+	m.click(D .. "/actions/go")
+	deliver(w)
+	has(m.node(D .. "/error").text, "no longer one of this project's", "the window's refusal, said in the dialog")
+	eq(m.node(D .. "/field").value, "Ready?", "the draft kept")
+	eq(#w.asks, 0, "nothing asked")
+end)
+
 case("no conversation: Copy reference copies the qualified id, Open Dojo opens the project's Dojo, nothing is sent", function(w)
 	handed = 0
 	local b = scene(w, "dojo-none")

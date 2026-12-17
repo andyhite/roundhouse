@@ -7,6 +7,7 @@
 //   dojo-one:  21 idle in /r/kite
 //   dojo-two:  21 and 25 (in /r/kite/src), both idle
 //   dojo-busy: 21 working
+//   dojo-alias: 21 idle in /r/kite, /private/r/kite verified as the same folder (tower.js's aliasesOf, as on macOS's /var)
 import { towerView } from "../../../src/tower/tower-view.js";
 import { kite2, NOW, rich } from "../ui/project/project.fixtures.js";
 
@@ -24,5 +25,6 @@ export function fixtures() {
 		"dojo-one": answer({ 21: at("/r/kite") }, { 21: "idle" }),
 		"dojo-two": answer({ 21: at("/r/kite"), 25: at("/r/kite/src") }, { 21: "idle", 25: "idle" }),
 		"dojo-busy": answer({ 21: at("/r/kite") }, { 21: "working" }),
+		"dojo-alias": answer({ 21: { ...at("/r/kite"), aliases: ["/private/r/kite"] } }, { 21: "idle" }),
 	};
 }

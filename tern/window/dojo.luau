@@ -45,13 +45,25 @@ local function placeOf(dir: string): any
 	return nil
 end
 
--- Whether two cwds name one folder: macOS's /var and /tmp are /private's, and Tern reports a pane's either way (the
--- one it was given, or omp's own), so the tower may list the other spelling (src/tower/collect.js resolves the same).
-local function sameDir(a: string, b: string): boolean
-	return a == b or "/private" .. a == b or a == "/private" .. b
+-- Whether cwd is the folder the tower listed agent c in: c.cwd itself, or one of c.aliases, the other spellings the tower
+-- verified on the filesystem are that folder (src/tower/collect.js's aliasesOf: macOS's /var and /tmp are /private's, and
+-- Tern reports a pane's either way). No prefix is ever taken on trust: a spelling the tower didn't verify is another folder.
+local function inDir(c: any, cwd: any): boolean
+	if type(cwd) ~= "string" or type(c.cwd) ~= "string" then
+		return false
+	elseif cwd == c.cwd then
+		return true
+	end
+	for _, x in if type(c.aliases) == "table" then c.aliases else {} do
+		if x == cwd then
+			return true
+		end
+	end
+	return false
 end
 
--- dir's agents (towerView's dojo) as they are now in this window: { pane, cwd, state }, by pane.
+-- dir's agents (towerView's dojo) as they are now in this window: { pane, cwd (the live one), listed (the tower's entry),
+-- state }, by pane.
 function Dojo.live(cx: WindowCx, dir: string): { any }
 	local now = {}
 	for _, a in cx.agents:list() do
@@ -61,8 +73,8 @@ function Dojo.live(cx: WindowCx, dir: string): { any }
 	local list = (tower().dojo or {})[dir]
 	for _, c in if type(list) == "table" then list else {} do
 		local a = now[c.pane]
-		if a and type(a.cwd) == "string" and type(c.cwd) == "string" and sameDir(a.cwd, c.cwd) and a.state ~= "exited" and not Dojo.managed(a) and cx.session:pane(c.pane) ~= nil then
-			table.insert(out, { pane = c.pane, cwd = c.cwd, state = a.state })
+		if a and inDir(c, a.cwd) and a.state ~= "exited" and not Dojo.managed(a) and cx.session:pane(c.pane) ~= nil then
+			table.insert(out, { pane = c.pane, cwd = a.cwd, listed = c, state = a.state })
 		end
 	end
 	return out
@@ -182,7 +194,7 @@ local function refusal(cx: WindowCx, r: any): string?
 	end
 	for _, c in Dojo.live(cx, r.dir) do
 		if c.pane == r.pane then
-			if not sameDir(c.cwd, r.cwd) then
+			if not inDir(c.listed, r.cwd) then
 				return "Nothing sent: that conversation moved to another folder"
 			elseif c.state == "working" then
 				return "Nothing sent: that conversation is working. Send once its turn ends"

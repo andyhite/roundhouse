@@ -41,6 +41,18 @@ export const pathNorm = (platform) => {
 	return (p) => { try { return realpathSync(p); } catch { return paths.resolve(p ?? ""); } };
 };
 
+// The other spellings of folder p the filesystem shows are p itself: its realpath and, for macOS's /var and /tmp (links
+// into /private), the one without /private when that resolves to the same folder. Never a prefix assumed: a /private/…
+// path that is another folder, or doesn't exist, is no alias. A p that can't be resolved has none (its identity unknown).
+export function aliasesOf(p) {
+	let real;
+	try { real = realpathSync(p); } catch { return []; }
+	const out = new Set([real]);
+	for (const q of [p, real]) if (q.startsWith("/private/")) { try { if (realpathSync(q.slice(8)) === real) out.add(q.slice(8)); } catch {} }
+	out.delete(p);
+	return [...out];
+}
+
 // The kept snapshot ($TERN_PLUGIN_DATA/tower.json): kept ({ [dir]: entry } as this run found it) and save(repos, drop).
 // save merges into the file as it is now, not as this run found it: another tower may have saved since, and a run that
 // read fewer repos (or older ones) mustn't drop or replace theirs. The newer `at` wins per repo. Entries of repos only

@@ -103,12 +103,26 @@ case("one: its tab shown and a Project block split beside it, once; the same nam
 	eq(#w.asks, 0, "nothing sent")
 end)
 
-case("one: its conversation reporting the other spelling of its folder (/private/…) is still it: no second Dojo tab", function(w)
-	scene(w, "dojo-one", KITE, { [21] = { cwd = KITE } })
+case("one: its conversation reporting a spelling of its folder the tower verified (/private/…) is still it: no second Dojo tab", function(w)
+	scene(w, "dojo-alias", KITE, { [21] = { cwd = KITE } })
 	w.agents[#w.agents].cwd = "/private" .. KITE -- Tern reports omp's own cwd now; the tower listed the one it was given
 	run(w)
 	eq(w.focused, 21, "kite's conversation shown")
 	eq(#w.tabsMade, 0, "no new Dojo tab")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
+case("stale listing: a /private/… spelling nobody verified, or the same folder name elsewhere, is another folder: never reused", function(w)
+	-- the tower still lists 21 in /r/kite (no alias verified); the pane now reports /private/r/kite, an unrelated folder
+	scene(w, "dojo-one", KITE, { [21] = { cwd = "/private" .. KITE } })
+	run(w)
+	eq(w.focused, 9, "not shown as kite's")
+	eq(#w.tabsMade, 1, "a Dojo of its own instead")
+	-- it moved to the other kite (the same display name, another checkout)
+	w.agents[#w.agents].cwd = TWIN
+	run(w)
+	eq(w.focused, 9, "still not kite's")
+	eq(#w.tabsMade, 2, "a Dojo of its own again")
 	eq(#w.asks, 0, "nothing sent")
 end)
 
@@ -269,6 +283,34 @@ case("discuss: one ask per recorded send id, to that agent alone; each refusal s
 	has(refused("m-9", {}), "omp needs updating", "a failed ask says why")
 	eq(#w.asks, 1, "still the one ask")
 	same(told(w)[1], { id = "m-1", ok = true }, "the first: sent")
+end)
+
+case("discuss: the live folder rechecked against the verified spellings: an alias sends, an unverified prefix or another kite doesn't", function(w)
+	-- the tower verified /private/r/kite as kite's folder: the pane reporting it, a Send recorded with either spelling, goes
+	scene(w, "dojo-alias", KITE, { [21] = { cwd = "/private" .. KITE } })
+	w.open(31, { "open", KITE }, nil, "project")
+	w.flush()
+	pend(w, "v-1", SEND)
+	discuss(w, "v-1")
+	pend(w, "v-2", (function()
+		local x = table.clone(SEND)
+		x.cwd = "/private" .. KITE
+		return x
+	end)())
+	discuss(w, "v-2")
+	same(w.asks, { { pane = 21, text = SEND.text }, { pane = 21, text = SEND.text } }, "both sent, to 21")
+	-- a stale listing: the tower lists 21 in /r/kite, verified nothing, and the pane reports /private/r/kite
+	w.say(w.children[1], FIXTURES["dojo-one"])
+	w.flush()
+	pend(w, "v-3", SEND)
+	discuss(w, "v-3")
+	has(told(w)[#told(w)].error, "no longer one of this project's", "an unrelated prefixed folder refused")
+	-- it moved to the other kite (same display name): refused too
+	w.agents[#w.agents].cwd = TWIN
+	pend(w, "v-4", SEND)
+	discuss(w, "v-4")
+	has(told(w)[#told(w)].error, "no longer one of this project's", "the other kite's folder refused")
+	eq(#w.asks, 2, "nothing more sent")
 end)
 
 case("discuss: the link is untrusted: a forged or unknown id, a closed Project view, a replay after a reload send nothing", function(w)

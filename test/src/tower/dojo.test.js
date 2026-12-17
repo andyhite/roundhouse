@@ -1,5 +1,9 @@
 // src/tower/dojo.js: which interactive agents a project's Dojo and Discuss may use, by real checkout, never a worker.
 import { expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { aliasesOf } from "../../../src/tower/collect.js";
 import { dojoOf } from "../../../src/tower/dojo.js";
 
 const repo = (dir, extra = {}) => ({ dir, dirs: [dir], listed: true, ...extra });
@@ -51,4 +55,31 @@ test("the deepest checkout wins; one at the same depth in two listed projects is
 
 test("no window input lists every listed project with none", () => {
 	expect(dojoOf([kite, kite2], undefined, undefined, none)).toEqual({ "/r/kite": [], "/r/kite-2": [] });
+});
+
+test("an agent's verified spellings go with it; none, or a torn list, leaves only its cwd", () => {
+	const view = dojoOf([kite], {
+		1: { cwd: "/r/kite", managed: false, aliases: ["/private/r/kite"] },
+		2: { cwd: "/r/kite/src", managed: false, aliases: [] },
+		3: { cwd: "/r/kite/lib", managed: false, aliases: "/private/r/kite/lib" },
+	}, { 1: "idle", 2: "idle", 3: "idle" }, none);
+	expect(view["/r/kite"]).toEqual([
+		{ pane: 1, cwd: "/r/kite", state: "idle", aliases: ["/private/r/kite"] },
+		{ pane: 2, cwd: "/r/kite/src", state: "idle" },
+		{ pane: 3, cwd: "/r/kite/lib", state: "idle" },
+	]);
+});
+
+test("aliasesOf: only spellings the filesystem resolves to the same folder; an unrelated /private/… or unknown path has none", () => {
+	const d = mkdtempSync(join(tmpdir(), "rh-alias-"));
+	try {
+		const real = realpathSync(d);
+		if (real.startsWith("/private/")) { // macOS: /var and /tmp are links into /private
+			expect(aliasesOf(real.slice(8))).toEqual([real]);
+			expect(aliasesOf(real)).toEqual([real.slice(8)]);
+		} else expect(aliasesOf(real)).toEqual([]);
+		expect(aliasesOf(`${d}/missing`)).toEqual([]);
+		// a folder outside /var and /tmp: /private + it is no folder of it, never assumed to be
+		expect(aliasesOf(process.cwd())).not.toContain(`/private${realpathSync(process.cwd())}`);
+	} finally { rmSync(d, { recursive: true, force: true }); }
 });

@@ -24,7 +24,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { runCommand } from "../runtime/command.js";
 import { pidAlive } from "../runtime/process.js";
-import { forget, outageRepos, pathNorm, readRepos } from "./collect.js";
+import { aliasesOf, forget, outageRepos, pathNorm, readRepos } from "./collect.js";
 import { towerView } from "./tower-view.js";
 
 // argv as after `roundhouse` (tower …); returns the exit code, printing through stdout/stderr. Every command runs through
@@ -112,6 +112,8 @@ async function answer(deps, args, at, carried, parents = new Map()) {
 		else { stderr(USAGE); return { code: 2, watch: [] }; }
 	}
 	if (carried !== undefined) seen = carried;
+	// a Dojo agent's folder by every spelling verified here (what the window rechecks a live cwd against), never the host's word
+	for (const a of Object.values(interactive)) if (a && typeof a === "object") a.aliases = typeof a.cwd === "string" ? aliasesOf(a.cwd) : [];
 	if (forgot.size) { forget({ env, now }, forgot); return { code: 0, watch: [] }; }
 	const read = outage !== null ? { ...outageRepos({ env, now, platform }, { listed, wanted, outage }), watch: [] }
 		: await readRepos({ env, run, alive, now, platform }, { listed, keep, wanted }, parents);

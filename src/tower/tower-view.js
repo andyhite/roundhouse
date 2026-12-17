@@ -49,7 +49,7 @@ const NEED_TYPE = { question: "Question", proposal: "Proposal", blocked: "Blocke
 //   pane exits. waiting, status, blockStatus, carly ({ context, loops }), find: window.js's.
 // - places: each listed project's { dir, name, path, dirs (its worktrees beside dir) }, in section order: what the
 //   window's Open Project Beside matches the focused pane's directory to.
-// - dojo: { [listed project's dir]: [{ pane, cwd, state }] }, the interactive agents its Dojo and Discuss may use (dojo.js).
+// - dojo: { [listed project's dir]: [{ pane, cwd, state, aliases? }] }, the interactive agents its Dojo and Discuss may use (dojo.js).
 // - sidebar: sidebarOf's. shell: shellOf's (its projects' loop, marks, ready, today and each session's activity, since,
 //   path, latest and origin, summary and activity: overview.js documents them). shellIssues: { [issuesKey of a project's
 //   dir]: its Issues view }. shellNeeds: the Needs you inbox the Project block reads.
