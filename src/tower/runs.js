@@ -153,7 +153,9 @@ function stopWords(r, busy, refs) {
 // pick that would still wait: one sentence, and a collision's evidence), expect (what `roundhouse --boost --expect` takes: the starts' ids), owner (the loop's
 // run, what --owner takes) }. The offer is the loop's own projection; --boost checks it again before anything changes.
 export function boostOf(s, view, live) {
-	const b = live && s?.running && typeof s.run === "string" ? s.boost : null;
+	// the loop keeps its run as a number (owner.json), --owner takes its digits, as runsOf encodes it
+	const owner = Number.isSafeInteger(s?.run) && s.run >= 0 ? String(s.run) : null;
+	const b = live && s?.running && owner ? s.boost : null;
 	if (!b || !Number.isSafeInteger(b.slots) || !Array.isArray(b.starts) || !b.starts.length) return null;
 	const row = (id) => view.rows.find((r) => r.issue === id && !r.context);
 	const title = (id, t) => row(id)?.title ?? t ?? id;
@@ -162,7 +164,7 @@ export function boostOf(s, view, live) {
 	// a collision names the work it waits for, as the Queue's Held back does; its evidence (shared files, a link) is the why
 	const waits = (Array.isArray(b.waits) ? b.waits : []).map((w) => ({ id: w.id, title: title(w.id, w.title), ...(w.with ? { why: w.why } : {}),
 		text: w.with ? `“${title(w.id, w.title)}” would wait. It may change the same files as “${title(w.with)}”.` : `“${title(w.id, w.title)}” would wait: ${w.why}.` }));
-	return { from: b.slots, add: starts.length, to: b.slots + starts.length, starts, waits, expect: starts.map((x) => x.id).join(","), owner: s.run };
+	return { from: b.slots, add: starts.length, to: b.slots + starts.length, starts, waits, expect: starts.map((x) => x.id).join(","), owner };
 }
 
 // A capacity boost's temporary slots now (s: the status read): { count, slots (the regular limit they return to) }, else null.

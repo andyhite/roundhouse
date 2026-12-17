@@ -54,6 +54,11 @@ test("four ready, two colliding: the loop offers exactly three, the preview writ
 	for (const id of ["a", "b", "c", "d"]) expect(claims(fx, id)).toBe(0);
 	expect(readScopes(statusDir(fx)).scopes.map((r) => r.issue)).toEqual(["e"]);
 	expect(s.slots).toBe(1);
+	// the tower hands that same offer to the Queue and the dashboard, under the loop's own (numeric) run
+	expect(s.run).toEqual(expect.any(Number));
+	const tower = JSON.parse((await cli(fx, ["tower", "--project", fx.repo])).out);
+	expect(tower.shell.projects[0].boost).toMatchObject({ from: 1, add: 3, expect: "a,b,d", owner: String(s.run) });
+	expect(Object.values(tower.shellIssues)[0].boost).toEqual(tower.shell.projects[0].boost);
 
 	// a stale confirmation (another plan) and another loop's are refused, naming the plan now; nothing changes
 	const stale = await cli(fx, ["--boost", "--batch", "--expect", "a,b,c"]);

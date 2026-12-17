@@ -1,7 +1,7 @@
 // The tower answers the capacity boost cases draw (test/tern/ui/project/boost.cases.luau, the Project block's Queue and sheet;
 // test/tern/ui/dashboard/boost.cases.luau, the Dashboard's chip), each real towerView output on proj-rich's kite
 // (project.fixtures.js: three regular slots, all busy) with what `status --json` says of the loop's offer and batch:
-//   boost-offer:   kite's loop running, run loop1: two issues (k10, a1) would start with two more slots, k9 would still
+//   boost-offer:   kite's loop running, run 41: two issues (k10, a1) would start with two more slots, k9 would still
 //                  wait on k10's files
 //   boost-changed: the same loop a poll later: three would start (k10, a1, a2), nothing waits
 //   boost-batch:   a batch running: two temporary slots (k10, a1), no offer
@@ -22,7 +22,7 @@ const worker = (runId, id, tab, scope) => ({ runId, id, role: "generator", title
 
 function kite(over = {}, extra = []) {
 	const r = rich();
-	return { ...r, status: { ...r.status, run: "loop1", continuous: true, runs: [], endedRuns: [], merging: [], active: [...r.status.active, ...extra], ...over } };
+	return { ...r, status: { ...r.status, run: 41, continuous: true, runs: [], endedRuns: [], merging: [], active: [...r.status.active, ...extra], ...over } };
 }
 const answer = (repo) => JSON.stringify(towerView([repo, kite2], NOW, { 7: "working", 8: "working", 9: "working", 11: "working", 12: "working" }, {}));
 const batch = () => ({ runs: [lane("b1", "k10"), lane("b2", "a1")] });
@@ -41,7 +41,7 @@ export function fixtures() {
 	const part = (name) => JSON.parse(out[name]);
 	const view = (name) => part(name).shellIssues[issuesKey("/r/kite")];
 	const row = (name) => part(name).shell.projects.find((p) => p.dir === "/r/kite");
-	if (view("boost-offer").boost?.expect !== "k10,a1" || view("boost-offer").boost.waits.length !== 1 || row("boost-offer").boost?.owner !== "loop1"
+	if (view("boost-offer").boost?.expect !== "k10,a1" || view("boost-offer").boost.waits.length !== 1 || row("boost-offer").boost?.owner !== "41"
 		|| view("boost-changed").boost?.expect !== "k10,a1,a2" || view("boost-batch").batch?.count !== 2 || view("boost-batch").boost !== null
 		|| view("boost-mixed").boost === null || view("boost-mixed").batch?.count !== 2 || row("boost-mixed").marks?.extra !== 2
 		|| view("boost-stopped").boost !== null || row("boost-stopped").boost !== null || view("boost-none").boost !== null || view("boost-none").batch !== null) {
