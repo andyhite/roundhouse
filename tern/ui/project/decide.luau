@@ -24,6 +24,7 @@ local Decide = {}
 
 local drafts: { [string]: any } = {} -- by row id: { text, pick (an option's place; 0: Something else), asks, caret }
 local open: any = nil -- the dialog: { id, op (reply, answer, approve or reject), digest, back (focus returns there) }
+local shown: { [string]: boolean } = {} -- keys of the buttons that open a dialog, as last drawn (reset before the render that closes one)
 local notes: { [string]: string } = {} -- by row id: why a dialog closed itself, until the next press there
 local sending: { [string]: number } = {} -- by row id: the model rev a request went on, until a newer model says
 
@@ -144,12 +145,12 @@ function Decide.panel(parent: any, n: any, c: any)
 	local acts: any
 	local function button(key: string, label: string, op: string, primary: boolean, why: string?)
 		acts = acts or kit.el(box, "acts", "div", { class = "rhq-decide-acts" })
-		kit.button(acts, key, { class = "rhd-button", ["data-variant"] = if primary then "primary" else nil, disabled = busy or why ~= nil,
+		shown[kit.button(acts, key, { class = "rhd-button", ["data-variant"] = if primary then "primary" else nil, disabled = busy or why ~= nil,
 			["aria-busy"] = if busy then "true" else nil, title = why, on = {
 				click = function(ui: PaneUI, ev: PaneEvent)
 					ask(ui, n, op, ev.key, c)
 				end,
-			} }, nil, if way == "busy" and primary then "Sending…" else label)
+			} }, nil, if way == "busy" and primary then "Sending…" else label).key] = true
 	end
 	-- the agent actions the target offers (towerView's plan or unblock), as links in the panel's actions
 	local function agents()
@@ -295,10 +296,17 @@ function Decide.dialog(box: any, need: (string) -> any, c: any)
 	end
 	local busy = onWay(n) ~= nil
 	local back = open.back
+	-- focus goes back to the button that opened the dialog only while it's drawn: its sheet may have gone meanwhile
+	local function done(ui: PaneUI)
+		shown = {}
+		c.render(ui)
+		if shown[back] then
+			ui.focus(back)
+		end
+	end
 	local function close(ui: PaneUI)
 		open = nil
-		c.render(ui)
-		ui.focus(back)
+		done(ui)
 	end
 	local p = t.proposal
 	local q = t.ask
@@ -335,8 +343,7 @@ function Decide.dialog(box: any, need: (string) -> any, c: any)
 		sending[id] = n.rev
 		open = nil
 		c.send(ui, key, if op == "answer" then "reply" else op, id, body)
-		c.render(ui)
-		ui.focus(back)
+		done(ui)
 	end
 	local function setText(ui: PaneUI, ev: PaneEvent)
 		local was = drafts[id] or { text = "", asks = t.asks }

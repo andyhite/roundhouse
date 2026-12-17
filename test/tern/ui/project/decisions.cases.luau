@@ -553,3 +553,46 @@ case("an arrival on a request (the open args' need) shows Needs you with it sele
 	eq(i.mount.node("p/body/browser/body/sheet/issue/head/nav/ref").text, "kite#a1", "a1's inspector open")
 	settle(w)
 end)
+
+-- The Issues tab's inspector goes with Back while the dialog stays over the block: focus has nowhere to go back to, and
+-- asking a real Tern to focus a key the entry no longer draws faults the whole entry.
+case("Cancel, Escape and a send give focus back to the decision's button only while it's drawn", function(w)
+	scene(w)
+	local m = project(w, 11, KITE).mount
+	local sheet, dlg = "p/body/browser/body/sheet/issue", "p/body/browser/veil/decide"
+	local function open()
+		for _, n in walk(m, "p/body/browser/body/main") do
+			if string.match(n.key, "[^/]+$") == "n601" and n.attrs.role == "treeitem" then
+				m.click(n.key)
+			end
+		end
+		w.flush()
+		m.click(sheet .. "/issue/decide/acts/reply")
+		w.flush()
+	end
+	open()
+	m.click(dlg .. "/actions/cancel")
+	eq(m.focused, sheet .. "/issue/decide/acts/reply", "Cancel: back on Reply and unblock")
+	m.click(sheet .. "/issue/decide/acts/reply")
+	m.click(sheet .. "/head/nav/back")
+	w.flush()
+	eq(m.node(sheet), nil, "the inspector went")
+	yes(m.node(dlg), "the dialog still open")
+	m.click(dlg .. "/actions/cancel")
+	eq(m.node(dlg), nil, "Cancel closes it")
+	yes(m.node("p/body/browser/body/main"), "the block still drawn")
+	open()
+	m.click(sheet .. "/head/nav/back")
+	m.focus(dlg)
+	m.press("escape")
+	eq(m.node(dlg), nil, "Escape closes it")
+	yes(m.node("p/body/browser/body/main"), "the block still drawn")
+	open()
+	m.type(dlg .. "/field", "Isolate the duplicate-window path first.")
+	m.click(sheet .. "/head/nav/back")
+	m.click(dlg .. "/actions/go")
+	same(decisions(w), { "/r/kite: reply n601 -m Isolate the duplicate-window path first." }, "sent")
+	eq(m.node(dlg), nil, "the dialog closed")
+	yes(m.node("p/body/browser/body/main"), "the block still drawn")
+	settle(w)
+end)

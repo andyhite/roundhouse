@@ -4,6 +4,7 @@
 local kit = tern.kit
 local B = {}
 local s: any, seq, at, home, refocus = nil, 0, "", "", nil :: string?
+local drawn: { [string]: boolean } = {} -- the keys of the buttons that open the sheet, as drawn since the last After
 local MODES = { { "batch", "This batch" }, { "keep", "Keep slots" } }
 
 local function slots(n: number): string
@@ -33,12 +34,18 @@ function B.reset()
 	s, refocus = nil, nil
 end
 
--- A sheet the word closed gives focus back:
+-- A button that opens the sheet is drawn at key.
+function B.opener(key: string)
+	drawn[key] = true
+end
+
+-- A sheet closed gives focus back, to the button that opened it only while it's drawn: its page may have gone meanwhile.
 function B.after(ui: PaneUI)
-	if refocus then
+	if refocus and (drawn[refocus] or refocus == home) then
 		ui.focus(refocus)
-		refocus = nil
 	end
+	refocus = nil
+	drawn = {}
 end
 
 -- The Queue's offer with its button (open), else the batch's note.
@@ -48,9 +55,9 @@ function B.cta(parent: any, boost: any, batch: any, open: (PaneUI, string) -> ()
 	el(t, "lead", "span", "rhq-boost-lead", if boost then `{boost.add} more issue{if boost.add == 1 then "" else "s"} can start now` else `{slots(batch.count)} for this batch`)
 	el(t, "sub", "span", "rhq-quiet", if boost then `All {boost.from} slots are busy.` else `Back to {batch.slots or "the normal limit"} when these issues finish or block.`)
 	if boost then
-		kit.button(box, "add", { class = "rhd-button", ["aria-haspopup"] = "dialog", on = { click = function(ui: PaneUI, ev: PaneEvent)
+		B.opener(kit.button(box, "add", { class = "rhd-button", ["aria-haspopup"] = "dialog", on = { click = function(ui: PaneUI, ev: PaneEvent)
 			open(ui, ev.key)
-		end } }, nil, `Add {slots(boost.add)}…`)
+		end } }, nil, `Add {slots(boost.add)}…`).key)
 	end
 end
 
@@ -79,9 +86,8 @@ function B.draw(box: any, c: any)
 	local title = `Add {slots(offer.add)}{if c.named then ` to {c.name}` else ""}?`
 	local function close(ui: PaneUI)
 		if not busy then
-			s = nil
+			s, refocus = nil, me.back
 			c.render(ui)
-			ui.focus(me.back)
 		end
 	end
 	local dl = el(el(box, "boostveil", "div", "rhx-veil"), "boost", "div", "rhx-sheet", nil, { role = "dialog", ["aria-modal"] = "true", ["aria-label"] = title,

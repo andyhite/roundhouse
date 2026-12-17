@@ -876,7 +876,7 @@ local function marks(cell: any, p: any)
 	local b = p.boost
 	if b then
 		local off = offline()
-		kit.button(cell, "boost", { class = "rhb-boost", ["aria-haspopup"] = "dialog", disabled = off,
+		local opener = kit.button(cell, "boost", { class = "rhb-boost", ["aria-haspopup"] = "dialog", disabled = off,
 			["aria-label"] = `Add slots to {p.name}: {plural(b.add, "more issue")} can start now`,
 			title = if off then "Loop controls are unavailable while this is a snapshot" else `{plural(b.add, "more issue")} can start now if you add {plural(b.add, "slot")}`, on = {
 				click = function(ui: PaneUI, ev: PaneEvent)
@@ -884,6 +884,9 @@ local function marks(cell: any, p: any)
 					Boost.open(ui, p.dir, ev.key, "shell/head/actions/add", render)
 				end,
 			} }, nil, `+{b.add} more?`)
+		if Boost then
+			Boost.opener(opener.key)
+		end
 	end
 end
 

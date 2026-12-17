@@ -313,3 +313,49 @@ case("Keep slots the loop applied but the project's entry can't keep says so: no
 		yes(x.level ~= "success", "no success toast")
 	end
 end)
+
+-- The offer goes with its tab while the sheet stays over the block: focus has nowhere to go back to, and asking a real Tern
+-- to focus a key the entry no longer draws faults the whole entry.
+case("Cancel, Escape and the word give focus back to the offer only while it's drawn", function(w)
+	scene(w, "boost-offer", { boost = "hold" })
+	local m = queue(w).mount
+	m.click(CTA .. "/add")
+	w.flush()
+	m.click(D .. "/actions/cancel")
+	eq(m.focused, CTA .. "/add", "Cancel: back on the offer")
+	m.click(CTA .. "/add")
+	w.flush()
+	m.click(TABS .. "/issues")
+	w.flush()
+	eq(m.node(CTA), nil, "the offer went with the tab")
+	yes(m.node(D), "the sheet still open")
+	m.click(D .. "/actions/cancel")
+	eq(m.node(D), nil, "Cancel closes it")
+	yes(m.node(TABS), "the block still drawn")
+	m.click(TABS .. "/queue")
+	w.flush()
+	m.click(CTA .. "/add")
+	w.flush()
+	m.click(TABS .. "/issues")
+	w.flush()
+	m.focus(D)
+	m.press("escape")
+	eq(m.node(D), nil, "Escape closes it")
+	yes(m.node(TABS), "the block still drawn")
+	m.click(TABS .. "/queue")
+	w.flush()
+	m.click(CTA .. "/add")
+	w.flush()
+	m.click(D .. "/actions/go")
+	w.flush()
+	m.click(TABS .. "/issues")
+	w.flush()
+	for _, c in w.calls do
+		if c.argv[3] == "--boost" and not c.answered then
+			w.reply(c, { status = 0 })
+		end
+	end
+	w.flush()
+	eq(m.node(D), nil, "done closes it")
+	yes(m.node(TABS), "the block still drawn")
+end)

@@ -18,6 +18,8 @@ local m: any = {}
 local dlg: any = nil -- { kind (start, manage, stop), dir, id, title, back, workers, gen, eval, err, hidden, run, rev, owner, base }
 local wait: any = nil -- { seq, rev, kind (runStart, runCtl) }
 local at, seq, refocus = "", 0, nil
+local back: string? = nil -- the Run button a finished dialog hands focus back to, once the render shows it's still drawn
+local shown: string? = nil -- the Run button's key as drawn in this render (reset when the model comes, at the start of each)
 local pubs: { [string]: any } = {}
 
 -- After a render: a dialog its word closed hands focus back to what opened it.
@@ -25,6 +27,12 @@ function R.after(ui: PaneUI)
 	if refocus then
 		ui.focus(refocus)
 		refocus = nil
+	end
+	if back then
+		if shown == back then
+			ui.focus(back)
+		end
+		back = nil
 	end
 end
 
@@ -66,13 +74,14 @@ end
 
 -- The model's word on what this pane sent, by seq; a newer model without one: refused before it ran.
 function R.model(dir: string, issues: any, rev: number, send: any, render: any)
+	shown = nil
 	m = { dir = dir, runs = issues.view and issues.view.runs, runStart = issues.runStart, runCtl = issues.runCtl, rev = rev, send = send, render = render }
 	local w = wait and m[wait.kind]
 	if not wait then
 		return
 	elseif w and w.seq == wait.seq then
 		if w.state == "done" then
-			wait, refocus, dlg = nil, dlg and dlg.back, nil
+			wait, back, dlg = nil, dlg and dlg.back, nil
 		elseif w.state ~= "busy" then
 			wait = nil
 			if dlg then
@@ -110,7 +119,7 @@ function R.button(nav: any, s: any)
 		return
 	end
 	-- primary until a dialog opens: its own action is then the one primary
-	kit.button(nav, "run", { class = if r then "rhd-button rhq-run-b" else "rhd-button", ["data-variant"] = if r or dlg then nil else "primary", ["aria-haspopup"] = "dialog",
+	shown = kit.button(nav, "run", { class = if r then "rhd-button rhq-run-b" else "rhd-button", ["data-variant"] = if r or dlg then nil else "primary", ["aria-haspopup"] = "dialog",
 		title = if r then `Manage the Manual Run of {s.title}` else `Run {s.title} with workers of its own`, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				dlg = { kind = if r then "manage" else "start", dir = s.dir, id = s.id, title = s.title, back = ev.key, workers = if r then r.workers else 1 }
@@ -120,7 +129,7 @@ function R.button(nav: any, s: any)
 				m.render(ui)
 				ui.focus(at)
 			end,
-		} }, if r then "chev" else nil, if r then "Run" else (if o.kind == "epic" then "Run epic…" else "Run issue…"))
+		} }, if r then "chev" else nil, if r then "Run" else (if o.kind == "epic" then "Run epic…" else "Run issue…")).key
 end
 
 function R.line(head: any, id: string)
@@ -193,7 +202,9 @@ function R.dialog(box: any, c: any)
 		if not busy then
 			dlg = nil
 			m.render(ui)
-			ui.focus(d.back)
+			if shown == d.back then
+				ui.focus(d.back)
+			end
 		end
 	end
 	local epic = (r and r.kind or o and o.kind) == "epic"
