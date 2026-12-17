@@ -1,12 +1,13 @@
 --!strict
 -- The Project block's issue browser (tern/ui/project/main.luau draws it into its body): one project's issues as a Tree, a
--- List or a Board, laid out by this pane's View options (view.luau), beside the inspector (inspector.luau) of
+-- List, a Board or a Graph, laid out by this pane's View options (view.luau), beside the inspector (inspector.luau) of
 -- the selected issue. What it draws is the model's `issues` (tern/host/dashboard.luau's issuesPart: { dir, view (towerView's
 -- shellIssues entry: its rows, kata project and more), detail }); what it sends is data the host half checks: issue
 -- "<dir>\n<id>" as the selection moves, issue-act "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
 -- Everything it keeps is this pane's, per project (Browser.ui): the search, the View options, the parents and groups
--- folded, the closed issues shown, the selection, whether its sheet is open and each layout's scroll. Polling never
--- touches them, a layout change keeps them, and a reload brings them back (Browser.saved, Browser.restore).
+-- folded, the closed issues shown, the selection, whether its sheet is open, each layout's scroll and the Graph's level
+-- and zoom. Polling never touches them, a layout change keeps them, and a reload brings them back (Browser.saved,
+-- Browser.restore).
 -- The rows: an issue labelled acceptance is a criterion of its parent, shown in its sheet, never here; a parent is an
 -- issue with listed children that are work, or with children kata counts and none listed. A row shows a status symbol,
 -- the title, the priority mark the View asks for (Urgent only: a flag on urgent issues; Bars: four bars; Hidden) and the
@@ -25,6 +26,8 @@
 --   session has run, else its queue place. Lanes share the width equally and scroll on their own; below 600 px of the
 --   pane's width they stack as groups of two-line rows. A selection (a click, which opens the sheet, or a key) is
 --   scrolled into view as far as it takes, after the sheet narrows the lanes. The Board only shows: it moves no issue.
+-- - Graph (graph.luau): one level of the dependency graph at a time, the top first, drilled into parent by parent; it
+--   only shows: it edits no link. It uses the whole width until a selection opens the sheet.
 -- Closed issues (the View's Closed issues): Collapsed folds each parent's (and each group's) closed issues behind a row
 -- that shows them (a search shows them anyway), Show draws them, Hide leaves them out.
 -- Keys: `/` focuses the search (Esc clears it, ↓ goes to the issues); in the issues ↑/↓, Home and End move the selection
@@ -34,6 +37,7 @@ local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
 local View = require("view")
+local Graph = require("graph")
 
 local Browser = {}
 
@@ -72,7 +76,7 @@ local drawnKeys: { [string]: string } = {} -- the last draw's keyOf: where each 
 function Browser.ui(dir: string): any
 	local u = uis[dir]
 	if not u then
-		u = { q = "", sel = nil, open = false, shut = {}, more = {}, prefs = View.defaults(), scroll = {} }
+		u = { q = "", sel = nil, open = false, shut = {}, more = {}, prefs = View.defaults(), scroll = {}, gpath = {}, zoom = 100 }
 		uis[dir] = u
 	end
 	return u
@@ -93,7 +97,8 @@ end
 function Browser.saved(): any
 	local out = {}
 	for dir, u in uis do
-		out[dir] = { q = u.q, prefs = u.prefs, shut = list(u.shut), more = list(u.more), sel = u.sel, open = u.open or nil, scroll = u.scroll }
+		out[dir] = { q = u.q, prefs = u.prefs, shut = list(u.shut), more = list(u.more), sel = u.sel, open = u.open or nil, scroll = u.scroll,
+			gpath = if #u.gpath > 0 then u.gpath else nil, zoom = if u.zoom ~= 100 then u.zoom else nil }
 	end
 	return out
 end
@@ -118,6 +123,13 @@ function Browser.restore(t: any)
 				local s = if type(x.scroll) == "table" then x.scroll[l.id] else nil
 				u.scroll[l.id] = if type(s) == "number" then s else nil
 			end
+			u.gpath = {}
+			for _, id in (if type(x.gpath) == "table" then x.gpath else {}) do
+				if type(id) == "string" then
+					table.insert(u.gpath, id)
+				end
+			end
+			u.zoom = if table.find(Graph.ZOOMS, x.zoom) then x.zoom else 100
 			u.restored = true -- scrolled back where it was once drawn
 		end
 	end
@@ -515,8 +527,9 @@ function Browser.draw(parent: any, c: any)
 	local body = kit.el(box, "body", "div", { class = "rhp-split" })
 	local present = { status = p.status, titles = p.titles, density = p.density }
 	local main = kit.el(body, "main", "div", { class = "rhp-main", ["data-status"] = present.status, ["data-titles"] = present.titles, ["data-density"] = present.density,
-		role = if layout == "board" then "listbox" else "tree", ["aria-label"] = "Issues", ["aria-orientation"] = if layout == "board" then "horizontal" else nil,
-		keys = { up = "prev", down = "next", home = "first", ["end"] = "last", left = "left", right = "right", enter = "open", e = "evidence", i = "open-issue" }, on = {
+		role = if layout == "board" then "listbox" elseif layout == "graph" then "group" else "tree", ["aria-label"] = "Issues", ["aria-orientation"] = if layout == "board" then "horizontal" else nil,
+		-- the Graph claims its own keys (graph.luau): arrows move by place there
+		keys = if layout == "graph" then nil else { up = "prev", down = "next", home = "first", ["end"] = "last", left = "left", right = "right", enter = "open", e = "evidence", i = "open-issue" }, on = {
 			scroll = function(_ui: PaneUI, ev: PaneEvent)
 				u.scroll[layout] = ev.dy
 			end,
@@ -812,6 +825,20 @@ function Browser.draw(parent: any, c: any)
 				end
 			end
 		end
+	elseif layout == "graph" then
+		Graph.draw(main, { view = view, P = P, u = u, project = if c.project then c.project.name else dir, state = Browser.state, rowsByIssue = rowsByIssue,
+			keyOf = keyOf, issueAt = issueAt, nav = nav, render = c.render,
+			about = function(i: number): string
+				return about(P, i)
+			end,
+			select = function(ui: PaneUI, key: string, id: string, open: boolean)
+				u.open = u.open or open
+				if u.sel ~= id then
+					u.sel = id
+					c.send(ui, key, "issue", `{dir}\n{id}`)
+				end
+				c.render(ui)
+			end })
 	else
 		for _, x in groups(P, g, true) do
 			local inc, closed = include(P, u, x.items, x.key, function(i: number): boolean
@@ -878,7 +905,7 @@ function Browser.draw(parent: any, c: any)
 			end
 		end
 	end
-	if anyMatch and #nav == 0 and toggles == 0 and layout ~= "board" then
+	if anyMatch and #nav == 0 and toggles == 0 and layout ~= "board" and layout ~= "graph" then
 		kit.el(main, "empty", "div", { class = "rhp-empty", role = "status", text = "No open issues" })
 	end
 	if (view.more or 0) > 0 then
@@ -895,6 +922,9 @@ function Browser.draw(parent: any, c: any)
 			if drawnKeys[r.issue] then
 				ui.focus(drawnKeys[r.issue])
 				ui.scroll_into_view(drawnKeys[r.issue], "nearest")
+			end
+			if layout == "graph" then
+				ui.focus(`{mainKey}/glevel/wide/stage/draw`) -- the drawing, where it shows (narrow: the item above keeps focus)
 			end
 		end
 		local sheet = kit.el(body, "sheet", "section", { class = "rhp-sheet", tabindex = "-1", ["aria-label"] = `Issue {P.ref[si]}`, keys = { escape = "back" }, on = {
@@ -932,6 +962,9 @@ function Browser.draw(parent: any, c: any)
 					p.closed = "show"
 				end
 				u.sel = id
+				if layout == "graph" then
+					u.gpath = Graph.pathTo(view, id, rowsByIssue)
+				end
 				c.send(ui, `{mainKey}`, "issue", `{dir}\n{id}`)
 				c.render(ui)
 				if drawnKeys[id] then

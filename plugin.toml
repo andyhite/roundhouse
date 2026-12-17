@@ -41,13 +41,13 @@ icon = "repeat"
 palette = false
 ui = "project"
 
-# The `project` block's pane: its frame around its three destinations, the issue browser (Tree, List and Board, and its
-# View options), the Queue and Needs you, beside the one inspector (each instance with its own state; it shares the
+# The `project` block's pane: its frame around its three destinations, the issue browser (Tree, List, Board and Graph, and
+# its View options), the Queue and Needs you, beside the one inspector (each instance with its own state; it shares the
 # dashboard's issue sheet's labels, attachments and actions) and its decisions, its Discuss dialog, and their JSON encoder.
 [ui.project]
 entry = "tern/ui/project/main.luau"
-modules = ["tern/ui/project/browser.luau", "tern/ui/project/view.luau", "tern/ui/project/queue.luau", "tern/ui/project/requests.luau", "tern/ui/project/inspector.luau",
-	"tern/ui/project/decide.luau", "tern/ui/project/discuss.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/json.luau"]
+modules = ["tern/ui/project/browser.luau", "tern/ui/project/view.luau", "tern/ui/project/graph.luau", "tern/ui/project/queue.luau", "tern/ui/project/requests.luau",
+	"tern/ui/project/inspector.luau", "tern/ui/project/decide.luau", "tern/ui/project/discuss.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/json.luau"]
 
 # The window half mounts these (tern/window/surfaces.luau): the summary in Tern's sidebar panel, the same program as the
 # status bar's popover (an entry of its own so the sheet can place that mount), and the status bar's button.

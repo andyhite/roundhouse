@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { BOARD } from "../config/load.js";
 import { activityOf, causeOf, closureOf, liveActivity, STATUSES, TICKETS, ticketOf } from "../issues/status.js";
 import { ago } from "../runtime/time.js";
+import { graphOf } from "./graph.js";
 
 // A project's issues for roundhouse tower (each section's `issues`): open (kata list's open issues), closed (kata list's
 // closed ones, of which those closed in the last doneDays (board.doneDays) are kept) and queue (roundhouse next --queue's answer)
@@ -20,7 +21,8 @@ import { ago } from "../runtime/time.js";
 // { hold, returned } while either is set, else null), attention ({ state, message } while work.attention isn't ok, else
 // null: durable, whatever the status), owner, priority, labels, parent (its id or null), path (its ancestors' ids in the
 // tree, outermost first), children ({ open, closed } counts: closed counts every resolved child, shipped or not),
-// blockedBy (the open blockers' ids), updated (updated_at), created (created_at), closed ({ at, reason, label,
+// blockedBy (the open blockers' ids), prereqs (every blocked_by link, open or closed: { id, ref (its qualified id), closed }: the
+// Graph's, graph.js), updated (updated_at), created (created_at), closed ({ at, reason, label,
 // delivered }: closureOf's, for a closed issue, else null), queue (an open issue's place in the picks, 1 the next, else
 // null) and pick (the role that picks it, generator or evaluator, while queue is set) }, and held ({ at: its place in
 // --queue's notReady, why }) on an open issue the loop holds back.
@@ -42,6 +44,7 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, c
 			cause: cause.hold || cause.returned ? cause : null, attention: att && att !== "ok" ? { state: att, message: m["work.attention_msg"] ?? null } : null,
 			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, path, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
+			prereqs: (i.blocked_by ?? []).map((b) => ({ id: b.short_id, ref: b.qualified_id ?? `${b.project ?? projectOf(i) ?? ""}#${b.short_id}`, closed: b.status === "closed" })),
 			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, ...closureOf(i) },
 			queue: isOpen ? pos.get(i.short_id)?.at ?? null : null, ...(isOpen && pos.get(i.short_id)?.role ? { pick: pos.get(i.short_id).role } : {}),
 			...(aside.has(i) ? { context: true } : {}), ...(isOpen && held.has(i.short_id) ? { held: held.get(i.short_id) } : {}) });
@@ -107,7 +110,7 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // doneDays: how far back Done and the Issues tab's closed control reach (0: neither); hidden: how many open issues have a
 // work.status in no column. A card: { at (its row's place in rows), warn (attention's message, else its state, while it is
 // needs-human or stuck), blocked (`blocked by <ids>` while an open issue blocks it) }. An issue labelled acceptance is no card.
-// queue: queueOf's, the Project block's Queue.
+// queue: queueOf's, the Project block's Queue. graph: graphOf's (src/tower/graph.js), the Project block's Graph.
 const STATUS_TONE = { triage: "muted", ready: "info", building: "accent", review: "info", reviewing: "accent", rejected: "warning", approved: "success", blocked: "warning" };
 // How long ago t (an ISO time) was, in one unit: minutes under an hour, hours under two days, else days; "" for a
 // time that isn't one or lies after now.
@@ -207,7 +210,7 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null,
 		.map(({ i, at }) => ({ at, ...(["needs-human", "stuck"].includes(i.attention?.state) ? { warn: i.attention.message || i.attention.state } : {}),
 			...(i.blockedBy.length && i.state !== "closed" ? { blocked: `blocked by ${i.blockedBy.join(", ")}` } : {}) })) }));
 	return { ...(error ? { error } : {}), kata: list.find((i) => i.project)?.project ?? null, statuses: STATUSES, rows, orders, board: columns, doneDays: board.doneDays, hidden,
-		queue: queueOf(list, now, waits, started) };
+		queue: queueOf(list, now, waits, started), graph: graphOf(rows, list) };
 }
 
 // A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (tern/ui/dashboard/issues.luau,
@@ -217,8 +220,9 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null,
 // project the view's), its title its first TITLE_TEXT characters and each other text its first ISSUE_TEXT. A board column is
 // issueView's with count, how many cards it has before any cut. A project with
 // more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a row's parent
-// comes before it, so every kept row's parent is kept), more counting the rest: orders, the board's cards and the queue's
-// entries keep the kept rows (a held entry's why its first ISSUE_TEXT characters), each row's kids counts its kept children.
+// comes before it, so every kept row's parent is kept), more counting the rest: orders, the board's cards, the queue's
+// entries and the graph's levels, cards and edges keep the kept rows (a held entry's why its first ISSUE_TEXT characters, an
+// edge's pairs those between kept rows), each row's kids counts its kept children.
 export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024;
 const ISSUE_TEXT = 200, TITLE_TEXT = 400; // a title stays whole well past the 300 characters the Project browser is checked with
 export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
@@ -234,9 +238,17 @@ export function shellIssuesOf(view) {
 			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
 			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden,
 			queue: { next: view.queue.next.filter((x) => x.at <= n), flight: view.queue.flight.filter((x) => x.at <= n), held: view.queue.held.filter((x) => x.at <= n).map((x) => ({ ...x, why: cap(x.why) })) },
+			graph: keepGraph(view.graph, n),
 			more: all.length - n };
 	};
 	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);
 	while (n > 0 && Buffer.byteLength(JSON.stringify(out)) > ISSUE_BYTES) out = keep(n = Math.floor(n * 0.9));
 	return out;
+}
+
+// graph (graphOf's) with only what the first n rows draw: their levels, cards and edges, each edge's pairs between them.
+function keepGraph(graph, n) {
+	const ok = (k) => typeof k !== "number" || k <= n;
+	return { levels: graph.levels.filter((l) => l.at <= n).map((l) => ({ ...l, cards: l.cards.filter((c) => ok(c.at ?? c.ref)),
+		edges: l.edges.filter((e) => ok(e.from) && ok(e.to)).map((e) => ({ ...e, pairs: e.pairs.filter(([b, d]) => ok(b) && ok(d)) })) })) };
 }

@@ -168,7 +168,8 @@
 .rhp-browser[data-open="true"] .rhp-split {
 	grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
 }
-.rhp-browser[data-layout="board"][data-open="true"] .rhp-split {
+.rhp-browser[data-layout="board"][data-open="true"] .rhp-split,
+.rhp-browser[data-layout="graph"][data-open="true"] .rhp-split {
 	grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
 }
 .rhp-main {
@@ -582,7 +583,7 @@
 }
 .rhp-tiles {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: 8px;
 }
 .rhp-tile {
@@ -623,6 +624,9 @@
 }
 .rhp-tile[data-layout="board"] .rhp-art {
 	mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2036%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.6%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M3%204h7v16H3zM14%204h7v10h-7zM25%204h7v13h-7z%27%2F%3E%3C%2Fsvg%3E");
+}
+.rhp-tile[data-layout="graph"] .rhp-art {
+	mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2036%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.6%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M3%203h10v6H3zM23%203h10v6H23zM13%2015h10v6H13zM8%209v2c0%202%202%204%205%204M28%209v2c0%202-2%204-5%204%27%2F%3E%3C%2Fsvg%3E");
 }
 .rhp-fields {
 	display: flex;
@@ -1357,10 +1361,345 @@
 	font-weight: 500;
 }
 
+/* the Graph: a bar (Back, where, zoom, Inspect epic), the level's drawing on a stage its grid sizes, the legend */
+.rhp-browser[data-layout="graph"] .rhp-main {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding: 0 12px 8px;
+}
+.rhg-bar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 34px;
+	padding: 2px 0 6px;
+}
+.rhg-crumbs {
+	flex: 1 1 auto;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.rhg-crumb {
+	all: unset;
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	padding: 2px 4px;
+	border-radius: var(--r-chip, 6px);
+	font-size: 13px;
+	color: var(--t2, inherit);
+	cursor: pointer;
+}
+.rhg-crumb:hover {
+	background: var(--fill-2, rgba(128, 128, 128, 0.1));
+}
+.rhg-crumb:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhg-crumb[data-here] {
+	flex: 0 0 auto;
+	max-width: 60%;
+	font-weight: 600;
+	color: var(--t1, inherit);
+	cursor: default;
+}
+.rhg-crumb[data-here]:hover {
+	background: none;
+}
+.rhg-sep {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--t3, currentColor);
+}
+.rhg-zoom {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	font-size: 13px;
+	color: var(--t2, inherit);
+}
+.rhg-zb {
+	all: unset;
+	min-width: 22px;
+	padding: 2px 4px;
+	text-align: center;
+	border-radius: var(--r-chip, 6px);
+	cursor: pointer;
+}
+.rhg-zb:hover {
+	background: var(--fill-2, rgba(128, 128, 128, 0.1));
+}
+.rhg-zb:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhg-zb[disabled] {
+	color: var(--t4, currentColor);
+	cursor: default;
+}
+.rhg-pct {
+	min-width: 40px;
+	font-variant-numeric: tabular-nums;
+}
+.rhg-back,
+.rhg-inspect {
+	flex: none;
+}
+.rhg-level {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.rhg-wide {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	border-radius: var(--r-card, 10px);
+	background: var(--fill-1, rgba(128, 128, 128, 0.06));
+}
+.rhg-stage {
+	--z: 1;
+	position: relative;
+	box-sizing: content-box;
+	width: max-content;
+	margin: 0 auto;
+	padding: calc(24px * var(--z));
+}
+.rhg-stage[data-zoom="50"] {
+	--z: 0.5;
+}
+.rhg-stage[data-zoom="75"] {
+	--z: 0.75;
+}
+.rhg-stage[data-zoom="125"] {
+	--z: 1.25;
+}
+.rhg-stage[data-zoom="150"] {
+	--z: 1.5;
+}
+/* one spacer per grid column and row: the last of each a card wide or tall, the others a pitch */
+.rhg-cols {
+	display: flex;
+	height: 0;
+}
+.rhg-cols > i {
+	flex: none;
+	width: calc(256px * var(--z));
+}
+.rhg-cols > i:last-child {
+	width: calc(232px * var(--z));
+}
+.rhg-rows {
+	display: flex;
+	flex-direction: column;
+}
+.rhg-rows > i {
+	flex: none;
+	height: calc(148px * var(--z));
+}
+.rhg-rows > i:last-child {
+	height: calc(100px * var(--z));
+}
+.rhg-draw {
+	position: absolute;
+	inset: 0;
+	color: var(--t1, CanvasText);
+	cursor: default;
+}
+.rhg-draw[data-hit] {
+	cursor: pointer;
+}
+.rhg-draw:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 2px var(--accent-ring, var(--accent));
+	border-radius: var(--r-card, 10px);
+}
+.rhg-narrow {
+	display: none;
+}
+.rhg-legend {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	padding: 8px 2px 0;
+	font-size: 12px;
+	color: var(--t3, currentColor);
+}
+.rhg-key {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.rhg-mark {
+	flex: none;
+	width: 20px;
+	height: 0;
+	border-top: 1.5px solid currentColor;
+}
+[data-indirect] > .rhg-mark {
+	border-top-style: dashed;
+}
+.rhg-hint {
+	margin-left: auto;
+	text-align: right;
+}
+
 /* a narrow browser: the sheet in the issues' place, with Back; the Board's lanes as stacked groups of two-line rows */
 @container rhpb (width < 600px) {
+	/* the Graph narrow: no drawing, the same level stacked, each card with its Blocks and Blocked by */
+	.rhg-wide,
+	.rhg-zoom,
+	.rhg-hint {
+		display: none;
+	}
+	.rhg-bar {
+		flex-wrap: wrap;
+	}
+	.rhg-crumbs {
+		flex: 1 1 60%;
+	}
+	.rhg-legend {
+		display: none;
+	}
+	.rhp-browser[data-layout="graph"] .rhp-main {
+		overflow-y: auto;
+	}
+	.rhg-narrow {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.rhg-item {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 9px 12px 10px;
+		border-radius: var(--r-ctl, 8px);
+		border: 1px solid var(--l3, rgba(128, 128, 128, 0.3));
+		background: var(--bg-3, transparent);
+		color: var(--t1, inherit);
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.rhg-item:focus-visible {
+		outline: none;
+		box-shadow: 0 0 0 2px var(--accent);
+	}
+	.rhg-item[aria-selected="true"] {
+		box-shadow: 0 0 0 2px var(--accent);
+	}
+	.rhg-item[data-look="busy"] {
+		border-color: transparent;
+		background: var(--accent-fill, var(--accent));
+		color: #fff;
+	}
+	.rhg-item[data-look="needs"] {
+		border-color: transparent;
+		background: var(--warn-fill, var(--warn));
+		color: #fff;
+	}
+	.rhg-item[data-look="closed"] {
+		border-color: transparent;
+		background: var(--l2, rgba(128, 128, 128, 0.15));
+		color: var(--t2, inherit);
+	}
+	.rhg-item[data-ext] {
+		border: 1px dashed var(--t4, rgba(128, 128, 128, 0.5));
+	}
+	.rhg-item[data-dim] {
+		border-color: transparent;
+		background: var(--fill-1, transparent);
+		color: var(--t4, inherit);
+	}
+	.rhg-ext {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 11px;
+		opacity: 0.75;
+	}
+	.rhg-ext-ico,
+	.rhg-ico,
+	.rhg-sym {
+		flex: none;
+		width: 13px;
+		height: 13px;
+	}
+	.rhg-head {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		font-weight: 600;
+	}
+	.rhg-title {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.rhg-meta {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
+		font-size: 12px;
+	}
+	.rhg-chip {
+		padding: 0 4px;
+		border-radius: 3px;
+		background: #fff;
+		color: var(--warn-ink, var(--warn));
+	}
+	.rhg-time {
+		margin-left: auto;
+	}
+	.rhg-link {
+		all: unset;
+		align-self: flex-start;
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--accent-ink, var(--accent));
+		cursor: pointer;
+	}
+	.rhg-item[data-look="busy"] .rhg-link,
+	.rhg-item[data-look="needs"] .rhg-link {
+		color: inherit;
+	}
+	.rhg-item[data-look="busy"] .rhp-pill,
+	.rhg-item[data-look="needs"] .rhp-pill {
+		color: inherit;
+		background: rgba(255, 255, 255, 0.22);
+	}
+	.rhg-rel {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		padding-top: 2px;
+		font-size: 11px;
+		opacity: 0.8;
+	}
+	.rhg-rel > span {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 	.rhp-browser[data-open="true"] .rhp-split,
 	.rhp-browser[data-layout="board"][data-open="true"] .rhp-split,
+	.rhp-browser[data-layout="graph"][data-open="true"] .rhp-split,
 	.rhp-browser[data-split="true"] .rhp-split {
 		grid-template-columns: minmax(0, 1fr);
 	}

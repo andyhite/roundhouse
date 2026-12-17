@@ -11,6 +11,8 @@ import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { BOARD } from "../../src/config/load.js";
+import { issueTree, issueView } from "../../src/tower/issues.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -648,12 +650,14 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 // epics, one with a nested parent, an issue that needs you, urgent ones, a 300-character title, closed issues (Done and
 // Won't fix), a running loop. In a Project pane beside a terminal, at a wide and a narrow window (about 900 and 430 px of
 // pane), light then dark, it draws a shot each of: the Tree, the View dialog, List grouped by ticket status, the Tree with
-// two-line titles and priority bars, the Board, the Board with a card's sheet, the Tree with an issue's sheet and its
+// two-line titles and priority bars, the Board, the Board with a card's sheet, the Graph (its top level, a card inspected,
+// Window restoration opened by a double-click, then Session layout inside it: wide the native drawing, a card clicked
+// where the tower's layout places it; narrow the stacked list, opened by its Open), the Tree with an issue's sheet and its
 // Discuss dialog with no conversation to send to (`browser-<theme>-<width>-<state>.png`), with no button outside the pane
 // at its sides; then Open Dojo from the terminal (a new tab: omp beside a Project pane, `browser-dojo-new`) and that
 // pane's Discuss naming it (`browser-discuss-agent`), nothing sent; then a search that finds nothing (with Clear search)
 // and, its issues gone, a project with none (without), a shot each.
-test("the Project browser draws its Tree, View dialog, List, two-line rows with bars, and its Board with and without a sheet, wide and narrow, light and dark, no button outside its pane", async () => {
+test("the Project browser draws its Tree, View dialog, List, two-line rows with bars, its Board with and without a sheet, and its Graph, wide and narrow, light and dark, no button outside its pane", async () => {
 	install();
 	const a = await project("ballast");
 	owner(a, 3);
@@ -685,7 +689,9 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		kid("w142", "d4", "Send recovery email", "ready", { blocked_by: [ref("a7ks"), ref("b2")] }),
 		kid("w142", "e5", "Test the complete recovery flow", "ready", { blocked_by: [ref("c3"), ref("d4")] }),
 		issue("win", "Window restoration", null, { priority: 1, child_counts: { open: 5, total: 7 }, metadata: {} }),
-		kid("win", "n601", "Restore windows after a crash without reopening the last active window twice", null, { priority: 0,
+		// links across the epics for the Graph: n601 after a done issue, vs (Release preparation's) after p08c, Release
+		// preparation itself after Check launch performance
+		kid("win", "n601", "Restore windows after a crash without reopening the last active window twice", null, { priority: 0, blocked_by: [{ ...ref("d1"), status: "closed" }],
 			body: "Reopen each project window exactly once. Restore its document, the selected tab and the position of each split.",
 			metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": "retry_limit", "work.branch": "n601" },
 			comments: [
@@ -697,20 +703,33 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		kid("n601", "ac2", "Open the last active window exactly once.", null, { labels: ["acceptance"], created_at: ago(200), metadata: {} }),
 		kid("n601", "ac3", "Preserve the selected document.", null, { labels: ["acceptance"], status: "closed", closed_reason: "done", created_at: ago(200), metadata: {} }),
 		kid("win", "lay", "Session layout", null, { priority: 0, child_counts: { open: 2, total: 2 }, metadata: {} }),
-		kid("lay", "y7hp", "Preserve split positions", "reviewing", { owner: "evaluator" }),
+		kid("lay", "y7hp", "Preserve split positions", "reviewing", { owner: "evaluator", blocked_by: [{ ...ref("d1"), status: "closed" }] }),
 		kid("lay", "qjvn", "Restore the selected tab", null, { owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" } }),
 		kid("win", "p08c", "Recover unsaved documents when a display disconnects during restoration", "ready", { blocked_by: [ref("n601"), ref("y7hp"), ref("qjvn")] }),
 		kid("win", "r9", long, "ready", { priority: 3 }),
 		shut("win", "d1", "Reopen each window exactly once", "done"),
 		shut("win", "d2", "Restore windows from the previous version", "wontfix"),
-		issue("rel", "Release preparation", null, { priority: 0, child_counts: { open: 3, total: 3 }, metadata: {} }),
+		issue("rel", "Release preparation", null, { priority: 0, child_counts: { open: 3, total: 3 }, metadata: {}, blocked_by: [ref("k10")] }),
 		kid("rel", "hb", "Publish Homebrew formula", "building", { owner: "generator" }),
-		kid("rel", "vs", "Verify release signatures", "ready", { priority: 0 }),
+		kid("rel", "vs", "Verify release signatures", "ready", { priority: 0, blocked_by: [ref("p08c")] }),
 		kid("rel", "rn", "Update release notes", null, { metadata: { "work.status": "rejected", "work.status_reason": "review" } }),
 		issue("k9", "Refresh the troubleshooting guide", "triage", { priority: 3 }),
 		issue("k10", "Check launch performance", "triage"),
 	];
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+	// where the tower lays out each level's cards (src/tower/graph.js, deterministic on the same issues): a wide click
+	// lands on a card by its place in the drawing
+	const g = issueView(a.dir, issueTree(list.filter((i) => i.status !== "closed"), list.filter((i) => i.status === "closed"), { ready: [], notReady: [] }, Date.now(), BOARD.doneDays),
+		null, () => null, BOARD, Date.now());
+	const levelOf = (id) => g.graph.levels.find((l) => (id ? g.rows[l.at - 1]?.issue === id : l.at === 0));
+	const cardAt = (level, id) => {
+		const d = under(".rhg-draw")[0], c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
+		if (!d || !c) throw new Error(`no ${id} drawn at ${level || "the top"}`);
+		return [String(d.rect[0] + 24 + c.x * 256 + 60), String(d.rect[1] + 24 + c.y * 148 + 20)];
+	};
+	const crumbs = () => under(".rhg-crumb").map((n) => n.text).join(" > ");
+	const item = (title) => { const t = under(".rhg-item .rhg-title").find((n) => n.text === title); return t && under(".rhg-item").find((n) => inside(t.rect, n.rect)); };
+	const openOf = (title) => { const it = item(title); return under(".rhg-item .rhg-link").find((n) => it && inside(n.rect, it.rect)); };
 	setProjects(a.dir);
 	ctl("plugins", "fixtures");
 	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
@@ -805,6 +824,41 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			// narrow, the sheet takes the lanes' place under Back, as the Tree's does
 			if (width === "narrow" && (under(".rhp-lane").length || under(".rhp-tools").length || !under(".rhp-back").length)) seen.push(`${name("board-inspect")}: lanes or toolbar beside a narrow sheet, or no Back`);
 			shot(name("board-inspect"));
+			await closeSheet();
+			// the Graph: its top level, a card inspected, then Window restoration and Session layout opened
+			await apply(`the Graph at the ${width} width`, () => tile("graph"), () => under(width === "wide" ? ".rhg-draw" : ".rhg-item").length > 0 && crumbs() === "ballast");
+			settle();
+			whole(name("graph"));
+			shot(name("graph"));
+			if (width === "wide") {
+				await clickUntil(() => ctl("click", ...cardAt(null, "win")), `Window restoration inspected in the Graph at the ${width} width`,
+					() => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Window restoration")), 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-inspect"));
+				shot(name("graph-inspect"));
+				await clickUntil(() => ctl("dblclick", ...cardAt(null, "win")), `Window restoration opened at the ${width} width`, () => crumbs() === "ballast > Window restoration", 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-epic"));
+				shot(name("graph-epic"));
+				await clickUntil(() => ctl("dblclick", ...cardAt("win", "lay")), `Session layout opened at the ${width} width`, () => crumbs().endsWith("Session layout"), 10_000, { why: pwhy });
+			} else {
+				await clickUntil(() => press(item("Window restoration"), "Window restoration's card"), `Window restoration inspected in the Graph at the ${width} width`,
+					() => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Window restoration")), 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-inspect"));
+				shot(name("graph-inspect"));
+				await clickUntil(() => press(under(".rhp-back")[0], "Back"), "Back to the Graph", () => under(".rhg-item").length > 0, 10_000, { why: pwhy });
+				await clickUntil(() => press(openOf("Window restoration"), "Window restoration's Open"), `Window restoration opened at the ${width} width`, () => crumbs() === "ballast > Window restoration", 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-epic"));
+				shot(name("graph-epic"));
+				await clickUntil(() => press(openOf("Session layout"), "Session layout's Open"), `Session layout opened at the ${width} width`, () => crumbs().endsWith("Session layout"), 10_000, { why: pwhy });
+			}
+			settle();
+			if (!under(width === "wide" ? ".rhg-draw" : ".rhg-item").length) seen.push(`${name("graph-nested")}: Session layout's level not drawn`);
+			whole(name("graph-nested"));
+			shot(name("graph-nested"));
+			await clickUntil(() => press(under(".rhg-crumb")[0], "the breadcrumb's top"), "the Graph's top again", () => crumbs() === "ballast", 10_000, { why: pwhy });
 			await closeSheet();
 			await apply(`the tree again at the ${width} width`, () => tile("tree"), () => under(".rhp-section").length > 0);
 			await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("WEB-142"))), `an epic's sheet at the ${width} width`,

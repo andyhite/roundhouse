@@ -5,7 +5,7 @@
 -- close during a read and a reload; the events the host refuses (another mount, another project, a replaced model) and
 -- why; a project no longer listed. The browser: the Tree (parents and their counts, folds apart from selection, closed
 -- issues behind a row, acceptance criteria left out, no ids or P-labels drawn but each in the row's name, the search
--- keeping ancestors, no match vs no issues), the View dialog (tiles without Graph, per-layout grouping, Cancel changes
+-- keeping ancestors, no match vs no issues), the View dialog (tiles with Graph, per-layout grouping, Cancel changes
 -- nothing, Apply changes this pane alone, its preview), List, two-line titles and bars, the Board (lanes, cards, keys,
 -- the sheet beside a card) and what a refresh, a layout change and Back keep. The `loops` block, when open, keeps its own
 -- selection. FIXTURES `proj*` are real towerView answers (test/tern/ui/project/project.fixtures.js). Every name starts
@@ -362,7 +362,7 @@ case("the search keeps a descendant's ancestors, matches qualified ids, and no m
 	eq(m.node(MAIN .. "/empty/clear"), nil, "nothing to clear")
 end)
 
-case("View: illustrated tiles without Graph, a live preview, per-layout grouping; Cancel changes nothing and Apply changes this pane alone", function(w)
+case("View: illustrated tiles with Graph, a live preview, per-layout grouping; Cancel changes nothing and Apply changes this pane alone", function(w)
 	scene(w, nil, "proj-rich")
 	local a, b = project(w, 11, KITE).mount, project(w, 12, KITE).mount
 	viewWith(a, nil, nil, false)
@@ -374,7 +374,7 @@ case("View: illustrated tiles without Graph, a live preview, per-layout grouping
 	for _, n in a.node(VIEW .. "/layouts").children do
 		table.insert(tiles, `{string.match(n.key, "[^/]+$")}={n.attrs["aria-checked"]}`)
 	end
-	same(tiles, { "tree=true", "list=false", "board=false" }, "Tree, List, Board: no Graph before it works")
+	same(tiles, { "tree=true", "list=false", "board=false", "graph=false" }, "Tree, List, Board and Graph")
 	has(textOf(a, VIEW .. "/preview"), "Window restoration", "the preview draws a parent of this project")
 	has(textOf(a, VIEW .. "/preview"), "Question", "and what needs you, first")
 	eq(a.node(VIEW .. "/org/group/pick/v").text, "Epic", "Tree groups by Epic")

@@ -1,17 +1,18 @@
 --!strict
 -- The Project browser's View options (browser.luau): what each option can be, a pane's preferences checked when they come
 -- back from a reload, and the View dialog that edits a draft of them. The dialog sits over the block, inside it (a veil
--- the block's size, so it never spills onto a neighbouring pane, however narrow): three
--- illustrated layout tiles (Tree, List, Board; Graph is R7's and isn't offered), Organization (Group by, Sort by, Closed
+-- the block's size, so it never spills onto a neighbouring pane, however narrow): four
+-- illustrated layout tiles (Tree, List, Board, Graph), Organization (Group by, Sort by, Closed
 -- issues: Group by offers None only for List, and each layout remembers its own grouping), Issue rows (Density and Titles
 -- as segmented pairs, Priority, Status; Board draws no Status choice: its cards always say theirs), a live preview the
--- caller draws from the draft, a note, then Cancel and Apply. It changes nothing itself: Cancel (or Escape) drops the
--- draft, Apply hands it to the caller, which keeps it for this pane alone.
+-- caller draws from the draft, a note, then Cancel and Apply. Graph has none of those fields or the preview: it groups,
+-- sorts and lays out nothing a field could change (graph.luau), so only its note shows. It changes nothing itself:
+-- Cancel (or Escape) drops the draft, Apply hands it to the caller, which keeps it for this pane alone.
 local kit = tern.kit
 
 local View = {}
 
-View.LAYOUTS = { { id = "tree", label = "Tree" }, { id = "list", label = "List" }, { id = "board", label = "Board" } }
+View.LAYOUTS = { { id = "tree", label = "Tree" }, { id = "list", label = "List" }, { id = "board", label = "Board" }, { id = "graph", label = "Graph" } }
 View.GROUPS = {
 	{ id = "epic", label = "Epic" },
 	{ id = "status", label = "Ticket status" },
@@ -132,36 +133,39 @@ function View.draw(parent: any, d: any, c: any): any
 		kit.el(t, "art", "span", { class = "rhp-art", ["aria-hidden"] = "true" })
 		kit.el(t, "label", "span", { text = l.label })
 	end
-	local org = kit.el(box, "org", "section", { class = "rhp-fields", ["aria-label"] = "Organization" })
-	kit.el(org, "head", "h3", { class = "rhp-fields-head", text = "Organization" })
-	field(org, "group", "Group by", View.groupsFor(d.layout), d.groups[d.layout], function(ui: PaneUI, id: string)
-		d.groups[d.layout] = id
-		c.render(ui)
-	end)
-	field(org, "sort", "Sort by", View.SORTS, d.sort, function(ui: PaneUI, id: string)
-		set("sort", id)(ui)
-	end)
-	field(org, "closed", "Closed issues", View.CLOSED, d.closed, function(ui: PaneUI, id: string)
-		set("closed", id)(ui)
-	end)
-	local rows = kit.el(box, "rows", "section", { class = "rhp-fields", ["aria-label"] = "Issue rows" })
-	kit.el(rows, "head", "h3", { class = "rhp-fields-head", text = "Issue rows" })
-	segment(rows, "density", "Density", View.DENSITY, d.density, function(ui: PaneUI, id: string)
-		set("density", id)(ui)
-	end)
-	segment(rows, "titles", "Titles", View.TITLES, d.titles, function(ui: PaneUI, id: string)
-		set("titles", id)(ui)
-	end)
-	field(rows, "priority", "Priority", View.PRIORITY, d.priority, function(ui: PaneUI, id: string)
-		set("priority", id)(ui)
-	end)
-	if d.layout ~= "board" then
-		field(rows, "status", "Status", View.STATUS, d.status, function(ui: PaneUI, id: string)
-			set("status", id)(ui)
+	if d.layout ~= "graph" then
+		local org = kit.el(box, "org", "section", { class = "rhp-fields", ["aria-label"] = "Organization" })
+		kit.el(org, "head", "h3", { class = "rhp-fields-head", text = "Organization" })
+		field(org, "group", "Group by", View.groupsFor(d.layout), d.groups[d.layout], function(ui: PaneUI, id: string)
+			d.groups[d.layout] = id
+			c.render(ui)
 		end)
+		field(org, "sort", "Sort by", View.SORTS, d.sort, function(ui: PaneUI, id: string)
+			set("sort", id)(ui)
+		end)
+		field(org, "closed", "Closed issues", View.CLOSED, d.closed, function(ui: PaneUI, id: string)
+			set("closed", id)(ui)
+		end)
+		local rows = kit.el(box, "rows", "section", { class = "rhp-fields", ["aria-label"] = "Issue rows" })
+		kit.el(rows, "head", "h3", { class = "rhp-fields-head", text = "Issue rows" })
+		segment(rows, "density", "Density", View.DENSITY, d.density, function(ui: PaneUI, id: string)
+			set("density", id)(ui)
+		end)
+		segment(rows, "titles", "Titles", View.TITLES, d.titles, function(ui: PaneUI, id: string)
+			set("titles", id)(ui)
+		end)
+		field(rows, "priority", "Priority", View.PRIORITY, d.priority, function(ui: PaneUI, id: string)
+			set("priority", id)(ui)
+		end)
+		if d.layout ~= "board" then
+			field(rows, "status", "Status", View.STATUS, d.status, function(ui: PaneUI, id: string)
+				set("status", id)(ui)
+			end)
+		end
+		c.preview(kit.el(box, "preview", "div", { class = "rhp-preview", role = "group", ["aria-label"] = "Preview" }), d)
 	end
-	c.preview(kit.el(box, "preview", "div", { class = "rhp-preview", role = "group", ["aria-label"] = "Preview" }), d)
-	kit.el(box, "note", "p", { class = "rhp-note", text = if d.layout == "board" then "Columns stack into sections in narrow panes."
+	kit.el(box, "note", "p", { class = "rhp-note", text = if d.layout == "graph" then "Arrows run from prerequisite to dependent: solid between the two issues, dashed through a child. Narrow panes list what each issue blocks and is blocked by."
+		elseif d.layout == "board" then "Columns stack into sections in narrow panes."
 		elseif d.status == "adaptive" then "Narrow lists keep text labels only for items that need you."
 		else "Hover any issue for its full title, ID, priority and status." })
 	local actions = kit.el(box, "actions", "div", { class = "rhp-actions" })
