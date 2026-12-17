@@ -32,9 +32,10 @@
 --     automation is window-only).
 --   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (tern/host/lens.luau); hands the dashboard
 --     block the issue, as Find… does, and it opens the Project block of the project <dir> is in on that issue.
---   - roundhouse://project/<dir>[/issue/<id> | /need/<row id>] (each part percent-encoded): the host's opens (a click on a
---     project, an issue or a Needs you row): a Project block beside the requesting pane (Block.toProject), on that issue or
---     request when named. The host asks for one only when none shows that project already: it hands that one the go itself.
+--   - roundhouse://project/<dir>[/issue/<id> | /need/<row id> | /settings/_] (each part percent-encoded): the host's opens (a
+--     click on a project, an issue or a Needs you row, or Project settings' More settings): a Project block beside the
+--     requesting pane (Block.toProject), on that issue, request or its settings view when named. The host asks for one only
+--     when none shows that project already: it hands that one the go itself.
 --   - roundhouse://dojo/<dir> and roundhouse://discuss/<id>: a Project block's Open Dojo and Discuss Send (dojo.luau).
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
@@ -474,7 +475,7 @@ tern.route.link(function(req, cx)
 		project = string.match(req.url, "^roundhouse://project/([^/]+)$")
 	end
 	if project then
-		Block.toProject(cx, Block.unescape(project), req.pane, if kind == "issue" or kind == "need" then kind else nil, if what then Block.unescape(what) else nil, true)
+		Block.toProject(cx, Block.unescape(project), req.pane, if kind == "issue" or kind == "need" or kind == "settings" then kind else nil, if what then Block.unescape(what) else nil, true)
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

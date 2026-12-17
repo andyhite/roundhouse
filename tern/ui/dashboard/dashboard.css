@@ -1592,3 +1592,164 @@ button.rhb-event:focus-visible {
   width: 100%;
   box-sizing: border-box;
 }
+
+/* ── the settings page both surfaces draw (tern/ui/shared/settings.luau): its categories a rail at the left while the page is
+   wide and a select above the rows when it's narrow, by the page's own width (a container query), never the screen's. While
+   the filter holds text every category's matches show, so the rail and the select are not drawn. Tokens only. ── */
+.plugin-mount[data-plugin="roundhouse"][data-ui="dashboard"],
+.plugin-mount[data-plugin="roundhouse"][data-ui="project"] {
+.rhf-set {
+	container: rhset / inline-size;
+	max-width: 960px;
+}
+.rhf-ico {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--sf-c-muted, currentColor);
+}
+.rhf-set-body {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	min-width: 0;
+}
+.rhf-set-main {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.rhf-cats {
+	display: none;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.rhf-cat {
+	padding: 4px 10px;
+	font: inherit;
+	font-size: 13px;
+	text-align: left;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.rhf-cat:hover {
+	background: color-mix(in srgb, var(--fg, currentColor) 8%, transparent);
+}
+.rhf-cat:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.rhf-cat[aria-current="true"] {
+	font-weight: 600;
+	background: color-mix(in srgb, var(--accent, currentColor) 14%, transparent);
+}
+.rhf-cat-select {
+	width: 100%;
+	max-width: 100%;
+	justify-content: space-between;
+}
+.rhf-set {
+	gap: 6px;
+}
+.rhf-set .rhf-head {
+	gap: 8px;
+	flex-wrap: nowrap;
+}
+.rhf-set .rhf-scope {
+	margin: 0;
+}
+/* the lead: the restart notice in the warning tone, Applying's button inline at its end */
+.rhf-lead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	color: var(--sf-c-warning, currentColor);
+	font-size: 12px;
+}
+/* a row's action is an ordinary button, never the control column's full width */
+.rhf-control > .rhd-button,
+.rhf-control > .rhd-actions,
+.rhf-row > .rhd-button {
+	align-self: flex-start;
+}
+.rhf-set-main {
+	container: rhsm / inline-size;
+}
+@container rhset (width >= 560px) {
+	.rhf-set-body:not([data-filtering]) {
+		grid-template-columns: 180px minmax(0, 1fr);
+		align-items: start;
+	}
+	.rhf-cats {
+		display: flex;
+	}
+	.rhf-cat-select {
+		display: none;
+	}
+}
+/* wide rows: the name, its ? and Set here, and the fallback line at the left; the control, with Save and Revert under it
+   and Reset beside, at the right */
+@container rhsm (width >= 620px) {
+	.rhf-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(220px, 340px);
+		align-items: start;
+		column-gap: 20px;
+	}
+	.rhf-row > .rhf-row-head,
+	.rhf-row > .rhd-what {
+		grid-column: 1;
+	}
+	.rhf-row > .rhf-control {
+		grid-column: 2;
+		grid-row: 1 / span 3;
+	}
+	.rhf-row > .rhd-button {
+		grid-column: 2;
+	}
+	.rhf-row > .rhd-fail {
+		grid-column: 1 / -1;
+	}
+}
+}
+
+/* ── the Project settings dialog (main.luau's, its body forms.luau's editBody): each field a label beside its input, the hint
+   and the error under the input, the More settings link and the slot stepper in the same column. Tokens only. ── */
+.plugin-mount[data-plugin="roundhouse"][data-ui="dashboard"] {
+	.rhb-edit {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.rhb-edit .rhf-field {
+		display: grid;
+		grid-template-columns: 9em minmax(0, 1fr);
+		align-items: center;
+		gap: 3px 12px;
+	}
+	.rhb-edit .rhf-field > .rhd-what,
+	.rhb-edit .rhf-field > .rhd-fail {
+		grid-column: 2;
+	}
+	.rhb-edit .rhb-field-label {
+		font-size: 12px;
+		font-weight: 600;
+		color: inherit;
+		width: 9em;
+		margin-right: 12px;
+	}
+	.rhb-edit .rhd-stepper {
+		justify-content: flex-start;
+	}
+	.rhb-edit .rhb-link {
+		align-self: flex-start;
+		margin: 0;
+		padding-left: 0;
+	}
+}

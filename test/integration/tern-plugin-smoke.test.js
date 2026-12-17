@@ -106,10 +106,11 @@ test("tern plugin install of the package loads roundhouse ready, with its blocks
 // A fresh open (no kept navigation, nothing saved): Roundhouse: Open overview opens the block in a tab of its own; its
 // pane mounts the native dashboard, with no grants in the temp config, and draws the project table: alpha running two
 // sessions (one three levels deep), alpha-2 (a similar name) stopped with ready issues, beta stopped and idle. At an
-// ordinary, an ~830 px and a narrow width it draws the table (and in the dark theme at the ordinary and narrow ones), a
-// session's details, alpha's Manage menu, its Stop dialog (Drain or Stop now), All loops' menu, alpha-2's Start dialog and
-// its settings page, Add project and Settings, a shot each, with no button outside the dashboard and no row's parts
-// past its edge; every fault of every page is named once at the end. It stays open (tests 3 and 4 go on from it).
+// ordinary, an ~830 px and a narrow width it draws the table, a session's details, alpha's Manage menu, its Stop dialog
+// (Drain or Stop now), All loops' menu, alpha-2's Start dialog and its Project settings dialog, Add project and Roundhouse
+// settings (the user config's keys only), and in the dark theme the table, Project settings and Roundhouse settings, a shot
+// each, with no button outside the dashboard and no row's parts past its edge; every fault of every page is named once at
+// the end. It stays open (tests 3 and 4 go on from it).
 test("the block's pane mounts the native dashboard on a fresh open and draws each page and dialog at an ordinary, an intermediate and a narrow width, no button outside it", async () => {
 	alpha = await world("alpha");
 	const twin = await project("alpha-2");
@@ -175,21 +176,25 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		overflow(at("start"), seen);
 		shot(`dashboard-${width}-start`);
 		await escape("Escape closed Start");
-		// alpha-2's Project settings (its menu's second row)
+		// alpha-2's Project settings (its menu's Project settings…): the dialog with its name, checkout and regular slots
 		await clickUntil(() => press(nodes(".rhb-more")[0], "alpha-2's menu"), "alpha-2's menu", () => nodes(".rhb-more[aria-expanded='true']").length === 1, 10_000, { why });
-		await clickUntil(() => press(menuItem("Project settings…"), "the menu's Project settings…"), `alpha-2's settings at the ${width} width`, () => nodes(".rhb-page .rhd-actions[role='toolbar']").length === 1, 10_000, { why });
+		await clickUntil(() => press(menuItem("Project settings…"), "the menu's Project settings…"), `alpha-2's Project settings at the ${width} width`,
+			() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
 		settle();
+		if (!nodes(".rhb-dialog [aria-label='Display name']").length || !nodes(".rhb-dialog button").some((b) => (b.text ?? "").startsWith("More settings"))) seen.push(`${width}: Project settings lacks its name field or More settings`);
 		overflow(at("project settings"), seen);
 		shot(`dashboard-${width}-project-settings`);
-		await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
+		await escape("Escape closed Project settings");
 		// Add project and Settings: the head's buttons
 		await clickUntil("[data-ui='dashboard'] .rhb-head-actions .rhd-button[data-variant='primary']", `Add project at the ${width} width`, () => nodes("[aria-label='Add project']").length > 0 && where().includes("Add project"), 10_000, { why });
 		await until("its choices in", () => nodes(".sf-select-v").length === 1 && !nodes(".sf-select-v")[0].text.startsWith("Looking"), 30_000, { why });
 		settle();
 		overflow(at("add project"), seen);
 		shot(`dashboard-${width}-add`);
-		await clickUntil("[data-ui='dashboard'] .rhb-icon-button", `Settings at the ${width} width`, () => nodes(".rhf-row").length > 10, 30_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhb-icon-button", `Settings at the ${width} width`, () => nodes(".rhf-row").length > 3 && nodes(".rhf-section").length > 0, 30_000, { why });
 		settle();
+		// Roundhouse settings: the user config's keys only, no project page and no project-only key
+		if (nodes("[aria-label='Settings for']").length || nodes(".rhf-row[aria-label='Check command']").length || nodes(".rhf-row[aria-label='Allowed servers']").length) seen.push(`${width}: Roundhouse settings shows a project's page or key`);
 		overflow(at("settings"), seen);
 		shot(`dashboard-${width}-settings`);
 		await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
@@ -202,6 +207,18 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 			ctl("wait", "400");
 			overflow(`${width} dark table`, seen);
 			shot(`dashboard-${width}-dark`);
+			await clickUntil(() => press(nodes(".rhb-more")[0], "alpha-2's menu"), "alpha-2's menu", () => nodes(".rhb-more[aria-expanded='true']").length === 1, 10_000, { why });
+			await clickUntil(() => press(menuItem("Project settings…"), "the menu's Project settings…"), `Project settings dark at the ${width} width`,
+				() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
+			settle();
+			overflow(`${width} dark project settings`, seen);
+			shot(`dashboard-${width}-dark-project-settings`);
+			await escape("Escape closed Project settings");
+			await clickUntil("[data-ui='dashboard'] .rhb-icon-button", `Settings dark at the ${width} width`, () => nodes(".rhf-row").length > 3 && nodes(".rhf-section").length > 0, 30_000, { why });
+			settle();
+			overflow(`${width} dark settings`, seen);
+			shot(`dashboard-${width}-dark-settings`);
+			await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
 		}
 		ctl("prefs", "close");
 		ctl("resize", ...DASH.ordinary);
@@ -577,7 +594,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		await clickUntil("[data-ui='dashboard'] .rhb-dialog .rhb-actions .rhd-button", "Cancel closed it", () => nodes(".rhb-dialog").length === 0, 10_000);
 		expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // nothing stopped
 		command("settings");
-		await until(`Settings at the ${width} width`, () => where().includes("Settings"), 10_000, { why });
+		await until(`Settings at the ${width} width`, () => where().includes("Roundhouse settings"), 10_000, { why });
 		command("add");
 		await until(`Add project at the ${width} width`, () => where().includes("Add project") && nodes("[aria-label='Add project']").length > 0, 10_000, { why });
 		// Find…: a project row shows it on the table
@@ -962,6 +979,16 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			await closeSheet();
 			whole(name("tree"));
 			shot(name("tree"));
+			// the pane's Project settings (its head's cog): the categories at the left when wide, a select when narrow;
+			// Back returns to the tree
+			await clickUntil(() => press(under(".rhp-head [aria-label='Project settings']")[0], "the cog"), `Project settings at the ${width} width`,
+				() => under(".rhf-row").length > 5, 30_000, { why: pwhy });
+			settle();
+			whole(name("settings"));
+			if ((under(".rhf-cats").length > 0) !== (width === "wide")) seen.push(`${name("settings")}: the category rail ${width === "wide" ? "missing" : "shown"} at this width`);
+			if (under(".rhf-row[aria-label='Name']").length) seen.push(`${name("settings")}: a Name row (display name is the Dashboard's)`);
+			shot(name("settings"));
+			await clickUntil(() => press(under(".rhp-settings .rhd-button").find((n) => n.text === "Back"), "Back"), `back to the tree at the ${width} width`, () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
 			// the View dialog over the tree, then List (its own grouping: ticket status)
 			await openView();
 			whole(name("view"));

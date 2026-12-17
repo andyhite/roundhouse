@@ -13,13 +13,15 @@
 --   dashboard shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
 -- - proj: project management (projects.luau): op candidates (Add project's choices), add (path, label: `project
 --   add`, then the kv list), setup (dir, check, project: `project setup`, its outcome in the block's setups; init's
---   refusal of the name names its field), setup-done (dir: its outcome dismissed), remove (dir), sync (dir: Sync now)
---   and move (dir, by -1 or 1: one place up or down the list);
--- - pref: the Settings page (settings.luau): op read (page: "global" or a listed dir: `roundhouse config view` of
---   it, kept here with its rows' argv), set (id, value: the row's own write, its `swaps` choice, a choice's Not set its
---   unset, the Name row a rename), reset (id: its unset, or the folder's name again) and act (id, drafts: an action row,
---   its `needs` filled from drafts: restart, restart-all, route-on, route-off, task-add, task-remove, task-run). A write
---   runs in its page's repo (Global's in HOME), then the page is read again; a refusal is the row's warning.
+--   refusal of the name names its field), setup-done (dir: its outcome dismissed), remove (dir), sync (dir: Sync now),
+--   move (dir, by -1 or 1: one place up or down the list) and edit (dir, and the ones of name, path, slots that
+--   changed: the Project settings dialog's one save, projects.luau's edit);
+-- - pref: the Global settings page (settings.luau's Prefs, the one holder this file keeps; a Project block keeps its own, and
+--   hands its requests to Shell.prefAction too): op read (page: "global": `roundhouse config view` of it, kept here with its
+--   rows' argv), set (id, value: the row's own write, its `swaps` choice, a choice's Not set its unset), reset (id: its unset)
+--   and act (id, drafts: an action row, its `needs` filled from drafts: restart-all, route-on, route-off, task-add,
+--   task-remove, task-run). A write runs in its page's repo (Global's in HOME), then the page is read again; a refusal is
+--   the row's warning.
 -- - need: the Needs you inbox's answers, run by selection.luau's own send, decide and agent on the inbox state below (its
 --   drafts, sends, failures and the rows a sent answer hides, apart from every block's): op reply (id, text: `roundhouse
 --   reply`, or a waiting agent's `roundhouse answer` with ask, the question it was typed on), approve (id, digest: the
@@ -33,7 +35,8 @@
 -- project's choices: { busy, items: [{ path, name, group, detail }], error }), added (the last add: { busy, path, dir,
 -- name, warning, kata, already, error }), setups ({ [dir]: Set up's run: { busy } or { wrote, notes, warnings, next,
 -- error, field } }), syncing ({ [dir]: true }), syncFailed ({ [dir]: why }), ops ({ ["remove <dir>" | "move <dir>"]: {
--- error } }), settings (the page read: { page, busy, error, lead, disabled, sections: [{ id, title, rows: [{ id, label,
+-- error } }), edits ({ [dir]: the Project settings dialog's last save: { seq, busy } or { seq, error, field } or { seq, done,
+-- dir (where the project is listed now) }), names ({ [dir]: the display name its entry sets, none without one }), settings (the page read: { page, busy, error, lead, disabled, sections: [{ id, title, rows: [{ id, label,
 -- hint, changed, defaultLabel, control, disabled, draft, needs, confirm, task, reset, warning, saving, running }] }] }:
 -- no argv, which stays here) and needs ({ [row id]: { busy } while its answer runs, { sent } once it went until a poll
 -- started after it answers, { error } when it failed }), every list and text bounded.
@@ -47,13 +50,13 @@ local Config = require("./settings")
 local Shell: any = {}
 local blocks = Base.blocks
 
-local LIST, TEXT, LINE, VALUE = 20, 120, 400, 4096
+local LIST, TEXT, LINE = 20, 120, 400
 local preview: any = nil -- the shell's launch preview: { dir, slots, key, seq, busy, plan, error }
 local adding: any = nil -- Add project's choices: { busy, items, error }
 local added: any = nil -- the last add: { busy, path, dir, name, warning, kata, already, error }
 local ops: { [string]: any } = {} -- "remove <dir>", "move <dir>": { error }
--- The Settings page read: { page, seq, busy, error, lead, disabled, sections (config view's, argv kept), warn, saving, runs }
-local prefs: any = nil
+-- The Settings page's holder: Global, the one page the dashboard reads and writes (a project's is its Project block's)
+local prefs: any = Config.Prefs.new("global", Watcher.shellBeat)
 -- The Needs you answers, in the shape selection.luau's send, decide and agent take a block's state: data (the latest
 -- answer), drafts (what a request names), sending, failed and hidden (a sent row, by the poll it went before), and after
 -- (an outcome is in: every block draws it at once); nothing selected, on no page, so nothing moves a selection.
@@ -111,35 +114,6 @@ local function planOf(p: any): any
 	return { slots = p.slots, paused = p.paused == true, inUse = if type(p.inUse) == "table" then #p.inUse else 0, launch = launch, skipped = skipped, more = more }
 end
 
--- A settings row as the dashboard draws it: no argv; reset when its scope's file sets it (or the Name row names it).
-local function rowOf(r: any): any
-	local c = table.clone(r.control or {})
-	if type(c.value) == "string" and #c.value > VALUE then
-		c.k, c.value = "long", cap(c.value) -- too long to edit in a field: the dashboard's
-	end
-	c.placeholder = cap(c.placeholder)
-	local key = string.match(r.id, "^([^@]+)@")
-	return { id = r.id, label = cap(r.label), hint = cap(r.hint, LINE), changed = r.changed == true, defaultLabel = cap(r.defaultLabel), control = c,
-		disabled = r.disabled, draft = r.draft == true, needs = r.needs, confirm = r.confirm, task = r.task,
-		reset = r.changed == true and (r.unset ~= nil or key == "name"), warning = cap(prefs.warn[r.id], LINE), saving = prefs.saving[r.id] == true,
-		running = prefs.runs[r.id] == true }
-end
-
-local function settingsOf(): any
-	if not prefs then
-		return nil
-	end
-	local sections = {}
-	for _, s in prefs.sections do
-		local rows = {}
-		for _, r in s.rows do
-			table.insert(rows, rowOf(r))
-		end
-		table.insert(sections, { id = s.id, title = cap(s.title), rows = rows })
-	end
-	return { page = prefs.page, busy = prefs.busy == true, error = cap(prefs.error, LINE), lead = cap(prefs.lead, LINE), disabled = cap(prefs.disabled, LINE), sections = sections }
-end
-
 function Shell.shellWork(): any
 	local busy, failed, all, setups, syncing, syncFailed = {}, {}, nil, {}, {}, {}
 	for dir, why in Supervisor.startFailed do
@@ -181,6 +155,18 @@ function Shell.shellWork(): any
 			slots[s.dir] = Start.slotsOf(s.dir)
 		end
 	end
+	local names, edits, n = {}, {}, 0
+	for _, p in Supervisor.entries() do
+		if type(p) == "table" and type(p.path) == "string" and type(p.name) == "string" and p.name ~= "" then
+			names[p.path] = cap(p.name, LINE)
+		end
+	end
+	for dir, e in Projects.edits do
+		n += 1
+		if n <= 50 then
+			edits[dir] = { seq = e.seq, busy = e.busy, done = e.done, dir = e.dir, error = cap(e.error, LINE), field = e.field }
+		end
+	end
 	local items = {}
 	for i, it in (if adding then adding.items else {}) do
 		if i <= 50 and type(it) == "table" and type(it.path) == "string" then
@@ -202,7 +188,7 @@ function Shell.shellWork(): any
 		preview = p and { dir = p.dir, slots = p.slots, key = p.key, busy = p.busy == true, error = cap(p.error), plan = planOf(p.plan) },
 		adding = adding and { busy = adding.busy == true, items = items, error = cap(adding.error, LINE) },
 		added = added and { busy = added.busy == true, path = added.path, dir = added.dir, name = cap(added.name), warning = cap(added.warning, LINE), kata = cap(added.kata), already = added.already == true, error = cap(added.error, LINE) },
-		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, settings = settingsOf(), needs = needs }
+		setups = setups, syncing = syncing, syncFailed = syncFailed, ops = ops, edits = edits, names = names, settings = Config.Prefs.export(prefs), needs = needs }
 end
 
 -- A poll started after `at` answered: the rows the Needs you answers hid show again if they still wait (as a block's do),
@@ -373,6 +359,8 @@ local function projAction(state: any, cx: BlockCx, req: any)
 		ops["remove " .. s.dir] = if why then { error = cap(why, LINE) } else nil
 	elseif op == "sync" and s and s.sync then
 		Projects.sync(state, s.dir)
+	elseif op == "edit" and s and s.listed then
+		Projects.edit(state, cx, s, req)
 	elseif op == "move" and s and s.listed and (req.by == 1 or req.by == -1) then
 		local ok, list = pcall(tern.kv.get, Base.PROJECTS)
 		local at = nil
@@ -393,137 +381,31 @@ end
 
 -- ── the Settings page (pref) ────────────────────────────────────────────────────────────────────────────────────────
 
--- Reads page's settings again: what it held stays shown (and its warnings) while it reads, unless it's another page.
-local function readPrefs(page: string)
-	local same = prefs and prefs.page == page
-	local seq = (if prefs then prefs.seq else 0) + 1
-	prefs = { page = page, seq = seq, busy = true, sections = if same then prefs.sections else {}, lead = if same then prefs.lead else nil,
-		warn = if same then prefs.warn else {}, saving = if same then prefs.saving else {}, runs = if same then prefs.runs else {} }
-	Config.configView(if page == "global" then {} else { page }, function(v, err)
-		if not (prefs and prefs.seq == seq) then
-			return -- a later read, or another page, replaced it
+-- A settings request on the page holder p (settings.luau's Prefs: the dashboard's Global, or a Project block's project):
+-- read, or a row's write. state is the block state the Restart rows' loop controls run on.
+function Shell.prefAction(p: any, state: any, cx: BlockCx, req: any)
+	if req.op == "read" then
+		if req.page == p.page then
+			Config.Prefs.read(p)
+		else
+			said(cx, "Those settings open from their own pane")
 		end
-		prefs.busy, prefs.error = false, err
-		if v then
-			local sections = {}
-			for _, sec in (if type(v.sections) == "table" then v.sections else {}) do
-				if sec.page == page then
-					table.insert(sections, sec)
-				end
-			end
-			prefs.sections, prefs.lead, prefs.disabled = sections, if type(v.leads) == "table" then v.leads[page] else nil, nil
-			for _, pg in (if type(v.pages) == "table" then v.pages else {}) do
-				if pg.id == page and type(pg.disabled) == "string" then
-					prefs.disabled = pg.disabled
-				end
-			end
-		end
-		Watcher.shellBeat()
-	end)
-end
-
-local function prefRow(id: string): any
-	for _, sec in (if prefs then prefs.sections else {}) do
-		for _, r in sec.rows do
-			if r.id == id then
-				return r
-			end
-		end
+		return
 	end
-	return nil
-end
-
--- Runs row id's write argv (or `task run`, task given) in its page's repo, then reads the page again; a failure is the
--- row's warning. after runs on a success.
-local function prefRun(id: string, argv: { string }, wait: number, what: string, after: (() -> ())?)
-	local page = prefs.page
-	local function settle(why: string?)
-		if not (prefs and prefs.page == page) then
-			return
-		end
-		prefs.saving[id], prefs.runs[id] = nil, nil
-		prefs.warn[id] = why
-		if not why and after then
-			after()
-		end
-		readPrefs(page)
-		Watcher.shellBeat()
-	end
-	if what == "roundhouse task run" then
-		prefs.runs[id] = true
-	else
-		prefs.saving[id] = true
-	end
-	prefs.warn[id] = nil
-	local ok, err = pcall(Base.roundhouse, argv, if page == "global" then Config.HOME else page, wait, function(res: any)
-		settle(if res.status == 0 then nil else Base.failureText(res, what, wait))
-	end)
-	if not ok then
-		settle(tostring(err))
-	end
+	Config.Prefs.write(p, req, function(text: string)
+		said(cx, text)
+	end, {
+		restart = function(dir: string)
+			Selection.control(state, cx, dir, "restart")
+		end,
+		restartAll = function()
+			Selection.allAction(state, cx, "restart")
+		end,
+	})
 end
 
 local function prefAction(state: any, cx: BlockCx, req: any)
-	local op, id = req.op, req.id
-	if op == "read" then
-		local page = req.page
-		if page == "global" or (type(page) == "string" and Watcher.section(state, page) and Watcher.section(state, page).listed) then
-			readPrefs(page)
-		else
-			said(cx, "That project is no longer listed")
-		end
-		return
-	end
-	local r = if type(id) == "string" then prefRow(id) else nil
-	if not r or r.disabled or prefs.saving[id] or prefs.runs[id] then
-		said(cx, "That setting can't change now")
-		return
-	end
-	local Settings = Config.Settings
-	local key, dir = string.match(id, "^([^@]+)@(.+)$")
-	local value = if type(req.value) == "string" then req.value else nil
-	local c = r.control or {}
-	local st = { drafts = {} }
-	if op == "set" and value and #value <= VALUE and not r.draft and c.k ~= "action" and c.k ~= "long" then
-		if key == "name" then
-			Base.Names.rename(cx, dir :: string, Base.trim(value))
-			readPrefs(prefs.page)
-		elseif r.swaps then
-			local argv = r.swaps[value]
-			if argv then
-				prefRun(id, Settings.argv(st, argv), 30000, "roundhouse config")
-			end
-		else
-			prefRun(id, Settings.argv(st, if c.k == "choice" and value == "" then r.unset else r.set, value), 30000, "roundhouse config")
-		end
-	elseif op == "reset" and r.changed and key == "name" then
-		Base.Names.rename(cx, dir :: string, "")
-		readPrefs(prefs.page)
-	elseif op == "reset" and r.changed and r.unset then
-		prefRun(id, Settings.argv(st, r.unset), 30000, "roundhouse config")
-	elseif op == "act" and c.k == "action" then
-		local drafts = if type(req.drafts) == "table" then req.drafts else {}
-		for _, need in r.needs or {} do
-			local d = drafts[need]
-			if type(d) ~= "string" or Base.trim(d) == "" or #d > VALUE then
-				said(cx, "Fill in what it needs first")
-				return
-			end
-			st.drafts[need] = d
-		end
-		if c.act == "restart" then
-			Selection.control(state, cx, dir :: string, "restart")
-		elseif c.act == "restart-all" then
-			Selection.allAction(state, cx, "restart")
-		elseif c.act == "task-run" and type(r.task) == "string" then
-			local wait = if type(r.wait) == "number" then r.wait else 600000
-			prefRun(id, { "task", "run", r.task }, wait, "roundhouse task run")
-		elseif r.run then
-			prefRun(id, Settings.argv(st, r.run), 30000, "roundhouse config")
-		end
-	else
-		said(cx, "That setting can't change now")
-	end
+	Shell.prefAction(prefs, state, cx, req)
 end
 
 function Shell.shellAction(state: any, cx: BlockCx, req: any)

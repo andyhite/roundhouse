@@ -13,6 +13,11 @@
 //   another checkout uses is left for Set up to ask another for); a .kata.toml naming a project this machine's kata lacks
 //   (a fresh clone) gets it created. kata says what was done (null: nothing needed), warning why kata isn't ready (the
 //   repo is still added: Set up binds it). Exit 1 with why when PATH is no repo's checkout.
+// - relocate OLD-DIR NEW-PATH [--listed DIR]...: JSON { path, name, kata, same } for the main checkout NEW-PATH (~ expands) sits in,
+//   when the listed project at OLD-DIR may move there: kata binds it (.kata.toml) to a project it knows, the one OLD-DIR's
+//   checkout is bound to (if it still exists and is bound), and no other --listed DIR is it (realpaths compared); same: it
+//   is OLD-DIR itself. Else exit 1 with { error, field: "path" }: also when a loop is running or a session is live (an
+//   unfinished run record, blocked or in recovery aside) at OLD-DIR, or a loop is running at NEW-PATH. Moves and writes nothing.
 // - setup DIR --check CMD [--project NAME]: runs `roundhouse init --check CMD [--project NAME]` (in-process) in DIR and
 //   prints JSON { ok, wrote, notes, warnings, next, output, error, field }: wrote lists the files init added or changed in the
 //   checkout (git status before and after), notes the defaults init's report says it chose (budget, push), warnings and next
@@ -26,6 +31,10 @@ import { runCommand } from "../runtime/command.js";
 import { kataNotFound, remoteId } from "./setup.js";
 import { homePath, pathWithin } from "../runtime/platform.js";
 import { bindKata, main as init, NAME_TAKEN } from "./init.js";
+import { ownerAlive } from "../runtime/owner-lock.js";
+import { pidAlive } from "../runtime/process.js";
+import { readJsonSafe } from "../runtime/files.js";
+import { loadRecords } from "../loop/records.js";
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 // The temp folders the picker skips (scratch checkouts, not projects): the OS's, as env names it, and /tmp off Windows.
@@ -138,6 +147,32 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		return out({ path, name: basename(path), kata, warning });
 	}
+	if (sub === "relocate") {
+		const [oldDir, typedPath, ...rest] = args;
+		const refuse = (error) => out({ error, field: "path" }, 1);
+		const typed = (typedPath ?? "").trim().replace(/^~(?=\/|$)/, home);
+		if (!typed) return refuse("Type the full path of the project's checkout.");
+		if (!isAbsolute(typed)) return refuse(`Type the full path of the project's checkout, not "${typed}".`);
+		if (!existsSync(typed)) return refuse(`${typed} doesn't exist.`);
+		const c = await checkout(typed);
+		if (!c) return refuse(`${typed} isn't in a git repository with a checkout.`);
+		const path = real(c.main), oldReal = real(oldDir) ?? oldDir, same = path === oldReal;
+		const listed = rest.flatMap((a, i) => (rest[i - 1] === "--listed" ? [real(a) ?? a] : [])).filter((d) => d !== oldReal);
+		if (listed.includes(path)) return refuse(`${path} is already in the list. Pick another checkout, or remove that one first.`);
+		// The loop's owner lock (as status reads it) and its unfinished session records: only a blocked one can't act; a recovery one still holds its claim, worktree and lock, which a running loop retries.
+		const loopAt = (dir) => ownerAlive(readJsonSafe(join(dir, ".git/roundhouse/loop.lock/owner.json"), null), pidAlive);
+		const sessionsAt = (dir) => loadRecords(join(dir, ".git/roundhouse/runs")).records.some((r) => r.state !== "blocked");
+		if (loopAt(oldReal) || sessionsAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions: stop its loop and finish them first.`);
+		if (!same && loopAt(path)) return refuse(`A loop is running at ${path}: stop it first.`);
+		const nameOf = (dir) => { try { return Bun.TOML.parse(readFileSync(join(dir, ".kata.toml"), "utf8")).project?.name ?? null; } catch { return null; } };
+		const kata = nameOf(path);
+		if (!kata) return refuse(`${path} has no .kata.toml binding. Add the project from the Add project picker first, or bind it with kata init.`);
+		const before = nameOf(oldReal);
+		if (before && before !== kata) return refuse(`${path} is bound to kata project ${kata}, not ${before}. Pick a checkout of the same project.`);
+		const shown = await run(["kata", "projects", "show", kata, "--json"], { cwd: path, env, timeout: ms(20_000) });
+		if (shown.code) return refuse(kataNotFound(shown) ? `kata doesn't know project ${kata}. Add the checkout from the Add project picker first.` : `kata projects show ${kata} failed: ${shown.err || shown.out}`);
+		return out({ path, name: basename(path), kata, same });
+	}
 	if (sub === "setup") {
 		const [dir, flag, check, pflag, name] = args;
 		const usage = "usage: roundhouse project setup <dir> --check <command> [--project <name>]";
@@ -171,6 +206,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
 		return out({ ok: !code, wrote, notes, ...(code ? { warnings: [], next: [] } : steps), output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
 	}
-	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | setup <dir> --check <command> [--project <name>]");
+	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | relocate <old-dir> <new-path> [--listed DIR]... | setup <dir> --check <command> [--project <name>]");
 	return 2;
 }

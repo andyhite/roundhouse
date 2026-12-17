@@ -24,11 +24,12 @@ palette = false
 fullscreen = true
 ui = "dashboard"
 
-# The `loops` block's pane: the Dashboard's one page, with the project and Settings forms (loaded on first use) and the
-# JSON encoder they share, required by file stem. Entry, modules and messages stay within 256 KiB.
+# The `loops` block's pane: the Dashboard's one page, with the project and Settings forms (loaded on first use), the settings
+# page they share with the Project pane and the JSON encoder they share, required by file stem. Entry, modules and messages
+# stay within 256 KiB.
 [ui.dashboard]
 entry = "tern/ui/dashboard/main.luau"
-modules = ["tern/ui/dashboard/forms.luau", "tern/ui/dashboard/json.luau"]
+modules = ["tern/ui/dashboard/forms.luau", "tern/ui/shared/settings.luau", "tern/ui/dashboard/json.luau"]
 
 # One project's issues beside a conversation (Roundhouse: Open Project Beside): any number open, several on one project,
 # each with its own selection, filters and drafts (tern/host/project.luau). Not fullscreen: it splits next to the pane
@@ -43,12 +44,12 @@ ui = "project"
 # The `project` block's pane: its frame around its three destinations, the issue browser (Tree, List, Board and Graph, with
 # the Graph's dependency editing, and its View options), the Queue and Needs you, beside the one inspector (each instance
 # with its own state; it shares the dashboard's issue sheet's labels, attachments and actions) and its decisions, its
-# Discuss dialog, and their JSON encoder.
+# Discuss dialog, the settings view (the page the dashboard's Settings shares, loaded on first use), and their JSON encoder.
 [ui.project]
 entry = "tern/ui/project/main.luau"
 modules = ["tern/ui/project/browser.luau", "tern/ui/project/view.luau", "tern/ui/project/graph.luau", "tern/ui/project/links.luau", "tern/ui/project/queue.luau",
 	"tern/ui/project/requests.luau", "tern/ui/project/inspector.luau", "tern/ui/project/decide.luau", "tern/ui/project/discuss.luau", "tern/ui/dashboard/issue-sheet.luau",
-	"tern/ui/dashboard/json.luau"]
+	"tern/ui/shared/settings.luau", "tern/ui/dashboard/json.luau"]
 
 # The window half mounts these (tern/window/surfaces.luau): the summary in Tern's sidebar panel, the same program as the
 # status bar's popover (an entry of its own so the sheet can place that mount), and the status bar's button.

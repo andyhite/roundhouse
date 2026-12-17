@@ -24,20 +24,23 @@
 -- Dialogs, over the page with Escape and Cancel closing them and focus going back to what opened them: a session's
 -- details (its work, phase, latest activity, diagnostics and Show tab: never a loop control), Start (slots and the
 -- read-only preview of what it would launch), Stop (Drain or Stop now), Restart, and each All loops action, which names
--- its targets and sends exactly those: a project that goes while it's open is said to be skipped, never replaced.
--- Add project, Settings and a project's settings (Project settings…: its slots, Sync now, Set up, ordering, Settings and
--- Remove) are pages of their own in place of the table (forms.luau's), with Dashboard to go back.
+-- its targets and sends exactly those: a project that goes while it's open is said to be skipped, never replaced. A
+-- project's Manage menu also has Project settings… (Display name, Checkout path and Regular slots, one Save; More settings
+-- opens its Project block on its settings view), Set up (forms.luau's) and Remove… (a confirmation); Sync now and Move up
+-- and down send at once, and a failure of those shows under the project's row. Add project and Settings are pages of
+-- their own in place of the table (forms.luau's), with Dashboard to go back.
 -- It reads nothing and runs nothing; what it sends is data the host checks:
--- - nav "2400\n\n<entry>": the page shown (overview, add, settings or a project's dir, its settings page), sent on each move;
+-- - nav "2400\n\n<entry>": the page shown (overview, add or settings), sent on each move; a saved one naming a project's dir
+--   (the retired project page) lands on the overview with that row focused;
 -- - keep "<JSON>": { forms, table: { sort, desc, folds } }, after an event that changed it; restored at mount;
 -- - open "<rev>\n<kind>\n<value>": item (a session: its tab shown), need (a Needs you row: the Project block on it), issue
---   ("<dir>\n<id>": the Project block on it) or project (a dir: Open Project);
+--   ("<dir>\n<id>": the Project block on it), project (a dir: Open Project) or settings (a dir: its Project block on its settings view);
 -- - retry "<rev>": Reconnect;
 -- - act "<rev>\n<kind>\n<dir>\n<arg>": ctl (pause, resume, restart, unwant, stop, stop-now), start (the slot count),
 --   retry-start, slots (a running loop's new count), all (dir "", arg "<act>\n<dir>\n…": the targets confirmed);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots ("" for none), for an open Start or Slots panel;
 -- - acts "<JSON>": retry while offline, show-tab while a session's details are open; followed "<seq>"; and forms.luau's
---   proj and pref.
+--   proj (add, setup, setup-done, sync, move, remove and edit: Project settings' one save) and pref.
 -- rev is the model's it was pressed on: the host refuses an open, retry or act from a model it has since replaced.
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/dashboard.luau's); any other draws only a notice
@@ -77,7 +80,7 @@ do
 			return nil
 		end,
 	}
-	for _, k in { "init", "begin", "focus", "saved", "restore", "reset", "enterSettings", "enterAdd", "openSetup", "addListed", "manage", "addPage", "settingsPage" } do
+	for _, k in { "init", "begin", "focus", "saved", "restore", "reset", "enterSettings", "enterAdd", "openSetup", "closeSetup", "setupBody", "openEdit", "closeEdit", "editDone", "editBody", "addListed", "addPage", "settingsPage" } do
 		forms[k] = function(...): any
 			if m == nil and idle[k] then
 				return idle[k](...)
@@ -89,10 +92,10 @@ end
 
 local view = kit.view()
 local model: any = nil
-local nav = { entry = "overview" } -- the page: overview, add, settings or a listed project's dir (its settings page)
+local nav = { entry = "overview" } -- the page: overview, add or settings (a saved project's dir lands on the overview)
 local sortBy = { col = "", desc = false } -- "" keeps the listed order
 local folds: { [string]: boolean } = {} -- a project folded (false) or unfolded (true) by hand, by dir
-local dlg: any = nil -- the open dialog: { kind, dir?, targets?, choice?, slots?, id?, back (the key focus returns to) }
+local dlg: any = nil -- the open dialog: { kind, dir?, name?, targets?, choice?, slots?, id?, back (the key focus returns to) }
 local notes: { [string]: string } = {} -- why a dialog closed by itself, by dir ("*" for All loops), until the next press
 local dismissed: string? = nil -- the bulk outcome Dismiss hid, until it changes
 local menuOn: string? = nil -- whose menu is open: "*" (All loops) or a project's dir
@@ -173,6 +176,10 @@ local function sendAct(ui: PaneUI, key: string, kind: string, dir: string, arg: 
 	ui.send(key, "act", `{model.rev}\n{kind}\n{dir}\n{arg}`)
 end
 
+local function sendProj(ui: PaneUI, key: string, req: { [string]: any })
+	ui.send(key, "proj", json.encode(req))
+end
+
 -- shortcut: a step sends its preview at once (no debounce: the fake SDK has no ui.after), so quick steps each start a dry
 -- run whose answer only the last keeps; debounce with ui.after once the fake has it.
 local function sendPreview(ui: PaneUI, key: string, dir: string?, slots: number?)
@@ -249,6 +256,14 @@ local function close(ui: PaneUI, key: string)
 	local back = dlg and dlg.back
 	if dlg and dlg.kind == "start" then
 		sendPreview(ui, key)
+	elseif dlg and dlg.kind == "edit" then
+		forms.closeEdit(dlg.dir)
+	elseif dlg and dlg.kind == "setup" then
+		forms.closeSetup(dlg.dir)
+		local runs = work().setups
+		if type(runs) == "table" and runs[dlg.dir] then
+			sendProj(ui, key, { op = "setup-done", dir = dlg.dir }) -- what init wrote was seen: the host drops it
+		end
 	end
 	dlg = nil
 	render(ui)
@@ -309,12 +324,13 @@ local function namesOf(targets: { string }): (string, { string })
 	return table.concat(names, ", "), gone
 end
 
--- Choosing act on p (its row's quick button or menu): Start opens its dialog, Stop and Restart ask first, Set up and
--- Project settings go to its settings page, Open Project opens the Project block, the rest send at once.
+-- Choosing act on p (its row's quick button or menu): Start opens its dialog, Stop and Restart ask first, Set up, Project
+-- settings… and Remove… open theirs, Sync now and Move up and down send at once, Open Project opens the Project block,
+-- the rest send at once.
 local function press(ui: PaneUI, key: string, p: any, act: string)
 	local dir = p.dir
-	notes[dir] = nil
-	if busyOf(dir) or (offline() and act ~= "open-project" and act ~= "manage") then
+	notes[dir], notes["*"] = nil, nil
+	if busyOf(dir) or (offline() and act ~= "open-project") then
 		return
 	end
 	if act == "start" then
@@ -330,11 +346,16 @@ local function press(ui: PaneUI, key: string, p: any, act: string)
 		open("restart", key, { dir = dir })
 	elseif act == "setup" then
 		forms.openSetup(dir)
-		go(ui, key, dir)
-		return
-	elseif act == "manage" then
-		go(ui, key, dir)
-		return
+		open("setup", key, { dir = dir, name = p.name })
+	elseif act == "edit" then
+		forms.openEdit(p)
+		open("edit", key, { dir = dir, name = p.name })
+	elseif act == "remove" then
+		open("remove", key, { dir = dir, name = p.name })
+	elseif act == "sync" then
+		sendProj(ui, key, { op = "sync", dir = dir })
+	elseif act == "move-up" or act == "move-down" then
+		sendProj(ui, key, { op = "move", dir = dir, by = if act == "move-up" then -1 else 1 })
 	elseif act == "open-project" then
 		sendOpen(ui, key, "project", dir)
 		return
@@ -356,6 +377,14 @@ local function settle()
 		return
 	end
 	local p = project(dlg.dir)
+	if dlg.kind == "edit" then
+		local at = forms.editDone(dlg.dir) -- its save took: closed, Manage focused (at the new checkout, once it's listed there)
+		if at then
+			forms.closeEdit(dlg.dir)
+			want, dlg = `ctl {at}`, nil
+			return
+		end
+	end
 	local gone: string? = nil
 	if dlg.kind == "start" and not (p and (buttonOf(p, "start") or buttonOf(p, "retry-start"))) then
 		gone = "Start isn't offered now: its loop changed."
@@ -363,6 +392,11 @@ local function settle()
 		gone = "Stop isn't offered now: its loop changed."
 	elseif dlg.kind == "restart" and not (p and buttonOf(p, "restart")) then
 		gone = "Restart isn't offered now: its loop changed."
+	elseif dlg.kind == "edit" or dlg.kind == "remove" then
+		gone = if p and p.listed then nil else `{dlg.name} isn't listed now: its dialog closed.`
+	elseif dlg.kind == "setup" then
+		local run = type(work().setups) == "table" and work().setups[dlg.dir]
+		gone = if p and (p.setup or run) then nil else `Set up isn't offered now: {dlg.name} {if p then "is set up already" else "isn't listed"}.`
 	elseif dlg.kind == "session" then
 		local here = false
 		for _, x in (if p then p.sessions else {}) do
@@ -378,8 +412,16 @@ local function settle()
 		dlg.choice = if offered then dlg.choice else "stop-now"
 	end
 	if gone then
-		notes[dlg.dir] = gone
-		want = `row {dlg.dir}`
+		if p then
+			notes[dlg.dir], want = gone, `row {dlg.dir}`
+		else
+			notes["*"] = gone -- its row is gone: the table's own note says it
+		end
+		if dlg.kind == "edit" then
+			forms.closeEdit(dlg.dir)
+		elseif dlg.kind == "setup" then
+			forms.closeSetup(dlg.dir)
+		end
 		dlg = nil
 	end
 end
@@ -466,11 +508,12 @@ local function stepper(parent: any, n: number, step: (ui: PaneUI, ev: PaneEvent,
 		end,
 	} }, nil, "−")
 	kit.el(row, "value", "span", { class = "rhd-step-value", ["aria-live"] = "polite", text = tostring(n) })
-	kit.button(row, "inc", { class = "rhd-step", ["aria-label"] = "More slots", on = {
+	local inc = kit.button(row, "inc", { class = "rhd-step", ["aria-label"] = "More slots", on = {
 		click = function(ui: PaneUI, ev: PaneEvent)
 			step(ui, ev, 1)
 		end,
 	} }, nil, "+")
+	return inc
 end
 
 -- The primary (or danger) button ending a dialog: disabled saying why while it can't act.
@@ -552,6 +595,34 @@ local function dialog(root: any)
 			local back = d.back
 			dlg = nil
 			sendAct(ui, ev.key, "ctl", p.dir, "restart")
+			render(ui)
+			refocus(ui, back)
+		end)
+		return
+	elseif d.kind == "edit" then
+		local title = `{p.name} · Project settings`
+		local box = veil(root, title, close)
+		kit.el(box, "title", "h2", { class = "rhb-dialog-title", text = title })
+		forms.editBody(box, p, close, function(ui: PaneUI, key: string)
+			sendOpen(ui, key, "settings", p.dir)
+		end)
+		return
+	elseif d.kind == "setup" then
+		local title = `Set up {p.name}`
+		local box = veil(root, title, close)
+		kit.el(box, "title", "h2", { class = "rhb-dialog-title", text = title })
+		forms.setupBody(box, p, close)
+		return
+	elseif d.kind == "remove" then
+		local title = `Remove {p.name} from Roundhouse?`
+		local box = veil(root, title, close)
+		kit.el(box, "title", "h2", { class = "rhb-dialog-title", text = title })
+		kit.el(box, "lead", "p", { class = "rhb-muted", text = "Only the list changes: its checkout, its kata project and a loop running there are untouched. Add it again any time." })
+		local row = actions(box, "Cancel", close)
+		commit(row, "Remove", "danger", why, function(ui, ev)
+			local back = d.back
+			dlg = nil
+			sendProj(ui, ev.key, { op = "remove", dir = p.dir })
 			render(ui)
 			refocus(ui, back)
 		end)
@@ -816,8 +887,27 @@ local function menuRows(p: any, quick: any): { any }
 		if #rows > 0 then
 			table.insert(rows, "-")
 		end
+		local locked = running ~= nil or off
+		local w = work()
+		local syncing = (type(w.syncing) == "table" and w.syncing[p.dir] ~= nil) or busyOf(`proj:sync:{p.dir}`) ~= nil
+		local list: { string } = {}
+		for _, x in shell().projects do
+			if x.listed then
+				table.insert(list, x.dir)
+			end
+		end
+		local at = table.find(list, p.dir) or 1
+		local moving = busyOf(`proj:move:{p.dir}`) ~= nil
 		table.insert(rows, { id = "open-project", label = "Open Project" })
-		table.insert(rows, { id = "manage", label = "Project settings…" })
+		table.insert(rows, { id = "edit", label = "Project settings…", disabled = locked })
+		if p.sync then
+			table.insert(rows, { id = "sync", label = if syncing then "Syncing…" else if p.sync.text then `Sync now · {p.sync.text}` else "Sync now", disabled = locked or syncing })
+		end
+		table.insert(rows, "-")
+		table.insert(rows, { id = "move-up", label = "Move up", disabled = locked or moving or at <= 1 })
+		table.insert(rows, { id = "move-down", label = "Move down", disabled = locked or moving or at >= #list })
+		table.insert(rows, "-")
+		table.insert(rows, { id = "remove", label = "Remove…", disabled = locked, destructive = true })
 	end
 	return rows
 end
@@ -934,10 +1024,26 @@ local function projectRow(tbl: any, p: any)
 	kit.el(row, "today", "div", { class = "rhb-td rhb-num", role = "cell", title = if p.today and p.today.partial then "Some sessions' costs aren't known" else nil,
 		text = if p.today then p.today.text else "—" })
 	controls(kit.el(row, "acts", "div", { class = "rhb-td rhb-acts", role = "cell" }), p)
-	local failed = work().failed
-	local why = (type(failed) == "table" and failed[p.dir]) or notes[p.dir]
+	local w = work()
+	local ops = if type(w.ops) == "table" then w.ops else {}
+	local function opErr(op: string): string?
+		local o = ops[`{op} {p.dir}`]
+		return if type(o) == "table" and o.error then `Can't {op} it: {o.error}` else nil
+	end
+	local syncErr = if type(w.syncFailed) == "table" then w.syncFailed[p.dir] else nil
+	local why = (type(w.failed) == "table" and w.failed[p.dir]) or (if syncErr then `Sync failed: {syncErr}` else nil) or opErr("move") or opErr("remove") or notes[p.dir]
 	if why then
 		kit.el(group, "note", "div", { class = if notes[p.dir] then "rhb-row-note" else "rhb-row-note rhd-fail", role = if notes[p.dir] then "status" else "alert", text = why })
+	end
+	local run = if type(w.setups) == "table" then w.setups[p.dir] else nil
+	if type(run) == "table" and not run.busy and not (dlg and dlg.kind == "setup" and dlg.dir == p.dir) then
+		local sn = kit.el(group, "setup-note", "div", { class = if run.error then "rhb-row-note rhd-fail" else "rhb-row-note", role = if run.error then "alert" else "status" })
+		kit.el(sn, "text", "span", { text = if run.error then `Set up failed: {run.error}` else "Set up finished" })
+		kit.button(sn, "show", { class = "rhb-link", on = { click = function(ui: PaneUI, ev: PaneEvent)
+			forms.openSetup(p.dir)
+			open("setup", "", { dir = p.dir, name = p.name }) -- its Show button goes while the dialog is open: no focus to return to
+			render(ui)
+		end } }, nil, "Show")
 	end
 	if has and opened then
 		flight(group, p)
@@ -1063,71 +1169,22 @@ local function activityList(side: any, s: any)
 end
 
 -- ── the pages ───────────────────────────────────────────────────────────────────────────────────────────────────────
--- A project's settings page: its name and path, its Slots (a running loop's: the stepper, Apply, the preview), then
--- forms.luau's management (Sync now, Set up, Move up and down, Settings, Remove).
-local slotDrafts: { [string]: number } = {}
-local function projectPage(page: any, p: any)
-	local h = kit.el(page, "head", "div", { class = "rhb-page-head" })
-	kit.el(h, "name", "h2", { class = "rhb-dialog-title", text = `{p.name} · Project settings` })
-	kit.el(h, "path", "span", { class = "rhb-path", text = p.path })
-	if p.live then
-		local dir, live = p.dir, p.live
-		local n = slotDrafts[dir] or live.slots
-		local panel = kit.el(page, "slots", "div", { class = "rhd-panel", role = "group", ["aria-label"] = `{p.name}'s slots` })
-		stepper(panel, n, function(ui, ev, by)
-			slotDrafts[dir] = n + by
-			sendPreview(ui, ev.key, dir, slotDrafts[dir])
-			render(ui)
-		end)
-		local row = kit.el(panel, "actions", "div", { class = "rhd-actions" })
-		local busy = busyOf(dir)
-		local why = if offline() then "Loop controls are unavailable while this is a snapshot" elseif n == live.slots then `The loop already runs {live.slots} slots` elseif busy then "A change is running" else nil
-		kit.button(row, "apply", { class = "rhd-button", ["data-variant"] = "primary", disabled = why ~= nil, title = why, ["aria-busy"] = if busy == "slots" then "true" else nil, on = {
-			click = function(ui: PaneUI, ev: PaneEvent)
-				if not why then
-					sendAct(ui, ev.key, "slots", dir, tostring(n))
-					render(ui)
-				end
-			end,
-		} }, nil, "Apply")
-		if n ~= live.slots then
-			kit.button(row, "revert", { class = "rhd-button", on = {
-				click = function(ui: PaneUI, ev: PaneEvent)
-					slotDrafts[dir] = nil
-					sendPreview(ui, ev.key)
-					render(ui)
-				end,
-			} }, nil, "Revert")
-			previewLines(panel, dir, n)
-		end
-		kit.el(panel, "hint", "p", { class = "rhd-what", text = "The slot limit persists across restarts. Reducing it lets active sessions finish." })
-	end
-	forms.manage(page, p)
-end
 
 local function pageView(root: any)
-	local page = kit.el(root, "page", "main", { class = "rhb-page", ["aria-label"] = if nav.entry == "add" then "Add project" elseif nav.entry == "settings" then "Settings" else "Project settings" })
+	local page = kit.el(root, "page", "main", { class = "rhb-page", ["aria-label"] = if nav.entry == "add" then "Add project" else "Settings" })
 	local bar = kit.el(page, "bar", "div", { class = "rhb-page-bar" })
 	local back = kit.button(bar, "back", { class = "rhd-button", on = {
 		click = function(ui: PaneUI, ev: PaneEvent)
-			local from = nav.entry
-			if project(from) then
-				reveal(ui, ev.key, from)
-			else
-				go(ui, ev.key, "overview")
-			end
+			go(ui, ev.key, "overview")
 		end,
 	} }, "back", "Dashboard")
 	if want == "page" then
 		wantKey = back.key
 	end
-	local p = project(nav.entry)
 	if nav.entry == "add" then
 		forms.addPage(page)
 	elseif nav.entry == "settings" then
 		forms.settingsPage(page)
-	elseif p then
-		projectPage(page, p)
 	end
 end
 
@@ -1165,8 +1222,11 @@ local function draw(root0: any, _ui: PaneUI)
 	local s = shell()
 	if s then
 		settle()
-		if nav.entry ~= "overview" and nav.entry ~= "add" and nav.entry ~= "settings" and not project(nav.entry) then
-			nav.entry = "overview" -- its project is gone: the host drops it from what it keeps too
+		if nav.entry ~= "overview" and nav.entry ~= "add" and nav.entry ~= "settings" then
+			if project(nav.entry) then
+				want = `row {nav.entry}` -- a saved page of a project (the retired project page): its row on the table
+			end
+			nav.entry = "overview"
 		end
 	end
 	local root = kit.el(root0, "shell", "div", { class = "rhd rhb", ["aria-label"] = "Roundhouse dashboard" })
@@ -1224,7 +1284,10 @@ function render(ui: PaneUI)
 				ui.scroll_into_view(wantKey, "nearest")
 			end
 		end
-		want = nil
+		-- a saved project's new checkout isn't on the table until the poll after it: its Manage button takes focus then
+		if not (string.sub(want, 1, 4) == "ctl " and not wantKey and not project(string.sub(want, 5))) then
+			want = nil
+		end
 	end
 	local fk = forms.focus() -- a form's field that refused, or an error that just came in
 	if fk then
@@ -1237,6 +1300,8 @@ forms.init({
 		return model
 	end,
 	project = project,
+	offline = offline,
+	stepper = stepper,
 	render = function(ui: PaneUI)
 		render(ui)
 	end,
@@ -1383,7 +1448,6 @@ return {
 		view.reset()
 		dlg, want, dismissed, menuOn = nil, nil, nil, nil
 		table.clear(notes)
-		table.clear(slotDrafts)
 		forms.reset()
 	end,
 }

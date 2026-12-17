@@ -1,6 +1,6 @@
 --!strict
 -- What the `roundhouse.loops` block's dashboard keeps across a reload, a restart or another pane: the page it was on
--- (the dashboard, Add project, Settings or a project's settings page: its nav entry), the table's sort and folds, and the
+-- (the dashboard, Add project or Settings: its nav entry; a saved project's dir lands on the dashboard), the table's sort and folds, and the
 -- forms' drafts, page and filter (keep: { forms, table }). A reload is the block's own save (w.close, then w.open with
 -- b.saved); a block opened elsewhere starts from kv `dashboard`. Either restores with nothing sent; a draft whose submit is
 -- on its way isn't kept; a reloaded block doesn't replay the args it opened with, while a new block's args beat what kv
@@ -89,20 +89,21 @@ case("a draft kept for a form not shown survives the events before it opens, and
 	eq(#w.events, events, "nothing handed to a pane")
 end)
 
-case("a project's settings page is kept as its dir: a reload and another pane come back to it", function(w)
+case("a page saved as a project's dir (the retired project page) comes back as the dashboard with that row focused: a reload and another pane", function(w)
 	scene(w)
+	w.kv.set("dashboard", { entry = ALPHA, tab = "", rail = 2400 })
 	local b = w.open(5)
 	local m = b.mount
-	local menu = `{TABLE}/%2Fr%2Falpha/row/acts/ctl/menu`
-	m.click(menu)
-	m.pick(menu, "manage")
-	eq(decode(w.store.dashboard).entry, ALPHA, "alpha's page kept")
+	yes(m.node(TABLE), "its own: on the dashboard")
+	eq(m.node("shell/page"), nil, "no page of the project")
+	eq(m.focused, ROW .. "/name/id", "alpha's row focused")
 	local saved = b.saved
 	w.close(5)
 	local calls = #w.calls
-	yes(w.open(5, nil, saved).mount.node("shell/page/manage"), "its own save: back on alpha's page")
+	local again = w.open(5, nil, saved).mount
+	yes(again.node(TABLE), "a reload: the dashboard")
 	w.close(5)
-	yes(w.open(6).mount.node("shell/page/manage"), "kv in another pane: on it too")
+	yes(w.open(6).mount.node(TABLE), "kv in another pane: the dashboard too")
 	eq(#w.calls, calls, "no process started")
 end)
 

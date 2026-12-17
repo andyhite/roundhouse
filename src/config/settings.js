@@ -1,6 +1,6 @@
 // settingsView(user, projects): the block's settings page (a Tern `prefs` node, tern/host/main.luau's settingsNode), from what
-// `roundhouse config --json` reports (src/config/config.js report): user is the --user report, projects [{ dir, name, label,
-// report }] for each listed project (name what it shows under, label the name the block gave it, if any), or [{ dir,
+// `roundhouse config --json` reports (src/config/config.js report): user is the --user report, projects [{ dir, name,
+// report }] for each listed project (name what it shows under), or [{ dir,
 // name, error }] for one that can't be read (its page disabled with the error).
 // Returns { pages, leads, sections }:
 // - pages: Global (the user config), then each project under the Projects group; `changed` is how many leaves that
@@ -13,8 +13,7 @@
 //   shows the effective value, `changed` when the project file sets it, and `defaultLabel` the value it falls back to
 //   and where from. A page
 //   whose loop runs starts with an Applying section: Restart (Restart all on Global, for the loops running).
-// A project's page then has a Project section: its Name row (id `name@<dir>`), the block's display name for it. That is
-//   no config key: tern/host/main.luau keeps it in its project list (an empty one shows the folder's name, the placeholder).
+// A project's page has no Name row: the display name is the Dashboard's project dialog's, not a config key.
 // Writes: a row carries the `roundhouse config` argv its action runs, scope flag and route JSON included; tern/host/main.luau
 // runs it as given (in the page's repo, Global's in HOME) and builds none itself. An argv element is a string, a part,
 // or a list of parts joined into one: a part is a string, { value: true } (the text the row's change carries, as typed)
@@ -37,7 +36,6 @@
 // task-remove, `run` what it unsets, `confirm` the row it shows once pressed, until a second press removes it).
 // A `then` row is { id, set } (id parts like an argv element's), so the block can edit and write it before the read
 // that draws it.
-import { basename } from "node:path";
 
 const SECTIONS = [
 	["models", "Models", (k) => k.startsWith("model.")],
@@ -181,9 +179,6 @@ export function settingsView(user, projects) {
 			leads[p.dir] = `${RESTART}. This project's loop is running.`;
 			sections.push({ id: `applying@${p.dir}`, title: "Applying", page: p.dir, rows: [{ id: `restart@${p.dir}`, label: "Restart loop", hint: RESTART, control: { k: "action", act: "restart", label: "Restart" } }] });
 		}
-		sections.push({ id: `project@${p.dir}`, title: "Project", page: p.dir, rows: [{ id: `name@${p.dir}`, label: "Name",
-			hint: "Shown in the block, the status line and toasts. Display only: the kata project, the checkout and the sessions keep their names.",
-			changed: p.label !== undefined, defaultLabel: `Folder: ${basename(p.dir)}`, control: { k: "text", value: p.label ?? "", placeholder: basename(p.dir) } }] });
 		const userRoute = keys.find((k) => k.key === "route.tiers.light")?.userValue != null;
 		sections.push(...rows(p.dir, keys, (k) => ({
 			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k), ...writes(p.dir, k.key),

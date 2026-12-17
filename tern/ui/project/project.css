@@ -1938,4 +1938,15 @@ button.rhg-pair .rhg-pair-ico {
 		display: none;
 	}
 }
+
+/* ── the settings view (main.luau's `rhp-settings`: the Back bar over tern/ui/shared/settings.luau's page, whose own layout is
+   dashboard.css's rhf-set rules): it takes the destinations' place and scrolls on its own. Tokens only. ── */
+.rhp-settings {
+	overflow-y: auto;
+	padding: 0 16px 16px;
+}
+.rhp-set-bar {
+	display: flex;
+	padding: 6px 0;
+}
 }

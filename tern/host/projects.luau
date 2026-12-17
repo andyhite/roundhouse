@@ -1,8 +1,11 @@
 --!strict
 -- Projects: `roundhouse project` and what the dashboard's project forms run through shell.luau: Add project's
--- choices, adding a project to the list, renaming it, setting it up, removing it and syncing its source.
+-- choices, adding a project to the list, renaming it, setting it up, removing it, syncing its source and the Project
+-- settings dialog's one save (edit: name, checkout path, regular slots).
 local Base = require("./base")
 local Supervisor = require("./supervisor")
+local Start = require("./start")
+local Config = require("./settings")
 local Watcher = require("./watcher")
 local Projects: any = {}
 local PROJECTS = Base.PROJECTS
@@ -17,6 +20,7 @@ local listed = Supervisor.listed
 local exits = Supervisor.exits
 local books = Supervisor.books
 local setEntry = Supervisor.setEntry
+local entries = Supervisor.entries
 
 -- Runs `roundhouse project <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
@@ -92,10 +96,28 @@ function Names.rename(cx: BlockCx, dir: string, label: string)
 	Watcher.pollNow()
 end
 
--- Remove: the project's kv entry goes, and with it what this VM keeps for it: the supervisor's (a project listed
--- again starts afresh, no restart of the old one due) and every open block's (its Start request, a running loop's Slots
--- field; the others redraw on the poll that follows). A loop this VM started runs on (procs), untouched. Returns why it
--- couldn't (the dashboard shows it in place).
+-- What this VM keeps for dir (the supervisor's: a project listed again starts afresh, no restart of the old one due; and
+-- every open block's: its Start request, a running loop's Slots field; the others redraw on the poll that follows), and
+-- its snapshot entry: tower.json keeps repos a poll didn't read, so an outage would draw it again. The poll follows.
+local function forget(dir: string)
+	exits[dir], books[dir], kept[dir] = nil, nil, nil
+	for _, st in blocks do
+		st.setups[dir], st.starts[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil
+		if st.all then
+			st.all.failed[dir] = nil
+		end
+	end
+	Watcher.shellBeat()
+	local asked = pcall(roundhouse, { "tower", "--forget", dir }, tern.plugin.dir, 10000, function(_)
+		Watcher.pollNow()
+	end)
+	if not asked then
+		Watcher.pollNow()
+	end
+end
+
+-- Remove: the project's kv entry goes, and with it what this VM keeps for it (forget). A loop this VM started runs on
+-- (procs), untouched. Returns why it couldn't (the dashboard shows it in place).
 local function remove(dir: string): string?
 	-- a torn kv.json raises on get (and on set): the list it can't read is never written over
 	local read, held = pcall(tern.kv.get, PROJECTS)
@@ -112,21 +134,8 @@ local function remove(dir: string): string?
 	if not wrote then
 		return errorLine(why)
 	end
-	exits[dir], books[dir], kept[dir] = nil, nil, nil
-	for _, st in blocks do
-		st.setups[dir], st.starts[dir], st.liveSlots[dir], st.ctlFailed[dir] = nil, nil, nil, nil
-		if st.all then
-			st.all.failed[dir] = nil
-		end
-	end
-	Watcher.shellBeat()
-	-- its snapshot entry goes too (tower.json keeps repos a poll didn't read), or an outage would draw it again; the poll follows
-	local asked = pcall(roundhouse, { "tower", "--forget", dir }, tern.plugin.dir, 10000, function(_)
-		Watcher.pollNow()
-	end)
-	if not asked then
-		Watcher.pollNow()
-	end
+	Projects.edits[dir] = nil
+	forget(dir)
 	return nil
 end
 
@@ -177,9 +186,111 @@ local function setup(state: any, dir: string, d: any)
 	end)
 end
 
+-- The Project settings dialog's save, by dir: { seq, busy } while it runs, { seq, error, field ("name", "path" or
+-- "slots": the dialog's field the error goes under) } when it was refused, { seq, done, dir (the checkout the project is
+-- listed at now) } when it took. seq grows with each save, so the dialog tells its own save's answer from an older one.
+local edits: { [string]: any } = {}
+local editSeq = 0
+
+-- Saves req's name, path and slots (the ones it has) for the listed project at dir (s: its section in the answer).
+-- A new path is validated first (`roundhouse project relocate`, which moves and writes nothing); refused, nothing is saved.
+-- Then the kv entry takes all of it in one write, keeping what it doesn't name (run flags, order). A running loop's slots
+-- go to the loop itself (`roundhouse --slots`: a shrink lets its sessions finish), a stopped one's to its entry.
+local STOP = "Stop its loop first: a checkout can't change while its loop or its sessions run."
+local function edit(state: any, cx: BlockCx, s: any, req: any)
+	local dir = s.dir
+	if edits[dir] and edits[dir].busy then
+		return
+	end
+	editSeq += 1
+	local seq = editSeq
+	local function finish(r: any)
+		r.seq = seq
+		edits[dir] = r
+		Watcher.shellBeat()
+	end
+	local loop = s.loop and s.loop.key
+	local running = s.live ~= nil
+	if req.path ~= nil and (running or loop == "running" or loop == "paused" or loop == "draining" or loop == "starting") then
+		finish({ error = STOP, field = "path" })
+		return
+	end
+	local function apply(path: string?)
+		local at = false
+		for _, p in entries() do
+			at = at or (type(p) == "table" and p.path == dir)
+		end
+		if not at then
+			return finish({ error = "That project isn't listed any more.", field = if req.path ~= nil then "path" elseif req.name ~= nil then "name" else "slots" })
+		end
+		local fields: { [string]: any } = { path = path }
+		if path then
+			local now = nil
+			for _, p in entries() do
+				if type(p) == "table" and p.path == dir then
+					now = p
+				end
+			end
+			if (now and now.run == true) or Supervisor.procs[dir] then
+				return finish({ error = STOP, field = "path" })
+			end
+		end
+		if req.name ~= nil then
+			fields.name = if trim(req.name) == "" then false else trim(req.name)
+		end
+		if req.slots ~= nil and not running then
+			fields.slots = req.slots
+		end
+		local ok, why = pcall(setEntry, dir, fields)
+		if not ok then
+			return finish({ error = errorLine(why), field = if path then "path" elseif req.name ~= nil then "name" else "slots" })
+		end
+		if req.slots ~= nil and running then
+			state.liveSlots[dir] = req.slots
+			Start.setSlots(state, cx, dir)
+		end
+		if path then
+			for pcx, ps in Base.projectBlocks do
+				if ps.dir == dir then
+					ps.dir, ps.want, ps.keep, ps.go = path, nil, nil, nil
+					if type(ps.details) == "table" then
+						table.clear(ps.details)
+					end
+					pcx:save() -- a reload reopens it on the new checkout
+					if ps.prefs and ps.holder then
+						Config.Prefs.read(ps.holder()) -- its settings view reads the new checkout's page
+					end
+					pcx:render()
+				end
+			end
+			forget(dir)
+		end
+		Watcher.pollNow()
+		finish({ done = true, dir = path or dir })
+	end
+	edits[dir] = { seq = seq, busy = true }
+	Watcher.shellBeat()
+	if req.path == nil then
+		return apply(nil)
+	end
+	local args = { "relocate", dir, req.path }
+	for _, path in listed() do
+		table.insert(args, "--listed")
+		table.insert(args, path)
+	end
+	project(args, 60000, function(data, err)
+		if err or not data or type(data.path) ~= "string" then
+			return finish({ error = err or "roundhouse project relocate gave no path", field = "path" })
+		end
+		apply(if data.same == true then nil else data.path)
+	end)
+end
+
 Projects.candidates = candidates
 Projects.listPath = listPath
 Projects.remove = remove
 Projects.sync = sync
 Projects.setup = setup
+Projects.edit = edit
+Projects.edits = edits
 return Projects

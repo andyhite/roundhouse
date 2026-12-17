@@ -902,14 +902,14 @@ case("a torn kv.json keeps the last answer stale with its error, refuses Add and
 	end
 end)
 
--- ---- the Settings page: what the rows are, and the writes a change runs
+-- ---- the Settings pages: Global on the dashboard, a project's in its Project pane; what the rows are, and the writes a change runs
 
 local ALPHA, BETA, CAROL = "/r/ralpha", "/r/rbeta", "/r/rcarol"
 
--- The host half with the three projects listed, a block open in pane 5 and the tower drawn. `config view` answers
--- FIXTURES[first] throughout when given, else FIXTURES.settings until a write succeeds, then FIXTURES.settingsAfter;
--- `config set`/`unset` answer refuse(call)'s reply, else success; `task run` waits for the case's reply (w.reply), the
--- next read then FIXTURES.settingsAfter; anything else (a preview, a loop control) succeeds.
+-- The host half with the three projects listed, the dashboard in pane 5 on Settings (Global) and the tower drawn: it.
+-- `config view` answers FIXTURES[first] throughout when given, else FIXTURES.settings until a write succeeds, then
+-- FIXTURES.settingsAfter; `config set`/`unset` answer refuse(call)'s reply, else success; `task run` waits for the case's
+-- reply (w.reply), the next read then FIXTURES.settingsAfter; anything else (a preview, a loop control) succeeds.
 local function settings(w: any, refuse: ((any) -> any?)?, first: string?): any
 	local wrote = false
 	w.respond(function(call)
@@ -940,9 +940,20 @@ local function settings(w: any, refuse: ((any) -> any?)?, first: string?): any
 	return b
 end
 
--- The page's sections as the model hands them, and the rows by id.
+-- A Project block in `pane` opened on dir's settings view (the open args { "open", dir, "settings", "_" }: the go reads it).
+local function project(w: any, dir: string, pane: number?): any
+	local b = w.open(pane or 6, { "open", dir, "settings", "_" }, nil, "project")
+	w.flush()
+	return b
+end
+
+-- The page as the block's model hands it: the dashboard's Global, or a Project block's.
+local function stOf(b: any): any
+	return b.mount.model.settings or b.mount.model.work.settings
+end
+
 local function sectionsOf(b: any): { any }
-	return b.mount.model.work.settings.sections
+	return stOf(b).sections
 end
 
 local function rows(b: any): { [string]: any }
@@ -970,13 +981,10 @@ local function args(call: any): string
 	return table.concat(call.argv, " ", 3)
 end
 
+-- A settings request as the UI sends it: the dashboard's is the JSON alone, a Project block's carries its envelope.
 local function pref(b: any, req: any)
-	b.event({ ev = "pref", value = encode(req) })
-end
-
-local function page(b: any, id: string, w: any)
-	pref(b, { op = "read", page = id })
-	w.flush()
+	local m = b.mount.model
+	b.event({ ev = "pref", value = if m.mount then `{m.mount}\n{m.dir}\n{m.rev}\n{encode(req)}` else encode(req) })
 end
 
 local function set(b: any, id: string, value: string)
@@ -995,9 +1003,9 @@ local function section(b: any, title: string): { string }
 	return out
 end
 
-case("Settings: Global holds only user-config keys, with the changed count of each page; a project not set up has no rows", function(w)
+case("Settings: Global holds only user-config keys, and the dashboard reads no project's page; a project not set up has no rows in its pane", function(w)
 	local b = settings(w)
-	local st = b.mount.model.work.settings
+	local st = stOf(b)
 	eq(st.page, "global", "Global is read first")
 	local r = rows(b)
 	eq(r["check@global"], nil, "no check on Global: it's project-only")
@@ -1009,15 +1017,20 @@ case("Settings: Global holds only user-config keys, with the changed count of ea
 	end
 	has(st.lead, "Running now: ralpha", "Global's lead names the running loop")
 	yes(r["restart-all@global"], "Restart all")
-	page(b, CAROL, w)
-	for id in rows(b) do
-		yes(not string.find(id, CAROL, 1, true), `{id}: nothing of rcarol's`)
-	end
+	local views = #configCalls(w, "view")
+	pref(b, { op = "read", page = CAROL })
+	w.flush()
+	eq(#configCalls(w, "view"), views, "the dashboard reads no project's page")
+	eq(stOf(b).page, "global", "it still shows Global")
+	eq(w.toasts[#w.toasts].text, "A project's settings open from its own Project pane", "and says where it is")
+	local c = project(w, CAROL)
+	yes(type(stOf(c).disabled) == "string", "rcarol, not set up: its pane says why")
+	eq(#sectionsOf(c), 0, "no rows")
 end)
 
 case("Settings: a project's rows map to controls by schema, with its effective value, a changed dot where its file sets it and the inherited value as defaultLabel", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	settings(w)
+	local b = project(w, ALPHA)
 	local r = rows(b)
 	local function at(key: string): any
 		return r[`{key}@{ALPHA}`]
@@ -1030,16 +1043,17 @@ case("Settings: a project's rows map to controls by schema, with its effective v
 	same({ at("shared").control.k, at("shared").control.value }, { "text", ".env, .envrc" }, "shared: comma-separated text")
 	same({ at("check").control.k, at("check").control.value, at("check").changed }, { "text", "bun test", true }, "check")
 	same({ at("keepAwake").control.k, at("checks.scope").control.k, at("holdWhenLocked").control.k }, { "choice", "choice", "switch" }, "the rest by schema")
-	has(b.mount.model.work.settings.lead, "Running loops read settings when they start", "the restart notice")
+	has(stOf(b).lead, "Running loops read settings when they start", "the restart notice")
 	same({ at("restart").control.k, at("restart").control.act }, { "action", "restart" }, "its Restart")
-	page(b, BETA, w)
-	eq(rows(b)[`restart@{BETA}`], nil, "a stopped project has no Restart")
-	eq(b.mount.model.work.settings.lead, nil, "nor the notice")
+	eq(r[`name@{ALPHA}`], nil, "no Name row: the display name is the dashboard dialog's")
+	local c = project(w, BETA, 7)
+	eq(rows(c)[`restart@{BETA}`], nil, "a stopped project has no Restart")
+	eq(stOf(c).lead, nil, "nor the notice")
 end)
 
 case("Settings: rows are named, not keypathed, with the keypath in the hint and option labels over raw values", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	settings(w)
+	local b = project(w, ALPHA)
 	local r = rows(b)
 	same({ r[`limits.rounds@{ALPHA}`].label, r[`push@{ALPHA}`].label, r[`publish@{ALPHA}`].label }, { "Review rounds", "Push main after publishing", "Publish method" }, "labels")
 	has(r[`limits.rounds@{ALPHA}`].hint, "(limits.rounds)", "the keypath stays in the hint")
@@ -1062,11 +1076,11 @@ case("Settings: rows are named, not keypathed, with the keypath in the hint and 
 end)
 
 case("Settings: Models holds a preset row per role, kept on a routed page that hides the role models; typing one writes model.<role>Preset", function(w)
-	local b = settings(w, nil, "settingsPresets")
-	page(b, ALPHA, w)
-	local function ids(dir: string): { string }
+	settings(w, nil, "settingsPresets")
+	local b, c = project(w, ALPHA), project(w, BETA, 7)
+	local function ids(blk: any, dir: string): { string }
 		local out = {}
-		for _, s in sectionsOf(b) do
+		for _, s in sectionsOf(blk) do
 			if s.id == `models@{dir}` then
 				for _, r in s.rows do
 					table.insert(out, (string.gsub(r.id, "@.*", "")))
@@ -1075,23 +1089,22 @@ case("Settings: Models holds a preset row per role, kept on a routed page that h
 		end
 		return out
 	end
-	same(ids(ALPHA), { "model.default", "model.generator", "model.evaluator", "model.judge", "model.generatorPreset", "model.evaluatorPreset", "model.judgeType" }, "an unrouted page: the role models, then the presets")
+	same(ids(b, ALPHA), { "model.default", "model.generator", "model.evaluator", "model.judge", "model.generatorPreset", "model.evaluatorPreset", "model.judgeType" }, "an unrouted page: the role models, then the presets")
 	local gen = rows(b)[`model.generatorPreset@{ALPHA}`]
 	same({ gen.label, gen.control.k, gen.control.value, gen.changed }, { "Generator preset", "text", "", false }, "not set")
 	has(gen.hint, "not set: omp's default preset", "its hint says what an unset one means")
-	page(b, BETA, w)
-	same(ids(BETA), { "model.judge", "model.generatorPreset", "model.evaluatorPreset", "model.judgeType" }, "a routed page keeps the presets: a route picks the model, never the preset")
-	local on = rows(b)[`model.generatorPreset@{BETA}`]
+	same(ids(c, BETA), { "model.judge", "model.generatorPreset", "model.evaluatorPreset", "model.judgeType" }, "a routed page keeps the presets: a route picks the model, never the preset")
+	local on = rows(c)[`model.generatorPreset@{BETA}`]
 	same({ on.control.value, on.changed }, { "fast", true }, "rbeta's own preset")
-	set(b, `model.evaluatorPreset@{BETA}`, "deep")
+	set(c, `model.evaluatorPreset@{BETA}`, "deep")
 	w.flush()
 	local sets = configCalls(w, "set")
 	same({ args(sets[1]), sets[1].cwd }, { "config set --project --text model.evaluatorPreset deep", BETA }, "the write, in rbeta's repo")
 end)
 
 case("Settings: a switch, a stepper, a choice and a text field each run config set --text in the project's repo, then the rows read again; Reset runs unset", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	local d = settings(w)
+	local b = project(w, ALPHA)
 	set(b, "push@" .. ALPHA, "true")
 	w.flush()
 	local sets = configCalls(w, "set")
@@ -1111,51 +1124,23 @@ case("Settings: a switch, a stepper, a choice and a text field each run config s
 	w.flush()
 	pref(b, { op = "reset", id = "limits.rounds@global" }) -- another page's row: refused, nothing runs
 	w.flush()
-	page(b, "global", w)
-	pref(b, { op = "reset", id = "limits.rounds@global" })
+	pref(d, { op = "reset", id = "limits.rounds@global" })
 	w.flush()
 	local unsets = configCalls(w, "unset")
 	eq(args(unsets[1]), "config unset --project limits.infra", "Reset on a project")
 	eq(args(unsets[2]), "config unset --user limits.rounds", "Reset on Global")
 	eq(unsets[2].cwd, "/home/u", "in HOME")
-	set(b, "limits.rounds@global", "4")
+	set(d, "limits.rounds@global", "4")
 	w.flush()
 	eq(args(configCalls(w, "set")[5]), "config set --user --text limits.rounds 4", "Global's rows write the user config")
 end)
 
-case("Settings: a project's Name row renames it in the block's project list, with no config write, and the next read is handed the names; Reset goes back to the folder's name", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
-	local name = rows(b)["name@" .. ALPHA]
-	same({ name.control.k, name.control.value, name.control.placeholder }, { "text", "", "ralpha" }, "the Name row: empty, the folder's name its placeholder")
-	set(b, "name@" .. ALPHA, "Al")
-	w.flush()
-	local function names(): { any }
-		local out = {}
-		for _, p in w.kv.get("projects") do
-			table.insert(out, p.name or false)
-		end
-		return out
-	end
-	same(names(), { "Al", false, false }, "ralpha renamed, the others untouched")
-	local views = configCalls(w, "view")
-	local last = views[#views]
-	yes(table.find(last.argv, "--names"), "the rows read again, with the names")
-	has(args(last), '"Al"', "the new name among them")
-	set(b, "name@" .. ALPHA, "") -- an empty name clears it
-	w.flush()
-	same(names(), { false, false, false }, "an empty name clears it")
-	views = configCalls(w, "view")
-	eq(args(views[#views]), `config view {ALPHA}`, "read again with no names")
-	same({ #configCalls(w, "set"), #configCalls(w, "unset") }, { 0, 0 }, "no config write")
-end)
-
 case("Settings: a refused value shows the loop's message on its row and the row keeps the file's value", function(w)
 	local why = ".roundhouse.json: check must be a command. Nothing changed."
-	local b = settings(w, function(call)
+	settings(w, function(call)
 		return if table.find(call.argv, "check") then { status = 1, stderr = why } else nil
 	end)
-	page(b, ALPHA, w)
+	local b = project(w, ALPHA)
 	set(b, "check@" .. ALPHA, "")
 	w.flush()
 	eq(args(configCalls(w, "set")[1]), "config set --project --text check ", "the blank check sent")
@@ -1166,23 +1151,56 @@ case("Settings: a refused value shows the loop's message on its row and the row 
 	eq(rows(b)["check@" .. ALPHA].warning, why, "another row's write leaves it")
 end)
 
-case("Settings: Restart on a running project's page restarts its loop; Restart all on Global restarts the running loops", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+case("Settings: a write from a replaced model, another mount or another project runs nothing; two panes on one project each read and write their own page", function(w)
+	settings(w)
+	local b, c, other = project(w, ALPHA), project(w, ALPHA, 7), project(w, BETA, 8)
+	local m = b.mount.model
+	local id = "push@" .. ALPHA
+	local function raw(blk: any, mount: string, dir: string, rev: any, req: any)
+		blk.event({ ev = "pref", value = `{mount}\n{dir}\n{rev}\n{encode(req)}` })
+		w.flush()
+	end
+	raw(b, m.mount, ALPHA, m.rev - 1, { op = "set", id = id, value = "true" })
+	eq(#configCalls(w, "set"), 0, "a model since replaced: nothing runs")
+	eq(w.toasts[#w.toasts].text, "Nothing done: that changed before your click", "and says why")
+	raw(b, c.mount.model.mount, ALPHA, m.rev, { op = "set", id = id, value = "true" })
+	eq(#configCalls(w, "set"), 0, "another pane's mount: nothing runs")
+	raw(b, m.mount, BETA, m.rev, { op = "set", id = id, value = "true" })
+	eq(#configCalls(w, "set"), 0, "another project: nothing runs")
+	raw(b, m.mount, ALPHA, m.rev, { op = "set", id = `push@{BETA}`, value = "true" })
+	eq(#configCalls(w, "set"), 0, "a row of another project's page: nothing runs")
+	raw(b, m.mount, ALPHA, m.rev - 1, { op = "read" })
+	eq(#configCalls(w, "view"), 5, "a read is no write: the stale one reads (global, the three panes', this one's again)")
+	set(c, id, "true")
+	w.flush()
+	same({ #configCalls(w, "set"), configCalls(w, "set")[1].cwd }, { 1, ALPHA }, "the current one writes, in its project's repo")
+	set(other, `push@{BETA}`, "false")
+	w.flush()
+	eq(#configCalls(w, "set"), 2, "the other project's pane writes its own page")
+end)
+
+case("Settings: Restart on a project's page restarts its loop, with or without a dashboard open; Restart all on Global restarts the running loops", function(w)
+	local d = settings(w)
+	local b = project(w, ALPHA)
 	pref(b, { op = "act", id = "restart@" .. ALPHA })
 	w.flush()
 	local stops = w.callsWith("--stop")
 	eq(#stops, 1, "one stop")
 	same({ stops[1].cwd, table.find(stops[1].argv, "--now") ~= nil }, { ALPHA, true }, "ralpha's loop, --stop --now: Restart")
-	page(b, "global", w)
-	pref(b, { op = "act", id = "restart-all@global" })
+	pref(d, { op = "act", id = "restart-all@global" })
 	w.flush()
 	yes(#w.callsWith("--stop") > 1, "Restart all stops the running loops to restart them")
+	-- with no dashboard open the pane's own state runs the control
+	w.close(5)
+	local before = #w.callsWith("--stop")
+	pref(b, { op = "act", id = "restart@" .. ALPHA })
+	w.flush()
+	eq(#w.callsWith("--stop"), before + 1, "a pane with no dashboard restarts it too")
 end)
 
 case("Settings: with no route, Routing holds the three tiers as drafts and Turn on routing, disabled naming the empty ones, sends one write of the whole route once all three are filled", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	settings(w)
+	local b = project(w, ALPHA)
 	same(section(b, "Routing"), { "route.tiers.light", "route.tiers.standard", "route.tiers.heavy", "route-on" }, "the three fields and the action, nothing a lone leaf can't write")
 	local on = `route-on@{ALPHA}`
 	same({ rows(b)[on].control.k, rows(b)[on].control.act }, { "action", "route-on" }, "Turn on routing")
@@ -1199,8 +1217,8 @@ case("Settings: with no route, Routing holds the three tiers as drafts and Turn 
 end)
 
 case("Settings: with a route, Not set for the subagent tier sends an unset, roles show their effective auto, and Turn off routing unsets the route", function(w)
-	local b = settings(w, nil, "settingsRouted")
-	page(b, BETA, w)
+	settings(w, nil, "settingsRouted")
+	local b = project(w, BETA)
 	local r = rows(b)
 	same({ r[`route.tiers.light@{BETA}`].draft, r[`route.tiers.light@{BETA}`].control.value, r[`route.tiers.light@{BETA}`].changed }, { false, "l/m", true }, "each leaf its own row, as the file sets it")
 	same({ r[`route.roles.generator@{BETA}`].control.value, r[`route.roles.evaluator@{BETA}`].control.value }, { "auto", "auto" }, "route.roles unset: the effective auto")
@@ -1216,8 +1234,8 @@ case("Settings: with a route, Not set for the subagent tier sends an unset, role
 end)
 
 case("Settings: a project's Tasks section has New task and Add task, then a group per task headed by its name: a command task's and an issue task's rows; Global has none", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	local d = settings(w)
+	local b = project(w, ALPHA)
 	same(section(b, "Tasks"), { "task-name", "task-add" }, "the section: a name and Add task")
 	same(section(b, "nightly"), { "task-run.nightly", "tasks.nightly.trigger", "tasks.nightly.at", "tasks.nightly.if", "tasks.nightly.action", "tasks.nightly.command", "tasks.nightly.worktree", "tasks.nightly.timeout", "task-remove.nightly" }, "a command task, daily at")
 	same(section(b, "triage"), { "task-run.triage", "tasks.triage.trigger", "tasks.triage.every", "tasks.triage.if", "tasks.triage.action", "tasks.triage.issue.title", "tasks.triage.issue.body", "tasks.triage.issue.priority", "tasks.triage.issue.labels", "task-remove.triage" }, "an issue task, every N seconds")
@@ -1235,13 +1253,12 @@ case("Settings: a project's Tasks section has New task and Add task, then a grou
 	has(at("task-run.nightly").label, "never run; next ", "the head: last run and next due, as status words them")
 	same({ at("task-run.nightly").control.label, at("task-run.nightly").disabled }, { "Run now", nil }, "Run now")
 	has(at("task-name").hint, "Running loops read settings when they start", "the section says when changes apply")
-	page(b, "global", w)
-	same({ section(b, "Tasks"), section(b, "nightly") }, { {}, {} }, "Global: no Tasks")
+	same({ section(d, "Tasks"), section(d, "nightly") }, { {}, {} }, "Global: no Tasks")
 end)
 
 case("Settings: switching a task's Action to Issue is one write of the whole task, command, worktree and timeout gone and issue.title set; Trigger swaps every and at the same way", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	settings(w)
+	local b = project(w, ALPHA)
 	set(b, `tasks.nightly.action@{ALPHA}`, "issue")
 	w.flush()
 	local sets = configCalls(w, "set")
@@ -1262,10 +1279,10 @@ end)
 
 case("Settings: Add task with a taken name shows the refusal on its row; a free one writes it daily at 09:00", function(w)
 	local taken = "tasks.nightly: a task named nightly exists already. Nothing changed."
-	local b = settings(w, function(call)
+	settings(w, function(call)
 		return if table.find(call.argv, "tasks.nightly") then { status = 1, stderr = taken } else nil
 	end)
-	page(b, ALPHA, w)
+	local b = project(w, ALPHA)
 	local add = `task-add@{ALPHA}`
 	same(rows(b)[add].needs, { `task-name@{ALPHA}` }, "needs a name")
 	pref(b, { op = "act", id = add, drafts = { [`task-name@{ALPHA}`] = "nightly" } })
@@ -1279,8 +1296,8 @@ case("Settings: Add task with a taken name shows the refusal on its row; a free 
 end)
 
 case("Settings: Remove task asks once, then removes the task", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	settings(w)
+	local b = project(w, ALPHA)
 	local id = `task-remove.triage@{ALPHA}`
 	same({ rows(b)[id].label, rows(b)[id].control.label }, { "Remove task", "Remove…" }, "the row")
 	pref(b, { op = "act", id = id })
@@ -1290,8 +1307,8 @@ case("Settings: Remove task asks once, then removes the task", function(w)
 end)
 
 case("Settings: Run now runs roundhouse task run in the project, reads Running… until it answers, then the head shows the new last run; a failure toasts its error", function(w)
-	local b = settings(w)
-	page(b, ALPHA, w)
+	settings(w)
+	local b = project(w, ALPHA)
 	local id = `task-run.nightly@{ALPHA}`
 	pref(b, { op = "act", id = id })
 	w.flush()
@@ -1317,14 +1334,24 @@ case("Settings: Run now runs roundhouse task run in the project, reads Running�
 end)
 
 case("Settings: a task the loop is running already has Run now disabled and runs nothing", function(w)
-	local b = settings(w, nil, "settingsBusy")
-	page(b, ALPHA, w)
+	settings(w, nil, "settingsBusy")
+	local b = project(w, ALPHA)
 	local id = `task-run.nightly@{ALPHA}`
 	eq(rows(b)[id].disabled, "Running now: the loop's run, or another roundhouse task run.", "disabled while a run holds it")
 	pref(b, { op = "act", id = id })
 	w.flush()
 	eq(#w.callsWith("task"), 0, "nothing runs")
 	eq(rows(b)[`task-run.triage@{ALPHA}`].disabled, nil, "another task's stays enabled")
+end)
+
+case("Settings: More settings' go (the open args, or the dashboard's go to a pane already on the project) lands in that project's settings, not one sharing its name", function(w)
+	settings(w)
+	local b = project(w, ALPHA)
+	eq(b.mount.model.go.tab, "settings", "the go names the settings view")
+	eq(stOf(b).page, ALPHA, "the page read is the pane's own project's")
+	local views = configCalls(w, "view")
+	eq(views[#views].cwd, "/home/u", "read in HOME, naming the dir")
+	yes(table.find(views[#views].argv, ALPHA) ~= nil, "of ralpha's dir")
 end)
 
 -- ---- the status-line segment of a running loop

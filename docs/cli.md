@@ -206,7 +206,7 @@ Each task in `.roundhouse.json` ([tasks](tasks.md)) is ten leaf rows in `roundho
 
 Changes apply at the next loop start; the output says so when this repo's loop is running. Writes refuse in a loop's session (`ROUNDHOUSE_MANAGED=1`).
 
-`roundhouse config view <dir>...` prints what the block's [settings page](block.md#settings) draws: a Global page for the user config, then one per dir (a dir whose config can't be read, or that isn't set up, a disabled page saying why), each setting a row with its control, value, whether that file sets it and the value it falls back to. With no dir it shows the current repo's project when that is set up. It always prints JSON; `--json` is taken and changes nothing. `--names` is the block's display names (`{ "<project dir>": "<name>" }`, as `tower`'s): a dir with one has its page titled by it and its Name row holding it.
+`roundhouse config view <dir>...` prints what the block's [settings page](block.md#settings) draws: a Global page for the user config, then one per dir (a dir whose config can't be read, or that isn't set up, a disabled page saying why), each setting a row with its control, value, whether that file sets it and the value it falls back to. With no dir it shows the current repo's project when that is set up. It always prints JSON; `--json` is taken and changes nothing. `--names` is the block's display names (`{ "<project dir>": "<name>" }`, as `tower`'s): a dir with one has its page titled by it. There is no Name row: the display name is edited in the Dashboard's project dialog.
 
 ### `roundhouse --dry-run`
 

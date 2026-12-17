@@ -20,7 +20,7 @@
 --   command: the UI reports what acts and the host replays that send.
 -- - The processes it starts are the loop controls' (shell.luau) and, for the helpers a Project block shares, `roundhouse
 --   issue`, the OS opener, `kata docbank` and `kata ui`, each only on a press there. Effects on the window go through cx:open
---   (roundhouse://focus/<pane>, roundhouse://browse/<url>, roundhouse://project/<dir>[/issue/<id> | /need/<row id>], each part
+--   (roundhouse://focus/<pane>, roundhouse://browse/<url>, roundhouse://project/<dir>[/issue/<id> | /need/<row id> | /settings/_], each part
 --   percent-encoded: a Project block beside).
 -- - tern.kv `actions` ({ [pane]: ids }): which of show-tab and retry act on the pane's
 --   selection, as its `acts` event (JSON { [id]: { ev, value } }) says, for tern/window/main.luau's palette commands; state.dash.palette
@@ -29,6 +29,7 @@ local Base = require("./base")
 local Watcher = require("./watcher")
 local Selection = require("./selection")
 local Shell = require("./shell")
+local Config = require("./settings")
 local Dashboard: any = {}
 local blocks = Base.blocks
 local trim = Base.trim
@@ -330,13 +331,16 @@ local function focusPane(cx: BlockCx, pane: any): boolean
 end
 
 -- Hands a Project block's state (project.luau) a one-shot go for its UI to follow (tern/ui/project/main.luau): { seq, tab
--- = "issues" | "needs", issue? | need? }; an issue is also the one whose detail the block reads, a request's issue once
--- its row is listed (goWant).
+-- = "issues" | "needs" | "settings", issue? | need? }; an issue is also the one whose detail the block reads, a request's
+-- issue once its row is listed (goWant); settings (id ignored: the URL's `_`) reads that project's settings page again.
 function Dashboard.projectGo(state: any, kind: string, id: string)
 	state.goSeq = (state.goSeq or 0) + 1
 	if kind == "issue" then
 		state.go = { seq = state.goSeq, tab = "issues", issue = id }
 		state.want = { dir = state.dir, issue = id }
+	elseif kind == "settings" then
+		state.go = { seq = state.goSeq, tab = "settings" }
+		Config.Prefs.read(state.holder())
 	else
 		state.go = { seq = state.goSeq, tab = "needs", need = id }
 		state.goNeed = id
@@ -356,9 +360,9 @@ function Dashboard.goWant(state: any)
 	end
 end
 
--- The Project block on dir, at kind ("issue" or "need") id when given: the one already showing that project gets the go, is
--- drawn again and shown; with none, the window opens one beside this pane (roundhouse://project/<dir>[/<kind>/<id>], each
--- part percent-encoded: tern/window/main.luau).
+-- The Project block on dir, at kind ("issue", "need" or "settings") id when given (settings: id is `_`): the one already
+-- showing that project gets the go, is drawn again and shown; with none, the window opens one beside this pane
+-- (roundhouse://project/<dir>[/<kind>/<id>], each part percent-encoded: tern/window/main.luau).
 local function openProject(cx: BlockCx, dir: string, kind: string?, id: string?)
 	for pcx, ps in Base.projectBlocks do
 		if ps.dir == dir then
@@ -572,7 +576,7 @@ local function textOf(v: any, max: number, blank: boolean?): string?
 end
 
 -- nil when the project request req is one shell offers now, else why not.
-local function projRefusal(shell: any, req: any): string?
+local function projRefusal(shell: any, req: any, offline: boolean): string?
 	local op = req.op
 	if op == "candidates" then
 		return nil
@@ -606,6 +610,15 @@ local function projRefusal(shell: any, req: any): string?
 		return if not (at and (req.by == 1 or req.by == -1)) then "That project can't move"
 			elseif at + req.by < 1 or at + req.by > #list then `It's already {if req.by < 0 then "first" else "last"}`
 			else nil
+	elseif op == "edit" then
+		local n = req.slots
+		return if not p.listed then "That project isn't listed"
+			elseif offline then "Roundhouse is offline: a change waits until it's back"
+			elseif req.name == nil and req.path == nil and n == nil then "Nothing to change"
+			elseif req.name ~= nil and not textOf(req.name, NAME, true) then `A name is at most {NAME} bytes`
+			elseif req.path ~= nil and not textOf(req.path, VALUE) then "Type the path of the project's checkout"
+			elseif n ~= nil and not (type(n) == "number" and n == math.floor(n) and n >= 1 and n <= 999) then "Slots are a whole number from 1 to 999"
+			else nil
 	end
 	return "That isn't something the dashboard does"
 end
@@ -627,8 +640,7 @@ end
 -- else why not.
 local function prefRefusal(shell: any, work: any, req: any): string?
 	if req.op == "read" then
-		local p = if req.page == "global" then true elseif type(req.page) == "string" then find(shell, "projects", "dir", req.page) else nil
-		return if p == true or (p and p.listed) then nil else "That project is no longer listed"
+		return if req.page == "global" then nil else "A project's settings open from its own Project pane"
 	end
 	local r = prefRow(work, req.id)
 	local c = if r then r.control or {} else {}
@@ -680,6 +692,7 @@ local function running(work: any, req: any): boolean
 			elseif req.op == "candidates" then on(w.adding, "busy")
 			elseif req.op == "setup" then on(on(w.setups, req.dir), "busy")
 			elseif req.op == "sync" then on(w.syncing, req.dir)
+			elseif req.op == "edit" then on(on(w.edits, req.dir), "busy")
 			else false
 	elseif req.kind == "pref" then
 		local r = if req.op == "read" then nil else prefRow(w, req.id)
@@ -706,7 +719,7 @@ local function request(state: any, cx: BlockCx, req: any)
 	local r = read()
 	local work = if r.data then Shell.shellWork() else nil
 	local why = if not r.shell then "Roundhouse isn't connected"
-		elseif req.kind == "proj" then projRefusal(r.shell, req)
+		elseif req.kind == "proj" then projRefusal(r.shell, req, r.state ~= "live" or r.shell.head.error ~= nil)
 		elseif req.kind == "pref" then prefRefusal(r.shell, work, req)
 		else refusal(r.shell, req)
 	local d = state.dash
@@ -851,13 +864,20 @@ end
 
 -- What a press of `kind` on `value` does, checked against the answer as it is now: item (a running session by row id: its
 -- tab when it has one, else its details), need (a shell.needs row by id: the Project block on that request), issue
--- ("<dir>\n<issue id>": the Project block on it) or project (by dir: the Project block on it). A target no longer listed
+-- ("<dir>\n<issue id>": the Project block on it), project (by dir: the Project block on it) or settings (by dir: that Project block on its settings view). A target no longer listed
 -- says so and opens nothing.
 local function openDash(state: any, cx: BlockCx, kind: string, value: string)
 	local now = shellNow()
 	if kind == "project" then
 		if find(now, "projects", "dir", value) then
 			openProject(cx, value, nil, nil)
+		else
+			cx:toast("info", "That project is no longer listed")
+		end
+	elseif kind == "settings" then
+		local p = find(now, "projects", "dir", value)
+		if p and p.listed then
+			openProject(cx, value, "settings", "_") -- by dir: never by display name
 		else
 			cx:toast("info", "That project is no longer listed")
 		end
@@ -1185,11 +1205,11 @@ local function writeActions(pane: string, ids: { string }?)
 end
 
 -- The UI's events, which are data: nav "<rail>\n<tab>\n<entry>", keep (its JSON), followed "<go seq>", open "<rev>\n<kind>\n<value>"
--- (item, need, issue, project: openDash), retry "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request; kind
+-- (item, need, issue, project, settings: openDash), retry "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request; kind
 -- all with dir "" and arg "<act>" or "<act>\n<dir>\n<dir>…", the projects the user confirmed: allAction), preview
 -- "<dir>\n<slots>" (or "" for none), acts (JSON: which of show-tab and retry act on its selection, each with the send it makes), and
--- proj and pref, a form's request as JSON ({ op, dir?, path?, label?, check?,
--- project?, by? } and { op, page?, id?, value?, drafts? }), checked against the answer as it is now rather than a rev: a
+-- proj and pref, a form's request as JSON ({ op, dir?, path?, label?, name?, check?,
+-- project?, by?, slots? } and { op, page?, id?, value?, drafts? }), checked against the answer as it is now rather than a rev: a
 -- form outlives the models drawn while it's filled in. Anything else, or a malformed one, does nothing.
 local function uiEvent(state: any, ev: any, cx: BlockCx)
 	local d = state.dash
@@ -1241,10 +1261,11 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 		end
 		-- only the fields a request has, each of its type: anything else in the body goes no further
 		local req: any = { kind = ev.ev, op = body.op }
-		for _, f in { "dir", "path", "label", "check", "project", "page", "id", "value" } do
+		for _, f in { "dir", "path", "label", "name", "check", "project", "page", "id", "value" } do
 			req[f] = if type(body[f]) == "string" then body[f] else nil
 		end
 		req.by = if type(body.by) == "number" then body.by else nil
+		req.slots = if type(body.slots) == "number" then body.slots else nil
 		if type(body.drafts) == "table" then
 			req.drafts = {}
 			for k, x in body.drafts do
@@ -1364,9 +1385,7 @@ local function openedPage(state: any, cx: BlockCx)
 	if pg == "add" then
 		request(state, cx, { kind = "proj", op = "candidates" })
 	elseif pg == "settings" then
-		local f = d.nav.keep and d.nav.keep.forms
-		local page = if type(f) == "table" and type(f.page) == "string" and (f.page == "global" or projectIn(shellNow(), f.page)) then f.page else "global"
-		request(state, cx, { kind = "pref", op = "read", page = page })
+		request(state, cx, { kind = "pref", op = "read", page = "global" })
 	end
 end
 
@@ -1532,6 +1551,9 @@ tern.timer(INBOX_MS, inboxPoll)
 -- What a Project block (project.luau) shares with the dashboard: the answer as it is now, its issue parts and events
 -- (each on the block's own store), and the bounds and texts the dashboard uses.
 Dashboard.read = read
+Dashboard.prefRefusal = function(work: any, req: any): string?
+	return prefRefusal(nil, work, req)
+end
 Dashboard.ago = ago
 Dashboard.cut = cut
 Dashboard.issuesPart = issuesPart

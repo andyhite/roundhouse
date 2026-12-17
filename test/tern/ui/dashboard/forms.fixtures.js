@@ -8,6 +8,7 @@
 //   form-setup:    the same with beta set up (stopped)
 //   form-gone:     beta and gamma: alpha no longer listed
 //   form-synced-bad: the same as form with alpha's last sync failed
+//   form-twins:    /r/alpha and /r/beta both named twin (listed, stopped; their scope labels are their paths), gamma as in form
 //   view:          config view of the user config and alpha: the user config sets keepAwake to a value its schema doesn't
 //                  list (hibernate), a generator preset and the MCP servers; alpha's sets its check, an evaluator preset
 //                  and limits.rounds 4
@@ -31,6 +32,7 @@ const merge = (a, b) => Object.fromEntries([...new Set([...Object.keys(a), ...Ob
 export function fixtures() {
 	return {
 		form: answer([alpha(), beta(), gamma()]),
+		"form-twins": answer([repo("/r/alpha", "twin", stopped()), repo("/r/beta", "twin", stopped()), gamma()]),
 		"form-bound": answer([alpha(), beta({ check: "bun test", project: "beta-kata", bound: true }), gamma()]),
 		"form-setup": answer([alpha(), beta(null), gamma()]),
 		"form-added": answer([alpha(), beta(), gamma(), zeta()]),

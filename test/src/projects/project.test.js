@@ -2,7 +2,7 @@
 // temp HOME and TMPDIR, and the fake kata (fakeKata in test/support/fake-loop-kata.js), all in-process on test/support/repo-world.js; only the usage
 // refusals run bin/roundhouse, which they reach before any command.
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, tempFolders } from "../../../src/projects/project.js";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
@@ -227,6 +227,60 @@ test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, s
 	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
 });
 
+test("relocate: a checkout bound to the same kata project, by alias (~, symlink, trailing slash) or itself, answers its main checkout", async () => {
+	const { w, home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-strict"), "");
+	const bind = (dir, name = "rho") => writeFileSync(join(dir, ".kata.toml"), `[project]\nname = "${name}"\n`);
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ rho: [] }));
+	const old = repo(join(code, "old")).dir, fresh = repo(join(home, "fresh")).dir;
+	bind(old); bind(fresh);
+	symlinkSync(fresh, join(w.base, "link"));
+	const ok = { code: 0, json: { path: fresh, name: "fresh", kata: "rho", same: false } };
+	for (const typed of [fresh, `${fresh}/`, " ~/fresh ", join(w.base, "link"), join(w.base, "link/")]) expect(await project("relocate", old, typed, "--listed", old)).toEqual(ok);
+	expect(await project("relocate", old, `${old}/`, "--listed", old)).toEqual({ code: 0, json: { path: old, name: "old", kata: "rho", same: true } });
+	// the old checkout gone, or not bound, doesn't stop a move
+	expect(await project("relocate", join(code, "gone"), fresh)).toEqual(ok);
+});
+
+test("relocate: each refusal names the path field and writes nothing in either checkout", async () => {
+	const { w, home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-strict"), "");
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ rho: [], sigma: [] }));
+	const bind = (dir, name) => writeFileSync(join(dir, ".kata.toml"), `[project]\nname = "${name}"\n`);
+	const old = repo(join(code, "old")).dir, dest = repo(join(home, "dest")).dir, other = repo(join(home, "other")).dir, bare = repo(join(home, "bare")).dir;
+	bind(old, "rho"); bind(dest, "rho"); bind(other, "sigma");
+	mkdirSync(join(w.base, "plain"));
+	const snap = () => [old, dest, other, bare].map((d) => readdirSync(d).sort().concat(existsSync(join(d, ".kata.toml")) ? readFileSync(join(d, ".kata.toml"), "utf8") : "")).concat(readFileSync(join(home, "fake-kata-projects.json"), "utf8"));
+	const before = snap();
+	const no = async (why, ...args) => { const r = await project("relocate", old, ...args); expect([why, r.code, r.json.field, r.json.error]).toEqual([why, 1, "path", expect.stringContaining(why)]); };
+	await no("full path", "");
+	await no("full path", "dest");
+	await no("doesn't exist", join(w.base, "nowhere"));
+	await no("isn't in a git repository", join(w.base, "plain"));
+	await no("already in the list", dest, "--listed", old, "--listed", `${dest}/`);
+	await no("no .kata.toml", bare);
+	await no("bound to kata project sigma, not rho", other);
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ sigma: [] }));
+	await no("kata doesn't know project rho", dest);
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ rho: [], sigma: [] }));
+
+	// a loop (its owner lock alive) or a live session at the old checkout, or a loop at the new one
+	const lock = (dir) => { mkdirSync(join(dir, ".git/roundhouse/loop.lock"), { recursive: true }); writeFileSync(join(dir, ".git/roundhouse/loop.lock/owner.json"), JSON.stringify({ protocol: 2, pid: process.pid })); };
+	const unlock = (dir) => rmSync(join(dir, ".git/roundhouse"), { recursive: true, force: true });
+	lock(dest); await no("A loop is running", dest); unlock(dest);
+	lock(old); await no("stop its loop", dest); unlock(old);
+	mkdirSync(join(old, ".git/roundhouse/runs"), { recursive: true });
+	const run = (state) => writeFileSync(join(old, `.git/roundhouse/runs/${state}.json`), JSON.stringify({ runId: state, id: "x-1", state }));
+	run("running"); await no("stop its loop", dest); unlock(old);
+	mkdirSync(join(old, ".git/roundhouse/runs"), { recursive: true });
+	run("recovery"); await no("recovering sessions", dest); unlock(old);
+	mkdirSync(join(old, ".git/roundhouse/runs"), { recursive: true });
+	run("blocked"); // a blocked record can't act: it doesn't stop a move
+	expect((await project("relocate", old, dest)).code).toBe(0);
+	unlock(old);
+	expect(snap()).toEqual(before);
+});
+
 // process: through bin/roundhouse, as the plugin calls it. Each refusal comes before any command runs.
 test("usage: setup without a check or with a blank one, a --project without a name, and an unknown subcommand, exit 2 with the usage", async () => {
 	const { w, code } = fixture();
@@ -241,5 +295,5 @@ test("usage: setup without a check or with a blank one, a --project without a na
 		expect([args, r.code, JSON.parse(r.out), r.err]).toEqual([args, 2, setupUsage, ""]);
 	}
 	const r = await cli("bogus");
-	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | setup <dir> --check <command> [--project <name>]\n"]);
+	expect([r.code, r.out, r.err]).toEqual([2, "", "usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | relocate <old-dir> <new-path> [--listed DIR]... | setup <dir> --check <command> [--project <name>]\n"]);
 });

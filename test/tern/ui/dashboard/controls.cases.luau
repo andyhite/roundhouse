@@ -4,7 +4,7 @@
 -- it) on the fake SDK, in one world: a press in the block's pane (b.mount) leads to the command the host runs, and what
 -- the host says of it comes back drawn. The menus' rows per loop state; Escape and a pick giving focus back; a control
 -- busy while it runs and refused twice; Stop's Drain and Stop now; Restart; Start's dialog and its read-only dry run; a
--- running loop's slots on its settings page; a failed control and a failed start's Retry; All loops' counts, its dialogs
+-- running loop's Project settings… dialog (Display name, Checkout path, Regular slots: one Save, its refusals, a shrink with work in flight); a failed control and a failed start's Retry; All loops' counts, its dialogs
 -- naming their targets, a project gone while one is open, and per-project outcomes until Dismiss; the update in the foot.
 -- FIXTURES `ctl*` are real towerView answers (test/tern/ui/dashboard/controls.fixtures.js).
 local fake, FIXTURES = ...
@@ -81,6 +81,22 @@ local function act(b: any, rev: number, kind: string, dir: string, arg: string)
 	b.event({ ev = "act", value = `{rev}\n{kind}\n{dir}\n{arg}` })
 end
 
+-- The Project settings dialog's form, the proj requests the UI sent (decoded), and opening dir's dialog from its menu.
+local F = DLG .. "/form"
+local function projs(m: any): { any }
+	local out = {}
+	for _, s in m.sent do
+		if s.ev == "proj" then
+			table.insert(out, decode(s.value))
+		end
+	end
+	return out
+end
+local function openEdit(m: any, dir: string)
+	m.click(menuOf(dir))
+	m.pick(menuOf(dir), "edit")
+end
+
 local function plan(slots: number, launch: any, skipped: any): string
 	return encode({ slots = slots, paused = false, inUse = {}, launch = launch, skipped = skipped })
 end
@@ -102,17 +118,21 @@ case("each row's menu offers what its loop does now, a quick control beside it w
 	eq(textOf(m.node(menuOf(ALPHA))), "Manage", "Manage")
 	m.focus(menuOf(ALPHA))
 	m.click(menuOf(ALPHA))
-	same(rows(m, menuOf(ALPHA)), { "pause Pause", "restart Restart…", "stop Stop…", "-", "open-project Open Project", "manage Project settings…" }, "alpha's")
+	same(rows(m, menuOf(ALPHA)), { "pause Pause", "restart Restart…", "stop Stop…", "-", "open-project Open Project", "edit Project settings…", "-",
+		"move-up Move up (disabled)", "move-down Move down", "-", "remove Remove…" }, "alpha's: first, so no Move up; no source, so no Sync now")
 	eq(m.node(menuOf(ALPHA)).attrs["aria-expanded"], "true", "said open")
 	m.pick(menuOf(ALPHA), "")
 	eq(m.focused, menuOf(ALPHA), "a cancel gives focus back")
 	eq(m.node(menuOf(ALPHA)).attrs["aria-expanded"], "false", "closed")
 	eq(textOf(m.node(row(BETA) .. "/acts/ctl/quick")), "Start", "stopped: Start beside it")
 	m.click(menuOf(BETA))
-	same(rows(m, menuOf(BETA)), { "open-project Open Project", "manage Project settings…" }, "beta's menu: no second Start")
+	same(rows(m, menuOf(BETA)), { "open-project Open Project", "edit Project settings…", "-", "move-up Move up", "move-down Move down", "-", "remove Remove…" }, "beta's menu: no second Start")
 	m.pick(menuOf(BETA), "open-project")
 	eq(last(m.sent).ev, "open", "Open Project")
 	eq(last(m.sent).value, `{m.model.rev}\nproject\n{BETA}`, "on beta")
+	m.click(menuOf(GAMMA))
+	same(rows(m, menuOf(GAMMA)), { "pause Pause", "restart Restart…", "stop Stop…", "-", "open-project Open Project", "edit Project settings…", "-", "move-up Move up", "move-down Move down (disabled)", "-", "remove Remove…" }, "gamma's: last")
+	m.pick(menuOf(GAMMA), "")
 end)
 
 case("Pause runs at once from the menu; its project reads busy and its controls wait; the same request twice is refused", function(w)
@@ -227,28 +247,218 @@ case("Start opens a dialog at the kept slots with its dry run; the stepper asks 
 	settle(w)
 end)
 
-case("Project settings: a running loop's slots with its dry run, Apply only while the count differs, Revert; then its management", function(w)
+case("Project settings…: the dialog opens on the project's own values; Cancel and Escape send nothing and give focus back to Manage", function(w)
 	local m, _, watcher = host(w, "ctl")
+	m.focus(menuOf(ALPHA))
+	openEdit(m, ALPHA)
+	has(textOf(m.node(DLG .. "/title")), "alpha · Project settings", "its title")
+	eq(m.node(F .. "/name/input").value, "", "no display name set: blank")
+	eq(m.node(F .. "/name/input").attrs.placeholder, "alpha", "the folder's name stands in")
+	eq(m.node(F .. "/path/input").value, "/r/alpha", "its checkout")
+	eq(textOf(m.node(F .. "/stepper/value")), "2", "a running loop's slots")
+	has(textOf(m.node(DLG)), "The slot limit persists across restarts. Reducing it lets active sessions finish.", "the note")
+	has(textOf(m.node(F .. "/more")), "More settings", "its link")
+	eq(m.focused, F .. "/name/input", "focus on the first field")
+	local calls = #w.calls
+	m.type(F .. "/name/input", "Typed")
+	w.say(watcher, FIXTURES.ctl)
+	eq(m.node(F .. "/name/input").value, "Typed", "a draft outlives a model update")
+	m.click(DLG .. "/actions/cancel")
+	eq(m.node(DLG), nil, "Cancel closes")
+	eq(m.focused, menuOf(ALPHA), "focus back on Manage")
+	openEdit(m, ALPHA)
+	eq(m.node(F .. "/name/input").value, "", "its draft went with it")
+	m.focus(F .. "/path/input")
+	yes(m.press("escape"), "Escape taken")
+	eq(m.node(DLG), nil, "Escape closes")
+	eq(m.focused, menuOf(ALPHA), "focus back on Manage")
+	eq(#projs(m), 0, "nothing sent")
+	eq(#w.calls, calls, "nothing run")
+	settle(w)
+end)
+
+case("Project settings: Save with only a name renames the project and changes nothing else; a blank name is the folder's again; nothing changed just closes", function(w)
+	local m = host(w, "ctl")
+	openEdit(m, ALPHA)
+	m.click(DLG .. "/actions/go")
+	eq(#projs(m), 0, "nothing changed: nothing sent")
+	eq(m.node(DLG), nil, "it closed")
+	openEdit(m, ALPHA)
+	m.type(F .. "/name/input", "  Alpha Two ")
+	m.click(DLG .. "/actions/go")
+	same(projs(m)[1], { op = "edit", dir = ALPHA, name = "Alpha Two" }, "only the name, trimmed")
+	local e = entry(w, ALPHA)
+	same({ e.path, e.name, e.slots, e.run }, { ALPHA, "Alpha Two", 2, true }, "its entry: the name, the rest as it was")
+	eq(m.node(DLG), nil, "closed on success")
+	eq(#w.callsWith("relocate"), 0, "no path to check")
+	eq(#w.callsWith("--slots"), 0, "no loop told")
+	openEdit(m, ALPHA)
+	eq(m.node(F .. "/name/input").value, "Alpha Two", "the name it has")
+	m.type(F .. "/name/input", "")
+	m.click(DLG .. "/actions/go")
+	eq(entry(w, ALPHA).name, nil, "cleared: the folder's name again")
 	m.click(menuOf(ALPHA))
-	m.pick(menuOf(ALPHA), "manage")
-	has(textOf(m.node("shell/page")), "alpha · Project settings", "its page")
-	eq(decode(w.store.dashboard).entry, ALPHA, "kept")
-	local panel = "shell/page/slots"
-	eq(m.node(panel .. "/actions/apply").attrs.title, "The loop already runs 2 slots", "Apply waits for a change")
-	m.click(panel .. "/stepper/inc")
-	same(args(last(w.callsWith("--dry-run"))), { "--dry-run", "--json", "--slots", "3" }, "the preview at 3")
-	m.click(panel .. "/actions/revert")
-	eq(textOf(m.node(panel .. "/stepper/value")), "2", "Revert")
-	m.click(panel .. "/stepper/inc")
-	m.click(panel .. "/actions/apply")
-	same(args(last(w.callsWith("--slots"))), { "--slots", "3" }, "Apply")
-	w.reply(last(w.callsWith("--slots")), { status = 0 })
+	m.pick(menuOf(ALPHA), "edit")
+	m.type(F .. "/name/input", string.rep("n", 201))
+	m.click(DLG .. "/actions/go")
+	has(textOf(m.node(F .. "/name")), "A name is at most 200 bytes", "too long, in place")
+	eq(m.focused, F .. "/name/input", "focused")
+	eq(#projs(m), 2, "nothing more sent")
+	settle(w)
+end)
+
+case("Project settings: slots on a stopped loop go to its entry, no process runs; the stepper stops at 1", function(w)
+	local m = host(w, "ctl")
+	openEdit(m, BETA)
+	eq(textOf(m.node(F .. "/stepper/value")), "3", "the slots a start keeps")
+	m.click(F .. "/stepper/dec")
+	m.click(F .. "/stepper/dec")
+	eq(m.node(F .. "/stepper/dec").attrs.disabled, "true", "− stops at 1")
+	m.click(F .. "/stepper/inc")
+	m.click(DLG .. "/actions/go")
+	same(projs(m)[1], { op = "edit", dir = BETA, slots = 2 }, "only the slots")
+	eq(entry(w, BETA).slots, 2, "stored")
+	eq(entry(w, BETA).run, nil, "not started")
+	eq(#w.callsWith("--slots"), 0, "no loop to tell")
+	eq(m.node(DLG), nil, "closed")
+	settle(w)
+end)
+
+case("Project settings: shrinking a running loop's slots with a session in flight runs roundhouse --slots and stops nothing", function(w)
+	local m, _, watcher = host(w, "ctl")
+	yes(m.node(`shell/desk/loops/table/{fake.kitPart(ALPHA)}/flight`), "a session is in flight")
+	openEdit(m, ALPHA)
+	m.click(F .. "/stepper/dec")
+	m.click(DLG .. "/actions/go")
+	local slots = w.callsWith("--slots")
+	eq(#slots, 1, "one command")
+	same(args(slots[1]), { "--slots", "1" }, "the new count")
+	eq(slots[1].cwd, ALPHA, "in the project")
+	eq(#w.callsWith("--stop"), 0, "no stop")
+	eq(#w.callsWith("--pause"), 0, "no pause")
+	eq(entry(w, ALPHA).slots, 2, "the entry follows once the loop runs it")
+	eq(m.node(DLG), nil, "closed")
+	w.reply(slots[1], { status = 0 })
 	w.say(watcher, FIXTURES["ctl-slots-3"])
-	eq(m.node(panel .. "/actions/apply").attrs.title, "The loop already runs 3 slots", "the loop runs it")
-	has(textOf(m.node("shell/page")), "Move up Move down Settings Remove…", "its management")
-	m.click("shell/page/bar/back")
-	yes(m.node(row(ALPHA)) ~= nil, "back to the table")
-	eq(m.focused, row(ALPHA) .. "/name/id", "on its row")
+	settle(w)
+end)
+
+case("Project settings: a new checkout is checked by project relocate first; once it passes only the entry's path changes, and the old snapshot is forgotten", function(w)
+	local m = host(w, "ctl")
+	local before = w.store.projects
+	local pane = w.open(6, { "open", BETA }, nil, "project")
+	w.flush()
+	eq(pane.mount.model.dir, BETA, "a Project block on beta")
+	openEdit(m, BETA)
+	m.type(F .. "/path/input", " ~/src/beta-new ")
+	m.click(DLG .. "/actions/go")
+	same(projs(m)[1], { op = "edit", dir = BETA, path = "~/src/beta-new" }, "only the path")
+	local c = w.callsWith("relocate")[1]
+	same(args(c), { "project", "relocate", BETA, "~/src/beta-new", "--listed", ALPHA, "--listed", BETA, "--listed", GAMMA }, "relocate, with what's listed")
+	eq(m.node(DLG .. "/actions/go").attrs["aria-busy"], "true", "Save is busy")
+	eq(w.store.projects, before, "nothing written before it passed")
+	w.reply(c, { status = 0, stdout = encode({ path = "/home/x/src/beta-new", name = "beta-new", kata = "beta", same = false }) })
+	w.flush()
+	local paths = {}
+	for _, p in decode(w.store.projects) do
+		table.insert(paths, p.path)
+	end
+	same(paths, { ALPHA, "/home/x/src/beta-new", GAMMA }, "beta's entry, in its place, at the new path")
+	local e = entry(w, "/home/x/src/beta-new")
+	same({ e.slots, e.name, e.run }, { 3, nil, nil }, "its slots kept, nothing else made up")
+	same(args(w.callsWith("--forget")[1]), { "tower", "--forget", BETA }, "the old snapshot forgotten")
+	eq(m.node(DLG), nil, "closed")
+	eq(pane.mount.model.dir, "/home/x/src/beta-new", "the Project block that showed beta follows it to its new checkout")
+	settle(w)
+end)
+
+case("Project settings: a path relocate refuses saves nothing and shows its reason under Checkout path; a running loop's checkout isn't offered to change", function(w)
+	local m, b = host(w, "ctl")
+	local before = w.store.projects
+	openEdit(m, BETA)
+	m.type(F .. "/name/input", "Beta Two")
+	m.type(F .. "/path/input", "/nowhere")
+	m.click(DLG .. "/actions/go")
+	local c = w.callsWith("relocate")[1]
+	w.reply(c, { status = 1, stdout = encode({ error = "/nowhere is no repo's checkout: give its main checkout.", field = "path" }) })
+	w.flush()
+	eq(w.store.projects, before, "kv byte-identical: not even the name saved")
+	has(textOf(m.node(F .. "/path")), "/nowhere is no repo's checkout: give its main checkout.", "under Checkout path")
+	eq(m.node(F .. "/path/error").attrs.role, "alert", "announced")
+	eq(m.focused, F .. "/path/input", "focused")
+	eq(m.node(F .. "/path/input").value, "/nowhere", "kept, to fix")
+	eq(m.node(F .. "/name/input").value, "Beta Two", "so is the name")
+	eq(m.node(DLG .. "/actions/go").attrs["aria-busy"], nil, "Save is free again")
+	m.click(DLG .. "/actions/cancel")
+	-- a running loop: refused in place before anything is sent, and by the host whatever sends it
+	openEdit(m, ALPHA)
+	m.type(F .. "/path/input", "/r/elsewhere")
+	m.click(DLG .. "/actions/go")
+	has(textOf(m.node(F .. "/path")), "Stop its loop first", "said in place")
+	eq(m.focused, F .. "/path/input", "focused")
+	eq(#w.callsWith("relocate"), 1, "relocate ran only for beta")
+	b.event({ ev = "proj", value = encode({ op = "edit", dir = ALPHA, path = "/r/elsewhere" }) })
+	local e = m.model.work.edits[ALPHA]
+	same({ e.field, string.find(e.error, "Stop its loop first", 1, true) ~= nil }, { "path", true }, "the host says it too")
+	eq(#w.callsWith("relocate"), 1, "and runs nothing")
+	eq(w.store.projects, before, "kv untouched")
+	settle(w)
+end)
+
+case("Project settings: a Start that lands while relocate runs refuses the new path and saves nothing", function(w)
+	local m = host(w, "ctl")
+	openEdit(m, BETA)
+	m.type(F .. "/path/input", "/src/b2")
+	m.click(DLG .. "/actions/go")
+	local c = w.callsWith("relocate")[1]
+	local list = decode(w.store.projects)
+	for _, p in list do
+		if p.path == BETA then
+			p.run = true -- Start pressed meanwhile
+		end
+	end
+	w.kv.set("projects", list)
+	local before = w.store.projects
+	w.reply(c, { status = 0, stdout = encode({ path = "/src/b2", name = "b2", kata = "beta", same = false }) })
+	w.flush()
+	eq(w.store.projects, before, "nothing saved")
+	has(textOf(m.node(F .. "/path")), "Stop its loop first", "said under Checkout path")
+	settle(w)
+end)
+
+case("Project settings: a project gone while its dialog is open closes it, saying so; a save that was sent for a stale project is refused", function(w)
+	local m, b, watcher = host(w, "ctl")
+	openEdit(m, BETA)
+	m.type(F .. "/name/input", "Typed")
+	w.say(watcher, FIXTURES["ctl-gone"])
+	eq(m.node(DLG), nil, "closed")
+	has(textOf(m.node("shell/desk/loops/note")), "beta isn't listed now: its dialog closed.", "said")
+	local sent = #projs(m)
+	b.event({ ev = "proj", value = encode({ op = "edit", dir = BETA, name = "Late" }) })
+	eq(last(w.toasts).text, "That project is no longer listed", "the host refuses it")
+	eq(#projs(m), sent, "nothing sent from the dialog")
+	for _, p in decode(w.store.projects) do
+		eq(p.name, nil, "no name written")
+	end
+	settle(w)
+end)
+
+case("Project settings: the host checks a save's fields: none, a long name, an empty path, slots out of range or not whole", function(w)
+	local m, b = host(w, "ctl")
+	local function refused(body: any, why: string)
+		local n = #w.calls
+		body.op, body.dir = "edit", BETA
+		b.event({ ev = "proj", value = encode(body) })
+		eq(last(w.toasts).text, why, why)
+		eq(#w.calls, n, "nothing ran")
+	end
+	refused({}, "Nothing to change")
+	refused({ name = string.rep("n", 201) }, "A name is at most 200 bytes")
+	refused({ path = "  " }, "Type the path of the project's checkout")
+	refused({ slots = 0 }, "Slots are a whole number from 1 to 999")
+	refused({ slots = 1000 }, "Slots are a whole number from 1 to 999")
+	refused({ slots = 1.5 }, "Slots are a whole number from 1 to 999")
+	eq(entry(w, BETA).slots, 3, "beta's slots as they were")
 	settle(w)
 end)
 

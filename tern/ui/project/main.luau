@@ -18,13 +18,19 @@
 -- Needs you: how many are outstanding, oldest first) and, over it all, the inspector's Discuss dialog (discuss.luau). It reads nothing and runs nothing: what it sends is data the host
 -- checks, each value prefixed "<mount>\n<dir>\n<rev>\n" so the host acts only for this pane, this project and (for a
 -- write) what this pane shows now:
--- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss } (each module's saved), after an event that changed it;
+-- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss, view ("settings" while the settings view is open),
+--   settings (its page's saved: drafts, filter, category) } (each module's saved), after an event that changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
--- - followed "<seq>": the model's go (one-shot: { seq, tab = "issues" | "needs", issue? | need?, followed? }) was followed:
---   its tab shown with that issue selected and its inspector open (or that request), once per seq at mount or on an update,
---   never once the host marks it followed (told by the next event, so a remount doesn't follow it again);
+-- - followed "<seq>": the model's go (one-shot: { seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? }) was
+--   followed: its tab shown with that issue selected and its inspector open (or that request, or the settings view), once per
+--   seq at mount or on an update, never once the host marks it followed (told by the next event, so a remount doesn't follow
+--   it again);
+-- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): the settings view's reads and writes (the shared
+--   tern/ui/shared/settings.luau, loaded on first use; the model's `settings` is the page the host read);
 -- - issue "<dir>\n<id>" (or "<dir>\n" for none) as the destination shown inspects another issue, need (a Needs you
 --   answer or action: JSON { op, id, text?, digest?, ask? }) and the browser's and the inspector's own.
+-- The head's cog (aria-label "Project settings", only for a listed project) opens that view in place of the destinations and
+-- the body; its Back (Escape) returns to the destination it came from, its tab, selection and scroll as they were.
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/project.luau's)
 local json = require("json")
@@ -42,13 +48,18 @@ local tabs: { [string]: string } = {} -- the destination shown, by project: issu
 local TABS = { { id = "issues", label = "Issues" }, { id = "queue", label = "Queue" }, { id = "needs", label = "Needs you" } }
 local followed: number? = nil -- the go's seq last followed
 local acked: number? = nil -- the last followed seq the host was told of
+local inSettings = false -- the settings view shows in place of the destinations
+local onSettings = false -- this render drew it
+local Settings: any = nil -- tern/ui/shared/settings.luau, once loaded
+local heldSettings: any = nil -- what it kept, until it loads
 
 local function send(ui: PaneUI, key: string, ev: string, value: string)
 	ui.send(key, ev, `{model.mount}\n{model.dir or ""}\n{model.rev}\n{value}`)
 end
 
 local function saved(): any
-	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved(), discuss = Discuss.saved() }
+	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved(), discuss = Discuss.saved(),
+		view = if inSettings then "settings" else nil, settings = if Settings then Settings.saved() else heldSettings }
 end
 
 -- Follows the model's go once (see the header): the destination its tab names, that issue or request selected and open.
@@ -58,6 +69,10 @@ local function follow(m: any)
 		return
 	end
 	followed = g.seq
+	inSettings = g.tab == "settings"
+	if g.tab == "settings" then
+		return -- the host reads the page itself: an update can't send
+	end
 	if g.tab == "issues" and type(g.issue) == "string" then
 		tabs[m.dir] = "issues"
 		local u = Browser.ui(m.dir)
@@ -161,6 +176,52 @@ end
 
 local render: (ui: PaneUI) -> ()
 
+-- The settings page (tern/ui/shared/settings.luau), loaded on first use: Tern loads an entry and every module it requires
+-- under one budget, and most panes never open it. Until then what mount handed it waits in heldSettings.
+local leaveSettings: (ui: PaneUI) -> ()
+
+local function settings(): any
+	if not Settings then
+		Settings = require("settings")
+		Settings.init({
+			st = function(): any
+				return model.settings
+			end,
+			page = function(): string
+				return model.dir or ""
+			end,
+			title = function(): string
+				local p = model.project
+				return `{if p then p.name else model.dir} · Project settings`
+			end,
+			scope = function(): string
+				return "This project's .roundhouse.json on main: each change is a commit there. An empty field falls back to what it shows."
+			end,
+			back = function(ui: PaneUI)
+				leaveSettings(ui)
+			end,
+			send = function(ui: PaneUI, key: string, req: any)
+				send(ui, key, "pref", json.encode(req))
+			end,
+			render = function(ui: PaneUI)
+				render(ui)
+			end,
+		})
+		if heldSettings ~= nil then
+			Settings.restore(heldSettings)
+			heldSettings = nil
+		end
+	end
+	return Settings
+end
+
+-- Back from the settings view to the destination it came from: its selection and scroll as they were.
+function leaveSettings(ui: PaneUI)
+	inSettings = false
+	Browser.restore(Browser.saved())
+	render(ui)
+end
+
 local function draw(root: any, _ui: PaneUI)
 	local box = kit.el(root, "p", "div", { class = "rhp" })
 	if model.v ~= PROTOCOL then
@@ -187,9 +248,23 @@ local function draw(root: any, _ui: PaneUI)
 		end
 		kit.el(loop, "text", "span", { text = text })
 	end
-	-- the three destinations, while the project is listed
-	local sh = if p and model.issues then shared(p) else nil
-	if p and model.issues then
+	if p and p.listed then
+		kit.button(head, "cog", { class = "rhd-button rhb-icon-button", ["aria-label"] = "Project settings", title = "Project settings", ["aria-pressed"] = if inSettings then "true" else "false", on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				if inSettings then
+					leaveSettings(ui)
+				else
+					inSettings = true
+					settings().enter(ui, ev.key)
+					render(ui)
+				end
+			end,
+		} }, "gear")
+	end
+	-- the three destinations, while the project is listed (the settings view takes their place while it's open)
+	local showSettings = inSettings and p ~= nil and p.listed == true
+	local sh = if p and model.issues and not showSettings then shared(p) else nil
+	if p and model.issues and not showSettings then
 		local dir = model.issues.dir
 		local cur = tabs[dir] or "issues"
 		local counts = { queue = Queue.upNext(model.issues.view), needs = Requests.count({ needs = model.needs, needAt = sh.needAt }) }
@@ -231,6 +306,16 @@ local function draw(root: any, _ui: PaneUI)
 		kit.el(box, "stale", "div", { class = "rhd-banner", role = "status", ["data-tone"] = "warning", text = `Not updated for {model.age or "a while"}: this is what Roundhouse last said` })
 	end
 
+	if showSettings then
+		local sbox = kit.el(box, "settings", "div", { class = "rhp-body rhp-settings", keys = { escape = "back" }, on = {
+			shortcut = function(ui: PaneUI, _ev: PaneEvent)
+				leaveSettings(ui)
+			end,
+		} })
+		onSettings = true
+		settings().draw(sbox)
+		return
+	end
 	local body = kit.el(box, "body", "div", { class = "rhp-body" })
 	if model.choose then
 		local c = kit.el(body, "choose", "div", { class = "rhp-choose", role = "group", ["aria-label"] = "Choose a project" })
@@ -283,11 +368,22 @@ local function draw(root: any, _ui: PaneUI)
 end
 
 function render(ui: PaneUI)
+	if Settings then
+		Settings.begin()
+	end
+	onSettings = false
 	view.render(ui, "", nil, function(root)
 		draw(root, ui)
 	end)
-	Browser.after(ui)
-	Requests.after(ui)
+	if onSettings then
+		local fk = Settings.focus() -- a row that refused, or an error that just came in
+		if fk then
+			ui.focus(fk)
+		end
+	else
+		Browser.after(ui)
+		Requests.after(ui)
+	end
 end
 
 return {
@@ -306,6 +402,7 @@ return {
 					tabs[d] = t
 				end
 			end
+			inSettings, heldSettings = k.view == "settings", k.settings
 		end
 		kept = json.encode(saved())
 		follow(m)
@@ -333,5 +430,9 @@ return {
 	end,
 	unmount = function(_ui: PaneUI)
 		view.reset()
+		inSettings, heldSettings = false, nil
+		if Settings then
+			Settings.reset()
+		end
 	end,
 }

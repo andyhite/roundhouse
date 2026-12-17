@@ -1,8 +1,9 @@
 --!strict
--- The dashboard's forms (a module of the `dashboard` entry): Add project, a project's management (Sync now, Set
--- up, Move up/down, Settings, Remove) and the Settings page, drawn with tern.kit's native controls (kit.field inputs,
+-- The dashboard's forms (a module of the `dashboard` entry): Add project, the bodies of a project's Project settings and Set
+-- up dialogs (main.luau draws the dialog and Remove's confirmation; Sync now and Move up/down are its menu's) and the
+-- Settings page, drawn with tern.kit's native controls (kit.field inputs,
 -- kit.select, kit.switch, kit.tooltip) on what the host hands the entry: towerView's shell (each project's listed,
--- setup and sync) and roundhouse's host half's work (adding, added, setups, syncing, syncFailed, ops and settings: the
+-- setup and sync) and roundhouse's host half's work (adding, added, setups, syncing, syncFailed, ops, edits, names and settings: the
 -- page it last read, each row's control, warning and saving; tern/host/shell.luau). It writes nothing itself: each submit is
 -- data, `proj` or `pref` as JSON ({ op, … }), which the host checks against the file as it is now and hands to the
 -- host half, where roundhouse's own commands run it (`roundhouse project`, `roundhouse config`, the project list).
@@ -15,34 +16,25 @@
 --   focus moving to its field once, as it arrives.
 -- - Duplicate submits: a submit's button reads busy and sends nothing while it's on its way (model.pending, what
 --   the host handed over) or running (work), and the host refuses the same request twice.
--- - Inheritance: a settings row shows the value it falls back to (towerView's defaultLabel: Default or Global), as its
---   field's placeholder too, a Set here badge while its scope's file sets it, and Reset (back to that) then. A choice
---   whose value its schema doesn't list (an older or newer roundhouse wrote it) keeps it as an option, marked current.
--- - Settings filter: a field at the top of the page keeps the rows whose label, hint, id or current value contains the text
---   (case-insensitive; sections with none are hidden, 'No setting matches' when none is; Esc clears it). It survives polls,
---   a page change resets it, and drafts are by field, so a hidden row's draft is kept.
+-- - The Settings page is tern/ui/shared/settings.luau's (drafts, categories, filter, inheritance and Reset: its header says);
+--   this module hands it the host's `settings` and the page's requests (Global only here).
 local kit = tern.kit
+local Settings = require("settings")
 
 local F = {}
-local ctx: any = nil -- the entry's: model(), project(dir), render(ui), go(ui, key, id)
+local ctx: any = nil -- the entry's: model(), project(dir), render(ui), go(ui, key, id), offline(), stepper(parent, n, step)
 
 local VALUE, NAME = 4096, 200 -- the host's bounds
 local OTHER = "\0other" -- Add project's Other folder… (no path is that)
-local UNSET = "\0unset" -- a choice's Not set (the menu's "" is a dismissal)
 
 local drafts: { [string]: string } = {} -- field key -> its text, as typed
 local errs: { [string]: string } = {} -- field key -> why it can't be sent (this module's own check)
-local sent: { [string]: any } = {} -- field or row key -> { value?, phase: "asked" | "running", clears? }: a submit not yet answered
 local seen: { [string]: string } = {} -- error source -> the error last drawn: a new one takes focus once
 local focusField: string? = nil -- the field key to focus after this render
 local focusKey: string? = nil
-local removing: string? = nil -- the dir whose Remove asks in place
-local confirmRow: string? = nil -- the task row whose Remove asks in place
-local setupOpen: { [string]: boolean } = {}
-local page = "global" -- the Settings page shown: "global" or a listed dir
+local editSlots: { [string]: number } = {} -- Project settings: dir -> the dialog's slot count once stepped (until then the loop's own)
+local editBase: { [string]: number } = {} -- dir -> the host's last save's seq when Save was pressed: only a later one is this save's answer
 local addPath: string? = nil -- the path of the add this preview sent, until its answer
-local tipOpen: string? = nil -- the settings row whose hint shows
-local filter = "" -- the Settings page's filter text: kept across polls, cleared on a page change
 
 local function trim(s: string): string
 	return (string.match(s, "^%s*(.-)%s*$") :: string)
@@ -143,31 +135,11 @@ function F.begin()
 		end
 		addPath = nil
 	end
-	-- a settings write: asked, then running (saving), then done: a warning keeps its draft, else the draft goes
-	for k, s in table.clone(sent) do
-		local id = string.match(k, "^pref:(.+)$")
-		local r = id and F.row(id)
-		if not r then
-			sent[k] = nil
-		elseif r.saving or r.running or pending(k) then
-			s.phase = "running"
-		elseif s.phase == "running" or (s.value ~= nil and r.control and tostring(r.control.value) == s.value) then
-			if not r.warning then
-				drafts[k] = nil
-				for _, need in s.clears or {} do
-					drafts["pref:" .. need] = nil
-				end
-			end
-			sent[k] = nil
-		end
-	end
-	if removing and not ctx.project(removing) then
-		removing = nil
-	end
+	Settings.begin()
 end
 
 function F.focus(): string?
-	local k = focusKey
+	local k = focusKey or Settings.focus()
 	focusKey, focusField = nil, nil
 	return k
 end
@@ -175,26 +147,26 @@ end
 function F.reset()
 	table.clear(drafts)
 	table.clear(errs)
-	table.clear(sent)
 	table.clear(seen)
-	table.clear(setupOpen)
-	focusField, focusKey, removing, confirmRow, addPath, page, tipOpen, filter = nil, nil, nil, nil, nil, "global", nil, ""
+	table.clear(editSlots)
+	table.clear(editBase)
+	focusField, focusKey, addPath = nil, nil, nil
+	Settings.reset()
 end
 
--- What a reload keeps (dashboard.luau's keep): every field's draft by its key (not one whose submit is on its way), the
--- Settings page shown and its filter.
+-- What a reload keeps (dashboard.luau's keep): every field's draft by its key, and the Settings page's own (its drafts,
+-- filter and category).
 function F.saved(): any
 	local d = {}
 	for k, t in drafts do
-		if t ~= "" and not sent[k] then
+		if t ~= "" and not string.find(k, "^edit%.") then -- a Project settings dialog doesn't outlive the reload
 			d[k] = t
 		end
 	end
-	return { drafts = d, page = page, filter = filter }
+	return { drafts = d, settings = Settings.saved() }
 end
 
--- Takes back what saved kept, each field only of its type (a page no longer listed falls back to Global as it draws);
--- nothing is sent.
+-- Takes back what saved kept, each field only of its type; nothing is sent.
 function F.restore(t: any)
 	if type(t) ~= "table" then
 		return
@@ -204,12 +176,30 @@ function F.restore(t: any)
 			drafts[k] = x
 		end
 	end
-	page = if type(t.page) == "string" then t.page else page
-	filter = if type(t.filter) == "string" then t.filter else ""
+	Settings.restore(t.settings)
 end
 
 function F.init(c: any)
 	ctx = c
+	Settings.init({
+		st = function(): any
+			return work().settings
+		end,
+		page = function(): string
+			return "global"
+		end,
+		title = function(): string
+			return "Roundhouse settings"
+		end,
+		scope = function(): string
+			return "Your user config: every project reads it, unless its own .roundhouse.json sets the key."
+		end,
+		send = function(ui: PaneUI, key: string, req: any)
+			send(ui, key, "pref", req)
+		end,
+		pending = pending,
+		render = c.render,
+	})
 end
 
 -- ── Add project ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -353,11 +343,162 @@ function F.addBusy(): boolean
 	return (type(a) == "table" and a.busy == true) or pending("proj:add:")
 end
 
--- ── a project's management ─────────────────────────────────────────────────────────────────────────────────────────
+-- ── a project's dialogs ────────────────────────────────────────────────────────────────────────────────────────────
+-- The bodies of the Dashboard's Project settings and Set up dialogs (main.luau draws the veil, the title and Escape, and
+-- keeps which one is open; Remove's confirmation is its own). Drafts are kept here by field, so a model update never takes
+-- them back; opening or closing a dialog drops them.
+
+local SLOTS_MAX = 999 -- Project settings' slot stepper's top (a bound on what a request names)
+
+local function folderOf(dir: string): string
+	return string.match(dir, "([^/]+)/*$") or dir
+end
+
+local function editOf(dir: string): any
+	local e = work().edits
+	return if type(e) == "table" then e[dir] else nil
+end
+
+-- The count the Slots stepper starts from: a running loop's, else the one a Start keeps.
+local function slotsOf(p: any): number
+	if p.live then
+		return p.live.slots
+	end
+	local kept = work().slots
+	return (type(kept) == "table" and kept[p.dir]) or 2
+end
+
+-- Whether p's loop runs or has sessions in flight: its checkout can't change then.
+local function loopRuns(p: any): boolean
+	local k = if p.loop then p.loop.key else nil
+	return (p.live and true or false) or #(p.sessions or {}) > 0 or k == "running" or k == "paused" or k == "draining" or k == "starting"
+end
+
+function F.openEdit(p: any)
+	local dir = p.dir
+	F.closeEdit(dir)
+	focusField = "edit.name:" .. dir
+end
+
+function F.closeEdit(dir: string)
+	for _, k in { "name", "path", "slots" } do
+		drafts[`edit.{k}:{dir}`], errs[`edit.{k}:{dir}`] = nil, nil
+	end
+	editSlots[dir], editBase[dir], seen["edit " .. dir] = nil, nil, nil
+end
+
+-- Where the project is listed once its save took (the dialog closes then), else nil.
+function F.editDone(dir: string): string?
+	local e, base = editOf(dir), editBase[dir]
+	if base ~= nil and type(e) == "table" and e.seq > base and e.done then
+		return e.dir or dir
+	end
+	return nil
+end
+
+-- What Save sends for p (its dir and only what changed), or nil, the field key and why when a check fails. A blank name is
+-- the folder's again; a path that is p's own (as shown, or whole) changes nothing.
+local function editRequest(p: any): (any, string?, string?)
+	local dir = p.dir
+	local nk, pk, sk = "edit.name:" .. dir, "edit.path:" .. dir, "edit.slots:" .. dir
+	local req: any = { op = "edit", dir = dir }
+	local names = work().names
+	local was = (type(names) == "table" and names[dir]) or ""
+	if drafts[nk] ~= nil then
+		local name = trim(drafts[nk])
+		if #name > NAME then
+			return nil, nk, `A name is at most {NAME} bytes`
+		elseif name ~= was then
+			req.name = name
+		end
+	end
+	if drafts[pk] ~= nil then
+		local path = trim(drafts[pk])
+		if path == "" then
+			return nil, pk, "Type the path of the project's checkout"
+		elseif #path > VALUE then
+			return nil, pk, `A path is at most {VALUE} bytes`
+		elseif path ~= p.path and path ~= dir then
+			if loopRuns(p) then
+				return nil, pk, "Stop its loop first: a checkout can't change while its loop or its sessions run."
+			end
+			req.path = path
+		end
+	end
+	local n = editSlots[dir]
+	if n ~= nil and n ~= slotsOf(p) then
+		if n ~= math.floor(n) or n < 1 or n > SLOTS_MAX then
+			return nil, sk, `Slots are a whole number from 1 to {SLOTS_MAX}`
+		end
+		req.slots = n
+	end
+	return req, nil, nil
+end
+
+-- Project settings: Display name, Checkout path and Regular slots, saved together (nothing changed: Save just closes). The
+-- host checks the path before saving anything; what it refuses (or fails to write) shows under the field it names, focused
+-- once, and the dialog stays. close(ui, key) ends the dialog; more(ui, key) opens the project's own settings.
+function F.editBody(box: any, p: any, close: (ui: PaneUI, key: string) -> (), more: (ui: PaneUI, key: string) -> ())
+	local dir = p.dir
+	local nk, pk, sk = "edit.name:" .. dir, "edit.path:" .. dir, "edit.slots:" .. dir
+	local e, base = editOf(dir), editBase[dir]
+	local mine = base ~= nil and type(e) == "table" and e.seq > base
+	local busy = (mine and e.busy == true) or pending("proj:edit:" .. dir)
+	local hostKey = if mine and e.field == "name" then nk elseif mine and e.field == "slots" then sk else pk
+	local why = noticed("edit " .. dir, if mine and not e.busy then e.error else nil, hostKey)
+	local function save(ui: PaneUI, key: string)
+		local req, bad, reason = editRequest(p)
+		if not req then
+			return refuse(ui, bad :: string, reason :: string)
+		elseif req.name == nil and req.path == nil and req.slots == nil then
+			return close(ui, key)
+		end
+		local cur = editOf(dir)
+		editBase[dir] = if cur then cur.seq else 0
+		seen["edit " .. dir] = nil
+		send(ui, key, "proj", req)
+		ctx.render(ui)
+	end
+	local form = kit.el(box, "form", "div", { class = "rhb-edit" })
+	local names = work().names
+	field(form, "name", nk, "Display name", (type(names) == "table" and names[dir]) or "", { placeholder = folderOf(dir), submit = function(ui, ev)
+		save(ui, ev.key)
+	end, err = if hostKey == nk then why else nil })
+	field(form, "path", pk, "Checkout path", p.path, { placeholder = "Full path of the project's checkout (~ for your home)", submit = function(ui, ev)
+		save(ui, ev.key)
+	end, err = if hostKey == pk then why else nil })
+	local n = editSlots[dir] or slotsOf(p)
+	local inc = ctx.stepper(form, n, function(ui: PaneUI, _ev: PaneEvent, by: number)
+		editSlots[dir], errs[sk] = math.clamp(n + by, 1, SLOTS_MAX), nil
+		ctx.render(ui)
+	end)
+	if focusField == sk then
+		focusKey = inc.key
+	end
+	local slotErr = errs[sk] or (if hostKey == sk then why else nil)
+	if slotErr then
+		kit.el(form, "slots-error", "span", { class = "rhd-fail", role = "alert", text = slotErr })
+	end
+	kit.el(form, "hint", "p", { class = "rhd-what", text = "The slot limit persists across restarts. Reducing it lets active sessions finish." })
+	kit.button(form, "more", { class = "rhb-link", on = { click = function(ui: PaneUI, ev: PaneEvent)
+		more(ui, ev.key)
+	end } }, nil, "More settings ↗")
+	local row = kit.el(box, "actions", "div", { class = "rhb-actions" })
+	button(row, "cancel", "Cancel", {}, function(ui, ev)
+		close(ui, ev.key)
+	end)
+	button(row, "go", "Save", { variant = "primary", busy = busy, why = if ctx.offline() then "Changes are unavailable while this is a snapshot" else nil }, function(ui, ev)
+		save(ui, ev.key)
+	end)
+end
 
 function F.openSetup(dir: string)
-	setupOpen[dir] = true
 	focusField = "setup.check:" .. dir
+end
+
+function F.closeSetup(dir: string)
+	local ck, pk = "setup.check:" .. dir, "setup.project:" .. dir
+	drafts[ck], drafts[pk], errs[ck], errs[pk], seen["setup " .. dir] = nil, nil, nil, nil, nil
 end
 
 local function submitSetup(ui: PaneUI, key: string, p: any)
@@ -377,39 +518,37 @@ local function submitSetup(ui: PaneUI, key: string, p: any)
 	ctx.render(ui)
 end
 
-local function setupPanel(parent: any, p: any)
+-- Set up: the check and the kata project it runs `roundhouse init` with, then what init wrote. Closing it (Dismiss, Cancel,
+-- Escape) is main.luau's close, which also tells the host to drop the outcome.
+function F.setupBody(box: any, p: any, close: (ui: PaneUI, key: string) -> ())
 	local dir, su = p.dir, p.setup
 	local run = type(work().setups) == "table" and work().setups[dir] or nil
 	local ck, pk = "setup.check:" .. dir, "setup.project:" .. dir
-	local close = function(ui: PaneUI, _ev: PaneEvent)
-		setupOpen[dir], drafts[ck], drafts[pk], errs[ck], errs[pk] = nil, nil, nil, nil, nil
-		focusField = nil
-		ctx.render(ui)
-	end
-	local panel = kit.el(parent, "setup", "div", { class = "rhd-panel rhf-form", role = "group", ["aria-label"] = `Set up {p.name}`, keys = { escape = "close" }, on = { shortcut = close } })
 	local busy = (run and run.busy) or pending("proj:setup:" .. dir)
 	local err = noticed("setup " .. dir, if run and not run.busy then run.error else nil, if run and run.field == "project" then pk else ck)
 	if su then
-		kit.el(panel, "about", "p", { class = "rhd-what", text = `Set up writes {p.name}'s .roundhouse.json with the check every change must pass (roundhouse init).` })
-		field(panel, "check", ck, "Check command", su.check or "", { placeholder = "bun test", disabled = busy, hint = "Exits 0 when the project builds and its tests pass.",
+		kit.el(box, "about", "p", { class = "rhd-what", text = `Set up writes {p.name}'s .roundhouse.json with the check every change must pass (roundhouse init).` })
+		field(box, "check", ck, "Check command", su.check or "", { placeholder = "bun test", disabled = busy, hint = "Exits 0 when the project builds and its tests pass.",
 			err = if err and run and run.field ~= "project" then err else nil, submit = function(ui, ev)
 				submitSetup(ui, ev.key, p)
 			end })
-		field(panel, "project", pk, "Kata project", su.project or "", { disabled = su.bound == true or busy, err = if err and run and run.field == "project" then err else nil,
+		field(box, "project", pk, "Kata project", su.project or "", { disabled = su.bound == true or busy, err = if err and run and run.field == "project" then err else nil,
 			hint = if su.bound then "Bound by .kata.toml." else "The kata project whose issues this loop builds.", submit = function(ui, ev)
 				submitSetup(ui, ev.key, p)
 			end })
-		kit.el(panel, "outside", "p", { class = "rhd-what", text = "It also links slash commands into omp's prompts folder and adds the project to kata. Details: docs/files.md." })
-		local actions = kit.el(panel, "actions", "div", { class = "rhd-actions" })
+		kit.el(box, "outside", "p", { class = "rhd-what", text = "It also links slash commands into omp's prompts folder and adds the project to kata. Details: docs/files.md." })
+		local actions = kit.el(box, "actions", "div", { class = "rhb-actions" })
+		button(actions, "cancel", "Cancel", {}, function(ui, ev)
+			close(ui, ev.key)
+		end)
 		button(actions, "go", "Set up", { variant = "primary", busy = busy }, function(ui, ev)
 			submitSetup(ui, ev.key, p)
 		end)
-		button(actions, "cancel", "Cancel", {}, close)
 	end
 	if busy then
-		kit.el(panel, "running", "div", { class = "rhd-what", role = "status", ["aria-busy"] = "true", text = "Running roundhouse init…" })
+		kit.el(box, "running", "div", { class = "rhd-what", role = "status", ["aria-busy"] = "true", text = "Running roundhouse init…" })
 	elseif run and not run.error then
-		local out = kit.el(panel, "outcome", "div", { class = "rhf-outcome", role = "status" })
+		local out = kit.el(box, "outcome", "div", { class = "rhf-outcome", role = "status" })
 		if #run.wrote > 0 then
 			kit.el(out, "wrote", "div", { text = "roundhouse init wrote:" })
 			local list = kit.el(out, "files", "ul", { class = "rhd-plan" })
@@ -432,423 +571,24 @@ local function setupPanel(parent: any, p: any)
 				kit.el(out, "step" .. i, "div", { text = x })
 			end
 		end
-		button(out, "dismiss", "Dismiss", {}, function(ui, ev)
-			setupOpen[dir] = nil
-			send(ui, ev.key, "proj", { op = "setup-done", dir = dir })
-			ctx.render(ui)
+		local row = kit.el(out, "actions", "div", { class = "rhb-actions" })
+		button(row, "dismiss", "Dismiss", {}, function(ui, ev)
+			close(ui, ev.key)
 		end)
 	elseif err and not su then
-		note(panel, "error", `roundhouse init failed: {err}`, "error", true)
+		note(box, "error", `roundhouse init failed: {err}`, "error", true)
 	end
-end
-
--- The project page's management row: Sync now (with its source's state), Set up…, Move up and down, Settings and
--- Remove… (asking in place), then what's open under it (Set up's panel, Remove's strip) and why one failed.
-function F.manage(parent: any, p: any)
-	local dir = p.dir
-	local w = work()
-	local box = kit.el(parent, "manage", "div", { class = "rhd-controls" })
-	local row = kit.el(box, "buttons", "div", { class = "rhd-actions", role = "toolbar", ["aria-label"] = `Manage {p.name}` })
-	if p.sync then
-		kit.el(row, "sync-state", "span", { class = "rhd-what", ["data-tone"] = p.sync.tone, text = p.sync.text })
-		button(row, "sync", "Sync now", { busy = (type(w.syncing) == "table" and w.syncing[dir] ~= nil) or pending("proj:sync:" .. dir) }, function(ui, ev)
-			seen["sync " .. dir] = nil
-			send(ui, ev.key, "proj", { op = "sync", dir = dir })
-			ctx.render(ui)
-		end)
-	end
-	if p.setup and not setupOpen[dir] then
-		button(row, "setup", "Set up…", { variant = "primary" }, function(ui, _ev)
-			F.openSetup(dir)
-			ctx.render(ui)
-		end)
-	end
-	if p.listed then
-		local list = {}
-		for _, x in ctx.model().shell.projects do
-			if x.listed then
-				table.insert(list, x.dir)
-			end
-		end
-		local at = table.find(list, dir) or 1
-		local moving = pending("proj:move:" .. dir)
-		button(row, "up", "Move up", { busy = moving, why = if at <= 1 then "It's first" else nil }, function(ui, ev)
-			send(ui, ev.key, "proj", { op = "move", dir = dir, by = -1 })
-			ctx.render(ui)
-		end)
-		button(row, "down", "Move down", { busy = moving, why = if at >= #list then "It's last" else nil }, function(ui, ev)
-			send(ui, ev.key, "proj", { op = "move", dir = dir, by = 1 })
-			ctx.render(ui)
-		end)
-		button(row, "settings", "Settings", {}, function(ui, ev)
-			F.enterSettings(ui, ev.key, dir)
-			ctx.go(ui, ev.key, "settings")
-		end)
-		button(row, "remove", "Remove…", { variant = "danger", busy = pending("proj:remove:" .. dir) }, function(ui, _ev)
-			removing, focusField = dir, "remove"
-			ctx.render(ui)
-		end)
-	end
-	if setupOpen[dir] or (type(w.setups) == "table" and w.setups[dir]) then
-		setupPanel(box, p)
-	end
-	if removing == dir then
-		local cancel = function(ui: PaneUI, _ev: PaneEvent)
-			removing = nil
-			ctx.render(ui)
-		end
-		local strip = kit.el(box, "remove", "div", { class = "rhd-confirm", role = "alertdialog", ["aria-label"] = `Remove {p.name}?`, keys = { escape = "cancel" }, on = { shortcut = cancel } })
-		kit.el(strip, "head", "div", { class = "rhd-confirm-head", text = `Remove {p.name} from Roundhouse?` })
-		kit.el(strip, "lead", "div", { class = "rhd-what", text = "Only the list changes: its checkout, its kata project and a loop running there are untouched. Add it again any time." })
-		local actions = kit.el(strip, "actions", "div", { class = "rhd-actions" })
-		button(actions, "cancel", "Cancel", { focus = removing == dir and focusField == "remove" }, cancel)
-		button(actions, "go", "Remove", { variant = "danger" }, function(ui, ev)
-			removing = nil
-			send(ui, ev.key, "proj", { op = "remove", dir = dir })
-			ctx.render(ui)
-		end)
-	end
-	local ops = type(w.ops) == "table" and w.ops or {}
-	local syncErr = noticed("sync " .. dir, type(w.syncFailed) == "table" and w.syncFailed[dir] or nil, nil)
-	if syncErr then
-		note(box, "sync-failed", `Sync failed: {syncErr}`, "error", true)
-	end
-	for _, op in { "remove", "move" } do
-		local o = ops[`{op} {dir}`]
-		if type(o) == "table" and o.error then
-			note(box, op .. "-failed", `Can't {op} it: {o.error}`, "error", true)
-		end
-	end
-end
-
--- Remove…'s strip opens with Cancel focused (focusField "remove").
-function F.removing(): string?
-	return removing
 end
 
 -- ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────────
+-- Roundhouse's own settings page (Global only: a project's is its Project pane's) is tern/ui/shared/settings.luau's.
 
-function F.row(id: string): any
-	local st = work().settings
-	for _, s in (if type(st) == "table" then st.sections else {}) or {} do
-		for _, r in s.rows do
-			if r.id == id then
-				return r
-			end
-		end
-	end
-	return nil
-end
-
--- Opens the Settings page on dir's page (nil: the page it was on, Global while none is listed), reading it; quiet: not
--- read (an entry point's go, whose read the host half asks itself: an update can't send).
-function F.enterSettings(ui: PaneUI?, key: string, dir: string?, quiet: boolean?)
-	if dir and dir ~= page then
-		filter = ""
-	end
-	page = dir or page
-	if page ~= "global" and not (ctx.project(page) and ctx.project(page).listed) then
-		page = "global"
-	end
-	confirmRow = nil
-	if not quiet and ui then
-		send(ui, key, "pref", { op = "read", page = page })
-	end
-end
-
-local function sendSet(ui: PaneUI, key: string, r: any, value: string)
-	local k = "pref:" .. r.id
-	sent[k] = { value = value, phase = "asked" }
-	send(ui, key, "pref", { op = "set", id = r.id, value = value })
-	ctx.render(ui)
-end
-
--- A text or number row's draft, checked, sent as its change; an unset field left empty stays unset (its placeholder is
--- what applies).
-local function commit(ui: PaneUI, key: string, r: any)
-	local k = "pref:" .. r.id
-	local v = drafts[k]
-	if v == nil then
-		return
-	end
-	local c = r.control
-	if c.k == "number" then
-		local n = tonumber(trim(v))
-		local unit = if c.unit then ` {c.unit}` else ""
-		if not (n and n == math.floor(n)) then
-			return refuse(ui, k, "Type a whole number")
-		elseif type(c.min) == "number" and n < c.min then
-			return refuse(ui, k, `At least {c.min}{unit}`)
-		elseif type(c.max) == "number" and n > c.max then
-			return refuse(ui, k, `At most {c.max}{unit}`)
-		end
-		v = tostring(n)
-	elseif #v > VALUE then
-		return refuse(ui, k, `At most {VALUE} bytes`)
-	end
-	if trim(v) == "" and not r.changed then
-		drafts[k] = nil
-		ctx.render(ui)
-		return
-	end
-	sendSet(ui, key, r, v)
-end
-
-local function busyRow(r: any): boolean
-	return r.saving or r.running or pending("pref:" .. r.id)
-end
-
--- One row: its name (Set here while its scope's file sets it), its hint in a tooltip on ?, what it falls back to, its
--- control, Reset, and its warning or this module's check.
-local function prefRow(list: any, r: any)
-	local k = "pref:" .. r.id
-	local c = r.control or {}
-	local busy = busyRow(r)
-	-- keyed by its key alone (its id less "@<page>"), its parts' names short: a project's dir or a long task name would
-	-- run its node keys past Tern's 128 bytes (row and section keys past 48 bytes are cut to 41 by the kit)
-	local row = kit.el(list, string.match(r.id, "^([^@]+)@") or r.id, "div", { class = "rhf-row", role = "group", ["aria-label"] = r.label })
-	local head = kit.el(row, "head", "div", { class = "rhf-row-head" })
-	kit.el(head, "name", "span", { class = "rhf-name", text = r.label })
-	if r.changed then
-		kit.badge(head, "set", "Set here", "accent")
-	end
-	if r.hint and r.hint ~= "" then
-		-- its hint: a tooltip on ?, declared only while shown (pointer over it, keyboard focus, or a press), one at a time
-		local function tip(ui: PaneUI, on: boolean)
-			local want = if on then r.id else (if tipOpen == r.id then nil else tipOpen)
-			if want ~= tipOpen then
-				tipOpen = want
-				ctx.render(ui)
-			end
-		end
-		local open = tipOpen == r.id
-		local info = kit.button(head, "info", { class = "rhf-info", ["aria-label"] = `About {r.label}`, ["aria-expanded"] = if open then "true" else "false", on = {
-			click = function(ui: PaneUI, _ev: PaneEvent)
-				tip(ui, not open)
-			end,
-			focus = function(ui: PaneUI, _ev: PaneEvent)
-				tip(ui, true)
-			end,
-			blur = function(ui: PaneUI, _ev: PaneEvent)
-				tip(ui, false)
-			end,
-			pointerenter = function(ui: PaneUI, _ev: PaneEvent)
-				tip(ui, true)
-			end,
-			pointerleave = function(ui: PaneUI, _ev: PaneEvent)
-				tip(ui, false)
-			end,
-		} }, nil, "?")
-		if open then
-			kit.tooltip(head, "tip", info, r.hint, { side = "above" })
-		end
-	end
-	if r.defaultLabel and not r.draft then
-		kit.el(row, "default", "span", { class = "rhd-what", text = r.defaultLabel })
-	end
-	local ctl = kit.el(row, "c", "div", { class = "rhf-control" })
-	local disabled = type(r.disabled) == "string" or r.disabled == true
-	local warn = noticed("pref " .. r.id, r.warning, k)
-	if c.k == "switch" then
-		local sw = kit.switch(ctl, "switch", { ["aria-label"] = r.label, disabled = disabled or busy }, c.on == true, function(ui: PaneUI, on: boolean, ev: PaneEvent)
-			sendSet(ui, ev.key, r, if on then "true" else "false")
-		end)
-		if focusField == k then
-			focusKey = sw.key
-		end
-	elseif c.k == "choice" then
-		local opts, known = {}, false
-		for _, o in c.options or {} do
-			table.insert(opts, { id = if o.value == "" then UNSET else o.value, label = o.label })
-			known = known or o.value == c.value
-		end
-		if not known and type(c.value) == "string" and c.value ~= "" then
-			table.insert(opts, { id = c.value, label = `{c.value} (current)` }) -- a value the schema doesn't list stays
-		end
-		local sel = kit.select(ctl, "select", { class = "rhf-select", ["aria-label"] = r.label, disabled = disabled or busy }, opts, if c.value == "" then UNSET else c.value, function(ui: PaneUI, id: string, ev: PaneEvent)
-			sendSet(ui, ev.key, r, if id == UNSET then "" else id)
-		end, "Not set")
-		if focusField == k then
-			focusKey = sel.key
-		end
-	elseif c.k == "number" or c.k == "text" then
-		local unit = if c.unit then ` {c.unit}` else ""
-		local range = if c.k ~= "number" then nil
-			elseif type(c.min) == "number" and type(c.max) == "number" then `{c.min}–{c.max}{unit}`
-			elseif type(c.min) == "number" then `{c.min}{unit} or more`
-			elseif type(c.max) == "number" then `At most {c.max}{unit}`
-			else nil
-		field(ctl, "f", k, r.label, if c.k == "number" then tostring(c.value) else c.value or "", { placeholder = c.placeholder, disabled = disabled, numeric = c.k == "number",
-			hint = range, err = warn, submit = if r.draft then nil else function(ui, ev)
-				commit(ui, ev.key, r)
-			end })
-		local d = drafts[k]
-		if not r.draft and d ~= nil and d ~= (if c.k == "number" then tostring(c.value) else c.value or "") then
-			local actions = kit.el(ctl, "a", "div", { class = "rhd-actions" })
-			button(actions, "save", "Save", { variant = "primary", busy = busy }, function(ui, ev)
-				commit(ui, ev.key, r)
-			end)
-			button(actions, "revert", "Revert", {}, function(ui, _ev)
-				drafts[k], errs[k] = nil, nil
-				ctx.render(ui)
-			end)
-		end
-	elseif c.k == "action" then
-		local missing = {}
-		for _, need in r.needs or {} do
-			if trim(drafts["pref:" .. need] or "") == "" then
-				local n = F.row(need)
-				table.insert(missing, if n then n.label else need)
-			end
-		end
-		local why = if type(r.disabled) == "string" then r.disabled elseif #missing > 0 then `Fill in {table.concat(missing, ", ")} first.` else nil
-		local function act(ui: PaneUI, ev: PaneEvent)
-			local d = {}
-			for _, need in r.needs or {} do
-				d[need] = trim(drafts["pref:" .. need] or "")
-			end
-			sent[k] = { phase = "asked", clears = r.needs }
-			send(ui, ev.key, "pref", { op = "act", id = r.id, drafts = d })
-			ctx.render(ui)
-		end
-		if r.confirm and confirmRow == r.id then
-			local strip = kit.el(ctl, "k", "div", { class = "rhd-confirm", role = "alertdialog", ["aria-label"] = r.confirm.label, keys = { escape = "cancel" }, on = {
-				shortcut = function(ui: PaneUI, _ev: PaneEvent)
-					confirmRow = nil
-					ctx.render(ui)
-				end,
-			} })
-			kit.el(strip, "head", "div", { class = "rhd-confirm-head", text = r.confirm.label })
-			local actions = kit.el(strip, "a", "div", { class = "rhd-actions" })
-			button(actions, "cancel", "Cancel", { focus = focusField == k }, function(ui, _ev)
-				confirmRow = nil
-				ctx.render(ui)
-			end)
-			button(actions, "go", r.confirm.button or "Remove", { variant = "danger" }, function(ui, ev)
-				confirmRow = nil
-				act(ui, ev)
-			end)
-		else
-			button(ctl, "act", c.label or r.label, { variant = if c.act == "task-remove" then "danger" else nil, busy = busy, why = why }, function(ui, ev)
-				if r.confirm then
-					confirmRow, focusField = r.id, k
-					ctx.render(ui)
-				else
-					act(ui, ev)
-				end
-			end)
-		end
-	elseif c.k == "long" then
-		kit.el(ctl, "long", "span", { class = "rhs-id", text = c.value or "" })
-		kit.el(ctl, "why", "span", { class = "rhd-what", text = "Too long to edit here: roundhouse config set changes it." })
-	end
-	if r.reset then
-		button(row, "reset", "Reset", { busy = busy, why = if disabled then "Can't change now" else nil, title = if r.defaultLabel then `Back to {r.defaultLabel}` else nil }, function(ui, ev)
-			drafts[k], errs[k] = nil, nil
-			sent[k] = { phase = "asked" }
-			send(ui, ev.key, "pref", { op = "reset", id = r.id })
-			ctx.render(ui)
-		end)
-	end
-	if busy then
-		kit.el(row, "saving", "span", { class = "rhd-what", role = "status", text = if r.running then "Running…" else "Saving…" })
-	end
-	if type(r.disabled) == "string" and c.k ~= "action" then
-		kit.el(row, "disabled", "span", { class = "rhd-what", text = r.disabled })
-	end
-	if warn and c.k ~= "number" and c.k ~= "text" then
-		kit.el(row, "warning", "div", { class = "rhd-fail", role = "alert", text = warn })
-	end
-end
-
--- Whether row r's label, hint, id or current value contains q (lower case). Hiding a row keeps its draft: drafts are by key.
-local function matches(r: any, q: string): boolean
-	local c = r.control or {}
-	local v = if c.k == "switch" then tostring(c.on == true) else tostring(c.value or "")
-	for _, s in { r.label, r.hint, r.id, v } do
-		if type(s) == "string" and string.find(string.lower(s), q, 1, true) then
-			return true
-		end
-	end
-	return false
+function F.enterSettings(ui: PaneUI?, key: string, _dir: string?, quiet: boolean?)
+	Settings.enter(ui, key, quiet)
 end
 
 function F.settingsPage(parent: any)
-	local m = ctx.model()
-	local st = work().settings
-	if page ~= "global" and not (ctx.project(page) and ctx.project(page).listed) then
-		page = "global" -- its project is gone
-	end
-	local box = kit.el(parent, "set", "section", { class = "rhf-form", ["aria-label"] = "Settings" })
-	local head = kit.el(box, "head", "div", { class = "rhd-actions" })
-	kit.el(head, "title", "h2", { class = "rhf-title", text = "Settings" })
-	local pages = { { id = "global", label = "Global (your user config)" } }
-	for _, p in m.shell.projects do
-		if p.listed then
-			table.insert(pages, { id = p.dir, label = p.name })
-		end
-	end
-	kit.select(head, "page", { class = "rhf-select", ["aria-label"] = "Settings for" }, pages, page, function(ui: PaneUI, id: string, ev: PaneEvent)
-		F.enterSettings(ui, ev.key, id)
-		ctx.render(ui)
-	end)
-	local reading = (type(st) == "table" and st.busy and st.page == page) or pending("pref:" .. page)
-	button(head, "reload", "Reload", { busy = reading }, function(ui, ev)
-		F.enterSettings(ui, ev.key, page)
-		ctx.render(ui)
-	end)
-	if type(st) ~= "table" or st.page ~= page or (st.busy and #(st.sections or {}) == 0 and not st.error) then
-		local actions = kit.empty(box, "unread", {}, "Reading the settings…", "Roundhouse reads them with roundhouse config view.", "repeat")
-		button(actions, "read", "Read them", { busy = reading }, function(ui, ev)
-			F.enterSettings(ui, ev.key, page)
-			ctx.render(ui)
-		end)
-		return
-	end
-	if st.disabled then
-		note(box, "disabled", `Can't read this project's settings: {st.disabled}`, "error", true)
-		return
-	end
-	if st.error then
-		note(box, "error", `Can't read the settings: {st.error}`, "error", true)
-	end
-	if st.lead then
-		note(box, "lead", st.lead, "warning")
-	end
-	kit.el(box, "scope", "p", { class = "rhd-what", text = if page == "global" then "Your user config: every project reads it, unless its own .roundhouse.json sets the key." else "This project's .roundhouse.json on main: each change is a commit there. An empty field falls back to what it shows." })
-	local q = string.lower(trim(filter))
-	kit.el(box, "q", "input", { class = "rhi-input rhf-search", type = "search", value = filter, placeholder = "Filter settings", ["aria-label"] = "Filter settings",
-		keys = { escape = "clear" }, on = {
-			input = function(ui: PaneUI, ev: PaneEvent)
-				filter = ev.value
-				ctx.render(ui)
-			end,
-			shortcut = function(ui: PaneUI, _ev: PaneEvent)
-				filter = ""
-				ctx.render(ui)
-			end,
-		} })
-	local shown = 0
-	for _, s in st.sections do
-		local kept = {}
-		for _, r in s.rows do
-			if q == "" or matches(r, q) then
-				table.insert(kept, r)
-			end
-		end
-		if #kept > 0 then
-			shown += #kept
-			local sec = kit.el(box, string.match(s.id, "^([^@]+)@") or s.id, "section", { class = "rhf-section", ["aria-label"] = s.title })
-			kit.el(sec, "title", "h3", { class = "rhf-section-title", text = s.title })
-			local list = kit.el(sec, "r", "div", { class = "rhf-rows" })
-			for _, r in kept do
-				prefRow(list, r)
-			end
-		end
-	end
-	if shown == 0 and q ~= "" then
-		note(box, "none", "No setting matches", nil)
-	end
+	Settings.draw(parent)
 end
 
 return F

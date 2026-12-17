@@ -7,11 +7,12 @@
 --   choice of the listed ones instead;
 -- - want, details, labelNames: its selection and the detail reads, the store dashboard.luau's issue parts and events run on;
 -- - keep: what its UI keeps across a reload (its filter, sort, folds, selection and drafts: the UI's JSON, at most
---   KEEP_READ bytes), handed back in the model;
--- - go: a one-shot { seq, tab = "issues" | "needs", issue? | need?, followed? } for the UI to follow once (that issue selected
---   with its inspector open, or that request), from the args' kind ("issue" or "need") and id, or from the dashboard giving
---   this block one (Dashboard.projectGo: it shows that project already); the UI says it followed (`followed` event), after
---   which a remount starts from what it kept; not saved, so a reload goes nowhere;
+--   KEEP_READ bytes), handed back in the model; its `view` = "settings" (the settings view open) has init read the page;
+-- - go: a one-shot { seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? } for the UI to follow once (that
+--   issue selected with its inspector open, that request, or the settings view), from the args' kind ("issue", "need" or
+--   "settings") and id, or from the dashboard giving this block one (Dashboard.projectGo: it shows that project already,
+--   and a settings go reads its settings page); the UI says it followed (`followed` event), after which a remount starts
+--   from what it kept; not saved, so a reload goes nowhere (the UI's keep brings back the view it was in);
 -- - rev: counts changes of the model without mount, rev, keep and go (sent: the model last counted).
 -- Data is the watcher's last answer in memory, as the dashboard's: no watcher or poll of its own. The watcher's publish
 -- settles and draws every open Project block (projectSettle), the dashboard's tick draws it when the answer goes stale,
@@ -23,8 +24,14 @@
 -- so a reload doesn't bring back text already posted. The events: keep (the UI's JSON), followed (the go's seq), choose (a listed project's dir:
 -- the block shows it), the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
 -- reply, label, labels, issue-act), whose own value names this block's project, need (a Needs you answer or action,
--- dashboard.luau's projectNeed: JSON { op, id, text?, digest?, ask? } on a row of this block's project), and Discuss's
--- (tern/ui/project/discuss.luau), each for this block's project:
+-- dashboard.luau's projectNeed: JSON { op, id, text?, digest?, ask? } on a row of this block's project), pref (this
+-- project's settings view, below), and Discuss's (tern/ui/project/discuss.luau), each for this block's project:
+-- - pref "<JSON>": { op: read | set | reset | act, id?, value?, drafts? } on this project's settings page (settings.luau's
+--   Prefs, one holder per block, rebuilt when the block's project changes): read refreshes it; a write (checked against the
+--   page as the model carries it, dashboard.luau's prefRefusal, and refused from a model since replaced like any write)
+--   runs the row's own `roundhouse config` write in the project's repo, then reads the page again. Its rows are the
+--   model's `settings` ({ page, busy, error, lead, disabled, sections }, no argv: settings.luau's export). A Restart row
+--   runs the loop's restart control on an open dashboard's state (so both show it busy), else on this block's own `ctl`.
 -- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send. Refused (the model's dojo.send says why, the UI keeps its
 --   draft) while another is on its way, for an issue the project doesn't list, a blank or overlong message (DISCUSS_MAX
 --   bytes), or a pane that isn't one of the project's idle conversations (towerView's dojo). Else recorded as pending in
@@ -54,6 +61,8 @@ local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
 local projectBlocks = Base.projectBlocks
+local Shell = require("./shell")
+local Config = require("./settings")
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
 local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true }
@@ -116,12 +125,12 @@ end
 Watcher.later.projectSettle = settle
 
 -- Why an event's envelope (mount, dir, rev) doesn't fit the block now, or nil when it does.
-local function refusal(state: any, name: string, mount: string, dir: string, rev: string): (string?, string?)
+local function refusal(state: any, mount: string, dir: string, rev: string, write: boolean?): (string?, string?)
 	if mount ~= state.mount then
 		return "Nothing done: that came from another Project view", "Roundhouse acts only on what this pane shows now"
 	elseif dir ~= (state.dir or "") then
 		return `Nothing done: that was for {Base.Names.folder(dir)}`, `This pane shows {if state.dir then Base.Names.folder(state.dir) else "no project"}`
-	elseif WRITES[name] and tonumber(rev) ~= state.rev then
+	elseif write and tonumber(rev) ~= state.rev then
 		return "Nothing done: that changed before your click", "This pane shows what Roundhouse lists now"
 	end
 	return nil, nil
@@ -289,18 +298,104 @@ local function link(state: any, rest: string, cx: BlockCx)
 	cx:render()
 end
 
+-- ── the settings view (pref) ────────────────────────────────────────────────────────────────────────────────────────
+-- The block's settings page holder (settings.luau's Prefs) for the project it shows now; one for a project it no longer
+-- shows (chosen, or retargeted by a changed checkout path) is dropped, and the new one reads when the view asks.
+local function holder(state: any, cx: BlockCx): any
+	local h = state.prefs
+	if not h or h.page ~= (state.dir or "") then
+		if h then
+			h.closed = true
+		end
+		h = Config.Prefs.new(state.dir or "", function()
+			if projectBlocks[cx] then
+				cx:render()
+			end
+		end)
+		state.prefs = h
+	end
+	return h
+end
+
+-- What the Restart row's loop control runs on: an open dashboard's state when there is one (its running table is the one
+-- the dashboard shows busy, so a restart there and here can't run at once), else this block's own (ctl).
+local function ctlState(state: any): any
+	local _, dash = next(Base.blocks)
+	if dash then
+		return dash
+	end
+	state.ctl.data = Base.latest.data
+	return state.ctl
+end
+
+-- The page as the model carries it, its Restart row running or failed as the control it stands for says.
+local function settingsOf(state: any, cx: BlockCx): any
+	local s = Config.Prefs.export(holder(state, cx))
+	local c = ctlState(state)
+	local failed = if state.dir then c.ctlFailed[state.dir] else nil
+	for _, sec in (if s then s.sections else {}) do
+		for _, r in sec.rows do
+			if r.control.act == "restart" and state.dir then
+				r.running = r.running or c.running[state.dir] ~= nil
+				r.warning = r.warning or (if failed then Dashboard.cut(failed, 400) else nil)
+			end
+		end
+	end
+	return s
+end
+
+-- A settings request ("<JSON>": { op, id?, value?, drafts? }) on this project's page, checked against the page as the
+-- model carries it (dashboard.luau's prefRefusal: the row, its control's kind and range) before it runs.
+local function prefEvent(state: any, cx: BlockCx, rest: string)
+	local ok, body = pcall(tern.json.decode, rest)
+	if not (ok and type(body) == "table" and type(body.op) == "string") then
+		return
+	end
+	local p = projectIn(Dashboard.read().shell, state.dir)
+	if not (p and p.listed) then
+		cx:toast("info", "That project is no longer listed")
+		return
+	end
+	local req: any = { kind = "pref", op = body.op, page = state.dir }
+	for _, f in { "id", "value" } do
+		req[f] = if type(body[f]) == "string" then body[f] else nil
+	end
+	if type(body.drafts) == "table" then
+		req.drafts = {}
+		for k, x in body.drafts do
+			if type(k) == "string" and type(x) == "string" then
+				req.drafts[k] = x
+			end
+		end
+	end
+	local h = holder(state, cx)
+	local why = if req.op == "read" then nil else Dashboard.prefRefusal({ settings = Config.Prefs.export(h) }, req)
+	if why then
+		cx:toast("info", why, "This pane shows what Roundhouse reads now")
+		return
+	end
+	Shell.prefAction(h, ctlState(state), cx, req)
+	cx:render()
+end
+
 tern.block.define("project", {
 	init = function(cx, args, saved)
 		seq += 1
 		local s = if type(saved) == "table" then saved else {}
 		local dir = if type(s.dir) == "string" then s.dir elseif args[1] == "open" and type(args[2]) == "string" then args[2] else nil
 		local state: any = { mount = string.format("%d-%d-%06d", cx.pane, seq, math.random(0, 999999)), dir = dir, details = {}, labelNames = {}, rev = 0,
-			keep = if type(s.keep) == "table" then s.keep else nil }
+			keep = if type(s.keep) == "table" then s.keep else nil, ctl = { running = {}, ctlFailed = {}, starts = {} } }
+		state.holder = function()
+			return holder(state, cx)
+		end
 		if dir and type(s.sel) == "string" then
 			state.want = { dir = dir, issue = s.sel }
 		end
-		if dir and not saved and (args[3] == "issue" or args[3] == "need") and type(args[4]) == "string" then
+		if dir and not saved and (args[3] == "issue" or args[3] == "need" or args[3] == "settings") and type(args[4]) == "string" then
 			Dashboard.projectGo(state, args[3], args[4])
+		end
+		if dir and state.keep and state.keep.view == "settings" then
+			Config.Prefs.read(state.holder()) -- a reload brings the view back: its page too
 		end
 		projectBlocks[cx] = state
 		publishViews()
@@ -332,14 +427,15 @@ tern.block.define("project", {
 	-- dependency change, { seq, op, state, error }, see link), needs (its needsPart: the
 	-- Needs you tab), dojo ({ agents: its conversations, send: the last Discuss Send's { seq, issue, pane, state, error } }),
 	-- choose (the listed projects, while its own isn't), keep, go (the one-shot: see above) }
-	model = function(state, _cx)
+	model = function(state, cx)
 		local r = Dashboard.read()
 		local p = projectIn(r.shell, state.dir)
 		local m: any = { v = PROTOCOL, state = r.state, age = if r.state == "stale" then Dashboard.ago(r.age) else nil, error = Dashboard.cut(r.error, 500), dir = state.dir,
 			project = if p then { dir = p.dir, name = p.name, path = p.path, detail = p.detail, tone = p.tone, badge = p.badge, meter = p.meter, sessions = p.sessions, listed = p.listed } else nil,
 			issues = Dashboard.issuesPart(state, r.shell, state.dir), needs = if p then Dashboard.needsPart(p.dir) else nil, choose = if r.shell and not p then listed(r.shell) else nil,
 			dojo = if p then { agents = agentsOf(p.dir), send = if state.discuss then { seq = state.discuss.seq, issue = state.discuss.issue, pane = state.discuss.pane,
-				state = state.discuss.state, error = state.discuss.error } else nil } else nil }
+				state = state.discuss.state, error = state.discuss.error } else nil } else nil,
+			settings = settingsOf(state, cx) }
 		if m.issues and state.link then
 			m.issues.link = { seq = state.link.seq, op = state.link.op, state = state.link.state, error = state.link.error }
 		end
@@ -355,10 +451,15 @@ tern.block.define("project", {
 		local v = if type(ev.value) == "string" then ev.value else ""
 		local mount, dir, rev, rest = string.match(v, "^([^\n]*)\n([^\n]*)\n(%d*)\n(.*)$")
 		local name = ev.ev
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
+		local write = WRITES[name]
+		if name == "pref" then
+			local ok, body = pcall(tern.json.decode, rest)
+			write = not (ok and type(body) == "table" and body.op == "read")
+		end
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
-		local why, sub = refusal(state, name, mount, dir, rev)
+		local why, sub = refusal(state, mount, dir, rev, write)
 		if why then
 			cx:toast("info", why, sub)
 			if mount == state.mount and (name == "comment" or name == "reply") then
@@ -394,6 +495,8 @@ tern.block.define("project", {
 			else
 				cx:toast("info", "That project is no longer listed")
 			end
+		elseif name == "pref" then
+			prefEvent(state, cx, rest)
 		elseif name == "need" then
 			if state.dir then
 				Dashboard.projectNeed(cx, state.dir, rest)
@@ -442,6 +545,9 @@ tern.block.define("project", {
 	unmount = function(state, cx)
 		if state.discuss and state.discuss.state == "busy" then
 			pending(state.discuss.id, nil)
+		end
+		if state.prefs then
+			state.prefs.closed = true -- a read or write still running draws nothing
 		end
 		projectBlocks[cx] = nil
 		publishViews()
