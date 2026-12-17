@@ -1096,7 +1096,8 @@ button.rhb-identity:focus-visible,
 	line-height: 19px;
 	border-radius: 6px;
 	cursor: pointer;
-	--rhb-phase: var(--accent, currentColor);
+	/* the regular busy marks' green, not the accent: Tern's dark accent is the info blue, which would hide the extra rows */
+	--rhb-phase: var(--sf-c-success, currentColor);
 }
 .rhb-task[data-origin="extra"] {
 	--rhb-phase: var(--sf-c-info, currentColor);
