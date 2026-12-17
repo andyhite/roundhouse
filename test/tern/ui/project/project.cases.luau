@@ -24,7 +24,8 @@ local MAIN = BR .. "/body/main"
 local SHEET = BR .. "/body/sheet"
 local DETAIL = SHEET .. "/issue"
 local FILTER = BR .. "/tools/find/q"
-local FIELD = DETAIL .. "/compose/field"
+local TABS = DETAIL .. "/head/tabs"
+local FIELD = DETAIL .. "/comments/compose/field"
 local VIEW = BR .. "/veil/view"
 
 local function detail(id: string, title: string): string
@@ -186,12 +187,14 @@ case("two panes on one checkout and one on another keep their own draft, filter 
 	-- A: k1 selected, a draft typed under it
 	A.click(at(A, "k1"))
 	w.flush()
+	A.click(TABS .. "/comments")
 	A.type(FIELD, "Draft in A")
 	-- B: filtered to the split issue, which it selects
 	B.type(FILTER, "split")
 	same(rows(B), { "e1", "k2" }, "B's filter keeps k2 and its parent")
 	B.click(at(B, "k2"))
 	w.flush()
+	B.click(TABS .. "/comments")
 	same(rows(A), { "e1", "k1", "k2", "k3" }, "A's tree isn't filtered")
 	eq(A.node(FILTER).value or "", "", "A's filter is its own")
 	eq(B.node(FIELD).value or "", "", "B's field has no draft")

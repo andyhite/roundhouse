@@ -5,23 +5,23 @@
 -- one's), error, dir, project (its name, path, detail, tone, badge, meter and sessions; nil when not listed), issues
 -- ({ dir, view, detail }: the dashboard's Issues tab's), choose (the listed projects, while its own isn't), keep (what
 -- this UI kept, handed back at mount) }.
--- Every Project pane is an instance of its own: its browser and sheet (browser.luau and the dashboard's issue-sheet.luau,
--- loaded per instance) keep this pane's search, View options, folds, selection, scroll and drafts, never another pane's,
--- even on the same project.
+-- Every Project pane is an instance of its own: its browser and inspector (browser.luau and inspector.luau, loaded per
+-- instance) keep this pane's search, View options, folds, selection, scroll, inspector section and drafts, never another
+-- pane's, even on the same project.
 -- What it draws: the head (a folder mark and the project's name, its checkout's path its tooltip; the loop's state at the
 -- right, quiet: a mark per slot, busy ones filled, and `Running · 1/2`, or `Stopped` with no marks; issues browse the
 -- same either way), a banner for an answer that's missing, stale or failing, the body (the issue browser with the issue
 -- sheet; a project no longer listed: a choice of the listed ones) and the foot (how many issues are open and recently
 -- closed). It reads nothing and runs nothing: what it sends is data the host checks, each value prefixed
 -- "<mount>\n<dir>\n<rev>\n" so the host acts only for this pane, this project and (for a write) what this pane shows now:
--- - keep "<JSON>": { browser, sheet } (Browser.saved and the sheet's drafts), after an event that changed it;
+-- - keep "<JSON>": { browser, inspector } (Browser.saved and Inspector.saved), after an event that changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
--- - the browser's and the sheet's own (browser.luau's and issue-sheet.luau's headers).
+-- - the browser's and the inspector's own (browser.luau's and inspector.luau's headers).
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/project.luau's)
 local json = require("json")
 local Browser = require("browser")
-local Sheet = require("issue-sheet")
+local Inspector = require("inspector")
 
 local view = kit.view()
 local model: any = nil
@@ -32,7 +32,7 @@ local function send(ui: PaneUI, key: string, ev: string, value: string)
 end
 
 local function saved(): any
-	return { browser = Browser.saved(), sheet = Sheet.saved() }
+	return { browser = Browser.saved(), inspector = Inspector.saved() }
 end
 
 -- The loop's state as the head says it: its word, capitalized, and the busy and total slots while it has them.
@@ -123,7 +123,7 @@ return {
 		local k = if type(m.keep) == "table" then m.keep else nil
 		if k then
 			Browser.restore(k.browser)
-			Sheet.restore(k.sheet)
+			Inspector.restore(k.inspector)
 		end
 		kept = json.encode(saved())
 		render(ui)

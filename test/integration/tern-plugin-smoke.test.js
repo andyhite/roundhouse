@@ -609,22 +609,24 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 	ctl("plugins", "run", "plugin.roundhouse.project-beside");
 	await until("two Project panes", () => panes().length === 2 && panes().every((p) => inPane(p, ".rhp-row").length >= 4), 30_000, { why: pwhy });
 	const [B, A] = panes();
-	await clickUntil(() => press(inPane(A, ".rhp-row").find((n) => n.text.includes("Reopen each window"))), "k1's sheet in the first pane",
-		() => inPane(panes()[1], ".rhi-compose textarea").length === 1, 30_000, { why: pwhy });
-	press(inPane(panes()[1], ".rhi-compose textarea")[0]);
+	await clickUntil(() => press(inPane(A, ".rhp-row").find((n) => n.text.includes("Reopen each window"))), "k1's inspector in the first pane",
+		() => inPane(panes()[1], ".rhq-tab").length === 3, 30_000, { why: pwhy });
+	await clickUntil(() => press(inPane(panes()[1], ".rhq-tab").find((n) => n.text.includes("Comments"))), "its Comments in the first pane",
+		() => inPane(panes()[1], ".rhq-compose textarea").length === 1, 30_000, { why: pwhy });
+	press(inPane(panes()[1], ".rhq-compose textarea")[0]);
 	ctl("type", '"Draft in A"');
 	press(inPane(B, ".rhp-search")[0]);
 	ctl("type", "split");
 	settle();
 	await until("the second pane filtered, the first holding the draft", () => inPane(panes()[0], ".rhp-row").length === 2
-		&& (inPane(panes()[1], ".rhi-compose textarea")[0]?.value ?? inPane(panes()[1], ".rhi-compose textarea")[0]?.text ?? "").includes("Draft in A"), 10_000, { why: pwhy });
+		&& (inPane(panes()[1], ".rhq-compose textarea")[0]?.value ?? inPane(panes()[1], ".rhq-compose textarea")[0]?.text ?? "").includes("Draft in A"), 10_000, { why: pwhy });
 	shot("project-two");
 	ctl("plugins", "fixtures"); // the plugin reloads: each pane mounts again from its own save
 	const value = (n) => n?.value ?? n?.text ?? "";
 	await until("both panes back, each with its own state", () => {
 		const [b, f] = panes();
 		return b && f && value(inPane(b, ".rhp-search")[0]) === "split" && inPane(b, ".rhp-row").length === 2
-			&& value(inPane(f, ".rhi-compose textarea")[0]).includes("Draft in A") && value(inPane(f, ".rhp-search")[0]) === "";
+			&& value(inPane(f, ".rhq-compose textarea")[0]).includes("Draft in A") && value(inPane(f, ".rhp-search")[0]) === "";
 	}, 30_000, { why: pwhy });
 	shot("project-two-reloaded");
 	// the dashboard still opens in a tab of its own
@@ -661,6 +663,18 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	const kid = (p, id, title, work, extra = {}) => issue(id, title, work, { parent: ref(p), ...extra });
 	const shut = (p, id, title, reason) => kid(p, id, title, null, { status: "closed", closed_at: at, closed_reason: reason, metadata: {} });
 	const long = "Retain split ratios across display changes, ".repeat(7).slice(0, 300);
+	// n601's six sessions as the loop logs them (newest last): an implementation, then reviews that sent it back and revisions
+	const ago = (m) => new Date(Date.now() - m * 60_000).toISOString();
+	const logged = (runId, role, from, mins, work, cost, extra = {}) => ({ runId, id: "n601", role, start: ago(from), end: ago(from - mins), exit: 0, status: "open", work,
+		model: role === "evaluator" ? "anthropic/claude-opus:high" : "openai/gpt-6:medium", modelRole: null, wt: join(a.dir, ".worktrees/n601"), ...(cost === null ? {} : { omp: { cost } }), ...extra });
+	a.put("log.jsonl", [
+		logged("r1", "generator", 180, 12, "review", 2.14, { handoff: { message: "Restores each window once", acceptance: { changed: [{ id: "ac1", from: "open", to: "closed" }, { id: "ac3", from: "open", to: "closed" }] } } }),
+		logged("r2", "evaluator", 160, 3, "rejected", 0.55, { handoff: { message: "A second window opens on a cold launch" } }),
+		logged("r3", "generator", 150, 6, "review", 1.2, { cause: "review" }),
+		logged("r4", "evaluator", 140, 4, "rejected", 0.81, { handoff: { message: "Still two windows after a forced quit" } }),
+		logged("r5", "generator", 130, 9, "review", null, { cause: "review" }),
+		logged("r6", "evaluator", 115, 3, "rejected", 0.62, { handoff: { message: "The regression test restores one window, but a second one still opens when the default launch handler runs." } }),
+	].map((r) => JSON.stringify(r)).join("\n"));
 	const list = [
 		issue("w142", "WEB-142 · Account recovery", null, { priority: 1, child_counts: { open: 5, total: 5 }, metadata: {} }),
 		kid("w142", "a7ks", "Create single-use recovery tokens", "ready"),
@@ -670,7 +684,16 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		kid("w142", "e5", "Test the complete recovery flow", "ready", { blocked_by: [ref("c3"), ref("d4")] }),
 		issue("win", "Window restoration", null, { priority: 1, child_counts: { open: 5, total: 7 }, metadata: {} }),
 		kid("win", "n601", "Restore windows after a crash without reopening the last active window twice", null, { priority: 0,
-			metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": "retry_limit" } }),
+			body: "Reopen each project window exactly once. Restore its document, the selected tab and the position of each split.",
+			metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": "retry_limit", "work.branch": "n601" },
+			comments: [
+				{ uid: "01C1", handle: "c:aaaa01", author: "Reviewer", created_at: ago(30), body: "The last active window appears twice on a cold launch. The restore path and the default window path both run." },
+				{ uid: "01C2", handle: "c:aaaa02", author: "Implementer", created_at: ago(20), body: "I can isolate the two launch paths with a regression test." },
+			] }),
+		// n601's acceptance criteria: two passed, one an evaluator has since found wanting
+		kid("n601", "ac1", "Restore all windows after a forced quit.", null, { labels: ["acceptance"], status: "closed", closed_reason: "done", created_at: ago(200), metadata: {} }),
+		kid("n601", "ac2", "Open the last active window exactly once.", null, { labels: ["acceptance"], created_at: ago(200), metadata: {} }),
+		kid("n601", "ac3", "Preserve the selected document.", null, { labels: ["acceptance"], status: "closed", closed_reason: "done", created_at: ago(200), metadata: {} }),
 		kid("win", "lay", "Session layout", null, { priority: 0, child_counts: { open: 2, total: 2 }, metadata: {} }),
 		kid("lay", "y7hp", "Preserve split positions", "reviewing", { owner: "evaluator" }),
 		kid("lay", "qjvn", "Restore the selected tab", null, { owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" } }),
@@ -715,7 +738,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	const apply = async (what, ok) => clickUntil(() => press(under(".rhp-actions .rhd-button")[1]), what, () => dialog().length === 0 && ok(), 10_000, { why: pwhy });
 	const closeSheet = async () => {
 		if (!under(".rhp-sheet").length) return;
-		press(under(".rhp-sheet")[0]);
+		press(under(".rhq-title")[0] ?? under(".rhp-sheet")[0]); // its title: no control of its own takes the Escape
 		ctl("key", "Escape");
 		await until("the sheet closed", () => under(".rhp-sheet").length === 0, 10_000, { why: pwhy });
 	};
@@ -778,6 +801,26 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			settle();
 			whole(name("tree-inspect"));
 			shot(name("tree-inspect"));
+			// the issue that needs you, inspected from the Tree: Issue, Comments (Reply chosen), History; then Issue again
+			await closeSheet();
+			const tab = (label) => under(".rhq-tab").find((n) => n.text.startsWith(label));
+			await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Restore windows after a crash"))), `n601's inspector at the ${width} width`,
+				() => under(".rhq-crit").length === 3 && under(".rhq-tab").some((n) => n.text.includes("History") && n.text.includes("6")), 30_000, { why: pwhy });
+			settle();
+			whole(name("inspector"));
+			shot(name("inspector"));
+			await clickUntil(() => press(tab("Comments")), `n601's comments at the ${width} width`, () => under(".rhq-comment").length === 2, 10_000, { why: pwhy });
+			await clickUntil(() => press(under(".rhq-comment .rhq-link")[0]), `a reply to the first comment at the ${width} width`, () => under(".rhq-replying").length === 1, 10_000, { why: pwhy });
+			settle();
+			whole(name("comments"));
+			shot(name("comments"));
+			press(under(".rhq-replying .rhq-link")[0]); // Cancel: the next width starts with no target
+			await clickUntil(() => press(tab("History")), `n601's history at the ${width} width`, () => under(".rhq-attempt").length === 6, 10_000, { why: pwhy });
+			settle();
+			if (!under(".rhq-sum").some((n) => n.text.includes("+ 1 unknown"))) seen.push(`${name("history")}: the unknown cost isn't said apart`);
+			whole(name("history"));
+			shot(name("history"));
+			await clickUntil(() => press(tab("Issue")), `n601's Issue again at the ${width} width`, () => under(".rhq-crit").length === 3, 10_000, { why: pwhy });
 		}
 		ctl("prefs", "close");
 		ctl("wait", "400");

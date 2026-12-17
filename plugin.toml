@@ -42,10 +42,11 @@ palette = false
 ui = "project"
 
 # The `project` block's pane: its frame around the issue browser (Tree, List and Board, and its View options) beside the
-# dashboard's issue sheet (each instance with its own state), and their JSON encoder.
+# inspector (each instance with its own state; it shares the dashboard's issue sheet's labels, attachments and actions),
+# and their JSON encoder.
 [ui.project]
 entry = "tern/ui/project/main.luau"
-modules = ["tern/ui/project/browser.luau", "tern/ui/project/view.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/json.luau"]
+modules = ["tern/ui/project/browser.luau", "tern/ui/project/view.luau", "tern/ui/project/inspector.luau", "tern/ui/dashboard/issue-sheet.luau", "tern/ui/dashboard/json.luau"]
 
 # The window half mounts these (tern/window/surfaces.luau): the summary in Tern's sidebar panel, the same program as the
 # status bar's popover (an entry of its own so the sheet can place that mount), and the status bar's button.

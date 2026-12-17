@@ -1,6 +1,6 @@
 --!strict
 -- The Project block's issue browser (tern/ui/project/main.luau draws it into its body): one project's issues as a Tree, a
--- List or a Board, laid out by this pane's View options (view.luau), beside the shared issue sheet (issue-sheet.luau) of
+-- List or a Board, laid out by this pane's View options (view.luau), beside the inspector (inspector.luau) of
 -- the selected issue. What it draws is the model's `issues` (tern/host/dashboard.luau's issuesPart: { dir, view (towerView's
 -- shellIssues entry: its rows, kata project and more), detail }); what it sends is data the host half checks: issue
 -- "<dir>\n<id>" as the selection moves, issue-act "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
@@ -30,7 +30,7 @@
 -- (on the Board within a lane, ←/→ across lanes), → opens a parent (← folds it, or goes to its parent), ↵ opens the sheet,
 -- e its evidence and i Open issue; Esc in the sheet (or Back) closes it, focus back on its row.
 local kit = tern.kit
-local Sheet = require("issue-sheet")
+local Inspector = require("inspector")
 local View = require("view")
 
 local Browser = {}
@@ -869,7 +869,7 @@ function Browser.draw(parent: any, c: any)
 		kit.el(main, "cut", "div", { class = "rhp-quiet", text = `{view.more} more issue{if view.more == 1 then "" else "s"} not shown` })
 	end
 
-	-- the sheet of the selected issue
+	-- the inspector of the selected issue
 	local si = if u.sel then rowsByIssue[u.sel] else nil
 	if si and showSheet then
 		local r = view.rows[si]
@@ -886,17 +886,17 @@ function Browser.draw(parent: any, c: any)
 				back(ui)
 			end,
 		} })
-		kit.button(sheet, "back", { class = "rhd-button rhp-back", on = {
-			click = function(ui: PaneUI, _ev: PaneEvent)
-				back(ui)
-			end,
-		} }, "back", "Issues")
 		local d = m.detail
-		Sheet.draw(sheet, {
+		local up = if r.up and view.rows[r.up] then view.rows[r.up] else nil
+		Inspector.draw(sheet, {
 			dir = dir,
 			row = r,
+			ref = P.ref[si],
+			up = if up then { id = up.issue, title = up.title } else nil,
+			state = P.state[si],
 			detail = if d and d.issue == r.issue then d else nil,
 			session = session[r.issue] == true,
+			back = back,
 			listed = function(id: string): boolean
 				return rowsByIssue[id] ~= nil
 			end,

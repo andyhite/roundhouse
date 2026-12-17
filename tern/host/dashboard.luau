@@ -41,8 +41,9 @@ local STALE_S = 35 * Base.SCALE
 local ASKED_S = 10
 local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (tern/ui/dashboard/main.luau's)
 -- The detail handed over is bounded: its body's first DETAIL_BODY bytes, its last DETAIL_COMMENTS comments (earlier: how
--- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments.
-local DETAIL_BODY, DETAIL_COMMENT, DETAIL_COMMENTS, DETAIL_FILES = 16 * 1024, 2 * 1024, 24, 100
+-- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments, its newest DETAIL_ATTEMPTS
+-- attempts (more: how many after them), each message and blocker its first DETAIL_TEXT bytes.
+local DETAIL_BODY, DETAIL_COMMENT, DETAIL_COMMENTS, DETAIL_FILES, DETAIL_ATTEMPTS, DETAIL_TEXT = 16 * 1024, 2 * 1024, 24, 100, 30, 500
 local LOCKED = { -- the labels roundhouse sets itself, which `roundhouse issue label` refuses too (src/issues/issue.js's)
 	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
 	source = "source marks a tracker ticket's mirror: the sync sets it",
@@ -214,7 +215,8 @@ local function cut(s: any, n: number): string
 	return string.sub(s, 1, i) .. "…"
 end
 
--- `roundhouse issue --json`'s answer, bounded for the model.
+-- `roundhouse issue --json`'s answer, bounded for the model: its last comments (each with its id, ref and the comment it
+-- answers), its first files and its newest attempts, each text cut.
 local function bounded(v: any): any
 	local out = table.clone(v)
 	local comments = if type(v.comments) == "table" then v.comments else {}
@@ -223,12 +225,27 @@ local function bounded(v: any): any
 	for i = from, #comments do
 		local c = comments[i]
 		if type(c) == "table" then
-			table.insert(out.comments, { author = c.author, at = c.at, body = cut(c.body, DETAIL_COMMENT) })
+			local r = if type(c.reply) == "table" then c.reply else nil
+			table.insert(out.comments, { id = c.id, ref = c.ref, author = c.author, at = c.at, body = cut(c.body, DETAIL_COMMENT),
+				reply = if r then { id = r.id, ref = r.ref, kind = r.kind, author = r.author, body = cut(r.body, DETAIL_TEXT) } else nil })
 		end
 	end
 	out.earlier, out.body = from - 1, cut(v.body, DETAIL_BODY)
 	local files = if type(v.attachments) == "table" then v.attachments else {}
 	out.attachments = table.move(files, 1, math.min(#files, DETAIL_FILES), 1, {})
+	local h = v.history
+	if type(h) == "table" and type(h.attempts) == "table" then
+		out.history = table.clone(h)
+		out.history.attempts = {}
+		for i = 1, math.min(#h.attempts, DETAIL_ATTEMPTS) do
+			if type(h.attempts[i]) == "table" then
+				local a = table.clone(h.attempts[i])
+				a.message, a.blocker = if a.message then cut(a.message, DETAIL_TEXT) else nil, if a.blocker then cut(a.blocker, DETAIL_TEXT) else nil
+				table.insert(out.history.attempts, a)
+			end
+		end
+		out.history.more = #h.attempts - #out.history.attempts
+	end
 	return out
 end
 
@@ -915,6 +932,9 @@ end
 -- - issue "<dir>\n<id>": that issue selected (its detail read and handed over); "<dir>\n" selects none;
 -- - issue-retry "<dir>\n<id>": its detail read again;
 -- - comment "<dir>\n<id>\n<seq>\n<text>": the text posted as your comment, one at a time per issue (post: its seq, state);
+-- - reply "<dir>\n<id>\n<seq>\n<c:handle>\n<text>": the text posted as your reply to that comment, which the issue's detail
+--   as last read must still hold (else refused, nothing run; `roundhouse issue` checks kata again); it shares comment's
+--   one-at-a-time post. Neither touches the issue's status: no hold is released;
 -- - label "<dir>\n<id>\n<seq>\n<add|rm>\n<name>": that label attached or detached, one change at a time; a locked one
 --   refused with its reason, no command;
 -- - labels "<dir>": the project's label names read, for Add label;
@@ -966,7 +986,7 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 	elseif name == "issue-retry" then
 		readDetail(d, cx, dir, r.issue, r.updated)
 		rerender(cx)
-	elseif name == "comment" or name == "label" then
+	elseif name == "comment" or name == "label" or name == "reply" then
 		local seq, body = string.match(tail, "^(%d+)\n(.*)$")
 		if not seq then
 			return
@@ -982,12 +1002,25 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 			readDetail(d, cx, dir, r.issue, r.updated)
 			rerender(cx)
 		end
-		if name == "comment" then
+		if name == "comment" or name == "reply" then
+			local to: string? = nil
+			if name == "reply" then
+				local ref, text = string.match(body, "^(c:[%w]+)\n(.*)$")
+				if not ref then
+					return
+				end
+				to, body = ref, text
+			end
 			if (x.post and x.post.state == "busy") or trim(body) == "" then
 				return
 			end
+			if to and not (x.data and find(x.data, "comments", "ref", to)) then
+				x.post = { seq = n, state = "failed", error = `That comment is no longer on {r.issue}: nothing posted` }
+				rerender(cx)
+				return
+			end
 			x.post = { seq = n, state = "busy" }
-			tool({ "issue", r.issue, "comment", "-m", body }, dir, 30000, function(res: any)
+			tool(if to then { "issue", r.issue, "comment", "-m", body, "--reply", to } else { "issue", r.issue, "comment", "-m", body }, dir, 30000, function(res: any)
 				finished("post", res)
 			end)
 		else
@@ -1033,7 +1066,7 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 	end
 end
 
-local ISSUE_EVENTS = { issue = true, ["issue-retry"] = true, comment = true, label = true, labels = true, ["issue-act"] = true }
+local ISSUE_EVENTS = { issue = true, ["issue-retry"] = true, comment = true, reply = true, label = true, labels = true, ["issue-act"] = true }
 
 -- The Sessions tab's and inspector's events, each "<dir>\n<row id>\n…", checked against the project's sessions as they are
 -- now (its project listed, the row in its Sessions or Recent rows) before anything runs, and only in that project:

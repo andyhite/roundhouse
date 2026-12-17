@@ -1,8 +1,9 @@
-/* The Project block (tern/ui/project/main.luau's frame, browser.luau's issue browser, view.luau's View dialog: their rhp-
-   classes), confined to the roundhouse package's `project` mounts. The issue sheet beside it is the dashboard's
-   (issue-sheet.luau, its rhi- classes in dashboard.css, which reaches this mount too). Narrow-first: a pane of 350 to
+/* The Project block (tern/ui/project/main.luau's frame, browser.luau's issue browser, view.luau's View dialog and
+   inspector.luau's inspector: their rhp- and rhq- classes), confined to the roundhouse package's `project` mounts. The
+   labels, attachments and actions the inspector shares with the dashboard's issue sheet keep its rhi- classes (dashboard.css,
+   which reaches this mount too). Narrow-first: a pane of 350 to
    500 px beside a conversation, the same block expanded. It adapts to its own widths (container queries), never the
-   screen's: below 600 px of the browser's width the sheet takes the issues' place (with Back) and the Board's lanes
+   screen's: below 600 px of the browser's width the inspector takes the issues' place (with Back) and the Board's lanes
    stack as groups of two-line rows; below 450 px of the list's width Adaptive keeps only what needs you in words.
    Colors are Tern's tokens, each with a fallback, so the block follows the user's theme. */
 .plugin-mount[data-plugin="roundhouse"][data-ui="project"] {
@@ -698,6 +699,331 @@
 	border-top: 1px solid var(--l2, rgba(128, 128, 128, 0.25));
 }
 
+/* the inspector: a head that stays (Back and the parent › id, the title, the status line, three tabs), then a section */
+.rhq {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	min-width: 0;
+}
+.rhq-head {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.rhq-nav {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	color: var(--t2, var(--sf-c-muted, currentColor));
+}
+.rhq-crumb {
+	all: unset;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: pointer;
+	border-radius: 4px;
+}
+.rhq-crumb:hover:not(:disabled) {
+	color: var(--t1, inherit);
+}
+.rhq-crumb:focus-visible,
+.rhq-rel:focus-visible,
+.rhq-link:focus-visible,
+.rhq-attempt-head:focus-visible,
+.rhq-tab:focus-visible {
+	outline: 2px solid var(--accent, currentColor);
+	outline-offset: 1px;
+}
+.rhq-sep {
+	flex: none;
+	width: 10px;
+	height: 10px;
+}
+/* Back reads as a quiet link; on the Board (which has the whole pane until a selection) it replaces the parent, as narrow */
+.rhq-nav > .rhp-back {
+	border-color: transparent;
+	background: none;
+	padding-inline: 0 4px;
+}
+.rhp-browser[data-layout="board"] .rhq-nav > .rhp-back {
+	display: inline-flex;
+}
+.rhp-browser[data-layout="board"] .rhq-crumb,
+.rhp-browser[data-layout="board"] .rhq-sep {
+	display: none;
+}
+.rhq-ref,
+.rhq-mono {
+	font-family: var(--font-mono, ui-monospace, monospace);
+	font-size: 12px;
+}
+.rhq-ref {
+	flex: none;
+}
+.rhq-title {
+	font-size: 20px;
+	font-weight: 650;
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+}
+.rhq-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 6px;
+	font-size: 13px;
+}
+.rhq-line > * + *::before {
+	content: "·";
+	margin-right: 6px;
+	color: var(--t3, var(--sf-c-muted, currentColor));
+}
+.rhq-now[data-tone="warning"] {
+	color: var(--warn, var(--sf-c-warning, currentColor));
+}
+.rhq-now[data-tone="accent"] {
+	color: var(--accent, currentColor);
+}
+.rhq-prio {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.rhq-tabs {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 2px;
+	padding: 3px;
+	border-radius: 8px;
+	background: var(--fill-2, rgba(128, 128, 128, 0.12));
+}
+.rhq-tab {
+	all: unset;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-height: 28px;
+	border-radius: 6px;
+	cursor: pointer;
+	color: var(--t2, var(--sf-c-muted, currentColor));
+}
+.rhq-tab[aria-selected="true"] {
+	color: var(--t1, inherit);
+	font-weight: 600;
+	background: var(--bg, var(--sf-c-bg, Canvas));
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.rhq-pane {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	min-width: 0;
+}
+.rhq-section {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.rhq-h {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+}
+.rhq-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.5;
+}
+.rhq-quiet {
+	font-size: 12px;
+	color: var(--t2, var(--sf-c-muted, currentColor));
+}
+.rhq-crit {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+}
+.rhq-crit > .rhp-sym {
+	margin-top: 2px;
+}
+.rhp-sym[data-tone="success"] {
+	color: var(--ok, var(--sf-c-success, currentColor));
+}
+.rhq-crit-text {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.rhq-rel {
+	all: unset;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 28px;
+	padding: 0 8px;
+	margin: 0 -8px;
+	border-radius: var(--r-chip, 6px);
+	cursor: pointer;
+}
+.rhq-rel:hover:not(:disabled) {
+	background: var(--fill-1, rgba(128, 128, 128, 0.06));
+}
+.rhq-rel:disabled {
+	cursor: default;
+	color: var(--t2, var(--sf-c-muted, currentColor));
+}
+.rhq-rel-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhq-rel-status {
+	flex: none;
+	font-size: 12px;
+	color: var(--t2, var(--sf-c-muted, currentColor));
+}
+/* comments: author, time and Reply on one line, the comment answered quoted above the text, the field last */
+.rhq-comments {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.rhq-comment {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+.rhq-by {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+.rhq-author {
+	font-weight: 600;
+}
+.rhq-link {
+	all: unset;
+	margin-left: auto;
+	cursor: pointer;
+	border-radius: 4px;
+	color: var(--accent, currentColor);
+}
+.rhq-link:disabled {
+	cursor: default;
+	color: var(--t3, var(--sf-c-muted, currentColor));
+}
+.rhq-quote,
+.rhq-replying {
+	padding: 4px 8px;
+	border-radius: 6px;
+	font-size: 12px;
+	color: var(--t2, var(--sf-c-muted, currentColor));
+	background: var(--fill-1, rgba(128, 128, 128, 0.06));
+}
+.rhq-quote {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhq-replying {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.rhq-replying-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhq-compose {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.rhq-compose-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+/* history: a total, then each attempt: what it did and how it ended at the left, its time and cost at the right */
+.rhq-sum {
+	margin-bottom: -4px;
+}
+.rhq-attempts {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.rhq-attempt-head {
+	all: unset;
+	box-sizing: border-box;
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	width: 100%;
+	padding: 6px 0;
+	cursor: pointer;
+	border-radius: 6px;
+}
+.rhq-attempt-head > .rhp-chev {
+	margin-top: 3px;
+}
+.rhq-attempt-l,
+.rhq-attempt-r {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.rhq-attempt-l {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.rhq-attempt-r {
+	flex: none;
+	align-items: flex-end;
+}
+.rhq-attempt-label {
+	font-weight: 600;
+}
+.rhq-attempt-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 0 0 8px 20px;
+}
+.rhq-facts {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 3px 12px;
+	margin: 0;
+	font-size: 12px;
+}
+.rhq-facts > dt {
+	color: var(--t2, var(--sf-c-muted, currentColor));
+}
+.rhq-facts > dd {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 /* a narrow browser: the sheet in the issues' place, with Back; the Board's lanes as stacked groups of two-line rows */
 @container rhpb (width < 600px) {
 	.rhp-browser[data-open="true"] .rhp-split,
@@ -770,9 +1096,13 @@
 	.rhp-info {
 		display: none;
 	}
-	/* last, so the Board's narrow rules above can't show its lanes or toolbar under the sheet */
+	/* last, so the Board's narrow rules above can't show its lanes or toolbar under the sheet; Back replaces the parent */
 	.rhp-back {
 		display: inline-flex;
+	}
+	.rhq-crumb,
+	.rhq-sep {
+		display: none;
 	}
 	.rhp-browser[data-open="true"] .rhp-main,
 	.rhp-browser[data-open="true"] .rhp-tools {

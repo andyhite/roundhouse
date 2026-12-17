@@ -78,6 +78,164 @@ local function suggest(names: { string }?, have: { [string]: boolean }, typed: s
 	return out
 end
 
+-- The send of an issue's own events: "<dir>\n<id>\n<rest>".
+local function sender(s: any): (PaneUI, string, string, string) -> ()
+	return function(ui: PaneUI, key: string, ev: string, rest: string)
+		s.send(ui, key, ev, `{s.dir}\n{s.row.issue}\n{rest}`)
+	end
+end
+
+-- The issue's labels into parent: a chip each (a remove control on all but a locked one), then Add label or its open
+-- field and the suggestions. s: Sheet.draw's, its detail read. Shared with the Project block's inspector.
+function Sheet.labels(parent: any, s: any)
+	local r, d = s.row, s.detail
+	local k = s.dir .. "\n" .. r.issue
+	local v = d.data
+	local shut = if r.closed then Sheet.SHUT else nil
+	local was = sent[k] or {}
+	sent[k] = was
+	local send = sender(s)
+	-- what the host half says of what was sent: an added label's field closes
+	if d.label and d.label.seq == was.label and d.label.state == "done" then
+		if was.labelOp == "add" then
+			adds[k] = nil
+		end
+		was.label = nil
+	end
+	local have = {}
+	local labels = kit.el(parent, "labels", "div", { class = "rhi-labels", role = "group", ["aria-label"] = "Labels" })
+	kit.el(labels, "head", "span", { class = "rhd-fact-label", text = "Labels" })
+	local busy = d.label and d.label.state == "busy"
+	for _, name in (if type(v.labels) == "table" then v.labels else {}) do
+		if type(name) == "string" then
+			have[name] = true
+			local chip = kit.el(labels, "chip " .. name, "span", { class = "rhi-chip", title = Sheet.LOCKED[name] })
+			kit.el(chip, "name", "span", { text = name })
+			if not Sheet.LOCKED[name] then
+				kit.button(chip, "rm", { class = "rhi-chip-x", title = shut or `Remove {name}`, ["aria-label"] = `Remove {name}`, disabled = shut ~= nil or busy, on = {
+					click = function(ui: PaneUI, ev: PaneEvent)
+						seq += 1
+						was.label, was.labelOp = seq, "rm"
+						send(ui, ev.key, "label", `{seq}\nrm\n{name}`)
+					end,
+				} }, "x")
+			end
+		end
+	end
+	local add = if shut then nil else adds[k]
+	if add then
+		local offered = suggest(d.names, have, add.text)
+		local function commit(ui: PaneUI, key: string, name: string)
+			name = trim(name)
+			if name == "" or busy then
+				return
+			end
+			seq += 1
+			was.label, was.labelOp = seq, "add"
+			send(ui, key, "label", `{seq}\nadd\n{name}`)
+		end
+		kit.el(labels, "field", "input", { class = "rhi-input", type = "text", placeholder = "Add label", ["aria-label"] = "Add label", value = add.text,
+			keys = { enter = "add", escape = "close", up = "up", down = "down" }, on = {
+				input = function(ui: PaneUI, ev: PaneEvent)
+					add.text, add.hi = ev.value, nil
+					s.render(ui)
+				end,
+				shortcut = function(ui: PaneUI, ev: PaneEvent)
+					if ev.value == "add" then
+						commit(ui, ev.key, offered[add.hi or 0] or add.text)
+					elseif ev.value == "close" then
+						adds[k] = nil
+						s.render(ui)
+					elseif #offered > 0 then
+						add.hi = math.clamp((add.hi or 0) + (if ev.value == "down" then 1 else -1), 0, #offered)
+						add.hi = if add.hi == 0 then nil else add.hi
+						s.render(ui)
+					end
+				end,
+			} })
+		kit.button(labels, "go", { class = "rhd-button", disabled = busy or (trim(add.text) == "" and not add.hi), title = if busy then "Changing labels…" else nil, on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				commit(ui, ev.key, offered[add.hi or 0] or add.text)
+			end,
+		} }, nil, "Add")
+		kit.button(labels, "close", { class = "rhi-chip-x", title = "Close", ["aria-label"] = "Close", on = {
+			click = function(ui: PaneUI, _ev: PaneEvent)
+				adds[k] = nil
+				s.render(ui)
+			end,
+		} }, "x")
+		if #offered > 0 then
+			local list = kit.el(parent, "offered", "div", { class = "rhi-labels", role = "listbox", ["aria-label"] = "Labels to add" })
+			for i, name in offered do
+				kit.button(list, name, { class = "rhi-chip", role = "option", ["aria-selected"] = if i == add.hi then "true" else "false", on = {
+					click = function(ui: PaneUI, ev: PaneEvent)
+						commit(ui, ev.key, name)
+					end,
+				} }, nil, name)
+			end
+		end
+	else
+		kit.button(labels, "add", { class = "rhi-chip", title = shut, disabled = shut ~= nil, on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				adds[k] = { text = "" }
+				s.send(ui, ev.key, "labels", s.dir)
+				s.render(ui)
+				ui.focus(`{parent.key}/labels/field`)
+			end,
+		} }, "plus", "Add label")
+	end
+	if d.label and d.label.state == "failed" and d.label.seq == was.label then
+		kit.el(parent, "label-error", "div", { class = "rhi-error", role = "alert", text = d.label.error or "" })
+	end
+end
+
+-- The issue's attachments into parent, in kata's order: a press downloads and opens one. Nothing without any.
+function Sheet.files(parent: any, s: any)
+	local v = s.detail.data
+	local files = if type(v.attachments) == "table" then v.attachments else {}
+	if #files == 0 then
+		return
+	end
+	local send = sender(s)
+	local box = kit.el(parent, "files", "section", { class = "rhs-section" })
+	local h = kit.el(box, "head", "div", { class = "rhs-section-head" })
+	kit.el(h, "title", "span", { class = "rhs-title", text = "Attachments" })
+	kit.el(h, "count", "span", { class = "rhs-count", text = tostring(#files) })
+	for _, a in files do
+		if type(a) == "table" and type(a.id) == "string" then
+			local name = if type(a.name) == "string" then a.name else a.id
+			local b = kit.el(box, a.id, "button", { class = "rhi-rel", type = "button", title = `Open {name}`, on = {
+				click = function(ui: PaneUI, ev: PaneEvent)
+					send(ui, ev.key, "issue-act", `attachment\n{a.id}`)
+				end,
+			} })
+			kit.el(b, "name", "span", { class = "rhi-title", text = name })
+			kit.el(b, "size", "span", { class = "rhd-fact-label", text = Sheet.size(a.size) })
+		end
+	end
+end
+
+-- The issue's actions into parent: Show tab (while a session with a tab runs on it), Evidence (when it has a folder),
+-- Open issue.
+function Sheet.foot(parent: any, s: any)
+	local send = sender(s)
+	local foot = kit.el(parent, "foot", "div", { class = "rhi-foot" })
+	local function act(key: string, label: string, what: string)
+		kit.button(foot, key, { class = "rhd-button", on = {
+			click = function(ui: PaneUI, ev: PaneEvent)
+				send(ui, ev.key, "issue-act", what)
+			end,
+		} }, nil, label)
+	end
+	if s.session then
+		act("reveal", "Show tab", "show-tab")
+	end
+	if s.row.evidence then
+		act("evidence", "Evidence", "evidence")
+	end
+	act("open", "Open issue", "open-issue")
+end
+
 -- s: { dir, row (the issues file's row), detail (the host half's, or nil before its first answer), session (whether a
 -- session with a tab runs on it), listed (id -> whether the list has that issue), go (ui, id), send (ui, key, ev, value),
 -- render (ui) }. Returns the sheet's node.
@@ -89,15 +247,9 @@ function Sheet.draw(parent: any, s: any): any
 	local shut = if r.closed then Sheet.SHUT else nil
 	local was = sent[k] or {}
 	sent[k] = was
-	-- what the host half says of what was sent: a posted comment's draft goes, an added label's field closes
+	-- what the host half says of what was sent: a posted comment's draft goes
 	if d and d.post and d.post.seq == was.post and d.post.state == "done" then
 		drafts[k], was.post = nil, nil
-	end
-	if d and d.label and d.label.seq == was.label and d.label.state == "done" then
-		if was.labelOp == "add" then
-			adds[k] = nil
-		end
-		was.label = nil
 	end
 	local function send(ui: PaneUI, key: string, ev: string, rest: string)
 		s.send(ui, key, ev, `{s.dir}\n{id}\n{rest}`)
@@ -139,92 +291,7 @@ function Sheet.draw(parent: any, s: any): any
 			fact("closed", "Closed", string.sub(text(v.closed.at), 1, 10) .. (if text(v.closed.reason) ~= "" then " · " .. text(v.closed.reason) else ""))
 		end
 
-		-- labels: a chip each (a remove control on all but a locked one), then Add label or its open field
-		local have = {}
-		local labels = kit.el(sheet, "labels", "div", { class = "rhi-labels", role = "group", ["aria-label"] = "Labels" })
-		kit.el(labels, "head", "span", { class = "rhd-fact-label", text = "Labels" })
-		local busy = d.label and d.label.state == "busy"
-		for _, name in (if type(v.labels) == "table" then v.labels else {}) do
-			if type(name) == "string" then
-				have[name] = true
-				local chip = kit.el(labels, "chip " .. name, "span", { class = "rhi-chip", title = Sheet.LOCKED[name] })
-				kit.el(chip, "name", "span", { text = name })
-				if not Sheet.LOCKED[name] then
-					kit.button(chip, "rm", { class = "rhi-chip-x", title = shut or `Remove {name}`, ["aria-label"] = `Remove {name}`, disabled = shut ~= nil or busy, on = {
-						click = function(ui: PaneUI, ev: PaneEvent)
-							seq += 1
-							was.label, was.labelOp = seq, "rm"
-							send(ui, ev.key, "label", `{seq}\nrm\n{name}`)
-						end,
-					} }, "x")
-				end
-			end
-		end
-		local add = if shut then nil else adds[k]
-		if add then
-			local offered = suggest(d.names, have, add.text)
-			local function commit(ui: PaneUI, key: string, name: string)
-				name = trim(name)
-				if name == "" or busy then
-					return
-				end
-				seq += 1
-				was.label, was.labelOp = seq, "add"
-				send(ui, key, "label", `{seq}\nadd\n{name}`)
-			end
-			kit.el(labels, "field", "input", { class = "rhi-input", type = "text", placeholder = "Add label", ["aria-label"] = "Add label", value = add.text,
-				keys = { enter = "add", escape = "close", up = "up", down = "down" }, on = {
-					input = function(ui: PaneUI, ev: PaneEvent)
-						add.text, add.hi = ev.value, nil
-						s.render(ui)
-					end,
-					shortcut = function(ui: PaneUI, ev: PaneEvent)
-						if ev.value == "add" then
-							commit(ui, ev.key, offered[add.hi or 0] or add.text)
-						elseif ev.value == "close" then
-							adds[k] = nil
-							s.render(ui)
-						elseif #offered > 0 then
-							add.hi = math.clamp((add.hi or 0) + (if ev.value == "down" then 1 else -1), 0, #offered)
-							add.hi = if add.hi == 0 then nil else add.hi
-							s.render(ui)
-						end
-					end,
-				} })
-			kit.button(labels, "go", { class = "rhd-button", disabled = busy or (trim(add.text) == "" and not add.hi), title = if busy then "Changing labels…" else nil, on = {
-				click = function(ui: PaneUI, ev: PaneEvent)
-					commit(ui, ev.key, offered[add.hi or 0] or add.text)
-				end,
-			} }, nil, "Add")
-			kit.button(labels, "close", { class = "rhi-chip-x", title = "Close", ["aria-label"] = "Close", on = {
-				click = function(ui: PaneUI, _ev: PaneEvent)
-					adds[k] = nil
-					s.render(ui)
-				end,
-			} }, "x")
-			if #offered > 0 then
-				local list = kit.el(sheet, "offered", "div", { class = "rhi-labels", role = "listbox", ["aria-label"] = "Labels to add" })
-				for i, name in offered do
-					kit.button(list, name, { class = "rhi-chip", role = "option", ["aria-selected"] = if i == add.hi then "true" else "false", on = {
-						click = function(ui: PaneUI, ev: PaneEvent)
-							commit(ui, ev.key, name)
-						end,
-					} }, nil, name)
-				end
-			end
-		else
-			kit.button(labels, "add", { class = "rhi-chip", title = shut, disabled = shut ~= nil, on = {
-				click = function(ui: PaneUI, ev: PaneEvent)
-					adds[k] = { text = "" }
-					s.send(ui, ev.key, "labels", s.dir)
-					s.render(ui)
-					ui.focus(`{sheet.key}/labels/field`)
-				end,
-			} }, "plus", "Add label")
-		end
-		if d.label and d.label.state == "failed" and d.label.seq == was.label then
-			kit.el(sheet, "label-error", "div", { class = "rhi-error", role = "alert", text = d.label.error or "" })
-		end
+		Sheet.labels(sheet, s)
 
 		-- relations: parent, children, blockers and what it blocks, a row each
 		local rels = {}
@@ -261,27 +328,7 @@ function Sheet.draw(parent: any, s: any): any
 				end
 			end
 		end
-
-		-- attachments, in kata's order: a press downloads and opens one
-		local files = if type(v.attachments) == "table" then v.attachments else {}
-		if #files > 0 then
-			local box = kit.el(sheet, "files", "section", { class = "rhs-section" })
-			local h = kit.el(box, "head", "div", { class = "rhs-section-head" })
-			kit.el(h, "title", "span", { class = "rhs-title", text = "Attachments" })
-			kit.el(h, "count", "span", { class = "rhs-count", text = tostring(#files) })
-			for _, a in files do
-				if type(a) == "table" and type(a.id) == "string" then
-					local name = if type(a.name) == "string" then a.name else a.id
-					local b = kit.el(box, a.id, "button", { class = "rhi-rel", type = "button", title = `Open {name}`, on = {
-						click = function(ui: PaneUI, ev: PaneEvent)
-							send(ui, ev.key, "issue-act", `attachment\n{a.id}`)
-						end,
-					} })
-					kit.el(b, "name", "span", { class = "rhi-title", text = name })
-					kit.el(b, "size", "span", { class = "rhd-fact-label", text = Sheet.size(a.size) })
-				end
-			end
-		end
+		Sheet.files(sheet, s)
 
 		-- the description, then the comments, oldest first, as plain text
 		kit.el(sheet, "body-head", "div", { class = "rhs-title", text = "Description" })
@@ -342,22 +389,7 @@ function Sheet.draw(parent: any, s: any): any
 		end
 	end
 
-	-- its footer: Show tab, Evidence, Open issue
-	local foot = kit.el(sheet, "foot", "div", { class = "rhi-foot" })
-	local function act(key: string, label: string, what: string)
-		kit.button(foot, key, { class = "rhd-button", on = {
-			click = function(ui: PaneUI, ev: PaneEvent)
-				send(ui, ev.key, "issue-act", what)
-			end,
-		} }, nil, label)
-	end
-	if s.session then
-		act("reveal", "Show tab", "show-tab")
-	end
-	if r.evidence then
-		act("evidence", "Evidence", "evidence")
-	end
-	act("open", "Open issue", "open-issue")
+	Sheet.foot(sheet, s)
 	return sheet
 end
 

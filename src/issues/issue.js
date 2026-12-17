@@ -1,22 +1,92 @@
-// roundhouse issue: one issue of this repo's kata project, for the Tern block's issue sheet (tern/host/main.luau's Issues.sheet).
+// roundhouse issue: one issue of this repo's kata project, for the Tern block's issue sheet (tern/host/main.luau's Issues.sheet)
+// and the Project block's inspector (tern/ui/project/inspector.luau).
 //   issue <id> --json            read-only: `kata show <id>`, then `kata show` of its parent and of the issues it is blocked by or
-//     blocks, for their titles, and `kata docbank attachments ls` for its files. Prints { id, title, status (work.status),
-//     attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created, updated, closed
-//     ({ at, reason } once closed, else null), parent ({ id, title } or null), children ([{ id, title, status: work.status, or
-//     "closed" }]), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's order; [] where
-//     kata has no Docbank), body, comments ([{ author, at, body }], oldest first) }.
-//   issue <id> comment -m <text> posts the text as a kata comment.
+//     blocks, for their titles, `kata docbank attachments ls` for its files and the loop's own records (log.jsonl and the
+//     running sessions' records under the git common dir's roundhouse/) for its attempts. Prints { id, title, status
+//     (work.status), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created,
+//     updated, closed ({ at, reason } once closed, else null), branch (work.branch or null), parent ({ id, title } or null),
+//     children ([{ id, title, status: work.status, or "closed" }]), criteria (the children labelled acceptance: [{ id, title,
+//     state, label }], criteriaOf), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
+//     order; [] where kata has no Docbank), body, comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
+//     author, at, body, reply ({ id, ref, kind, author, body (its first QUOTE characters) } when it answers another comment,
+//     else null) }], oldest first), history (attemptsOf: null when the loop's records can't be found) }.
+//   issue <id> comment -m <text> [--reply c:<handle>] posts the text as a kata comment, a reply to that comment of the issue
+//     when --reply names one: one no longer on the issue is refused, nothing posted. Only `kata comment` runs: a comment,
+//     reply or not, never changes the issue's status or releases a hold (`roundhouse reply` is that, apart).
 //   issue <id> label add|rm <label> attaches or detaches a label (never `acceptance` or `source`: roundhouse sets those).
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
 // may run in a session's pane, and a comment must never be signed with a loop role.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { runCommand, commands } from "../runtime/command.js";
-import { normalizeShow } from "./status.js";
+import { modelShown } from "../config/models.js";
+import { loadRecords, outcomeOf } from "../loop/records.js";
+import { closureOf, normalizeShow, reworkLabel } from "./status.js";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> | issue <id> label add|rm <label> | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue --labels";
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
 const LOCKED_LABELS = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
+const QUOTE = 200;
+
+// The acceptance criteria among kata show's children, each { id, title, state, label }: passed (closed as done), closed
+// (closed any other way: label says how), needs-work (open after an evaluator reviewed the issue since the criterion
+// existed, or reopened by one), else not-reviewed. logged: the issue's log.jsonl records.
+export function criteriaOf(children, logged) {
+	const reviews = logged.filter((r) => r.role === "evaluator").map((r) => Date.parse(r.end ?? r.start));
+	const reopened = new Set(logged.flatMap((r) => (r.handoff?.acceptance?.changed ?? []).filter((c) => c.from === "closed").map((c) => c.id)));
+	return children.filter((c) => (c.labels ?? []).some((l) => (l.label ?? l) === "acceptance")).map((c) => {
+		const closure = closureOf(c), made = Date.parse(c.created_at ?? "");
+		const state = closure ? (closure.delivered ? "passed" : "closed")
+			: reopened.has(c.short_id) || reviews.some((t) => !(t < made)) ? "needs-work" : "not-reviewed";
+		return { id: c.short_id, title: c.title ?? null, state, label: { passed: "Passed", "needs-work": "Needs work", "not-reviewed": "Not yet reviewed" }[state] ?? closure.label };
+	});
+}
+
+// What an attempt's outcome says to a person (outcomeOf's, per role).
+const OUTCOMES = { closed: "Closed", "needs-human": "Needs you", blocked: "Blocked", approved: "Approved", "to review": "Sent for review",
+	unfinished: "Unfinished", failed: "Failed", interrupted: "Interrupted", "tab closed": "Tab closed" };
+const ms = (t) => (typeof t === "number" ? t : Date.parse(t ?? ""));
+// An issue's attempts, newest first, from its log.jsonl records (logged) and the running sessions' run records (running):
+// { attempts: [{ run, role, label (Implementation, Revision, Fix, Rebase, Review, else the role), cause (why it was sent
+// back: review, verification or conflict; null for none), start, end (null while it runs), ran (ms; null unknown), running,
+// outcome, cost (USD; null: not recorded, never 0), model (model:effort as it ran; null: not recorded), message (its handoff
+// in one line), blocker, commit, evidence ([paths]), criteria ([{ id, result: passed | failed }]: what it closed or reopened),
+// worktree, notes (the loop's diagnostics) }], ran (the known durations' sum), cost (the known costs' sum, null when none is
+// known), unknownCost (how many attempts' cost isn't known) }. A running one's cost and end are unknown, not 0.
+export function attemptsOf(logged, running) {
+	const label = (r) => (r.role === "evaluator" ? "Review" : r.role === "generator" ? { Revising: "Revision", Fixing: "Fix", Rebasing: "Rebase" }[reworkLabel(r.cause)] ?? "Implementation" : r.role ?? "Session");
+	const iso = (t) => (Number.isFinite(ms(t)) ? new Date(ms(t)).toISOString() : null);
+	const done = logged.map((r) => {
+		const h = r.handoff ?? {}, rep = h.reported ?? null, o = outcomeOf(r);
+		const sentBack = o === "sent back" ? (r.role === "evaluator" ? "Changes requested" : "Sent back") : null;
+		return { run: r.runId ?? null, role: r.role ?? null, label: label(r), cause: r.cause ?? null, start: iso(r.start), end: iso(r.end),
+			ran: Number.isFinite(ms(r.end) - ms(r.start)) ? ms(r.end) - ms(r.start) : null, running: false, outcome: sentBack ?? OUTCOMES[o] ?? o,
+			cost: typeof r.omp?.cost === "number" ? r.omp.cost : null, model: modelShown(r) || null, message: h.message ?? null, blocker: h.blocker ?? null,
+			commit: rep?.commit ?? h.commit ?? null, evidence: rep?.evidence ?? [],
+			criteria: (h.acceptance?.changed ?? []).map((c) => ({ id: c.id, result: c.to === "closed" ? "passed" : c.from === "closed" ? "failed" : null })).filter((c) => c.result),
+			worktree: r.wt ?? null, notes: (r.notes ?? []).slice(0, 5) };
+	});
+	const live = running.map((r) => ({ run: r.runId, role: r.role ?? null, label: label(r), cause: r.cause ?? null, start: iso(r.start), end: null, ran: null, running: true,
+		outcome: r.state === "blocked" ? "Stuck: needs clearing" : "Running", cost: null, model: modelShown(r) || null, message: null, blocker: null, commit: null,
+		evidence: [], criteria: [], worktree: r.wt ?? null, notes: r.state === "blocked" ? (r.notes ?? []).slice(0, 5) : [] }));
+	const attempts = [...done, ...live].sort((a, b) => (ms(b.start) || 0) - (ms(a.start) || 0));
+	const known = attempts.filter((a) => a.cost !== null);
+	return { attempts, ran: attempts.reduce((s, a) => s + (a.ran ?? 0), 0), cost: known.length ? known.reduce((s, a) => s + a.cost, 0) : null, unknownCost: attempts.length - known.length };
+}
+
+// The issue's log.jsonl records, oldest first (only lines naming it are parsed; a torn one is skipped), and its sessions'
+// run records; null when there's no git common dir to read them from.
+async function recordsOf(run, cwd, env, id) {
+	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
+	if (common.code) return null;
+	const dir = join(common.out.trim(), "roundhouse"), needle = JSON.stringify(id);
+	let text = "";
+	try { text = readFileSync(join(dir, "log.jsonl"), "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+	const logged = text.split("\n").filter((l) => l.includes(needle)).flatMap((l) => { try { const r = JSON.parse(l); return r?.id === id ? [r] : []; } catch { return []; } });
+	return { logged, running: loadRecords(join(dir, "runs")).records.filter((r) => r.id === id) };
+}
 
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
 	const env = { ...processEnv };
@@ -34,15 +104,23 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	const [id, verb, ...rest] = args;
 	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "comment" || verb === "label")) {
 		const comment = verb === "comment";
-		if (comment ? !(rest.length === 2 && rest[0] === "-m") : !(rest.length === 2 && (rest[0] === "add" || rest[0] === "rm"))) { stderr(usage); return 2; }
+		// comment: -m <text>, then optionally --reply <ref>
+		const reply = comment && rest.length === 4 && rest[2] === "--reply" ? rest[3] : null;
+		if (comment ? !(rest[0] === "-m" && (rest.length === 2 || (rest.length === 4 && reply !== null))) : !(rest.length === 2 && (rest[0] === "add" || rest[0] === "rm"))) { stderr(usage); return 2; }
 		const [a, b] = rest;
 		if (comment && !b.trim()) { stderr("Empty comment: nothing posted."); return 2; }
+		if (reply !== null && !/^c:[0-9a-z]+$/.test(reply)) { stderr(`${usage}\n--reply takes a comment's c:<handle>.`); return 2; }
 		if (!comment && !b.trim()) { stderr("Empty label: nothing changed."); return 2; }
 		if (!comment && Object.hasOwn(LOCKED_LABELS, b.trim())) { stderr(`${LOCKED_LABELS[b.trim()]}: nothing changed.`); return 2; }
 		try {
-			await must(comment ? ["kata", "comment", id, "-m", b.trimEnd()] : ["kata", "label", a, id, b.trim()]);
+			// a reply's target must still be a comment of this issue, as kata shows it now
+			if (reply !== null && !normalizeShow(await kata("show", id)).comments.some((c) => c.handle === reply)) {
+				stderr(`That comment is no longer on ${id}: nothing posted.`);
+				return 1;
+			}
+			await must(comment ? ["kata", "comment", id, ...(reply ? ["--reply", reply] : []), "-m", b.trimEnd()] : ["kata", "label", a, id, b.trim()]);
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
-		stdout(comment ? `Posted your comment on ${id}.` : `${a === "add" ? "Added" : "Removed"} label ${b.trim()} ${a === "add" ? "to" : "from"} ${id}.`);
+		stdout(comment ? `Posted your ${reply ? "reply" : "comment"} on ${id}.` : `${a === "add" ? "Added" : "Removed"} label ${b.trim()} ${a === "add" ? "to" : "from"} ${id}.`);
 		return 0;
 	}
 	const ids = args.filter((a) => a !== "--json");
@@ -62,12 +140,13 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	// the code docbank_not_configured, which is no files, not a failed read
 	const files = () => kata("docbank", "attachments", "ls", ids[0]).then((r) => Object.entries(r.attachments ?? {}).map(([id, a]) => ({ id, name: a.name ?? id, size: a.size ?? null })),
 		(e) => (String(e.message).includes("docbank_not_configured") ? [] : Promise.reject(e)));
-	let titles, attachments;
+	let titles, attachments, records;
 	try {
-		[titles, attachments] = await Promise.all([
+		[titles, attachments, records] = await Promise.all([
 			Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter(Boolean))]
 				.map(async (ref) => [ref, await kata("show", ref).then((s) => s.issue?.title ?? null, () => null)])).then((e) => new Map(e)),
 			files(),
+			recordsOf(run, cwd, env, i.short_id),
 		]);
 	} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 	const rel = (b) => ({ id: b.short_id, title: titles.get(b.short_id) ?? null, open: b.status !== "closed" });
@@ -77,11 +156,16 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		attention: m["work.attention"] && m["work.attention"] !== "ok" ? { state: m["work.attention"], message: m["work.attention_msg"] ?? null } : null,
 		owner: i.owner ?? null, priority: i.priority ?? null, labels: shown.labels.map((l) => l.label ?? l),
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
+		branch: m["work.branch"] ?? null,
 		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id) ?? null } : null,
 		children: shown.children.map((c) => ({ id: c.short_id, title: c.title ?? null, status: c.status === "closed" ? "closed" : c.metadata?.["work.status"] ?? null })),
+		criteria: criteriaOf(shown.children, records?.logged ?? []),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
 		body: i.body ?? "",
-		comments: shown.comments.toSorted((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "")).map((c) => ({ author: c.author ?? null, at: c.created_at ?? null, body: c.body ?? "" })),
+		comments: shown.comments.toSorted((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "")).map((c) => ({
+			id: c.uid ?? null, ref: c.handle ?? null, author: c.author ?? null, at: c.created_at ?? null, body: c.body ?? "",
+			reply: c.reply_to_uid ? { id: c.reply_to_uid, ref: c.reply?.handle ?? null, kind: c.reply_kind ?? c.reply?.kind ?? "reply", author: c.reply?.author ?? null, body: String(c.reply?.body ?? "").slice(0, QUOTE) } : null })),
+		history: records ? attemptsOf(records.logged, records.running) : null,
 	}));
 	return 0;
 }

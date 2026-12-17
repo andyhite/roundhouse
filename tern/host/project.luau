@@ -13,17 +13,17 @@
 -- settles and draws every open Project block (projectSettle), the dashboard's tick draws it when the answer goes stale,
 -- and unmount drops it: a closed block hears nothing more, and a read it started finds it gone and draws nothing.
 -- The UI sends data, each value "<mount>\n<dir>\n<rev>\n<event's own value>". One naming another mount or another
--- project runs nothing; a write (comment, label, issue-act) from a model since replaced (its rev isn't the last handed)
--- runs nothing either. Each refusal toasts why. The events: keep (the UI's JSON), choose (a listed project's dir: the
--- block shows it), and the Issues tree's and issue sheet's (dashboard.luau's issueEvent: issue, issue-retry, comment,
--- label, labels, issue-act), whose own value names this block's project.
+-- project runs nothing; a write (comment, reply, label, issue-act) from a model since replaced (its rev isn't the last
+-- handed) runs nothing either. Each refusal toasts why. The events: keep (the UI's JSON), choose (a listed project's dir:
+-- the block shows it), and the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
+-- reply, label, labels, issue-act), whose own value names this block's project.
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
 local projectBlocks = Base.projectBlocks
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
-local WRITES = { comment = true, label = true, ["issue-act"] = true }
+local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true }
 local seq = 0
 
 local function projectIn(shell: any, dir: any): any

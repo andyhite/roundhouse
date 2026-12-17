@@ -1,6 +1,10 @@
-// roundhouse issue <id> --json (src/issues/issue.js), in-process on a fake kata: what the block's issue sheet reads.
+// roundhouse issue <id> --json (src/issues/issue.js), in-process on a fake kata: what the block's issue sheet and the Project
+// block's inspector read, and the comment and reply they post.
 import { expect, test } from "bun:test";
-import { main } from "../../../src/issues/issue.js";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.js";
 
 const ref = (id, status = "open") => ({ short_id: id, status });
 // kata show --json as kata 0.24 gives it: the issue, its children, its links (blocks: from blocks to) and comments
@@ -12,7 +16,8 @@ const SHOWN = {
 		children: [{ short_id: "c1", title: "Tokens", status: "open", metadata: { "work.status": "ready" } }, { short_id: "c2", title: "Spans", status: "closed", metadata: { "work.status": "approved" } }],
 		links: [{ type: "blocks", from: ref("blk"), to: ref("kid") }, { type: "blocks", from: ref("kid"), to: ref("later") }],
 		// kata's order isn't relied on: oldest first after sorting
-		comments: [{ author: "evaluator", created_at: "2026-01-01T03:00:00Z", body: "third" }, { author: "generator", created_at: "2026-01-01T01:00:00Z", body: "first" }, { author: "human", created_at: "2026-01-01T02:00:00Z", body: "second" }],
+		comments: [{ uid: "U3", handle: "c:aaa3", author: "evaluator", created_at: "2026-01-01T03:00:00Z", body: "third", reply_to_uid: "U1", reply_kind: "reply", reply: { uid: "U1", handle: "c:aaa1", kind: "reply", author: "generator", body: "first" } },
+			{ uid: "U1", handle: "c:aaa1", author: "generator", created_at: "2026-01-01T01:00:00Z", body: "first" }, { uid: "U2", handle: "c:aaa2", author: "human", created_at: "2026-01-01T02:00:00Z", body: "second" }],
 	},
 	par: { issue: { short_id: "par", title: "Rework the parser", status: "open" } },
 	blk: { issue: { short_id: "blk", title: "Fix the grammar", status: "open" } },
@@ -36,13 +41,17 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 	expect([r.code, r.err]).toEqual([0, []]);
 	expect(JSON.parse(r.out.join(""))).toEqual({
 		id: "kid", title: "Split the lexer", status: "building", attention: { state: "needs-human", message: "which lexer?" }, owner: "generator", priority: 1, labels: ["enhancement"],
-		created: "2026-01-01T00:00:00Z", updated: "2026-01-02T00:00:00Z", closed: null,
+		created: "2026-01-01T00:00:00Z", updated: "2026-01-02T00:00:00Z", closed: null, branch: null,
 		parent: { id: "par", title: "Rework the parser" },
-		children: [{ id: "c1", title: "Tokens", status: "ready" }, { id: "c2", title: "Spans", status: "closed" }],
+		children: [{ id: "c1", title: "Tokens", status: "ready" }, { id: "c2", title: "Spans", status: "closed" }], criteria: [],
 		blockedBy: [{ id: "blk", title: "Fix the grammar", open: true }], blocks: [{ id: "later", title: "Ship it", open: true }],
 		attachments: [{ id: "01B", name: "shot.png", size: 2048 }, { id: "01A", name: "notes", size: 12 }],
 		body: "Do it.\n\n```sh\nrm -rf /\n```",
-		comments: [{ author: "generator", at: "2026-01-01T01:00:00Z", body: "first" }, { author: "human", at: "2026-01-01T02:00:00Z", body: "second" }, { author: "evaluator", at: "2026-01-01T03:00:00Z", body: "third" }],
+		comments: [{ id: "U1", ref: "c:aaa1", author: "generator", at: "2026-01-01T01:00:00Z", body: "first", reply: null },
+			{ id: "U2", ref: "c:aaa2", author: "human", at: "2026-01-01T02:00:00Z", body: "second", reply: null },
+			{ id: "U3", ref: "c:aaa3", author: "evaluator", at: "2026-01-01T03:00:00Z", body: "third", reply: { id: "U1", ref: "c:aaa1", kind: "reply", author: "generator", body: "first" } }],
+		// no git here: the loop's records can't be read, which is unknown, not an empty history
+		history: null,
 	});
 });
 
@@ -74,6 +83,74 @@ test("issue comment posts the text with kata comment as you, whatever KATA_AUTHO
 	expect([down.code, down.out, down.err]).toEqual([1, [], ["roundhouse issue: kata comment kid: kata: can't reach the kata daemon"]]);
 	const empty = await issue(["kid", "comment", "-m", "  \n"], () => { throw new Error("ran"); });
 	expect([empty.code, empty.out, empty.err]).toEqual([2, [], ["Empty comment: nothing posted."]]);
+});
+
+// A reply answers one comment of the issue through kata's own threading; a target the issue no longer has posts nothing.
+test("issue comment --reply posts a threaded reply only to a comment the issue still has, and never touches the issue's status", async () => {
+	const runs = [];
+	const run = (cmd) => { runs.push(cmd); return cmd[1] === "show" ? kata(cmd) : { code: 0, out: "", err: "" }; };
+	const ok = await issue(["kid", "comment", "-m", "Agreed", "--reply", "c:aaa2"], run);
+	expect([ok.code, ok.err, ok.out]).toEqual([0, [], ["Posted your reply on kid."]]);
+	expect(runs.filter((c) => c[1] !== "show")).toEqual([["kata", "comment", "kid", "--reply", "c:aaa2", "-m", "Agreed"]]);
+	runs.length = 0;
+	const gone = await issue(["kid", "comment", "-m", "Agreed", "--reply", "c:zzz9"], run);
+	expect([gone.code, gone.out, gone.err]).toEqual([1, [], ["That comment is no longer on kid: nothing posted."]]);
+	expect(runs.filter((c) => c[1] !== "show")).toEqual([]);
+	const bad = await issue(["kid", "comment", "-m", "x", "--reply", "--json"], () => { throw new Error("ran"); });
+	expect(bad.code).toBe(2);
+	// nothing but kata comment, in any form: no meta write, no unassign, so no hold is released
+	expect(runs.every((c) => c[1] === "show" || c[1] === "comment")).toBe(true);
+});
+
+test("criteria: passed when closed as done, closed by another reason, needs work after a review, else not yet reviewed", () => {
+	const c = (id, extra = {}) => ({ short_id: id, title: id, status: "open", created_at: "2026-01-01T00:00:00Z", labels: [{ label: "acceptance" }], ...extra });
+	const children = [c("a1", { status: "closed", closed_reason: "done" }), c("a2", { status: "closed", closed_reason: "wontfix" }), c("a3"),
+		c("a4", { created_at: "2026-01-03T00:00:00Z" }), { short_id: "w1", status: "open", labels: [] }];
+	const review = { role: "evaluator", start: "2026-01-02T00:00:00Z", end: "2026-01-02T01:00:00Z" };
+	expect(criteriaOf(children, [])).toEqual([
+		{ id: "a1", title: "a1", state: "passed", label: "Passed" }, { id: "a2", title: "a2", state: "closed", label: "Won't fix" },
+		{ id: "a3", title: "a3", state: "not-reviewed", label: "Not yet reviewed" }, { id: "a4", title: "a4", state: "not-reviewed", label: "Not yet reviewed" }]);
+	// a3 existed when the review ran: needs work; a4 came after it: not yet reviewed; a reopened one needs work whenever
+	const after = criteriaOf(children, [review, { role: "generator", handoff: { acceptance: { changed: [{ id: "a4", from: "closed", to: "open" }] } } }]);
+	expect(after.map((x) => x.state)).toEqual(["passed", "closed", "needs-work", "needs-work"]);
+});
+
+test("history: attempts newest first with outcome, duration, cost (unknown apart from zero), model and handoff; a running one last-known", () => {
+	const h = (extra) => ({ runId: "r", id: "kid", exit: 0, status: "open", ...extra });
+	const logged = [
+		h({ runId: "r1", role: "generator", start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:12:00Z", work: "review", model: "anthropic/opus:high", modelRole: null, omp: { cost: 2.14 },
+			wt: "/r/.worktrees/kid", handoff: { message: "Built it", commit: "c0", reported: { commit: "a".repeat(40), acceptance: ["a1"], evidence: [".evidence/kid/x.png"], blocker: null }, acceptance: { changed: [{ id: "a1", from: "open", to: "closed" }] } } }),
+		h({ runId: "r2", role: "evaluator", start: "2026-01-01T01:00:00Z", end: "2026-01-01T01:03:00Z", work: "rejected", omp: { cost: 0 },
+			handoff: { message: "The second window still opens", acceptance: { changed: [{ id: "a1", from: "closed", to: "open" }] } } }),
+		h({ runId: "r3", role: "generator", cause: "review", start: "2026-01-01T02:00:00Z", end: "2026-01-01T02:09:00Z", work: "review" }),
+	];
+	const running = [{ runId: "r4", id: "kid", role: "evaluator", state: "running", start: Date.parse("2026-01-01T03:00:00Z"), wt: "/r/.worktrees/kid" }];
+	const out = attemptsOf(logged, running);
+	expect(out.attempts.map((a) => [a.run, a.label, a.outcome, a.ran, a.cost, a.running])).toEqual([
+		["r4", "Review", "Running", null, null, true],
+		["r3", "Revision", "Sent for review", 9 * 60_000, null, false],
+		["r2", "Review", "Changes requested", 3 * 60_000, 0, false],
+		["r1", "Implementation", "Sent for review", 12 * 60_000, 2.14, false],
+	]);
+	const first = out.attempts[3];
+	expect([first.model, first.message, first.commit, first.evidence, first.criteria, first.worktree]).toEqual(["opus:high", "Built it", "a".repeat(40), [".evidence/kid/x.png"], [{ id: "a1", result: "passed" }], "/r/.worktrees/kid"]);
+	expect([out.attempts[1].cause, out.attempts[2].criteria]).toEqual(["review", [{ id: "a1", result: "failed" }]]);
+	// the $0 review counts as known; the revision and the running one don't
+	expect([out.ran, out.cost, out.unknownCost]).toEqual([24 * 60_000, 2.14, 2]);
+	expect(attemptsOf([], [])).toEqual({ attempts: [], ran: 0, cost: null, unknownCost: 0 });
+});
+
+test("issue --json reads its attempts from the loop's log and run records under the git common dir", async () => {
+	const common = mkdtempSync(join(tmpdir(), "rh-issue-")), dir = join(common, "roundhouse");
+	mkdirSync(join(dir, "runs"), { recursive: true });
+	writeFileSync(join(dir, "log.jsonl"), [JSON.stringify({ runId: "r1", id: "kid", role: "generator", start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:05:00Z", exit: 0, work: "review" }),
+		JSON.stringify({ runId: "o1", id: "other", role: "generator", note: "kid" }), "{torn \"kid\""].join("\n"));
+	writeFileSync(join(dir, "runs", "r2.json"), JSON.stringify({ runId: "r2", id: "kid", role: "evaluator", state: "running", start: Date.parse("2026-01-01T01:00:00Z") }));
+	const run = (cmd) => (cmd[0] === "git" ? { code: 0, out: `${common}\n`, err: "" } : kata(cmd));
+	const r = await issue(["kid", "--json"], run);
+	const { history } = JSON.parse(r.out.join(""));
+	expect(history.attempts.map((a) => a.run)).toEqual(["r2", "r1"]);
+	expect([history.ran, history.cost, history.unknownCost]).toEqual([5 * 60_000, null, 2]);
 });
 
 test("issue label adds and removes a label, refuses acceptance and source with nothing run, and --labels lists the project's", async () => {
