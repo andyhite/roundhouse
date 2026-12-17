@@ -652,7 +652,7 @@ describe("published", () => {
 		expect(fx.issue()).toMatchObject({ status: "closed", owner: null }); // closed and released: what publishing decides
 	}, 60_000);
 
-	test("with an acceptance entry open it asks you, naming it, and launches no evaluator", async () => {
+	test("with an acceptance entry open it asks you, naming it, launches no evaluator, and keeps the review cause through the hold and your reply", async () => {
 		const fx = await fixture();
 		await published(fx, [{ short_id: "a1", status: "closed" }, { short_id: "a2", status: "open" }]);
 		const loop = startLoop(fx);
@@ -662,7 +662,9 @@ describe("published", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
-		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.status_before": "rejected", "work.attention": "needs-human" } });
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.status_before": "rejected", "work.status_reason": "review", "work.attention": "needs-human" } });
+		expect((await cli(fx, ["reply", "g1", "-m", "a2 still needs the second window."])).code).toBe(0);
+		expect(fx.issue().metadata).toMatchObject({ "work.status": "rejected", "work.status_reason": "review", "work.attention": "ok" }); // the generator's next attempt is Revising
 	}, 60_000);
 });
 

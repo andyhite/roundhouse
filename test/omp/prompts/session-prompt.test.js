@@ -73,4 +73,9 @@ describe("session prompt", () => {
 		for (const r of [render(["evaluator", "ab12", "alpha"]), render([])]) expect(r).not.toContain("project#");
 		expect(render([])).not.toContain("The `handoff` tool refuses a branch");
 	});
+	test("a managed evaluator's flaky check failure is sent back as cause verification, still with a blocker naming the test and no retry loop", () => {
+		const flaky = (args) => render(args).split("\n").find((l) => l.includes("A failure you believe flaky"));
+		expect(flaky(["evaluator", "ab12", "alpha"])).toContain("NEVER retry it in a loop; comment it as flaky with its output, then finish with verdict fail, cause `verification`, and a `blocker` naming the test.");
+		expect(flaky([])).toContain("then finish with verdict fail and a `blocker` naming the test."); // a manual session has no handoff cause
+	});
 });

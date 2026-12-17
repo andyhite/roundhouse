@@ -372,6 +372,28 @@ test("a selected row's detail lists its issue's attempts oldest first with outco
 	]);
 });
 
+// The cause each retry worked on goes log.jsonl → status --json issues[id] → the tower's History, the same after the attempt
+// ends as while it runs: a finished conflict retry still says Rebasing. A record logged before causes has none, and none is guessed.
+test("History keeps each logged retry's cause through status: review, verification and conflict, a legacy record none, the live attempt its own", async () => {
+	const r = root(), now = NOW;
+	const a = await repo(r, "alpha");
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
+	a.put("runs/r9.json", { runId: "r9", id: "a1", role: "generator", cause: "conflict", title: "Live", state: "running", start: now - 5 * 60_000 });
+	const back = { role: "evaluator", work: "rejected" };
+	log(a, [
+		logged("g1", "a1", 200), logged("e1", "a1", 180, back),
+		logged("g2", "a1", 160, { cause: "review" }), logged("e2", "a1", 140, back),
+		logged("g3", "a1", 120, { cause: "verification" }), logged("e3", "a1", 100, back),
+		logged("g4", "a1", 80, { cause: "conflict" }), logged("e4", "a1", 60, back),
+		logged("g5", "a1", 40), // a retry logged before the log kept causes
+	]);
+	const v = await tower(a.dir);
+	const roles = (t) => history(t).Attempts.slice(0, -1).map((row) => row.split(" | ")[1]);
+	const done = ["generator", "evaluator", "generator · Revising", "evaluator", "generator · Fixing", "evaluator", "generator · Rebasing", "evaluator", "generator"];
+	expect(roles(v.targets["done g4"])).toEqual(done);
+	expect(roles(v.targets["run r9"])).toEqual([...done, "generator · Rebasing"]);
+});
+
 test("the detail shows each criterion's result, the latest handoff and its evidence; what the log doesn't hold reads unknown", async () => {
 	const r = root();
 	const a = await repo(r, "alpha");

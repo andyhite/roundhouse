@@ -215,7 +215,7 @@ test("damaged state and torn log lines leave the remaining diagnostics readable"
 test("history's issues hold every record of the wanted ids, as a full parse finds them, without parsing other issues' lines", () => {
 	const f = fixture();
 	mkdirSync(f.state, { recursive: true });
-	const rec = (id, i) => ({ runId: `${id}-${i}`, id, role: i % 2 ? "evaluator" : "generator", start: i, end: `2026-01-01T00:00:${String(i % 60).padStart(2, "0")}Z`, exit: 0, status: "closed", labels: ["x"], omp: { cost: i / 100, session: "s" }, handoff: i % 3 ? { reported: { commit: "c" }, acceptance: ["a"], extra: 1 } : null });
+	const rec = (id, i) => ({ runId: `${id}-${i}`, id, role: i % 2 ? "evaluator" : "generator", ...(i % 4 === 2 && { cause: ["review", "verification", "conflict"][i % 3] }), start: i, end: `2026-01-01T00:00:${String(i % 60).padStart(2, "0")}Z`, exit: 0, status: "closed", labels: ["x"], omp: { cost: i / 100, session: "s" }, handoff: i % 3 ? { reported: { commit: "c" }, acceptance: ["a"], extra: 1 } : null });
 	const lines = [];
 	for (let i = 0; i < 4000; i++) lines.push(JSON.stringify(rec(i % 7 ? `filler${i % 50}` : "w1", i)));
 	lines.push("{torn", JSON.stringify(rec("w2", 4000)), JSON.stringify(rec("w1", 4001)));
@@ -227,7 +227,7 @@ test("history's issues hold every record of the wanted ids, as a full parse find
 		try { r = JSON.parse(line); } catch { continue; }
 		if (!want.has(r.id)) continue;
 		const h = r.handoff;
-		(expected[r.id] ??= []).push({ runId: r.runId, role: r.role, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, work: r.work ?? null, omp: { cost: r.omp.cost }, handoff: h ? { reported: h.reported, acceptance: h.acceptance } : null });
+		(expected[r.id] ??= []).push({ runId: r.runId, role: r.role, cause: r.cause ?? null, start: r.start, end: r.end, exit: r.exit, interrupted: r.interrupted, status: r.status, labels: r.labels, work: r.work ?? null, omp: { cost: r.omp.cost }, handoff: h ? { reported: h.reported, acceptance: h.acceptance } : null });
 	}
 	// synchronous, so no concurrent test's JSON.parse lands in the spy
 	const parse = spyOn(JSON, "parse");
