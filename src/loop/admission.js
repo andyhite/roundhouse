@@ -74,6 +74,35 @@ export function makeFill(d) {
 	};
 }
 
+// A capacity boost proposes at most this many extra workers at once (each clash it checks may ask the model).
+export const MAX_BOOST = 8;
+
+// What more workers would start now, as a fill with no slot limit would take them, claiming, labelling, recording and
+// holding nothing: the one projection a capacity boost previews (the loop's board `boost`, roundhouse --boost, both
+// blocks' Add N slots). Its checks are the fill's in read-only form. p: { picks: [{ role, id, title }] in the
+// scheduler's order (next --queue's ready), busy: ids no pick takes (claims, Runs, holds, landings), gate (checks.gate),
+// limit(role, id) -> why | null (a budget, a retry limit, a failing provider), clash(id, against) -> { with, why } |
+// null (against: [{ id, title }], the generators running and those proposed before it, so two proposed picks that
+// collide never both start), running: [{ id, title }] (the generators running now), max: at most this many starts }.
+// Returns { starts: [{ role, id, title }], waits: [{ id, title, why, with? }] }: what would launch, and the picks that
+// would still wait and why.
+export async function projectAdmission({ picks, busy = [], gate = null, limit = () => null, clash, running = [], max = Infinity }) {
+	const starts = [], waits = [], taken = new Set(busy);
+	if (gate?.block) return { starts, waits };
+	for (const p of picks) {
+		if (starts.length >= max) break;
+		if (taken.has(p.id) || (gate?.only && gate.only !== p.id)) continue;
+		let why, c = null;
+		try {
+			why = await limit(p.role, p.id);
+			if (!why && p.role === "generator") c = await clash(p.id, [...running, ...starts.filter((s) => s.role === "generator")]);
+		} catch (e) { why = `admission failed: ${e.message}`; } // the fill skips it the same way
+		if (why || c) { waits.push({ id: p.id, title: p.title, why: why || c.why, ...(c && { with: c.with }) }); continue; }
+		starts.push({ role: p.role, id: p.id, title: p.title });
+	}
+	return { starts, waits };
+}
+
 // roundhouse --dry-run: why an open issue (a kata list entry) wouldn't launch now, first reason wins.
 // c: { open: list entries (to name blockers), ready: Set of ids kata ready lists, gate, limit(role, id) -> why | null, paused, slots, inUse,
 //   merging?: Map id -> what its pull request is (the loop follows it: no slot, no session), children?: Map of a source issue's id -> its children }
@@ -132,7 +161,8 @@ export function claimState(shown, role, token) {
 // colours); draining(), checkPause(), windowWait() and stopping() (--stop --now asked). The clashes, the queue, the
 // launches held for a failing provider and the screen's lock state are its own. It returns fill, refreshQueue(seen),
 // releaseHolds, checkLock, lockNow, lockHeld(), queue(), clashes (the latest fill's waits, read-only to the loop but
-// cleared by it before each fill) and held() (the issues held for a failing provider).
+// cleared by it before each fill), held() (the issues held for a failing provider) and project() (projectAdmission on
+// the loop's state now: what more workers would start, the capacity boost's preview).
 // The Runs (src/loop/scopes.js): runIssues() is their issues and members, which the loop's own fill never picks, and
 // fillScope(scope, work) admits one Run's work on its own (in none of the loop's slots: an issue Run one session at a time,
 // an epic Run up to its workers) through the same checks, claim and launch, on the Run's models (a role with none: the
@@ -168,11 +198,12 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		const shown = await showIssue(id);
 		return { shown, files: await branchFiles(shown.issue.metadata?.["work.branch"]) };
 	}
-	async function clash(role, id) {
-		const generators = [...running.values()].filter((t) => t.role === "generator" && t.id !== id);
-		if (!generators.length) return null;
+	// Whether id would collide with any of others ([{ id, title }]: work running or about to), the first that does.
+	async function clashAgainst(id, others) {
+		const them = others.filter((t) => t.id !== id);
+		if (!them.length) return null;
 		const mine = await describe(id);
-		for (const t of generators) {
+		for (const t of them) {
 			const key = `${id} ${t.id}`, hit = clashCache.get(key);
 			if (hit && time.now() - hit.at < 10 * 60_000) { if (hit.clash) return hit.clash; continue; }
 			const theirs = await describe(t.id);
@@ -192,6 +223,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		}
 		return null;
 	}
+	const clash = (role, id) => clashAgainst(id, [...running.values()].filter((t) => t.role === "generator"));
 	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
 	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
 	// code on main. It's finalized here instead: closed when every acceptance entry is, else held (blocked) naming
@@ -403,5 +435,23 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		}));
 		return scoped.get(scope.id)();
 	}
-	return { fill, fillScope, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld: () => lockHeld, queue: () => queue, clashes, held: () => [...holds.values()].flatMap((h) => [...h.ids]) };
+	// The capacity boost's projection (projectAdmission) on what the loop knows now: its queue as last read, what's busy
+	// (its claims, holds, landings and every Run's issues), the main gate, the read-only limits (as --dry-run reads them)
+	// and the fill's own clash check, judged and cached the same way. Reused while its inputs stay the same, for a minute
+	// at most; null before the queue is read.
+	let projected = null;
+	async function project() {
+		if (!queue) return null;
+		const gens = [...running.values()].filter((t) => t.role === "generator").map((t) => ({ id: t.id, title: t.title ?? null }));
+		const busy = [...shared.busy(), ...runIssues()], gate = checks.gate();
+		const key = JSON.stringify([queue.ready.map((p) => `${p.role} ${p.id}`), busy, gens.map((g) => g.id), gate]);
+		if (projected?.key === key && time.now() - projected.at < 60_000) return projected.value;
+		const limit = (role, id) => budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id])
+			?? (counters.state.escalated[id] ? null : counters.blockedReason(role, id))
+			?? (failingOn(models[role]) ? `launches on ${selector(models[role])} wait for its failing provider` : null);
+		const value = await projectAdmission({ picks: queue.ready, busy, gate, limit, clash: clashAgainst, running: gens, max: MAX_BOOST });
+		projected = { key, at: time.now(), value };
+		return value;
+	}
+	return { fill, fillScope, project, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld: () => lockHeld, queue: () => queue, clashes, held: () => [...holds.values()].flatMap((h) => [...h.ids]) };
 }

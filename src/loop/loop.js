@@ -75,7 +75,7 @@ import { runUsage } from "../integrations/omp-usage.js";
 import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.js";
 import { makeTernView } from "../integrations/tern-view.js";
 
-import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus } from "../issues/status.js";
+import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, waitsOnYou } from "../issues/status.js";
 import { submittedWork } from "../publish/published.js";
 import { makeAdmission } from "./admission.js";
 import { makeRuns } from "./runs.js";
@@ -259,7 +259,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	function fail(text, { retryable = false } = {}) {
 		if (args.session) feed([text], "error");
 		stderr(text);
-		if (!(args.stop || args.pause || args.resume || control)) saveStartError(text, retryable);
+		if (!(args.stop || args.pause || args.resume || control || args.boost)) saveStartError(text, retryable);
 		quit(1);
 	}
 	function saveStartError(text, retryable = false) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text, ...(retryable && { retryable }) })); } catch {} }
@@ -404,7 +404,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		}
 		quit(0);
 	}
-	if (!args.session) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here
+	if (!args.session && !args.boost) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here; --boost is a control, below
 	// Only doctor and init checked the Bun version; an old Bun starts the loop into the subprocess-wait bug the minimum exists for.
 	{ const old = bunProblem(bun); if (old) fail(`${old.text} ${old.next} Nothing was claimed.`); }
 
@@ -458,6 +458,52 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		return scope;
 	}
 	const runLine = (scope) => `Run ${scope.id} of ${scope.kind === "epic" ? `the issues under ${scope.issue} (${scope.workers} worker${scope.workers === 1 ? "" : "s"})` : scope.issue}: generator on ${scope.models.generator ?? "the project's model"}, evaluator on ${scope.models.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.root ? `${scope.plan.publish} of ${scope.plan.branch} into main once all are done` : `${scope.plan.publish} into ${scope.plan.base}`}`;
+	// ── a capacity boost (--boost) ──────────────────────────────────────────────────────────────
+	// The running loop's offer (board.json boost: its admission's projection) taken for exactly the issues the person
+	// confirmed (--expect, in the offer's order). Before anything is saved, claimed or resized it is checked again: another
+	// loop, a plan that changed since (other picks, or none) or an issue that can no longer run refuses it whole, naming
+	// the plan now, so a stale preview never widens what starts or what it may spend. --batch saves one issue Run per issue,
+	// marked batch: a temporary slot outside the loop's slots that follows its issue to the end and retires once it closes or
+	// waits on you (admitRuns), never taking other work. --keep raises the loop's regular count by as many, as --slots N
+	// does (the plugin keeps that count across restarts).
+	if (args.boost) {
+		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
+		if (!(await loopRunning(owner, run, { platform }))) refuse("No slots added: no loop is running.");
+		if (args.owner !== null && args.owner !== String(owner.run ?? "")) refuse(`No slots added: the repo's loop changed since (you saw loop run ${args.owner}; loop run ${owner.run ?? "?"} runs now): read it again.`);
+		const offer = readJsonSafe(join(lockDir, "board.json"), null)?.boost ?? null;
+		const now = offer?.starts?.map((s) => s.id) ?? [];
+		if (now.join(",") !== args.expect.join(",")) refuse(`No slots added: the plan changed since you saw it: ${now.length ? `now ${now.join(", ")} can start` : "nothing more can start now"} (you confirmed ${args.expect.join(", ")}). Check it and confirm again.`);
+		const fresh = async (own = new Set()) => {
+			const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
+			const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own.has(r.scope));
+			return (id) => issueRefusal(id, { open, ready, records });
+		};
+		const why = await fresh().then((refusal) => args.expect.map(refusal).filter(Boolean), (e) => [e.message]);
+		if (why.length) refuse(`No slots added: ${why.join("; ")}. Check the plan again and confirm.`);
+		const n = args.expect.length;
+		if (args.boost === "keep") {
+			if (owner.run == null) refuse(`No slots added: loop ${owner.pid} predates --slots; Stop and Start it first.`);
+			atomicWrite(slotsFile, JSON.stringify({ run: owner.run, slots: offer.slots + n }));
+			try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: nothing more starts
+			stdout(`Asked loop ${owner.pid} to run ${offer.slots + n} slots (was ${offer.slots}): ${args.expect.join(", ")} can start now, and later work can use them too.`);
+			quit(0);
+		}
+		// Saved one by one; read once more after, as a Run's start is: a claim the loop made meanwhile keeps its issue.
+		const saved = [], left = [];
+		for (const id of args.expect) {
+			const frozen = await freezePlan(statusDir, id, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
+			const problem = frozen.problem ?? (frozen.plan?.root ? `${id} is an epic` : null);
+			const scope = problem ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: frozen.plan, batch: true }, time.now(), pid);
+			if (scope) saved.push(scope); else left.push(`${id} (${problem ?? heldBy(statusDir, id)})`);
+		}
+		const again = await fresh(new Set(saved.map((s) => s.id))).catch(() => null);
+		const kept = saved.filter((s) => { const no = again?.(s.issue); if (no && dropScope(statusDir, s)) { left.push(`${s.issue} (${no})`); return false; } return true; });
+		if (kept.length) try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop runs them
+		const lanes = kept.map((s) => s.issue);
+		if (lanes.length) stdout(`Added ${lanes.length} temporary slot${lanes.length === 1 ? "" : "s"} for this batch (${lanes.join(", ")}) beside loop ${owner.pid}'s ${offer.slots}: each follows its issue to the end and retires once it closes or waits on you; the regular limit stays ${offer.slots}.`);
+		if (left.length) { stderr(`${lanes.length ? `Not added` : "No slots added"}: ${left.join("; ")}.`); quit(1); }
+		quit(0);
+	}
 	if (args.issue) {
 		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now).
 		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
@@ -673,6 +719,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				await admitRuns();
 				if (continuous) await fill();
 				if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`);
+				boost = await boostNow();
 			} finally { admitting--; saveBoard(); detachIfAsked(); finishIfDone(); } // the board follows what this admission settled, not its last say()
 		} finally { round("admit done"); }
 	}
@@ -743,7 +790,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
 		say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining: isDraining, checkPause, drain, onReserve: () => { idle = false; }, launched: (id) => clashes.delete(id),
 	});
-	const { fill, fillScope, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld, queue, clashes } = makeAdmission({
+	const { fill, fillScope, project, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld, queue, clashes } = makeAdmission({
 		config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
 		slots: () => slots, occupied, ids, runIssues, time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
 		say, clock, red, yellow, green, blue, dim, bold, draining: isDraining, checkPause, windowWait, stopping: () => Boolean(detachAsked),
@@ -797,7 +844,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				continue;
 			}
 			if (scope.kind === "epic") { if (await epicRound(scope)) left++; continue; }
-			if (!ids().includes(scope.issue)) {
+			// A batch's temporary slot (roundhouse --boost --batch) retires once its issue waits on you, as it does once the
+			// issue closes: your answer sends the issue back to the loop's own slots, and the lane never takes other work.
+			const retire = scope.batch && !runHolds(scope.id);
+			if (!ids().includes(scope.issue) || retire) {
 				let shown;
 				try { shown = await showIssue(scope.issue); } catch (e) {
 					if ([2, 3, 4].includes(e.status)) { endRun(scope, { status: "gone", why: e.message }); continue; }
@@ -806,6 +856,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 					continue;
 				}
 				if (shown.issue.status === "closed") { endRun(scope, { status: "closed", reason: closureOf(shown).reason }); continue; }
+				if (retire && (waitsOnYou(shown.issue) || issueStatus(shown) === "blocked")) { endRun(scope, { status: "held", reason: shown.issue.metadata?.["work.attention_msg"] ?? "waits on you" }); continue; }
 			}
 			left++;
 			if (!scope.paused) await fillScope(scope);
@@ -872,7 +923,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	function endRun(scope, outcome) {
 		if (!endScope(statusDir, scope, outcome, time.now())) return;
-		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  Run ${scope.id} ended: ${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`);
+		const why = `${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`;
+		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  ${scope.batch ? `its temporary slot retired: ${why}` : `Run ${scope.id} ended: ${why}`}`);
 	}
 	// The epic roots the Runs publish when scheduling is off (with it on, checkEpics publishes every root); a paused or
 	// stopping Run's root publishes nothing (heldRoots).
@@ -881,6 +933,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// reserved (a nested root among them publishes by its own plan, but not on the Run's behalf while it is held).
 	function heldRoots() {
 		return new Set(readScopes(statusDir).scopes.filter((s) => s.paused || s.stopping).flatMap((s) => [s.issue, ...(s.members ?? [])]));
+	}
+
+	// The capacity boost the board offers (status --json boost: the blocks' Add N slots), from the admission's projection
+	// (project): { slots (the regular count it was made for), busy, starts, waits } only while every regular slot is busy
+	// and nothing but a slot holds launches back (no pause, drain, Tern window wait or locked screen) and more would start;
+	// null otherwise, so a boost with no gain is never offered. Scheduling off has no regular slots to boost.
+	let boost = null;
+	async function boostNow() {
+		if (!continuous || draining || detachAsked || checkPause() || windowWait() || lockHeld() || occupied() < slots) return null;
+		const p = await project().catch(() => null); // each issue's own failure is a wait already: this is the queue unread
+		return p?.starts.length ? { slots, busy: occupied(), starts: p.starts, waits: p.waits } : null;
 	}
 
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
@@ -897,6 +960,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait() ? "waiting for a Tern window" : lockHeld() ? "screen locked" : idle && !clashes.size ? "nothing is ready" : null } : null, // a hold is why slots are empty: the block says which, so never "nothing is ready"
 			waitingForWindow: windowWait(),
 			held: lockHeld() ? "screen locked" : null,
+			boost, // what more workers would start now, while only slots hold them back (boostNow), else null
 			waits: [...clashes].map(([id, c]) => ({ id, title: c.title, with: c.with, withTitle: c.withTitle, why: c.why })),
 			// held: what clash detection holds the issue back for in the latest fill, else null
 			queue: queue() && { ready: queue().ready.map((i) => ({ ...i, held: clashes.has(i.id) ? { with: clashes.get(i.id).with, why: clashes.get(i.id).why } : null })), notReady: queue().notReady },

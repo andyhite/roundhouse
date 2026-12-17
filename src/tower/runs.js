@@ -22,7 +22,7 @@ const modelText = (m) => m ?? "Project routing";
 function outcomeOf(r) {
 	const st = r.outcome?.status;
 	if (st === "stopped") return "Stopped";
-	if (st === "gone") return "Ended";
+	if (st === "held") return "Held for you";
 	if (st !== "closed") return "Ended";
 	if (r.publication?.state === "published") return "Merged";
 	if (r.publication?.state === "per issue") return "Done";
@@ -88,13 +88,13 @@ export function runsOf(s, list, live) {
 			revision: Number.isSafeInteger(r.revision) ? r.revision : 0, workers: r.kind === "epic" ? r.workers ?? 1 : 1, busy,
 			progress: r.kind === "epic" ? { closed: members.length - open, total: members.length } : null, requests, note,
 			stop: stopWords(r, busy, requests.map(ref)),
-			models: { generator: r.models?.generator ?? null, evaluator: r.models?.evaluator ?? null } });
+			models: { generator: r.models?.generator ?? null, evaluator: r.models?.evaluator ?? null }, ...(r.batch ? { batch: true } : {}) });
 	}
 	for (const r of Array.isArray(s.endedRuns) ? s.endedRuns : []) {
 		if (!r || typeof r.issue !== "string") continue;
 		const p = r.plan ?? {}, n = r.kind === "epic" ? r.workers ?? 1 : 1;
 		const usd = typeof r.spend?.usd === "number" ? ` · $${r.spend.usd.toFixed(2)}${r.spend.unknown ? "+" : ""}` : "";
-		const text = [`Manual Run · ${outcomeOf(r)}`, plural(n, "worker"), `${modelText(r.models?.generator)} / ${modelText(r.models?.evaluator)}`,
+		const text = [`${r.batch ? "Temporary slot" : "Manual Run"} · ${outcomeOf(r)}`, plural(n, "worker"), `${modelText(r.models?.generator)} / ${modelText(r.models?.evaluator)}`,
 			p.root ? p.branch : p.base ?? "main", p.publish].filter(Boolean).join(" · ") + usd;
 		(out.history[r.issue] ??= []).push({ id: r.id, text, reason: typeof r.outcome?.reason === "string" ? r.outcome.reason : "", ended: r.ended ?? null });
 	}
@@ -144,6 +144,30 @@ function stopWords(r, busy, refs) {
 	const end = busy === 1 ? "it finishes" : "they finish", merged = n === 1 ? "the request merges or closes" : "every request has merged or closed";
 	out.push(busy && n ? `It ends once ${end} and ${merged}.` : busy ? `It ends once ${end}.` : n ? `It ends once ${merged}.` : "It ends now.");
 	return out.join(" ");
+}
+
+// The capacity boost one project's loop offers, as the Project block's Queue and the dashboard's slots draw it (s: its
+// status read; view: its issueView, for titles and the Queue's words for each role; live: the read is fresh and whole).
+// null with no offer (none, no gain, or a read that isn't fresh enough to act on), else { from (the regular slots now), add
+// (how many would start), to, starts: [{ id, title, role }] in the loop's order, waits: [{ id, title, text }] (each pick
+// that would still wait, and why), expect (what `roundhouse --boost --expect` takes: the starts' ids), owner (the loop's
+// run, what --owner takes) }. The offer is the loop's own projection; --boost checks it again before anything changes.
+export function boostOf(s, view, live) {
+	const b = live && s?.running && typeof s.run === "string" ? s.boost : null;
+	if (!b || !Number.isSafeInteger(b.slots) || !Array.isArray(b.starts) || !b.starts.length) return null;
+	const row = (id) => view.rows.find((r) => r.issue === id && !r.context);
+	const title = (id, t) => row(id)?.title ?? t ?? id;
+	const roles = new Map((view.queue?.next ?? []).map((x) => [view.rows[x.at - 1]?.issue, x.role]));
+	const starts = b.starts.map((p) => ({ id: p.id, title: title(p.id, p.title), role: roles.get(p.id) ?? (p.role === "evaluator" ? "Review" : "Implement") }));
+	const waits = (Array.isArray(b.waits) ? b.waits : []).map((w) => ({ id: w.id, title: title(w.id, w.title),
+		text: w.with ? `“${title(w.id, w.title)}” would wait. It may change the same files as “${title(w.with)}” (${w.why}).` : `“${title(w.id, w.title)}” would wait: ${w.why}.` }));
+	return { from: b.slots, add: starts.length, to: b.slots + starts.length, starts, waits, expect: starts.map((x) => x.id).join(","), owner: s.run };
+}
+
+// A capacity boost's temporary slots now (s: the status read): { count, slots (the regular limit they return to) }, else null.
+export function batchOf(s) {
+	const count = (Array.isArray(s?.runs) ? s.runs : []).filter((r) => r?.batch).length;
+	return count ? { count, slots: Number.isSafeInteger(s.slots) ? s.slots : null } : null;
 }
 
 // The Issues rows say a Run's state on its own issue (rows: issueView's, changed in place): an epic Run's parent, and an

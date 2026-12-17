@@ -239,7 +239,7 @@ export function shellIssuesOf(view) {
 			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
 			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden,
 			queue: { next: view.queue.next.filter((x) => x.at <= n), flight: view.queue.flight.filter((x) => x.at <= n), held: view.queue.held.filter((x) => x.at <= n).map((x) => ({ ...x, why: cap(x.why) })) },
-			graph: keepGraph(view.graph, n), ...(view.runs ? { runs: view.runs } : {}),
+			graph: keepGraph(view.graph, n), ...(view.runs ? { runs: view.runs } : {}), boost: view.boost ?? null, batch: view.batch ?? null,
 			more: all.length - n };
 	};
 	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);

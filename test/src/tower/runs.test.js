@@ -91,6 +91,36 @@ test("runs: a running loop with all three regular slots busy shows them beside t
 	expect(view(s).runs.owner).toBe(String(RUN));
 });
 
+test("boost: the loop's offer reaches the Queue and the dashboard row as one model, with the Queue's words for each role; a stale read or no loop offers none", () => {
+	const boost = { slots: 3, busy: 3, starts: [{ role: "generator", id: "q1", title: "q1" }, { role: "generator", id: "q2", title: "q2" }], waits: [{ id: "s1", title: "s1", why: "linked in kata", with: "q1" }] };
+	const s = status({ running: true, continuous: true, pid: 4242, slots: 3, run: "loop1", active: [session("g1", "x1", "9"), session("g2", "x2", "10"), session("g3", "x3", "11")], boost });
+	const { v, p } = view(s);
+	const want = { from: 3, add: 2, to: 5, expect: "q1,q2", owner: "loop1",
+		starts: [{ id: "q1", title: "Create single-use recovery tokens", role: "Implement" }, { id: "q2", title: "Build the recovery form", role: "Implement" }],
+		waits: [{ id: "s1", title: "Refresh the troubleshooting guide", text: "“Refresh the troubleshooting guide” would wait. It may change the same files as “Create single-use recovery tokens” (linked in kata)." }] };
+	expect(v.shellIssues[issuesKey("/r/ballast")].boost).toEqual(want);
+	// the dashboard's copy is the same offer, its long texts cut as every shell text is (expect stays whole: --boost takes it)
+	expect(p.boost).toEqual({ ...want, waits: [{ ...want.waits[0], text: `${want.waits[0].text.slice(0, 119)}…` }] });
+	expect(view(status({ ...s, boost: null })).p.boost).toBeNull(); // no gain: no offer
+	expect(towerView([{ ...repo(null), last: { at: NOW - 10 * MIN, status: s } }], NOW, {}, {}).shell.projects[0].boost).toBeNull();
+	expect(view(status({ boost })).p.boost).toBeNull(); // a stopped loop's leftover is no offer
+});
+
+test("boost: a batch's temporary slots count as blue extras whether busy or between sessions, never in the regular denominator, and retire into History", () => {
+	const lane = (id, issue) => ({ id, kind: "issue", issue, batch: true, models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" }, revision: 0, paused: false, stopping: false });
+	const s = status({ running: true, continuous: true, pid: 4242, slots: 3, run: "loop1", runs: [lane("b1", "q1"), lane("b2", "s1")],
+		active: [session("g1", "x1", "9"), session("g2", "x2", "10"), session("g3", "x3", "11"), session("w1", "q1", "7", "b1")],
+		endedRuns: [{ ...lane("b0", "q2"), ended: "2026-12-02T00:00:00Z", outcome: { status: "held", reason: "Which shortcut?" }, spend: { usd: 1, unknown: 0 } }] });
+	const { v, p, runs } = view(s);
+	expect(p.marks).toEqual({ busy: 3, slots: 3, extra: 2, text: "3 of 3 regular slots busy · 2 temporary slots for a batch" });
+	expect(p.detail).toBe("3/3 +2 extra · running");
+	expect(v.shell.summary).toMatchObject({ busy: 3, slots: 3, extra: 2 });
+	expect(p.sessions.map((x) => x.origin)).toEqual(["Regular slot", "Regular slot", "Regular slot", "Temporary slot"]);
+	expect(v.shellIssues[issuesKey("/r/ballast")].batch).toEqual({ count: 2, slots: 3 });
+	expect(runs.active.map((r) => [r.issue, r.batch])).toEqual([["q1", true], ["s1", true]]);
+	expect(runs.history.q2[0].text).toBe("Temporary slot · Held for you · 1 worker · Project routing / Project routing · main · merge · $1.00");
+});
+
 test("runs: each Run's state, paused, stopping, waiting on prerequisites, awaiting approval then merge, follows live membership", () => {
 	const at = (over, more = {}) => view(status({ running: true, continuous: false, pid: 1, run: RUN, runs: [{ ...EPIC, ...over }], ...more })).runs.active[0];
 	expect(at({ paused: true })).toMatchObject({ state: "paused", label: "Paused", busy: 0 });

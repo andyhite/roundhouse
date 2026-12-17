@@ -575,7 +575,7 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	else {
 		// bin/roundhouse refuses a bare `roundhouse` itself; src/loop/loop.js takes everything else
 		const a = parseArgs(args);
-		if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven && !a.runId) { err.push(`${paneless}\n`); code = 2; }
+		if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven && !a.runId && !a.boost) { err.push(`${paneless}\n`); code = 2; }
 		else code = await fx.track(within(start({ ...deps, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {} }).exited, ms, args.join(" ")));
 	}
 	return { code, out: out.join(""), err: err.join("") };

@@ -44,6 +44,14 @@ const loopOf = (f, updateReady) => {
 	return { key, text: LOOP_WORDS[key][0], tone: f.dim ? "muted" : LOOP_WORDS[key][1] };
 };
 
+// What takes no regular slot (s: a status read, active: its running sessions): held, the sessions of its manual Runs, and
+// lanes, the temporary slots a capacity boost's batch holds (its Runs saved batch), each counted once whether its
+// issue's session runs now or it is between sessions.
+function extrasOf(s, active) {
+	const batch = new Set((s.runs ?? []).filter((r) => r?.batch).map((r) => r.id));
+	return { held: active.filter((r) => r.scope && !batch.has(r.scope)).length, lanes: batch.size };
+}
+
 // A project's section (facts f; ctx { now, home }): { dir, dirs (its repo's
 // dirs, worktrees included), path (dir as shown, ~ for home), name, listed, issues and issuesError (the repo's issueTree
 // rows and kata error, as read: docs/cli.md documents them), source (status's last sync pass, { at, ok, error, mirrors,
@@ -63,9 +71,10 @@ const loopOf = (f, updateReady) => {
 // or partly read one muted and saying so. loop ({ key, text, tone }: the Loop column, from the same facts as its badge:
 // key running, paused, draining, stopped, starting, failed, setup, update, unknown, error or unlisted (a project the
 // block doesn't list); text its capitalised words; tone success, warning, muted or error; a stale or partial read keeps its
-// key, tone muted) and marks ({ busy (its regular sessions), slots, extra (the sessions of its Runs, which take no slot),
-// text } while the loop runs with a known slot count; with its scheduling stopped, { busy: 0, slots: 0, extra, text } while
-// a Run's session runs; else null). runsOnly: the pid of a loop that runs only saved Runs (scheduling off: the state reads
+// key, tone muted) and marks ({ busy (its regular sessions), slots, extra (what takes no regular slot: the sessions of its
+// manual Runs and each temporary slot a capacity boost added, busy or between sessions), text } while the loop runs with
+// a known slot count; with its scheduling stopped, { busy: 0, slots: 0, extra, text } while a Run's session runs; else
+// null). runsOnly: the pid of a loop that runs only saved Runs (scheduling off: the state reads
 // stopped and Start detaches it before the project's loop starts), else null. card.meter counts as marks do.
 export function sectionOf(f, { now, home }) {
 	const { dir, dirs, name, listed, setup, wanted, update, s, failedStart, canStart, stateCell, dim, inputs } = f;
@@ -83,20 +92,21 @@ export function sectionOf(f, { now, home }) {
 			rail: { detail: stateCell.text, tone: stateCell.dot } };
 	}
 	const { active, main, runsOnly } = f;
-	const regular = active.filter((r) => !r.scope).length, manual = active.length - regular;
+	const { held, lanes } = extrasOf(s, active);
+	const regular = active.filter((r) => !r.scope).length, manual = held + lanes;
 	const ctl = s.running && !runsOnly ? controls(name, s, active, listed) : [];
 	// an installed update waits for a loop running older code (collect.js's update); it runs the new code only from its
 	// next start, which Restart is for a listed project's loop (all.update restarts each one that has it)
 	const updateReady = Boolean(update && ctl.some((c) => c.act === "restart"));
 	const stateShown = updateReady ? { dot: dim ? "muted" : LOOP_DOT["update ready"], text: f.staleText("update ready") } : stateCell;
-	const extraText = manual ? `${manual} manual` : "";
+	const extraText = manual ? `${manual} ${held ? "manual" : "extra"}` : "";
 	const busyText = runsOnly ? extraText : `${regular}/${s.slots ?? "?"}${manual ? ` +${extraText}` : ""}`;
 	// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
 	const live = s.running && !runsOnly && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
 	const src = base.source;
 	const sync = !src ? null : src.ok === false ? { text: src.error || "the last sync failed", tone: "error" }
 		: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
-	const workers = manual ? ` · ${manual} manual worker${manual === 1 ? "" : "s"}` : "";
+	const workers = [held && ` · ${held} manual worker${held === 1 ? "" : "s"}`, lanes && ` · ${lanes} temporary slot${lanes === 1 ? "" : "s"} for a batch`].filter(Boolean).join("");
 	const marks = s.running && !runsOnly && Number.isFinite(s.slots) ? { busy: regular, slots: s.slots, extra: manual, text: `${regular} of ${s.slots} regular slots busy${workers}` }
 		: manual ? { busy: 0, slots: 0, extra: manual, text: `No regular slots: the loop is stopped${workers}` } : null;
 	return { ...base, loop: loopOf(f, updateReady), marks, runsOnly: runsOnly && Number.isSafeInteger(s.pid) ? s.pid : null,
@@ -128,13 +138,13 @@ export const todayOf = (f, now) => (f.s ? spendOf(spentToday(f.s.active, f.s.rec
 // A running session with a tab as the dashboard's project row lists it (x: sessionsOf's side row, live: its `live`, rows:
 // its project's issueView rows): the row less its dir, and activity ({ key, label }: its issue's, else by role
 // generator → implementing, evaluator → reviewing, else unknown "Working"), since and latest (live's), path (its issue's
-// ancestors' titles, outermost first; [] at the top level) and origin ("Manual Run" for a session of a Run, which takes
-// no slot, else "Regular slot").
+// ancestors' titles, outermost first; [] at the top level) and origin ("Temporary slot" for a session of a capacity boost's
+// batch, "Manual Run" for one of another Run, neither taking a regular slot, else "Regular slot").
 const ROLE_ACTIVITY = { generator: { key: "implementing", label: "Implementing" }, evaluator: { key: "reviewing", label: "Reviewing" } };
 export function shellSessionOf({ dir, ...x }, live, rows) {
 	const row = rows.find((r) => r.issue === x.issue && !r.context), title = new Map(rows.map((r) => [r.issue, r.title]));
 	return { ...x, activity: row?.activity ?? ROLE_ACTIVITY[x.role] ?? { key: "unknown", label: "Working" }, since: live?.since ?? "",
-		path: (row?.path ?? []).map((id) => title.get(id) ?? id), latest: live?.latest ?? "", origin: live?.manual ? "Manual Run" : "Regular slot" };
+		path: (row?.path ?? []).map((id) => title.get(id) ?? id), latest: live?.latest ?? "", origin: live?.batch ? "Temporary slot" : live?.manual ? "Manual Run" : "Regular slot" };
 }
 
 // The newest-first timeline across the projects' feeds (feed: [{ at, row }] sorted newest first, feedOf's; label: a dir's
@@ -159,8 +169,8 @@ export const activityOf = (feed, label, now) => feed.map(({ at, row: r }) => {
 //   one that fails leaves the others acted on. none: why the button is disabled when it applies to none. update: the
 //   loops running older code than this install that Restart can restart, null when there are none. spent: today's
 //   spend ("$14.20", "$14.20+" when some cost is unknown) and the sessions it covers, from local midnight.
-// - totals: { loops, busy (regular sessions), slots, extra (sessions of Runs, loop running or not), needs }; failing
-//   ([{ name, why }]) and startFailed (names) for blockStatus.
+// - totals: { loops, busy (regular sessions), slots, extra (what takes no regular slot, loop running or not: extrasOf's),
+//   needs }; failing ([{ name, why }]) and startFailed (names) for blockStatus.
 export function overviewOf({ facts, sections, counted, outage, now }) {
 	let busy = 0, slots = 0, loops = 0, extra = 0, oldest = null;
 	const failing = [], startFailed = [], partial = [], unavailable = [], running = [], finished = [];
@@ -170,9 +180,9 @@ export function overviewOf({ facts, sections, counted, outage, now }) {
 		if (f.staleAt !== null && (oldest === null || f.staleAt < oldest.at)) oldest = { at: f.staleAt, name: f.name };
 		if (!f.s) continue;
 		if (f.fresh && f.s.running) {
-			const manual = f.active.filter((r) => r.scope).length;
-			extra += manual;
-			if (!f.runsOnly) { busy += f.active.length - manual; slots += f.s.slots ?? 0; loops++; }
+			const { held, lanes } = extrasOf(f.s, f.active);
+			extra += held + lanes;
+			if (!f.runsOnly) { busy += f.active.filter((r) => !r.scope).length; slots += f.s.slots ?? 0; loops++; }
 			if (f.main.line.s === "error") failing.push({ name: f.name, why: f.main.repair ? `${f.name} · repair ${f.main.repair}` : f.name });
 		}
 		if (f.listed) { running.push(...f.s.active); finished.push(...f.s.recent); }
@@ -231,7 +241,7 @@ export function labelsOf(sections, home) {
 // restart: { label, count, none }, stop's confirm { head, lead, choices: [{ act, label, what, danger, count }] }, update:
 // { text, sub, label, count } or null }) and needs (the counted Needs you rows, as the sidebar's, with project). Projects and
 // needs keep their first SHELL_ROWS, each project's sessions its first SHELL_SESSIONS, each text its first SHELL_TEXT
-// characters (ids, dirs and Set up's suggested check whole: they're what an event names or a field holds), more counting what each leaves out; a model still over
+// characters (ids, dirs, Set up's suggested check and a boost's expect whole: they're what an event names or a field holds), more counting what each leaves out; a model still over
 // SHELL_BYTES of JSON (long titles in many-byte characters) drops sessions, then activity, then needs, then projects from the end until it
 // fits, counted the same. Each project also has loop and marks (sectionOf's), ready (how many open issues in its issue view are
 // ready to pick: ticket todo, not context, acceptance or blocked; null when its issues weren't read), today ({ text, partial }:
@@ -240,7 +250,7 @@ export function labelsOf(sections, home) {
 // the listed projects) }) and activity (activityOf's rows, newest first, the first SHELL_ROWS; more.activity counts the rest).
 export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024;
 const SHELL_TEXT = 120;
-const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || key === "check" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
+const shellCap = (v, key) => (typeof v === "string" ? (key === "id" || key === "dir" || key === "check" || key === "expect" || v.length <= SHELL_TEXT ? v : `${v.slice(0, SHELL_TEXT - 1)}…`)
 	: Array.isArray(v) ? v.map((x) => shellCap(x, key === "dirs" ? "dir" : undefined)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shellCap(x, k)])) : v ?? null);
 // A card button as the shell draws it: Stop's carries its confirm (its choices, each what it does), none of the flags a
 // control runs (the host's own section has those).

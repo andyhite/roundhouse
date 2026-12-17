@@ -184,7 +184,8 @@ function sessionTarget(repo, r, pane, kind, asked, detail) {
 // each { id: "run <runId>" }), side (each running session with a tab:
 // { id, dir, issue, title, role, state, tone, pane }), live (by session row id, for each of them: { since (how long it has
 // run, "4m"; "" when its start is unknown), latest (what it does now in at most 80 characters: its running tool's target
-// or name, else its state's text; never a command), manual (true for a session of a Run: its record's scope) }: kept apart
+// or name, else its state's text; never a command), manual (true for a session of a Run: its record's scope), batch
+// (true for one of a capacity boost's temporary slots: a Run saved batch) }: kept apart
 // from side, which the sidebar spreads) and panes (by tab: { project, issue, role, title, wait: { input, run,
 // ask, dir } while its agent waits }). Its running and blocked sessions' targets go in ctx.targets, by row id.
 export function sessionsOf(f, ctx) {
@@ -221,7 +222,8 @@ export function sessionsOf(f, ctx) {
 		return t?.name ? { name: t.name, ...(Number.isFinite(Date.parse(t.since)) ? { age: Math.max(0, now - Date.parse(t.since)) } : {}) } : null;
 	};
 	const latestOf = (r) => { const t = toolNow(r), s = t ? (t.intent ?? stepLook(t.name).now) : state(r).text; return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
-	const live = Object.fromEntries(active.filter((r) => r.tab).map((r) => [`run ${r.runId}`, { since: short(now, r.start), latest: latestOf(r), ...(r.scope ? { manual: true } : {}) }]));
+	const batch = new Set((s.runs ?? []).filter((x) => x.batch).map((x) => x.id));
+	const live = Object.fromEntries(active.filter((r) => r.tab).map((r) => [`run ${r.runId}`, { since: short(now, r.start), latest: latestOf(r), ...(r.scope ? { manual: true } : {}), ...(batch.has(r.scope) ? { batch: true } : {}) }]));
 	// the row ids an action may name (towerView's ids): the runs
 	const rows = [...active, ...s.pending].map((r) => ({ id: `run ${r.runId}` }));
 	return { rows, side, live, panes };

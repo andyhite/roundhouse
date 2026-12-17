@@ -183,6 +183,9 @@ async function status(exec, json, env, alive) {
 		endedRuns: endedScopes(dir),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), held: live(board?.held), waits: live(board?.waits), queue: live(board?.queue), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
+		// the capacity boost on offer (the loop's projection: what more workers would start now, while only its slots hold
+		// them back): { slots, busy, starts: [{ role, id, title }], waits: [{ id, title, why, with? }] }, else null
+		boost: live(board?.boost),
 		// issues whose submitted pull request (publish "merge-request") the loop follows: [{ id, title, pr: { number, url }, state, wait ("approval", "merge" or null), approvers, since }]
 		merging: live(board?.merging),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope

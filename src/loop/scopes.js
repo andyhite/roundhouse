@@ -3,8 +3,9 @@
 // it ends: { id (the scope's own id, on each of its run records and log lines as scope), kind "issue" or "epic", issue (an
 // epic Run's: its parent), models ({ generator, evaluator }: a selector each, null for the project's model or route), plan
 // (the issue's frozen publication plan, src/publish/plan.js), workers (an epic Run's: how many sessions it runs at once),
-// at }. Its file's name is its issue, made with link(2), so two Runs of one issue can't both exist. An ended Run moves to
-// scopes/ended/<scope id>.json with ended and outcome, its history.
+// batch (true on an issue Run that is a capacity boost's temporary slot, roundhouse --boost --batch: it retires once its
+// issue closes or waits on you), at }. Its file's name is its issue, made with link(2), so two Runs of one issue can't both
+// exist. An ended Run moves to scopes/ended/<scope id>.json with ended and outcome, its history.
 // An epic Run reserves each issue under its parent (read live, each round) with a member file of the same name,
 // scopes/<member>.json { id (the Run's), kind "member", issue, of (the Run's parent) }, made the same exclusive way: the
 // one name an issue Run, another epic Run and the loop's claim (scopeOf, src/loop/runs.js reserve) all check, so no
@@ -125,8 +126,8 @@ function linkNew(statusDir, file, data) {
 }
 
 // Saves a new Run for issue, or returns null when the issue already is in one. An epic Run is saved starting (pid's).
-export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1 }, now = Date.now(), pid = process.pid) {
-	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), at: new Date(now).toISOString() };
+export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1, batch = false }, now = Date.now(), pid = process.pid) {
+	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true } : {}), at: new Date(now).toISOString() };
 	return linkNew(statusDir, scopeFile(statusDir, issue), scope) ? scope : null;
 }
 

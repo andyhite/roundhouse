@@ -1,6 +1,6 @@
 // admission.js: the dry-run skip reasons, makeFill's claiming passes, the file-overlap clash fallback and claimState.
 import { describe, expect, spyOn } from "bun:test";
-import { claimState, clashReason, makeFill, skipReason } from "../../../src/loop/admission.js";
+import { claimState, clashReason, makeFill, projectAdmission, skipReason } from "../../../src/loop/admission.js";
 import { readIntake } from "../../../src/loop/intake.js";
 import { concurrent as test } from "../../support/loop-fixture.js";
 
@@ -162,6 +162,34 @@ describe("admission", () => {
 	});
 	test("next-issue output is validated", async () => {
 		await expect(makeFill(deps({ nextIssue: async () => "wizard abcd" }))()).rejects.toThrow("roundhouse next printed");
+	});
+});
+
+describe("capacity boost projection", () => {
+	const pick = (id, role = "generator") => ({ role, id, title: `Issue ${id}` });
+	// b and c collide with each other (linked), nothing else does
+	const linked = new Set(["b c", "c b"]);
+	const clash = async (id, against) => { const t = against.find((x) => linked.has(`${id} ${x.id}`)); return t ? { with: t.id, why: "linked in kata" } : null; };
+	test("four ready issues, two colliding with each other, project exactly three compatible starts in scheduler order", async () => {
+		const r = await projectAdmission({ picks: ["a", "b", "c", "d"].map((id) => pick(id)), clash });
+		expect(r.starts.map((s) => s.id)).toEqual(["a", "b", "d"]);
+		expect(r.waits).toEqual([{ id: "c", title: "Issue c", why: "linked in kata", with: "b" }]);
+	});
+	test("a collision with a running worker, a busy issue, a limit, the main gate and the cap hold picks back the way the fill would", async () => {
+		const r = await projectAdmission({ picks: ["b", "e", "f", "g", "h"].map((id) => pick(id)), clash, running: [{ id: "c", title: "Issue c" }], busy: ["e"],
+			limit: (role, id) => (id === "f" ? "f's sessions spent $10.00 of its $10.00 budget" : null) });
+		expect(r.starts.map((s) => s.id)).toEqual(["g", "h"]);
+		expect(r.waits.map((w) => [w.id, w.why])).toEqual([["b", "linked in kata"], ["f", "f's sessions spent $10.00 of its $10.00 budget"]]);
+		expect((await projectAdmission({ picks: ["a", "d"].map((id) => pick(id)), clash, gate: { block: true } })).starts).toEqual([]);
+		expect((await projectAdmission({ picks: ["a", "d"].map((id) => pick(id)), clash, gate: { only: "d" } })).starts.map((s) => s.id)).toEqual(["d"]);
+		expect((await projectAdmission({ picks: ["a", "b", "d"].map((id) => pick(id)), clash, max: 2 })).starts.map((s) => s.id)).toEqual(["a", "b"]);
+	});
+	test("an evaluator is never held for a collision; nothing to start is no gain; a failing check is a wait, not a throw", async () => {
+		const r = await projectAdmission({ picks: [pick("b"), pick("c", "evaluator")], clash });
+		expect(r.starts.map((s) => [s.role, s.id])).toEqual([["generator", "b"], ["evaluator", "c"]]);
+		expect(await projectAdmission({ picks: [pick("a")], busy: ["a"], clash })).toEqual({ starts: [], waits: [] });
+		const broke = await projectAdmission({ picks: [pick("a"), pick("d")], clash: async (id) => { if (id === "a") throw new Error("kata down"); return null; } });
+		expect(broke).toEqual({ starts: [pick("d")], waits: [{ id: "a", title: "Issue a", why: "admission failed: kata down" }] });
 	});
 });
 

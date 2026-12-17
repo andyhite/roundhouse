@@ -14,7 +14,7 @@ import { dojoOf } from "./dojo.js";
 import { evidenceOf, repoFacts } from "./facts.js";
 import { feedOf } from "./feed.js";
 import { issuesKey, issueView, shellIssuesOf } from "./issues.js";
-import { markRuns, runsOf } from "./runs.js";
+import { batchOf, boostOf, markRuns, runsOf } from "./runs.js";
 import { inboxAnswer, inboxOf, needKinds, needsList, repoNeeds, shellNeedsOf } from "./needs.js";
 import { activityOf, labelsOf, overviewOf, sectionOf, shellButton, shellOf, shellSessionOf, todayOf } from "./overview.js";
 import { dockOf, mergingOf, sessionsOf } from "./sessions.js";
@@ -89,6 +89,9 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 			{ waits: p.f.fresh && Array.isArray(p.f.s?.waits) ? p.f.s.waits : [], started: new Map(p.f.fresh && p.f.s ? p.f.s.active.filter((r) => Number.isFinite(r.start)).map((r) => [r.id, r.start]) : []) });
 		p.issueView.runs = runsOf(p.f.s, p.f.repo.issues ?? [], whole(p.f) && Array.isArray(p.f.repo.issues));
 		markRuns(p.issueView.rows, p.issueView.runs);
+		// the capacity boost on offer (both blocks draw the same one) and the temporary slots a batch runs now
+		p.issueView.boost = boostOf(p.f.s, p.issueView, whole(p.f) && Array.isArray(p.f.repo.issues));
+		p.issueView.batch = batchOf(p.f.s);
 	}
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
 	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));
@@ -127,7 +130,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		shell: shellOf({ head, totals, all, needs: sideNeeds.map((n) => ({ ...n, project: label(n.dir), age: needItem.get(n.id).value, type: NEED_TYPE[n.kind] ?? "Unknown" })), activity: activityOf(feedAll, label, now),
 			projects: sections.map((s, i) => ({ dir: s.dir, dirs: (s.dirs ?? []).filter((d) => d !== s.dir), name: label(s.dir), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
 				loop: s.loop, marks: s.marks, ready: parts[i].f.repo.issues ? parts[i].issueView.rows.filter((r, n) => r.ticket === "todo" && !r.context && !r.acceptance && !r.closed && !parts[i].f.repo.issues[n].children.open).length : null, today: todayOf(parts[i].f, now),
-				listed: s.listed, setup: s.setup, sync: s.sync, main: s.card.main, meter: s.card.meter,
+				listed: s.listed, setup: s.setup, sync: s.sync, main: s.card.main, meter: s.card.meter, boost: parts[i].issueView.boost,
 				waiting: s.waiting, update: s.update, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
 				sessions: own(side, s.dir).map((x) => shellSessionOf(x, parts[i].sess.live[x.id], parts[i].issueView.rows)), issues: issuesKey(s.dir) })) }),
 		shellIssues: Object.fromEntries(parts.map((p) => [issuesKey(p.f.dir), shellIssuesOf(p.issueView)])),
