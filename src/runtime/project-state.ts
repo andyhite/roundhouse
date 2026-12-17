@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { atomicWrite, errCode, isRecord } from "./files.ts";
+import { fileLock, type FileLockResult } from "./file-lock.ts";
 import { samePath, stateDir } from "./platform.ts";
 import type { RunCommand } from "./command.ts";
 
@@ -102,7 +103,7 @@ function recordsNaming(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pl
 	return names.filter((id) => { if (!isUuid(id)) return false; const r = recordAt(join(projectsDir(env, platform), id), id); return r !== null && "checkout" in r && samePath(r.checkout, root, platform); }).sort();
 }
 
-export interface StateOptions { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; run?: RunCommand; ignoreLegacy?: boolean }
+export interface StateOptions { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; run?: RunCommand; ignoreLegacy?: boolean; flock?: Flock }
 
 // The checkout's state, read only: nothing is made, moved or rewritten. With run, a committed state.json is refused
 // (tracked; one git call); without it that check is skipped (a read that must stay cheap: the tower's refresh). ignoreLegacy:
@@ -160,6 +161,26 @@ export async function readStateDir(run: RunCommand, cwd: string, { env = process
 
 const writeRecord = (dir: string, id: string, root: string) => atomicWrite(join(dir, RECORD), JSON.stringify({ id, checkout: root, at: new Date().toISOString() }, null, "\t") + "\n");
 
+export const SETUP_LOCK = "roundhouse-setup.lock";
+
+// Runs fn with <git common dir>/roundhouse-setup.lock held, so one init at a time reads and sets up a repo's identity:
+// between a winner's record and its state.json, another init would read the path as one that lost its identity
+// (missing). Waited for (up to a minute); no lock tool (127): run unlocked, createOnly still picks one winner.
+// flock: how the lock is asked for (fileLock by default; a test's world grants it in-process).
+export type Flock = (file: string) => Promise<FileLockResult>;
+export async function withSetupLock<T>(checkout: Checkout, fn: () => Promise<T>, { env = process.env, platform = process.platform, flock }: StateOptions = {}): Promise<T> {
+	const file = join(checkout.common, SETUP_LOCK);
+	flock ??= (f) => fileLock(f, (name) => Bun.which(name, { PATH: env.PATH ?? "" }), platform);
+	for (const until = Date.now() + 60_000; ;) {
+		const lock = await flock(file);
+		if ("release" in lock) { try { return await fn(); } finally { lock.release(); } }
+		if (lock.code === 127) return fn();
+		if (lock.code !== 75) throw new Error(`couldn't take ${file}: ${"error" in lock && lock.error ? lock.error : `status ${lock.code}`}`);
+		if (Date.now() > until) throw new Error(`${file} stayed held for a minute: another roundhouse init is setting up ${checkout.root}. Run it again once that one is done`);
+		await Bun.sleep(50);
+	}
+}
+
 // Writes text to path only when nothing is there: a temp file linked into place, so a reader never sees a part and two
 // writers can't both win. false: the path was there.
 function createOnly(path: string, text: string, mode = 0o600): boolean {
@@ -190,7 +211,11 @@ export function ensureIgnore(root: string): string[] {
 // - fresh (--new): a new identity, replacing a missing, malformed, unregistered or copied one; nothing else is touched.
 // - ok: kept (a moved checkout's record is rewritten). Every other state refuses with why and the next step.
 // Returns the state and what it did, as lines for init's report.
-export async function setUpIdentity(run: RunCommand, checkout: Checkout, { env = process.env, platform = process.platform, reconnect, fresh = false, ignoreLegacy = false }: StateOptions & { reconnect?: string; fresh?: boolean } = {}): Promise<{ state: ProjectState; did: string[] }> {
+export function setUpIdentity(run: RunCommand, checkout: Checkout, opts: StateOptions & { reconnect?: string; fresh?: boolean } = {}): Promise<{ state: ProjectState; did: string[] }> {
+	return withSetupLock(checkout, () => setUp(run, checkout, opts), opts);
+}
+
+async function setUp(run: RunCommand, checkout: Checkout, { env = process.env, platform = process.platform, reconnect, fresh = false, ignoreLegacy = false }: StateOptions & { reconnect?: string; fresh?: boolean }): Promise<{ state: ProjectState; did: string[] }> {
 	const { root } = checkout, did: string[] = [];
 	if (reconnect !== undefined && fresh) throw new Error("--reconnect and --new can't be used together");
 	if (reconnect !== undefined && !isUuid(reconnect)) throw new Error(`--reconnect takes a lowercase UUID, got ${JSON.stringify(reconnect)}`);
@@ -204,20 +229,20 @@ export async function setUpIdentity(run: RunCommand, checkout: Checkout, { env =
 		if (!s.ok && (s.kind === "legacy" || s.kind === "unsafe" || s.kind === "tracked")) throw new Error(`${s.why}. ${s.next}`);
 		if (reconnect !== undefined) {
 			if (s.ok && s.id === reconnect) return { state: s, did: [...did, `kept identity ${s.id}`] };
-			if (s.ok || (s.kind !== "missing" && s.kind !== "malformed")) throw new Error(`--reconnect is for a checkout whose ${IDENTITY_FILE} is missing or broken; this one ${s.ok ? `has identity ${s.id}` : `is ${s.kind}: ${s.why}`}. Nothing changed.`);
+			if (s.ok || (s.kind !== "missing" && s.kind !== "malformed")) throw new Error(`--reconnect is for a checkout whose ${IDENTITY_FILE} is missing or broken; this one ${s.ok ? `has identity ${s.id}` : `is ${s.kind}: ${s.why}`}.`);
 			const dir = join(projectsDir(env, platform), reconnect), rec = recordAt(dir, reconnect);
-			if (rec === null) throw new Error(`there is no state for ${reconnect} in ${projectsDir(env, platform)}. Nothing changed.`);
-			if ("bad" in rec) throw new Error(`${rec.bad}. Nothing changed.`);
+			if (rec === null) throw new Error(`there is no state for ${reconnect} in ${projectsDir(env, platform)}.`);
+			if ("bad" in rec) throw new Error(`${rec.bad}.`);
 			if (!samePath(rec.checkout, root, platform)) {
 				const there = identityAt(rec.checkout);
-				if (there && "id" in there && there.id === reconnect) throw new Error(`${reconnect} belongs to ${rec.checkout}, which still holds it: a checkout never takes another's state. Nothing changed.`);
+				if (there && "id" in there && there.id === reconnect) throw new Error(`${reconnect} belongs to ${rec.checkout}, which still holds it: a checkout never takes another's state.`);
 			}
 			writeRecord(dir, reconnect, root);
 			atomicWrite(join(root, IDENTITY_FILE), JSON.stringify({ id: reconnect }) + "\n");
 			did.push(`reconnected identity ${reconnect} (its state in ${dir})`);
 			return { state: { ok: true, ...checkout, id: reconnect, dir, moved: null }, did };
 		}
-		if (s.ok && fresh) throw new Error(`${root} already has identity ${s.id}, which owns its state: --new is for a checkout whose identity is missing, broken, unregistered or copied. Nothing changed.`);
+		if (s.ok && fresh) throw new Error(`${root} already has identity ${s.id}, which owns its state: --new is for a checkout whose identity is missing, broken, unregistered or copied.`);
 		if (!s.ok && s.kind !== "absent" && !fresh) throw new Error(`${s.why}. ${s.next}`);
 		const id = randomUUID(), dir = join(projectsDir(env, platform), id);
 		mkdirSync(projectsDir(env, platform), { recursive: true, mode: 0o700 });

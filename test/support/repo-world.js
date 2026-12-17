@@ -92,10 +92,11 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 	};
 
 	// main({ argv, cwd, env, run, stdout, stderr, ...deps }) on the world: { code, out, err }, each printed line ending
-	// "\n". env adds to the world's; cwd defaults to the first repo.
+	// "\n". env adds to the world's; cwd defaults to the first repo; flock (init's setup lock) is granted in-process.
 	w.main = async (main, argv, { cwd = w.repos[0]?.dir ?? base, env: extra = {}, ...deps } = {}) => {
 		const out = [], err = [];
-		const code = await main({ argv, cwd, env: { ...env, ...extra }, run: w.run, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`), ...deps });
+		const flock = async () => ({ code: 0, pid: undefined, guard() {}, release() {} });
+		const code = await main({ argv, cwd, env: { ...env, ...extra }, run: w.run, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`), flock, ...deps });
 		return { code, out: out.join(""), err: err.join("") };
 	};
 	return w;

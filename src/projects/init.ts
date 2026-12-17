@@ -24,7 +24,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { basename, isAbsolute, join } from "node:path";
 import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT } from "../runtime/tool-root.ts";
 import { CONFIG, DEFAULTS, isObject, loadConfig, userConfigFile } from "../config/load.ts";
-import { IDENTITY_FILE, IGNORE_FILE, LEGACY_CONFIG, PROJECT_DIR, checkoutOf, legacyStateDir, projectState, setUpIdentity } from "../runtime/project-state.ts";
+import { IDENTITY_FILE, IGNORE_FILE, LEGACY_CONFIG, PROJECT_DIR, checkoutOf, legacyStateDir, projectState, setUpIdentity, withSetupLock, type Flock } from "../runtime/project-state.ts";
 import { ompAgentDir } from "../integrations/omp.ts";
 import { kataNotFound, messageOf, missingProject, noMain, remoteId, tomlProjectName } from "./setup.ts";
 import type { CliDeps } from "./setup.ts";
@@ -47,9 +47,10 @@ const FLAGS: Record<string, "check" | "project" | "worktrees" | "reconnect" | un
 
 // The warnings (each with its fix) and next steps a run reports, apart, for src/projects/project.ts to hand the Tern block.
 export interface InitSteps { warnings: string[]; next: string[] }
-export interface InitDeps extends CliDeps { symlink?: typeof symlinkSync; report?: (steps: InitSteps) => void }
+// flock: how the identity's setup lock is asked for (withSetupLock's default: fileLock).
+export interface InitDeps extends CliDeps { symlink?: typeof symlinkSync; report?: (steps: InitSteps) => void; flock?: Flock }
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {} }: InitDeps): Promise<number> {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {}, flock }: InitDeps): Promise<number> {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote: string[] = [];
 	let code = 0;
@@ -119,13 +120,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		// a symlink ...) is refused now.
 		const identity = async () => {
 			try {
-				const { did } = await setUpIdentity(run, checkout, { env, reconnect: opts.reconnect, fresh });
+				const { did } = await setUpIdentity(run, checkout, { env, flock, reconnect: opts.reconnect, fresh });
 				for (const d of did) { done.push(d); if (d.startsWith("wrote ")) wrote.push(IGNORE_FILE); else if (!d.startsWith("kept")) wrote.push(IDENTITY_FILE); }
 			} catch (e) { fail(messageOf(e)); }
 		};
 		if (opts.reconnect !== undefined || fresh) await identity();
 		else {
-			const s = await projectState(checkout, { env, run });
+			const s = await withSetupLock(checkout, () => projectState(checkout, { env, run }), { env, flock });
 			if (!s.ok && s.kind !== "absent") fail(`${s.why}. ${s.next}`);
 		}
 		// kata: the project this repo's issues live in.

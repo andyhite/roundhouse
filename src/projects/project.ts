@@ -35,7 +35,7 @@ import type { CommandResult } from "../runtime/command.ts";
 import { isObject } from "../config/load.ts";
 import { homePath, pathWithin } from "../runtime/platform.ts";
 import { bindKata, main as init, NAME_TAKEN } from "./init.ts";
-import { LEGACY_CONFIG, checkoutOf, legacyStateDir, projectState } from "../runtime/project-state.ts";
+import { LEGACY_CONFIG, checkoutOf, legacyStateDir, projectState, type Flock } from "../runtime/project-state.ts";
 import type { InitSteps } from "./init.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
@@ -49,7 +49,7 @@ export const tempFolders = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = 
 
 // main({ argv }) (argv as after `roundhouse`) returns the exit code. Commands run through `run`, in `cwd` with `env`;
 // platform is the OS (process.platform's names).
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }: CliDeps): Promise<number> {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, flock }: CliDeps & { flock?: Flock }): Promise<number> {
 	const [sub, ...args] = argv.slice(1);
 	const out = (v: object, code = 0) => { stdout(JSON.stringify(v)); return code; };
 	const home = env.HOME || homedir();
@@ -233,7 +233,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!before) return out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 		const so: string[] = [], se: string[] = [];
 		let code: number, steps: InitSteps = { warnings: [], next: [] };
-		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(messageOf(e)); }
+		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(messageOf(e)); }
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map<string, string>();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();

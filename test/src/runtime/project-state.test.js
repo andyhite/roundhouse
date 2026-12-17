@@ -3,12 +3,13 @@
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkoutOf, projectState, projectsDir, readStateDir, requireState, setUpIdentity } from "../../../src/runtime/project-state.ts";
+import { checkoutOf, projectState, projectsDir, readStateDir, requireState, setUpIdentity, SETUP_LOCK } from "../../../src/runtime/project-state.ts";
+import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { scratchDir } from "../../support/loop-fixture.js";
 
 function world() {
 	const base = scratchDir("roundhouse-identity-");
-	const env = { HOME: join(base, "home"), XDG_STATE_HOME: join(base, "state") };
+	const env = { HOME: join(base, "home"), XDG_STATE_HOME: join(base, "state"), PATH: process.env.PATH };
 	const tracked = new Set();
 	// cwd is a checkout (a .git dir) or a linked worktree (a .git file naming <common>/worktrees/<name>)
 	const run = async (cmd, { cwd }) => {
@@ -62,6 +63,23 @@ test("separate clones get separate identities; two inits at once end with one", 
 	const [x, y] = await Promise.all([w.init(a), w.init(a)]);
 	expect(x.state.id).toBe(y.state.id);
 	expect((await w.init(b)).state.id).not.toBe(x.state.id);
+});
+
+test("an init that starts while another is between its record and its state.json waits, then keeps that identity", async () => {
+	const w = world(), a = w.repo("a"), id = "0b1c2d3e-4f50-4617-8899-aabbccddeeff", dir = join(projectsDir(w.env), id);
+	const lock = await fileLock(join(a, ".git", SETUP_LOCK));
+	expect(lock.code).toBe(0);
+	// the other init, mid-way: its state dir and record name this path, its state.json isn't there yet
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "project.json"), JSON.stringify({ id, checkout: a }));
+	let settled = false;
+	const second = w.init(a).finally(() => { settled = true; });
+	await Bun.sleep(300);
+	expect(settled).toBe(false);
+	mkdirSync(join(a, ".roundhouse"), { recursive: true });
+	writeFileSync(join(a, ".roundhouse/state.json"), JSON.stringify({ id }));
+	lock.release();
+	expect((await second).state.id).toBe(id);
 });
 
 test("a moved checkout keeps its state; a copy is refused until it takes a fresh identity, leaving the original's", async () => {

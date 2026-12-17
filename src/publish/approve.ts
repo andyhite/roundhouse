@@ -143,7 +143,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		cwd = await must(["git", "rev-parse", "--show-toplevel"]);
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		let state: string;
-		try { state = (await requireState(run, cwd, { env })).dir; } catch (e) { fail(` Nothing changed.`); }
+		try { state = (await requireState(run, cwd, { env })).dir; } catch (e) { fail(`${messageOf(e)} Nothing changed.`); }
 		const file = join(proposalsDir(state), `${id}.json`);
 		let stored: unknown;
 		try { stored = readJson(file); } catch { fail(`${file} is not readable JSON. Nothing changed.`); }

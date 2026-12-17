@@ -40,6 +40,8 @@ The whole `.roundhouse/` tree is a [guarded path](trust.md#guarded-paths) (a ses
 
 Every command that writes state finds the state dir from the main checkout's `.roundhouse/state.json`; `roundhouse init` makes it, and read-only commands (`status`, `doctor`, `tower`, `--dry-run`, `state-dir`) never make, move or repair anything: with no usable state they report it.
 
+Several `roundhouse init` runs on one checkout at once (a script setting up fresh clones) take turns on `<git common dir>/roundhouse-setup.lock` while they read and set up the identity, so every one of them succeeds with the same id.
+
 - **Moved checkout.** The folder moved (or was renamed) and `state.json` came with it: the record names a checkout that is gone, so the next command that writes state adopts the move and rewrites `project.json`. Nothing to do.
 - **Copied checkout.** A copy of the folder carries the same id while the original still holds it. Every command refuses in the copy: run `roundhouse init --new` there for an identity of its own. The original and its state are untouched, and the copy starts with no history.
 - **`git clean -fdx`, or a new clone at a reused path.** `state.json` is gone but a record still names this path. `doctor` and `init` list the candidate ids: `roundhouse init --reconnect <id>` takes the old state back; `roundhouse init --new` starts a fresh identity for a new clone.
