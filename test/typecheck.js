@@ -3,8 +3,10 @@
 // (package.json, bun.lock) installed as locked, then `tsc --noEmit -p .` on tsconfig.json (every shipped module, strict).
 // Bun runs the .ts files directly, so this is the only place their types are checked. Shipped code is TypeScript only: a
 // .js (or .mjs, .cjs, .jsx) file under src/ or omp/extensions/ fails it, since tsconfig.json's allowJs is off and tsc
-// would pass over it unchecked. A failure prints "(fail) <what>" after an "error: <why>" line, as bun test does, so
-// check.js names it in its closing lines.
+// would pass over it unchecked. Nor may a shipped module opt out of the check: a @ts-ignore, @ts-expect-error or
+// @ts-nocheck comment, or an explicit `any` type, fails it too. A failure prints "(fail) <what>" after an "error: <why>"
+// line, as bun test does, so check.js names it in its closing lines.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
@@ -22,6 +24,12 @@ const fail = (what, why, detail = "") => {
 
 const unchecked = ["src", "omp/extensions"].flatMap((dir) => [...new Bun.Glob("**/*.{js,mjs,cjs,jsx}").scanSync({ cwd: join(root, dir) })].map((f) => `${dir}/${f}`));
 if (unchecked.length) fail("shipped code is TypeScript", `JavaScript tsc doesn't check: ${unchecked.sort().join(", ")}`);
+// A comment starts at a // at the line's start or after a space; strings are prose; what's left is code, where any in a
+// type position counts.
+const ANY = /@ts-(ignore|expect-error|nocheck)|[:<,|&(]\s*any\b|\bas\s+any\b|\bany\s*\[\]/;
+const optOuts = ["src", "omp/extensions"].flatMap((dir) => [...new Bun.Glob("**/*.ts").scanSync({ cwd: join(root, dir) })].flatMap((f) =>
+	readFileSync(join(root, dir, f), "utf8").split("\n").flatMap((line, i) => (ANY.test(line.replace(/(^|\s)\/\/(?!\s*@ts-).*$/, "").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""')) ? [`${dir}/${f}:${i + 1}`] : []))));
+if (optOuts.length) fail("no type check opt-outs", `an explicit any or a @ts- suppression: ${optOuts.sort().join(", ")}`);
 const install = await run([process.execPath, "install", "--frozen-lockfile"]);
 if (install.code) fail("bun install --frozen-lockfile", "the pinned TypeScript couldn't be installed", install.out);
 const tsc = await run([process.execPath, join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "-p", root]);
