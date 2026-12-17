@@ -204,7 +204,11 @@ const start = async () => {
 	symlinkSync(resolve(import.meta.dir, "../support/fake-loop-kata.js"), join(env.HOME, ".bun/bin/kata"));
 	mkdirSync(ws, { recursive: true });
 	const repo = resolve(import.meta.dir, "../..");
-	const files = (await git(repo, "ls-files", "-co", "--exclude-standard", "-z")).split("\0");
+	// Under the full check's load bun can lose a child's output and still report exit 0 (src/runtime/command.js): an
+	// empty list copied nothing, and every test then failed on a missing package. So the list must hold plugin.toml.
+	let files = [];
+	for (let i = 0; i < 3 && !files.includes("plugin.toml"); i++) files = (await git(repo, "ls-files", "-co", "--exclude-standard", "-z")).split("\0");
+	if (!files.includes("plugin.toml")) throw new Error(`git ls-files in ${repo} listed no plugin.toml, 3 times: ${files.length} entries`);
 	for (const f of files.filter((f) => f && existsSync(join(repo, f)))) {
 		cpSync(join(repo, f), join(plugin, f), { verbatimSymlinks: true });
 		chmodSync(join(plugin, f), statSync(join(repo, f)).mode); // bin/roundhouse is run directly
