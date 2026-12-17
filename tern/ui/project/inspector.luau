@@ -1,27 +1,20 @@
 --!strict
--- The Project block's inspector: one issue or parent, the same wherever selected (Tree, List, Board, Queue, Needs
--- you), drawn into the caller's sheet (browser.luau, queue.luau, requests.luau). Its head stays while sections change:
--- Back (narrow; names what it replaces), the parent's title (inspects it) and qualified id, Discuss (discuss.luau), the
--- title, ticket status · what happens now or needs you · priority, and Issue, Comments, History tabs (←/→; a muted
--- count once read). It runs nothing: it draws the caller's row and the host's detail (`roundhouse issue <id> --json`,
--- bounded by tern/host/dashboard.luau) and sends data the host checks:
+-- The Project block's inspector: one issue or parent, the same wherever selected, drawn into the caller's sheet. Head:
+-- Back, parent's title (inspects it) and qualified id, Discuss, title, ticket status · what happens now or needs you
+-- · priority, Issue/Comments/History tabs (←/→). It runs nothing: it draws the caller's row and the host's detail
+-- (`roundhouse issue <id> --json`, bounded by tern/host/dashboard.luau) and sends data the host checks:
 -- - issue-retry "<dir>\n<id>": Retry on a failed read;
 -- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵);
 -- - reply "<dir>\n<id>\n<seq>\n<c:handle>\n<text>": Post reply to the comment its Reply chose (kata's threading). A
---   target no longer on the issue disables Post reply and says so, draft kept. One post at a time per issue (host's
---   too): its text and target are fixed while on its way. A failure or refusal (the host ends the post failed, saying
---   why) gives back draft and target with the reason; nothing resends until Post. Neither changes the issue's status: a
---   comment never releases a hold, and the field says so while the issue waits on a person;
--- - label, labels, issue-act from the labels, attachments and actions shared with the dashboard's issue-sheet.luau.
--- Issue tab: what it asks of you (decide.luau's panel), where the loop has it (queue place, or why held back with the
--- issue it shares files with a press away), description, acceptance criteria, work children (status as the list draws
--- it: Inspector.state of the list's row, else of the detail's; Unknown when neither says), Blocked by, Blocks,
--- Publication (publication.luau), labels, attachments, actions. Comments: oldest first, Reply on each (quoting it),
--- then the field. History: attempts newest first, newest open: role, outcome, duration, cost; opened: model, why sent
--- back, handoff, blocker, what verified, commit, branch, worktree, run, diagnostics. Unknown is never drawn as zero
--- (an unrecorded cost or model, unreadable session records say so). Kept per pane: section (per project), each issue's
--- draft (text, caret, reply target), open attempts; a reload restores section and drafts (Inspector.saved).
--- Issue text (body, comments, handoffs) is untrusted: plain wrapped text, never anything that runs.
+--   target gone from the issue disables Post reply, draft kept. One post per issue at a time (host's too), text and
+--   target fixed meanwhile. A failure or refusal returns draft and target with the reason; nothing resends until Post.
+--   Neither changes the issue's status: a comment never releases a hold, and the field says so while it waits on a
+--   person;
+-- - label, labels, issue-act: see issue-sheet.luau.
+-- Issue tab: its need (decide.luau), queue place or why held back, then the issue's own sections; children use the
+-- list row's state, else the detail's (Unknown if neither). Comments: oldest first, Reply on each, then the field.
+-- Unknown is never drawn as zero. Kept per pane: section (per project), each issue's draft (text, caret, reply
+-- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text.
 local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")
@@ -37,7 +30,7 @@ local TABS = { { id = "issue", label = "Issue" }, { id = "comments", label = "Co
 local RETURNED = { review = "Review asked for changes", verification = "A check failed", conflict = "Its branch had a merge conflict" }
 local KINDS = { reply = "Replying to", supersede = "Superseding", refute = "Refuting", confirm = "Confirming" }
 local CRITERIA = { passed = { "check", "success" }, ["needs-work"] = { "wrench", "warning" }, ["not-reviewed"] = { "ring", "muted" }, closed = { "minus", "muted" } }
--- An activity's symbol and tone: working ones in the accent, waiting ones muted.
+-- An activity's symbol and tone: working accent, waiting muted.
 local ACTIVITY = {
 	implementing = { "code", "accent" },
 	revising = { "pen", "accent" },
@@ -60,12 +53,10 @@ local ACTIVITY = {
 	run = { "activity", "accent" }, -- a Manual Run's own issue (src/tower/runs.js markRuns)
 	["run-wait"] = { "clock", "muted" },
 }
--- What a hold that needs you says: the request itself, not its plumbing.
 local HOLD = { question = { "help", "Question" }, approval = { "file-code", "Proposal" } }
 
--- A row's status (an issues view row, or a child of the detail, which has the same fields): { icon (a glyph, or "ring":
--- Ready's open circle), label, tone, keep (its text stays at any width: what needs you) }, nil for an issue with none.
--- Every collection and the inspector's children draw this one.
+-- A row's status (an issues view row, or a detail child: same fields): { icon (a glyph, or "ring": Ready's open
+-- circle), label, tone, keep (text stays at any width: what needs you) }, nil when none. Every collection draws this.
 function Inspector.state(r: any): any
 	if r.closed then
 		return { icon = if r.note == "Done" then "check" else "minus", label = r.note or "Closed", tone = "muted" }
@@ -105,8 +96,7 @@ local function text(s: any): string
 	return if type(s) == "string" or type(s) == "number" then tostring(s) else ""
 end
 
--- What a reload keeps: sections shown and each draft, one on its way too (whether it posts is unknown to a reload; host
--- half drops it from what it keeps once it posted).
+-- What a reload keeps: sections and each draft, including one on its way (host half drops it once it posted).
 function Inspector.saved(): any
 	local out = { tabs = tabs, drafts = {} }
 	for k, d in drafts do
@@ -158,19 +148,17 @@ local function heading(parent: any, key: string, label: string, count: string?)
 	end
 end
 
--- s: { dir, row (the view's, or one the caller made), ref (qualified id), up ({ id, title } of its listed parent),
--- state (Inspector.state's), detail (the host's; nil before its answer), session, listed (id -> listed?), rowOf (id ->
--- row?), go (ui, id), back (ui), from (what Back returns to; nil: Issues), need (decide.luau's?), queue ({ rank, role }
--- as a pick, { held = { kind, why, with } } held back, else nil), stopped, title (id -> listed title), dialogKey (where
--- Decide.dialog draws), send (ui, key, ev, value), needSend (ui, key, op, id, extra), render (ui), link (ui: Graph's
--- Link from it while Graph shows it) }. Returns the inspector's node.
+-- s: { dir, row, ref (qualified id), up ({ id, title } of its listed parent), state (Inspector.state's), detail (host's;
+-- nil before its answer), session, listed (id -> listed?), rowOf (id -> row?), go (ui, id), back (ui), from (what Back
+-- returns to; nil: Issues), need, queue ({ rank, role } picked, { held = { kind, why, with } } held back, else nil),
+-- stopped, title (id -> listed title), dialogKey (where Decide.dialog draws), send, needSend, render, link }.
 function Inspector.draw(parent: any, s: any): any
 	local r, d = s.row, s.detail
 	local id = r.issue
 	local k = s.dir .. "\n" .. id
 	local v = if d and type(d.data) == "table" then d.data else nil
 	local tab = tabs[s.dir] or "issue"
-	-- what host half says of a post on its way: once posted its draft goes; a failure keeps it
+	-- a post on its way: once posted its draft goes; a failure keeps it
 	if d and d.post and d.post.seq == sent[k] and d.post.state ~= "busy" then
 		if d.post.state == "done" then
 			drafts[k] = nil
@@ -207,13 +195,13 @@ function Inspector.draw(parent: any, s: any): any
 	end
 	local st = s.state
 	if st and st.label ~= ticket and not r.closed then
-		-- a Run's own state on its issue is the Run line's (Run.line, under this one): said once, there
+		-- a Run's own state is the Run line's (Run.line): said once, there
 		if not (r.activity and r.activity.run) then
 			kit.el(line, "now", "span", { class = "rhq-now", ["data-tone"] = st.tone, text = st.label, title = st.why })
 		end
 		table.insert(status, st.label)
 	end
-	-- reason: what issue's attention says (the detail's), else what holds it back
+	-- the detail's attention message, else what holds it back
 	local why = if v and type(v.attention) == "table" and type(v.attention.message) == "string" then v.attention.message
 		elseif st and type(st.why) == "string" then st.why else ""
 	Discuss.button(nav, { dir = s.dir, id = id, ref = s.ref, title = title, status = if #status > 0 then table.concat(status, " · ") else "Open",
@@ -311,8 +299,7 @@ function Inspector.draw(parent: any, s: any): any
 		return box
 	end
 
-	-- a related issue: its title (a press inspects it, when the list has it) and its status, with its symbol when st
-	-- (Inspector.state's) gives one
+	-- a related issue: its title (press inspects it, when listed) and status, with state's symbol if any
 	local function rel(at: any, key: string, x: any, status: string, st: any?)
 		local listed = s.listed(x.id)
 		local title = if type(x.title) == "string" then x.title else x.id
@@ -381,7 +368,7 @@ function Inspector.draw(parent: any, s: any): any
 			local sec = kit.el(pane, "children", "section", { class = "rhq-section" })
 			heading(sec, "h", "Children", `{closed}/{#kids}`)
 			for i, c in kids do
-				-- the list's row knows what the loop does (a live session, its check, a followed pull request); the detail's only kata
+				-- the list's row knows what the loop does (session, check, followed pull request); the detail only kata
 				local listedRow = if s.rowOf and not c.closed then s.rowOf(c.id) else nil
 				local st = (listedRow and Inspector.state(listedRow)) or Inspector.state(c)
 				rel(sec, `{i}`, c, if st then st.label else "Unknown", st or { icon = "slash-circle", tone = "muted" })

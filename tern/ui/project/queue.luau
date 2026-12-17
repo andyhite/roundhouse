@@ -1,14 +1,11 @@
 --!strict
 -- The Project block's Queue (main.luau draws it): what the loop schedules, never a backlog a person orders, from the
--- issues view's queue (src/tower/issues.js's queueOf). Three fixed groups, each folding on its heading: Up next (the
--- loop's picks in its order: absolute rank, title, the session's next step: Implement, Review, Revise, Fix, Rebase), In
--- flight (activity, duration) and Held back (why each waits: a running session's files apart from kata's blockers); above
--- them the capacity offer or a batch's note (boost.luau).
--- Search filters by title, id, role or reason, keeping ranks. A press inspects (inspector.luau) beside the list or,
--- narrow, under Back. Nothing here reorders work: that's kata's priorities and dependencies. Loop stopped: Up next is
--- its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded groups,
--- selection, inspector open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys:
--- `/` search (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc in it (or Back) returns to its row.
+-- issues view's queue (src/tower/issues.js's queueOf). Three folding groups: Up next (the loop's picks in order),
+-- In flight, Held back (why each waits: a running session's files apart from kata's blockers); above them the capacity
+-- offer or a batch's note (boost.luau). Search keeps ranks. Nothing here reorders work: that's kata's. Loop stopped:
+-- Up next is its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded
+-- groups, selection, inspector open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's
+-- own. Keys: `/` search (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
@@ -60,7 +57,7 @@ function Queue.restore(t: any)
 	end
 end
 
--- The issue Queue of dir inspects now, else nil.
+-- The issue the Queue inspects, else nil.
 function Queue.inspected(dir: string): string?
 	local u = uis[dir]
 	return if u and u.open then u.sel else nil

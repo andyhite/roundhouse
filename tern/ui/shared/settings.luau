@@ -1,26 +1,19 @@
 --!strict
--- The settings page both surfaces draw (a module of the `dashboard` entry, Roundhouse's settings, and of `project`, one
--- project's) with tern.kit's native controls on the host's `settings`, the page it last read ({ page, busy, error,
--- lead, disabled, sections: [{ id, title, rows }] }, each row's control, warning and saving; tern/host/settings.luau).
--- It writes nothing: each change is a `pref` request as JSON ({ op, id?, value?, drafts? }) the surface's `send` hands
--- the host, which checks it against the page now and runs roundhouse's `config` write in the right repo. S.init's ctx:
--- st() (the host's `settings`), page() ("global" or the project's dir: another page's read isn't this page's), title(),
--- scope() (the line under it), send(ui, key, req), pending(target) (a dashboard request on its way; nil in the pane),
--- render(ui), back(ui)? (the pane's: a Back button leads the head; the dashboard's page bar has its own). Layout: head
--- (Back, cog, title, Reload), scope line, lead (loop-restart notice, warning tone, Applying's button), filter,
--- categories and rows; a row is two columns wide, stacked narrow (container queries).
+-- The settings page both surfaces draw (`dashboard`: Roundhouse's; `project`: one project's) with tern.kit controls
+-- on the host's `settings`, the page it last read. It writes nothing: each change is a `pref` request as JSON ({ op, id?,
+-- value?, drafts? }) the surface's `send` hands the host, which checks it against the page now and runs roundhouse's
+-- `config` write in the right repo. S.init's ctx: st() (the host's `settings`), page() ("global" or the project's dir:
+-- another page's read isn't this page's), title(), scope(), send(ui, key, req), pending(target) (a dashboard request
+-- on its way; nil in the pane), render(ui), back(ui)? (the pane's).
 -- - Categories: sections by title, a project's `tasks` and `task.<name>` as one Tasks; Applying (what restarts the
---   loop) is none: its button ends the lead. Rail wide, select narrow. Only the chosen one shows, but while the filter
---   has text every section's matches.
--- - Filter: keeps rows whose label, hint, id or current value contains the text (case-insensitive; Esc clears it).
--- - Drafts: the row keeps typed text from the first keystroke, so a model update never takes it back; submit sends it
---   and keeps it until the host's answer shows it took (the row reads its value) or why not (draft stays, to fix).
---   Revert and Esc drop it. Checked before sending, shown under the field with focus on it: a number not whole or out
---   of range, a value past 4096 bytes. A host refusal shows the same way.
--- - Inheritance: a row shows its fallback (towerView's defaultLabel: Default or Global), also as placeholder, a Set
---   here badge while its scope's file sets it, then Reset (back to that). A choice its schema doesn't list stays an
---   option, marked current.
--- All state is this instance's: drafts, errors, filter, category, open tip (saved/restore keep what a reload keeps).
+--   loop) is none: its button ends the lead. Filter text shows every section's matches.
+-- - Filter: keeps rows whose label, hint, id or current value contains the text (case-insensitive; Esc clears).
+-- - Drafts: a row keeps typed text from the first keystroke, so a model update never takes it back; submit sends it
+--   and keeps it until the host's answer shows it took or why not (draft stays). Revert and Esc drop it. Checked
+--   before sending: a number not whole or out of range, a value past 4096 bytes. A host refusal shows too.
+-- - Inheritance: a row shows its fallback (Default or Global), also as placeholder, a Set here badge while its scope's
+--   file sets it, then Reset. A choice its schema doesn't list stays an option, current.
+-- All state is this instance's (saved/restore keep what a reload keeps).
 local kit = tern.kit
 
 local S = {}
@@ -66,7 +59,7 @@ local function base(id: string): string
 	return string.match(id, "^([^@]+)@") or id
 end
 
--- The error source's error, focusing field first time this text is drawn.
+-- The error source's error, focusing the field the first time this text is drawn.
 local function noticed(source: string, text: string?, field: string?): string?
 	if text and seen[source] ~= text and field then
 		focusField = field
@@ -75,15 +68,15 @@ local function noticed(source: string, text: string?, field: string?): string?
 	return text
 end
 
--- A labelled one-line field keyed fkey: its draft (else value), a hint under it, and its error (this module's check,
--- else err) as alert it's described by. opts: { placeholder, disabled, hint, submit (↵), numeric, err }.
+-- A labelled one-line field keyed fkey: its draft (else value), a hint, and its error (this module's check, else err)
+-- as an alert. opts: { placeholder, disabled, hint, submit (↵), numeric, err }.
 local function field(parent: any, key: string, fkey: string, label: string, value: string, opts: any): any
 	local box = kit.el(parent, key, "div", { class = "rhf-field" })
 	kit.el(box, "label", "span", { class = "rhf-label", text = label })
 	local err = errs[fkey] or opts.err
 	local input = kit.field(box, "input", { class = "rhf-input", value = drafts[fkey] or value, placeholder = opts.placeholder or "", ["aria-label"] = label,
 		["aria-invalid"] = if err then "true" else nil, disabled = opts.disabled == true, inputmode = if opts.numeric then "numeric" else nil, on = {
-			-- each keystroke draws again (the value isn't echoed back): Save and a cleared error follow draft
+			-- each keystroke draws again (the value isn't echoed back): Save and a cleared error follow the draft
 			input = function(ui: PaneUI, ev: PaneEvent)
 				drafts[fkey], errs[fkey] = ev.value, nil
 				ctx.render(ui)
@@ -109,7 +102,7 @@ local function button(parent: any, key: string, label: string, opts: any, click:
 	local b = kit.button(parent, key, { class = "rhd-button", ["data-variant"] = opts.variant, ["aria-busy"] = if opts.busy then "true" else nil,
 		disabled = opts.busy == true or opts.why ~= nil, title = opts.why or opts.title, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
-				if not (opts.busy or opts.why) then -- Tern sends nothing for a disabled button; one drawn before it was sends nothing either
+				if not (opts.busy or opts.why) then -- a disabled button drawn before it was disabled sends nothing
 					click(ui, ev)
 				end
 			end,
@@ -140,9 +133,8 @@ function S.init(c: any)
 	ctx = c
 end
 
--- Before a render: what host's answers settled. A write is asked, then running (saving), then done: a warning keeps its
--- draft, else draft goes. Where surface has no pending map, asked write that never started (refused) is over after
--- render that sent it.
+-- Before a render: settle the host's answers. A write is asked, then running (saving), then done: a warning keeps its
+-- draft, else it goes. Without a pending map, an asked write that never started (refused) ends after its render.
 function S.begin()
 	focusKey = nil
 	for k, s in table.clone(sent) do
@@ -209,7 +201,7 @@ function S.restore(t: any)
 	cat = if type(t.cat) == "string" then t.cat else ""
 end
 
--- Opens page: reads it (quiet: not, entry point's go whose read host asks itself: update can't send).
+-- Opens the page: reads it (quiet: the go's page, whose read the host asks itself; an update can't send).
 function S.enter(ui: PaneUI?, key: string, quiet: boolean?)
 	confirmRow = nil
 	if not quiet and ui then
@@ -225,8 +217,7 @@ local function sendSet(ui: PaneUI, key: string, r: any, value: string)
 	ctx.render(ui)
 end
 
--- A text or number row's draft, checked, sent as its change; unset field left empty stays unset (its placeholder is
--- what applies).
+-- A text or number row's draft, checked, sent as its change; an unset field left empty stays unset.
 local function commit(ui: PaneUI, key: string, r: any)
 	local k = "pref:" .. r.id
 	local v = drafts[k]
@@ -260,14 +251,14 @@ local function busyRow(r: any): boolean
 	return r.saving or r.running or pending("pref:" .. r.id)
 end
 
--- One row: its name (Set here while its scope's file sets it), its hint in a tooltip on ?, what it falls back to, its
--- control, Reset, and its warning or this module's check.
+-- One row: name (Set here while its scope's file sets it), hint in a tooltip on ?, fallback, control, Reset, and its
+-- warning or this module's check.
 local function prefRow(list: any, r: any)
 	local k = "pref:" .. r.id
 	local c = r.control or {}
 	local busy = busyRow(r)
-	-- keyed by its key alone (its id less "@<page>"), its parts' names short: a project's dir or a long task name would
-	-- run its node keys past Tern's 128 bytes (row and section keys past 48 bytes are cut to 41 by kit)
+	-- keyed by its key alone (id less "@<page>"), parts' names short: a project dir or long task name would run node
+	-- keys past Tern's 128 bytes (row and section keys past 48 bytes are cut to 41 by kit)
 	local row = kit.el(list, base(r.id), "div", { class = "rhf-row", role = "group", ["aria-label"] = r.label })
 	local head = kit.el(row, "head", "div", { class = "rhf-row-head" })
 	kit.el(head, "name", "span", { class = "rhf-name", text = r.label })
@@ -275,7 +266,7 @@ local function prefRow(list: any, r: any)
 		kit.badge(head, "set", "Set here", "accent")
 	end
 	if r.hint and r.hint ~= "" then
-		-- its hint: a tooltip on ?, declared only while shown (pointer over it, keyboard focus, or a press), one at a time
+		-- its hint: a tooltip on ?, declared only while shown (pointer, keyboard focus or press), one at a time
 		local function tip(ui: PaneUI, on: boolean)
 			local want = if on then r.id else (if tipOpen == r.id then nil else tipOpen)
 			if want ~= tipOpen then
@@ -452,8 +443,8 @@ local function drawSection(parent: any, s: any, q: string): number
 	return #kept
 end
 
--- The sections as categories (Tasks gathers a project's `tasks` and `task.<name>` sections; Applying is none: it's
--- lead's rows), a section with no row left out: { { id, title, sections } }, and Applying section.
+-- The sections as categories (Tasks gathers `tasks` and `task.<name>`; Applying is none: it's the lead's rows), empty
+-- sections left out: { { id, title, sections } }, and the Applying section.
 local function categories(st: any): ({ any }, any)
 	local cats, byId, applying = {}, {}, nil
 	for _, s in st.sections do
@@ -474,7 +465,7 @@ local function categories(st: any): ({ any }, any)
 	return cats, applying
 end
 
--- The page, in parent: its head (the cog, title, Reload), what read says, filter, categories and rows.
+-- The page, in parent: head (cog, title, Reload), the read's word, filter, categories and rows.
 function S.draw(parent: any)
 	local st = ctx.st()
 	local page = ctx.page()
@@ -509,7 +500,7 @@ function S.draw(parent: any)
 	end
 	kit.el(box, "scope", "p", { class = "rhd-what rhf-scope", text = ctx.scope() })
 	local cats, applying = categories(st)
-	-- lead, in warning tone, with Applying's button (Restart loop, Restart all) inline at its end
+	-- lead, in warning tone, with Applying's button (Restart loop, Restart all) at its end
 	if st.lead or applying then
 		local lead = kit.el(box, "lead", "div", { class = "rhf-lead", role = "status", ["data-tone"] = "warning" })
 		kit.el(lead, "text", "span", { text = st.lead or "" })

@@ -1,12 +1,11 @@
 --!strict
--- The inspector's Publication: the summary (Publication.summary) and the editor its Edit opens (Publication.open,
--- drawn by Publication.dialog), from the detail's publication (src/publish/publication.js words it, picks whose
--- choices Edit changes). Integration shows only for a parent, Auto-merge only for a merge request, Epic branch only for
--- an epic; Save sends what differs from the issue's own choices (every shown one while editor.unfinished says a save
--- stopped partway): publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or "inherit", checked again by
--- tern/host/project.luau and `roundhouse issue <id> publication`. The word (issues.publication { seq, state, error })
--- closes it on done, else keeps the draft with the reason. open's done (ui, saved) hands back to a caller (a Run
--- dialog) without touching its own draft; a reload keeps the open editor.
+-- The inspector's Publication: the summary and the editor its Edit opens (Publication.open, drawn by
+-- Publication.dialog), from the detail's publication (src/publish/publication.js words it). Integration shows only
+-- for a parent, Auto-merge for a merge request, Epic branch for an epic; Save sends what differs from the issue's own
+-- choices (all shown while editor.unfinished says a save stopped partway): publication
+-- "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or "inherit", rechecked by tern/host/project.luau. The word
+-- (issues.publication { seq, state, error }) closes it on done, else keeps the draft with the reason. open's done (ui,
+-- saved) returns control to a caller (a Run dialog) without touching its draft; a reload keeps the open editor.
 local kit = tern.kit
 local json = require("json")
 
@@ -15,7 +14,7 @@ local open: any, saving: any, failed: string?, returned: any, at, focusOpen, seq
 local NAMES = { integration = "Integration", publish = "Publish", autoMerge = "Auto-merge" }
 local CHOICES = { integration = { "issue", "epic" }, publish = { "merge", "merge-request" }, autoMerge = { "off", "on" } }
 
--- A field's choice id from the detail's value: autoMerge's booleans as off/on, "inherit" for none.
+-- A field's choice id from the detail's value: autoMerge as off/on, "inherit" for none.
 local function idOf(k: string, v: any): string
 	return if v == nil then "inherit" elseif k == "autoMerge" then (if v == true then "on" else "off") else tostring(v)
 end
@@ -71,7 +70,7 @@ function P.restore(t: any)
 	end
 end
 
--- spec: { dir, editor (the detail's), back (the key focus returns to), done ((ui, saved): optional) }
+-- spec: { dir, editor, back (focus returns there), done ((ui, saved): optional) }
 function P.open(_ui: PaneUI, spec: any)
 	open = { dir = spec.dir, editor = spec.editor, draft = {}, back = spec.back, done = spec.done }
 	for _, k in { "integration", "publish", "autoMerge" } do
@@ -81,7 +80,7 @@ function P.open(_ui: PaneUI, spec: any)
 	failed, focusOpen = nil, true
 end
 
--- The host's word on the Save on its way, by seq; a newer model without one means it was refused before it ran.
+-- The host's word on the Save on its way, by seq; a newer model without one means it was refused.
 function P.settle(rev: number, st: any)
 	if not saving then
 		return
@@ -97,7 +96,7 @@ function P.settle(rev: number, st: any)
 	end
 end
 
--- After a render: a new editor's fields take focus; a closed one hands focus and control back.
+-- After a render: a new editor's fields take focus; a closed one returns focus and control.
 function P.after(ui: PaneUI)
 	if focusOpen and open then
 		ui.focus(`{at}/fields`)
@@ -147,7 +146,7 @@ function P.summary(parent: any, s: any)
 	end
 end
 
--- c: { dir (the block's project: an editor for another closes), rev, render, send }
+-- c: { dir (project shown: an editor for another closes), rev, render, send }
 function P.dialog(box: any, c: any)
 	if not open then
 		return

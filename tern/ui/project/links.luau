@@ -1,17 +1,15 @@
 --!strict
 -- The Graph's dependency editing (graph.luau draws the level; browser.luau wires it as g.links): Link starts on a card,
--- the first endpoint kept through Open, Back, the breadcrumb and Go to; a second card opens Add dependency; an edge (a
+-- its first endpoint kept through Open, Back, the breadcrumb and Go to; a second card opens Add dependency; an edge (a
 -- narrow relation, or d on a card) opens Remove dependency. It decides no relationship: it sends `link
 -- "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`, which the host checks against what it lists and `roundhouse issue
 -- <dependent> blocked-by add|rm <blocker>` against kata before the one edit; the word returns as issues.link { seq,
 -- state, error }.
--- Kept in the caller's u: link (first endpoint while choosing), lnote (why a choice was refused) and edit (the dialog:
--- { kind = "add", a, b, dir = "blocks" | "blocked-by" } or { kind = "rm", from, to (an edge's cards), curve ("direct":
--- solid, "indirect": dashed, nil: both, a narrow relation) | card (every pair of a card's edges), pick
--- ("<blocker>>dependent>") }, with sent (seq on its way) and error (the host's refusal)). Nothing writes on Cancel,
--- Escape, a refused choice, a stale pair or a second click while one is on its way. g: graph.luau's (view, P, u,
--- rowsByIssue, state, project, render, level, drawKey) and browser.luau's (dir, send (ui, key, ev, value), linkState
--- (issues.link), dialogKey (where the dialog draws), after (fn run once drawn)).
+-- Caller's u: link (first endpoint while choosing), lnote (why a choice was refused), edit (the dialog: { kind = "add",
+-- a, b, dir = "blocks" | "blocked-by" } or { kind = "rm", from, to (an edge's cards), curve ("direct": solid,
+-- "indirect": dashed, nil: both) | card (all pairs of its edges), pick ("<blocker>>dependent>") }, plus sent (seq in
+-- flight), error (host's refusal)). Nothing writes on Cancel, Escape, a refused choice, a stale pair or a second click
+-- while one is in flight. g: graph.luau's g plus browser.luau's dir, send, linkState (issues.link), dialogKey, after.
 local kit = tern.kit
 local Graph = require("graph")
 
@@ -35,8 +33,7 @@ local function inside(g: any, a: string, b: string): boolean
 	return false
 end
 
--- Why "blocker blocks dependent" can't be added, as the host and kata would refuse it, or nil: dialog says so before
--- you confirm (roundhouse issue checks kata's own read again).
+-- Why "blocker blocks dependent" can't be added (as host and kata would refuse it), or nil: shown before you confirm.
 function Links.refusal(g: any, blocker: string, dependent: string): string?
 	local b, d = g.rowsByIssue[blocker], g.rowsByIssue[dependent]
 	if not (b and d) then
@@ -118,24 +115,24 @@ function Links.choose(ui: PaneUI, g: any, key: string)
 	g.render(ui)
 end
 
--- Remove: edge from the card a to the card b (one confirmation, or one choice per concrete pair), only its solid or
--- dashed arrow's pairs when curve says which.
+-- Remove: edge from card a to card b (one confirmation, or a choice per concrete pair), only the solid or dashed
+-- arrow's pairs when curve says which.
 function Links.edge(ui: PaneUI, g: any, a: string, b: string, curve: string?)
 	g.u.edit = { kind = "rm", from = a, to = b, curve = curve }
 	g.render(ui)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- Remove: a dependency of the card key, any of its edges' pairs on this level (the keyboard's d).
+-- Remove: a dependency of card key, any pair of its edges on this level (the keyboard's d).
 function Links.card(ui: PaneUI, g: any, key: string)
 	g.u.edit = { kind = "rm", card = key }
 	g.render(ui)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- The concrete pairs open rm dialog offers, from the level as it is now: { b, d (issue ids or a ref), direct }, and how
--- many more its edges carry that shell cut (an edge's more: indirect pairs through issues past its listing limit, never
--- offered, since only a listed pair is a link this dialog can name).
+-- The concrete pairs the rm dialog offers: { b, d (issue ids or a ref), direct }, and how many more its edges carry
+-- that the shell cut (an edge's more: indirect pairs through issues past the listing limit, never offered: only a
+-- listed pair is a link this dialog can name).
 local function pairsOf(g: any, e: any): ({ any }, number)
 	local out, more = {}, 0
 	local rows = g.view.rows
@@ -160,7 +157,6 @@ local function pairsOf(g: any, e: any): ({ any }, number)
 	return out, more
 end
 
--- A card as the graph draws it, in a dialog: el its node's key, key issue (or ref).
 local function card(parent: any, el: string, key: string, g: any, roll: any)
 	local c = Graph.cardOf(g, key)
 	local L = Graph.look(c, g, roll)

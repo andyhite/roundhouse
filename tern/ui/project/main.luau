@@ -1,23 +1,19 @@
 --!strict
--- The `project` UI entry: the `roundhouse.project` block's UI, one project's issues beside a conversation, drawn with
--- tern.kit from the host half's model (tern/host/project.luau): { v (protocol: any but PROTOCOL draws a notice, sends
--- nothing), mount, rev, state ("live" | "stale" | "missing"), age (if stale), error, dir, project (name, path, detail,
--- tone, badge, meter, sessions; nil unlisted), issues ({ dir, view, detail }), needs ({ inbox, rows, targets, work,
--- cant }), dojo ({ agents, send }: discuss.luau's), choose (listed projects, while its own isn't), keep (what this UI
--- kept, back at mount), go (a one-shot to follow) }. Each Project pane is its own instance: its modules keep this
--- pane's tab, search, View options, folds, selection, scroll, inspector section and drafts, never another pane's. It
--- runs nothing: it sends data the host checks, each prefixed "<mount>\n<dir>\n<rev>\n" (this pane, project and shown):
--- - keep "<JSON>": each module's saved ({ browser, inspector, tabs, queue, needs, decide, discuss, publication, run,
---   view ("settings" while open), settings }), after an event that changed it;
--- - choose "<dir>": a listed project in place of one no longer listed;
+-- The `project` UI entry: one project's issues beside a conversation, drawn with tern.kit from the host's model
+-- (tern/host/project.luau): { v (any but PROTOCOL draws a notice, sends nothing), mount, rev, state ("live"|"stale"|
+-- "missing"), age, error, dir, project (nil unlisted), issues, needs, dojo, choose (listed projects, while its own
+-- isn't), keep (what this UI kept), go (a one-shot to follow) }. Each pane is its own instance: modules keep only its
+-- tab, search, folds, selection, scroll and drafts. It runs nothing: it sends data the host checks, prefixed
+-- "<mount>\n<dir>\n<rev>\n":
+-- - keep "<JSON>": each module's saved, plus view ("settings" while open), after an event that changed it;
+-- - choose "<dir>": a listed project replacing one no longer listed;
 -- - followed "<seq>": the go ({ seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? }) was followed
---   (tab shown, that issue or request selected and inspected), once per seq, never once the host marks it followed;
--- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): settings (tern/ui/shared/settings.luau,
---   loaded on first use; the model's `settings` is the page the host read);
+--   (target selected and inspected), once per seq, never once the host marks it followed;
+-- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): settings (shared/settings.luau, loaded on
+--   first use; the model's `settings` is the host's page);
 -- - issue "<dir>\n<id>" ("<dir>\n" for none) as the inspected issue changes, need (JSON { op, id, text?, digest?,
---   ask? }), boost (JSON, boost.luau's) and the browser's and inspector's own.
--- The head's cog ("Project settings", listed projects only) opens settings in place of the body; Back (Escape) returns
--- to the destination as it was.
+--   ask? }), boost (JSON, boost.luau's), and the browser's and inspector's own.
+-- The head's cog (listed projects only) opens settings in place of the body; Back (Escape) returns.
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/project.luau's)
 local json = require("json")
@@ -53,7 +49,7 @@ local function saved(): any
 		view = if inSettings then "settings" else nil, settings = if Settings then Settings.saved() else heldSettings }
 end
 
--- Follows model's go once (see header): destination its tab names, that issue or request selected and open.
+-- Follows the model's go once: the tab it names, its issue or request selected and open.
 local function follow(m: any)
 	local g = m.go
 	if type(g) ~= "table" or type(g.seq) ~= "number" or g.seq == followed or g.followed == true or type(m.dir) ~= "string" then
@@ -80,9 +76,8 @@ local function follow(m: any)
 	end
 end
 
--- What destinations share, from this model: need (issue -> decide.luau's need: its oldest request), needAt (row id ->
--- same), queued (issue -> its place in queue), title (issue -> its title), rowOf (issue -> its row), stopped (no loop
--- runs), needSend (ui, key, op, id, extra: a need event).
+-- Shared by destinations: need (issue -> its oldest request), needAt (row id -> same), queued (issue -> queue place),
+-- title, rowOf (issue -> row), stopped (no loop runs), needSend (ui, key, op, id, extra: need event).
 local function shared(p: any): any
 	local n = model.needs
 	local view = model.issues and model.issues.view
@@ -143,7 +138,7 @@ local function shared(p: any): any
 	}
 end
 
--- The issue destination tab of dir inspects now, else nil.
+-- The issue the destination tab of dir inspects, else nil.
 local function inspected(dir: string, tab: string): string?
 	if tab == "queue" then
 		return Queue.inspected(dir)
@@ -154,7 +149,7 @@ local function inspected(dir: string, tab: string): string?
 	return if u.open then u.sel else nil
 end
 
--- The loop's state as head says it: its word, capitalized, and busy and total slots while it has them.
+-- The loop's state as the head says it: its capitalized word, and busy and total slots while it has them.
 local function loopOf(p: any): (string, number?, number?)
 	local word = if type(p.badge) == "table" and type(p.badge.text) == "string" then p.badge.text else ""
 	word = string.upper(string.sub(word, 1, 1)) .. string.sub(word, 2)
@@ -167,8 +162,8 @@ end
 
 local render: (ui: PaneUI) -> ()
 
--- The settings page (tern/ui/shared/settings.luau), loaded on first use: Tern loads entry and every module it requires
--- under one budget, and most panes never open it. Until then what mount handed it waits in heldSettings.
+-- The settings page, loaded on first use (Tern loads entry and modules under one budget; most panes never open it);
+-- until then what mount handed it waits in heldSettings.
 local leaveSettings: (ui: PaneUI) -> ()
 
 local function settings(): any
@@ -206,8 +201,7 @@ local function settings(): any
 	return Settings
 end
 
--- Back from settings view to destination it came from: its selection and scroll as they were, focus on cog that opened
--- it (the view's own controls are gone, so focus would be left on nothing in the pane).
+-- Back from settings: selection and scroll as they were, focus on the cog that opened it.
 function leaveSettings(ui: PaneUI)
 	inSettings = false
 	Browser.restore(Browser.saved())
@@ -259,7 +253,7 @@ local function draw(root: any, _ui: PaneUI)
 			end,
 		} }, "gear")
 	end
-	-- three destinations, while project is listed (the settings view takes their place while it's open)
+	-- three destinations while the project is listed (the settings view replaces them while open)
 	local showSettings = inSettings and p ~= nil and p.listed == true
 	local sh = if p and model.issues and not showSettings then shared(p) else nil
 	if p and model.issues and not showSettings then

@@ -1,13 +1,10 @@
 --!strict
 -- The Project block's Needs you (main.luau draws it): this project's durable requests, oldest first, from the model's
--- needs (tern/host/dashboard.luau's needsPart: shellNeeds rows, targets, inbox's order and types, the host's word on
--- each answer). A live ask is its session's (its tab); a dependency wait the Queue's. Row: type (Blocked run, Proposal,
--- Question), age, decision, reason, where it sits, urgent flag. Search (decision, reason, context, title, id) and a
--- type filter narrow it; none found says so, with Reset. A press inspects (inspector.luau), decision first
--- (decide.luau), beside the list or, narrow, under Back. A sent decision's row leaves; selection moves to the next and
--- counts follow. Kept per project in this pane (Requests.saved): search, type, selection, inspector open. Sends issue
--- "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/` search (Esc clears, ↓ to rows);
--- ↑/↓ Home End move, ↵ inspector; Esc in it (or Back) returns to its row.
+-- needs (tern/host/dashboard.luau's needsPart). A live ask is its session's; a dependency wait the Queue's. Search and
+-- a type filter narrow it. A press inspects (inspector.luau), decision first (decide.luau). A sent decision's row
+-- leaves; selection moves on. Kept per project in this pane (Requests.saved): search, type, selection, inspector
+-- open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/` search (Esc
+-- clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
@@ -65,20 +62,20 @@ function Requests.count(c: any): number
 	return #live(c)
 end
 
--- The issue Needs you of dir inspects now, else nil.
+-- The issue the Needs you of dir inspects, else nil.
 function Requests.inspected(dir: string): string?
 	local u = uis[dir]
 	return if u and u.open then u.issue else nil
 end
 
--- Selects request id of dir with its inspector open (a go from the host: its row's issue, when its row is listed, is
--- the one inspected), search and type cleared so row isn't filtered out.
+-- Selects request id of dir with its inspector open (the go's: its row's issue, when listed, is the one inspected),
+-- search and type cleared so the row isn't filtered out.
 function Requests.go(dir: string, id: string, issue: string?)
 	local u = uiOf(dir)
 	u.q, u.type, u.sel, u.open, u.issue = "", "all", id, true, issue
 end
 
--- What last draw left for after view is in place: next request focused once a decision took its row.
+-- What the last draw left for after the view is in place: focus the next request once a decision took its row.
 local pending: string? = nil
 function Requests.after(ui: PaneUI)
 	local k = pending

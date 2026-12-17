@@ -1,29 +1,27 @@
 --!strict
--- The Project block's decisions: what a Needs you request asks of you, drawn atop the inspector's Issue tab whichever
--- list selected it, and the one deliberate operation that answers it, in a dialog over the block (Decide.dialog, drawn
--- by each collection). A plain comment is never one: only these release a hold. A need n: { row (towerView's
--- shellNeeds row: type, head, why), t (its target), work (host's word on its answer: { busy }, { sent } or { error }),
--- rev }. It draws:
--- - a blocked run (retry/budget limit, stuck agent, guarded files on its branch): what stopped it and why, Reply and
---   unblock… (a reply the next session reads; the issue returns to the stage it was held at), Review attempts;
--- - a timed-out question: its decision, the recommendation, Answer… (options with consequences, recommended marked,
---   Something else for a written answer: Answer and unblock);
--- - a proposal of restricted edits: the files, what the preview leaves out (Open stored proposal for a cut one), each
---   diff, then Approve… (the whole patch, its digest named) and Reject… (reason required);
--- - a row a session holds (stuck session, a run the loop couldn't settle): why, and the steps that clear it. No reply:
---   a live question is its session's, answered in its tab.
--- Each send names what it was typed on and the host refuses another: a reply the question's asks (bound when the draft
--- began), Approve and Reject the digest shown. A question or patch changing under an open dialog disables its send and
--- says so, draft kept: Use this draft for the new question rebinds; a changed patch closes Approve or Reject, saying
--- why. One answer at a time per request; a failure shows under it, draft kept. Drafts are this pane's, by request,
--- kept across a reload until answered (Decide.saved).
+-- The Project block's decisions: what a Needs you request asks of you, atop the inspector's Issue tab, and the one
+-- deliberate operation that answers it, in a dialog over the block (Decide.dialog). A plain comment never releases a
+-- hold; only these do. A need n: { row (towerView's shellNeeds row), t (its target), work ({ busy }, { sent } or
+-- { error }), rev }. It draws:
+-- - a blocked run (retry/budget limit, stuck agent, guarded files): why, Reply and unblock… (next session reads it;
+--   the issue returns to its held stage), Review attempts;
+-- - a timed-out question: decision, recommendation, Answer… (options with consequences, recommended marked, Something
+--   else for a written answer);
+-- - a proposal of restricted edits: files, what the preview omits (Open stored proposal), diffs, Approve… (whole
+--   patch, digest named), Reject… (reason required);
+-- - a row a session holds (stuck session, unsettled run): why, and the steps that clear it. No reply: its session
+--   answers a live question.
+-- A send names what it was typed on and the host refuses another: a reply the question's asks (bound at draft start),
+-- Approve and Reject the digest shown. A changed question or patch under an open dialog disables its send, draft kept
+-- (Use this draft for the new question rebinds); a changed patch closes Approve or Reject. One answer per request at a
+-- time; a failure shows under it, draft kept. Drafts survive a reload (Decide.saved).
 local kit = tern.kit
 
 local Decide = {}
 
 local drafts: { [string]: any } = {} -- by row id: { text, pick (an option's place; 0: Something else), asks, caret }
-local open: any = nil -- the dialog: { id, op (reply, answer, approve or reject), digest, back (the key focus goes back to) }
-local notes: { [string]: string } = {} -- by row id: why a dialog closed by itself, until the next press there
+local open: any = nil -- the dialog: { id, op (reply, answer, approve or reject), digest, back (focus returns there) }
+local notes: { [string]: string } = {} -- by row id: why a dialog closed itself, until the next press there
 local sending: { [string]: number } = {} -- by row id: the model rev a request went on, until a newer model says
 
 local function trim(s: string): string
@@ -53,7 +51,7 @@ function Decide.restore(t: any)
 	end
 end
 
--- After each model: what a newer model says replaces what was sent on older one, and answer that went drops its draft.
+-- After each model: a newer model's word replaces what was sent; an answer that went drops its draft.
 function Decide.settle(rev: number, work: any)
 	for id, at in table.clone(sending) do
 		if at ~= rev then
@@ -82,8 +80,7 @@ local function onWay(n: any): string?
 end
 Decide.onWay = onWay
 
--- What a need asks for: proposal, question (a structured one, answered from its options), reply (anything else a reply
--- answers: Reply and unblock) or none (a row a session holds).
+-- What a need asks for: proposal, question (answered from its options), reply (any other Reply and unblock) or none.
 local function kindOf(t: any): string
 	if type(t.proposal) == "table" then
 		return "proposal"
@@ -108,7 +105,6 @@ local function draftOf(n: any): any
 	return d
 end
 
--- Why what this draft would send can't go now, else nil.
 local function staleOf(n: any, d: any): string?
 	if type(n.t.asks) == "string" and d.asks ~= n.t.asks then
 		return "What it asks changed since you started this draft: read it again. Your draft is kept."
@@ -129,8 +125,8 @@ local function ask(ui: PaneUI, n: any, op: string, back: string, c: any)
 	ui.focus(c.dialogKey .. (if op == "reply" or op == "reject" then "/field" elseif op == "answer" then "/options" else "/actions/go"))
 end
 
--- The panel for need n at top of Issue tab, into parent. c: { render (ui), history (ui): History tab, dialogKey: where
--- collection draws dialog, send (ui, key, op, id, extra) }.
+-- The panel for need n atop the Issue tab. c: { render, history (ui): History tab, dialogKey, send (ui, key, op, id,
+-- extra) }.
 function Decide.panel(parent: any, n: any, c: any)
 	local t, it, id = n.t, n.row.item, n.row.id
 	local kind = kindOf(t)
@@ -257,9 +253,8 @@ function Decide.panel(parent: any, n: any, c: any)
 	end
 end
 
--- The open dialog, if its request is need(id) now, drawn into box (a collection's root, so it covers block). c: {
--- render (ui), send (ui, key, op, id, extra) }. A request no longer listed closes it; a patch that changed closes
--- Approve and Reject, saying so in panel.
+-- The open dialog, if its request is need(id) now, into box (a collection's root). c: { render, send }. A request no
+-- longer listed closes it; a changed patch closes Approve and Reject, saying so in the panel.
 function Decide.dialog(box: any, need: (string) -> any, c: any)
 	if not open then
 		return

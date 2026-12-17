@@ -1,11 +1,10 @@
 --!strict
--- The Project browser's View options (browser.luau): each option's values, a pane's preferences checked when a reload
--- hands them back, and the View dialog editing a draft of them, inside the block (a veil of its size, never over a
--- neighbouring pane): layout tiles (Tree, List, Board, Graph), Organization (Group by, Sort by, Closed issues; Group by
--- offers None only for List, each layout keeps its grouping), Issue rows (Density, Titles, Priority, Status; Board has
--- no Status: cards always say theirs), a live preview the caller draws from the draft, a note, Cancel and Apply. Graph
--- has only its note (graph.luau). It changes nothing: Cancel (Escape) drops the draft, Apply hands it to the caller,
--- which keeps it for this pane alone.
+-- The Project browser's View options (browser.luau): each option's values, a pane's preferences checked on reload, and
+-- the View dialog editing a draft of them inside the block (a veil of its size, never over a neighbouring pane): layout
+-- tiles, Organization (Group by offers None only for List, each layout keeps its grouping; Sort by, Closed issues),
+-- Issue rows (Board has no Status: cards always say theirs), a live preview the caller draws from the draft, a note,
+-- Cancel and Apply. Graph has only its note. It changes nothing: Cancel (Escape) drops the draft, Apply hands it to
+-- the caller, for this pane alone.
 local kit = tern.kit
 
 local View = {}
@@ -98,8 +97,8 @@ local function segment(parent: any, key: string, name: string, options: { any },
 	end
 end
 
--- Draws dialog for the draft d (View.clean's shape, edited in place) into parent. c: { preview (parent, draft): draws
--- preview rows, render (ui), apply (ui), cancel (ui) }. Returns dialog's node.
+-- Draws the dialog for draft d (View.clean's shape, edited in place) into parent. c: { preview (parent, draft), render
+-- (ui), apply (ui), cancel (ui) }. Returns the dialog node.
 function View.draw(parent: any, d: any, c: any): any
 	local function set(k: string, v: string)
 		return function(ui: PaneUI)
@@ -107,7 +106,7 @@ function View.draw(parent: any, d: any, c: any): any
 			c.render(ui)
 		end
 	end
-	-- inside block, not a top layer: a layer is sized and placed against window, so a narrow pane's dialog spilled
+	-- inside the block, not a top layer: a layer is placed against the window, so a narrow pane's dialog spilled
 	local veil = kit.el(parent, "veil", "div", { class = "rhp-veil" })
 	local box = kit.el(veil, "view", "div", { class = "rhp-dialog", role = "dialog", ["aria-modal"] = "true", ["aria-label"] = "View options",
 		keys = { escape = "cancel" }, on = {

@@ -1,13 +1,13 @@
 --!strict
--- The inspector's Runs, from issues.view.runs (src/tower/runs.js): beside Discuss, Run issue… or Run epic… on what may
--- start one (its dialog: scope and counts, outside blockers, the epic's workers, each role's model, the Publication
--- summary whose Edit returns here, choices kept), else Run on an active Run (Manual Run: state, workers, models, Pause
--- or Resume, Stop Run… with what a stop does); the Run's progress under the status line; ended Runs in History. Sends
--- data the host checks again (tern/host/project.luau): run-start "<dir>\n<id>\n<seq>\n<JSON>" and run-ctl
--- "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word (issues.runStart, runCtl) closes the dialog on
--- done, else keeps it with the reason. Run's dialog and Stop's confirmation stay bound to the Run id, revision, owner
--- and workers they opened on: replaced or changed, they act on nothing. A reload keeps the open dialog (R.saved) unless
--- its word is on its way. A dialog hidden behind an editor that no longer hands back returns once that editor is gone.
+-- The inspector's Runs, from issues.view.runs (src/tower/runs.js): beside Discuss, Run issue… or Run epic… on what
+-- may start one (dialog: scope, outside blockers, workers, models, Publication summary whose Edit returns here), else
+-- Run on an active Run (Manual Run: state, workers, models, Pause or Resume, Stop Run…); progress under the status
+-- line; ended Runs in History. Sends data the host rechecks (tern/host/project.luau): run-start
+-- "<dir>\n<id>\n<seq>\n<JSON>" and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word
+-- (issues.runStart, runCtl) closes the dialog on done, else keeps it with the reason. The dialog and Stop's
+-- confirmation stay bound to the Run id, revision, owner and workers they opened on: replaced or changed, they act on
+-- nothing. A reload keeps the open dialog (R.saved) unless its word is on its way; one behind an editor that no
+-- longer hands back returns once it's gone.
 local kit = tern.kit
 local json = require("json")
 local Publication = require("publication")

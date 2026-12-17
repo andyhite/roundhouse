@@ -1,21 +1,19 @@
 --!strict
--- An issue's labels, attachments and actions, drawn with tern.kit for the Project block's inspector
--- (tern/ui/project/inspector.luau). It reads and runs nothing: it draws the issues view's row and the host half's
--- detail (`roundhouse issue <id> --json`, bounded) and sends data the host half checks (the host's issueEvent):
--- - label "<dir>\n<id>\n<seq>\n<add|rm>\n<name>": a chip's remove control, or Add label's ↵/Add (the suggestion
---   highlighted with ↑/↓, else what's typed); a locked label (LOCKED) has no remove control and typing one is refused
---   with its reason; the field closes once the host half says that seq added it;
+-- An issue's labels, attachments and actions for the Project block's inspector. It reads and runs nothing: it draws
+-- the issues view's row and the host half's detail (`roundhouse issue <id> --json`, bounded) and sends data the host
+-- half checks (issueEvent):
+-- - label "<dir>\n<id>\n<seq>\n<add|rm>\n<name>": a chip's remove control, or Add label's ↵/Add (↑/↓ highlights a
+--   suggestion, else what's typed); a locked label (LOCKED) has no remove control and typing one is refused with its
+--   reason; the field closes once the host half says that seq added it;
 -- - labels "<dir>": the project's label names, asked for as Add label opens;
 -- - issue-act "<dir>\n<id>\n<act>[\n<arg>]": Show tab (while a session runs on it), Evidence (when it has a folder),
---   Open issue, and an attachment's row (arg: its id).
--- A closed issue's labels and controls are disabled, their tooltip saying why. Add label's draft lives here per issue,
--- so polling never touches what's typed.
+--   Open issue, an attachment's row (arg: its id).
+-- A closed issue's controls are disabled, tooltip saying why. Add label's draft is kept here per issue.
 local kit = tern.kit
 
 local Sheet = {}
 
--- The labels roundhouse sets itself (src/issues/issue.js's LOCKED_LABELS): no remove control, and typing
--- one is refused.
+-- Labels roundhouse sets itself (src/issues/issue.js LOCKED_LABELS): no remove control; typing one is refused.
 Sheet.LOCKED = {
 	acceptance = "acceptance marks an acceptance criterion of its parent: planning sets it",
 	source = "source marks a tracker ticket's mirror: the sync sets it",
@@ -34,8 +32,7 @@ local function text(s: any): string
 	return if type(s) == "string" or type(s) == "number" then tostring(s) else ""
 end
 
--- The labels Add label offers for what's typed: project's, not on issue yet and not locked, whose name holds the text
--- (any case); six at most.
+-- Labels Add label offers: the project's, not on the issue, not locked, whose name holds the text (any case); six max.
 local function suggest(names: { string }?, have: { [string]: boolean }, typed: string): { string }
 	local q, out = string.lower(trim(typed)), {}
 	for _, name in names or {} do
@@ -49,15 +46,15 @@ local function suggest(names: { string }?, have: { [string]: boolean }, typed: s
 	return out
 end
 
--- The send of issue's own events: "<dir>\n<id>\n<rest>".
+-- An issue's own events: "<dir>\n<id>\n<rest>".
 local function sender(s: any): (PaneUI, string, string, string) -> ()
 	return function(ui: PaneUI, key: string, ev: string, rest: string)
 		s.send(ui, key, ev, `{s.dir}\n{s.row.issue}\n{rest}`)
 	end
 end
 
--- The issue's labels into parent: a chip each (a remove control on all but a locked one), then Add label or its open
--- field and suggestions. s: inspector's, its detail read.
+-- The issue's labels into parent: a chip each (remove control unless locked), then Add label or its open field and
+-- suggestions. s: inspector's, its detail read.
 function Sheet.labels(parent: any, s: any)
 	local r, d = s.row, s.detail
 	local k = s.dir .. "\n" .. r.issue
@@ -66,7 +63,7 @@ function Sheet.labels(parent: any, s: any)
 	local was = sent[k] or {}
 	sent[k] = was
 	local send = sender(s)
-	-- what host half says of what was sent: added label's field closes
+	-- the host half's word on what was sent: an added label's field closes
 	if d.label and d.label.seq == was.label and d.label.state == "done" then
 		if was.labelOp == "add" then
 			adds[k] = nil
@@ -160,7 +157,7 @@ function Sheet.labels(parent: any, s: any)
 	end
 end
 
--- The issue's attachments into parent, in kata's order: a press downloads and opens one. Nothing without any.
+-- The issue's attachments into parent, in kata's order: a press downloads and opens one.
 function Sheet.files(parent: any, s: any)
 	local v = s.detail.data
 	local files = if type(v.attachments) == "table" then v.attachments else {}
@@ -186,8 +183,7 @@ function Sheet.files(parent: any, s: any)
 	end
 end
 
--- The issue's actions into parent: Show tab (while a session with a tab runs on it), Evidence (when it has a folder),
--- Open issue.
+-- The issue's actions into parent (see the header).
 function Sheet.foot(parent: any, s: any)
 	local send = sender(s)
 	local foot = kit.el(parent, "foot", "div", { class = "rhi-foot" })

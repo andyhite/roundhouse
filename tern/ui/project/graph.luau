@@ -1,18 +1,16 @@
 --!strict
 -- The Project browser's Graph layout (browser.luau draws it): one dependency level at a time from towerView's `graph`
--- (src/tower/graph.js: each level's cards with grid places, edges, concrete pairs). It moves nothing and decides no
--- relationship (places, direct vs indirect edges are the tower's); it draws and navigates.
--- Draws a bar (Back, breadcrumb, zoom, Inspect epic), the level, a legend. Wide: one native drawing (PaneUI.canvas) on
--- the tower's grid, a card per issue filled by what happens now (accent: session on or under it; warning: needs you;
--- muted: closed); External cards dashed; arrows prerequisite -> dependent, solid when the link joins the two cards,
--- dashed through a child. Search dims cards with no match in or under them.
+-- (src/tower/graph.js: cards with grid places, edges, concrete pairs). It moves nothing and decides no relationship
+-- (places, direct vs indirect edges are the tower's); it draws and navigates.
+-- Wide: one native drawing (PaneUI.canvas) on the tower's grid, a card per issue filled by what happens now (accent:
+-- session on/under it; warning: needs you; muted: closed); External cards dashed; arrows prerequisite -> dependent,
+-- solid when the link joins the two cards, dashed through a child. Search dims cards with no match in or under them.
 -- Cards and edges are hit regions: click inspects, double-click or Open drills into a parent, Go to shows an External
--- card where it lives, Link (links.luau, g.links). Keys: arrows move by place, ↵ inspects (choosing: picks), o opens a
--- parent, l links, d removes a dependency, Esc/⌫ ends choosing, else goes up a level, = / - / 0 zoom. Narrow (below
--- 600px): a stacked list, each card with Blocks and Blocked by lines (dashed: through a child; a press opens its
--- removal), no scope picker or pan.
--- The caller keeps (browser.luau's u) the levels drilled (u.gpath, ids from the top) and the zoom (u.zoom); a refresh
--- keeps both and leaves a level that no longer exists.
+-- card where it lives, Link (links.luau, g.links). Keys: arrows move by place, ↵ inspects (choosing: picks), o opens,
+-- l links, d removes a dependency, Esc/⌫ ends choosing else goes up, = / - / 0 zoom. Narrow (<600px): a stacked list,
+-- each card with Blocks and Blocked by lines (dashed: through a child; a press opens its removal), no picker or pan.
+-- The caller (browser.luau's u) keeps drilled levels (u.gpath, ids from the top) and zoom (u.zoom); a refresh keeps
+-- both and leaves a level that no longer exists.
 local kit = tern.kit
 
 local Graph = {}
@@ -20,8 +18,8 @@ local Graph = {}
 Graph.ZOOMS = { 50, 75, 100, 125, 150 }
 local CW, CH, PX, PY, PAD = 232, 100, 256, 148, 24 -- card size, column and row pitch, margin (CSS px at 100%)
 
--- Icons in 24 units, as status glyphs rows use (the canvas can't draw a host glyph), written in a small path language
--- (M, L, C, Z) and kept as polylines: they are drawn as strokes (stroke, below), cubics in six steps.
+-- Icons in 24 units, as the status glyphs rows use (the canvas can't draw a host glyph), in a small path language (M,
+-- L, C, Z), kept as polylines and drawn as strokes (stroke, below); cubics take six steps.
 local function n2(x: number): string
 	return string.format("%.2f", x)
 end
@@ -179,9 +177,8 @@ local function bezier(x0: number, y0: number, x1: number, y1: number, x2: number
 	end
 	return pts
 end
--- Paths: Tern's canvas reads a path's numbers in hundredths of a CSS px (on Tern 0.9.59 a path from 0,0 to 2400,2400
--- ends at 24,24; rects, text and transforms are in px, and a path's stroke width too), so a point is written as whole
--- hundredths. Few items, no transform per stroke: draw list caps its transforms.
+-- Paths: Tern's canvas reads path numbers in hundredths of a CSS px (Tern 0.9.59: 0,0 to 2400,2400 ends at 24,24;
+-- rects, text, transforms and stroke widths are px), so points are whole hundredths. Draw list caps transforms.
 local UNIT = 100
 local function pt(x: number, y: number): string
 	return `{math.round(x * UNIT)} {math.round(y * UNIT)}`
@@ -262,8 +259,7 @@ local function roundRect(x: number, y: number, w: number, h: number, r: number):
 	return pts
 end
 
--- What tower's level and rows say of each card: g = { view, P (browser's prep), state (row -> Inspector.state) }. ->
--- cards { key, at?, ref?, x, y, row?, ext, title, … } with px places, and the level's edges.
+-- Each card of tower's level with the rows' facts: { key, at?, ref?, row?, up?, ext, x, y (px), gx, gy }.
 local function cardsOf(level: any, g: any): { any }
 	local rows = g.view.rows
 	local out = {}
@@ -276,8 +272,7 @@ local function cardsOf(level: any, g: any): { any }
 	return out
 end
 
--- What happens under each parent place: busy (activities working there, by label, in order: { icon, label }), needs
--- (how many need you), any one of them closed? no: only open work counts.
+-- Under each parent place: busy (working activities, by label: { icon, label }), needs (how many need you); open work only.
 local function rollup(g: any): any
 	local rows, P = g.view.rows, g.P
 	local out: { [number]: any } = {}
@@ -319,9 +314,8 @@ local function litOf(g: any): { [number]: boolean }?
 	return lit
 end
 
--- A card's fill, ink and look: closed (the muted fill), attention (the warning fill), busy (the accent), plain. An
--- External card takes same fill as any card (the approved study fills active and waiting External cards); its dashed
--- outline is what marks it External.
+-- A card's fill, ink and look: closed (muted), attention (warning), busy (accent), plain. An External card fills like
+-- any card (the approved study); its dashed outline marks it.
 local function look(c: any, g: any, roll: any): any
 	local r = c.row
 	if not r then
@@ -339,14 +333,14 @@ local function look(c: any, g: any, roll: any): any
 	return { fill = "--bg-3", ink = "--t1", sub = "--t2", kind = "plain" }
 end
 
--- One card's drawing items (its hit regions included) at its place. linkable: Link in its foot (the selected card,
--- while no link is being made), a hit region "l\t<key>".
+-- One card's drawing items (hit regions included). linkable: Link in its foot (the selected card, while no link is
+-- being made), hit region "l\t<key>".
 local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [number]: boolean }?, selected: boolean, linkable: boolean?)
 	local x, y = c.x, c.y
 	local r = c.row
 	local L = look(c, g, roll)
 	local dim = lit ~= nil and c.at ~= nil and not lit[c.at]
-	-- solid: on accent or warning fill (white ink); pill and chip below are drawn only there
+	-- solid: on accent or warning fill (white ink); pill and chip are drawn only there
 	local solid = L.kind == "busy" or L.kind == "needs"
 	if dim then
 		L = { fill = "--fill-1", ink = "--t4", sub = "--t4", kind = L.kind }
@@ -397,7 +391,6 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	if flag then
 		icon(items, "flag", x + CW - 24, y + 10, 13, L.ink)
 	end
-	-- status line: a parent's work under it, else issue's own state
 	local sx = left
 	local function seg(name: string?, label: string, ink: string, chip: boolean?)
 		local lw = textW(label, 12)
@@ -416,7 +409,7 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	elseif parent and not r.closed then
 		local roll1 = roll[c.at]
 		local said = false
-		-- its needs-you chip always shows: activities after first give way to it when line is full
+		-- the needs-you chip always shows: activities after the first give way to it when the line is full
 		local chip = if roll1 and roll1.needs > 0 then `{roll1.needs} needs you` else nil
 		local room = CW - 24 - (if chip then textW(chip, 12) + 10 else 0)
 		for n, b in (if roll1 then roll1.busy else {}) do
@@ -472,7 +465,7 @@ local function curve(a: any, b: any, ao: number, bo: number): { { number } }
 		local dy = (y3 - y0) / 2
 		return bezier(x0, y0, x0, y0 + dy, x3, y3 - dy, x3, y3, 20)
 	end
-	-- back or sideways (a cycle projection made): out of a's right side, into b's right side
+	-- back or sideways (a cycle projection): out of a's right side, into b's right side
 	local x0, y0 = a.x + CW, a.y + CH / 2 + ao / 4
 	local x3, y3 = b.x + CW + 3, b.y + CH / 2 + bo / 4
 	return bezier(x0, y0, x0 + 60, y0, x3 + 60, y3, x3, y3, 20)
@@ -497,7 +490,7 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 	local roll = rollup(g)
 	local lit = litOf(g)
 	local edges = {}
-	-- spread each card's ends along its edge by other end's place, so arrows into one card don't meet
+	-- spread each card's ends along its edge by the other end's place, so arrows into one card don't meet
 	local outs, ins = {}, {}
 	local function keyOf(k: any): string
 		return if type(k) == "number" then g.view.rows[k].issue else k
@@ -525,7 +518,6 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 		return -span / 2 + span * (i - 1) / (#sorted - 1)
 	end
 	local inner: { any } = {}
-	-- edge's hit region: small squares along its curve, under cards (a card wins where they meet)
 	local function hits(pts: { { number } }, name: string)
 		for i = 2, #pts - 1 do
 			table.insert(inner, { "rect", pts[i][1] - 7, pts[i][2] - 7, 14, 14, hit = name })
@@ -534,7 +526,7 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 	for _, x in edges do
 		local ao, bo = offset(outs[x.a.key], x.b), offset(ins[x.b.key], x.a)
 		local ink = "--t3"
-		local name = `e\t{x.a.key}\t{x.b.key}\t` -- + d (the solid curve) or i (the dashed one): each opens its own pairs
+		local name = `e\t{x.a.key}\t{x.b.key}\t` -- + d (solid curve) or i (dashed): each opens its own pairs
 		if x.e.direct then
 			local pts = curve(x.a, x.b, ao - (if x.e.indirect then 4 else 0), bo - (if x.e.indirect then 4 else 0))
 			stroke(inner, pts, 1.5, ink)
@@ -623,9 +615,8 @@ function Graph.pathTo(view: any, id: string, rowsByIssue: { [string]: number }):
 	return out
 end
 
--- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, from, to
--- (the edge's cards' keys), curve }: one per arrow wide drawing has, so edge both direct and indirect lists both, each
--- opening only its own pairs.
+-- A narrow card's relations: Blocks (out) and Blocked by (in), each { dir, title, direct, from, to (edge card keys),
+-- curve }: one per wide arrow, so an edge both direct and indirect lists both, each opening its own pairs.
 function Graph.relations(level: any, g: any, key: string): { any }
 	local out = {}
 	local function name(k: any): string
@@ -672,9 +663,8 @@ local function about(c: any, g: any, level: any): string
 	return table.concat(parts, " · ")
 end
 
--- Draws level into main. g: { view, P, u (this project's browser state), project (its name), state (row -> status),
--- about (place -> a row's accessible name), rowsByIssue, select (ui, key, id, open): one selection, inspected when
--- open, render (ui), keyOf and issueAt (the browser's: where each issue is drawn), nav (the issues in order) }.
+-- Draws level into main. g: { view, P, u (browser state), project, state, about (place -> accessible name),
+-- rowsByIssue, select (ui, key, id, open): one selection, inspected when open, render (ui), keyOf, issueAt, nav }.
 function Graph.draw(main: any, g: any)
 	local u = g.u
 	u.zoom = if table.find(Graph.ZOOMS, u.zoom) then u.zoom else 100
@@ -723,7 +713,6 @@ function Graph.draw(main: any, g: any)
 		g.render(ui)
 	end
 
-	-- bar: Back, where this level is, zoom, Inspect epic
 	local bar = kit.el(main, "gbar", "div", { class = "rhg-bar" })
 	if #path > 0 then
 		kit.button(bar, "back", { class = "rhd-button rhg-back", ["aria-label"] = "Back a level", on = {
@@ -851,7 +840,6 @@ function Graph.draw(main: any, g: any)
 			act(ui, ev.value, g.issueAt[ev.target])
 		end,
 	} })
-	-- wide: drawing on a stage grid sizes (a spacer per column and the row, scaled by zoom)
 	local wide = kit.el(box, "wide", "div", { class = "rhg-wide" })
 	local stage = kit.el(wide, "stage", "div", { class = "rhg-stage", ["data-zoom"] = tostring(u.zoom) })
 	local cols = kit.el(stage, "cols", "div", { class = "rhg-cols", ["aria-hidden"] = "true" })
@@ -879,7 +867,7 @@ function Graph.draw(main: any, g: any)
 				end
 			end,
 		} })
-	-- narrow: same cards stacked, each with what it blocks and what blocks it (each a press: remove that dependency)
+	-- narrow: same cards stacked, each with what it blocks and what blocks it (a press removes that dependency)
 	local list = kit.el(box, "narrow", "div", { class = "rhg-narrow", role = "listbox", ["aria-label"] = label })
 	for _, c in cards do
 		local r = c.row
@@ -929,7 +917,6 @@ function Graph.draw(main: any, g: any)
 			kit.el(rel, "t", "span", { text = `{x.dir} {x.title}{if x.direct then "" else " (through a child)"}` })
 		end
 	end
-	-- legend, under the drawing
 	local legend = kit.el(main, "glegend", "div", { class = "rhg-legend", ["aria-hidden"] = "true" })
 	local d = kit.el(legend, "direct", "span", { class = "rhg-key" })
 	kit.el(d, "mark", "i", { class = "rhg-mark" })
@@ -938,16 +925,15 @@ function Graph.draw(main: any, g: any)
 	kit.el(ind, "mark", "i", { class = "rhg-mark" })
 	kit.el(ind, "t", "span", { text = "Indirect" })
 	kit.el(legend, "hint", "span", { class = "rhg-hint", text = "Prerequisite → dependent · Double-click a parent to open" })
-	-- links shell cut with rows past its limit (shellIssuesOf): said, never drawn or offered as made-up pairs
+	-- links the shell cut with rows past its limit (shellIssuesOf): said, never drawn or offered as made-up pairs
 	if (level.more or 0) > 0 then
 		kit.el(main, "gmore", "p", { class = "rhq-text", role = "status",
 			text = `{level.more} more dependenc{if level.more == 1 then "y here involves" else "ies here involve"} issues past this project's listing limit: not all are drawn or listed.` })
 	end
 end
 
--- A card's text as narrow list and link dialogs draw it, into item: External and where (an outside card), the title (a
--- parent's layers mark and closed/total), then a parent's work under it or issue's own state and time. c: { key, at?,
--- row?, up?, ext } (cardsOf's or Graph.cardOf's), roll: rollup's.
+-- A card's text as the narrow list and link dialogs draw it: External and where, the title (a parent's layers mark and
+-- closed/total), then its work or the issue's own state and time. c: { key, at?, row?, up?, ext }, roll: rollup's.
 function Graph.cardBody(item: any, c: any, g: any, roll: any)
 	local r = c.row
 	if c.ext then

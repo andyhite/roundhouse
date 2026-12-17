@@ -1,16 +1,15 @@
 --!strict
 -- The Project block's Discuss: an issue's context and your question, sent to one of the project's interactive omp
 -- conversations (its Dojo) only on Send. The inspector's head draws the button (Discuss.button); main.luau the dialog
--- (Discuss.dialog) from the model's `dojo`: { agents (towerView's dojo conversations, { pane, cwd, state }), send (the
--- host's word on the last Send: { seq, issue, pane, state = "busy" | "sent" | "failed", error }) }. The dialog: the
--- exact destination (one conversation, preselected; several, a choice you make; none, Open Dojo), qualified reference,
--- title, status, the context sent (what to read with kata, not the thread) and your question.
--- Send needs a question, a chosen conversation still listed and idle, nothing on its way; one Send at a time. Sent
--- closes the dialog and drops the draft; a refusal or failure keeps both, reason under them. Copy reference works
--- without a conversation. Opening, choosing, Cancel (Escape) send nothing; one while a Send waits for Tern's window
--- withdraws it. Drafts are this pane's, by project and issue, kept across a reload (Discuss.saved). Sends:
--- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send; discuss-cancel "<dir>\n<id>\n<seq>": withdraw that Send;
--- - copy-ref "<dir>\n<id>": Copy reference; dojo "<dir>": Open Dojo.
+-- (Discuss.dialog) from the model's `dojo`: { agents ({ pane, cwd, state } each), send (the host's word on the last
+-- Send: { seq, issue, pane, state = "busy" | "sent" | "failed", error }) }. The dialog shows the exact destination (one
+-- conversation, preselected; several, your choice; none, Open Dojo), the context sent (what to read with kata, not the
+-- thread) and your question. Send needs a question and a chosen conversation still listed and idle; one at a time.
+-- Sent closes the dialog and drops the draft; a refusal or failure keeps both, reason under them. Opening, choosing,
+-- Cancel (Escape) send nothing; Cancel while a Send waits for Tern's window withdraws it. Drafts survive a reload
+-- (Discuss.saved). Sends:
+-- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send; discuss-cancel "<dir>\n<id>\n<seq>": withdraw it;
+-- - copy-ref "<dir>\n<id>": Copy reference (needs no conversation); dojo "<dir>": Open Dojo.
 local kit = tern.kit
 
 local Discuss = {}
@@ -49,8 +48,8 @@ function Discuss.restore(t: any)
 	end
 end
 
--- After each model: host half's word on a Send replaces what this pane waits for; a newer model with no word on it (the
--- host refused it before it ran) ends wait, draft kept.
+-- After each model: the host's word on a Send replaces what this pane waits for; a newer model without one (refused)
+-- ends the wait, draft kept.
 function Discuss.settle(rev: number, dojo: any)
 	local send = if type(dojo) == "table" and type(dojo.send) == "table" then dojo.send else nil
 	for k, w in table.clone(sending) do
@@ -89,8 +88,8 @@ function Discuss.button(parent: any, s: any)
 	} }, "message", "Discuss")
 end
 
--- The open dialog over block, into box. c: { dir (the project block shows), project (its name), dojo (the model's),
--- rev, render (ui), send (ui, key, ev, value) }. A dialog for another project than block shows now closes.
+-- The open dialog over the block, into box. c: { dir (project shown), project, dojo, rev, render, send }. A dialog
+-- for another project closes.
 function Discuss.dialog(box: any, c: any)
 	if not open then
 		return
@@ -115,8 +114,8 @@ function Discuss.dialog(box: any, c: any)
 		c.render(ui)
 		ui.focus(o.back)
 	end
-	-- conversation it goes to: one chosen while it's still listed, else only one listed when none was chosen; a chosen one
-	-- that's gone is never swapped for another without a new choice
+	-- Destination: the chosen conversation while listed, else the only one listed if none was chosen; a gone one is
+	-- never swapped for another without a new choice
 	local to = if #agents == 1 and not d.pane then agents[1] else nil
 	for _, a in agents do
 		if d.pane == a.pane then
