@@ -1175,16 +1175,37 @@ test("the first claim keeps the issue's publication plan, and a plan already kep
 	expect(await run({}, kept)).toEqual(kept);
 }, 60_000);
 
-test("an issue whose publication can't be planned (epic integration) gives its claim back and is held for you: no session, no plan, nothing published", async () => {
+test("an issue whose publication can't be planned (an unsupported integration) is held for you before any claim: no claim, no session, no plan, nothing published", async () => {
 	const fx = await fixture();
-	setKata(fx, (s) => { s.issues.g1.metadata["publication.integration"] = "epic"; });
+	setKata(fx, (s) => { s.issues.g1.metadata["publication.integration"] = "individual"; });
 	const loop = startLoop(fx);
 	await waitFor(fx, "g1 held", () => fx.issue().metadata["work.status"] === "blocked");
 	expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.attention": "needs-human" } });
-	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration "epic" isn\'t supported yet') && l.includes("g1's publication.integration"))).toBe(true);
+	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration must be "issue" or "epic", got "individual"') && l.includes("g1's publication.integration"))).toBe(true);
+	expect(fx.lines("kata.log").some((l) => /^claim g1\b/.test(l))).toBe(false);
 	expect(loop.out).toContain("its publication can't be planned: needs you");
 	expect([existsSync(fx.f("omp-g1.started")), existsSync(join(fx.repo, ".git/roundhouse/plans/g1.json")), fx.count("tern.log", /^tern new /)]).toEqual([false, false, 0]);
 	loop.stop();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);
+
+test("an issue under an epic is planned into the epic before any claim: the epic itself is never claimed, its branch is made at main, and the issue's worktree and session start on that branch", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => {
+		s.issues.e1 = { ...s.issues.g1, short_id: "e1", title: "Epic", created_at: "2025-12-31T00:00:00Z", metadata: { ...s.issues.g1.metadata, "publication.integration": "epic" } };
+		s.issues.g1.parent = "e1";
+	});
+	const loop = startLoop(fx, ["--slots", "2"]);
+	await waitFor(fx, "g1 launched", () => existsSync(fx.f("omp-g1.started")));
+	const plans = join(fx.repo, ".git/roundhouse/plans"), main = (await gitIn(fx, "rev-parse", "main"));
+	expect(JSON.parse(readFileSync(join(plans, "e1.json"), "utf8"))).toMatchObject({ integration: "epic", root: true, branch: "epic/e1", epicBase: main, created: true });
+	expect(JSON.parse(readFileSync(join(plans, "g1.json"), "utf8"))).toMatchObject({ integration: "epic", epic: "e1", base: "epic/e1" });
+	expect(await gitIn(fx, "rev-parse", "epic/e1")).toBe(main);
+	expect(fx.lines("tern.log").some((l) => l.includes("ROUNDHOUSE_TARGET=epic/e1"))).toBe(true);
+	await fx.rounds("admit", 2); // a free slot, and e1 is still never picked
+	expect([fx.lines("kata.log").some((l) => /^claim e1\b/.test(l)), existsSync(fx.f("omp-e1.started"))]).toEqual([false, false]);
+	loop.stop();
+	fx.release("g1");
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 }, 60_000);
 

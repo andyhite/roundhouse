@@ -102,6 +102,7 @@ import { makeLandingCheck, makeLandings } from "./landings.js";
 import { makeMainCheck, makeChecks } from "./main-check.js";
 import { nextRun } from "./next.js";
 import { makePulls } from "../publish/pulls.js";
+import { makeEpics } from "./epics.js";
 import { makeSourcePass } from "../issues/sources.js";
 import { makeTasks } from "./tasks.js";
 import { fileLock } from "../runtime/file-lock.js";
@@ -523,6 +524,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
 	});
+	// Epics: each epic root's branch is published once, after its issues (src/loop/epics.js); made as a session's worktree.
+	const makeTree = async (wt, branch) => { await add(wt, branch); await linkShared(wt, true); await must(["git", "switch", "-q", branch], { cwd: wt }); };
+	const { checkEpics, publishing: publishingEpic } = makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo, escalate, showIssue, makeTree, submittedHead, followPulls, landings, checkLandings,
+		say, clock, green, yellow, red, bold, dim, finishIfDone, draining: isDraining, gone });
 	// --stop --now stops intake before its next issue as a drain does: the one being written still gets its intake.done.
 	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: () => draining || Boolean(detachAsked), gone });
 	// A new source mirror (a tracker ticket now yours) is announced once, by whichever sees it first: the loop's own sync
@@ -611,7 +616,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	repeat(() => started && saveBoard(), ms(1000)); // state no say() announced (an alert set after it was said)
 
 	function finishIfDone() {
-		if (draining && !initializing && !admitting && !running.size && !mainChecking() && !finalizing() && !landingNow() && !followingPulls() && !tasks?.running()) finish();
+		if (draining && !initializing && !admitting && !running.size && !mainChecking() && !finalizing() && !landingNow() && !followingPulls() && !publishingEpic() && !tasks?.running()) finish();
 	}
 	function finish() {
 		const counts = {};
@@ -635,6 +640,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			const main = checkMain();
 			void checkLandings();
 			void followPulls();
+			void checkEpics();
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 			if (config.publish === "merge-request") await main; // CI is a quick read, not a build: admission below sees a red main

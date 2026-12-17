@@ -673,7 +673,7 @@ describe("pull requests", () => {
 	const open = (over = {}) => ({ state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", reviewRequests: [], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }], mergeCommit: null, ...over });
 	// g1's branch, one commit past main, that roundhouse merge submitted as pull request #7 (its record), g1 at work.status
 	// `status`; `children` are acceptance entries under it. gh answers gh.view (a test changes it) and logs each call.
-	const submitted = async (fx, status, { children = [], view = open(), autoMerge } = {}) => {
+	const submitted = async (fx, status, { children = [], view = open(), autoMerge, epic } = {}) => {
 		await gitIn(fx, "checkout", "-q", "-b", "roundhouse/g1");
 		writeFileSync(join(fx.repo, "work.txt"), "work\n");
 		await gitIn(fx, "commit", "-qam", "work");
@@ -681,7 +681,7 @@ describe("pull requests", () => {
 		await gitIn(fx, "checkout", "-q", "main");
 		fx.r.remote("origin", "https://github.com/o/r.git");
 		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
-		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha }, ...(autoMerge === undefined ? {} : { autoMerge }) }));
+		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha }, ...(autoMerge === undefined ? {} : { autoMerge }), ...(epic ? { epic } : {}) }));
 		setKata(fx, (s) => {
 			Object.assign(s.issues.g1, { labels: [], metadata: { "intake.done": "done", "work.branch": "roundhouse/g1", "work.status": status } });
 			for (const id of children) s.issues[id] = { short_id: id, title: `Entry ${id}`, status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
@@ -886,6 +886,20 @@ describe("pull requests", () => {
 		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "closed" });
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
 	}, 60_000);
+
+	test("an epic's request that conflicts or fails its checks is held for you, never sent to a generator: nobody builds an epic", async () => {
+		for (const view of [open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }), open({ statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }] })]) {
+			const fx = await fixture({ limits: { rounds: 1 } });
+			const { sha } = await submitted(fx, "approved", { view, epic: "g1" });
+			const loop = startLoop(fx);
+			await waitFor(fx, "the hold", () => fx.issue().metadata["work.status"] === "blocked" && fx.issue().metadata["work.attention"] === "needs-human");
+			expect(fx.issue().comments.at(-1).body).toStartWith(`roundhouse: pull request #7 (${URL}) for epic g1 can't merge: `);
+			expect(fx.issue().metadata["work.status_before"]).toBe("ready");
+			loop.stop();
+			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+			expect([record(fx, sha).push, countersOf(fx).rounds?.g1, fx.count("tern.log", /^tern new /)]).toEqual(["returned", undefined, 0]);
+		}
+	}, 120_000);
 
 	test("an issue for review whose branch head was submitted goes to approved with no evaluator, and --dry-run says why", async () => {
 		const fx = await fixture();

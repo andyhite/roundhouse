@@ -1045,13 +1045,13 @@ decision('publish "merge-request": a rejected push opens nothing, and auto-merge
 	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; main untouched. roundhouse doctor checks gh's setup.\n"]);
 });
 
-decision("main's .roundhouse.json with a retired publish value, publishMethod, epic integration or merge-request without push is refused before anything is pushed, recorded or planned", async () => {
+decision("main's .roundhouse.json with a retired publish value, publishMethod, an unknown integration or merge-request without push is refused before anything is pushed, recorded or planned", async () => {
 	for (const [config, why] of [
 		[{ publish: "pr", autoMerge: undefined }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)'],
 		[{ publish: "local" }, 'publish "local" is no longer a value: use "merge"'],
 		[{ publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it)"],
 		[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],
-		[{ integration: "epic" }, 'integration "epic" isn\'t supported yet: use "issue" (each issue lands by itself)'],
+		[{ integration: "individual" }, 'integration must be "issue" or "epic", got "individual"'],
 		[{ autoMerge: "yes" }, 'autoMerge must be true or false, got "yes"'],
 		[{ push: false }, 'publish "merge-request" pushes the branch: it needs push true'],
 	]) {
@@ -1099,9 +1099,9 @@ decision("an issue's own choice wins over the project's default, and its kept pl
 
 decision("a plan that can't be made is refused before anything is pushed: an unsupported issue choice, choices kata can't read, or kata unreadable", async () => {
 	const { w, g, kata } = prWorld({ publish: "merge" });
-	kata.meta = { "publication.integration": "epic" };
+	kata.meta = { "publication.integration": "individual" };
 	const epic = await w.publish(mergeOf(w));
-	expect([epic.code, epic.stdout]).toEqual([1, 'Stopping: ab12\'s publication plan: integration "epic" isn\'t supported yet: use "issue" (each issue lands by itself) (with ab12\'s publication.integration); main untouched.\n']);
+	expect([epic.code, epic.stdout]).toEqual([1, 'Stopping: ab12\'s publication plan: integration must be "issue" or "epic", got "individual" (with ab12\'s publication.integration); main untouched.\n']);
 	expect([w.checks, w.pushes, g.calls, w.refs.get("main") === w.sha, existsSync(join(w.common, "roundhouse/plans"))]).toEqual([[], [], [], false, false]);
 
 	kata.meta = {};

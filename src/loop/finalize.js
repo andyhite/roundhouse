@@ -90,8 +90,10 @@ export async function finalize(ctx, rec) {
 	});
 	const after = rec.after;
 
-	// Approved work belongs on main, but the evaluator merges it. A closed issue whose branch isn't
-	// an ancestor of main goes back to the evaluator (a technical problem, not the human's).
+	// Approved work belongs on its target (main, or for an epic's issue its epic's branch: rec.target), but the evaluator
+	// merges it. A closed issue whose branch isn't an ancestor of the target goes back to the evaluator (a technical
+	// problem, not the human's).
+	const target = rec.target ?? "main";
 	await once("land", async () => {
 		if (after.status !== "closed") return;
 		// Closed work that can't be proven in main goes back to the evaluator, never silently accepted.
@@ -104,7 +106,7 @@ export async function finalize(ctx, rec) {
 		};
 		if (after.branch && !validBranch(after.branch)) return reopen(`the issue was closed with work.branch "${after.branch}", which isn't a usable branch name (main or not a plain git branch name), so nothing shows its work reached main. Evaluator: find the real branch, set work.branch to it, revalidate, and merge with roundhouse merge <branch> --verified <sha>.`, `work.branch "${after.branch}" isn't a usable branch: reopened for the evaluator`);
 		if (!after.branch) { // nothing to merge: fine only if the worktree holds nothing main lacks
-			const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
+			const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", target], { cwd: rec.wt });
 			if (head.code === 0) return void (rec.reachable = true);
 			if (head.code !== 1) throw new Error(`git merge-base: ${head.err || head.code}`);
 			return reopen(`the issue was closed with no work.branch, and its worktree has commits main lacks. Evaluator: find them in ${rec.wt}, revalidate, and merge with roundhouse merge <branch> --verified <sha>.`, "closed without a branch and its commits aren't in main: reopened for the evaluator");
@@ -112,10 +114,10 @@ export async function finalize(ctx, rec) {
 		const ref = await ctx.run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${after.branch}`]);
 		if (ref.code === 1) return reopen(`the issue was closed but ${after.branch} doesn't exist locally, so it can't be shown to be in main. Evaluator: revalidate, recover or recreate the branch, then merge with roundhouse merge <branch> --verified <sha>.`, `no local ${after.branch}: reopened for the evaluator to revalidate; worktree kept`);
 		if (ref.code) throw new Error(`git rev-parse: ${ref.err || ref.code}`);
-		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", ref.out, "main"]); // the sha: a bare heads/foo would resolve to refs/heads/foo first
-		if (anc.code === 0) { rec.landed = rec.reachable = true; return void rec.notes.push(`${after.branch} is in main`); }
+		const anc = await ctx.run(["git", "merge-base", "--is-ancestor", ref.out, target]); // the sha: a bare heads/foo would resolve to refs/heads/foo first
+		if (anc.code === 0) { rec.landed = rec.reachable = true; return void rec.notes.push(`${after.branch} is in ${target}`); }
 		if (anc.code !== 1) throw new Error(`git merge-base: ${anc.err || anc.code}`);
-		await reopen(`${after.branch} was closed but isn't in main. Evaluator: revalidate it, then merge it with roundhouse merge ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in main: reopened for the evaluator to revalidate and merge`);
+		await reopen(`${after.branch} was closed but isn't in ${target}. Evaluator: revalidate it, then merge it with roundhouse merge ${after.branch} --verified ${ref.out} before closing.`, `${after.branch} isn't in ${target}: reopened for the evaluator to revalidate and merge`);
 	});
 
 	await once("counted", () => {
@@ -144,8 +146,8 @@ export async function finalize(ctx, rec) {
 		if (rec.stashed) return void rec.notes.push(`kept ${rec.wt} and its branch: the stash "${rec.stashed.label}" needs your decision`);
 		if (after.status !== "closed" || !rec.reachable) return; // open: the next session reuses it
 		// The branch may not be what's checked out: the worktree's own HEAD must be in main too.
-		const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", "main"], { cwd: rec.wt });
-		if (head.code !== 0) return void rec.notes.push(`kept ${rec.wt}: its HEAD ${head.code === 1 ? "has commits main lacks" : "couldn't be checked"}`);
+		const head = await ctx.run(["git", "merge-base", "--is-ancestor", "HEAD", target], { cwd: rec.wt });
+		if (head.code !== 0) return void rec.notes.push(`kept ${rec.wt}: its HEAD ${head.code === 1 ? `has commits ${target} lacks` : "couldn't be checked"}`);
 		// What its handoffs cite of .evidence/ becomes the issue's attachments first (src/loop/evidence.js): a failed upload keeps the worktree.
 		const unkept = await ctx.keepEvidence?.(rec.id, rec.wt, after.meta.handoff);
 		if (unkept) return void rec.notes.push(`kept ${rec.wt}: ${unkept}`);

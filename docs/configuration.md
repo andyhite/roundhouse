@@ -20,7 +20,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `clone` | ✓ | `true` | `true`: each new worktree (and the loop's `.main-check`) is made by `omp worktree add` as a copy-on-write clone of the main checkout, so ignored files such as `node_modules` and build folders come along. `false`: plain checkouts, with no ignored files carried. [Details](#clone). |
 | `lock` | no | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. A value with no path separator is a command on `PATH`; name a file in the repo by its path (`./scripts/lock`, `scripts/lock`). |
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
-| `integration` | no | `"issue"` | What a piece of work integrates as. Only `"issue"`; `"epic"` is refused as "not supported yet". The project's default; an [issue's choice](#publish) overrides it. |
+| `integration` | no | `"issue"` | What a piece of work integrates as: `"issue"` (each issue lands by itself) or `"epic"` (an issue with children is an [epic](#epics): its issues integrate into its branch, which publishes once). The project's default; an [issue's choice](#publish) overrides it. |
 | `publish` | no | `"merge"` | How `roundhouse merge` publishes: `"merge"` (the default) runs the full check and fast-forwards `main`, then pushes; `"merge-request"` opens a pull request and leaves `main` to CI. `"local"` and `"pr"` are retired and refused, as is the `publishMethod` key. [Details](#publish). |
 | `autoMerge` | no | `false` | Whether a `"merge-request"` merges itself once approved and green. `false`: Roundhouse never asks GitHub to merge; the request waits for a person to approve and merge it. [Details](#publish). |
 | `holdWhenLocked` | ✓ | `false` | `true` holds new sessions while the screen is locked (macOS and Linux), for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
@@ -79,9 +79,25 @@ The issue is then `approved`, in no slot, while the loop follows the pull reques
 
 With `"merge-request"` the loop also keeps local `main` fast-forwarded to the remote's `main` each round and before it makes a worktree, and its main check reads the CI status of the remote `main` head with `gh` instead of running the check ([Main follows the remote](loop.md#main-follows-the-remote-publish-merge-request)).
 
-**Issue choices.** Kata metadata on an issue or an ancestor (nearest wins) overrides the project's defaults: `publication.integration`, `publication.publish`, `publication.autoMerge` (`true` or `false`), as in `kata meta set <id> publication.publish merge-request`.
+**Issue choices.** Kata metadata on an issue or an ancestor (nearest wins) overrides the project's defaults: `publication.integration`, `publication.publish`, `publication.autoMerge` (`true` or `false`), and on an epic `publication.branch`, as in `kata meta set <id> publication.publish merge-request`.
 
-**Plans.** The choices are resolved once, right after the issue's first claim, and kept in `.git/roundhouse/plans/<id>.json` ([Files](files.md)). `roundhouse merge` publishes by that plan (making it from `main`'s committed config when missing), so changing defaults or choices later never redirects work already started. A plan that can't be made (such as `"epic"` integration) gives the claim back and holds the issue for a person (`blocked`, needs you); `roundhouse merge` refuses it and leaves `main` untouched. A human `roundhouse merge` reads kata to find the issue owning the branch, and is refused when kata is unreadable. A worktree task uses the project's defaults.
+**Plans.** The choices are resolved once, before the issue's first claim, and kept in `.git/roundhouse/plans/<id>.json` ([Files](files.md)). `roundhouse merge` publishes by that plan (making it from `main`'s committed config when missing), so changing defaults or choices later never redirects work already started. A plan that can't be made (an unknown value, a choice that conflicts with its epic's) holds the issue for a person before it is claimed (`blocked`, needs you); `roundhouse merge` refuses it and leaves `main` untouched. A human `roundhouse merge` reads kata to find the issue owning the branch, and is refused when kata is unreadable. A worktree task uses the project's defaults.
+
+#### Epics
+
+With integration `"epic"` (the project's default, or `publication.integration epic` on an issue), an issue with children (acceptance entries aside) is an epic. Its descendants integrate into the epic's branch and reach `main` only with the epic, once. The outermost such ancestor wins: an epic inside another is a group of the outer one's work.
+
+| integration | publish | Effect |
+| --- | --- | --- |
+| `issue` | `merge` | Each verified issue lands on `main` by itself. |
+| `issue` | `merge-request` | One merge request per issue. |
+| `epic` | `merge` | Each issue is checked and integrated into the epic's branch; once every issue is closed, the assembled epic is checked and `main` fast-forwards to it. |
+| `epic` | `merge-request` | The same integration; then one merge request from the epic's branch into `main` (auto-merge only with `autoMerge` true). |
+
+- **Branch.** `publication.branch` on the epic, else `epic/<id>`, made at `main`'s tip when the epic or its first issue is planned, and kept in the epic's plan with the rest of its publication. A branch of that name roundhouse didn't make is someone else's: the plan is refused and the branch never touched. Roundhouse never force-pushes, resets or deletes a branch it didn't make.
+- **No bypass.** An issue under an epic may not choose otherwise (`publication.integration issue`, another `publish`, `autoMerge` or `branch`): its plan is refused before it is claimed. An inner epic that already started a branch of its own can't be taken over by an outer one.
+- **Integration.** Each issue's worktree starts on the epic's branch, and its session is told that target (`ROUNDHOUSE_TARGET`). Its `roundhouse merge` checks it, rebased onto the branch's current tip when a sibling landed meanwhile, and fast-forwards only the epic's branch: `main` is untouched and nothing is pushed. The record says `integrated`, with `main`'s ref at that moment.
+- **Publication.** The epic itself is never built. Each round the loop reads its descendants live: an issue added since it started holds it back. Once every one is closed it publishes the branch with `roundhouse merge` (the epic `approved` meanwhile), which reads the membership again under its lock. Work integrated by an issue that was moved out of the epic, or closed as not delivered, stops the publication and holds the epic for you; the branch keeps that work. The epic closes only once `main` has its branch; a merge request's approval alone closes nothing, and one that conflicts, fails its checks or is closed unmerged holds the epic for you.
 
 The generator's `precheck` is the same either way.
 

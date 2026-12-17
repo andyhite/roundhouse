@@ -49,7 +49,7 @@
 // A merge publishes by the publication plan of the issue that owns the branch (src/publish/plan.js: kept since the issue's
 // first claim, else resolved now from main's committed .roundhouse.json and the issue's choices, and kept before anything
 // is pushed; a worktree task's branch, ROUNDHOUSE_TASK, takes the project's defaults). A plan it can't make (kata
-// unreadable, an unsupported choice such as integration "epic") is refused, main untouched: nothing falls through to main.
+// unreadable, an unsupported or conflicting choice, an epic branch someone else owns) is refused, main untouched: nothing falls through to main.
 // publish "merge-request": after the same refusals (snapshot, stale, the managed-session rule, a branch that changes
 // .roundhouse.json) it takes no publish lock and runs no check. It first records what it means to do (push "requesting":
 // branch, sha, base, issue, autoMerge), then reads the branch's head on the remote (a head this repository lacks is
@@ -64,6 +64,13 @@
 // second. It never approves a pull request. A failed push or gh step exits 1. The loop follows the pull request from
 // there (src/publish/pulls.js) and rewrites the record's push once it ends.
 // integration, publish and autoMerge in main's copy are checked as readConfig checks them (publishProblem).
+// Epics (src/publish/plan.js): an issue whose plan integrates it into an epic lands on the epic's branch (the plan's base),
+// not main: the same refusals, lock and check (main's), its own commits rebased onto the branch's tip when a sibling landed
+// meanwhile, then the branch fast-forwarded; it waits for the lock unlisted and claims no waiter, so no train mixes
+// targets. Nothing is pushed and main is never touched; the record is push "integrated" with target, epic, issue and main's
+// ref, and it prints "Integrated <branch> at <sha> into <target> …". The epic's own branch publishes to main by the epic's
+// plan (merge or merge-request) only while epicState (src/publish/epic.js), read under the lock or before the push, finds
+// every descendant closed and delivered; a branch main moved past is rebased by the train rather than refused.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
@@ -96,6 +103,7 @@ import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand, commands } from "../runtime/command.js";
 import { CHECKS, committedChecks, CONFIG, DEFAULTS, publishProblem, userConfigFile } from "../config/load.js";
 import { freezePlan, resolvePlan } from "./plan.js";
+import { epicState } from "./epic.js";
 import { sessionRunId } from "../integrations/session-guard.js";
 import { issueStatus } from "../issues/status.js";
 import { mergeWait } from "./checks.js";
@@ -108,7 +116,7 @@ import { fileLock } from "../runtime/file-lock.js";
 import { makeWorktrees } from "../loop/worktrees.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
-const rebase = (b) => `Rebase ${b} onto main, then recheck and re-walk affected slices.`;
+const rebase = (b, onto = "main") => `Rebase ${b} onto ${onto}, then recheck and re-walk affected slices.`;
 // Whether pid is a live process (EPERM: alive, someone else's).
 const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
@@ -300,7 +308,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			}
 		} catch (e) { stdout(`Warning: couldn't prune old publish records in ${pubs}: ${e.message}`); }
 	};
+	let target = "main", child = false; // an epic's issue lands on its epic's branch (target), never on main (src/publish/plan.js)
 	const already = async () => {
+		if (child && !(await git(root, "merge-base", "--is-ancestor", sha, `refs/heads/${target}`)).code) {
+			stdout(`Already integrated: ${target} contains ${sha}. Nothing to check or merge.`);
+			quit(0);
+		}
 		if ((await git(root, "merge-base", "--is-ancestor", sha, "refs/heads/main")).code) return;
 		stdout(`Already published: main (${(await git(root, "rev-parse", "--short", "refs/heads/main")).out}) contains ${sha}. Nothing to check or merge.`);
 		if (!existsSync(join(pubs, `${sha}.json`))) save(sha, { sha, branch, at: stamp(clock.now()), push: "already" });
@@ -321,6 +334,65 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	};
 	const wt = await checkoutOf(branch);
 	if (!wt) fail(`${branch} is not checked out in any worktree, so its check cannot run.`);
+
+	// main's committed .roundhouse.json at rev, refused where it can't say how to publish.
+	const policyAt = async (rev) => {
+		const config = await git(root, "show", `${rev}:.roundhouse.json`);
+		if (config.code) fail("main has no .roundhouse.json; merge the branch that adds it by hand.");
+		let policy;
+		try { policy = JSON.parse(config.out); } catch { fail("can't parse main's .roundhouse.json."); }
+		if (policy === null || typeof policy !== "object" || Array.isArray(policy)) fail("can't parse main's .roundhouse.json.");
+		if (typeof policy.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
+		const why = publishProblem(policy);
+		if (why) fail(`main's .roundhouse.json: ${why}; main untouched.`);
+		return policy;
+	};
+	const first = await policyAt("refs/heads/main");
+	const task = env.ROUNDHOUSE_TASK || null;
+	const said = (r) => r.err || r.out || `exit ${r.code}`;
+	let issue = null;
+	if (!task) {
+		if (listed === null) {
+			const found = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
+			if (found.code) fail(`can't read kata to find the publication plan of the issue that owns ${branch}: ${said(found)}; main untouched.`);
+			listed = found.out;
+		}
+		issue = issueOf(listed, branch);
+	}
+	const show = async (ref) => {
+		const r = up(await run(["kata", "show", ref, "--json"], { cwd: start, env }));
+		if (r.code) throw new Error(said(r));
+		return JSON.parse(r.out);
+	};
+	const statusDir = join(common, "roundhouse");
+	let planned;
+	try { planned = issue ? await freezePlan(statusDir, issue.short_id, first, show, clock.now(), (a) => git(root, ...a)) : resolvePlan(first); } catch (e) {
+		if (e === STOPPED) throw e;
+		fail(`can't read the publication choices of ${issue.short_id} and its parents: ${e.message}; main untouched.`);
+	}
+	const plan = planned.plan;
+	const unplanned = planned.problem ?? publishProblem({ ...plan, push: first.push });
+	if (unplanned) fail(`${issue ? `${issue.short_id}'s publication plan: ` : ""}${unplanned}; main untouched.`);
+	// An epic's issue integrates into the epic's branch: checked there, recorded as integrated, never pushed, main untouched.
+	// The epic itself (its root) publishes its branch to main once, and only while every descendant is closed and delivered.
+	const epicRoot = plan.root ? plan.epic : null;
+	if (plan.integration === "epic" && !plan.root) {
+		target = plan.base;
+		child = true;
+		if ((await git(root, "rev-parse", "--verify", "-q", `refs/heads/${target}`)).code) fail(`${issue.short_id}'s epic branch ${target} is gone; main untouched.`);
+		await already();
+	}
+	if (epicRoot && plan.branch !== branch) fail(`epic ${epicRoot} publishes its branch ${plan.branch}, not ${branch}; main untouched.`);
+	// The epic's live membership, how each closed and what was integrated, read now: anything unsafe publishes nothing.
+	const epicGate = async (tip) => {
+		let st;
+		try { st = await epicState({ id: epicRoot, plan, statusDir, show, git: (a) => git(root, ...a), tip }); } catch (e) {
+			if (e === STOPPED) throw e;
+			fail(`can't read epic ${epicRoot}'s issues: ${e.message}; main untouched.`);
+		}
+		if (st.open.length) fail(`epic ${epicRoot} isn't finished: ${st.open.join(", ")} ${st.open.length === 1 ? "is" : "are"} still open; main untouched.`);
+		if (st.problems.length) fail(`epic ${epicRoot} can't publish: ${st.problems.join("; ")}; main untouched.`);
+	};
 
 	// Fail closed: each probe that fails is a refusal. The snapshot must be exactly the attested commit on the attested
 	// branch, clean, so the check runs against what is being published. Returns why not, or null. A waiting merge the
@@ -347,11 +419,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		await already();
 		const why = await snapshot();
 		if (why) fail(why);
-		const now = await git(root, "rev-parse", "--verify", "-q", "refs/heads/main");
-		if (now.code) fail("cannot read main.");
+		const now = await git(root, "rev-parse", "--verify", "-q", `refs/heads/${target}`);
+		if (now.code) fail(`cannot read ${target}.`);
 		base = now.out;
 		const stale = (await git(root, "merge-base", "--is-ancestor", base, sha)).code !== 0;
-		if (stale && !behind) fail(`main moved past ${branch} (not an ancestor of ${sha}). ${rebase(branch)}`);
+		// An epic's final publication may be behind main: the train rebases its branch onto main and checks that.
+		if (stale && !behind && !epicRoot) fail(`${target} moved past ${branch} (not an ancestor of ${sha}). ${rebase(branch, target)}`);
 		// Stale, the candidate's own change to them was checked before it waited; the diff from main would show main's.
 		// A loop's session may change no guarded path (a guardEvaluator after the evaluator launched can't see its own
 		// commits); a human's merge refuses only .roundhouse.json. Both ignore case, as a case-insensitive disk does.
@@ -378,18 +451,6 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		handle.end(130);
 	};
 
-	// main's committed .roundhouse.json at rev, refused where it can't say how to publish.
-	const policyAt = async (rev) => {
-		const config = await git(root, "show", `${rev}:.roundhouse.json`);
-		if (config.code) fail("main has no .roundhouse.json; merge the branch that adds it by hand.");
-		let policy;
-		try { policy = JSON.parse(config.out); } catch { fail("can't parse main's .roundhouse.json."); }
-		if (policy === null || typeof policy !== "object" || Array.isArray(policy)) fail("can't parse main's .roundhouse.json.");
-		if (typeof policy.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
-		const why = publishProblem(policy);
-		if (why) fail(`main's .roundhouse.json: ${why}; main untouched.`);
-		return policy;
-	};
 	const named = await git(root, "config", "branch.main.remote");
 	const remote = named.code ? "origin" : named.out, rname = clean(remote);
 	// A push, bounded and never interactive (runPush); a signal stops it (step).
@@ -401,36 +462,13 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		return r;
 	};
 
-	const first = await policyAt(base);
+	let mainAt = (await git(root, "rev-parse", "--verify", "-q", "refs/heads/main")).out; // an epic's issue records main's ref beside its integration
 	// No env var: the lock wait follows checks.timeout, as verify's does (a problem in checks is verify's to report).
 	const timeout = lockTimeout ?? String(mergeWait(committedChecks(first.checks, env).checks ?? CHECKS));
-	const task = env.ROUNDHOUSE_TASK || null;
-	const said = (r) => r.err || r.out || `exit ${r.code}`;
-	let issue = null;
-	if (!task) {
-		if (listed === null) {
-			const found = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
-			if (found.code) fail(`can't read kata to find the publication plan of the issue that owns ${branch}: ${said(found)}; main untouched.`);
-			listed = found.out;
-		}
-		issue = issueOf(listed, branch);
-	}
-	const show = async (ref) => {
-		const r = up(await run(["kata", "show", ref, "--json"], { cwd: start, env }));
-		if (r.code) throw new Error(said(r));
-		return JSON.parse(r.out);
-	};
-	let planned;
-	try { planned = issue ? await freezePlan(join(common, "roundhouse"), issue.short_id, first, show, clock.now()) : resolvePlan(first); } catch (e) {
-		if (e === STOPPED) throw e;
-		fail(`can't read the publication choices of ${issue.short_id} and its parents: ${e.message}; main untouched.`);
-	}
-	const plan = planned.plan;
-	const unplanned = planned.problem ?? publishProblem({ ...plan, push: first.push });
-	if (unplanned) fail(`${issue ? `${issue.short_id}'s publication plan: ` : ""}${unplanned}; main untouched.`);
 	// publish "merge-request": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
-	if (plan.publish === "merge-request") {
-		const intent = { sha, branch, at: stamp(clock.now()), remote: rname, base: plan.base, issue: issue?.short_id ?? null, autoMerge: plan.autoMerge };
+	if (plan.publish === "merge-request" && !child) {
+		if (epicRoot) await epicGate(sha);
+		const intent = { sha, branch, at: stamp(clock.now()), remote: rname, base: plan.base, issue: issue?.short_id ?? null, autoMerge: plan.autoMerge, ...(epicRoot ? { epic: epicRoot } : {}) };
 		// What it means to do, before anything reaches the remote. A rerun at a submitted sha keeps that record until it replaces it.
 		if (readJsonSafe(join(pubs, `${sha}.json`), null)?.push !== "submitted") save(sha, { ...intent, push: "requesting" });
 		// Never discard what someone else pushed to the branch: read its remote head first. A head this repository lacks
@@ -501,7 +539,8 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	let hold = await ask();
 	if (hold.code === 75) {
 		stdout(`Waiting up to ${timeout}s for the publish lock, held by ${holder()}.`);
-		try {
+		// An epic's issue waits unlisted: no holder for another target may stack it, and it stacks nothing of theirs.
+		if (!child) try {
 			mkdirSync(queue, { recursive: true, mode: 0o700 });
 			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, at: clock.now() })}\n`);
 		} catch {} // unlisted, it still publishes, only on its own
@@ -526,9 +565,10 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	try { told = JSON.parse(readFileSync(qfile(pid, ".result"), "utf8")); } catch {}
 	if (told) { for (const line of told.lines) stdout(line); quit(told.code); } // a holder's train settled it
 	writeFileSync(lock, `merge ${branch} at ${sha} (pid ${pid}, since ${stamp(clock.now())})\n`);
-	// Pin main again: a landing while this merge waited is fine; the train rebases the candidate onto it.
+	// Pin the target again: a landing while this merge waited is fine; the train rebases the candidate onto it.
 	await current(true);
-	const policy = await policyAt(base);
+	const policy = await policyAt("refs/heads/main");
+	if (epicRoot) await epicGate(sha);
 
 	// The train: this candidate, then each waiting merge it claims, in arrival order. A member's lines are its own
 	// output: this merge's on stdout, a waiter's into its result.
@@ -536,7 +576,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const refuse = (m, ...why) => { for (const w of why) say(m, `Stopping: ${w}`); m.done = true; m.code = 1; };
 	const waiters = [];
 	let names = [];
-	try { names = readdirSync(queue); } catch {}
+	if (!child) try { names = readdirSync(queue); } catch {}
 	for (const n of names) {
 		const q = /^(\d+)(\.claimed|\.result)?\.json$/.exec(n);
 		if (!q || Number(q[1]) === pid) continue;
@@ -623,7 +663,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	let halted = false;
 	const halt = (why) => { for (const m of members) if (!m.done) refuse(m, why(m)); halted = true; };
 	const landed = [];
-	const rec = (m) => ({ sha: m.landAs, branch: m.branch, at: m.at, remote: rname });
+	const rec = (m) => ({ sha: m.landAs, branch: m.branch, at: m.at, remote: rname, ...(m.self && epicRoot ? { epic: epicRoot } : {}) });
 	// One check on built's tip, then main fast-forwards to exactly that tip. Returns whether it landed; a group whose
 	// check failed is left unsettled for the one-at-a-time pass, a single member is refused.
 	const checkLand = async (built) => {
@@ -652,26 +692,26 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			if (why) { refuse(m, why, `${m.branch} HEAD, branch or working state changed during the check; main untouched.`); changed = true; }
 		}
 		if (changed) return false;
-		const now = await git(root, "rev-parse", "--verify", "-q", "refs/heads/main");
-		if (now.code) { halt(() => "cannot read main."); return false; }
-		if (now.out !== base) { halt((m) => `main changed during the check (was ${base}, now ${now.out}); main untouched. ${rebase(m.branch)}`); return false; }
-		// Fast-forward main where it's checked out; if it isn't, move the ref alone (compare-and-swap). Never switches a
+		const now = await git(root, "rev-parse", "--verify", "-q", `refs/heads/${target}`);
+		if (now.code) { halt(() => `cannot read ${target}.`); return false; }
+		if (now.out !== base) { halt((m) => `${target} changed during the check (was ${base}, now ${now.out}); ${target} untouched. ${rebase(m.branch, target)}`); return false; }
+		// Fast-forward the target where it's checked out; if it isn't, move the ref alone (compare-and-swap). Never switches a
 		// checkout's branch: the main checkout is the human's.
 		// ponytail: a hook here that backgrounds a process holding git's stdout keeps runCommand waiting to its 60 s deadline.
-		const mainWt = await checkoutOf("main");
+		const mainWt = await checkoutOf(target);
 		if (mainWt === null) { halt(() => "cannot list worktrees."); return false; }
 		if (mainWt) {
 			// Untracked files don't block: --ff-only itself refuses to overwrite one.
 			const st = await git(mainWt, "status", "--porcelain", "--untracked-files=no");
 			if (st.code) { halt(() => `cannot read git status of ${mainWt}.`); return false; }
-			if (st.out) { halt(() => `${mainWt} has main checked out with uncommitted changes; main untouched.`); return false; }
+			if (st.out) { halt(() => `${mainWt} has ${target} checked out with uncommitted changes; ${target} untouched.`); return false; }
 			const ff = await git(mainWt, "merge", "--ff-only", tip);
 			echo(ff);
-			if (ff.code) { halt(() => `could not fast-forward main to ${tip}.`); return false; }
+			if (ff.code) { halt(() => `could not fast-forward ${target} to ${tip}.`); return false; }
 		} else {
-			const moved = await git(root, "update-ref", "-m", `roundhouse merge ${names}`, "refs/heads/main", tip, base);
+			const moved = await git(root, "update-ref", "-m", `roundhouse merge ${names}`, `refs/heads/${target}`, tip, base);
 			echo(moved);
-			if (moved.code) { halt(() => `could not fast-forward main to ${tip} (main moved concurrently); main untouched.`); return false; }
+			if (moved.code) { halt(() => `could not fast-forward ${target} to ${tip} (${target} moved concurrently); ${target} untouched.`); return false; }
 		}
 		base = tip;
 		const at = stamp(clock.now());
@@ -679,18 +719,21 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			const notes = [];
 			if (m.landAs !== m.sha) notes.push(`rebased from ${m.sha}`);
 			if (built.length > 1) notes.push(`checked together with ${built.filter((o) => o !== m).map((o) => o.branch).join(", ")}`);
-			say(m, `Published ${m.branch} at ${m.landAs} to main${notes.length ? ` (${notes.join("; ")})` : ""}.`);
+			if (child) say(m, `Integrated ${m.branch} at ${m.landAs} into ${target}, epic ${plan.epic}'s branch${notes.length ? ` (${notes.join("; ")})` : ""}; main untouched at ${mainAt.slice(0, 12)}.`);
+			else say(m, `Published ${m.branch} at ${m.landAs} to main${notes.length ? ` (${notes.join("; ")})` : ""}.`);
 			m.done = true;
 			m.code = 0;
 			landed.push(m);
 			m.at = at;
 			// Recorded now, not after the train: a signal during a later member's check must not leave main moved unrecorded.
-			save(m.landAs, { ...rec(m), push: policy.push === false ? "disabled" : "pending" });
+			// An epic's issue is integrated, not published: its record names the epic, the issue and main's ref, and no push is owed.
+			if (child) save(m.landAs, { ...rec(m), target, epic: plan.epic, issue: issue.short_id, main: mainAt, push: "integrated" });
+			else save(m.landAs, { ...rec(m), push: policy.push === false ? "disabled" : "pending" });
 			if (m.landAs === m.sha) continue;
 			// The branch follows what landed, so its issue's branch is the one main has. Its worktree was just seen
 			// clean on the old commit; --keep refuses anything it would lose.
 			const moved = await git(m.wt, "reset", "-q", "--keep", m.landAs);
-			if (moved.code) say(m, `Warning: couldn't move ${m.branch} to ${m.landAs} in ${m.wt} (${moved.err || moved.out}); main has it, reset the branch there by hand.`);
+			if (moved.code) say(m, `Warning: couldn't move ${m.branch} to ${m.landAs} in ${m.wt} (${moved.err || moved.out}); ${target} has it, reset the branch there by hand.`);
 		}
 		tell();
 		return true;
@@ -707,13 +750,14 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (m.done) continue;
 		const one = await build([m]);
 		if (one.length) await checkLand(one);
-		else if (!m.done) refuse(m, `main moved past ${m.branch} and it doesn't rebase onto main (${base.slice(0, 7)}) cleanly: ${m.conflict}; main untouched. ${rebase(m.branch)}`);
+		else if (!m.done) refuse(m, `${target} moved past ${m.branch} and it doesn't rebase onto ${target} (${base.slice(0, 7)}) cleanly: ${m.conflict}; ${target} untouched. ${rebase(m.branch, target)}`);
 	}
 	if (trainMade) await git(root, "worktree", "remove", "--force", train);
 	tell(); // so far: a signal during the push leaves the waiters at least what landed
 	if (!landed.length) quit(me.code);
 
 	const finish = () => { prune(); tell(); handle.end(me.code); };
+	if (child) return finish(); // nothing of an epic's issue is pushed: its epic publishes it
 	if (policy.push === false) {
 		for (const m of landed) say(m, 'Not pushed: .roundhouse.json says "push": false.');
 		return finish();

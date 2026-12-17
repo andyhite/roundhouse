@@ -152,10 +152,17 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			refs.set(name, a[2]);
 			return answer(0, `Updating ${from.slice(0, 7)}..${a[2].slice(0, 7)}\nFast-forward`);
 		}
-		if (a[0] === "update-ref" && a[1] === "-m" && a[3] === "refs/heads/main") {
-			if (w.refLocked || refs.get("main") !== a[5]) return answer(128, "", `fatal: update_ref failed for ref 'refs/heads/main': cannot lock ref 'refs/heads/main': is at ${refs.get("main")} but expected ${a[5]}`);
-			refs.set("main", a[4]);
+		if (a[0] === "update-ref" && a[1] === "-m" && a[3].startsWith("refs/heads/")) {
+			const name = a[3].slice("refs/heads/".length);
+			if (w.refLocked || refs.get(name) !== a[5]) return answer(128, "", `fatal: update_ref failed for ref '${a[3]}': cannot lock ref '${a[3]}': is at ${refs.get(name)} but expected ${a[5]}`);
+			refs.set(name, a[4]);
 			w.updateRefMessage = a[2];
+			return answer(0);
+		}
+		// branch <name> <start>: a new branch, refused where one is (git never moves an existing branch without -f)
+		if (a[0] === "branch" && a.length === 3) {
+			if (refs.has(a[1])) return answer(128, "", `fatal: a branch named '${a[1]}' already exists`);
+			refs.set(a[1], resolve(a[2], t));
 			return answer(0);
 		}
 		if (s === "config branch.main.remote") return w.remote ? answer(0, w.remote) : answer(1);

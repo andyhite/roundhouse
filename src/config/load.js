@@ -63,7 +63,8 @@ export function checksProblem(v) {
 // made by omp worktree add as clones of the main checkout (ignored files such as build folders carried), or plain checkouts.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
-// integration: what a piece of work lands on, "issue" (each issue on main by itself; "epic" is refused, not supported yet).
+// integration: what a piece of work lands on, "issue" (each issue on main by itself) or "epic" (an issue with children
+// is an epic: its descendants integrate into the epic's branch, which publishes to main once, src/publish/plan.js).
 // publish: how it lands, "merge" (merge checks and fast-forwards main itself) or "merge-request" (merge opens a pull
 // request and CI is the check); autoMerge: whether that request merges itself once its checks pass (default false: it
 // waits for a person to merge it). The three are the project's defaults; an issue may choose otherwise (src/publish/plan.js).
@@ -121,13 +122,12 @@ const RENAMED = { local: "merge", pr: "merge-request" };
 // Why integration/publish/autoMerge (missing: their defaults) are refused, or null: the project's defaults, or one
 // issue's choices over them (src/publish/plan.js resolvePlan). The retired publish values name their new ones (and "pr"
 // that a merge request now waits for a person unless autoMerge is true). "merge-request" pushes the branch, so it needs
-// push. "epic" integration is refused rather than published to main as issues. merge checks main's committed copy the same way.
+// push. merge checks main's committed copy the same way.
 export function publishProblem({ integration = "issue", publish = "merge", autoMerge = false, push = true, publishMethod } = {}) {
 	if (publishMethod !== undefined) return `publishMethod is no longer a setting (${RETIRED.publishMethod})`;
 	if (publish in RENAMED) return `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
 	if (publish !== "merge" && publish !== "merge-request") return `publish must be "merge" or "merge-request", got ${JSON.stringify(publish)}`;
-	if (integration === "epic") return 'integration "epic" isn\'t supported yet: use "issue" (each issue lands by itself)';
-	if (integration !== "issue") return `integration must be "issue", got ${JSON.stringify(integration)}`;
+	if (integration !== "issue" && integration !== "epic") return `integration must be "issue" or "epic", got ${JSON.stringify(integration)}`;
 	if (typeof autoMerge !== "boolean") return `autoMerge must be true or false, got ${JSON.stringify(autoMerge)}`;
 	if (publish === "merge-request" && push === false) return 'publish "merge-request" pushes the branch: it needs push true';
 	return null;

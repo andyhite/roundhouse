@@ -107,6 +107,12 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			await back("blocked", `roundhouse: ${prWords(pub)} was closed without merging, so ${pub.branch} isn't on main: should it be reworked and submitted again, or should ${id} be closed?`);
 			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} was closed without merging: needs you`);
 		}
+		// An epic's request (pub.epic) has no session to rework it: what blocks its merge waits for a person, who fixes the
+		// epic's branch and replies; the loop then submits it again (src/loop/epics.js).
+		if (pub.epic) {
+			await back("blocked", `roundhouse: ${prWords(pub)} for epic ${id} can't merge: ${st.kind === "conflict" ? `it ${st.text}` : `its checks failed (${st.checks.map((c) => c.name).join(", ")})`}. Fix ${pub.branch} (rebase it onto main, or fix what fails), then reply: the epic is submitted again.`);
+			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} can't merge: needs you`);
+		}
 		if (st.kind === "conflict") {
 			await back("rejected", `roundhouse: ${prWords(pub)} can't merge: it ${st.text}. Rebase ${pub.branch} onto main, resolve what conflicts, check the work again and hand it off; the evaluator submits it again. This isn't a failed round.`, "conflict");
 			return say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)} ${st.text}: back to rebase`);

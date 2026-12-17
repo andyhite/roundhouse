@@ -4,6 +4,7 @@ import { budgetReason, readBudgets } from "./budget.js";
 import { applyClears } from "./counters.js";
 import { guardedFiles, guardedSpecs } from "../publish/guarded.js";
 import { publishedWork } from "../publish/published.js";
+import { rootPlans } from "../publish/plan.js";
 import { lockProbe, lockState } from "../runtime/platform.js";
 import { localTime } from "../runtime/time.js";
 import { readReported, retryLabel, usageLimitOf } from "../status/reported.js";
@@ -336,7 +337,8 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 	const fill = makeFill({
 		slots,
 		occupied,
-		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids]), ...landings.pending().flatMap((l) => l.tied ?? [])], // a tied issue waits for its landing's check, not to build on the old plan
+		// a tied issue waits for its landing's check, not to build on the old plan; an epic root is never built (its issues are)
+		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids]), ...landings.pending().flatMap((l) => l.tied ?? []), ...rootPlans(statusDir).map((r) => r.id)],
 		draining: () => draining() || checkPause() || windowWait() || lockHeld, // paused, waiting for a Tern window or a locked screen (holdWhenLocked) admits nothing either
 		stopping, // --stop --now: no new pick; a claim in flight still launches
 		gate: () => checks.gate(),

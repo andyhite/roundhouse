@@ -78,6 +78,22 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 	// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
 	// conflict, a crash, a timeout) is settled by what the issue says about that token.
 	async function reserve(role, id, plan) {
+		// The issue's publication plan (src/publish/plan.js) is fixed before its execution starts, from the project's defaults and
+		// its choices, and kept: a later change to either never redirects it. One that can't be planned (an unsupported or
+		// conflicting choice, an epic branch someone else owns) is held for you before anything is claimed, so nothing runs
+		// that could only be published some other way. An epic root is never claimed: its descendants are the work, and the
+		// loop publishes its branch once they are done (src/loop/epics.js). A read that fails here is tried once more after the
+		// claim, where a failure blocks the claim for you as any failed read of a claimed issue does.
+		const freeze = () => freezePlan(statusDir, id, config, showIssue, time.now(), (a) => run(["git", ...a]));
+		const held = async (why) => {
+			await escalate(id, `roundhouse: its publication can't be planned: ${why}. Nothing ran or was published; change that choice (or the project's .roundhouse.json), then reply and it runs again.`);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  its publication can't be planned: needs you`);
+			return null;
+		};
+		let planned = null;
+		try { planned = await freeze(); } catch {}
+		if (planned?.problem) return held(planned.problem);
+		if (planned?.plan.root) return null;
 		const token = randomUUID();
 		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, done: {}, notes: [], launch: {}, ...plan };
 		records.save(rec);
@@ -104,20 +120,18 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			block(rec, `roundhouse next claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
 			throw new Error(`${id}: claim not held by ${role}`);
 		}
-		// The issue's publication plan (src/publish/plan.js) is fixed as its execution starts, from the project's defaults and
-		// its choices, and kept: a later change to either never redirects it. One that can't be planned (an unsupported
-		// choice) gives the claim back and is held for you, so nothing runs that could only be published some other way.
-		let planned;
-		try { planned = await freezePlan(statusDir, id, config, (ref) => (ref === id ? shown : showIssue(ref)), time.now()); } catch (e) {
-			block(rec, `couldn't read the publication choices of ${id} and its parents: ${e.message}`);
-			throw e;
+		if (!planned) {
+			try { planned = await freeze(); } catch (e) {
+				block(rec, `couldn't read the publication choices of ${id} and its parents: ${e.message}`);
+				throw e;
+			}
+			if (planned.problem || planned.plan.root) {
+				await unreserve(rec);
+				return planned.problem ? held(planned.problem) : null;
+			}
 		}
-		if (planned.problem) {
-			await unreserve(rec);
-			await escalate(id, `roundhouse: its publication can't be planned: ${planned.problem}. Nothing ran or was published; change that choice (or the project's .roundhouse.json), then reply and it runs again.`);
-			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  its publication can't be planned: needs you`);
-			return null;
-		}
+		rec.target = planned.plan.integration === "epic" ? planned.plan.base : "main";
+		records.save(rec);
 		return rec;
 	}
 	// next --claim returned without a usable answer (a kata call failed mid-claim). work.run == the
@@ -221,7 +235,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// it (runEnvFile), and omp/extensions/one-shot.js reads it back into an omp that runs without it (restoredEnv).
 		const vars = {
 			PATH: sessionPath(platform, tool, env.PATH), KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,
-			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout),
+			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout), ROUNDHOUSE_TARGET: rec.target ?? "main",
 			...(subagentTier ? { ROUNDHOUSE_SUBAGENT_MODEL: config.route.tiers[subagentTier] } : {}),
 		};
 		const envFile = runEnvFile(rec.configFile);

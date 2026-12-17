@@ -11,6 +11,7 @@ import { KATA_SOURCE, KATA_EXT } from "../runtime/tool-root.js";
 import { commandOut } from "../runtime/command.js";
 import { excludeFromGit, sameContent } from "../runtime/files.js";
 import { ownCopy, place, refreshCopy } from "../integrations/links.js";
+import { readPlan } from "../publish/plan.js";
 
 export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }) {
 	const put = (src, dest, kind) => place(src, dest, { platform, env, symlink, kind });
@@ -59,12 +60,16 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 			put(join(root, path), link, "shared");
 		}
 	}
+	// A new worktree starts from its issue's target: main, or for an epic's issue its epic's branch (its kept plan,
+	// src/publish/plan.js), so its work is built and checked on what it integrates into.
 	async function worktree(id) {
 		const wt = join(wtDir, id);
 		const fresh = !existsSync(wt);
 		if (fresh) {
-			await syncMain(); // publish "merge-request": new work starts from what the remote's main has
-			await add(wt, "main");
+			const plan = readPlan(join(common, "roundhouse"), id);
+			const base = plan?.integration === "epic" && !plan.root ? plan.base : "main";
+			if (base === "main") await syncMain(); // publish "merge-request": new work starts from what the remote's main has
+			await add(wt, base);
 		}
 		await linkShared(wt, fresh);
 		// Anything but the expected link (or the tool's up-to-date copy) is relinked, unless main tracks the path (a project's

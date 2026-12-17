@@ -79,7 +79,7 @@ const model = (r) => { const s = modelShown(r, { bare: false }); return s ? `  m
 // when it resumes.
 const retrying = (r) => (r.reported?.state === "retrying" ? `  retrying ${retryLabel(r.reported.retry)} since ${r.reported.since}` : usageLimitOf(r.reported) !== null ? `  ${usageLimitText(usageLimitOf(r.reported))}` : "");
 const retryOf = () => PUSH_RETRY; // records from before roundhouse push name `git push`: the one command is the retry
-const pushText = (p) => !p ? "" : `  on main, ${{
+const pushText = (p) => !p ? "" : p.push === "integrated" ? `  integrated into ${p.target} (epic ${p.epic}), not yet on main` : `  on main, ${{
 	pushed: `pushed to ${p.remote}`, disabled: "push disabled", already: "already published",
 	failed: `push to ${p.remote} failed: ${p.error}. Retry: ${retryOf(p)}`,
 	pending: `push to ${p.remote} unknown (interrupted or still running). Retry: ${retryOf(p)}`,

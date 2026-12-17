@@ -52,16 +52,16 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", precheck: null })).precheck).toBeUndefined(); // null is the default: left out
 		expect(() => loadConfig(at({ check: "x" }), withUser({ precheck: "y" }))).toThrow(/precheck is project-only/);
 	});
-	test('publish is "merge" or "merge-request", autoMerge a boolean, integration "issue": all project-only; retired values and epic integration are refused with what to write instead, and the file is left as it was', () => {
+	test('publish is "merge" or "merge-request", autoMerge a boolean, integration "issue" or "epic": all project-only; retired values are refused with what to write instead, and the file is left as it was', () => {
 		expect(loadConfig(at({ check: "x", publish: "merge-request", autoMerge: true }))).toMatchObject({ integration: "issue", publish: "merge-request", autoMerge: true });
 		expect(loadConfig(at({ check: "x", publish: "merge", integration: "issue" })).publish).toBe("merge");
+		expect(loadConfig(at({ check: "x", publish: "merge-request", integration: "epic" }))).toMatchObject({ integration: "epic", publish: "merge-request", autoMerge: false });
 		expect(loadConfig(at({ check: "x", publish: null, autoMerge: null }))).toMatchObject({ publish: "merge", autoMerge: false });
 		for (const [config, why] of [
 			[{ publish: "pr" }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)'],
 			[{ publish: "local" }, 'publish "local" is no longer a value: use "merge"'],
 			[{ publish: "merge-request", publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it)"],
-			[{ integration: "epic" }, 'integration "epic" isn\'t supported yet: use "issue" (each issue lands by itself)'],
-			[{ integration: "individual" }, 'integration must be "issue", got "individual"'],
+			[{ integration: "individual" }, 'integration must be "issue" or "epic", got "individual"'],
 			[{ autoMerge: "on" }, 'autoMerge must be true or false, got "on"'],
 			[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],
 			[{ publish: true }, 'publish must be "merge" or "merge-request", got true'],
