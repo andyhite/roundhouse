@@ -103,6 +103,15 @@ case("one: its tab shown and a Project block split beside it, once; the same nam
 	eq(#w.asks, 0, "nothing sent")
 end)
 
+case("one: its conversation reporting the other spelling of its folder (/private/…) is still it: no second Dojo tab", function(w)
+	scene(w, "dojo-one", KITE, { [21] = { cwd = KITE } })
+	w.agents[#w.agents].cwd = "/private" .. KITE -- Tern reports omp's own cwd now; the tower listed the one it was given
+	run(w)
+	eq(w.focused, 21, "kite's conversation shown")
+	eq(#w.tabsMade, 0, "no new Dojo tab")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
 case("one: a Project block in the tab counts only when it shows this project: wrong, correct, both, repeated, another tab", function(w)
 	scene(w, "dojo-one", KITE, { [21] = { cwd = KITE } })
 	-- kite's conversation (pane 21), a Project block on the other kite (31) beside it: not kite's
