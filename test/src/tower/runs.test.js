@@ -1,0 +1,123 @@
+// What towerView says of a project's Runs (src/tower/runs.js, and the regular vs manual split in src/tower/overview.js): the
+// starts the inspector offers, each active Run's state, its history once ended, and how manual workers count beside the
+// loop's own slots in the dashboard, its head, the Project block's head and the sidebar.
+import { expect, test } from "bun:test";
+import { issuesKey, issueTree } from "../../../src/tower/issues.js";
+import { towerView } from "../../../src/tower/tower-view.js";
+
+const NOW = 1_800_000_000_000, MIN = 60_000;
+const issue = (id, title, over = {}) => ({ short_id: id, title, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": "ready" }, ...over });
+const under = (p) => ({ parent: { short_id: p } });
+// WEB-142 as the design study has it: an epic of five, two ready now, one waiting on an outside approval, plus a leaf and
+// its own acceptance entry that is no work
+const OPEN = [
+	issue("r142", "WEB-142 · Account recovery", { child_counts: { open: 5, total: 5 } }),
+	issue("q1", "Create single-use recovery tokens", under("r142")),
+	issue("q2", "Build the recovery form", under("r142")),
+	issue("q3", "Connect the form to the recovery API", { ...under("r142"), blocked_by: [{ short_id: "q1", status: "open" }, { short_id: "q2", status: "open" }] }),
+	issue("q4", "Send recovery email", { ...under("r142"), blocked_by: [{ short_id: "mail", status: "open" }] }),
+	issue("a1", "Tokens expire after use", { ...under("r142"), labels: ["acceptance"] }),
+	issue("mail", "Approve the recovery email template"),
+	issue("s1", "Refresh the troubleshooting guide"),
+];
+const QUEUE = { ready: [{ id: "q1", role: "generator" }, { id: "q2", role: "generator" }, { id: "s1", role: "generator" }], notReady: [] };
+const tree = (open = OPEN) => issueTree(open, [], QUEUE, NOW);
+const session = (runId, id, tab, scope) => ({ runId, id, role: "generator", title: id, state: "running", start: NOW - 4 * MIN, tab, ...(scope ? { scope } : {}) });
+const EPIC = { id: "run1", kind: "epic", issue: "r142", models: { generator: "@slow", evaluator: null }, plan: { integration: "epic", publish: "merge-request", root: true, branch: "feature/WEB-142" },
+	revision: 0, paused: false, stopping: false, workers: 2, members: ["q1", "q2", "q3", "q4"] };
+const status = (over) => ({ running: false, slots: null, run: null, main: { status: "ok" }, pending: [], recent: [], active: [], runs: [], endedRuns: [], merging: null,
+	config: { effective: { model: { default: "@default", generator: "@slow" }, route: { tiers: { light: "@smol", heavy: "@slow" } } } }, ...over });
+const repo = (s, issues = tree()) => ({ dir: "/r/ballast", name: "ballast", listed: true, last: null, error: null, waiting: [], feed: [], status: s, issues });
+const view = (s, issues) => {
+	const v = towerView([repo(s, issues)], NOW, { 7: "working", 8: "working", 9: "working", 10: "working", 11: "working" }, {});
+	return { v, runs: v.shellIssues[issuesKey("/r/ballast")].runs, p: v.shell.projects[0], section: v.sections[0] };
+};
+
+test("runs: with no loop and no Run, an epic offers its counts and outside blockers, a ready leaf offers an issue Run, an acceptance entry nothing", () => {
+	const { runs, p } = view(status());
+	expect(runs.owner).toBe("none");
+	expect(runs.offers.r142).toEqual({ kind: "epic", open: 4, ready: 2, waiting: 2, external: [{ id: "mail", title: "Approve the recovery email template" }] });
+	expect(runs.offers.s1).toEqual({ kind: "issue", open: 1, ready: 1, waiting: 0, external: [] });
+	expect(runs.offers.q1.kind).toBe("issue");
+	expect(runs.offers.a1).toBeUndefined();
+	expect(runs.offers.q3).toBeUndefined(); // blocked: the loop wouldn't pick it
+	expect(runs.models).toEqual(["@default", "@slow", "@smol"]);
+	// stopped with no Run: no marks at all, and the regular Start
+	expect(p.marks).toBeNull();
+	expect(p.buttons.map((b) => b.act)).toEqual(["start"]);
+});
+
+test("runs: a loop running Runs alone reads stopped with only blue marks, its epic Run running two workers and closed to new starts", () => {
+	const s = status({ running: true, continuous: false, pid: 4242, session: "ballast", slots: 2, run: "loop1", runs: [EPIC],
+		active: [session("w1", "q1", "7", "run1"), session("w2", "q2", "8", "run1")] });
+	const { v, runs, p, section } = view(s);
+	expect(section.loop.key).toBe("stopped");
+	expect(section.runsOnly).toBe(4242);
+	expect(p.marks).toEqual({ busy: 0, slots: 0, extra: 2, text: "No regular slots: the loop is stopped · 2 manual workers" });
+	expect(p.meter).toMatchObject({ busy: 0, slots: 0, extra: 2 });
+	expect(p.detail).toBe("2 manual · stopped");
+	// Start stays offered (the host detaches the Runs-only loop first); no loop control of a loop that isn't scheduling
+	expect(p.buttons.map((b) => b.act)).toEqual(["start"]);
+	expect(section.controls).toEqual([]);
+	expect(p.sessions.map((x) => x.origin)).toEqual(["Manual Run", "Manual Run"]);
+	expect(v.shell.summary).toMatchObject({ running: 0, busy: 0, slots: 0, extra: 2 });
+	expect(v.sidebar.totals).toEqual({ loops: 0, busy: 0, slots: 0, extra: 2, needs: 0 });
+	expect(v.title).toBe("Roundhouse · +2 extra");
+	// nothing in or around the Run is offered again; work outside it still is
+	expect(Object.keys(runs.offers).sort()).toEqual(["s1"]);
+	// the epic's own row says the Run's state; its children keep their own
+	const rows = v.shellIssues[issuesKey("/r/ballast")].rows;
+	expect(rows.find((r) => r.issue === "r142").activity).toEqual({ key: "run", label: "Running", run: true });
+	expect(rows.find((r) => r.issue === "q1").activity?.run).toBeUndefined();
+	expect(runs.owner).toBe("loop1");
+	expect(runs.active).toEqual([{ id: "run1", kind: "epic", issue: "r142", state: "running", label: "Running", revision: 0, workers: 2, busy: 2,
+		progress: { closed: 0, total: 4 }, note: "", models: { generator: "@slow", evaluator: null } }]);
+});
+
+test("runs: a running loop with all three regular slots busy shows them beside two manual workers, never in its denominator", () => {
+	const s = status({ running: true, continuous: true, pid: 4242, session: "ballast", slots: 3, run: "loop1", runs: [EPIC],
+		active: [session("g1", "x1", "9"), session("g2", "x2", "10"), session("g3", "x3", "11"), session("w1", "q1", "7", "run1"), session("w2", "q2", "8", "run1")] });
+	const { v, p, section } = view(s);
+	expect(section.loop.key).toBe("running");
+	expect(p.marks).toEqual({ busy: 3, slots: 3, extra: 2, text: "3 of 3 regular slots busy · 2 manual workers" });
+	expect(p.detail).toBe("3/3 +2 manual · running");
+	expect(v.title).toBe("Roundhouse · 3/3 busy · +2 extra");
+	expect(v.shell.summary).toMatchObject({ running: 1, busy: 3, slots: 3, extra: 2 });
+	expect(p.sessions.map((x) => x.origin)).toEqual(["Regular slot", "Regular slot", "Regular slot", "Manual Run", "Manual Run"]);
+	// the loop's own controls are unchanged by its Runs
+	expect(section.controls.map((c) => c.act)).toEqual(["pause", "restart", "stop"]);
+});
+
+test("runs: each Run's state, paused, stopping, waiting on prerequisites, awaiting approval then merge, follows live membership", () => {
+	const at = (over, more = {}) => view(status({ running: true, continuous: false, pid: 1, run: "loop1", runs: [{ ...EPIC, ...over }], ...more })).runs.active[0];
+	expect(at({ paused: true })).toMatchObject({ state: "paused", label: "Paused", busy: 0 });
+	expect(at({ stopping: true, paused: true })).toMatchObject({ state: "stopping", label: "Stopping" });
+	expect(at({})).toMatchObject({ state: "waiting", label: "Waiting", note: "Waiting on prerequisites or an existing hold." });
+	const pr = (wait) => ({ merging: [{ id: "r142", title: "WEB-142", pr: { number: 84, url: "u" }, state: "open", wait, approvers: [], since: NOW }] });
+	expect(at({}, pr("approval"))).toMatchObject({ state: "approval", label: "Awaiting approval", note: "Merge request !84 · main" });
+	expect(at({}, pr("merge"))).toMatchObject({ state: "merge", label: "Awaiting merge", note: "Merge request !84 · main" });
+	// a member added under the epic counts at once; one closed and gone from the list counts closed
+	const added = at({ members: ["q1", "q2", "q3", "q4", "gone"] });
+	expect(added.progress).toEqual({ closed: 1, total: 5 });
+	// an issue Run has one worker and no progress bar
+	expect(at({ kind: "issue", issue: "s1", members: undefined, workers: undefined })).toMatchObject({ kind: "issue", workers: 1, progress: null });
+});
+
+test("runs: an ended Run stays in its issue's History, newest first, as one line", () => {
+	const ended = [
+		{ ...EPIC, workers: 2, models: { generator: null, evaluator: null }, ended: "2026-12-02T00:00:00Z", outcome: { status: "closed", reason: "done" }, spend: { usd: 3.5, unknown: 0 }, publication: { state: "published" } },
+		{ ...EPIC, id: "run0", ended: "2026-12-01T00:00:00Z", outcome: { status: "stopped", reason: "stopped by you" }, spend: { usd: null, unknown: 2 }, publication: { state: "not published" } },
+	];
+	const { runs } = view(status({ endedRuns: ended }));
+	expect(runs.history.r142).toEqual([
+		{ id: "run1", text: "Manual Run · Merged · 2 workers · Project routing / Project routing · feature/WEB-142 · merge-request · $3.50", reason: "done", ended: "2026-12-02T00:00:00Z" },
+		{ id: "run0", text: "Manual Run · Stopped · 2 workers · @slow / Project routing · feature/WEB-142 · merge-request", reason: "stopped by you", ended: "2026-12-01T00:00:00Z" },
+	]);
+});
+
+test("runs: a stale read offers no start; a loop whose status predates Runs offers no control owner", () => {
+	const s = status();
+	const stale = towerView([{ ...repo(null), last: { at: NOW - 10 * MIN, status: s } }], NOW, {}, {}).shellIssues[issuesKey("/r/ballast")].runs;
+	expect(stale.offers).toEqual({});
+	expect(view(status({ running: true, pid: 1, run: undefined })).runs.owner).toBeNull();
+});

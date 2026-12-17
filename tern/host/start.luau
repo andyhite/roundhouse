@@ -60,15 +60,41 @@ local function setSlots(state: any, cx: BlockCx, dir: string)
 	end)
 end
 
+-- Marks dir's loop to keep running at slots (keepRunning: the supervisor launches it). A loop running only Runs
+-- (towerView's section runsOnly: its pid) holds the project's lock with its scheduling off: it is detached first
+-- (`--stop --now`: its sessions and saved Runs go on), as Restart does, and the supervisor waits for that pid to go before
+-- the project's loop starts and adopts them. One control at a time per loop (state.running).
+local function begin(state: any, dir: string, slots: number)
+	local s = Watcher.section(state, dir)
+	local pid = if s then s.runsOnly else nil
+	if type(pid) ~= "number" then
+		keepRunning(dir, slots)
+		return
+	elseif state.running[dir] then
+		return
+	end
+	state.running[dir], state.ctlFailed[dir] = "start", nil
+	roundhouse({ "--stop", "--now" }, dir, 15000, function(r)
+		state.running[dir] = nil
+		if r.status == 0 then
+			keepRunning(dir, slots, pid)
+		else
+			state.ctlFailed[dir] = failureText(r, "roundhouse --stop --now", 15000)
+		end
+		Watcher.shellBeat()
+		Watcher.pollNow()
+	end)
+end
+
 -- Start loop (state.starts[dir] holds the slots asked): keeps the slot count in the project's kv entry and marks it to
--- keep running; the supervisor launches it at once. The polls show the loop starting, then running or its error.
+-- keep running (begin); the supervisor launches it at once. The polls show the loop starting, then running or its error.
 -- Retry (a failed start's card) takes the same path with the slots it last ran.
 local function start(state: any, cx: BlockCx, dir: string)
 	local st = state.starts[dir]
 	if not st then
 		return
 	end
-	keepRunning(dir, st.slots)
+	begin(state, dir, st.slots)
 	state.starts[dir] = nil
 	Watcher.pollNow()
 	cx:render()
@@ -82,6 +108,7 @@ end
 Start.dryRun = dryRun
 Start.slotsOf = slotsOf
 Start.setSlots = setSlots
+Start.begin = begin
 Start.start = start
 Start.retryStart = retryStart
 return Start

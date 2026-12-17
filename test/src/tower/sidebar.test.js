@@ -22,7 +22,7 @@ test("sidebar: each project's state, the running sessions with their tabs and th
 
 	const s = (await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "waiting_input", 8: "working" }), "--asked", JSON.stringify({ 7: "Pick one" }))).sidebar;
 	expect(s.head).toEqual({ updated: "updated just now", stale: false, error: null });
-	expect(s.totals).toEqual({ loops: 1, busy: 3, slots: 3, needs: 2 });
+	expect(s.totals).toEqual({ loops: 1, busy: 3, slots: 3, extra: 0, needs: 2 });
 	// each project's loop controls as the dashboard offers them (Restart isn't one): a stopped loop offers none
 	expect(s.projects).toEqual([
 		{ dir: a.dir, name: "alpha", detail: "3/3 · running", tone: expect.any(String), needs: 1, controls: [{ act: "pause", label: "Pause" }, { act: "stop", label: "Stop" }] },

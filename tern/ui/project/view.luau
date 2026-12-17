@@ -1,13 +1,12 @@
 --!strict
--- The Project browser's View options (browser.luau): what each option can be, a pane's preferences checked when they come
--- back from a reload, and the View dialog that edits a draft of them. The dialog sits over the block, inside it (a veil
--- the block's size, so it never spills onto a neighbouring pane, however narrow): four
--- illustrated layout tiles (Tree, List, Board, Graph), Organization (Group by, Sort by, Closed
--- issues: Group by offers None only for List, and each layout remembers its own grouping), Issue rows (Density and Titles
--- as segmented pairs, Priority, Status; Board draws no Status choice: its cards always say theirs), a live preview the
--- caller draws from the draft, a note, then Cancel and Apply. Graph has none of those fields or the preview: it groups,
--- sorts and lays out nothing a field could change (graph.luau), so only its note shows. It changes nothing itself:
--- Cancel (or Escape) drops the draft, Apply hands it to the caller, which keeps it for this pane alone.
+-- The Project browser's View options (browser.luau): what each option can be, a pane's preferences checked when they
+-- come back from a reload, and the View dialog that edits a draft of them. The dialog sits inside the block (a veil of
+-- the block's size, never spilling onto a neighbouring pane): layout tiles (Tree, List, Board, Graph), Organization
+-- (Group by, Sort by, Closed issues: Group by offers None only for List, each layout remembers its own grouping), Issue
+-- rows (Density, Titles, Priority, Status; Board has no Status choice: its cards always say theirs), a live preview the
+-- caller draws from the draft, a note, Cancel and Apply. Graph has no such fields or preview (graph.luau), only its
+-- note. It changes nothing itself: Cancel (or Escape) drops the draft, Apply hands it to the caller, which keeps it for
+-- this pane alone.
 local kit = tern.kit
 
 local View = {}
@@ -28,7 +27,6 @@ View.TITLES = { { id = "one", label = "One line" }, { id = "two", label = "Two l
 View.PRIORITY = { { id = "urgent", label = "Urgent only" }, { id = "bars", label = "Bars" }, { id = "hidden", label = "Hidden" } }
 View.STATUS = { { id = "adaptive", label = "Adaptive" }, { id = "icons", label = "Icons only" }, { id = "text", label = "Icon and text" } }
 
--- A pane's preferences when it has none of its own: the approved defaults.
 function View.defaults(): any
 	return { layout = "tree", groups = { tree = "epic", list = "status", board = "status" }, sort = "project", closed = "collapsed",
 		density = "compact", titles = "one", priority = "urgent", status = "adaptive" }
@@ -43,7 +41,6 @@ local function has(list: { any }, id: any): boolean
 	return false
 end
 
--- The groupings a layout offers: None only for List.
 function View.groupsFor(layout: string): { any }
 	local out = {}
 	for _, g in View.GROUPS do
@@ -54,7 +51,6 @@ function View.groupsFor(layout: string): { any }
 	return out
 end
 
--- A copy of p: each field one of its choices, else the default's (what a reload brings back, or a draft).
 function View.clean(p: any): any
 	local d = View.defaults()
 	local t = if type(p) == "table" then p else {}
@@ -103,8 +99,8 @@ local function segment(parent: any, key: string, name: string, options: { any },
 	end
 end
 
--- Draws the dialog for draft d (View.clean's shape, edited in place) into parent. c: { preview (parent, draft): draws
--- the preview rows, render (ui), apply (ui), cancel (ui) }. Returns the dialog's node.
+-- Draws dialog for the draft d (View.clean's shape, edited in place) into parent. c: { preview (parent, draft): draws
+-- preview rows, render (ui), apply (ui), cancel (ui) }. Returns dialog's node.
 function View.draw(parent: any, d: any, c: any): any
 	local function set(k: string, v: string)
 		return function(ui: PaneUI)
@@ -112,7 +108,7 @@ function View.draw(parent: any, d: any, c: any): any
 			c.render(ui)
 		end
 	end
-	-- inside the block, not a top layer: a layer is sized and placed against the window, so a narrow pane's dialog spilled
+	-- inside block, not a top layer: a layer is sized and placed against window, so a narrow pane's dialog spilled
 	local veil = kit.el(parent, "veil", "div", { class = "rhp-veil" })
 	local box = kit.el(veil, "view", "div", { class = "rhp-dialog", role = "dialog", ["aria-modal"] = "true", ["aria-label"] = "View options",
 		keys = { escape = "cancel" }, on = {

@@ -63,7 +63,10 @@ const loopOf = (f, updateReady) => {
 // or partly read one muted and saying so. loop ({ key, text, tone }: the Loop column, from the same facts as its badge:
 // key running, paused, draining, stopped, starting, failed, setup, update, unknown, error or unlisted (a project the
 // block doesn't list); text its capitalised words; tone success, warning, muted or error; a stale or partial read keeps its
-// key, tone muted) and marks ({ busy, slots, extra: 0, text } while the loop runs with a known slot count, else null).
+// key, tone muted) and marks ({ busy (its regular sessions), slots, extra (the sessions of its Runs, which take no slot),
+// text } while the loop runs with a known slot count; with its scheduling stopped, { busy: 0, slots: 0, extra, text } while
+// a Run's session runs; else null). runsOnly: the pid of a loop that runs only saved Runs (scheduling off: the state reads
+// stopped and Start detaches it before the project's loop starts), else null. card.meter counts as marks do.
 export function sectionOf(f, { now, home }) {
 	const { dir, dirs, name, listed, setup, wanted, update, s, failedStart, canStart, stateCell, dim, inputs } = f;
 	// the card's action row: primary first, danger (Stop) last
@@ -79,23 +82,28 @@ export function sectionOf(f, { now, home }) {
 			card: { main: null, meter: null }, page: { badge: { text: stateCell.text, tone: stateCell.dot } },
 			rail: { detail: stateCell.text, tone: stateCell.dot } };
 	}
-	const { active, main } = f;
-	const ctl = s.running ? controls(name, s, active, listed) : [];
+	const { active, main, runsOnly } = f;
+	const regular = active.filter((r) => !r.scope).length, manual = active.length - regular;
+	const ctl = s.running && !runsOnly ? controls(name, s, active, listed) : [];
 	// an installed update waits for a loop running older code (collect.js's update); it runs the new code only from its
 	// next start, which Restart is for a listed project's loop (all.update restarts each one that has it)
 	const updateReady = Boolean(update && ctl.some((c) => c.act === "restart"));
 	const stateShown = updateReady ? { dot: dim ? "muted" : LOOP_DOT["update ready"], text: f.staleText("update ready") } : stateCell;
-	const busyText = `${active.length}/${s.slots ?? "?"}`;
+	const extraText = manual ? `${manual} manual` : "";
+	const busyText = runsOnly ? extraText : `${regular}/${s.slots ?? "?"}${manual ? ` +${extraText}` : ""}`;
 	// a running, not draining loop's preview: the host reruns its dry run whenever key changes (slots, Pause or Resume, its sessions)
-	const live = s.running && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
+	const live = s.running && !runsOnly && !s.draining && Number.isFinite(s.slots) ? { slots: s.slots, paused: Boolean(s.paused), key: [s.slots, Boolean(s.paused), ...active.map((r) => r.runId).sort()].join(" ") } : null;
 	const src = base.source;
 	const sync = !src ? null : src.ok === false ? { text: src.error || "the last sync failed", tone: "error" }
 		: { text: src.ok ? `Synced ${ago(now, src.at, { secs: true }) || "just now"}` : "Not synced yet", tone: "muted" };
-	return { ...base, loop: loopOf(f, updateReady), marks: s.running && Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, extra: 0, text: `${active.length} of ${s.slots} regular slots busy` } : null,
+	const workers = manual ? ` · ${manual} manual worker${manual === 1 ? "" : "s"}` : "";
+	const marks = s.running && !runsOnly && Number.isFinite(s.slots) ? { busy: regular, slots: s.slots, extra: manual, text: `${regular} of ${s.slots} regular slots busy${workers}` }
+		: manual ? { busy: 0, slots: 0, extra: manual, text: `No regular slots: the loop is stopped${workers}` } : null;
+	return { ...base, loop: loopOf(f, updateReady), marks, runsOnly: runsOnly && Number.isSafeInteger(s.pid) ? s.pid : null,
 		update: updateReady, sync, waiting: active.filter((r) => inputs.has(r)).length, buttons: buttonsOf(ctl), controls: ctl, live,
-		card: { main: { text: main.word, tone: main.tone }, meter: Number.isFinite(s.slots) ? { busy: active.length, slots: s.slots, text: `${busyText} busy` } : null },
+		card: { main: { text: main.word, tone: main.tone }, meter: marks && { busy: marks.busy, slots: marks.slots, ...(manual ? { extra: manual } : {}), text: `${busyText} busy` } },
 		page: { badge: { text: stateShown.text, tone: stateShown.dot } },
-		rail: { detail: `${busyText} · ${stateShown.text}`, tone: dim ? "muted" : main.word === "failing" ? "error" : stateShown.dot } };
+		rail: { detail: busyText ? `${busyText} · ${stateShown.text}` : stateShown.text, tone: dim ? "muted" : main.word === "failing" ? "error" : stateShown.dot } };
 }
 
 // Today's spend across the listed projects' sessions: running ones (all of them: they end today) and finished ones that
@@ -120,12 +128,13 @@ export const todayOf = (f, now) => (f.s ? spendOf(spentToday(f.s.active, f.s.rec
 // A running session with a tab as the dashboard's project row lists it (x: sessionsOf's side row, live: its `live`, rows:
 // its project's issueView rows): the row less its dir, and activity ({ key, label }: its issue's, else by role
 // generator → implementing, evaluator → reviewing, else unknown "Working"), since and latest (live's), path (its issue's
-// ancestors' titles, outermost first; [] at the top level) and origin ("Regular slot": the only kind a loop has yet).
+// ancestors' titles, outermost first; [] at the top level) and origin ("Manual Run" for a session of a Run, which takes
+// no slot, else "Regular slot").
 const ROLE_ACTIVITY = { generator: { key: "implementing", label: "Implementing" }, evaluator: { key: "reviewing", label: "Reviewing" } };
 export function shellSessionOf({ dir, ...x }, live, rows) {
 	const row = rows.find((r) => r.issue === x.issue && !r.context), title = new Map(rows.map((r) => [r.issue, r.title]));
 	return { ...x, activity: row?.activity ?? ROLE_ACTIVITY[x.role] ?? { key: "unknown", label: "Working" }, since: live?.since ?? "",
-		path: (row?.path ?? []).map((id) => title.get(id) ?? id), latest: live?.latest ?? "", origin: "Regular slot" };
+		path: (row?.path ?? []).map((id) => title.get(id) ?? id), latest: live?.latest ?? "", origin: live?.manual ? "Manual Run" : "Regular slot" };
 }
 
 // The newest-first timeline across the projects' feeds (feed: [{ at, row }] sorted newest first, feedOf's; label: a dir's
@@ -150,9 +159,10 @@ export const activityOf = (feed, label, now) => feed.map(({ at, row: r }) => {
 //   one that fails leaves the others acted on. none: why the button is disabled when it applies to none. update: the
 //   loops running older code than this install that Restart can restart, null when there are none. spent: today's
 //   spend ("$14.20", "$14.20+" when some cost is unknown) and the sessions it covers, from local midnight.
-// - totals: { loops, busy, slots, needs }; failing ([{ name, why }]) and startFailed (names) for blockStatus.
+// - totals: { loops, busy (regular sessions), slots, extra (sessions of Runs, loop running or not), needs }; failing
+//   ([{ name, why }]) and startFailed (names) for blockStatus.
 export function overviewOf({ facts, sections, counted, outage, now }) {
-	let busy = 0, slots = 0, loops = 0, oldest = null;
+	let busy = 0, slots = 0, loops = 0, extra = 0, oldest = null;
 	const failing = [], startFailed = [], partial = [], unavailable = [], running = [], finished = [];
 	for (const f of facts) {
 		if (f.partial) partial.push(f.name); else if (!f.s && f.error) unavailable.push(f.name);
@@ -160,12 +170,14 @@ export function overviewOf({ facts, sections, counted, outage, now }) {
 		if (f.staleAt !== null && (oldest === null || f.staleAt < oldest.at)) oldest = { at: f.staleAt, name: f.name };
 		if (!f.s) continue;
 		if (f.fresh && f.s.running) {
-			busy += f.active.length; slots += f.s.slots ?? 0; loops++;
+			const manual = f.active.filter((r) => r.scope).length;
+			extra += manual;
+			if (!f.runsOnly) { busy += f.active.length - manual; slots += f.s.slots ?? 0; loops++; }
 			if (f.main.line.s === "error") failing.push({ name: f.name, why: f.main.repair ? `${f.name} · repair ${f.main.repair}` : f.name });
 		}
 		if (f.listed) { running.push(...f.s.active); finished.push(...f.s.recent); }
 	}
-	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(counted.length ? [plural(counted.length)] : [])].join(" · ");
+	const title = ["Roundhouse", ...(slots ? [`${busy}/${slots} busy`] : []), ...(extra ? [`+${extra} extra`] : []), ...(counted.length ? [plural(counted.length)] : [])].join(" · ");
 	const projects = facts.filter((f) => f.listed).length;
 	const bad = [...partial, ...unavailable];
 	const head = { meta: `${count(projects, "project")} · ${count(loops, "loop")} running`, error: outage,
@@ -191,7 +203,7 @@ export function overviewOf({ facts, sections, counted, outage, now }) {
 		spent: { ...spent, sub: spentSub },
 	};
 	const needN = counted.length;
-	return { title, head, all, totals: { loops, busy, slots, needs: needN }, failing, startFailed };
+	return { title, head, all, totals: { loops, busy, slots, extra, needs: needN }, failing, startFailed };
 }
 
 // Each project's scope label by dir (also a Needs you group's heading): its name, with its parent folder when another
@@ -224,7 +236,7 @@ export function labelsOf(sections, home) {
 // fits, counted the same. Each project also has loop and marks (sectionOf's), ready (how many open issues in its issue view are
 // ready to pick: ticket todo, not context, acceptance or blocked; null when its issues weren't read), today ({ text, partial }:
 // its spend today, todayOf's) and, on each session, activity, since, path, latest and origin (shellSessionOf's). summary ({
-// projects (listed), running (loops running, totals.loops), busy, slots, extra (0), spend: { text, partial } (today's, across
+// projects (listed), running (loops running, totals.loops), busy, slots, extra (totals.extra), spend: { text, partial } (today's, across
 // the listed projects) }) and activity (activityOf's rows, newest first, the first SHELL_ROWS; more.activity counts the rest).
 export const SHELL_ROWS = 30, SHELL_SESSIONS = 8, SHELL_BYTES = 64 * 1024;
 const SHELL_TEXT = 120;
@@ -243,16 +255,19 @@ export function shellOf({ head, totals, all, projects, needs, activity }) {
 		stop: { ...counted(all.stop), confirm: { head: all.stop.confirm.head, lead: all.stop.confirm.lead, choices: all.stop.confirm.choices.map(shellChoice) } },
 		update: all.update && { text: all.update.text, sub: all.update.sub, label: all.update.label, count: all.update.dirs.length } };
 	const shell = shellCap({ head: { meta: head.meta, updated: head.updated, stale: head.stale, error: head.error ?? null }, totals, all: allShown,
-		summary: { projects: projects.filter((p) => p.listed).length, running: totals.loops, busy: totals.busy, slots: totals.slots, extra: 0, spend: spendOf(all.spent) },
+		summary: { projects: projects.filter((p) => p.listed).length, running: totals.loops, busy: totals.busy, slots: totals.slots, extra: totals.extra, spend: spendOf(all.spent) },
 		projects: projects.slice(0, SHELL_ROWS).map((p) => ({ ...p, sessions: p.sessions.slice(0, SHELL_SESSIONS), more: Math.max(0, p.sessions.length - SHELL_SESSIONS) })),
 		needs: needs.slice(0, SHELL_ROWS), activity: activity.slice(0, SHELL_ROWS), more: { projects: Math.max(0, projects.length - SHELL_ROWS), needs: Math.max(0, needs.length - SHELL_ROWS), activity: Math.max(0, activity.length - SHELL_ROWS) } });
 	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));
-	let over = bytes(shell) - SHELL_BYTES;
-	for (const p of [...shell.projects].reverse()) {
-		while (over > 0 && p.sessions.length) { over -= bytes(p.sessions.pop()) + 1; p.more++; }
+	// each pass trims by its rows' own bytes; a count growing a digit can leave a few over, so measure again until it fits
+	let over;
+	while ((over = bytes(shell) - SHELL_BYTES) > 0 && (shell.projects.length || shell.activity.length || shell.needs.length)) {
+		for (const p of [...shell.projects].reverse()) {
+			while (over > 0 && p.sessions.length) { over -= bytes(p.sessions.pop()) + 1; p.more++; }
+		}
+		while (over > 0 && shell.activity.length) { over -= bytes(shell.activity.pop()) + 1; shell.more.activity++; }
+		while (over > 0 && shell.needs.length) { over -= bytes(shell.needs.pop()) + 1; shell.more.needs++; }
+		while (over > 0 && shell.projects.length) { over -= bytes(shell.projects.pop()) + 1; shell.more.projects++; }
 	}
-	while (over > 0 && shell.activity.length) { over -= bytes(shell.activity.pop()) + 1; shell.more.activity++; }
-	while (over > 0 && shell.needs.length) { over -= bytes(shell.needs.pop()) + 1; shell.more.needs++; }
-	while (over > 0 && shell.projects.length) { over -= bytes(shell.projects.pop()) + 1; shell.more.projects++; }
 	return shell;
 }

@@ -206,6 +206,54 @@ case("a session opens its details: its path, project and origin, phase, latest a
 	eq(m.focused, key, "focus back on its row")
 end)
 
+case("manual workers: blue marks beside the regular ones, never in the denominator; zero regular marks while the loop is stopped", function(w)
+	local _, m, watcher = scene(w, "desk-runs")
+	local function marks(): (number, number, number)
+		local all, busy, extra = 0, 0, 0
+		for _, c in m.node(row("atlas") .. "/slots/marks").children do
+			all += 1
+			busy += if c.attrs["data-busy"] == "true" then 1 else 0
+			extra += if c.attrs["data-extra"] == "true" then 1 else 0
+		end
+		return all - extra, busy, extra
+	end
+	eq(textOf(m.node(row("atlas") .. "/loop")), "Stopped", "a loop running Runs alone reads stopped")
+	same({ marks() }, { 0, 0, 2 }, "stopped plus two: exactly two blue marks")
+	eq(m.node(row("atlas") .. "/slots/marks").attrs["aria-label"], "No regular slots: the loop is stopped · 2 manual workers", "said in words")
+	has(textOf(m.node(row("atlas"))), "Start", "Start stays offered")
+	has(textOf(m.node("shell/head/summary")), "+2 extra", "the head counts them apart")
+	-- flat under the project: no group or repeated label, each a blue icon with its origin on hover
+	local flight = `{TABLE}/{K("atlas")}/flight`
+	eq(#m.node(flight).children, 2, "two rows, no group heading")
+	lacks(textOf(m.node(flight)), "Manual Run", "no repeated source label")
+	for _, id in { "run m1", "run m2" } do
+		eq(m.node(`{flight}/{id}`).attrs["data-origin"], "extra", `{id}: the blue worker icon`)
+		has(m.node(`{flight}/{id}`).attrs.title, "Manual Run", `{id}: its origin on hover`)
+	end
+	-- its details: the origin, and never a loop or Run control
+	m.focus(`{flight}/run m1`)
+	m.click(`{flight}/run m1`)
+	local dlg = m.node("shell/veil/dialog")
+	has(textOf(dlg), "atlas · Manual Run · t1", "project, origin and issue")
+	for _, word in { "Pause", "Stop", "Restart", "Resume", "Manage" } do
+		lacks(textOf(dlg), word, "no control: " .. word)
+	end
+	m.press("escape")
+	-- running with both kinds: three regular, all busy, plus the two blue
+	w.say(watcher, FIXTURES["desk-mixed"])
+	w.flush()
+	same({ marks() }, { 3, 3, 2 }, "3/3 plus two manual workers")
+	eq(textOf(m.node(row("atlas") .. "/loop")), "Running", "running")
+	eq(#m.node(flight).children, 5, "all five at one depth")
+	local blue = {}
+	for _, c in m.node(flight).children do
+		if c.attrs["data-origin"] == "extra" then
+			table.insert(blue, string.match(c.key, "[^/]+$"))
+		end
+	end
+	same(blue, { "run m1", "run m2" }, "only the manual ones blue, in among the regular ones by when they started")
+end)
+
 -- ---- the global lists act
 
 case("a Needs you row opens that request in a Project block; an activity row naming an issue opens it; neither scopes the lists", function(w)

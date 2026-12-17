@@ -239,7 +239,7 @@ function Selection.allAction(state: any, cx: BlockCx, act: string, targets: { st
 	end
 	for _, dir in dirs do
 		if act == "start" then
-			local ok, why = pcall(keepRunning, dir, slotsOf(dir))
+			local ok, why = pcall(Start.begin, state, dir, slotsOf(dir))
 			state.starts[dir] = nil
 			if not ok then
 				state.all.failed[dir] = errorLine(why)

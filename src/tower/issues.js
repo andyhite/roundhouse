@@ -215,7 +215,8 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null,
 
 // A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (tern/ui/dashboard/issues.luau,
 // board.luau) and the Project block's browser (tern/ui/project/browser.luau), from issueView's: { kata, statuses, doneDays,
-// error (the issues read's, or absent), rows, orders, board, hidden, queue, more }, under its key in shellIssues (issuesKey of its
+// error (the issues read's, or absent), rows, orders, board, hidden, queue, more, runs (runsOf's, src/tower/runs.js, which
+// towerView puts on the view: the Run actions and states the inspector draws) }, under its key in shellIssues (issuesKey of its
 // dir, which shell.projects[].issues names). A row is issueView's without its id and menu (its issue is the key here, its
 // project the view's), its title its first TITLE_TEXT characters and each other text its first ISSUE_TEXT. A board column is
 // issueView's with count, how many cards it has before any cut. A project with
@@ -238,7 +239,7 @@ export function shellIssuesOf(view) {
 			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
 			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden,
 			queue: { next: view.queue.next.filter((x) => x.at <= n), flight: view.queue.flight.filter((x) => x.at <= n), held: view.queue.held.filter((x) => x.at <= n).map((x) => ({ ...x, why: cap(x.why) })) },
-			graph: keepGraph(view.graph, n),
+			graph: keepGraph(view.graph, n), ...(view.runs ? { runs: view.runs } : {}),
 			more: all.length - n };
 	};
 	let n = Math.min(all.length, ISSUE_ROWS), out = keep(n);

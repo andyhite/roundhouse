@@ -1,0 +1,307 @@
+--!strict
+-- The inspector's Runs (tern/ui/project/run.luau, its starts and controls run by tern/host/project.luau) on the fake SDK:
+-- Run epic… and Run issue… beside Discuss only on what may start one; the dialog's counts, worker stepper (an epic's, one
+-- by default), models and Publication Edit that comes back with the choices kept; one start (a double click's too) as
+-- `roundhouse run --session <project> --epic|--issue <id> …`, a refusal kept with why; the host refusing a start or a
+-- control the model no longer offers, another project's or a stale one; an active Run's progress line, parent row and Run
+-- menu (Pause or Resume, workers, Stop Run… that says it drains) running `roundhouse --run <id> … --revision --owner`; the
+-- approval and merge waits apart; an ended Run in History; the head's regular and manual marks. FIXTURES: `run-*`
+-- (run.fixtures.js, real towerView output on proj-rich's kite) and `pub-win` (publication.fixtures.js). Every name starts
+-- with "run:".
+local fake, FIXTURES = ...
+local eq, same, yes, has = fake.eq, fake.same, fake.yes, fake.has
+local function case(name: string, run: (any) -> ())
+	fake.case("run: " .. name, run)
+end
+
+local KITE = "/r/kite"
+local TOOL = "/plugin/bin/roundhouse"
+local MAIN = "p/body/browser/body/main"
+local Q = "p/body/browser/body/sheet/issue"
+local NAV = Q .. "/head/nav"
+local D = "p/runveil/run"
+local PD = "p/pubveil/publication"
+
+-- The host with kite listed and `fixture` answered; `issue <id> --json` answered by pub-<id> when there is one; a Run
+-- control answered as o.ctl says ("ok", a stderr line, or "hold").
+local function scene(w: any, fixture: string, o: any?): any
+	local opts = o or {}
+	w.respond(function(call)
+		if call.argv[3] == "issue" and call.argv[5] == "--json" then
+			local f = FIXTURES[`pub-{call.argv[4]}`]
+			return if f then { stdout = f } else { status = 1, stderr = "no detail" }
+		elseif call.argv[3] == "--run" then
+			if opts.ctl == "hold" then
+				return nil
+			end
+			return if opts.ctl == nil or opts.ctl == "ok" then { stdout = "ok" } else { status = 1, stderr = opts.ctl }
+		end
+		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
+	end)
+	w.kv.set("projects", { { path = KITE }, { path = "/r/kite-2" } })
+	w.load("host")
+	w.flush()
+	w.say(w.children[1], FIXTURES[fixture])
+	w.flush()
+	return opts
+end
+
+local function walk(m: any, key: string): { any }
+	local out = {}
+	local function go(n: any)
+		table.insert(out, n)
+		for _, c in n.children do
+			go(c)
+		end
+	end
+	local n = m.node(key)
+	if n then
+		go(n)
+	end
+	return out
+end
+
+local function textOf(m: any, key: string): string
+	local out = {}
+	for _, n in walk(m, key) do
+		if n.text and n.text ~= "" then
+			table.insert(out, n.text)
+		end
+	end
+	return table.concat(out, " ")
+end
+
+local function rowOf(m: any, id: string): string
+	for _, n in walk(m, MAIN) do
+		if (n.attrs.role == "treeitem" or n.attrs.role == "option") and string.match(n.key, "[^/]+$") == id then
+			return n.key
+		end
+	end
+	error(`no row for {id}`)
+end
+
+local function inspect(w: any, m: any, id: string)
+	m.click(rowOf(m, id))
+	w.flush()
+end
+
+local function project(w: any): any
+	local b = w.open(11, { "open", KITE }, nil, "project")
+	w.flush()
+	return b
+end
+
+-- The Run processes spawned (the watcher is children[1]): their argv after the tool, and cwd.
+local function starts(w: any): { any }
+	local out = {}
+	for i, c in w.children do
+		if i > 1 and c.argv[2] == TOOL then
+			table.insert(out, { argv = table.move(c.argv, 3, #c.argv, 1, {}), cwd = c.cwd, child = c })
+		end
+	end
+	return out
+end
+
+local function controls(w: any): { any }
+	local out = {}
+	for _, c in w.calls do
+		if c.argv[2] == TOOL and c.argv[3] == "--run" then
+			table.insert(out, table.move(c.argv, 3, #c.argv, 1, {}))
+		end
+	end
+	return out
+end
+
+case("Run epic… and Run issue… sit beside Discuss only on what may start one", function(w)
+	scene(w, "run-offer")
+	local m = project(w).mount
+	inspect(w, m, "win")
+	eq(textOf(m, NAV .. "/run"), "Run epic…", "an epic's")
+	eq(m.node(NAV .. "/run").attrs["data-variant"], "primary", "the one primary action")
+	yes(m.node(NAV .. "/discuss"), "beside Discuss")
+	inspect(w, m, "k10")
+	eq(textOf(m, NAV .. "/run"), "Run issue…", "a ready leaf's")
+	for _, id in { "a3", "n601", "y7hp" } do
+		inspect(w, m, id)
+		eq(m.node(NAV .. "/run"), nil, `{id}: owned, waiting on you or in flight: nothing to start`)
+	end
+end)
+
+case("Run epic: its counts, one worker by default, models, and Edit publication returns with the choices kept; one start", function(w)
+	scene(w, "run-offer")
+	local m = project(w).mount
+	inspect(w, m, "win")
+	m.click(NAV .. "/run")
+	w.flush()
+	yes(m.node(D), "the dialog is open")
+	eq(m.node(D .. "/title").text, "Run epic", "its title")
+	eq(m.node(D .. "/what").text, "Window restoration", "its scope")
+	eq(m.node(D .. "/counts").text, "5 open · 0 ready now · 5 waiting or in flight", "readiness")
+	eq(m.node(D .. "/workers/step/n").text, "1", "one worker by default")
+	eq(m.node(D .. "/workers/step/less").attrs.disabled, "true", "never below one")
+	m.click(D .. "/workers/step/more")
+	w.flush()
+	eq(m.node(D .. "/workers/step/n").text, "2", "two")
+	eq(textOf(m, D .. "/models/gen/pick"), "Project routing", "project routing by default")
+	m.click(D .. "/models/gen/pick")
+	m.pick(D .. "/models/gen/pick", "@slow")
+	w.flush()
+	eq(m.node(D .. "/note").text, "Uses independent workers, not project slots. Normal checks and budgets still apply.", "no regular slot")
+	-- Edit publication: the editor takes the dialog's place, and Cancel brings the dialog back as it was
+	m.click(D .. "/publication/h/edit")
+	w.flush()
+	eq(m.node(D), nil, "the Run dialog steps aside")
+	eq(m.node(PD .. "/what").text, "Window restoration", "the publication editor of the epic")
+	m.click(PD .. "/actions/cancel")
+	w.flush()
+	yes(m.node(D), "back to the Run dialog")
+	eq(m.node(D .. "/workers/step/n").text, "2", "its workers kept")
+	eq(textOf(m, D .. "/models/gen/pick"), "@slow", "its model kept")
+	eq(m.focused, D .. "/publication/h/edit", "focus back on Edit")
+	m.click(D .. "/actions/go")
+	m.event(D .. "/actions/go", "click") -- a double click: the second lands on a busy button
+	w.flush()
+	local s = starts(w)
+	eq(#s, 1, "one start")
+	same(s[1].argv, { "run", "--session", "kite", "--epic", "win", "--workers", "2", "--generator-model", "@slow" }, "the Run as chosen, in kite's session")
+	eq(s[1].cwd, KITE, "in its project")
+	eq(textOf(m, D .. "/actions/go"), "Starting…", "busy while it starts")
+	w.exit(s[1].child, 0)
+	w.flush()
+	eq(m.node(D), nil, "handed to the loop: done")
+	eq(m.focused, NAV .. "/run", "focus back where it opened")
+	eq(m.node(Q .. "/head/title").text, "Window restoration", "the same ticket stays selected")
+end)
+
+case("Run issue: no worker stepper; a refusal keeps the dialog and says why", function(w)
+	scene(w, "run-offer")
+	local m = project(w).mount
+	inspect(w, m, "k10")
+	m.click(NAV .. "/run")
+	w.flush()
+	eq(m.node(D .. "/title").text, "Run issue", "its title")
+	eq(m.node(D .. "/workers"), nil, "one session at a time")
+	eq(m.node(D .. "/counts"), nil, "no counts for one issue")
+	m.click(D .. "/actions/go")
+	w.flush()
+	local s = starts(w)
+	same(s[1].argv, { "run", "--session", "kite", "--issue", "k10" }, "project routing: no model flags")
+	w.exit(s[1].child, 1, "No Run started: k10 is held by a generator run of the loop (running).")
+	w.flush()
+	yes(m.node(D), "the dialog stays")
+	has(m.node(D .. "/error").text, "held by a generator run", "why")
+	eq(m.node(D .. "/actions/go").attrs.disabled, nil, "it can be tried again")
+end)
+
+case("the host starts nothing the model no longer offers, nor for another project or an older model", function(w)
+	scene(w, "run-epic")
+	local b = project(w)
+	local function send(dir: string, rev: number, id: string, body: string)
+		b.event({ ev = "run-start", value = `{b.state.mount}\n{dir}\n{rev}\n{dir}\n{id}\n9\n{body}` })
+		w.flush()
+	end
+	send(KITE, b.state.rev, "a1", '{"kind":"issue"}') -- in w142's Run now
+	has(b.state.runStart.error, "can't start a Run now", "a1 is the Run's")
+	send(KITE, b.state.rev, "win", '{"kind":"epic","workers":99}')
+	has(b.state.runStart.error, "worker count", "more workers than its open issues")
+	send(KITE, b.state.rev, "k10", '{"kind":"issue","generator":"gpt-x"}')
+	has(b.state.runStart.error, "model", "a model the project doesn't name")
+	send("/r/kite-2", b.state.rev, "k1", '{"kind":"issue"}')
+	has(b.state.runStart.error, "another project", "another project's")
+	send(KITE, b.state.rev - 1, "k10", '{"kind":"issue"}')
+	has(b.state.runStart.error, "changed before your click", "an older model's")
+	eq(#starts(w), 0, "nothing spawned")
+end)
+
+case("an active epic Run: its progress under the status line, Running on its row, and its Run menu's controls", function(w)
+	scene(w, "run-epic")
+	local m = project(w).mount
+	has(textOf(m, rowOf(m, "w142")), "Running", "the parent row says the Run runs")
+	inspect(w, m, "w142")
+	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Running · 1/2 workers busy", "its state and workers")
+	eq(m.node(Q .. "/head/run/bar").attrs["aria-label"], "1 of 4 closed", "its progress, live")
+	eq(textOf(m, NAV .. "/run"), "Run", "Run, not another start")
+	m.click(NAV .. "/run")
+	w.flush()
+	eq(m.node(D .. "/title").text, "Manual Run", "the Run's dialog")
+	eq(textOf(m, D .. "/models"), "Implementation · @slow Review · Project routing", "its models")
+	m.click(D .. "/ctl/pause")
+	w.flush()
+	same(controls(w)[1], { "--run", "run1", "--pause", "--revision", "0", "--owner", "loop1" }, "pause, at its revision, under its loop")
+	eq(m.node(D), nil, "done closes it")
+	-- workers: Done applies a changed count; Stop asks first and says it drains
+	m.click(NAV .. "/run")
+	w.flush()
+	m.click(D .. "/workers/step/more")
+	m.click(D .. "/actions/go")
+	w.flush()
+	same(controls(w)[2], { "--run", "run1", "--workers", "3", "--revision", "0", "--owner", "loop1" }, "three workers")
+	m.click(NAV .. "/run")
+	w.flush()
+	m.click(D .. "/ctl/stop")
+	w.flush()
+	eq(m.node(D .. "/title").text, "Stop this Run?", "it asks")
+	has(m.node(D .. "/what").text, "running sessions finish and are kept, nothing new starts", "what a stop does: it drains")
+	has(m.node(D .. "/what").text, "project loop is left alone", "the loop's own work goes on")
+	eq(#controls(w), 2, "asking runs nothing")
+	m.click(D .. "/actions/go")
+	w.flush()
+	same(controls(w)[3], { "--run", "run1", "--stop", "--confirm", "--revision", "0", "--owner", "loop1" }, "a confirmed stop")
+end)
+
+case("a stale control runs nothing and says so; a refused one keeps the dialog", function(w)
+	scene(w, "run-paused", { ctl = "Run run1 changed since revision 3 (it is at 4): read it again" })
+	local b = project(w)
+	b.event({ ev = "run-ctl", value = `{b.state.mount}\n{KITE}\n{b.state.rev}\n{KITE}\nrun1\n9\n2\nresume\n` })
+	w.flush()
+	has(b.state.runCtl.error, "changed before your click", "an older revision")
+	eq(#controls(w), 0, "nothing run")
+	local m = b.mount
+	inspect(w, m, "w142")
+	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Paused · 0/2 workers busy", "paused")
+	m.click(NAV .. "/run")
+	w.flush()
+	eq(textOf(m, D .. "/ctl/pause"), "Resume", "Resume while paused")
+	m.click(D .. "/ctl/pause")
+	w.flush()
+	same(controls(w)[1], { "--run", "run1", "--resume", "--revision", "3", "--owner", "loop1" }, "resume at revision 3")
+	has(m.node(D .. "/error").text, "changed since revision 3", "the CLI's refusal under it")
+end)
+
+case("waiting on the team's approval and on the merge are told apart; an ended Run stays in History", function(w)
+	scene(w, "run-approval")
+	local m = project(w).mount
+	inspect(w, m, "w142")
+	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Awaiting approval · 0/2 workers busy", "approval, no worker held")
+	eq(m.node(Q .. "/head/run/note").text, "Merge request !84 · main", "which request, into what")
+	has(textOf(m, rowOf(m, "w142")), "Awaiting approval", "its row too")
+	w.say(w.children[1], FIXTURES["run-merge"])
+	w.flush()
+	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Awaiting merge · 0/2 workers busy", "then the merge")
+	w.say(w.children[1], FIXTURES["run-ended"])
+	w.flush()
+	eq(m.node(Q .. "/head/run"), nil, "no controls once it ended")
+	eq(textOf(m, NAV .. "/run"), "Run epic…", "it may run again")
+	m.click(Q .. "/head/tabs/history")
+	w.flush()
+	eq(m.node(Q .. "/history/run1").text, "Manual Run · Merged · 2 workers · Project routing / Project routing · feature/WEB-142-account-recovery · merge-request", "its history kept")
+end)
+
+case("the head: regular slots beside manual workers, and only manual ones while the loop runs Runs alone", function(w)
+	scene(w, "run-epic")
+	local m = project(w).mount
+	local function marks(): (number, number)
+		local busy, extra = 0, 0
+		for _, n in walk(m, "p/head/loop/marks") do
+			busy += if n.attrs["data-busy"] == "true" then 1 else 0
+			extra += if n.attrs["data-extra"] == "true" then 1 else 0
+		end
+		return busy, extra
+	end
+	same({ marks() }, { 3, 1 }, "3 regular busy, 1 manual")
+	has(m.node("p/head/loop").attrs["aria-label"], "1 manual worker", "said, not only drawn")
+	w.say(w.children[1], FIXTURES["run-only"])
+	w.flush()
+	same({ marks() }, { 0, 2 }, "no regular mark while stopped, two manual")
+	eq(m.node("p/head/loop/text").text, "Stopped", "the loop reads stopped")
+end)

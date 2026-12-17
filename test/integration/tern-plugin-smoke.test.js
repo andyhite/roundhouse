@@ -1384,6 +1384,184 @@ test("the inspector's Publication draws the epic's, a child's, the defaults' and
 	expect(seen).toEqual([]);
 }, 300_000);
 
+// The inspector's Runs (tern/ui/project/run.luau; test/tern/ui/project/run.cases.luau runs what it decides on the fake SDK)
+// and the dashboard's manual workers in a real Tern, on the design's WEB-142 (docs/redesign/references/run-*.png, running.png,
+// mixed.png): a loop running three regular sessions, an epic of five with an outside blocker, a lone ready issue. In a
+// Project pane beside a terminal, wide and narrow (about 930 and 430 px of pane), light then dark, a shot each
+// (`run-<theme>-<width>-<state>.png`) of: Run epic's dialog at two workers (its Publication Edit coming back with them),
+// Run issue's; then, the Run saved as the loop's own files say it (scopes/, two of its sessions running), the issue
+// running, its Manual Run dialog and Stop's confirmation. Then, wide and light: paused, awaiting approval, awaiting merge
+// and its History once ended; and the dashboard's row of the project with three regular slots busy beside two blue
+// workers, then its loop running the Run alone (stopped, two blue marks). Nothing is started: a start's command is the
+// Luau cases'. No button outside the pane at its sides, every dialog inside it.
+test("the inspector's Runs draw their dialogs, a running epic Run, its controls and Stop, its waits and History, and the dashboard's manual workers, wide and narrow, light and dark", async () => {
+	install();
+	const a = await project("ballast");
+	const at = new Date().toISOString();
+	const ref = (id) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, status: "open" });
+	const issue = (id, title, extra = {}) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, title, status: "open", labels: [], priority: 2, created_at: at, updated_at: at,
+		child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, comments: [], body: `About ${title}.`, ...extra });
+	const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
+	const under = (extra) => ({ parent: ref("w142"), ...extra });
+	const list = [
+		issue("w142", "WEB-142 · Account recovery", { priority: 1, child_counts: { open: 5, total: 5 }, metadata: EPIC, body: "Let users recover their account with a single-use email link. Submit the complete flow for team review." }),
+		issue("a7ks", "Create single-use recovery tokens", under()),
+		issue("b2", "Build the recovery form", under()),
+		issue("c3", "Connect the form to the recovery API", under({ blocked_by: [ref("a7ks"), ref("b2")] })),
+		issue("d4", "Send recovery email", under({ blocked_by: [ref("mail")] })),
+		issue("e5", "Test the complete recovery flow", under({ blocked_by: [ref("c3"), ref("d4")] })),
+		issue("mail", "Approve the recovery email template", { metadata: { "work.status": "triage" } }),
+		issue("k10", "Check launch performance"),
+		...["Publish Homebrew formula", "Verify release signatures", "Update release notes"].map((t, n) => issue(`x${n + 1}`, t, { owner: "generator", metadata: { "work.status": "building" } })),
+	];
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+	const loop = (continuous) => a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: "loop1", continuous });
+	loop(true);
+	board(a, {});
+	for (const n of [1, 2, 3]) running(a, { runId: `g${n}`, id: `x${n}`, title: list.find((i) => i.short_id === `x${n}`).title, tab: `98${n}`, start: Date.now() - (n + 2) * 60_000 });
+	setProjects(a.dir);
+	ctl("plugins", "fixtures");
+	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
+	const panes = () => ctl("tree", PSEL).nodes.filter((n) => n.rect[2] > 0);
+	const inPane = (sel) => ctl("tree", `${PSEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const pwhy = () => `; the Project pane: ${JSON.stringify(ctl("tree", PSEL).nodes).slice(0, 3000)}`;
+	onEnd(() => { closeBlock(); for (let i = 0; i < 3 && panes().length; i++) { press(panes()[0]); try { ctl("close"); } catch {} } setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	const seen = [];
+	const whole = (what) => {
+		const p = panes()[0];
+		for (const n of inPane("button")) if (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+		for (const d of inPane(".rhq-dialog")) if (!inside(d.rect, p.rect)) seen.push(`${what}: a dialog at ${d.rect} leaves its pane ${p.rect}`);
+	};
+	const navRun = () => inPane(".rhq-nav .rhd-button").find((n) => /^Run/.test(n.text ?? ""));
+	const dialog = (label) => inPane(`.rhq-dialog[aria-label='${label}']`);
+	const button = (sel, text) => inPane(sel).find((n) => n.text === text);
+	const closeSheet = async () => {
+		if (!inPane(".rhp-sheet").length) return;
+		await clickUntil(() => { press(inPane(".rhq-title")[0] ?? inPane(".rhp-sheet")[0], "the sheet"); ctl("key", "Escape"); }, "the sheet closed", () => inPane(".rhp-sheet").length === 0, 10_000, { why: pwhy });
+	};
+	const inspect = async (title, ready) => {
+		await closeSheet();
+		await clickUntil(() => press(inPane(".rhp-row").find((n) => n.text.includes(title)), title), `${title} inspected`, () => inPane(".rhq-title").some((n) => n.text === title) && ready(), 30_000, { why: pwhy });
+		settle();
+	};
+	const open = async (label) => {
+		await clickUntil(() => press(navRun(), "Run"), `the ${label} dialog`, () => dialog(label).length === 1, 10_000, { why: pwhy });
+		settle();
+	};
+	const cancel = async (label) => {
+		await clickUntil(() => press(button(`.rhq-dialog[aria-label='${label}'] .rhp-actions .rhd-button`, "Cancel"), "Cancel"), `${label} cancelled`, () => dialog(label).length === 0, 10_000, { why: pwhy });
+	};
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	ctl("type", `"cd ${a.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("the browser's tree", () => inPane(".rhp-row").some((n) => n.text.includes("WEB-142")), 30_000, { why: pwhy });
+	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
+	const each = async (states) => {
+		for (const theme of ["light", "dark"]) {
+			ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+			ctl("wait", "400");
+			if (ctl("state").theme !== theme) seen.push(`the ${theme} theme didn't take: ${ctl("state").theme}`);
+			for (const [width, size] of Object.entries(SIZES)) {
+				ctl("resize", ...size);
+				settle();
+				await states((s) => `run-${theme}-${width}-${s}`);
+			}
+			ctl("prefs", "close");
+			ctl("wait", "400");
+		}
+	};
+	// what may start a Run: the epic's dialog at two workers, Edit publication and back, then a lone issue's
+	await each(async (name) => {
+		await inspect("WEB-142 · Account recovery", () => navRun()?.text === "Run epic…");
+		await open("Run epic");
+		const counts = inPane(".rhq-dialog .rhq-quiet").map((n) => n.text).join(" | ");
+		if (!counts.includes("5 open · 2 ready now · 3 waiting or in flight")) seen.push(`${name("epic")}: counts ${counts}`);
+		if (!inPane(".rhq-run-out").some((n) => n.text.includes("Approve the recovery email template"))) seen.push(`${name("epic")}: no outside blocker`);
+		await clickUntil(() => press(inPane(".rhq-step .rhd-button[aria-label='More workers']")[0], "More workers"), "two workers", () => inPane(".rhq-step-n").some((n) => n.text === "2"), 10_000, { why: pwhy });
+		whole(name("epic"));
+		shot(name("epic"));
+		await clickUntil(() => press(inPane(".rhq-dialog .rhq-pub-edit")[0], "Edit"), "the publication editor", () => inPane(".rhq-pub-dialog").length === 1, 10_000, { why: pwhy });
+		await clickUntil(() => press(button(".rhq-pub-dialog .rhp-actions .rhd-button", "Cancel"), "Cancel"), "back to Run epic", () => dialog("Run epic").length === 1, 10_000, { why: pwhy });
+		if (!inPane(".rhq-step-n").some((n) => n.text === "2")) seen.push(`${name("epic")}: Edit lost the workers`);
+		await cancel("Run epic");
+		await inspect("Check launch performance", () => navRun()?.text === "Run issue…");
+		await open("Run issue");
+		if (inPane(".rhq-step").length) seen.push(`${name("issue")}: a worker stepper on one issue`);
+		whole(name("issue"));
+		shot(name("issue"));
+		await cancel("Run issue");
+	});
+	// the Run as the loop saves it, two of its sessions running
+	const RUN = { id: "run1", kind: "epic", issue: "w142", models: { generator: null, evaluator: null }, workers: 2, at,
+		plan: { integration: "epic", publish: "merge-request", autoMerge: false, root: true, branch: "feature/WEB-142-account-recovery", base: "main", at } };
+	a.put("scopes/w142.json", RUN);
+	for (const m of ["a7ks", "b2", "c3", "d4", "e5"]) a.put(`scopes/${m}.json`, { id: "run1", kind: "member", issue: m, of: "w142" });
+	// two of its issues claimed and worked on, as the loop leaves them in kata and in its run records
+	const manual = () => {
+		const k = JSON.parse(readFileSync(join(a.dir, "fake-kata.json"), "utf8"));
+		for (const [n, id] of [[1, "a7ks"], [2, "b2"]]) {
+			Object.assign(k.issues[id], { owner: "generator", metadata: { ...k.issues[id].metadata, "work.status": "building" } });
+			running(a, { runId: `m${n}`, id, title: list.find((i) => i.short_id === id).title, tab: `97${n}`, scope: "run1", start: Date.now() - n * 60_000 });
+		}
+		writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify(k));
+	};
+	manual();
+	const runLine = () => inPane(".rhq-run").map((n) => n.text ?? "").join(" ");
+	await each(async (name) => {
+		await inspect("WEB-142 · Account recovery", () => runLine().includes("Manual Run · Running · 2/2 workers busy"));
+		whole(name("running"));
+		shot(name("running"));
+		await open("Manual Run");
+		whole(name("controls"));
+		shot(name("controls"));
+		await clickUntil(() => press(inPane(".rhq-run-stop")[0], "Stop Run…"), "Stop's confirmation", () => dialog("Stop this Run?").length === 1, 10_000, { why: pwhy });
+		if (!inPane(".rhq-dialog .rhq-text").some((n) => n.text.includes("running sessions finish and are kept"))) seen.push(`${name("stop")}: no drain copy`);
+		whole(name("stop"));
+		shot(name("stop"));
+		await cancel("Stop this Run?");
+	});
+	// wide and light: paused, then the merge request's waits apart, then History once it ended
+	ctl("prefs", "preview", "light");
+	ctl("prefs", "close");
+	ctl("resize", ...SIZES.wide);
+	settle();
+	a.put("scopes/run1.control.1", { revision: 1, paused: true, workers: 2, stopping: false, at });
+	await until("paused", () => runLine().includes("Manual Run · Paused"), 30_000, { why: pwhy });
+	shot("run-paused");
+	rmSync(a.state("scopes/run1.control.1"));
+	for (const n of [1, 2]) rmSync(a.state(`runs/m${n}.json`));
+	const pr = (wait) => board(a, { merging: [{ id: "w142", title: "WEB-142 · Account recovery", pr: { number: 84, url: "https://example.test/pr/84" }, state: "open", wait, approvers: [], since: Date.now() }] });
+	pr("approval");
+	await until("awaiting approval", () => runLine().includes("Awaiting approval") && runLine().includes("Merge request !84 · main"), 30_000, { why: pwhy });
+	shot("run-approval");
+	pr("merge");
+	await until("awaiting merge", () => runLine().includes("Awaiting merge"), 30_000, { why: pwhy });
+	shot("run-merge");
+	board(a, {});
+	a.put("scopes/ended/run1.json", { ...RUN, ended: new Date().toISOString(), outcome: { status: "closed", reason: "done" }, spend: { usd: 4.2, unknown: 0, sessions: 6 }, publication: { state: "published", target: "feature/WEB-142-account-recovery into main" } });
+	for (const id of ["w142", "a7ks", "b2", "c3", "d4", "e5"]) rmSync(a.state(`scopes/${id}.json`));
+	await until("the Run ended", () => !runLine(), 30_000, { why: pwhy });
+	await clickUntil(() => press(inPane(".rhq-tab").find((n) => (n.text ?? "").startsWith("History")), "History"), "its History", () => inPane(".rhq-run-hist").some((n) => n.text.startsWith("Manual Run · Merged · 2 workers")), 10_000, { why: pwhy });
+	shot("run-history");
+	// the dashboard: three regular slots busy beside the Run's two workers, then the loop running the Run alone
+	a.put("scopes/w142.json", RUN);
+	manual();
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	const marks = () => ["", "[data-busy]", "[data-extra]"].map((a) => nodes(`.rhb-marks > i${a}`).length).join("/"); // all/busy/blue
+	await until("3/3 and two blue", () => marks() === "5/3/2" && nodes(".rhb-task[data-origin='extra']").length === 2, 30_000, { why });
+	overflow("run-dashboard-mixed", seen);
+	shot("run-dashboard-mixed");
+	loop(false);
+	for (const n of [1, 2, 3]) rmSync(a.state(`runs/g${n}.json`));
+	await until("stopped, two blue", () => marks() === "2/0/2" && nodes(".rhb-quick").some((n) => n.text === "Start"), 30_000, { why });
+	shot("run-dashboard-stopped");
+	expect(seen).toEqual([]);
+}, 300_000);
+
 // The Project block's Queue and Needs you and the inspector's decisions (tern/ui/project/queue.luau, requests.luau,
 // decide.luau; test/tern/ui/project/decisions.cases.luau runs what they decide on the fake SDK) in a real Tern, on a project
 // like the design's: a running loop with two sessions, a pick a clash holds back, kata blockers, and three requests that

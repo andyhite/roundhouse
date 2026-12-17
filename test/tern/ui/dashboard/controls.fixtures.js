@@ -9,6 +9,7 @@
 //   ctl-failed:   the same as ctl with beta's last start failed (Retry in Start's place)
 //   ctl-starting: the same as ctl with beta wanted and its loop not up yet (Cancel)
 //   ctl-no-gamma: alpha and beta: gamma no longer listed
+//   ctl-runs:     the same as ctl with beta's loop (pid 5151) running only a Run's session (scheduling off): stopped, Start offered
 import { towerView } from "../../../../src/tower/tower-view.js";
 
 const NOW = 1_800_000_000_000, MIN = 60_000;
@@ -29,5 +30,7 @@ export function fixtures() {
 		"ctl-failed": answer([alpha(), beta({ startError: { at: NOW - MIN, error: "omp not found" } }), gamma()]),
 		"ctl-starting": answer([alpha(), { ...beta(), wanted: true }, gamma()]),
 		"ctl-no-gamma": answer([alpha(), beta()]),
+		"ctl-runs": answer([alpha(), beta({ running: true, continuous: false, pid: 5151, session: "beta", slots: 2, run: "loop9",
+			active: [{ ...run("m1", "b1", "Build it", "8"), scope: "run1" }], runs: [{ id: "run1", kind: "issue", issue: "b1", models: {}, plan: { integration: "issue", publish: "merge" }, revision: 0 }] }), gamma()]),
 	};
 }

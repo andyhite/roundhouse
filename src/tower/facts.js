@@ -66,10 +66,13 @@ export function repoFacts(repo, { now, agents }) {
 	// a stopped, unwanted loop whose last start failed (status startError, kept only while no loop runs): its own state,
 	// Retry in Start's place, a toast, and the block's error status
 	const failedStart = !wanted && s?.running === false && s.startError ? s.startError : null;
+	// a loop with its continuous scheduling off runs only saved Runs (run --issue, --epic, --runs): the project's loop is
+	// stopped as far as its own scheduling goes, and Start (the host detaches that loop first) turns scheduling on
+	const runsOnly = Boolean(s?.running && s.continuous === false);
 	// Start: a listed, set-up project whose loop is known to be stopped and that the plugin isn't starting
 	// (wanted: it keeps the loop running, so a stopped one is about to start).
-	const canStart = listed && !setup && !error && !wanted && (s ? s.running === false : true);
-	const loopState = s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
+	const canStart = listed && !setup && !error && !wanted && (s ? s.running === false || runsOnly : true);
+	const loopState = runsOnly ? (wanted ? "starting" : "stopped") : s?.running ? (s.draining ? "draining" : s.paused ? "paused" : "running") : s?.running === null ? "unknown"
 		: error ? "error" : setup ? "not set up" : wanted ? "starting" : failedStart ? "failed" : "stopped";
 	const dim = stale || partial;
 	const staleText = (t) => (dim ? `${t} (${stale ? "stale" : "partial"})` : t);
@@ -83,7 +86,7 @@ export function repoFacts(repo, { now, agents }) {
 	// what this repo's reads call each issue: Needs you and Feed rows and the toasts name an issue by it
 	const titles = new Map([...(s?.recent ?? []), ...(s?.active ?? []), ...(s?.pending ?? []), ...(s?.waitingOnYou ?? []), ...waiting].filter((r) => r.title).map((r) => [r.id, r.title]));
 	const needs = (r) => !!r.alert || agents[r.tab] === "waiting_input";
-	const f = { repo, dir, name, dirs, listed, setup, wanted, update, fresh, s, error, partial, stale, staleAt, staleLine, dim, failedStart, canStart, loopState, staleText, stateCell,
+	const f = { repo, dir, name, dirs, listed, setup, wanted, update, fresh, s, error, partial, stale, staleAt, staleLine, dim, failedStart, canStart, runsOnly, loopState, staleText, stateCell,
 		unreadAll, cant, waiting, titles, entries, inputs, needs };
 	if (!s) return f;
 	f.active = [...s.active].sort((a, b) => !needs(a) - !needs(b) || a.start - b.start);

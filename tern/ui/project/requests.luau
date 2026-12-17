@@ -1,17 +1,14 @@
 --!strict
--- The Project block's Needs you (main.luau draws it into its body): this project's durable requests, oldest first, from
--- the model's needs (tern/host/dashboard.luau's needsPart: towerView's shellNeeds rows of this project, their targets, the
--- inbox's order and types, and the host half's word on each answer). Only durable requests: a live ask is its session's,
--- answered in its tab, and a dependency wait is the Queue's. Each row leads with what it asks: its type (Blocked run,
--- Proposal, Question) and age, the decision, its reason, and where it sits (the epic's title, the issue's); an urgent
--- issue's flag. A search (decision, reason, context, title or id) and a type filter narrow it; a filter or search that
--- finds nothing says so and offers Reset, apart from Nothing needs you. A press inspects its issue in the one inspector
--- (inspector.luau), the decision first (decide.luau), beside the list or, narrow, in its place under Back. Once a
--- decision went its row leaves, the selection moving to the next one in its place, and the counts follow.
--- What it keeps is this pane's, per project (Requests.saved): the search, the type, the selection and whether its
--- inspector is open. What it sends: issue "<dir>\n<id>" as the inspected issue changes, and the inspector's own.
--- Keys: `/` focuses the search (Esc clears it, ↓ goes to the rows); ↑/↓, Home and End move, ↵ opens the inspector; Esc
--- in the inspector (or Back) goes back to its row.
+-- The Project block's Needs you (main.luau draws it): this project's durable requests, oldest first, from the model's
+-- needs (tern/host/dashboard.luau's needsPart: towerView's shellNeeds rows, their targets, inbox's order and types,
+-- host half's word on each answer). Durable only: a live ask is its session's, answered in its tab; a dependency wait
+-- is the Queue's. Row: type (Blocked run, Proposal, Question), age, decision, reason, where it sits, urgent flag. A
+-- search (decision, reason, context, title, id) and a type filter narrow it; none found says so and offers Reset. A
+-- press inspects its issue in the one inspector (inspector.luau), decision first (decide.luau), beside the list or,
+-- narrow, under Back. Once a decision went its row leaves, the selection moves to the next one and the counts follow.
+-- Kept per project in this pane (Requests.saved): search, type, selection, inspector open. Sends issue "<dir>\n<id>" as
+-- the inspected issue changes, and the inspector's own. Keys: `/` search (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵
+-- inspector; Esc in the inspector (or Back) returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
@@ -54,7 +51,6 @@ function Requests.restore(t: any)
 	end
 end
 
--- The requests c's model lists that no answer has taken yet, oldest first: decide.luau's needs.
 local function live(c: any): { any }
 	local out = {}
 	local n = c.needs
@@ -67,25 +63,24 @@ local function live(c: any): { any }
 	return out
 end
 
--- How many wait (the tab's count and the foot's).
 function Requests.count(c: any): number
 	return #live(c)
 end
 
--- The issue the Needs you of dir inspects now, else nil.
+-- The issue Needs you of dir inspects now, else nil.
 function Requests.inspected(dir: string): string?
 	local u = uis[dir]
 	return if u and u.open then u.issue else nil
 end
 
--- Selects request id of dir with its inspector open (a go from the host: its row's issue, when its row is listed, is the
--- one inspected), the search and type cleared so the row isn't filtered out.
+-- Selects request id of dir with its inspector open (a go from the host: its row's issue, when its row is listed, is
+-- the one inspected), search and type cleared so row isn't filtered out.
 function Requests.go(dir: string, id: string, issue: string?)
 	local u = uiOf(dir)
 	u.q, u.type, u.sel, u.open, u.issue = "", "all", id, true, issue
 end
 
--- What the last draw left for after the view is in place: the next request focused once a decision took its row.
+-- What last draw left for after view is in place: next request focused once a decision took its row.
 local pending: string? = nil
 function Requests.after(ui: PaneUI)
 	local k = pending
@@ -119,8 +114,8 @@ function Requests.draw(parent: any, c: any)
 			byId[need.row.id] = need
 		end
 	end
-	-- the selection's request gone (answered here or elsewhere, or filtered out): the next one selected in its place, its
-	-- inspector closed until it's opened (its issue is read then), the focus on it
+	-- selection's request gone (answered here or elsewhere, or filtered out): next one selected in its place, its
+	-- inspector closed until it's opened (its issue is read then), focus on it
 	local focusAfter: string? = nil -- the row (or "" the list) to focus once drawn: the selection moved by an answer
 	if u.sel and not byId[u.sel] then
 		local was = table.find(u.order, u.sel)
@@ -267,11 +262,11 @@ function Requests.draw(parent: any, c: any)
 		pending = if focusAfter ~= "" and keyOf[focusAfter] then keyOf[focusAfter] else mainKey
 	end
 
-	-- the inspector of the selected request's issue, its decision first
+	-- inspector of selected request's issue, its decision first
 	if open and sel then
 		local it = sel.row.item
 		local issue = if type(it.issue) == "string" then it.issue else ""
-		-- an issue the list doesn't have (a proposal on one closed since): its decision still shows, on what the request says
+		-- issue list doesn't have (a proposal on one closed since): its decision still shows, on what request says
 		local r = c.rowOf(issue) or { issue = issue, title = it.label or issue }
 		local function back(ui: PaneUI)
 			u.open = false
@@ -295,7 +290,7 @@ function Requests.draw(parent: any, c: any)
 			dir = dir, row = r, ref = if view and view.kata then `{view.kata}#{issue}` else issue, up = if up then { id = up.issue, title = up.title } else nil,
 			state = Browser.state(r), detail = if m.detail and m.detail.issue == issue then m.detail else nil, session = session,
 			back = back, from = "Needs you",
-			-- a related issue is a press away while it has a request of its own here: Issues and Queue reach the rest
+			-- a related issue is a press away while it has a request of its own here: Issues and Queue reach rest
 			listed = function(x: string): boolean
 				local other = c.need(x)
 				return other ~= nil and byId[other.row.id] ~= nil

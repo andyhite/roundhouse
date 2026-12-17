@@ -14,6 +14,7 @@ import { dojoOf } from "./dojo.js";
 import { evidenceOf, repoFacts } from "./facts.js";
 import { feedOf } from "./feed.js";
 import { issuesKey, issueView, shellIssuesOf } from "./issues.js";
+import { markRuns, runsOf } from "./runs.js";
 import { inboxAnswer, inboxOf, needKinds, needsList, repoNeeds, shellNeedsOf } from "./needs.js";
 import { activityOf, labelsOf, overviewOf, sectionOf, shellButton, shellOf, shellSessionOf, todayOf } from "./overview.js";
 import { dockOf, mergingOf, sessionsOf } from "./sessions.js";
@@ -86,6 +87,8 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
 			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)), since: since.get(at(id)) }) : null,
 			{ waits: p.f.fresh && Array.isArray(p.f.s?.waits) ? p.f.s.waits : [], started: new Map(p.f.fresh && p.f.s ? p.f.s.active.filter((r) => Number.isFinite(r.start)).map((r) => [r.id, r.start]) : []) });
+		p.issueView.runs = runsOf(p.f.s, p.f.repo.issues ?? [], whole(p.f) && Array.isArray(p.f.repo.issues));
+		markRuns(p.issueView.rows, p.issueView.runs);
 	}
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
 	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));

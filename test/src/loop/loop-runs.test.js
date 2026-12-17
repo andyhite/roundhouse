@@ -418,6 +418,25 @@ test("WEB-142 with two workers: independent issues run side by side, an issue ad
 	expect(fx.jsonl().filter((r) => r.role === "generator").map((r) => r.id).sort()).toEqual(["a1", "a2", "b1", "h1", "n1", "p1"]);
 }, 120_000);
 
+test("an issue Run of one child of an epic integrating its children runs that child alone: no sibling is claimed, not even one it unblocks, and the epic isn't published", async () => {
+	const fx = await fixture();
+	setKata(fx, web142);
+	const merges = [];
+	fx.programs.set(process.execPath, (args) => { merges.push(args.slice(1)); return { code: 0, out: "", err: "", signal: null, timedOut: false }; });
+	const loop = startLoop(fx, ["--issue", "a1"]);
+	await waitFor(fx, "a1's generator", () => existsSync(fx.f("omp-a1.started")));
+	const s = await status(fx), runId = s.runs[0].id;
+	expect(s).toMatchObject({ continuous: false, runs: [{ kind: "issue", issue: "a1", plan: { integration: "epic" } }] });
+	expect(s.runs[0].plan.root).toBeFalsy(); // it integrates into the epic's branch; only the epic's own plan publishes it
+	await finish(fx, "a1"); // a1 closed: r1, which waited for it, is ready now
+	expect(await exited(fx, loop, "the loop to exit once its one issue is done")).toBe(0);
+	expect(ended(fx)).toMatchObject([{ id: runId, kind: "issue", issue: "a1", outcome: { status: "closed" } }]);
+	for (const id of ["a2", "b1", "r1", "h1", "w1", "x1"]) expect([id, claims(fx, id)]).toEqual([id, 0]);
+	expect(new Set(fx.jsonl().map((r) => r.id))).toEqual(new Set(["a1"]));
+	expect(merges).toEqual([]); // no publication of the epic
+	expect(issues(fx).w1.status).toBe("open");
+}, 90_000);
+
 test("an issue moved out of the epic mid-session finishes that session and gets no further role in the Run; with nothing left under it, the Run of a parent that publishes nothing of its own ends", async () => {
 	const fx = await fixture();
 	setKata(fx, (s) => { s.issues.w1 = issue("w1"); s.issues.a1 = issue("a1", { parent: "w1" }); s.issues.a2 = issue("a2", { parent: "w1" }); });

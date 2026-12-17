@@ -15,6 +15,8 @@
 //   desk-starting: desk with ballast-2 wanted and not up yet (Cancel)
 //   desk-empty:    nothing listed
 //   desk-down:     desk as the watcher's outage draws it (its error kept)
+//   desk-runs:     desk with atlas's loop running two manual workers (an epic Run of t1, t2) and its scheduling off
+//   desk-mixed:    desk with atlas running 3 slots, all busy (t3–t5), beside the same two manual workers
 // and desk-limits, the bounds the shell keeps (SHELL_*).
 import { issueTree } from "../../../../src/tower/issues.js";
 import { SHELL_BYTES, SHELL_ROWS, SHELL_SESSIONS } from "../../../../src/tower/overview.js";
@@ -84,9 +86,16 @@ const audit = () => repo("audit-toolkit", idle({ paused: true }), tree(readyIssu
 const atlas = () => repo("atlas", { running: false, slots: null, main: { status: "ok" }, pending: [], active: [], recent: [] }, tree(readyIssues("atlas", 8)), {
 	feed: [{ time: iso(8 * MIN), level: "error", text: "main fails the check at def5678", issue: null }] });
 const ballast2 = (over = {}, more = {}) => ({ ...repo("ballast-2", { running: false, slots: null, main: {}, pending: [], active: [], recent: [], ...over }, tree([])), ...more });
+// atlas with a Run's two workers (scope run1): its loop running them alone, or beside its own three slots, all busy
+const atlasRuns = (mixed) => {
+	const manual = [run("m1", "t1", "generator", "Ready issue 1", "32", 6, { scope: "run1" }), run("m2", "t2", "evaluator", "Ready issue 2", "33", 3, { scope: "run1" })];
+	const regular = mixed ? [3, 4, 5].map((n) => run(`g${n}`, `t${n}`, "generator", `Ready issue ${n}`, String(31 + n), n)) : [];
+	const runs = [{ id: "run1", kind: "epic", issue: "t8", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge" }, revision: 0, paused: false, stopping: false, workers: 2, members: ["t1", "t2"] }];
+	return { ...atlas(), status: { pid: 4005, session: "atlas", running: true, continuous: mixed, slots: mixed ? 3 : 2, run: "loop1", main: { status: "ok" }, pending: [], recent: [], active: [...manual, ...regular], runs } };
+};
 
 const desk = (parts = {}) => [roundhouse(), parts.ballast ?? ballast(), ...(parts.noVig ? [] : [parts.vig ?? vig()]), brainforge(), audit(), atlas(), parts.ballast2 ?? ballast2()];
-const AGENTS = { 11: "working", 12: "working", 13: "working", 21: "working", 22: "working", 23: "working", 31: "working" };
+const AGENTS = { 11: "working", 12: "working", 13: "working", 21: "working", 22: "working", 23: "working", 31: "working", 32: "working", 33: "working", 34: "working", 35: "working", 36: "working" };
 const answer = (repos, outage = null) => JSON.stringify(towerView(repos, NOW, AGENTS, {}, outage, null, HOME));
 
 export function fixtures() {
@@ -101,6 +110,8 @@ export function fixtures() {
 		"desk-failed": answer(desk({ ballast2: ballast2({ startError: "The checkout moved: choose the current folder before retrying" }) })),
 		"desk-starting": answer(desk({ ballast2: ballast2({}, { wanted: true }) })),
 		"desk-empty": answer([]),
+		"desk-runs": answer(desk().map((r) => (r.name === "atlas" ? atlasRuns(false) : r))),
+		"desk-mixed": answer(desk().map((r) => (r.name === "atlas" ? atlasRuns(true) : r))),
 		"desk-down": answer(desk(), "roundhouse tower --watch exited 1"),
 		"desk-limits": JSON.stringify({ bytes: SHELL_BYTES, rows: SHELL_ROWS, sessions: SHELL_SESSIONS }),
 	};

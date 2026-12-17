@@ -62,6 +62,16 @@
 --   issue this project doesn't list, an empty or unreadable change, a key or value of no publication choice. The model's
 --   issues.publication { seq, id, state (busy, done, failed), error } says how it went (an envelope refused also ends it
 --   failed); once it ran, every detail of the project is read again (a parent's change reaches its children's plans).
+-- And the inspector's Runs (tern/ui/project/run.luau), each a write, one start and one control at a time per block:
+-- - run-start "<dir>\n<id>\n<seq>\n<JSON { kind, workers?, generator?, evaluator? }>": refused here unless the issue is
+--   listed and the model's runs.offers still offers that kind (src/tower/runs.js), each model is one runs.models lists and an
+--   epic's workers run from 1 to its open issues; then spawns `roundhouse run --session <the project's session> --issue|--epic
+--   <id> [--workers N] [--generator-model m] [--evaluator-model m]`, which hands the Run to the running loop or becomes the
+--   loop itself with its scheduling off (never marking the project to keep running). The model's issues.runStart { seq,
+--   issue, state, error } is done once runs.active lists the Run (or the process exited 0), failed with what it said.
+-- - run-ctl "<dir>\n<run id>\n<seq>\n<revision>\n<op>\n<workers>": op pause, resume, workers (an epic Run's) or stop, on a
+--   Run runs.active lists at that revision, run as `roundhouse --run <id> --pause|--resume|--workers N|--stop --confirm
+--   --revision N --owner <runs.owner>`, which checks scope, revision and owner again. issues.runCtl says how it went.
 -- Each block's project is also published in kv `views` ({ [pane]: { dir, mount } }, Base.publishViews) as it opens, is
 -- chosen and closes, or its project moves (Projects.edit), so the window half (tern/window/dojo.luau) reuses a Project
 -- block beside a conversation only when it shows that conversation's own project.
@@ -71,9 +81,10 @@ local Dashboard = require("./dashboard")
 local projectBlocks = Base.projectBlocks
 local Shell = require("./shell")
 local Config = require("./settings")
+local Supervisor = require("./supervisor")
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
-local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true, publication = true }
+local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true, publication = true, ["run-start"] = true, ["run-ctl"] = true }
 local DISCUSS = { discuss = true, ["discuss-cancel"] = true, ["copy-ref"] = true, dojo = true }
 local DISCUSS_MAX = 8000
 local DISCUSS_MS = 15000 * Base.SCALE
@@ -358,6 +369,160 @@ local function publication(state: any, rest: string, cx: BlockCx)
 	cx:render()
 end
 
+-- ── Runs (tern/ui/project/run.luau) ────────────────────────────────────────────────────────────────────────────────
+-- The session a Run's loop opens its tabs in: the project's as supervise names it (its kv name, else its folder).
+local function sessionName(dir: string): string
+	for _, p in Supervisor.entries() do
+		if type(p) == "table" and p.path == dir and type(p.name) == "string" and Base.trim(p.name) ~= "" then
+			return Base.trim(p.name)
+		end
+	end
+	return Base.Names.folder(dir)
+end
+
+-- The model's runs for the block's project (runsOf's, src/tower/runs.js), else nil.
+local function runsIn(state: any): any
+	local _, view = rowIn(state, nil)
+	return view and view.runs
+end
+
+-- The run-start event (see the header), rest its value after the envelope.
+local function runStart(state: any, rest: string, cx: BlockCx)
+	local dir, id, n, body = string.match(rest, "^([^\n]*)\n([^\n]+)\n(%d+)\n(.*)$")
+	if not (dir and id and n and body) then
+		return
+	end
+	local s = tonumber(n)
+	if state.runStart and state.runStart.state == "busy" then
+		cx:toast("info", "Nothing started: another Run is on its way", "Try again once it started")
+		return
+	end
+	local function fail(why: string)
+		state.runStart = { seq = s, issue = id, state = "failed", error = why }
+	end
+	local ok, want = pcall(tern.json.decode, body)
+	want = if ok and type(want) == "table" then want else {}
+	local runs = runsIn(state)
+	local offer = runs and runs.offers and runs.offers[id]
+	local known = {}
+	for _, m in (if runs and type(runs.models) == "table" then runs.models else {}) do
+		known[m] = true
+	end
+	local workers = want.workers
+	if dir ~= state.dir then
+		fail("Nothing started: that was for another project")
+	elseif not rowIn(state, id) then
+		fail("Nothing started: this project no longer lists that issue")
+	elseif not offer or offer.kind ~= want.kind then
+		fail("Nothing started: that issue can't start a Run now")
+	elseif (want.generator ~= nil and not known[want.generator]) or (want.evaluator ~= nil and not known[want.evaluator]) then
+		fail("Nothing started: that model isn't one this project offers")
+	elseif want.kind == "epic" and not (type(workers) == "number" and workers == math.floor(workers) and workers >= 1 and workers <= math.max(1, offer.open)) then
+		fail("Nothing started: that worker count can't be used")
+	else
+		local argv = { "run", "--session", sessionName(state.dir), if want.kind == "epic" then "--epic" else "--issue", id }
+		if want.kind == "epic" then
+			table.insert(argv, "--workers")
+			table.insert(argv, tostring(workers))
+		end
+		for _, role in { "generator", "evaluator" } do
+			if want[role] ~= nil then
+				table.insert(argv, `--{role}-model`)
+				table.insert(argv, want[role])
+			end
+		end
+		-- With a loop running the Run is handed to it and this exits; with none this process becomes the loop, scheduling
+		-- off, and lives on (a tern.process.spawn child: this VM going away doesn't stop it). The Run showing in the
+		-- model settles it (model, below); a refusal says why on stderr as it exits.
+		state.runStart = { seq = s, issue = id, state = "busy" }
+		local said, here = "", state.dir
+		local started, child = pcall(tern.process.spawn, Base.roundhouseArgv(argv), { cwd = here, env = { PATH = Base.PATH },
+			stderr = function(line: string)
+				said = string.sub(said .. line .. "\n", -2000)
+			end,
+			exit = function(r: any)
+				local st = state.runStart
+				if st and st.seq == s and st.state == "busy" then
+					if r.status == 0 then
+						st.state = "done"
+					else
+						st.state, st.error = "failed", Dashboard.cut(Base.trim(said) ~= "" and Base.trim(said) or `roundhouse run exited {r.status}`, 500)
+						cx:toast("error", "No Run started", st.error)
+					end
+				end
+				Watcher.pollNow()
+				if projectBlocks[cx] then
+					cx:render()
+				end
+			end,
+		})
+		if not started then
+			fail(Base.errorLine(child))
+		end
+		Watcher.pollNow()
+	end
+	cx:render()
+end
+
+-- The run-ctl event (see the header), rest its value after the envelope.
+local RUN_OPS = { pause = { "--pause" }, resume = { "--resume" }, stop = { "--stop", "--confirm" } }
+local function runCtl(state: any, rest: string, cx: BlockCx)
+	local dir, id, n, rv, op, arg = string.match(rest, "^([^\n]*)\n([^\n]+)\n(%d+)\n(%d+)\n(%a+)\n?(%d*)$")
+	if not (dir and id and n and rv and op) then
+		return
+	end
+	local s = tonumber(n)
+	if state.runCtl and state.runCtl.state == "busy" then
+		cx:toast("info", "Nothing changed: another Run control is on its way", "Try again once it's done")
+		return
+	end
+	local function fail(why: string)
+		state.runCtl = { seq = s, run = id, op = op, state = "failed", error = why }
+	end
+	local runs = runsIn(state)
+	local run = nil
+	for _, r in (if runs then runs.active else {}) do
+		run = if r.id == id then r else run
+	end
+	local workers = tonumber(arg)
+	if dir ~= state.dir then
+		fail("Nothing changed: that was for another project")
+	elseif not run then
+		fail("Nothing changed: that Run is no longer active")
+	elseif tonumber(rv) ~= run.revision then
+		fail("Nothing changed: the Run changed before your click. Check it and try again")
+	elseif type(runs.owner) ~= "string" then
+		fail("Nothing changed: the running loop predates Run controls. Restart it first")
+	elseif not RUN_OPS[op] and not (op == "workers" and run.kind == "epic" and workers and workers >= 1 and workers <= 64) then
+		fail("Nothing changed: that control can't be used on this Run")
+	else
+		local argv = { "--run", id }
+		for _, a in (if op == "workers" then { "--workers", tostring(workers) } else RUN_OPS[op]) do
+			table.insert(argv, a)
+		end
+		for _, a in { "--revision", tostring(run.revision), "--owner", runs.owner } do
+			table.insert(argv, a)
+		end
+		state.runCtl = { seq = s, run = id, op = op, state = "busy" }
+		local okRun, err = pcall(Base.roundhouse, argv, state.dir, 15000, function(res: any)
+			if res.status == 0 then
+				state.runCtl = { seq = s, run = id, op = op, state = "done" }
+			else
+				state.runCtl = { seq = s, run = id, op = op, state = "failed", error = Base.failureText(res, "roundhouse --run", 15000) }
+				cx:toast("error", "The Run didn't change", state.runCtl.error)
+			end
+			Watcher.pollNow()
+			if projectBlocks[cx] then
+				cx:render()
+			end
+		end)
+		if not okRun then
+			fail(Base.errorLine(err))
+		end
+	end
+	cx:render()
+end
+
 -- ── the settings view (pref) ────────────────────────────────────────────────────────────────────────────────────────
 -- The block's settings page holder (settings.luau's Prefs) for the project it shows now; one for a project it no longer
 -- shows (chosen, or retargeted by a changed checkout path) is dropped, and the new one reads when the view asks.
@@ -502,6 +667,19 @@ tern.block.define("project", {
 		if m.issues and state.publication then
 			m.issues.publication = { seq = state.publication.seq, id = state.publication.id, state = state.publication.state, error = state.publication.error }
 		end
+		-- a Run start settles once its Run is listed (with no loop, the process that started it stays on as the loop)
+		local st, view = state.runStart, m.issues and m.issues.view
+		for _, x in (if st and st.state == "busy" and view and view.runs then view.runs.active else {}) do
+			if x.issue == st.issue then
+				st.state = "done"
+			end
+		end
+		if m.issues and st then
+			m.issues.runStart = { seq = st.seq, issue = st.issue, state = st.state, error = st.error }
+		end
+		if m.issues and state.runCtl then
+			m.issues.runCtl = { seq = state.runCtl.seq, run = state.runCtl.run, op = state.runCtl.op, state = state.runCtl.state, error = state.runCtl.error }
+		end
 		local text = tern.json.encode(m)
 		if text ~= state.sent then
 			state.sent = text
@@ -519,7 +697,7 @@ tern.block.define("project", {
 			local ok, body = pcall(tern.json.decode, rest)
 			write = not (ok and type(body) == "table" and body.op == "read")
 		end
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "publication" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "publication" or name == "run-start" or name == "run-ctl" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, mount, dir, rev, write)
@@ -541,6 +719,15 @@ tern.block.define("project", {
 				local id, s = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)\n")
 				state.publication = { seq = tonumber(s), id = id, state = "failed", error = if dir ~= (state.dir or "") then "Nothing saved: that was for another project"
 					else "Nothing saved: the issues changed before your click. Check and save again" }
+				cx:render()
+			elseif mount == state.mount and (name == "run-start" or name == "run-ctl") then
+				local id, s = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)\n")
+				local why2 = if dir ~= (state.dir or "") then "Nothing done: that was for another project" else "Nothing done: the issues changed before your click. Check and try again"
+				if name == "run-start" and not (state.runStart and state.runStart.state == "busy") then
+					state.runStart = { seq = tonumber(s), issue = id, state = "failed", error = why2 }
+				elseif name == "run-ctl" and not (state.runCtl and state.runCtl.state == "busy") then
+					state.runCtl = { seq = tonumber(s), run = id, op = string.match(rest, "\n(%a+)\n?%d*$"), state = "failed", error = why2 }
+				end
 				cx:render()
 			end
 			return
@@ -575,6 +762,10 @@ tern.block.define("project", {
 			link(state, rest, cx)
 		elseif name == "publication" then
 			publication(state, rest, cx)
+		elseif name == "run-start" then
+			runStart(state, rest, cx)
+		elseif name == "run-ctl" then
+			runCtl(state, rest, cx)
 		elseif name == "discuss-cancel" then
 			local id, n = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)$")
 			local d = state.discuss

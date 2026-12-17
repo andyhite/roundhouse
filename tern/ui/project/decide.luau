@@ -1,25 +1,24 @@
 --!strict
--- The Project block's decisions: what a Needs you request asks of you, drawn at the top of the inspector's Issue tab
--- (inspector.luau) whichever list selected the issue (Issues, Queue, Needs you), and the one deliberate operation that
--- answers it, asked in a dialog over the block (each collection draws it: Decide.dialog). A plain comment is never one
--- of these: only these release a hold.
--- A need n: { row (towerView's shellNeeds row: item's type, head, why), t (its target), work (the host half's word on its
--- answer: { busy }, { sent } or { error }), rev (the model's) }. What it draws:
--- - a blocked run (a retry or budget limit, a stuck agent, guarded files on its branch): what stopped it and why, Reply and
---   unblock… (a reply the next session reads; the issue goes back to the stage it was held at) and Review attempts (its
---   History tab);
--- - a timed-out question: its decision, the recommendation, Answer… (its options, each with its consequence, the
---   recommended one marked, and Something else for a written answer: Answer and unblock);
+-- The Project block's decisions: what a Needs you request asks of you, drawn atop the inspector's Issue tab
+-- (inspector.luau) whichever list selected the issue, and the one deliberate operation that answers it, in a dialog
+-- over the block (each collection draws it: Decide.dialog). A plain comment is never one: only these release a hold. A
+-- need n: { row (towerView's shellNeeds row: item's type, head, why), t (its target), work (the host half's word on its
+-- answer: { busy }, { sent } or { error }), rev (the model's) }. It draws:
+-- - a blocked run (retry/budget limit, stuck agent, guarded files on its branch): what stopped it and why, Reply and
+--   unblock… (a reply the next session reads; the issue returns to the stage it was held at), Review
+--   attempts (History tab);
+-- - a timed-out question: its decision, the recommendation, Answer… (options with their consequences, the recommended
+--   one marked, Something else for a written answer: Answer and unblock);
 -- - a proposal of restricted edits: the files, what the preview leaves out (Open stored proposal for a cut one), each
---   file's diff, then Approve… (the whole patch, its digest named) and Reject… (a reason required);
--- - a row a session holds (a stuck session, a run the loop couldn't settle): why, and the steps that clear it. No reply:
---   a live question is its session's, answered in its tab, never here.
--- Every send names what it was typed on, and the host half refuses another: a reply carries the question it was typed
--- against (the target's asks, bound when its draft began), Approve and Reject the digest shown. A question or patch that
--- changes under an open dialog disables its send and says so, the draft kept: Use this draft for the new question binds
--- it again; a changed patch closes Approve or Reject, saying why. One answer at a time per request; a failure shows under
--- it, the draft kept. Drafts are this pane's, by request (its row id names its project), kept across a reload until
--- their answer went (Decide.saved).
+--   diff, then Approve… (the whole patch, its digest named) and Reject… (reason required);
+-- - a row a session holds (stuck session, a run the loop couldn't settle): why, and the steps that clear it. No reply:
+--   a live question is its session's, answered in its tab.
+-- Every send names what it was typed on and the host half refuses another: a reply carries the question it was typed
+-- against (the target's asks, bound when the draft began), Approve and Reject the digest shown. A question or patch
+-- that changes under an open dialog disables its send and says so, draft kept: Use this draft for the new question
+-- rebinds it; a changed patch closes Approve or Reject, saying why. One answer at a time per request; a failure shows
+-- under it, the draft kept. Drafts are this pane's, by request (its row id names its project), kept across a reload
+-- until answered (Decide.saved).
 local kit = tern.kit
 
 local Decide = {}
@@ -37,7 +36,6 @@ local function text(s: any): string
 	return if type(s) == "string" then s else ""
 end
 
--- What a reload keeps: each draft (not one on its way).
 function Decide.saved(): any
 	local out = {}
 	for id, d in drafts do
@@ -57,7 +55,7 @@ function Decide.restore(t: any)
 	end
 end
 
--- After each model: what a newer model says replaces what was sent on an older one, and an answer that went drops its draft.
+-- After each model: what a newer model says replaces what was sent on older one, and answer that went drops its draft.
 function Decide.settle(rev: number, work: any)
 	for id, at in table.clone(sending) do
 		if at ~= rev then
@@ -86,8 +84,8 @@ local function onWay(n: any): string?
 end
 Decide.onWay = onWay
 
--- What a need asks for: proposal, question (a structured one, answered from its options), reply (anything else a
--- reply answers: Reply and unblock) or none (a row a session holds).
+-- What a need asks for: proposal, question (a structured one, answered from its options), reply (anything else a reply
+-- answers: Reply and unblock) or none (a row a session holds).
 local function kindOf(t: any): string
 	if type(t.proposal) == "table" then
 		return "proposal"
@@ -133,8 +131,8 @@ local function ask(ui: PaneUI, n: any, op: string, back: string, c: any)
 	ui.focus(c.dialogKey .. (if op == "reply" or op == "reject" then "/field" elseif op == "answer" then "/options" else "/actions/go"))
 end
 
--- The panel for need n at the top of the Issue tab, into parent. c: { render (ui), history (ui): the History tab,
--- dialogKey: where the collection draws the dialog, send (ui, key, op, id, extra) }.
+-- The panel for need n at top of Issue tab, into parent. c: { render (ui), history (ui): History tab, dialogKey: where
+-- collection draws dialog, send (ui, key, op, id, extra) }.
 function Decide.panel(parent: any, n: any, c: any)
 	local t, it, id = n.t, n.row.item, n.row.id
 	local kind = kindOf(t)
@@ -179,7 +177,7 @@ function Decide.panel(parent: any, n: any, c: any)
 				kit.el(h, "n", "span", { class = "rhq-quiet", text = `+{part.adds} −{part.dels or 0}` })
 			end
 			if type(part.text) == "string" then
-				-- the diff as text, a line each, its kind for its colour: what Approve applies, never run
+				-- diff as text, a line each, its kind for its colour: what Approve applies, never run
 				local pre = kit.el(file, "diff", "pre", { class = "rhq-diff", tabindex = "0", ["aria-label"] = `{text(part.path)}'s diff` })
 				local ln = 0
 				local body = if string.sub(part.text, -1) == "\n" then part.text else part.text .. "\n"
@@ -261,9 +259,9 @@ function Decide.panel(parent: any, n: any, c: any)
 	end
 end
 
--- The open dialog, if its request is need(id) now, drawn into box (a collection's root, so it covers the block). c:
--- { render (ui), send (ui, key, op, id, extra) }. A request no longer listed closes it; a patch that changed closes
--- Approve and Reject, saying so in the panel.
+-- The open dialog, if its request is need(id) now, drawn into box (a collection's root, so it covers block). c: {
+-- render (ui), send (ui, key, op, id, extra) }. A request no longer listed closes it; a patch that changed closes
+-- Approve and Reject, saying so in panel.
 function Decide.dialog(box: any, need: (string) -> any, c: any)
 	if not open then
 		return
@@ -300,7 +298,7 @@ function Decide.dialog(box: any, need: (string) -> any, c: any)
 	local d = drafts[id] or { text = "" }
 	local files = if p then table.concat(p.files or {}, " and ") else ""
 	local stale = if op == "reply" or op == "answer" then staleOf(n, d) else nil
-	-- what the send button sends, or nil while it can't
+	-- what send button sends, or nil while it can't
 	local function payload(): any
 		if op == "reply" then
 			return if trim(d.text) ~= "" then { text = d.text, ask = d.asks } else nil
@@ -417,7 +415,6 @@ function Decide.dialog(box: any, need: (string) -> any, c: any)
 		} }, nil, label)
 end
 
--- Whether a dialog is open (the collections draw it, and their keys leave it alone).
 function Decide.isOpen(): boolean
 	return open ~= nil
 end

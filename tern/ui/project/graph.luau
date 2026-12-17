@@ -1,25 +1,18 @@
 --!strict
--- The Project browser's Graph layout (browser.luau draws it into its body): one level of the project's dependency graph at a
--- time, from towerView's `graph` (src/tower/graph.js: each level's cards with their grid places, its edges and their concrete
--- pairs). It moves nothing and decides no relationship: where each card sits and which edge is direct or indirect is the
--- tower's; this draws it and navigates.
--- What it draws: a bar (Back while inside a parent, the breadcrumb from the project down to the level shown, the zoom and
--- Inspect epic), then the level, then a legend. Wide, the level is one native drawing (PaneUI.canvas) on a grid the tower
--- placed: a card per issue (title, its status or a parent's work under it with closed/total and Open, an urgent flag),
--- filled by what happens now (the accent while a session works on it or under it, the warning fill while it needs you,
--- both a parent's at once with its needs-you count on a chip, the muted fill once closed), External cards outlined in a
--- muted dash and naming their parent with Go to; arrows prerequisite -> dependent, solid when the link joins the two cards
--- themselves, dashed through a child, both when both are true. A search dims the cards with no match in or under them.
--- Each card is a hit region: a click inspects (the one inspector beside, as the other layouts), a double-click or Open
--- drills into a parent, Go to shows an External card where it lives, selected; the selected card has Link, and each edge
--- is a hit region too (links.luau, g.links: the dependency editing, its prompt drawn under the bar while a link is being
--- made, when a card chosen is its second endpoint). Keys on the drawing: arrows move between cards by place, ↵ inspects
--- (choosing, it picks), o opens a parent, l links, d removes a dependency of the card, Esc (or ⌫) ends a choosing, else
--- goes back a level, = / - / 0 zoom. Narrow (the stylesheet's container query, below 600px) the same level is a stacked
--- list instead, each card with its Blocks and Blocked by lines (dashed: through a child; a press opens their removal),
--- no scope picker and no sideways pan.
--- What it keeps is the caller's (browser.luau's per-project state u): the levels drilled into (u.gpath, ids from the top)
--- and the zoom (u.zoom); a refresh keeps both, a level that no longer exists is left.
+-- The Project browser's Graph layout (browser.luau draws it): one dependency level at a time, from towerView's `graph`
+-- (src/tower/graph.js: each level's cards with grid places, edges, concrete pairs). It moves nothing and decides no
+-- relationship (card places, direct vs indirect edges are the tower's); it draws and navigates.
+-- Draws: a bar (Back, breadcrumb, zoom, Inspect epic), the level, a legend. Wide: one native drawing (PaneUI.canvas) on
+-- the tower's grid: a card per issue, filled by what happens now (accent: session on or under it; warning: needs you;
+-- muted: closed); External cards dashed; arrows prerequisite -> dependent, solid when the link joins the two cards,
+-- dashed through a child. A search dims cards with no match in or under them.
+-- Cards and edges are hit regions: click inspects, double-click or Open drills into a parent, Go to shows an External
+-- card where it lives, Link on the selected card (links.luau, g.links: dependency editing). Keys: arrows move by place,
+-- ↵ inspects (choosing: picks), o opens a parent, l links, d removes a dependency, Esc/⌫ ends choosing, else goes back
+-- a level, = / - / 0 zoom. Narrow (below 600px): a stacked list, each card with Blocks and Blocked by lines (dashed:
+-- through a child; a press opens its removal), with no scope picker or pan.
+-- Kept by the caller (browser.luau's per-project u): the levels drilled (u.gpath, ids from the top) and the zoom
+-- (u.zoom); a refresh keeps both, a level that no longer exists is left.
 local kit = tern.kit
 
 local Graph = {}
@@ -27,8 +20,8 @@ local Graph = {}
 Graph.ZOOMS = { 50, 75, 100, 125, 150 }
 local CW, CH, PX, PY, PAD = 232, 100, 256, 148, 24 -- card size, column and row pitch, margin (CSS px at 100%)
 
--- Icons in 24 units, as the status glyphs the rows use (the canvas can't draw a host glyph), written in a small path
--- language (M, L, C, Z) and kept as polylines: they are drawn as strokes (stroke, below), cubics in six steps.
+-- Icons in 24 units, as status glyphs rows use (the canvas can't draw a host glyph), written in a small path language
+-- (M, L, C, Z) and kept as polylines: they are drawn as strokes (stroke, below), cubics in six steps.
 local function n2(x: number): string
 	return string.format("%.2f", x)
 end
@@ -104,7 +97,6 @@ for k, d in ICONS do
 	SHAPES[k] = lines
 end
 
--- Text measure without a native one: an estimate per character class, kept generous so a cut line never overflows.
 local function charW(cp: number): number
 	if cp >= 128 then
 		return 0.62
@@ -130,7 +122,6 @@ local function textW(s: string, size: number, bold: boolean?): number
 	end
 	return w * size * (if bold then 1.06 else 1)
 end
--- s cut to fit max px with an ellipsis (whole when it fits): one pass over its characters
 local function cut(s: string, size: number, bold: boolean?, max: number): string
 	local k = size * (if bold then 1.06 else 1)
 	local room = max / k - charW(0x2026)
@@ -147,7 +138,6 @@ local function cut(s: string, size: number, bold: boolean?, max: number): string
 	end
 	return s
 end
--- s wrapped by words into at most n lines of max px, the last cut with an ellipsis
 local function wrap(s: string, size: number, bold: boolean?, max: number, n: number): { string }
 	local lines, cur = {}, ""
 	local words = string.split(s, " ")
@@ -179,7 +169,6 @@ local function wrap(s: string, size: number, bold: boolean?, max: number, n: num
 end
 Graph.wrap = wrap
 
--- points of a cubic from (x0,y0) to (x3,y3)
 local function bezier(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, x3: number, y3: number, n: number): { { number } }
 	local pts = {}
 	for i = 0, n do
@@ -192,12 +181,11 @@ local function bezier(x0: number, y0: number, x1: number, y1: number, x2: number
 end
 -- Paths: Tern's canvas reads a path's numbers in hundredths of a CSS px (on Tern 0.9.59 a path from 0,0 to 2400,2400
 -- ends at 24,24; rects, text and transforms are in px, and a path's stroke width too), so a point is written as whole
--- hundredths. Few items, no transform per stroke: the draw list caps its transforms.
+-- hundredths. Few items, no transform per stroke: draw list caps its transforms.
 local UNIT = 100
 local function pt(x: number, y: number): string
 	return `{math.round(x * UNIT)} {math.round(y * UNIT)}`
 end
--- polylines as one path's data
 local function pathData(lines: { { { number } } }): string
 	local out = {}
 	for _, pts in lines do
@@ -210,7 +198,6 @@ local function pathData(lines: { { { number } } }): string
 	end
 	return table.concat(out, " ")
 end
--- a polyline cut into dashes (dash, gap px along its length): its dashes as polylines
 local function dashes(pts: { { number } }, dash: number, gap: number): { { { number } } }
 	local out = {}
 	local on, left = true, dash
@@ -243,12 +230,10 @@ local function dashes(pts: { { number } }, dash: number, gap: number): { { { num
 	end
 	return out
 end
--- a polyline stroked w px wide: solid, or dashed
 local function stroke(items: { any }, pts: { { number } }, w: number, ink: string, dash: number?, gap: number?)
 	local lines = if dash then dashes(pts, dash, gap or dash) else { pts }
 	table.insert(items, { "path", pathData(lines), stroke = ink, width = w })
 end
--- an icon size px square at x, y: one path
 local function icon(items: { any }, name: string, x: number, y: number, size: number, ink: string)
 	local s = size / 24
 	local lines = {}
@@ -261,7 +246,6 @@ local function icon(items: { any }, name: string, x: number, y: number, size: nu
 	end
 	table.insert(items, { "path", pathData(lines), stroke = ink, width = 1.3 })
 end
--- a rounded rectangle's outline as points (for a dashed outline)
 local function roundRect(x: number, y: number, w: number, h: number, r: number): { { number } }
 	local pts = {}
 	local function arc(cx: number, cy: number, a0: number)
@@ -278,8 +262,8 @@ local function roundRect(x: number, y: number, w: number, h: number, r: number):
 	return pts
 end
 
--- What the tower's level and the rows say of each card: g = { view, P (browser's prep), state (row -> Browser.state) }.
--- -> cards { key, at?, ref?, x, y, row?, ext, title, … } with px places, and the level's edges.
+-- What tower's level and rows say of each card: g = { view, P (browser's prep), state (row -> Browser.state) }. ->
+-- cards { key, at?, ref?, x, y, row?, ext, title, … } with px places, and the level's edges.
 local function cardsOf(level: any, g: any): { any }
 	local rows = g.view.rows
 	local out = {}
@@ -292,8 +276,8 @@ local function cardsOf(level: any, g: any): { any }
 	return out
 end
 
--- What happens under each parent place: busy (activities working there, by label, in order: { icon, label }), needs (how
--- many need you), any one of them closed? no: only open work counts.
+-- What happens under each parent place: busy (activities working there, by label, in order: { icon, label }), needs
+-- (how many need you), any one of them closed? no: only open work counts.
 local function rollup(g: any): any
 	local rows, P = g.view.rows, g.P
 	local out: { [number]: any } = {}
@@ -318,7 +302,6 @@ local function rollup(g: any): any
 	return out
 end
 
--- The cards a search leaves lit: a match, or something under it matches (none dimmed without a search).
 local function litOf(g: any): { [number]: boolean }?
 	if g.u.q == "" then
 		return nil
@@ -336,9 +319,9 @@ local function litOf(g: any): { [number]: boolean }?
 	return lit
 end
 
--- A card's fill, ink and look: closed (the muted fill), attention (the warning fill), busy (the accent), plain. An External
--- card takes the same fill as any card (the approved study fills active and waiting External cards); its dashed outline is
--- what marks it External.
+-- A card's fill, ink and look: closed (the muted fill), attention (the warning fill), busy (the accent), plain. An
+-- External card takes same fill as any card (the approved study fills active and waiting External cards); its dashed
+-- outline is what marks it External.
 local function look(c: any, g: any, roll: any): any
 	local r = c.row
 	if not r then
@@ -356,14 +339,14 @@ local function look(c: any, g: any, roll: any): any
 	return { fill = "--bg-3", ink = "--t1", sub = "--t2", kind = "plain" }
 end
 
--- One card's drawing items (its hit regions included) at its place. linkable: Link in its foot (the selected card, while
--- no link is being made), a hit region "l\t<key>".
+-- One card's drawing items (its hit regions included) at its place. linkable: Link in its foot (the selected card,
+-- while no link is being made), a hit region "l\t<key>".
 local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [number]: boolean }?, selected: boolean, linkable: boolean?)
 	local x, y = c.x, c.y
 	local r = c.row
 	local L = look(c, g, roll)
 	local dim = lit ~= nil and c.at ~= nil and not lit[c.at]
-	-- solid: on the accent or warning fill (white ink); the pill and chip below are drawn only there
+	-- solid: on accent or warning fill (white ink); pill and chip below are drawn only there
 	local solid = L.kind == "busy" or L.kind == "needs"
 	if dim then
 		L = { fill = "--fill-1", ink = "--t4", sub = "--t4", kind = L.kind }
@@ -414,7 +397,7 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	if flag then
 		icon(items, "flag", x + CW - 24, y + 10, 13, L.ink)
 	end
-	-- the status line: a parent's work under it, else the issue's own state
+	-- status line: a parent's work under it, else issue's own state
 	local sx = left
 	local function seg(name: string?, label: string, ink: string, chip: boolean?)
 		local lw = textW(label, 12)
@@ -433,7 +416,7 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	elseif parent and not r.closed then
 		local roll1 = roll[c.at]
 		local said = false
-		-- its needs-you chip always shows: activities after the first give way to it when the line is full
+		-- its needs-you chip always shows: activities after first give way to it when line is full
 		local chip = if roll1 and roll1.needs > 0 then `{roll1.needs} needs you` else nil
 		local room = CW - 24 - (if chip then textW(chip, 12) + 10 else 0)
 		for n, b in (if roll1 then roll1.busy else {}) do
@@ -482,7 +465,6 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	end
 end
 
--- An edge's curves from card a to card b: (ax, bx) its attach offsets along the cards' edges.
 local function curve(a: any, b: any, ao: number, bo: number): { { number } }
 	if b.gy > a.gy then
 		local x0, y0 = a.x + CW / 2 + ao, a.y + CH
@@ -490,12 +472,11 @@ local function curve(a: any, b: any, ao: number, bo: number): { { number } }
 		local dy = (y3 - y0) / 2
 		return bezier(x0, y0, x0, y0 + dy, x3, y3 - dy, x3, y3, 20)
 	end
-	-- back or sideways (a cycle the projection made): out of a's right side, into b's right side
+	-- back or sideways (a cycle projection made): out of a's right side, into b's right side
 	local x0, y0 = a.x + CW, a.y + CH / 2 + ao / 4
 	local x3, y3 = b.x + CW + 3, b.y + CH / 2 + bo / 4
 	return bezier(x0, y0, x0 + 60, y0, x3 + 60, y3, x3, y3, 20)
 end
--- the arrowhead at the polyline's end: a filled triangle
 local function arrow(items: { any }, pts: { { number } }, ink: string)
 	local n = #pts
 	local x, y = pts[n][1], pts[n][2]
@@ -507,7 +488,6 @@ local function arrow(items: { any }, pts: { { number } }, ink: string)
 	table.insert(items, { "path", pathData({ { { x, y }, back(1), back(-1) } }) .. " Z", fill = ink })
 end
 
--- The level's drawing: edges under cards, the selection's ring, the zoom's transform.
 function Graph.items(level: any, g: any): ({ any }, { any })
 	local cards = cardsOf(level, g)
 	local byKey = {}
@@ -517,7 +497,7 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 	local roll = rollup(g)
 	local lit = litOf(g)
 	local edges = {}
-	-- spread each card's ends along its edge by the other end's place, so arrows into one card don't meet
+	-- spread each card's ends along its edge by other end's place, so arrows into one card don't meet
 	local outs, ins = {}, {}
 	local function keyOf(k: any): string
 		return if type(k) == "number" then g.view.rows[k].issue else k
@@ -545,7 +525,7 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 		return -span / 2 + span * (i - 1) / (#sorted - 1)
 	end
 	local inner: { any } = {}
-	-- an edge's hit region: small squares along its curve, under the cards (a card wins where they meet)
+	-- edge's hit region: small squares along its curve, under cards (a card wins where they meet)
 	local function hits(pts: { { number } }, name: string)
 		for i = 2, #pts - 1 do
 			table.insert(inner, { "rect", pts[i][1] - 7, pts[i][2] - 7, 14, 14, hit = name })
@@ -576,7 +556,6 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 	return { { "transform", { z, 0, 0, z, 0, 0 }, inner } }, cards
 end
 
--- The card under a point of the drawing (px from its corner, at zoom), for a double-click: its key, else nil.
 function Graph.at(cards: { any }, zoom: number, px: number, py: number): string?
 	local z = zoom / 100
 	local x, y = px / z, py / z
@@ -588,7 +567,6 @@ function Graph.at(cards: { any }, zoom: number, px: number, py: number): string?
 	return nil
 end
 
--- The card a key moves to from card `from` (nil: the first): by place, ←/→ along its row, ↑/↓ the nearest in the next row.
 function Graph.step(cards: { any }, from: string?, a: string): string?
 	local cur = nil
 	for _, c in cards do
@@ -616,7 +594,6 @@ function Graph.step(cards: { any }, from: string?, a: string): string?
 	return if best then best.key else cur.key
 end
 
--- The level shown for u.gpath: its place in rows (0 the top) and the path kept (a level no longer there is left).
 function Graph.level(view: any, u: any, rowsByIssue: { [string]: number }): (any, { string })
 	local byAt = {}
 	for _, l in (if view.graph then view.graph.levels else {}) do
@@ -635,7 +612,6 @@ function Graph.level(view: any, u: any, rowsByIssue: { [string]: number }): (any
 	return byAt[at], path
 end
 
--- The path that shows issue id where it lives (its parents from the top), for Go to and a relation pressed.
 function Graph.pathTo(view: any, id: string, rowsByIssue: { [string]: number }): { string }
 	local out = {}
 	local i = rowsByIssue[id]
@@ -647,8 +623,8 @@ function Graph.pathTo(view: any, id: string, rowsByIssue: { [string]: number }):
 	return out
 end
 
--- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, from, to (the
--- edge's cards' keys), curve }: one per arrow the wide drawing has, so an edge both direct and indirect lists both, each
+-- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, from, to
+-- (the edge's cards' keys), curve }: one per arrow wide drawing has, so edge both direct and indirect lists both, each
 -- opening only its own pairs.
 function Graph.relations(level: any, g: any, key: string): { any }
 	local out = {}
@@ -681,7 +657,6 @@ function Graph.relations(level: any, g: any, key: string): { any }
 	return out
 end
 
--- The accessible name of a card: its title, External and where, its status, closed/total, what it blocks and is blocked by.
 local function about(c: any, g: any, level: any): string
 	local r = c.row
 	local parts = { if r then r.title else c.key }
@@ -697,8 +672,8 @@ local function about(c: any, g: any, level: any): string
 	return table.concat(parts, " · ")
 end
 
--- Draws the level into main. g: { view, P, u (this project's browser state), project (its name), state (row -> status),
--- about (place -> a row's accessible name), rowsByIssue, select (ui, key, id, open): the one selection, inspected when
+-- Draws level into main. g: { view, P, u (this project's browser state), project (its name), state (row -> status),
+-- about (place -> a row's accessible name), rowsByIssue, select (ui, key, id, open): one selection, inspected when
 -- open, render (ui), keyOf and issueAt (the browser's: where each issue is drawn), nav (the issues in order) }.
 function Graph.draw(main: any, g: any)
 	local u = g.u
@@ -748,7 +723,7 @@ function Graph.draw(main: any, g: any)
 		g.render(ui)
 	end
 
-	-- the bar: Back, where this level is, zoom, Inspect epic
+	-- bar: Back, where this level is, zoom, Inspect epic
 	local bar = kit.el(main, "gbar", "div", { class = "rhg-bar" })
 	if #path > 0 then
 		kit.button(bar, "back", { class = "rhd-button rhg-back", ["aria-label"] = "Back a level", on = {
@@ -876,7 +851,7 @@ function Graph.draw(main: any, g: any)
 			act(ui, ev.value, g.issueAt[ev.target])
 		end,
 	} })
-	-- wide: the drawing on a stage the grid sizes (a spacer per column and row, scaled by the zoom)
+	-- wide: drawing on a stage grid sizes (a spacer per column and the row, scaled by zoom)
 	local wide = kit.el(box, "wide", "div", { class = "rhg-wide" })
 	local stage = kit.el(wide, "stage", "div", { class = "rhg-stage", ["data-zoom"] = tostring(u.zoom) })
 	local cols = kit.el(stage, "cols", "div", { class = "rhg-cols", ["aria-hidden"] = "true" })
@@ -904,7 +879,7 @@ function Graph.draw(main: any, g: any)
 				end
 			end,
 		} })
-	-- narrow: the same cards stacked, each with what it blocks and what blocks it (each a press: remove that dependency)
+	-- narrow: same cards stacked, each with what it blocks and what blocks it (each a press: remove that dependency)
 	local list = kit.el(box, "narrow", "div", { class = "rhg-narrow", role = "listbox", ["aria-label"] = label })
 	for _, c in cards do
 		local r = c.row
@@ -954,7 +929,7 @@ function Graph.draw(main: any, g: any)
 			kit.el(rel, "t", "span", { text = `{x.dir} {x.title}{if x.direct then "" else " (through a child)"}` })
 		end
 	end
-	-- the legend, under the drawing
+	-- legend, under the drawing
 	local legend = kit.el(main, "glegend", "div", { class = "rhg-legend", ["aria-hidden"] = "true" })
 	local d = kit.el(legend, "direct", "span", { class = "rhg-key" })
 	kit.el(d, "mark", "i", { class = "rhg-mark" })
@@ -963,16 +938,16 @@ function Graph.draw(main: any, g: any)
 	kit.el(ind, "mark", "i", { class = "rhg-mark" })
 	kit.el(ind, "t", "span", { text = "Indirect" })
 	kit.el(legend, "hint", "span", { class = "rhg-hint", text = "Prerequisite → dependent · Double-click a parent to open" })
-	-- links the shell cut with the rows past its limit (shellIssuesOf): said, never drawn or offered as made-up pairs
+	-- links shell cut with rows past its limit (shellIssuesOf): said, never drawn or offered as made-up pairs
 	if (level.more or 0) > 0 then
 		kit.el(main, "gmore", "p", { class = "rhq-text", role = "status",
 			text = `{level.more} more dependenc{if level.more == 1 then "y here involves" else "ies here involve"} issues past this project's listing limit: not all are drawn or listed.` })
 	end
 end
 
--- A card's text as the narrow list and the link dialogs draw it, into item: External and where (an outside card), the
--- title (a parent's layers mark and closed/total), then a parent's work under it or the issue's own state and time.
--- c: { key, at?, row?, up?, ext } (cardsOf's or Graph.cardOf's), roll: rollup's.
+-- A card's text as narrow list and link dialogs draw it, into item: External and where (an outside card), the title (a
+-- parent's layers mark and closed/total), then a parent's work under it or issue's own state and time. c: { key, at?,
+-- row?, up?, ext } (cardsOf's or Graph.cardOf's), roll: rollup's.
 function Graph.cardBody(item: any, c: any, g: any, roll: any)
 	local r = c.row
 	if c.ext then
@@ -1012,7 +987,6 @@ function Graph.cardBody(item: any, c: any, g: any, roll: any)
 	end
 end
 
--- The card of issue (or unlisted ref) key as the link dialogs show it: External when it isn't a card of the level shown.
 function Graph.cardOf(g: any, key: string): any
 	local at = g.rowsByIssue[key]
 	local r = if at then g.view.rows[at] else nil

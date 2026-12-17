@@ -1,38 +1,28 @@
 --!strict
--- The Project block's issue browser (tern/ui/project/main.luau draws it into its body): one project's issues as a Tree, a
--- List, a Board or a Graph, laid out by this pane's View options (view.luau), beside the inspector (inspector.luau) of
--- the selected issue. What it draws is the model's `issues` (tern/host/dashboard.luau's issuesPart: { dir, view (towerView's
--- shellIssues entry: its rows, kata project and more), detail }); what it sends is data the host half checks: issue
--- "<dir>\n<id>" as the selection moves, issue-act "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
--- Everything it keeps is this pane's, per project (Browser.ui): the search, the View options, the parents and groups
--- folded, the closed issues shown, the selection, whether its sheet is open, each layout's scroll and the Graph's level
--- and zoom. Polling never touches them, a layout change keeps them, and a reload brings them back (Browser.saved,
--- Browser.restore).
--- The rows: an issue labelled acceptance is a criterion of its parent, shown in its sheet, never here; a parent is an
--- issue with listed children that are work, or with children kata counts and none listed. A row shows a status symbol,
--- the title, the priority mark the View asks for (Urgent only: a flag on urgent issues; Bars: four bars; Hidden) and the
--- status text the View asks for (Adaptive: below 450 px of the list's own width only what needs you keeps its text; Icons
--- only: the same at any width; Icon and text). No id and no P-label is drawn: the title, qualified id, priority and
--- status are the row's accessible name and tooltip, and the search matches the title, the id, the qualified id and the
--- status. A parent's row: its fold control (apart from its title, which selects it like any row), its title, its
--- closed/total pill (resolved children, not all delivered: Won't fix counts) and its own priority.
--- Layouts (each grouped by the View's Group by: Epic, Ticket status, Priority, Activity, Attention, or None for List):
--- - Tree: by Epic, each top-level parent a section of its own nested children (No epic last, for the top-level issues
---   with none); by another grouping, each group a section holding the tree of its issues and their ancestors. A search
---   keeps every ancestor of a match; a parent that matches keeps its children.
--- - List: each group's issues that aren't parents (a parent is their context, not a row), flat, by the sort.
--- - Board: a lane per group (by Ticket status always Backlog, To do, In progress, Blocked and Closed), each its count
---   over its cards (the issues that aren't parents): parent context, priority, title, status and how long its live
---   session has run, else its queue place. Lanes share the width equally and scroll on their own; below 600 px of the
---   pane's width they stack as groups of two-line rows. A selection (a click, which opens the sheet, or a key) is
---   scrolled into view as far as it takes, after the sheet narrows the lanes. The Board only shows: it moves no issue.
--- - Graph (graph.luau): one level of the dependency graph at a time, the top first, drilled into parent by parent; it
---   only shows: it edits no link. It uses the whole width until a selection opens the sheet.
--- Closed issues (the View's Closed issues): Collapsed folds each parent's (and each group's) closed issues behind a row
--- that shows them (a search shows them anyway), Show draws them, Hide leaves them out.
--- Keys: `/` focuses the search (Esc clears it, ↓ goes to the issues); in the issues ↑/↓, Home and End move the selection
--- (on the Board within a lane, ←/→ across lanes), → opens a parent (← folds it, or goes to its parent), ↵ opens the sheet,
--- e its evidence and i Open issue; Esc in the sheet (or Back) closes it, focus back on its row.
+-- Project block's issue browser (main.luau draws it): project issues as Tree, List, Board or Graph per this pane's View
+-- options (view.luau), beside inspector.luau's. Draws the model's `issues` (tern/host/dashboard.luau issuesPart: { dir,
+-- view (towerView's shellIssues entry), detail }); sends data the host checks: issue "<dir>\n<id>" as the selection
+-- moves, issue-act "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
+-- Kept per project in this pane (Browser.ui): search, View options, folds, closed shown, selection, sheet open, each
+-- layout's scroll, Graph level and zoom. Polling never touches them; a reload restores them (Browser.saved/restore).
+-- Rows: an issue labelled acceptance is its parent's criterion (in its sheet, never a row); a parent has listed
+-- children that are work, or children kata counts and none listed. The title, qualified id, priority and status are a
+-- row's accessible name and tooltip, matched by the search; no id or P-label is drawn. Status text per View (Adaptive:
+-- below 450 px list width only what needs you keeps its text). A parent row has a fold control (its title selects it)
+-- and a closed/total pill (resolved: Won't fix counts). Layouts, grouped by View's Group by (Epic, Ticket status,
+-- Priority, Activity, Attention; None for List only):
+-- - Tree: by Epic, each top-level parent is a section of its nested children (No epic last); otherwise each group is a
+--   section holding its issues' tree with their ancestors. A search keeps the ancestors of a match; a matching parent
+--   keeps its children.
+-- - List: each group's non-parent issues, flat, by the sort.
+-- - Board: a lane per group (Ticket status: always Backlog, To do, In progress, Blocked, Closed), a count over its
+--   non-parent cards; lanes share the width and scroll alone; below 600 px they stack as two-line rows. It
+--   moves no issue.
+-- - Graph (graph.luau): one dependency level at a time, drilled parent by parent; edits no link; whole width until a
+--   selection opens the sheet. Closed (View): Collapsed folds closed issues of each parent and group behind a row
+--   showing them (search shows them anyway), Show draws them, Hide omits them.
+-- Keys: `/` focuses the search (Esc clears, ↓ to issues); ↑/↓ Home End move (Board: ←/→ across lanes); → opens parent,
+-- ← folds/goes up, ↵ sheet.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
@@ -45,7 +35,6 @@ local Browser = {}
 local PRI = { "Urgent", "High", "Normal", "Low", "Lowest" }
 local TICKETS = { backlog = "Backlog", todo = "To do", ["in-progress"] = "In progress", blocked = "Blocked", closed = "Closed" }
 local STATUS_ORDER = { "backlog", "todo", "in-progress", "blocked", "closed", "none" }
--- An activity's symbol and tone: working ones in the accent, waiting ones muted.
 local ACTIVITY = {
 	implementing = { "code", "accent" },
 	revising = { "pen", "accent" },
@@ -65,8 +54,10 @@ local ACTIVITY = {
 	["awaiting-merge"] = { "merge", "muted" },
 	interrupted = { "slash-circle", "warning" },
 	unknown = { "slash-circle", "muted" },
+	run = { "activity", "accent" }, -- a Manual Run's own issue (src/tower/runs.js markRuns)
+	["run-wait"] = { "clock", "muted" },
 }
--- What a hold that needs you says: the request itself, not its plumbing.
+-- What a hold that needs you says: request itself, not its plumbing.
 local HOLD = { question = { "help", "Question" }, approval = { "file-code", "Proposal" } }
 
 local uis: { [string]: any } = {}
@@ -94,7 +85,8 @@ local function list(set: { [string]: boolean }): { string }
 	return out
 end
 
--- What a reload keeps: each project's search, View options, folds, closed issues shown, selection, open sheet and scroll.
+-- What a reload keeps: each project's search, View options, folds, closed issues shown, selection, open
+-- sheet and scroll.
 function Browser.saved(): any
 	local out = {}
 	for dir, u in uis do
@@ -104,7 +96,7 @@ function Browser.saved(): any
 	return out
 end
 
--- Takes back what saved kept, each field only of its type (a selection the rows no longer list is dropped as it draws).
+-- Takes back what saved kept, each field only of its type (a selection rows no longer list is dropped as it draws).
 function Browser.restore(t: any)
 	for dir, x in (if type(t) == "table" then t else {}) do
 		if type(dir) == "string" and type(x) == "table" then
@@ -141,7 +133,7 @@ local function prio(r: any): number?
 end
 
 -- A row's status: { icon (a glyph, or "ring": Ready's open circle), label, tone, keep (its text stays at any width:
--- what needs you) }, nil for an issue with none.
+-- what needs you) }, nil for issue with none.
 function Browser.state(r: any): any
 	if r.closed then
 		return { icon = if r.note == "Done" then "check" else "minus", label = r.note or "Closed", tone = "muted" }
@@ -167,9 +159,9 @@ function Browser.state(r: any): any
 	return nil
 end
 
--- The rows as this pane reads them: { rows, kids (by parent's place, 0 the top: its children that are work, in the
--- sort's order), parent (by place: true for a parent), root (by place: its top-level ancestor's), match (by place: the
--- search keeps it, itself or through an ancestor), state, ref (by place: its qualified id) }.
+-- The rows as this pane reads them: { rows, kids (by parent's place, 0 top: its children that are work, in the sort's
+-- order), parent (by place: true for a parent), root (by place: its top-level ancestor's), match (by place: the search
+-- keeps it, itself or through ancestor), state, ref (by place: its qualified id) }.
 function Browser.prep(view: any, u: any): any
 	local rows, p = view.rows, u.prefs
 	local P: any = { rows = rows, kids = {}, parent = {}, root = {}, match = {}, state = {}, ref = {} }
@@ -220,7 +212,6 @@ function Browser.prep(view: any, u: any): any
 	return P
 end
 
--- The group issue i (a place in rows) falls in under grouping g: its key and label.
 local function groupOf(P: any, i: number, g: string): (string, string)
 	local r = P.rows[i]
 	if g == "epic" then
@@ -254,8 +245,8 @@ local function groupOf(P: any, i: number, g: string): (string, string)
 	return "all", ""
 end
 
--- The groups of grouping g, in order, each { key, label, items (the places whose own group it is, in the sort's order
--- across the whole project) }: every group with items, and by Ticket status on the Board every column.
+-- The groups of grouping g, in order, each { key, label, items (the places whose own group it is, in sort's order
+-- across whole project) }: every group with items, and by Ticket status on Board every column.
 local function groups(P: any, g: string, board: boolean): { any }
 	local by: { [string]: any } = {}
 	local order: { any } = {}
@@ -281,7 +272,7 @@ local function groups(P: any, g: string, board: boolean): { any }
 		by.ok = { key = "ok", label = "No action needed", items = {} }
 		order = { by.needs, by.ok }
 	elseif g == "epic" then
-		-- the top-level parents in the sort's order, No epic last
+		-- top-level parents in sort's order, No epic last
 		for _, i in P.kids[0] or {} do
 			if P.parent[i] then
 				local k = `e:{P.rows[i].issue}`
@@ -309,10 +300,10 @@ local function groups(P: any, g: string, board: boolean): { any }
 	return out
 end
 
--- Which places a group draws (in: "self" for its own, "ctx" for an ancestor drawn for what's under it) and its closed
--- issues the View's Closed issues folds, per container ("<gkey>><parent's id>", "" at the top; flat: one per group,
--- "<gkey>>"): { key, count (how many), shown (whether they are drawn) }. fit(i) says which of the group's own items it
--- draws (the Board's cards: no parents).
+-- Which places a group draws (in: "self" for its own, "ctx" for ancestor drawn for what's under it) and its closed
+-- issues View's Closed issues folds, per container ("<gkey>><parent's id>", "" at top; flat: one per group, "<gkey>>"):
+-- { key, count (how many), shown (whether they are drawn) }. fit(i) says which of group's own items it draws (the
+-- Board's cards: no parents).
 local function include(P: any, u: any, items: { number }, gkey: string, fit: ((number) -> boolean)?, flat: boolean?): (any, any)
 	local inc, closed = {}, {}
 	local mode = u.prefs.closed
@@ -344,7 +335,6 @@ local function include(P: any, u: any, items: { number }, gkey: string, fit: ((n
 	return inc, closed
 end
 
--- A priority mark as the View asks for it: Urgent only (a flag on an urgent issue), Bars (four, filled by priority).
 local function mark(parent: any, r: any, style: string)
 	local n = prio(r)
 	if not n or style == "hidden" or (style == "urgent" and n ~= 0) then
@@ -371,7 +361,6 @@ local function symbol(parent: any, s: any)
 	end
 end
 
--- The accessible name and tooltip of place i: its full title, qualified id, priority and status.
 local function about(P: any, i: number): string
 	local r, s = P.rows[i], P.state[i]
 	local n = prio(r)
@@ -399,10 +388,10 @@ local function about(P: any, i: number): string
 	return table.concat(parts, " · ")
 end
 
--- c: { issues (the model's), project (the shell's), send (ui, key, ev, value), render (ui), and what the collections share
--- (main.luau's): need (issue -> decide.luau's need, or nil), needAt (row id -> the same), queued (issue -> its queue place),
--- stopped, title (issue -> its title), needSend (ui, key, op, id, extra) }. Draws the toolbar, the layout and the sheet
--- into parent, and the View dialog or a decision's dialog while one is open.
+-- c: { issues (the model's), project (the shell's), send (ui, key, ev, value), render (ui), and what collections share
+-- (main.luau's): need (issue -> decide.luau's need, or nil), needAt (row id -> same), queued (issue -> its queue
+-- place), stopped, title (issue -> its title), needSend (ui, key, op, id, extra) }. Draws toolbar, layout and the sheet
+-- into parent, and View dialog or a decision's dialog while one is open.
 function Browser.draw(parent: any, c: any)
 	local m = c.issues
 	local view = m and m.view
@@ -456,7 +445,7 @@ function Browser.draw(parent: any, c: any)
 			if focus then
 				ui.focus(drawnKeys[id])
 			end
-			-- after the reflow (an opened sheet narrows the lanes): in view, scrolled only as far as it takes
+			-- after reflow (an opened sheet narrows lanes): in view, scrolled only as far as it takes
 			ui.scroll_into_view(drawnKeys[id], "nearest")
 		end
 	end
@@ -484,7 +473,7 @@ function Browser.draw(parent: any, c: any)
 		return menu
 	end
 
-	-- the toolbar: search, the Board's grouping, View
+	-- toolbar: search, Board's grouping, View
 	local tools = kit.el(box, "tools", "div", { class = "rhp-tools" })
 	local find = kit.el(tools, "find", "label", { class = "rhp-find" })
 	kit.glyph(find, "ico", "search", "rhp-find-ico")
@@ -530,14 +519,14 @@ function Browser.draw(parent: any, c: any)
 	local present = { status = p.status, titles = p.titles, density = p.density }
 	local main = kit.el(body, "main", "div", { class = "rhp-main", ["data-status"] = present.status, ["data-titles"] = present.titles, ["data-density"] = present.density,
 		role = if layout == "board" then "listbox" elseif layout == "graph" then "group" else "tree", ["aria-label"] = "Issues", ["aria-orientation"] = if layout == "board" then "horizontal" else nil,
-		-- the Graph claims its own keys (graph.luau): arrows move by place there
+		-- Graph claims its own keys (graph.luau): arrows move by place there
 		keys = if layout == "graph" then nil else { up = "prev", down = "next", home = "first", ["end"] = "last", left = "left", right = "right", enter = "open", e = "evidence", i = "open-issue" }, on = {
 			scroll = function(_ui: PaneUI, ev: PaneEvent)
 				u.scroll[layout] = ev.dy
 			end,
 			shortcut = function(ui: PaneUI, ev: PaneEvent)
 				local a = ev.value
-				-- keys act from the focused row or card (focus can sit on one that isn't selected yet)
+				-- keys act from focused row or card (focus can sit on one that isn't selected yet)
 				local from = issueAt[ev.target] or u.sel
 				if from and from ~= u.sel and (a == "open" or a == "evidence" or a == "open-issue") then
 					u.sel = from
@@ -551,7 +540,7 @@ function Browser.draw(parent: any, c: any)
 					return
 				end
 				if layout == "board" then
-					-- ↑/↓ within the lane, ←/→ the nearest card of the next lane that has one
+					-- ↑/↓ within lane, ←/→ nearest card of next lane that has one
 					local li, ci = nil, nil
 					for x, lane in lanes do
 						for y, id in lane do
@@ -612,7 +601,7 @@ function Browser.draw(parent: any, c: any)
 			end,
 		} })
 
-	-- one issue's row (tree and list): symbol, title, priority mark, status text
+	-- one issue's row (tree and the list): symbol, title, priority mark, status text
 	local function drawRow(at: any, i: number, level: number?, ctx: boolean?, prefs: any?): any
 		local r, s = P.rows[i], P.state[i]
 		local pr = prefs or p
@@ -683,6 +672,10 @@ function Browser.draw(parent: any, c: any)
 			kit.el(el, "pill", "span", { class = "rhp-pill", title = `{closed or "?"} of {total or "?"} closed`, text = r.children })
 		end
 		mark(el, r, pr.priority)
+		local s = P.state[i]
+		if s and r.activity and r.activity.run then -- an epic Run's own state on its parent (src/tower/runs.js markRuns)
+			kit.el(el, "state", "span", { class = "rhp-state", ["data-tone"] = s.tone, ["data-keep"] = true, text = s.label })
+		end
 		if not prefs then
 			keyOf[r.issue] = keyOf[r.issue] or el.key
 			issueAt[el.key] = r.issue
@@ -690,7 +683,7 @@ function Browser.draw(parent: any, c: any)
 		return el
 	end
 
-	-- a group's heading (not an issue): its fold control, name and count
+	-- a group's heading (not issue): its fold control, name and count
 	local function heading(at: any, key: string, name: string, count: number): boolean
 		local open = not u.shut[`g:{key}`]
 		local h = kit.el(at, "head", "button", { class = "rhp-group", type = "button", ["aria-expanded"] = if open then "true" else "false", on = {
@@ -705,7 +698,7 @@ function Browser.draw(parent: any, c: any)
 		return open
 	end
 
-	-- the row that shows or folds closed issues x ({ key, count, shown })
+	-- row that shows or folds closed issues x ({ key, count, shown })
 	local function closedToggle(at: any, x: any)
 		local b = kit.el(at, `closed:{x.key}`, "button", { class = "rhp-more", type = "button", ["aria-expanded"] = if x.shown then "true" else "false", on = {
 			click = function(ui: PaneUI, _ev: PaneEvent)
@@ -717,8 +710,8 @@ function Browser.draw(parent: any, c: any)
 		kit.el(b, "text", "span", { text = `{x.count} closed` })
 	end
 
-	-- the tree under place `under` (0: the top), each kid its row (a parent's with its own kids under it, unless folded),
-	-- then the row for its closed ones
+	-- tree under place `under` (0: top), each kid its row (a parent's with its own kids under it, unless folded), then row
+	-- for its closed ones
 	local function tree(at: any, under: number, level: number, inc: any, closed: any, gkey: string)
 		for _, i in P.kids[under] or {} do
 			if inc[i] then
@@ -739,7 +732,7 @@ function Browser.draw(parent: any, c: any)
 		end
 	end
 
-	-- what any layout draws from: the rows that are issues of this project, and those the search keeps
+	-- what any layout draws from: rows that are issues of this project, and those search keeps
 	local anyRow, anyMatch = false, false
 	for i = 1, #P.rows do
 		if P.root[i] and not P.rows[i].context then
@@ -763,8 +756,8 @@ function Browser.draw(parent: any, c: any)
 			} }, nil, "Clear search")
 		end
 	elseif layout == "tree" then
-		-- by Epic the containers are the parents themselves (each issue is in one section), so the top's closed issues
-		-- (closed epics and closed issues with no parent) share one row after the last section
+		-- by Epic containers are parents themselves (each issue is in one section), so top's closed issues (closed epics and
+		-- closed issues with no parent) share one row after last section
 		local top = { key = ">", count = 0, shown = u.more[">"] == true }
 		for _, x in groups(P, g, false) do
 			local gk = if g == "epic" then "" else x.key
@@ -775,7 +768,7 @@ function Browser.draw(parent: any, c: any)
 			if next(inc) ~= nil or (g ~= "epic" and closed[`{gk}>`]) then
 				local sec = kit.el(main, x.key, "section", { class = "rhp-section", role = "group", ["aria-label"] = x.label })
 				if x.root and inc[x.root] then
-					-- an epic: its own row heads its section
+					-- epic: its own row heads its section
 					local root = x.root
 					table.insert(nav, P.rows[root].issue)
 					drawParent(sec, root, 1, true, inc[root] == "ctx")
@@ -919,7 +912,7 @@ function Browser.draw(parent: any, c: any)
 		kit.el(main, "cut", "div", { class = "rhp-quiet", text = `{view.more} more issue{if view.more == 1 then "" else "s"} not shown` })
 	end
 
-	-- the inspector of the selected issue
+	-- inspector of selected issue
 	local si = if u.sel then rowsByIssue[u.sel] else nil
 	if si and showSheet then
 		local r = view.rows[si]
@@ -984,7 +977,7 @@ function Browser.draw(parent: any, c: any)
 			stopped = c.stopped,
 			title = c.title,
 			dialogKey = `{box.key}/veil/decide`,
-			-- in the Graph, Link from this issue (narrow, the way in: the cards' own Link is drawn wide)
+			-- in Graph, Link from this issue (narrow, way in: cards' own Link is drawn wide)
 			link = if gs and not r.closed then function(ui: PaneUI)
 				Links.start(ui, gs, r.issue)
 			end else nil,
@@ -994,7 +987,7 @@ function Browser.draw(parent: any, c: any)
 		})
 	end
 
-	-- the View dialog, over the block while it's open
+	-- View dialog, over block while it's open
 	if u.draft then
 		local function close(ui: PaneUI)
 			u.draft = nil
@@ -1058,7 +1051,7 @@ function Browser.draw(parent: any, c: any)
 	end
 	Decide.dialog(box, c.needAt, { render = c.render, send = c.needSend })
 
-	-- once after a reload: back to where it was scrolled, the selection in view (Browser.after, once the view is drawn)
+	-- once after a reload: back to where it was scrolled, selection in view (Browser.after, once view is drawn)
 	if u.restored then
 		u.restored = nil
 		pending = function(ui: PaneUI)
@@ -1070,7 +1063,7 @@ function Browser.draw(parent: any, c: any)
 	end
 end
 
--- Runs what the last draw left for after the view is in place (a reload's scroll), once.
+-- Runs what last draw left for after view is in place (a reload's scroll), once.
 function Browser.after(ui: PaneUI)
 	local f = pending
 	pending = nil
@@ -1079,7 +1072,6 @@ function Browser.after(ui: PaneUI)
 	end
 end
 
--- The open and closed issues a foot counts: every row but context and acceptance ones.
 function Browser.counts(view: any): (number, number)
 	local open, closed = 0, 0
 	for _, r in (if view then view.rows else {}) do

@@ -1,18 +1,18 @@
 --!strict
--- The Graph's dependency editing (graph.luau draws the level, browser.luau wires this in as g.links): Link starts on a
+-- The Graph's dependency editing (graph.luau draws the level; browser.luau wires this in as g.links): Link starts on a
 -- card, the first endpoint is kept through Open, Back, the breadcrumb and Go to, a second card chosen opens Add
--- dependency; an edge (or a narrow relation, or d on a card) opens Remove dependency. It decides no relationship: what it
--- sends is `link "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`, which the host checks against what it lists and
--- `roundhouse issue <dependent> blocked-by add|rm <blocker>` checks against kata again before the one edit; the host's word
--- comes back as the model's issues.link { seq, state, error }.
--- What it keeps is the caller's per-project state u: link (the first endpoint while choosing the second), lnote (why a
--- choice was refused, under the prompt) and edit (the dialog: { kind = "add", a, b, dir = "blocks" | "blocked-by" } or
--- { kind = "rm", from, to (an edge's cards), curve ("direct": its solid arrow, "indirect": its dashed one, nil: both, a
--- narrow relation) | card (every pair of one card's edges), pick ("<blocker>>dependent>") },
--- each with sent (the seq on its way) and error (the host's refusal)). Nothing writes on Cancel, Escape, a refused
--- choice, a stale pair or a second click while one is on its way.
--- g: graph.luau's (view, P, u, rowsByIssue, state, project, render, level, drawKey) and browser.luau's (dir, send (ui, key,
--- ev, value), linkState (the model's issues.link), dialogKey (where the dialog is drawn), after (fn: run once drawn)).
+-- dependency; an edge (or a narrow relation, or d on a card) opens Remove dependency. It decides no relationship: it
+-- sends `link "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`, which the host checks against what it lists and
+-- `roundhouse issue <dependent> blocked-by add|rm <blocker>` checks against kata again before the one edit; the host's
+-- word returns as the model's issues.link { seq, state, error }.
+-- Kept in the caller's per-project state u: link (first endpoint while choosing the second), lnote (why a choice was
+-- refused, under the prompt) and edit (the dialog: { kind = "add", a, b, dir = "blocks" | "blocked-by" } or { kind =
+-- "rm", from, to (an edge's cards), curve ("direct": its solid arrow, "indirect": its dashed one, nil: both, a narrow
+-- relation) | card (every pair of one card's edges), pick ("<blocker>>dependent>") }, each with sent (the seq on its
+-- way) and error (the host's refusal)). Nothing writes on Cancel, Escape, a refused choice, a stale pair or a second
+-- click while one is on its way. g: graph.luau's (view, P, u, rowsByIssue, state, project, render, level, drawKey) and
+-- browser.luau's (dir, send (ui, key, ev, value), linkState (the model's issues.link), dialogKey (where the dialog is
+-- drawn), after (fn: run once drawn)).
 local kit = tern.kit
 local Graph = require("graph")
 
@@ -24,7 +24,6 @@ local function titleOf(g: any, key: string): string
 	return if at then g.view.rows[at].title else key
 end
 
--- Whether issue a is inside b (b an ancestor of a), by the rows' parents.
 local function inside(g: any, a: string, b: string): boolean
 	local at = g.rowsByIssue[a]
 	local up = if at then g.view.rows[at].up else nil
@@ -37,7 +36,7 @@ local function inside(g: any, a: string, b: string): boolean
 	return false
 end
 
--- Why "blocker blocks dependent" can't be added, as the host and kata would refuse it, or nil: the dialog says so before
+-- Why "blocker blocks dependent" can't be added, as the host and kata would refuse it, or nil: dialog says so before
 -- you confirm (roundhouse issue checks kata's own read again).
 function Links.refusal(g: any, blocker: string, dependent: string): string?
 	local b, d = g.rowsByIssue[blocker], g.rowsByIssue[dependent]
@@ -64,7 +63,7 @@ function Links.refusal(g: any, blocker: string, dependent: string): string?
 		before[p[2]] = before[p[2]] or {}
 		table.insert(before[p[2]], p[1])
 	end
-	-- a cycle: the dependent already comes before the blocker, through any links
+	-- a cycle: dependent already comes before blocker, through any links
 	local seen, queue = { [b] = true }, { b }
 	while #queue > 0 do
 		for _, x in before[table.remove(queue, 1) :: number] or {} do
@@ -79,7 +78,6 @@ function Links.refusal(g: any, blocker: string, dependent: string): string?
 	return nil
 end
 
--- Focus back on the graph: the card's narrow item (hidden wide) and the drawing (hidden narrow).
 local function refocus(ui: PaneUI, g: any, id: string?)
 	local k = id and g.keyOf[id]
 	if k then
@@ -88,7 +86,6 @@ local function refocus(ui: PaneUI, g: any, id: string?)
 	ui.focus(g.drawKey)
 end
 
--- Link from issue id: the prompt shows until a second card is chosen or Cancel.
 function Links.start(ui: PaneUI, g: any, id: string)
 	local u = g.u
 	u.link, u.lnote, u.open = id, nil, false
@@ -104,7 +101,6 @@ function Links.cancel(ui: PaneUI, g: any)
 	refocus(ui, g, was)
 end
 
--- The second card chosen while linking: Add dependency, unless it's the first one or contains it (or is inside it).
 function Links.choose(ui: PaneUI, g: any, key: string)
 	local u = g.u
 	if not (u.link and g.rowsByIssue[key]) then
@@ -123,24 +119,24 @@ function Links.choose(ui: PaneUI, g: any, key: string)
 	g.render(ui)
 end
 
--- Remove: the edge from card a to card b (one confirmation, or one choice per concrete pair), only its solid or dashed
--- arrow's pairs when curve says which.
+-- Remove: edge from the card a to the card b (one confirmation, or one choice per concrete pair), only its solid or
+-- dashed arrow's pairs when curve says which.
 function Links.edge(ui: PaneUI, g: any, a: string, b: string, curve: string?)
 	g.u.edit = { kind = "rm", from = a, to = b, curve = curve }
 	g.render(ui)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- Remove: a dependency of card key, any of its edges' pairs on this level (the keyboard's d).
+-- Remove: a dependency of the card key, any of its edges' pairs on this level (the keyboard's d).
 function Links.card(ui: PaneUI, g: any, key: string)
 	g.u.edit = { kind = "rm", card = key }
 	g.render(ui)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- The concrete pairs the open rm dialog offers, from the level as it is now: { b, d (issue ids or a ref), direct }, and
--- how many more its edges carry that the shell cut (an edge's more: indirect pairs through issues past its listing
--- limit, never offered, since only a listed pair is a link this dialog can name).
+-- The concrete pairs open rm dialog offers, from the level as it is now: { b, d (issue ids or a ref), direct }, and how
+-- many more its edges carry that shell cut (an edge's more: indirect pairs through issues past its listing limit, never
+-- offered, since only a listed pair is a link this dialog can name).
 local function pairsOf(g: any, e: any): ({ any }, number)
 	local out, more = {}, 0
 	local rows = g.view.rows
@@ -165,7 +161,7 @@ local function pairsOf(g: any, e: any): ({ any }, number)
 	return out, more
 end
 
--- A card as the graph draws it, in a dialog: el its node's key, key the issue (or ref).
+-- A card as the graph draws it, in a dialog: el its node's key, key issue (or ref).
 local function card(parent: any, el: string, key: string, g: any, roll: any)
 	local c = Graph.cardOf(g, key)
 	local L = Graph.look(c, g, roll)
@@ -173,7 +169,6 @@ local function card(parent: any, el: string, key: string, g: any, roll: any)
 	Graph.cardBody(item, c, g, roll)
 end
 
--- The open dialog over the block, into box (browser.luau's root), settled first by the host's word on what it sent.
 function Links.dialog(box: any, g: any)
 	local u = g.u
 	if u.link and not g.rowsByIssue[u.link] then
@@ -204,7 +199,7 @@ function Links.dialog(box: any, g: any)
 		if busy then
 			return
 		elseif l and l.state == "busy" then
-			-- another change (from a dialog closed while it ran) still on its way: the host would refuse this one
+			-- another change (from a dialog closed while it ran) still on its way: host would refuse this one
 			e.error = "Nothing changed: another dependency change is on its way. Try again once it's done."
 			g.render(ui)
 			return
@@ -331,7 +326,6 @@ function Links.dialog(box: any, g: any)
 		} }, nil, label)
 end
 
--- The prompt while linking, under the graph's bar: which card links, Cancel, and why a choice was refused.
 function Links.prompt(main: any, g: any)
 	local u = g.u
 	if not (u.link and g.rowsByIssue[u.link]) then

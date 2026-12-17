@@ -1,0 +1,45 @@
+// The tower answers the Run cases draw (test/tern/ui/project/run.cases.luau), each real towerView output on proj-rich's kite
+// (project.fixtures.js) with what `status --json` says of its Runs:
+//   run-offer:   kite's loop running (run loop1) with no Run: w142 and win offer an epic Run, a1 and k10 an issue Run; the
+//                config names @slow and @smol
+//   run-epic:    an epic Run of w142 (2 workers, @slow implementing), a1's session its own: Running, 1/2 busy, 1 of 4 closed
+//   run-paused:  the same Run paused at revision 3
+//   run-approval / run-merge: w142's Run with nothing running and its merge request !84 waiting for approval, then merge
+//   run-ended:   the Run gone, its history kept on w142: merged with 2 workers
+//   run-only:    kite's loop running Runs alone (scheduling off): its two manual workers and no regular slot
+import { issuesKey } from "../../../../src/tower/issues.js";
+import { towerView } from "../../../../src/tower/tower-view.js";
+import { kite2, NOW, rich } from "./project.fixtures.js";
+
+const MIN = 60_000;
+const config = { effective: { model: { default: "@slow" }, route: { tiers: { light: "@smol", heavy: "@slow" } } } };
+const RUN = { id: "run1", kind: "epic", issue: "w142", models: { generator: "@slow", evaluator: null }, at: new Date(NOW - 20 * MIN).toISOString(),
+	plan: { integration: "epic", publish: "merge-request", autoMerge: false, root: true, branch: "feature/WEB-142-account-recovery" },
+	revision: 0, paused: false, stopping: false, workers: 2, members: ["a1", "a2", "a3", "a4"] };
+const manual = (runId, id, tab) => ({ runId, id, role: "generator", title: id, state: "running", start: NOW - 3 * MIN, tab, scope: "run1" });
+
+function kite(over = {}, active = null) {
+	const r = rich();
+	const status = { ...r.status, run: "loop1", continuous: true, runs: [], endedRuns: [], merging: [], config, ...over };
+	if (active) status.active = active(r.status.active);
+	return { ...r, status };
+}
+const answer = (repos) => JSON.stringify(towerView(repos, NOW, { 7: "working", 8: "working", 9: "working", 11: "working", 12: "working" }, {}));
+const pr = (wait) => [{ id: "w142", title: "WEB-142 · Account recovery", pr: { number: 84, url: "https://example.test/pr/84" }, state: "open", wait, approvers: [], since: NOW - MIN }];
+
+export function fixtures() {
+	const out = {
+		"run-offer": answer([kite(), kite2]),
+		"run-epic": answer([kite({ runs: [RUN] }, (a) => [...a, manual("m1", "a1", "11")]), kite2]),
+		"run-paused": answer([kite({ runs: [{ ...RUN, paused: true, revision: 3 }] }), kite2]),
+		"run-approval": answer([kite({ runs: [RUN], merging: pr("approval") }), kite2]),
+		"run-merge": answer([kite({ runs: [RUN], merging: pr("merge") }), kite2]),
+		"run-ended": answer([kite({ endedRuns: [{ ...RUN, models: { generator: null, evaluator: null }, ended: new Date(NOW - MIN).toISOString(),
+			outcome: { status: "closed", reason: "done" }, spend: { usd: null, unknown: 2, sessions: 2 }, publication: { state: "published", target: "feature/WEB-142-account-recovery into main" } }] }), kite2]),
+		"run-only": answer([kite({ continuous: false, pid: 4242, session: "kite", runs: [RUN] }, () => [manual("m1", "a1", "11"), manual("m2", "a2", "12")]), kite2]),
+	};
+	// the fixtures say what these cases take for granted, or none of them is worth reading
+	const runs = (name) => JSON.parse(out[name]).shellIssues[issuesKey("/r/kite")].runs;
+	if (runs("run-offer").offers.w142?.kind !== "epic" || runs("run-epic").active[0]?.busy !== 1 || runs("run-approval").active[0]?.state !== "approval") throw new Error("run fixtures drifted");
+	return out;
+}
