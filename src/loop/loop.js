@@ -76,6 +76,7 @@ import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTra
 import { makeTernView } from "../integrations/tern-view.js";
 
 import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus } from "../issues/status.js";
+import { submittedWork } from "../publish/published.js";
 import { makeAdmission } from "./admission.js";
 import { makeRuns } from "./runs.js";
 import { makeTabs } from "./tabs.js";
@@ -300,6 +301,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (scope.kind !== "epic" || !scope.plan.root || shown.issue.status === "closed" || issueStatus(shown) === "blocked") return null;
 		try { await escalate(scope.issue, `roundhouse: Run ${scope.id} of ${scope.issue} was stopped: ${scope.plan.branch} keeps what was integrated and is not published. Reply to hand it to the loop, which publishes it once every issue under it is closed (or reply, then start a new Run of it).`); return null; } catch (e) { return e; }
 	};
+	// A stopped Run whose issue was already handed to the forge (approved, its work.branch's record still "submitted": what
+	// followPulls follows) isn't held and doesn't end yet: a stop can't take back a pull request, so the Run stays, stopping,
+	// with no session and no new publication, while the loop follows the request (followPulls: a loop running only Runs
+	// follows their issues alone), until it merges (the issue closes: the Run ends closed) or is closed unmerged or can't
+	// merge (the issue goes where followPulls sends it, held or back for work: the Run ends stopped). Saved stopping, it is followed across a restart the same way.
+	const submittedFor = (shown) => (shown.issue.status !== "closed" && issueStatus(shown) === "approved" ? submittedWork(statusDir, shown.issue.metadata?.["work.branch"]) : null);
+	const requestWords = (id, pub) => `${pub.branch} was already submitted as pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}, which the stop doesn't close or cancel: it can still merge there (approved and auto-merged, or merged by someone). The loop follows it with no session and no new publication: merged, ${id} closes and the Run ends; closed unmerged or unable to merge, ${id} is ${pub.epic ? "held for you" : "held for you (closed) or sent back for work (can't merge)"} and the Run ends stopped`;
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
@@ -333,16 +341,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (action === "pause") stdout(`Paused ${name} (${rev}): no new session or hand-off of it; its running sessions finish. roundhouse --run ${s.id} --resume resumes it. ${later}.`);
 		else if (action === "resume") stdout(`Resumed ${name} (${rev}): ${later}.`);
 		else if (action === "workers") stdout(`${name} runs ${s.workers} worker${s.workers === 1 ? "" : "s"} from now on (${rev}): more start work at once; with fewer, running sessions finish and nothing new starts until it is under ${s.workers}. ${later}.`);
-		else if (live) stdout(`Stopping ${name} (${rev}): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays${s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}. ${later}.`);
-		else {
+		else if (live) {
+			let pub = null;
+			try { pub = submittedFor(await showIssue(s.issue)); } catch {} // unread: the loop's feed says it once it applies the stop
+			stdout(`Stopping ${name} (${rev}): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays${pub ? `. ${requestWords(s.issue, pub)}` : s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}. ${later}.`);
+		} else {
 			let got = null;
 			try { got = acquireLock(lockDir, { pid, now: time.now, info: { control: "run stop" } }); } catch {}
 			try {
 				const { records: saved, unreadable } = got?.ok ? loadRecords(join(statusDir, "runs")) : { records: [], unreadable: [] };
-				const held = saved.some((x) => x.scope === s.id) || unreadable.length > 0;
-				let unheld = null;
-				if (got?.ok && !held && s.kind === "epic" && s.plan.root) try { unheld = await holdStopped(s, await showIssue(s.issue)); } catch (e) { unheld = e; }
-				if (got?.ok && !held && !unheld && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published: it waits for your reply` : ""}.`);
+				const held = saved.some((x) => x.scope === s.id) || unreadable.length > 0, root = s.kind === "epic" && s.plan.root;
+				let unheld = null, pub = null;
+				if (got?.ok && !held) try { const shown = await showIssue(s.issue); pub = submittedFor(shown); if (!pub && root) unheld = await holdStopped(s, shown); } catch (e) { if (root) unheld = e; }
+				if (got?.ok && !held && !unheld && !pub && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${root ? ` and ${s.plan.branch} is not published: it waits for your reply` : ""}.`);
+				else if (pub) stdout(`Stopping ${name} (${rev}): nothing more of it starts. ${requestWords(s.issue, pub)}. No loop runs now: the next one follows it (roundhouse run --session <name> --runs starts one for the saved Runs alone).`);
 				else stdout(`Stopping ${name} (${rev}): ${unheld ? `its epic ${s.issue} couldn't be held (${unheld.message})` : got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
 			} finally { if (got?.ok) releaseLock(lockDir, got.token); }
 		}
@@ -732,8 +744,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const runHolds = (id) => [...running.values(), ...pending.values()].some((r) => r.scope === id && r.state !== "blocked");
 	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own
 	// (fillScope), beside the loop's slots, unless it is paused. A stopping Run admits nothing and ends (stopped, or closed
-	// when its issue closed meanwhile) once none of its sessions, and no check or publication of its epic, is left; an epic
-	// root it ends stopped is held for you first (holdStopped). With scheduling off the loop drains once no Run is left; a
+	// when its issue closed meanwhile) once none of its sessions, and no check or publication of its epic, is left; one whose
+	// issue was already submitted as a pull request is followed until that settles first (submittedFor); an epic root it
+	// ends stopped is held for you first (holdStopped). With scheduling off the loop drains once no Run is left; a
 	// paused one stays.
 	async function admitRuns() {
 		let left = 0;
@@ -745,6 +758,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				const root = scope.kind === "epic" && scope.plan.root;
 				try { shown = await showIssue(scope.issue); } catch (e) { if (root && ![2, 3, 4].includes(e.status)) { left++; continue; } } // a root unread now is held once it reads
 				const closed = shown?.issue.status === "closed" ? closureOf(shown).reason : null;
+				const pub = shown && !closed ? submittedFor(shown) : null;
+				if (pub) {
+					if (runSaid.get(`${scope.id} request`) !== pub.sha) say(yellow(`${clock()}  ■ Run ${scope.id} of ${scope.issue} is stopping: ${requestWords(scope.issue, pub)}`));
+					runSaid.set(`${scope.id} request`, pub.sha);
+					left++;
+					continue;
+				}
 				const unheld = shown && !closed ? await holdStopped(scope, shown) : null;
 				if (unheld) { runOnce(`${scope.id} hold`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't hold ${scope.issue} unpublished (${unheld.message}); tried again next round`)); left++; continue; }
 				endRun(scope, closed ? { status: "closed", reason: closed } : stoppedOutcome(scope));

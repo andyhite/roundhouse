@@ -826,3 +826,145 @@ test("WEB-142 end to end beside a continuous loop and an issue Run: overlaps ref
 	expect((await status(fx)).runs.map((r) => r.id)).toEqual([i1Run]); // i1's Run stays, held by its blocked claim
 	fx.kill9(loop);
 }, 180_000);
+
+// ── a stop after the Run's epic was already submitted as a pull request (publish "merge-request"; no live forge: gh is faked) ──
+const PR = "https://github.com/o/r/pull/7";
+const passed = [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }];
+const prView = (over = {}) => ({ state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", reviewRequests: [], statusCheckRollup: passed, mergeCommit: null, ...over });
+const prFixture = async () => { const fx = await fixture({ publish: "merge-request", limits: { infra: 1000 } }); fx.r.remote("origin", "https://github.com/o/r.git"); return fx; };
+// roundhouse merge's record of epic/w1 at tip submitted as pull request #7
+const submittedRecord = (fx, tip, autoMerge = true) => {
+	mkdirSync(join(statusDir(fx), "published"), { recursive: true });
+	writeFileSync(join(statusDir(fx), `published/${tip}.json`), JSON.stringify({ sha: tip, branch: "epic/w1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: PR, head: tip }, autoMerge, epic: "w1" }));
+};
+// gh answers gh.view and records each call (`pr view` is all the loop may run: it never closes or edits a request)
+const fakeGh = (fx, view) => {
+	const gh = { view, calls: [] };
+	fx.programs.set("gh", (args) => { gh.calls.push(args.slice(0, 2).join(" ")); return { code: 0, out: JSON.stringify(gh.view), err: "", signal: null, timedOut: false }; });
+	return gh;
+};
+// GitHub merged it: a merge commit on the request's head, which a fetch of origin's main brings
+const mergedPr = (fx, tip, gh) => {
+	const m = "f".repeat(40);
+	fx.r.commits.set(m, { parent: tip, message: "Merge pull request #7", files: fx.r.files(tip) });
+	fx.r.remoteBranch("origin", "main", m);
+	gh.view = prView({ state: "MERGED", mergeCommit: { oid: m } });
+};
+// w1, an epic root whose one issue a1 is closed, already submitted as pull request #7 (approved, its record), run by an
+// active epic Run; merges: any new publication roundhouse merge is asked for (none is expected).
+function submittedEpic(fx, { autoMerge = true, view = prView() } = {}) {
+	const main = fx.r.refs.get("main"), tip = "e".repeat(40);
+	fx.r.commits.set(tip, { parent: main, message: "a1", files: fx.r.files(main) });
+	fx.r.refs.set("epic/w1", tip);
+	submittedRecord(fx, tip, autoMerge);
+	setKata(fx, (s) => {
+		delete s.issues.g1;
+		s.issues.w1 = issue("w1", { metadata: { "intake.done": "done", "work.status": "approved", "work.branch": "epic/w1", "publication.integration": "epic" } });
+		s.issues.a1 = issue("a1", { parent: "w1", status: "closed", closed_reason: "done" });
+	});
+	const merges = [];
+	fx.programs.set(process.execPath, (args) => { merges.push(args[2]); return { code: 1, out: "", err: "no publication expected", signal: null, timedOut: false }; });
+	const run = activateScope(statusDir(fx), createScope(statusDir(fx), { kind: "epic", issue: "w1", models: models0, plan: { integration: "epic", root: true, epic: "w1", branch: "epic/w1", epicBase: main, publish: "merge-request", autoMerge, base: "main" }, workers: 1 }));
+	return { tip, gh: fakeGh(fx, view), merges, run };
+}
+const followed = (fx, state) => waitFor(fx, `w1's pull request ${state}`, async () => (await status(fx)).merging?.find((m) => m.id === "w1")?.state === state);
+const told = (run) => `■ Run ${run.id} of w1 is stopping: epic/w1 was already submitted as pull request #7 (${PR}), which the stop doesn't close or cancel`;
+
+for (const [mode, flags] of [["on", ["--slots", "1"]], ["off", ["--runs"]]]) {
+	for (const [name, autoMerge, view, waiting, merges] of [
+		["waiting for approval, then auto-merged", true, prView({ reviewDecision: "REVIEW_REQUIRED" }), "waiting for review", true],
+		["approved and waiting for a person to merge it (auto-merge off), then merged by hand", false, prView({ reviewDecision: "APPROVED", mergeStateStatus: "CLEAN" }), "waiting for someone to merge it", true],
+		["whose checks are running, then auto-merged", true, prView({ statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }] }), "checks running", true],
+		["denied (changes requested), then closed unmerged", true, prView({ reviewDecision: "CHANGES_REQUESTED" }), "waiting for review (changes requested)", false],
+	]) test(`scheduling ${mode}: a stop after the epic's pull request was submitted (${name}) neither holds the epic nor ends the Run while the request is open, touches no request, and the Run ends with the request's outcome`, async () => {
+		const fx = await prFixture();
+		const { tip, gh, merges: published, run } = submittedEpic(fx, { autoMerge, view });
+		const loop = startLoop(fx, flags);
+		await followed(fx, waiting);
+		const { code, out } = await control(fx, run.id, "--stop", "--confirm");
+		expect(code).toBe(0);
+		expect(out).toContain(`epic/w1 was already submitted as pull request #7 (${PR}), which the stop doesn't close or cancel: it can still merge there`);
+		expect(out).not.toContain("is not published");
+		await waitFor(fx, "the stop applied", () => loop.out.includes(told(run)));
+		await fx.assertQuiet(3, "the stopped Run ending, or w1 held, while its request is open", () => ended(fx).length === 0 && issues(fx).w1.status === "open" && issues(fx).w1.metadata["work.status"] === "approved");
+		expect(await runOf(fx, "w1")).toMatchObject({ id: run.id, stopping: true });
+		expect((await status(fx)).merging.find((m) => m.id === "w1")).toMatchObject({ state: waiting });
+
+		if (merges) {
+			mergedPr(fx, tip, gh);
+			await waitFor(fx, "the Run ended", () => ended(fx).length === 1);
+			expect(issues(fx).w1.status).toBe("closed");
+			expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "closed", reason: "done" }, publication: { state: "published", target: "epic/w1 into main" } }]);
+		} else {
+			gh.view = prView({ state: "CLOSED" });
+			await waitFor(fx, "the Run ended", () => ended(fx).length === 1);
+			expect(issues(fx).w1).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.attention": "needs-human" } });
+			expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "stopped" }, publication: { state: "not published" } }]);
+			if (mode === "on") await fx.assertQuiet(2, "a publication of the denied epic", () => published.length === 0 && issues(fx).w1.status === "open"); // off: the loop exits with its last Run
+		}
+		expect(loop.out.split(told(run)).length).toBe(2); // said once
+		expect(fx.count("kata.log", /^comment w1 .*was stopped/)).toBe(0); // never held as a stopped epic
+		expect(gh.calls.filter((c) => c.startsWith("pr ") && c !== "pr view")).toEqual([]); // read only: no close, merge or edit
+		expect(published).toEqual([]);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+		if (mode === "on") loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 120_000);
+}
+
+test("a stop with no loop running keeps a Run whose epic was already submitted: the next loop for the Runs alone follows the request, across a restart too, and the merge ends the Run closed", async () => {
+	const fx = await prFixture();
+	const { tip, gh, merges, run } = submittedEpic(fx, { view: prView({ reviewDecision: "REVIEW_REQUIRED" }) });
+	const { code, out } = await control(fx, run.id, "--stop", "--confirm");
+	expect(code).toBe(0);
+	expect(out).toContain(`Stopping Run ${run.id} of w1 (revision 1): nothing more of it starts. epic/w1 was already submitted as pull request #7 (${PR}), which the stop doesn't close or cancel`);
+	expect(out).toContain("No loop runs now: the next one follows it");
+	expect(scopeNames(fx)).toEqual(["w1.json"]); // still active, stopping
+	expect(ended(fx)).toEqual([]);
+	expect(issues(fx).w1.metadata["work.status"]).toBe("approved");
+
+	const first = startLoop(fx, ["--runs"]);
+	await followed(fx, "waiting for review");
+	await waitFor(fx, "the stop applied", () => first.out.includes(told(run)));
+	fx.kill9(first);
+	mergedPr(fx, tip, gh); // merged on GitHub while no loop ran
+	const second = startLoop(fx, ["--runs"]);
+	expect(await exited(fx, second, "the loop to exit once its Run is over")).toBe(0);
+	expect(fx.count("kata.log", /^close w1 /)).toBe(1);
+	expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "closed", reason: "done" }, publication: { state: "published" } }]);
+	expect(gh.calls.filter((c) => c.startsWith("pr ") && c !== "pr view")).toEqual([]); // read only: no close, merge or edit
+	expect(merges).toEqual([]);
+}, 120_000);
+
+test("scheduling on: a stop that lands while roundhouse merge submits the epic waits for the submission, then follows the request it made instead of holding the epic, and its merge ends the Run closed with one publication", async () => {
+	const fx = await prFixture();
+	setKata(fx, epicRoot);
+	writeFileSync(fx.f("linger-a1"), "");
+	const loop = startLoop(fx, ["--slots", "1"]);
+	const run = await epicUnderway(fx, loop, []);
+	const merges = [];
+	let stop = null;
+	// roundhouse merge opens the request (its record), and the stop is confirmed before merge has returned
+	fx.programs.set(process.execPath, async (args) => {
+		merges.push(args[2]);
+		const tip = args[args.indexOf("--verified") + 1];
+		submittedRecord(fx, tip);
+		stop = await control(fx, run.id, "--stop", "--confirm");
+		expect(ended(fx)).toEqual([]);
+		return { code: 0, out: `SUBMITTED: ${tip} as pull request #7 (${PR})`, err: "", signal: null, timedOut: false };
+	});
+	const gh = fakeGh(fx, prView({ statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }] }));
+	fx.release("a1"); // the evaluator closes a1, w1's last issue: its publication starts
+	await waitFor(fx, "the stopped Run following the request", () => loop.out.includes(told(run)));
+	expect(stop.code).toBe(0);
+	expect(stop.out).toContain("epic/w1 was already submitted as pull request #7");
+	await fx.assertQuiet(2, "the Run ending, w1 held or a second publication", () => ended(fx).length === 0 && issues(fx).w1.metadata["work.status"] === "approved" && merges.length === 1);
+	mergedPr(fx, fx.r.refs.get("epic/w1"), gh);
+	await waitFor(fx, "the Run ended", () => ended(fx).length === 1);
+	expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "closed", reason: "done" }, publication: { state: "published" } }]);
+	expect(issues(fx).w1.status).toBe("closed");
+	expect(merges).toEqual(["epic/w1"]);
+	expect(gh.calls.filter((c) => c.startsWith("pr ") && c !== "pr view")).toEqual([]); // read only: no close, merge or edit
+	loop.stop();
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+}, 150_000);
