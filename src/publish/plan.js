@@ -30,15 +30,26 @@ export const BRANCH_CHOICE = "publication.branch";
 // choices, so no reader ever plans from a save's per-key writes half done.
 export const SAVE_CHOICE = "publication.save";
 const NAMED = { ...CHOICES, branch: BRANCH_CHOICE };
+export const VALUES = { integration: ["issue", "epic"], publish: ["merge", "merge-request"], autoMerge: [true, false] };
 
-// metadata with an unfinished save's decision in place of the per-key choices. One that can't be read is left in, and
-// resolvePlan refuses to plan from it.
+// A save's decision, or null when raw isn't a whole one: an object with exactly the four keys, each null (inherit) or a
+// value the engine takes. A missing key is never read as inherit: it may be a write that lost its other fields.
+export function saveDecision(raw) {
+	let d = null;
+	try { d = typeof raw === "string" ? JSON.parse(raw) : raw; } catch {}
+	if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+	const keys = Object.keys(d);
+	if (keys.length !== 4 || !Object.keys(NAMED).every((k) => Object.hasOwn(d, k))) return null;
+	return keys.every((k) => d[k] === null || (k === "branch" ? validBranch(d[k]) : VALUES[k].includes(d[k]))) ? d : null;
+}
+
+// metadata with an unfinished save's decision in place of the per-key choices. One that isn't a whole decision is left in,
+// and resolvePlan refuses to plan from it.
 export function choicesOf(metadata = {}) {
 	const raw = metadata?.[SAVE_CHOICE];
 	if (raw == null) return metadata;
-	let d = null;
-	try { d = typeof raw === "string" ? JSON.parse(raw) : raw; } catch {}
-	if (!d || typeof d !== "object" || Array.isArray(d)) return metadata;
+	const d = saveDecision(raw);
+	if (!d) return metadata;
 	const keys = new Set([SAVE_CHOICE, ...Object.values(NAMED)]);
 	const out = Object.fromEntries(Object.entries(metadata).filter(([k]) => !keys.has(k)));
 	for (const [k, key] of Object.entries(NAMED)) if (d[k] != null) out[key] = String(d[k]);
@@ -89,7 +100,7 @@ const problemOf = (plan, push) => {
 // An epic child's plan is returned with root, the epic's plan to keep first if it isn't kept yet ({ id, plan, metadata }).
 export function resolvePlan(defaults, chain = [], kept = () => null) {
 	const torn = chain.find((c) => c.metadata?.[SAVE_CHOICE] != null);
-	if (torn) return { problem: `${torn.id}'s ${SAVE_CHOICE} ${JSON.stringify(torn.metadata[SAVE_CHOICE])} can't be read as a publication save: save its publication again` };
+	if (torn) return { problem: `${torn.id}'s ${SAVE_CHOICE} ${JSON.stringify(torn.metadata[SAVE_CHOICE])} isn't a whole publication save (integration, publish, autoMerge and branch, each a value or null): save its publication again` };
 	const mine = chosenPlan(defaults, chain);
 	let e = -1;
 	for (let k = 1; k < chain.length; k++) if (chosenPlan(defaults, chain.slice(k)).integration === "epic") e = k;

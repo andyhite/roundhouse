@@ -2,7 +2,10 @@
 // shape: the same plan the loop makes (resolvePlan), worded, with where it comes from and what Edit may change.
 import { expect, test } from "bun:test";
 import { publicationEdit, publicationOf } from "../../../src/publish/publication.js";
-import { issueChain, resolvePlan } from "../../../src/publish/plan.js";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { freezePlan, issueChain, resolvePlan } from "../../../src/publish/plan.js";
 
 const DEFAULTS = { integration: "issue", publish: "merge", autoMerge: false, push: true };
 // kata list --status all --json's issues: short_id, title, status, labels, parent, metadata
@@ -123,6 +126,62 @@ test("the loop's own read (issueChain, resolvePlan) admits the child on the whol
 	expect(resolvePlan(DEFAULTS, await issueChain(show(torn()), "q82m"), none).plan).toMatchObject({ integration: "epic", publish: "merge-request", base: "feature/recovery", epic: "r142" });
 	const bad = world({ "publication.integration": "epic", "publication.save": "{half" });
 	expect(resolvePlan(DEFAULTS, await issueChain(show(bad), "q82m"), none).problem).toContain("save its publication again");
+});
+
+// Parseable but not a whole decision: each must stop planning, never fall back to defaults or the per-key choices.
+const CORRUPT = {
+	empty: {}, onlyIntegration: { integration: "epic" }, missingBranch: { integration: "epic", publish: "merge-request", autoMerge: null },
+	extraKey: { ...SAVED, push: false }, autoMergeString: { ...SAVED, autoMerge: "true" }, badPublish: { ...SAVED, publish: "squash" },
+	numberIntegration: { ...SAVED, integration: 1 }, branchMain: { ...SAVED, branch: "main" }, branchSpaced: { ...SAVED, branch: "my branch" },
+	branchNumber: { ...SAVED, branch: 7 }, array: [SAVED], scalar: "merge", nul: null,
+};
+const show = (w) => async (ref) => {
+	const i = w.find((x) => x.short_id === ref);
+	return { issue: i, children: w.filter((x) => x.parent?.short_id === ref), links: i.parent ? [{ type: "parent", from: { short_id: ref }, to: i.parent }] : [] };
+};
+
+test("a parseable save that isn't a whole decision refuses planning for the issue and its children, in the loop and the inspector", async () => {
+	// the reported case: a merge-request ticket with a save of {} must not plan as a direct merge
+	const ticket = [issue("tk", "Ticket", null, { "publication.publish": "merge-request", "publication.save": "{}" })];
+	expect(resolvePlan(DEFAULTS, await issueChain(show(ticket), "tk"), none)).toEqual({ problem: expect.stringContaining("isn't a whole publication save") });
+	for (const [name, d] of Object.entries(CORRUPT)) {
+		const w = world({ ...EPIC, "publication.save": JSON.stringify(d) });
+		for (const id of ["r142", "q82m"]) {
+			expect([name, id, resolvePlan(DEFAULTS, await issueChain(show(w), id), none).problem]).toEqual([name, id, expect.stringContaining("save its publication again")]);
+			const p = publicationOf(DEFAULTS, w, none, id);
+			expect([name, id, p.problem, p.role, p.branch]).toEqual([name, id, expect.stringContaining("isn't a whole publication save"), "issue", null]);
+		}
+		// the editor offers the repair: the per-key choices kata holds, and a save that replaces the bad one with nothing changed
+		expect(publicationOf(DEFAULTS, w, none, "r142").editor).toMatchObject({ id: "r142", own: { integration: "epic", publish: "merge-request", autoMerge: false, branch: "feature/WEB-142-account-recovery" }, unfinished: expect.stringContaining("can't be read") });
+		expect(publicationEdit(DEFAULTS, w, none, "r142", { publish: "merge-request" })).toEqual({ writes: [], save: JSON.stringify({ integration: "epic", publish: "merge-request", autoMerge: false, branch: "feature/WEB-142-account-recovery" }) });
+	}
+});
+
+test("a refused save keeps no plan and touches no ref", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "rh-plan-"));
+	try {
+		const w = world({ "publication.save": JSON.stringify({ integration: "epic" }) });
+		const calls = [];
+		const git = async (args) => (calls.push(args), { code: 0, out: "", err: "" });
+		for (const id of ["r142", "q82m"]) expect((await freezePlan(dir, id, DEFAULTS, show(w), 0, git)).problem).toContain("isn't a whole publication save");
+		expect(calls).toEqual([]);
+		expect(() => readdirSync(join(dir, "plans"))).toThrow();
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a whole decision still plans: all-null inherits over stale per-key choices, old per-key settings plan alone", async () => {
+	const inherit = world({ ...EPIC, "publication.save": JSON.stringify({ integration: null, publish: null, autoMerge: null, branch: null }) });
+	expect(resolvePlan(DEFAULTS, await issueChain(show(inherit), "r142"), none).plan).toMatchObject({ integration: "issue", publish: "merge", autoMerge: false, from: { integration: "project", publish: "project", autoMerge: "project" } });
+	expect(publicationOf(DEFAULTS, inherit, none, "q82m")).toMatchObject({ role: "issue", source: "Project defaults", problem: null });
+	expect(publicationOf(DEFAULTS, inherit, none, "r142").editor).toMatchObject({ own: { integration: null, publish: null, autoMerge: null, branch: null }, unfinished: expect.stringContaining("Save again to finish it") });
+	// no save at all: the per-key keys are the choices, as before saves existed
+	expect(resolvePlan(DEFAULTS, await issueChain(show(world()), "q82m"), none).plan).toMatchObject({ integration: "epic", publish: "merge-request", base: "feature/WEB-142-account-recovery", epic: "r142" });
+	expect(publicationOf(DEFAULTS, world(), none, "r142").editor.unfinished).toBeNull();
+});
+
+test("an edit never writes a save no reader could plan from", () => {
+	// a per-key branch kata holds that the engine can't use: planning alone doesn't see it before the epic branch is made
+	expect(publicationEdit(DEFAULTS, world({ ...EPIC, "publication.branch": "main" }), none, "r142", { publish: "merge" }).problem).toContain("aren't all values the engine takes");
 });
 
 test("saving again finishes a stopped save: it writes what the per-key choices still lack, even with nothing changed", () => {

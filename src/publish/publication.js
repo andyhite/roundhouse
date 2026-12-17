@@ -28,10 +28,9 @@
 // brings the per-key choices to it.
 import { createHash } from "node:crypto";
 import { validBranch } from "../issues/handoff.js";
-import { BRANCH_CHOICE, CHOICES, SAVE_CHOICE, choiceValue, choicesOf, chosenPlan, resolvePlan } from "./plan.js";
+import { BRANCH_CHOICE, CHOICES, SAVE_CHOICE, VALUES, choiceValue, choicesOf, chosenPlan, resolvePlan, saveDecision } from "./plan.js";
 
 const KEYS = { ...CHOICES, branch: BRANCH_CHOICE };
-const VALUES = { integration: ["issue", "epic"], publish: ["merge", "merge-request"], autoMerge: [true, false] };
 const isAcceptance = (i) => (i.labels ?? []).some((l) => (l?.label ?? l) === "acceptance");
 const parentOf = (i) => i.parent?.short_id ?? null;
 
@@ -83,6 +82,11 @@ function epicOf(defaults, chain) {
 	return e;
 }
 
+// Why to save again while a save's decision is set, else null.
+const unfinishedOf = (raw) => (raw == null ? null
+	: saveDecision(raw) ? "A save of these choices stopped before it finished: they apply as saved. Save again to finish it"
+	: "A save of these choices can't be read, so nothing is planned from them: save again to replace it");
+
 export function publicationOf(defaults, issues, kept, id) {
 	const ix = index(issues);
 	if (!ix.byId.has(id)) return null;
@@ -98,7 +102,7 @@ export function publicationOf(defaults, issues, kept, id) {
 		: ix.byId.get(id).status === "closed" ? "It's closed" : null;
 	const editor = locked ? null : {
 		id: T.id, title: T.title, parent: T.parent, rev: digest(defaults, target, kept), own: own(T),
-		unfinished: ix.byId.get(T.id).metadata?.[SAVE_CHOICE] == null ? null : "A save of these choices stopped before it finished: they apply as saved. Save again to finish it",
+		unfinished: unfinishedOf(ix.byId.get(T.id).metadata?.[SAVE_CHOICE]),
 		inherit: { ...Object.fromEntries(Object.keys(CHOICES).map((k) => [k, chosenPlan(defaults, target.slice(1))[k]])), branch: `epic/${T.id}` },
 	};
 	if (r.problem) {
@@ -149,5 +153,8 @@ export function publicationEdit(defaults, issues, kept, id, changes, branchTaken
 		const r = resolvePlan(defaults, chainOf(ix, ref, meta), kept);
 		if (r.problem) return { problem: ref === id ? r.problem : `${ref} (${ix.byId.get(ref).title ?? ref}) couldn't be planned then: ${r.problem}` };
 	}
-	return { writes, save: JSON.stringify(after) };
+	const save = JSON.stringify(after);
+	// a choice kata holds that the engine doesn't take would make a decision no reader plans from
+	if (!saveDecision(save)) return { problem: `${id}'s publication choices ${save} aren't all values the engine takes: change the ones that aren't` };
+	return { writes, save };
 }
