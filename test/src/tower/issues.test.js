@@ -224,7 +224,7 @@ test("issue rows: ticket, activity with the loop's live state, closure and ances
 	];
 	const closed = [["done1", "done"], ["nope", "wontfix"], ["dup", "duplicate"], ["old", null]].map(([id, reason]) => kataIssue(id, { closedAgo: 60_000, parent: "ep", closed_reason: reason }));
 	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "r1", id: "runs", role: "generator", title: "runs", state: "running", start: now }],
-		merging: [{ id: "pr", title: "pr", pr: { number: 7 }, state: "waiting for review" }] };
+		merging: [{ id: "pr", title: "pr", pr: { number: 7 }, state: "waiting for review", wait: "approval", kind: "review" }] };
 	const view = (over) => towerView([{ dir: "/r/alpha", name: "alpha", listed: true, last: null, error: null, waiting: [], status, issues: issueTree(open, closed, q, now, 3), ...over }], now, {}, {});
 	const rows = (v) => Object.fromEntries(v.shellIssues[issuesKey("/r/alpha")].rows.map((r) => [r.issue, r]));
 	const r = rows(view());
@@ -235,5 +235,58 @@ test("issue rows: ticket, activity with the loop's live state, closure and ances
 	expect(r.ep.children).toBe("3/6"); // resolved, whichever way: the closure notes tell what shipped
 	// the same issues on a stale read: whether a session holds held isn't known, so it reads as kata says
 	const stale = rows(view({ status: null, last: { at: now - 60_000, status }, error: "status timed out" }));
-	expect([stale.held.activity.label, stale.runs.activity.label]).toEqual(["Implementing", "Fixing"]);
+	expect([stale.held.activity.label, stale.runs.activity.label, stale.pr.activity.label]).toEqual(["Implementing", "Fixing", "Unknown"]);
+});
+
+// One attempt's stages from the files roundhouse verify and the loop leave (a real status read, the fake kata): its own
+// session's ticket in the check's line or the precheck's, then its hold; an approved issue the evaluator holds merges once
+// its check is done; a pull request waits on a person only while the loop's follow says so. A stopped loop keeps the
+// checks it can still see and knows no pull request; a partial read knows neither. Identical ids in two kata projects stay
+// apart, two clones of one share.
+test("issue activity follows each attempt's own check and pull request, per kata project; a stopped or partial read claims no wait on a person", async () => {
+	const r = root(), now = NOW;
+	const owned = (id, status, owner, more = {}) => kataIssue(id, { owner, metadata: { "intake.done": "done", "work.status": status, ...more } });
+	const a = await setUp(r, "alpha", [
+		owned("w1", "building", "generator"), owned("c1", "building", "generator"), owned("m1", "approved", "evaluator"), owned("g1", "approved", "evaluator"),
+		owned("x1", "building", "generator"), owned("f1", "rejected", null, { "work.status_reason": "verification" }),
+		owned("pa", "approved", null), owned("pm", "approved", null), owned("pc", "approved", null), owned("pu", "approved", null),
+		owned("z1", "building", "generator"), // project p's z1: no session of p holds it
+	]);
+	const b = await setUp(r, "beta", [kataIssue("z1", { qualified_id: "q#z1", owner: "generator", metadata: { "intake.done": "done", "work.status": "building" } })]);
+	const c = await setUp(r, "gamma", [owned("s1", "building", "generator")]); // another clone of p: alpha's loop holds s1
+	const runs = (x, list) => list.forEach(([id, role], n) => x.put(`runs/${id}-r.json`, { runId: `${id}-r`, id, role, title: id, state: "running", session: `${id}-s`, start: now - (n + 5) * 60_000 }));
+	const pr = (id, more) => ({ id, title: id, pr: { number: id.length }, state: "", wait: null, kind: null, approvers: null, since: now, ...more });
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
+	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {},
+		merging: [pr("pa", { wait: "approval", kind: "review" }), pr("pm", { wait: "merge", kind: "merge" }), pr("pc", { kind: "pending", checking: true })] });
+	runs(a, [["w1", "generator"], ["c1", "generator"], ["m1", "evaluator"], ["g1", "evaluator"], ["x1", "generator"], ["s1", "generator"]]);
+	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
+	b.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, merging: [] });
+	runs(b, [["z1", "generator"]]);
+	const live = spawnLive(2);
+	try {
+		a.put("verify/holder.0.json", { pid: process.pid, for: "merge m1", session: "m1-s", issue: "m1", merge: true, since: now - 60_000, cwd: a.dir });
+		a.put(`verify/wait-${now - 9}-${live[0].pid}.json`, { pid: live[0].pid, for: "w1", session: "w1-s", issue: "w1", since: now - 9_000, cwd: a.dir });
+		a.put(`verify/wait-${now - 8}-${live[1].pid}.json`, { pid: live[1].pid, for: "x1", session: null, issue: "x1", since: now - 8_000, cwd: a.dir }); // by hand: no attempt's
+		a.put("verify/pre/holder.0.json", { pid: process.pid, for: "c1", session: "c1-s", issue: "c1", since: now - 30_000, cwd: a.dir });
+		const words = (v, x) => Object.fromEntries(v.shellIssues[issuesKey(x.dir)].rows.map((row) => [row.issue, row.activity?.label ?? null]));
+		const v = await tower(a.dir, b.dir, c.dir), A = words(v, a);
+		expect(A).toEqual({ w1: "Awaiting verification", c1: "Verifying", m1: "Verifying", g1: "Merging", x1: "Implementing", f1: "Awaiting fix",
+			pa: "Awaiting approval", pm: "Awaiting merge", pc: "Verifying", pu: "Unknown", z1: "Interrupted" });
+		expect([words(v, b).z1, words(v, c).s1]).toEqual(["Implementing", "Implementing"]);
+		const badge = (id) => v.shellIssues[issuesKey(a.dir)].rows.find((row) => row.issue === id).badge;
+		expect([badge("pu"), badge("z1").tone]).toEqual([{ text: "Unknown", tone: "muted" }, "warning"]);
+		// no extra Needs you: neither a wait on a person nor an unknown one is a durable request
+		expect(v.shellNeeds.rows).toEqual([]);
+		// the check moves on: m1's merge check done, w1 now holds the slot
+		a.put("verify/holder.0.json", { pid: process.pid, for: "w1", session: "w1-s", issue: "w1", since: now, cwd: a.dir });
+		endLive([live[0]]);
+		expect(words(await tower(a.dir), a)).toMatchObject({ w1: "Verifying", m1: "Merging" });
+		// a stopped loop: the checks are still read, what its pull requests wait for is not
+		rmSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"));
+		expect(words(await tower(a.dir), a)).toMatchObject({ w1: "Verifying", c1: "Verifying", pa: "Unknown", pm: "Unknown", pc: "Unknown" });
+		// a partial read (an unreadable run record) knows none of it: kata alone, and still no wait on a person
+		a.put("runs/bad.json", "{");
+		expect(words(await tower(a.dir), a)).toMatchObject({ w1: "Implementing", m1: "Merging", z1: "Implementing", pa: "Unknown" });
+	} finally { endLive(live); }
 });

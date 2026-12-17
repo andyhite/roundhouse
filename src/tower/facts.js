@@ -93,7 +93,9 @@ export function repoFacts(repo, { now, agents }) {
 }
 
 // roundhouse verify's checks as a repo's read gives them: a session's shows on its row, main's on main, and the rest
-// (another repo's too, in machine scope, named by its repo) as their own rows.
+// (another repo's too, in machine scope, named by its repo) as their own rows. attempt(r): where an active run's own
+// session is in this repo's lines, the check's or the precheck's: "running", "waiting" or null; never another repo's
+// record, nor one with no session (a check run by hand or the main check).
 function checksOf(s, now) {
 	const verify = s.verify ?? { concurrent: 1, holders: [], waiting: [] }, holders = verify.holders;
 	const elapsed = (r) => Math.max(0, now - r.since);
@@ -115,7 +117,10 @@ function checksOf(s, now) {
 		...(longest ? [`${verify.waiting.length} waiting, longest ${verifyTime(longest, now)}`] : []),
 	].join(" · ");
 	const warn = [...holders, longest].some((r) => r && elapsed(r) > CHECK_WARNING);
-	return { verify, holders, tone, own, short, holdText, waitText, sessionWait, sessionHold, mainHold, mainWait, otherWaits, otherHolds, summary, warn,
+	const pre = s.precheck ?? { holders: [], waiting: [] };
+	const mine = (r, list) => r.session != null && list.some((x) => x.session === r.session && own(x));
+	const attempt = (r) => (mine(r, [...holders, ...pre.holders]) ? "running" : mine(r, [...verify.waiting, ...pre.waiting]) ? "waiting" : null);
+	return { verify, holders, tone, own, short, holdText, waitText, sessionWait, sessionHold, mainHold, mainWait, otherWaits, otherHolds, summary, warn, attempt,
 		prefix: (r) => repoPrefix(r, verify.common), time: (r) => verifyTime(r, now) };
 }
 

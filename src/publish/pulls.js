@@ -28,8 +28,9 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 	// An issue for review that isn't claimed and whose branch head is a submitted record's is
 	// moved to approved here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
 	// the records. A failure to read or act is said once per issue and tried again the next round; the board shows each
-	// followed issue with its pull request's state (merging: its text, and wait "approval" or "merge" while it waits on a person).
-	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, wait, approvers, since }
+	// followed issue with its pull request's state (merging: its text, wait "approval" or "merge" while it waits on a person,
+	// and kind and checking, prState's, what the block's issue activity reads; a round that couldn't follow it clears kind).
+	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, wait, kind, checking, approvers, since }
 	const prWarned = new Map(); // id -> the failure the feed last said for it
 	let followingPulls = false;
 	const prWords = (pub) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
@@ -71,7 +72,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 					await followPull(i, pub);
 					prWarned.delete(id);
 				} catch (e) {
-					merging.set(id, { ...(merging.get(id) ?? { id, title: i.title ?? id, pr: pub ? { number: pub.pr.number, url: pub.pr.url ?? null } : null, wait: null, approvers: null, since: null }), state: `not followed: ${e.message}` });
+					merging.set(id, { ...(merging.get(id) ?? { id, title: i.title ?? id, pr: pub ? { number: pub.pr.number, url: pub.pr.url ?? null } : null, wait: null, approvers: null, since: null }), state: `not followed: ${e.message}`, kind: null });
 					if (prWarned.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  merging: ${e.message}; tried again next round`));
 					prWarned.set(id, e.message);
 				}
@@ -88,7 +89,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		let st;
 		try { st = prState(JSON.parse(out), pub.autoMerge !== false); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
 		const wait = { review: "approval", merge: "merge" }[st.kind] ?? null;
-		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, wait, approvers: st.approvers ?? null, since: Date.parse(pub.at) || null });
+		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, wait, kind: st.kind, checking: st.checking ?? false, approvers: st.approvers ?? null, since: Date.parse(pub.at) || null });
 		if (st.kind === "pending") return;
 		if (wait) {
 			if (pub.notified === st.kind) return;

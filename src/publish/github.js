@@ -59,7 +59,8 @@ export function prState(v, autoMerge = true) {
 		const approvers = (Array.isArray(v.reviewRequests) ? v.reviewRequests : []).map((r) => r?.login ?? (r?.slug ? `team ${r.slug}` : r?.name)).filter(Boolean);
 		return { kind: "review", text: v.reviewDecision === "CHANGES_REQUESTED" ? "waiting for review (changes requested)" : "waiting for review", approvers };
 	}
-	if (autoMerge || running(v?.statusCheckRollup)) return { kind: "pending", text: "checks running" };
+	const checking = running(v?.statusCheckRollup);
+	if (autoMerge || checking) return { kind: "pending", text: "checks running", checking };
 	return { kind: "merge", text: "waiting for someone to merge it" };
 }
 

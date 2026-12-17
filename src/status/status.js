@@ -13,7 +13,7 @@ import { budgetSummary, readBudgets } from "../loop/budget.js";
 import { clearSteps, landedOf, loadRecords, outcomeOf, stepLines } from "../loop/records.js";
 import { readScopes } from "../loop/scopes.js";
 import { checkTimes, readTimes, SLOWER, timesFile } from "../publish/check-times.js";
-import { inLine, repoName, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "../publish/checks.js";
+import { inLine, precheckDir, repoName, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "../publish/checks.js";
 import { PUSH_RETRY } from "../publish/published.js";
 import { readJson } from "../runtime/files.js";
 import { ownerAlive } from "../runtime/owner-lock.js";
@@ -179,6 +179,8 @@ async function status(exec, json, env, alive) {
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
 		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)
 		verify: verifyState(verifyDir(common.out, checkConfig, env), { ...checkConfig, repo: repoName(common.out), common: common.out, alive }),
+		// the precheck's own line (roundhouse verify --pre: this repo's, one at a time): a session that runs it is verifying too
+		precheck: verifyState(precheckDir(common.out), { concurrent: 1, scope: "repo", repo: repoName(common.out), common: common.out, alive }),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? stateJson(join(dir, "start-error.json")) : null,
 		main,

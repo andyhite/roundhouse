@@ -15,7 +15,7 @@ import { feedOf, landedByHour, landedCharts, shellFeedOf } from "./feed.js";
 import { issuesKey, issueView, shellIssuesOf } from "./issues.js";
 import { inboxAnswer, inboxOf, needKinds, needsList, repoNeeds, shellNeedsOf } from "./needs.js";
 import { labelsOf, overviewOf, sectionOf, shellButton, shellOf } from "./overview.js";
-import { dockOf, inReview, mergingOf, sessionsOf, shellSessionsOf } from "./sessions.js";
+import { dockOf, mergingOf, sessionsOf, shellSessionsOf } from "./sessions.js";
 import { sidebarOf } from "./sidebar.js";
 import { alertsOf, blockStatusOf, carlyContext, carlyLoopOf, findOf, noticesOf, statusLineOf, toastOf, waitingOf } from "./window.js";
 
@@ -59,12 +59,24 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		const section = sectionOf(f, sess, ctx);
 		return { f, section, sess, fed: feedOf(f, now), alerts: alertsOf(f, agents), notices: f.s ? noticesOf(f, section.controls) : [], landed: Array.isArray(f.s?.landings) ? landedByHour(f.s.landings, now) : null };
 	});
-	// the issues a loop's session or blocked run holds, across the whole reads: a claim none of them explains reads interrupted
-	// on a repo whose own read is whole (another clone of its kata project may hold it, so every whole read counts)
+	// What only the loops know about each issue (liveActivity's live, check and pull), from every whole read, keyed by
+	// the kata project its repo is bound to (its issues' project; the repo's own folder while that isn't known) and the
+	// issue's id: two clones of one kata project share what either's loop holds, follows or checks, while the same id in
+	// another project is another issue. A claim none of them explains reads interrupted.
 	const whole = (f) => f.fresh && !f.partial;
-	const live = new Set(parts.filter(({ f }) => whole(f)).flatMap(({ f }) => [...f.s.active, ...f.s.pending].map((r) => r.id)));
-	for (const p of parts) p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
-		{ live: whole(p.f) ? live : null, approving: new Set(p.f.s ? mergingOf(p.f.s).filter(inReview).map((m) => m.id) : []) });
+	const scopeOf = (f) => (f.repo.issues ?? []).find((i) => i.project)?.project ?? `dir ${f.dir}`;
+	const live = new Set(), checks = new Map(), pulls = new Map();
+	for (const { f } of parts) if (whole(f)) {
+		const at = (id) => `${scopeOf(f)}\u0000${id}`;
+		for (const r of [...f.s.active, ...f.s.pending]) live.add(at(r.id));
+		for (const r of f.s.active) { const c = f.checks.attempt(r); if (c && checks.get(at(r.id)) !== "running") checks.set(at(r.id), c); }
+		for (const m of mergingOf(f.s)) pulls.set(at(m.id), m);
+	}
+	for (const p of parts) {
+		const at = (id) => `${scopeOf(p.f)}\u0000${id}`;
+		p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
+			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)) }) : null);
+	}
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
 	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));
 	const own = (list, dir) => list.filter((r) => r.dir === dir);

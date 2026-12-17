@@ -83,29 +83,40 @@ export function ticketOf(row) {
 
 // What happens to an in-progress issue now: { key, label, waiting (no session works on it: it waits for the next one) },
 // null for any other. A sent-back issue and the attempt that takes it again say their cause (review → revision,
-// verification → fix, conflict → rebase); one with no cause (an old record) says it was sent back, never why. live:
-// whether a session of the loop holds it now (undefined: not known); a claim no session holds reads interrupted.
-// approval: its pull request waits for a person's approval.
+// verification → fix, conflict → rebase); one with no cause (an old record) says it was sent back, never why. An
+// approved issue no session holds is publishing through a pull request the loop follows: from kata alone that is
+// Unknown, never a wait on a person, until the loop's follow of it says which (liveActivity). loop: what only the loop
+// knows (liveActivity's).
 const ACTIVITY = { implementing: "Implementing", revising: "Revising", fixing: "Fixing", rebasing: "Rebasing", reworking: "Reworking",
 	"awaiting-review": "Awaiting review", reviewing: "Reviewing", "awaiting-revision": "Awaiting revision", "awaiting-fix": "Awaiting fix",
-	"awaiting-rebase": "Awaiting rebase", "sent-back": "Sent back", "awaiting-approval": "Awaiting approval", "awaiting-merge": "Awaiting merge",
-	merging: "Merging", interrupted: "Interrupted" };
+	"awaiting-rebase": "Awaiting rebase", "sent-back": "Sent back", "awaiting-verification": "Awaiting verification", verifying: "Verifying",
+	"awaiting-approval": "Awaiting approval", "awaiting-merge": "Awaiting merge", merging: "Merging", interrupted: "Interrupted", unknown: "Unknown" };
 const REWORK = { review: ["revising", "awaiting-revision"], verification: ["fixing", "awaiting-fix"], conflict: ["rebasing", "awaiting-rebase"] };
-export function activityOf(row, { live, approval = false } = {}) {
+const act = (key, waiting) => ({ key, label: ACTIVITY[key], waiting });
+export function activityOf(row, loop = {}) {
 	const s = issueStatus(row), { returned } = causeOf(row), owned = (row?.owner ?? rowIssue(row).owner) != null;
 	const working = s === "building" || s === "reviewing" || (s === "approved" && owned);
 	const key = s === "building" ? (returned ? REWORK[returned][0] : metaOf(row)["work.status_before"] === "rejected" ? "reworking" : "implementing")
 		: s === "reviewing" ? "reviewing" : s === "review" ? "awaiting-review" : s === "rejected" ? (returned ? REWORK[returned][1] : "sent-back")
-		: s === "approved" ? (owned ? "merging" : "awaiting-merge") : null;
-	return liveActivity(key && { key, label: ACTIVITY[key], waiting: !working }, { live, approval });
+		: s === "approved" ? (owned ? "merging" : "unknown") : null;
+	return liveActivity(key && act(key, !working), loop);
 }
-// An activity (activityOf's, read without what only the loop knows) once that is known: a working one no session of
-// the loop holds (live false: its claim outlived its session) is interrupted; awaiting merge while its pull request
-// waits for a person's approval is awaiting approval. live undefined: not known, so as it was.
-export function liveActivity(activity, { live, approval = false }) {
-	if (activity && !activity.waiting && live === false) return { key: "interrupted", label: ACTIVITY.interrupted, waiting: true };
-	if (activity?.key === "awaiting-merge" && approval) return { key: "awaiting-approval", label: ACTIVITY["awaiting-approval"], waiting: true };
-	return activity;
+// An activity (activityOf's, read without what only the loop knows) once that is known, from one whole status read
+// (every field undefined: not known, so as it was):
+// - live: whether a session of the loop holds it. A working one no session holds (false: its claim outlived its
+//   session) is interrupted.
+// - check: its own session's place in roundhouse verify's line (the check or the precheck, this repo's): "waiting"
+//   reads Awaiting verification, "running" Verifying, whatever the session was doing around it.
+// - pull: the loop's follow of its pull request (status merging's entry: wait, kind, checking). An unowned approved
+//   one waits on a person only when that says so: wait approval (a required review) is Awaiting approval, wait merge
+//   (approved, nobody merged it) Awaiting merge; kind pending is Verifying while its checks run, else Merging (GitHub
+//   merges it). No follow, or one that says neither (not followed this round), stays Unknown.
+export function liveActivity(activity, { live, check, pull } = {}) {
+	if (!activity) return activity;
+	if (!activity.waiting) return live === false ? act("interrupted", true) : check === "running" ? act("verifying", false) : check === "waiting" ? act("awaiting-verification", false) : activity;
+	if (activity.key !== "unknown" || !pull) return activity;
+	return pull.wait === "approval" ? act("awaiting-approval", true) : pull.wait === "merge" ? act("awaiting-merge", true)
+		: pull.kind === "pending" ? act(pull.checking ? "verifying" : "merging", true) : activity;
 }
 // The activity of an attempt that took a sent-back issue again, by its cause (a run record's): Revising, Fixing or
 // Rebasing; null for none (an old record, or a first attempt).

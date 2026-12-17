@@ -36,13 +36,21 @@ describe("ticket status, activity and attention are three things", () => {
 		expect(waitsOnYou(row({ "work.status": "blocked", "work.attention": "ok" }))).toBe(false);
 		expect(ticketOf(row({ "work.status": "review", "work.attention": "stuck" }))).toBe("in-progress");
 	});
-	test("activity: working while a session holds it, waiting otherwise; merging only while claimed; an approval wait and an interrupted claim only once the loop's state says so", () => {
+	test("activity: working while a session holds it, waiting otherwise; merging only while claimed; a verification stage, a wait on a person and an interrupted claim only once the loop's state says so", () => {
 		const a = (m, o, opts) => activityOf(row(m, o), opts);
 		expect(a({ "work.status": "building" }, { owner: "generator" })).toEqual({ key: "implementing", label: "Implementing", waiting: false });
 		expect(a({ "work.status": "review" })).toEqual({ key: "awaiting-review", label: "Awaiting review", waiting: true });
 		expect(word(row({ "work.status": "reviewing" }, { owner: "evaluator" }))).toBe("Reviewing");
-		expect([word(row({ "work.status": "approved" }, { owner: "evaluator" })), word(row({ "work.status": "approved" }))]).toEqual(["Merging", "Awaiting merge"]);
-		expect(word(row({ "work.status": "approved" }), { approval: true })).toBe("Awaiting approval");
+		// an approved issue no session holds: kata alone can't say what its pull request waits for
+		expect([word(row({ "work.status": "approved" }, { owner: "evaluator" })), word(row({ "work.status": "approved" }))]).toEqual(["Merging", "Unknown"]);
+		const pr = (pull) => word(row({ "work.status": "approved" }), { pull });
+		expect([pr({ wait: "approval" }), pr({ wait: "merge" }), pr({ kind: "pending", checking: true }), pr({ kind: "pending", checking: false }), pr({ kind: null, state: "not followed: gh failed" })])
+			.toEqual(["Awaiting approval", "Awaiting merge", "Verifying", "Merging", "Unknown"]);
+		// its own session's check: waiting in line, then running; a claim no session holds is interrupted whatever its check
+		const merge = row({ "work.status": "approved" }, { owner: "evaluator" });
+		expect([word(merge, { live: true, check: "waiting" }), word(merge, { live: true, check: "running" }), word(merge, { live: false, check: "running" })]).toEqual(["Awaiting verification", "Verifying", "Interrupted"]);
+		expect(word(row({ "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" }, { owner: "generator" }), { check: "running" })).toBe("Verifying");
+		expect(word(row({ "work.status": "review" }), { check: "running" })).toBe("Awaiting review"); // a waiting one has no session of its own to check
 		// a claim no session of the loop holds (live false): interrupted; unknown (undefined) keeps what kata says
 		expect(a({ "work.status": "building" }, { owner: "generator" }, { live: false })).toEqual({ key: "interrupted", label: "Interrupted", waiting: true });
 		expect(word(row({ "work.status": "building" }, { owner: "generator" }), { live: true })).toBe("Implementing");

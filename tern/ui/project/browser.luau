@@ -47,6 +47,8 @@ local ACTIVITY = {
 	rebasing = { "rebase", "accent" },
 	reviewing = { "eye", "accent" },
 	merging = { "merge", "accent" },
+	verifying = { "check", "accent" },
+	["awaiting-verification"] = { "clock", "muted" },
 	["awaiting-review"] = { "eye", "muted" },
 	["awaiting-revision"] = { "undo", "muted" },
 	["awaiting-fix"] = { "wrench", "muted" },
@@ -55,6 +57,7 @@ local ACTIVITY = {
 	["awaiting-approval"] = { "shield", "muted" },
 	["awaiting-merge"] = { "merge", "muted" },
 	interrupted = { "slash-circle", "warning" },
+	unknown = { "slash-circle", "muted" },
 }
 -- What a hold that needs you says: the request itself, not its plumbing.
 local HOLD = { question = { "help", "Question" }, approval = { "file-code", "Proposal" } }

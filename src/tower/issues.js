@@ -73,16 +73,17 @@ function treeIssues(open, closed, now, doneDays, context) {
 export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, context = []) => treeIssues(open, closed, now, doneDays, context).missing;
 
 // A project's Issues and Board tabs, from issueTree's rows (null: none read), the read's error, evidence(id) ({ path,
-// shown } of the issue's evidence folder, null without one), its board config, now and what only the loop knows: live
-// (the ids a session or a blocked run of a loop holds, across the answer's fresh reads; null: not known) and approving
-// (the ids whose pull request waits for a person's approval): { error, statuses (the status control's choices past
+// shown } of the issue's evidence folder, null without one), its board config, now and loop(id): what only the loops
+// know of the issue (liveActivity's { live, check, pull }, from the answer's whole reads; loop null: not known):
+// { error, statuses (the status control's choices past
 // All), rows, orders, board, kata }, kept small: an answer carries every project's. kata: the kata project its rows are
 // in (a qualified id is `<kata>#<issue>`; null with no rows). rows, in issueTree's order: { id ("issue
 // <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent at the top), path
 // (issueTree's: its ancestors' ids, outermost first), depth, kids (how many rows are its children), context (true for an
 // ancestor issueTree added only for the issues under it: never a card, never counted, never a match of the block's
 // filters), closed (true for a closed one), status (work.status), ticket (issueTree's), activity (issueTree's, with
-// liveActivity: a working one no live session holds is interrupted), title, note (how a closed one was closed: Done,
+// liveActivity: a working one no live session holds is interrupted, its session's check is a verification stage, a
+// followed pull request says what it waits for), title, note (how a closed one was closed: Done,
 // Won't fix, Duplicate, Superseded, No change needed; closed when kata gave no reason), badge (the status cell: Blocked
 // in error, `blocked by <ids>` its tooltip, while an open issue blocks it; a closed one's Closed muted; else its
 // activity's label, else its ticket's, toned by its status), owner, priority
@@ -108,17 +109,17 @@ const age = (now, t) => {
 	const m = Math.floor((now - Date.parse(t)) / 60_000);
 	return !(m >= 0) ? "" : m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 };
-export function issueView(dir, issues, error, evidence, board, now, { live = null, approving = new Set() } = {}) {
+export function issueView(dir, issues, error, evidence, board, now, loop = null) {
 	const list = issues ?? [], stack = [];
 	const rows = list.map((i, n) => {
 		const closed = i.state === "closed", total = i.children.open + i.children.closed, ev = evidence(i.id);
 		stack.length = i.depth;
 		const up = stack[i.depth - 1];
 		stack.push(n + 1);
-		const activity = liveActivity(i.activity ?? null, { live: live ? live.has(i.id) : undefined, approval: approving.has(i.id) });
+		const activity = liveActivity(i.activity ?? null, loop?.(i.id) ?? {});
 		const word = activity?.label ?? TICKETS[i.ticket];
 		const badge = i.blockedBy.length && !closed ? { text: TICKETS.blocked, tone: "error", title: `blocked by ${i.blockedBy.join(", ")}` }
-			: closed ? { text: TICKETS.closed, tone: "muted" } : word ? { text: word, tone: activity?.key === "interrupted" ? "warning" : STATUS_TONE[i.status] ?? "muted" } : null;
+			: closed ? { text: TICKETS.closed, tone: "muted" } : word ? { text: word, tone: { interrupted: "warning", unknown: "muted" }[activity?.key] ?? STATUS_TONE[i.status] ?? "muted" } : null;
 		const since = i.updated ? age(now, i.updated) : "";
 		return { id: `issue ${dir} ${i.id}`, issue: i.id, ...(up ? { up } : {}), ...(i.path?.length ? { path: i.path } : {}), depth: i.depth, kids: 0, ...(i.context ? { context: true } : {}),
 			...(closed ? { closed, note: i.closed?.reason ? i.closed.label : "closed" } : {}), ...(i.status ? { status: i.status } : {}), ...(i.ticket ? { ticket: i.ticket } : {}), ...(activity ? { activity } : {}),
