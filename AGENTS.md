@@ -9,7 +9,7 @@ outside data (JSON files, command output) is `unknown` until narrowed. Tests sta
 - `src/loop/loop.ts`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. It composes its parts, modules of their own, each a `make…(deps)` the loop calls once with the state and effects that part uses: `src/loop/tabs.ts`, `src/loop/runs.ts` (claim, launch, finalization, recovery), `src/loop/admission.ts`, `src/loop/intake.ts`, `src/loop/landings.ts` (after a landing), `src/loop/main-check.ts` (the main check and its repair issue), `src/publish/pulls.ts` (publish "pr"), `src/loop/waiting.ts` (waiting on you) and `src/loop/worktrees.ts`. The rules the tests cover directly live with the domain that owns them (`src/issues/status.ts`, `src/config/load.ts`, `src/publish/checks.ts`, …); shared mechanisms (files, processes, platform, time, retry, the owner lock and `src/runtime/file-lock.ts`) in `src/runtime/`. `src/runtime/command.ts`: `runCommand`, the one way `src/` runs an outside command (deadline, owned process group, abort signal).
 - `src/publish/verify.ts`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status/status.ts`, `src/tower/tower.ts`, `src/issues/reply.ts` and `src/loop/dry-run.ts` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
 - `src/publish/merge.ts`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/loop/next.ts`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
-- `src/projects/init.ts`, `src/projects/doctor.ts`, `src/publish/approve.ts`, `src/projects/project.ts` and `src/projects/supervise.ts`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
+- `src/projects/init.ts`, `src/projects/doctor.ts`, `src/publish/approve.ts`, `src/projects/project.ts` and `src/projects/supervise.ts`: `roundhouse init` (binds kata, writes `.roundhouse/config.json` and the checkout's identity; `--reconnect`/`--new` recover it), `upgrade` (moves a project from `.roundhouse.json` and `.git/roundhouse/` to the current layout), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
 - `omp/prompts/roundhouse-next.md`: the session prompt. `omp/extensions/`: omp extensions (kata contract, one-shot, the generator's `verify` tool); `omp/prompts/`: every slash command. The root `.omp/` is this repo's guarded development setup, not shipped code.
 - `tern/` and `plugin.toml`: the Tern plugin, one package (id `roundhouse`) whose root is the whole repo so an installed copy carries its tool
   (`roundhouse.loops` block, Roundhouse palette command, status-line segment, toasts for the loops' notices). The host half is
@@ -32,7 +32,7 @@ lines give each group's own run time (the smoke test's, the Luau cases', the oth
 tests and their errors, then the total. A check runs through `roundhouse verify`, which queues it behind this repo's other checks
 (plus any wait for them). It must pass before handoff and is what `roundhouse merge` reruns.
 
-The configured `precheck` in `.roundhouse.json` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`:
+The configured `precheck` in `.roundhouse/config.json` is `bun test/check.js --retry=1 --path-ignore-patterns '**/tern-plugin*.test.js'`:
 one `bun test` of every test file except the Tern smoke test, so it starts no Tern (recorded runs: about 1 to 2 minutes, longer
 under load or when queued), with a failed test tried once more, because under load bun sometimes never reports a child's exit
 and the test waiting on it sits out its timeout. A generator's verify tool runs it (`roundhouse verify --pre`, in a line of its
@@ -46,13 +46,13 @@ other change to the plugin (`tern/host/`, `tern/window/`, `tern/ui/`, `src/tower
 
 This repo is built by the loop it contains. NEVER run the real loop, `roundhouse next --claim` or
 `init` against this repo's kata project to try a change: that claims real issues and touches the
-running loop's state in `.git/roundhouse/` (`status`, `history` and `doctor` are read-only and fine).
+running loop's state in its state dir (`roundhouse state-dir`) (`status`, `history` and `doctor` are read-only and fine).
 Only `roundhouse merge <branch> --verified <sha>` (the evaluator's publish step) runs for real.
 
 Exercise changes the way `test/integration/cli.test.js` does: a temp git repo, a temp `HOME`, and fake `kata`,
 `tern` and `omp` on `PATH` (`test/support/loop-fixture.js`), driving the headless loop from your worktree:
 `bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
-fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
+fixture). It prints nothing: read what it reports in the temp repo's state dir (`fx.state`, under the temp `HOME`), `feed.jsonl` and
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
 the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/loop/next.ts`) runs in-process in
 `test/src/loop/next.test.js`, on an in-memory fake kata.
@@ -147,6 +147,6 @@ with `tern new tab <session> --keep-open -- omp …`: the window's kv `agents` l
 
 ## Conventions
 
-- Keep the command and `.roundhouse.json` tables (`docs/cli.md`, `docs/configuration.md`) in step with behaviour changes. The README stays short: detail goes in `docs/`.
+- Keep the command and `.roundhouse/config.json` tables (`docs/cli.md`, `docs/configuration.md`) in step with behaviour changes. The README stays short: detail goes in `docs/`.
 - Comments explain why; the file header comments describe each file's contract.
-- A session's branch never changes `AGENTS.md`, `.roundhouse.json` or `.omp`: the generator's handoff refuses it and the loop launches no evaluator for it. Put the wording you want in the handoff's comment for a human to merge.
+- A session's branch never changes `AGENTS.md`, `.roundhouse/` or `.omp`: the generator's handoff refuses it and the loop launches no evaluator for it. Put the wording you want in the handoff's comment for a human to merge.
