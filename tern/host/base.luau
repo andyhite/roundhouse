@@ -19,7 +19,7 @@ local RESTART_MS = 1000 * SCALE
 local RESTART_MAX_MS = 30000 * SCALE
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
 -- later rename wins). Host (main.luau and its modules): projects, tower, summary, discuss. Window (tern/window/main.luau
--- and dojo.luau): agents, asked, interactive, shown, indicator, discussed.
+-- and dojo.luau): agents, asked, interactive, shown, indicator.
 local PROJECTS = "projects"
 -- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
 -- process here gets bun's usual homes first, then the daemon's PATH, then the OS's usual system folders, the ones that exist

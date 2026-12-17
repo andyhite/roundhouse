@@ -2,8 +2,8 @@
 -- tern/window/dojo.luau's Roundhouse: Open Dojo… and its routes on the fake SDK: a project's conversation found by real
 -- checkout (never by name, never a loop's worker, never another window's), reused (shown, a Project block beside it
 -- unless its tab has one), chosen among several, or, with none, one new tab of omp beside a Project block; nothing is
--- ever sent by opening. And roundhouse://discuss/<id>: only a Send the host recorded (kv `discuss`), once per id (a
--- window reload included), never what a link says; each refusal (not pending, replayed, the Project view closed, blank,
+-- ever sent by opening. And roundhouse://discuss/<id>: only a Send the host recorded (kv `discuss`), once per id (another
+-- window's claims and a window reload included), never what a link says; each refusal (not pending, replayed, the Project view closed, blank,
 -- gone, another window, busy, moved, another project's, a worker) sending nothing and saying why. FIXTURES `dojo-*`
 -- (dojo.fixtures.js) are real towerView answers. Every name starts with "dojo:".
 local fake, FIXTURES = ...
@@ -251,11 +251,16 @@ case("discuss: the link is untrusted: a forged or unknown id, a closed Project v
 	discuss(w, "m-2")
 	has(told(w, 32)[1].error, "the Project view that sent it is closed", "its block isn't a Project block of this window")
 	eq(#w.asks, 0, "nothing asked")
-	-- kv can't record the claim: refused rather than risk a second send
+	-- the claim can't be written (the inbox still can): refused rather than risk a second send
 	pend(w, "m-3", SEND)
-	w.kvReadOnly = true
+	setmetatable(w.files, { __newindex = function(t: any, k: string, v: any)
+		if string.find(k, "/discussed/", 1, true) then
+			error("Permission denied (os error 13)")
+		end
+		rawset(t, k, v)
+	end })
 	discuss(w, "m-3")
-	w.kvReadOnly = false
+	setmetatable(w.files, nil)
 	eq(#w.asks, 0, "nothing asked without the claim")
 	has(told(w)[#told(w)].error, "couldn't record", "says why")
 	-- sent once; the window reloads (its memory gone) and the same link comes again while the host still holds it
@@ -271,4 +276,71 @@ case("discuss: the link is untrusted: a forged or unknown id, a closed Project v
 	w.kv.set("discuss", nil)
 	discuss(w, "m-4")
 	eq(#w.asks, 1, "still one ask")
+end)
+
+local CLAIMS = "/state/plugin-data/roundhouse/discussed"
+
+-- The claims on disk, sorted.
+local function claims(w: any): { string }
+	local out = {}
+	for path in w.files do
+		local id = if string.sub(path, 1, #CLAIMS + 1) == CLAIMS .. "/" then string.sub(path, #CLAIMS + 2) else nil
+		if id then
+			table.insert(out, id)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+case("discuss: two windows' claims, interleaved, both hold through reloads before the host's word; spent claims go", function(w)
+	-- window A (w): the host, its Project block 31, conversation 21. Window B: Project block 41, conversation 25. Both
+	-- windows see every agent but only their own panes, and share kv and the plugin's data folder.
+	sendScene(w)
+	w.paneInfo[25] = nil
+	local b = fake.world(fake.sources)
+	b.store, b.files = w.store, w.files
+	agents(b, { [21] = { cwd = KITE }, [25] = { cwd = KITE .. "/src" } })
+	b.paneInfo[21] = nil
+	b.paneInfo[41] = { pane = 41, block = "roundhouse.project" }
+	b.load("window")
+	b.flush()
+	pend(w, "a-1", SEND)
+	pend(w, "b-1", { block = 41, mount = "41-1-000002", dir = KITE, issue = "n601", pane = 25, cwd = KITE .. "/src", text = "From B" })
+	-- B handles its Send while A is mid-claim: as A's claim lands, before A asks
+	setmetatable(w.files, { __newindex = function(t: any, k: string, v: any)
+		rawset(t, k, v)
+		if k == CLAIMS .. "/a-1" then
+			b.link({ url = "roundhouse://discuss/b-1", pane = 41 }, b.cx)
+		end
+	end })
+	discuss(w, "a-1")
+	setmetatable(w.files, nil)
+	same(w.asks, { { pane = 21, text = SEND.text } }, "A asked its own once")
+	same(b.asks, { { pane = 25, text = "From B" } }, "B asked its own once")
+	same(claims(w), { "a-1", "b-1" }, "neither claim lost")
+	-- both windows reload before the host has either word; every link comes again, in both windows
+	w.load("window")
+	w.flush()
+	b.load("window")
+	b.flush()
+	for _, id in { "a-1", "b-1" } do
+		discuss(w, id)
+		b.link({ url = `roundhouse://discuss/{id}`, pane = 41 }, b.cx)
+		has(w.toasts[#w.toasts].text, "already acted on", `{id} refused in A`)
+		has(b.toasts[#b.toasts].text, "already acted on", `{id} refused in B`)
+	end
+	eq(#w.asks + #b.asks, 2, "still one ask each")
+	-- the wrong window: a Send whose block is A's, opened in B, sends nothing
+	pend(w, "a-2", SEND)
+	b.link({ url = "roundhouse://discuss/a-2", pane = 41 }, b.cx)
+	eq(#b.asks, 1, "B never asks for A's block")
+	-- the host takes a-1's word (its entry goes); the next claim sweeps a-1's claim and keeps the pending ones
+	local all = w.kv.get("discuss")
+	all["a-1"] = nil
+	w.kv.set("discuss", all)
+	pend(w, "b-2", { block = 41, mount = "41-1-000002", dir = KITE, issue = "n601", pane = 25, cwd = KITE .. "/src", text = "Again" })
+	b.link({ url = "roundhouse://discuss/b-2", pane = 41 }, b.cx)
+	same(claims(w), { "a-2", "b-1", "b-2" }, "only pending Sends keep a claim")
+	eq(#b.asks, 2, "b-2 sent")
 end)

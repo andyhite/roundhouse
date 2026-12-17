@@ -14,9 +14,11 @@
 --   whom, and which block hears back is the pending Send the host half (tern/host/project.luau) recorded under that id
 --   in kv `discuss` (bound to the Project block's pane and mount, the project, the issue, the conversation and the exact
 --   message), never anything the link says. An id the host doesn't hold (never recorded, expired, cancelled, the block
---   closed or already answered) is refused with a toast and asks nothing. Each id is acted on at most once: it goes into
---   kv `discussed` (written here only, kept to the ids still pending) before any ask, so a repeat, even after a window
---   reload, is refused. The Send's block must be a Project block of this window; the target must still be one of dir's
+--   closed or already answered) is refused with a toast and asks nothing. Each id is acted on at most once: before any
+--   ask it is claimed as a file of its own, <plugin data>/discussed/<id> (one file per claim, as the inbox writes, so two
+--   windows claiming at once never drop each other's, as a shared kv list rewritten from each window's read would), so a
+--   repeat, in any window and after a window reload, is refused. A claim goes once its id is no longer pending (each
+--   claim sweeps them). The Send's block must be a Project block of this window; the target must still be one of dir's
 --   live agents, in the folder the block showed, idle (one working or waiting for input would take it as a queued prompt
 --   behind what it does), and the text not blank; then cx.agents:ask, Tern's native prompt submission, sends the
 --   recorded text once. Never typed into a terminal. What happened (sent, or why not) goes back to the block through the
@@ -147,7 +149,7 @@ tern.command({
 	end,
 })
 
-local done: { [string]: boolean } = {} -- the Discuss ids acted on in this window's life: each at most once
+local CLAIMS = tern.plugin.data .. "/discussed" -- one file per claimed id
 
 -- Why pending Send r can't be sent to its agent now, else nil.
 local function refusal(cx: WindowCx, r: any): string?
@@ -183,37 +185,36 @@ local function refusal(cx: WindowCx, r: any): string?
 	return "Nothing sent: that conversation is no longer one of this project's"
 end
 
--- Marks id acted on, here and in kv `discussed` (kept to the ids still pending); false when kv can't take it.
-local function claim(id: string, all: { [string]: any }): boolean
-	done[id] = true
-	local was = Block.get("discussed")
-	local keep = {}
-	for _, x in if type(was) == "table" then was else {} do
-		if type(x) == "string" and all[x] ~= nil and x ~= id then
-			table.insert(keep, x)
+-- Claims id (pending in kv `discuss`) as its own file, first removing the claims no longer pending; false when it can't be
+-- written. The folder is listed before `discuss` is read again: a claim listed here was made for a Send recorded before
+-- this read, so one still pending is never swept.
+local function claim(id: string): boolean
+	local ok, names = pcall(tern.fs.list, CLAIMS)
+	local all = Block.get("discuss")
+	for _, x in if ok and type(all) == "table" then names else {} do
+		if all[x] == nil then
+			pcall(tern.fs.remove, `{CLAIMS}/{x}`)
 		end
 	end
-	table.insert(keep, id)
-	return (pcall(tern.kv.set, "discussed", keep))
+	return (pcall(function()
+		tern.fs.mkdir(CLAIMS)
+		tern.fs.write(`{CLAIMS}/{id}`, "")
+	end))
 end
 
 local function discuss(cx: WindowCx, id: string)
 	local all = Block.get("discuss")
 	all = if type(all) == "table" then all else {}
 	local r = all[id]
-	local spent, was = done[id], Block.get("discussed")
-	for _, x in if type(was) == "table" then was else {} do
-		spent = spent or x == id
-	end
-	if spent then
-		cx:toast("info", "Nothing sent: that Send was already acted on")
-		return
-	elseif not (type(r) == "table" and type(r.block) == "number" and type(r.dir) == "string" and type(r.pane) == "number"
+	if not (type(r) == "table" and type(r.block) == "number" and type(r.dir) == "string" and type(r.pane) == "number"
 		and type(r.cwd) == "string" and type(r.text) == "string") then
 		cx:toast("info", "Nothing sent: that Send isn't pending", "It expired, was cancelled or was never pressed in a Project view")
 		return
+	elseif tern.fs.exists(`{CLAIMS}/{id}`) then -- id is the host's (pending), never a path the link made up
+		cx:toast("info", "Nothing sent: that Send was already acted on")
+		return
 	end
-	local why = if claim(id, all) then refusal(cx, r) else "Nothing sent: Roundhouse couldn't record that Send. Try again"
+	local why = if claim(id) then refusal(cx, r) else "Nothing sent: Roundhouse couldn't record that Send. Try again"
 	if not why then
 		local ok, err = pcall(cx.agents.ask, cx.agents, r.pane, r.text)
 		why = if ok then nil else `Not sent: {tostring(err)}`

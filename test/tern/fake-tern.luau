@@ -1776,7 +1776,7 @@ function M.world(sources: any)
 				if not w.noBun and (string.match(path, "[/\\]bun$") or string.match(path, "[/\\]bun%.exe$")) then
 					return true
 				end
-				return w.paths[path] ~= nil
+				return w.paths[path] ~= nil or w.files[path] ~= nil
 			end,
 			-- w.paths lists a folder a case declared; else the names of w.files directly under it (a folder tern.fs.write
 			-- made), sorted as Tern sorts them; a folder with none raises, as a missing one does
