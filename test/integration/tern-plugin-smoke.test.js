@@ -81,12 +81,13 @@ const world = async (name) => {
 let alpha; // tests 2 to 4's project
 
 test("tern plugin install of the package loads roundhouse ready, with its blocks, its tool and its five UI entries, no capabilities and no problems", () => {
-	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
+	// toMatchObject, not .code: a failure prints tern's stderr too (a lone exit 1 left roundhouse#mdd7 with no cause)
+	expect(run(["tern", "plugin", "install", plugin])).toMatchObject({ code: 0 });
 	// serve's own session runs the plugin below: a second host half here would supervise the same kv's loops too
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse"]));
 	expect(existsSync(join(run(["tern", "plugin", "dir"]).out.trim(), "roundhouse/bin/roundhouse"))).toBe(true);
 	const r = run(["tern", "plugin", "list", "--json"]);
-	expect(r.code).toBe(0);
+	expect(r).toMatchObject({ code: 0 });
 	const list = JSON.parse(r.out);
 	expect(list.problems).toEqual([]);
 	expect(list.plugins.map((p) => p.id)).toEqual(["roundhouse"]);
@@ -255,7 +256,7 @@ test("closing the block's pane leaves no mount and the host keeps running", asyn
 // runs it on the fake SDK): it installs with no problems, its entry's styles scoped to its mounts, and in serve its
 // window entry mounts the entry, a click on its button updates it in place, Hide unmounts it and Escape dismisses it.
 test("a named UI entry installs, mounts, updates on its event, unmounts and dismisses in a real Tern", async () => {
-	expect(run(["tern", "plugin", "install", join(plugin, "test/tern/ui-probe")]).code).toBe(0);
+	expect(run(["tern", "plugin", "install", join(plugin, "test/tern/ui-probe")])).toMatchObject({ code: 0 });
 	onEnd(() => run(["tern", "plugin", "remove", "ui-probe"]));
 	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
 	expect(list.problems).toEqual([]);
@@ -302,7 +303,7 @@ const verticalTabs = () => {
 	}
 };
 const install = () => {
-	expect(run(["tern", "plugin", "install", plugin]).code).toBe(0);
+	expect(run(["tern", "plugin", "install", plugin])).toMatchObject({ code: 0 });
 	onEnd(() => run(["tern", "plugin", "remove", "roundhouse"]));
 	const list = JSON.parse(run(["tern", "plugin", "list", "--json"]).out);
 	expect(list.problems).toEqual([]);
