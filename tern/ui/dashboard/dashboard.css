@@ -850,18 +850,25 @@ button.rhb-identity:focus-visible,
 	line-height: 19px;
 	border-radius: 6px;
 	cursor: pointer;
-	/* A regular session's color is the theme's accent, but where the accent is (nearly) the extras' information color, as
-	   in Tern's default dark theme, it takes the success green of its busy slot marks. CSS can't compare colors, so the
-	   switch is computed: --rhb-near is the half-difference of the two (127.5 ± |Δ|/2 a channel), --rhb-keep 1 when
-	   their channels differ by 48 or more in all, else 0; each color then carries that weight as its alpha, and
-	   color-mix (premultiplied) adds them, the 2 × alpha undoing the 50% mixes. */
+	/* A regular session's color is the theme's accent, but where the accent is near the extras' information color in
+	   OKLab (Tern's default light and dark themes, nord), it takes the success green of its busy slot marks. CSS can't
+	   compare colors, so the switch is computed. Colors resolve to sRGB (an out-of-gamut OKLab color clamps), so each
+	   OKLab channel crosses as an alpha: --rhb-dl/-da/-db carry 0.5 ± Δ/2 of L, a and b; --rhb-d puts the three |Δ|/2
+	   into r, g and b at a third each; --rhb-keep is 1 when |ΔL| + |Δa| + |Δb| ≥ 0.15, else 0 (near pairs measure under
+	   0.1, distinct accents over 0.2). Each color then carries that weight as its alpha, and color-mix (premultiplied)
+	   adds them, the 2 × alpha undoing the 50% mixes. */
 	--rhb-a: var(--accent, #3d6fff);
 	--rhb-i: var(--sf-c-info, #3d6fff);
 	--rhb-f: var(--sf-c-success, #2fae74);
-	--rhb-near: color-mix(in srgb, var(--rhb-a) 50%, rgb(from var(--rhb-i) calc(255 - r) calc(255 - g) calc(255 - b)));
-	--rhb-keep: clamp(0, calc((max(r - 127.5, 127.5 - r) + max(g - 127.5, 127.5 - g) + max(b - 127.5, 127.5 - b) - 24) * 1000), 1);
-	--rhb-a-w: rgb(from color-mix(in srgb, var(--rhb-a) 50%, rgb(from var(--rhb-near) 0 0 0 / var(--rhb-keep))) calc(r * 2 * alpha) calc(g * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1));
-	--rhb-f-w: rgb(from color-mix(in srgb, var(--rhb-f) 50%, rgb(from var(--rhb-near) 0 0 0 / calc(1 - var(--rhb-keep)))) calc(r * 2 * alpha) calc(g * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1));
+	--rhb-dl: color-mix(in srgb, oklab(from var(--rhb-a) 0 0 0 / l) 50%, oklab(from var(--rhb-i) 0 0 0 / calc(1 - l)));
+	--rhb-da: color-mix(in srgb, oklab(from var(--rhb-a) 0 0 0 / calc(a + 0.5)) 50%, oklab(from var(--rhb-i) 0 0 0 / calc(0.5 - a)));
+	--rhb-db: color-mix(in srgb, oklab(from var(--rhb-a) 0 0 0 / calc(b + 0.5)) 50%, oklab(from var(--rhb-i) 0 0 0 / calc(0.5 - b)));
+	--rhb-d: color-mix(in srgb,
+		color-mix(in srgb, rgb(from var(--rhb-dl) calc(max(alpha - 0.5, 0.5 - alpha) * 255) 0 0 / 1) 50%, rgb(from var(--rhb-da) 0 calc(max(alpha - 0.5, 0.5 - alpha) * 255) 0 / 1)) 66.6667%,
+		rgb(from var(--rhb-db) 0 0 calc(max(alpha - 0.5, 0.5 - alpha) * 255) / 1));
+	--rhb-keep: clamp(0, calc(((r + g + b) * 6 / 255 - 0.15) * 1000), 1);
+	--rhb-a-w: rgb(from color-mix(in srgb, var(--rhb-a) 50%, rgb(from var(--rhb-d) 0 0 0 / var(--rhb-keep))) calc(r * 2 * alpha) calc(g * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1));
+	--rhb-f-w: rgb(from color-mix(in srgb, var(--rhb-f) 50%, rgb(from var(--rhb-d) 0 0 0 / calc(1 - var(--rhb-keep)))) calc(r * 2 * alpha) calc(g * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1));
 	--rhb-phase: rgb(from color-mix(in srgb, var(--rhb-a-w) 50%, var(--rhb-f-w)) r g b / 1);
 }
 .rhb-task[data-origin="extra"] {

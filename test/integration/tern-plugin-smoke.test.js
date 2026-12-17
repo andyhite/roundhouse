@@ -1590,21 +1590,21 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 	await until("3/3 and two blue", () => marks() === "5/3/2" && nodes(".rhb-task[data-origin='extra']").length === 2, 30_000, { why });
 	overflow("run-dashboard-mixed", seen);
 	shot("run-dashboard-mixed");
-	// a regular row keeps the theme's accent where it differs from the extras' blue (Tern's light theme), and takes its
-	// busy marks' green where the accent is that blue (Tern's dark theme): either way it never reads as an extra
+	// a regular row keeps the theme's accent where it differs from the extras' blue (light-github), and takes its busy
+	// marks' green where the accent is near that blue (Tern's default light and dark themes): it never reads as an extra
 	const colors = () => {
 		const c = (sel, prop) => ctl("dump", sel).elements[0]?.[prop];
 		return { regular: c(".rhb-task:not([data-origin]) .rhb-phase", "color"), extra: c(".rhb-task[data-origin='extra'] .rhb-phase", "color"),
 			green: c(".rhb-marks > i[data-busy]", "backgroundColor") };
 	};
-	for (const theme of ["light", "dark"]) {
-		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+	for (const theme of ["light", "dark", "light-github"]) {
+		ctl("prefs", "preview", theme === "dark" ? String(ctl("state").theme_dark ?? "dark") : theme);
 		ctl("prefs", "close");
 		settle();
 		const { regular, extra, green } = colors();
 		if (!regular || regular === extra) seen.push(`${theme}: a regular row's phase is ${regular}, an extra's ${extra}`);
-		if ((regular === green) !== (theme === "dark")) seen.push(`${theme}: a regular row's phase is ${regular}, the busy marks ${green}`);
-		if (theme === "dark") shot("run-dashboard-mixed-dark");
+		if ((regular === green) !== (theme !== "light-github")) seen.push(`${theme}: a regular row's phase is ${regular}, the busy marks ${green}`);
+		if (theme !== "light") shot(`run-dashboard-mixed-${theme}`);
 	}
 	ctl("prefs", "preview", "light");
 	ctl("prefs", "close");
