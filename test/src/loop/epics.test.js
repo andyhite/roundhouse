@@ -9,6 +9,7 @@ import { scratchDir } from "../../support/loop-fixture.js";
 
 const ok = (out = "") => ({ code: 0, out, err: "", signal: null, timedOut: false });
 const no = (code = 1, err = "") => ({ code, out: "", err, signal: null, timedOut: false });
+const M0 = "a".repeat(40), S1 = "b".repeat(40); // main's commit m0 and c1's integrated commit s1: full ids, as records hold them
 
 // E, an epic root (its plan kept, its branch epic/E made at m0) over c1, integrated at s1 and closed done. merge(branch,
 // tip, env): what roundhouse merge does (default: main fast-forwards to tip).
@@ -16,11 +17,11 @@ function world() {
 	const statusDir = join(scratchDir("roundhouse-epics-"), "roundhouse");
 	mkdirSync(join(statusDir, "plans"), { recursive: true });
 	mkdirSync(join(statusDir, "integrated"), { recursive: true });
-	const plan = { integration: "epic", publish: "merge", autoMerge: false, base: "main", epic: "E", root: true, branch: "epic/E", epicBase: "m0", created: true, from: {}, at: "2026-01-01T00:00:00.000Z" };
+	const plan = { integration: "epic", publish: "merge", autoMerge: false, base: "main", epic: "E", root: true, branch: "epic/E", epicBase: M0, created: true, from: {}, at: "2026-01-01T00:00:00.000Z" };
 	writeFileSync(join(statusDir, "plans/E.json"), JSON.stringify(plan));
-	writeFileSync(join(statusDir, "integrated/s1.json"), JSON.stringify({ sha: "s1", branch: "feat", target: "epic/E", epic: "E", issue: "c1", main: "m0", push: "integrated" }));
+	writeFileSync(join(statusDir, `integrated/${S1}.json`), JSON.stringify({ sha: S1, branch: "feat", target: "epic/E", epic: "E", issue: "c1", main: M0, push: "integrated" }));
 	const w = {
-		statusDir, plan, parents: new Map([["m0", null], ["s1", "m0"]]), refs: new Map([["main", "m0"], ["epic/E", "s1"], ["feat", "s1"]]),
+		statusDir, plan, parents: new Map([[M0, null], [S1, M0]]), refs: new Map([["main", M0], ["epic/E", S1], ["feat", S1]]),
 		issues: { E: { parent: null, status: "open", metadata: { "intake.done": "done", "work.status": "ready" } }, c1: { parent: "E", status: "closed", closed_reason: "done", metadata: { "work.branch": "feat" } } },
 		merges: [], writes: [], escalated: [], feed: [], followed: 0, landed: [], trees: [], submitted: null,
 	};
@@ -29,6 +30,7 @@ function world() {
 	const git = (a) => {
 		if (a[0] === "rev-parse") { const r = w.refs.get(a.at(-1).replace("refs/heads/", "")); return r ? ok(r) : no(1); }
 		if (a[0] === "merge-base") { const x = w.refs.get(a[2].replace("refs/heads/", "")) ?? a[2], y = w.refs.get(a[3].replace("refs/heads/", "")) ?? a[3]; return isAncestor(x, y) ? ok() : no(1); }
+		if (a[0] === "cat-file") return w.parents.has(a.at(-1).replace(/\^\{commit\}$/, "")) ? ok() : no(1);
 		if (a[0] === "worktree" || a[0] === "branch") { w.writes.push(["git", ...a]); return ok(); }
 		throw new Error(`no fake git for ${a.join(" ")}`);
 	};
@@ -69,12 +71,12 @@ test("an epic waits while any issue under it is open, an issue attached since it
 test("once every issue is closed and integrated it is published once: approved, branch recorded, merge run as the loop (not a session) on the branch's head, then closed with what main has", async () => {
 	const w = world();
 	await w.round();
-	expect(w.merges).toEqual([{ args: ["epic/E", "--verified", "s1"], cwd: "/repo", env: { HOME: "/h" } }]);
+	expect(w.merges).toEqual([{ args: ["epic/E", "--verified", S1], cwd: "/repo", env: { HOME: "/h" } }]);
 	expect(w.trees).toEqual([["/repo/.worktrees/E", "epic/E"]]);
 	expect(w.issues.E).toMatchObject({ status: "closed", metadata: { "work.branch": "epic/E", "work.status": "approved" } });
 	const closes = w.writes.filter((x) => x[1] === "close");
-	expect(closes).toEqual([["kata", "close", "E", "--done", "--commit", "s1", "-m", "roundhouse: epic E is published: epic/E at s1 is on main (s1). Each of its issues was verified as it integrated, and the assembled epic passed the check before main took it."]]);
-	expect(w.landed).toEqual([["E", "s1"]]);
+	expect(closes).toEqual([["kata", "close", "E", "--done", "--commit", S1, "-m", `roundhouse: epic E is published: epic/E at ${S1} is on main (${S1.slice(0, 12)}). Each of its issues was verified as it integrated, and the assembled epic passed the check before main took it.`]]);
+	expect(w.landed).toEqual([["E", S1]]);
 	await w.round(); // closed: nothing more
 	expect([w.merges.length, w.writes.filter((x) => x[1] === "close").length]).toEqual([1, 1]);
 });
@@ -97,23 +99,23 @@ test("a merge that fails holds the epic with its output; a submitted request is 
 	const w = world();
 	w.merge = () => ({ code: 1, out: "Stopping: the check failed", err: "", signal: null, timedOut: false });
 	await w.round();
-	expect([w.escalated.length, w.issues.E.status, w.refs.get("main")]).toEqual([1, "open", "m0"]);
+	expect([w.escalated.length, w.issues.E.status, w.refs.get("main")]).toEqual([1, "open", M0]);
 	expect(w.escalated[0][1]).toContain("Stopping: the check failed");
 
 	const s = world();
 	s.merge = (branch, tip) => ok(`Opened pull request #100 for ${branch}: u\nSUBMITTED: ${tip} as pull request #100 (u), auto-merge off; main is untouched until it merges.`);
 	await s.round();
-	expect([s.issues.E.status, s.issues.E.metadata["work.status"], s.followed, s.refs.get("main")]).toEqual(["open", "approved", 1, "m0"]);
-	s.submitted = { sha: "s1" }; // followPulls follows it from here: an approval or a wait runs no merge again
+	expect([s.issues.E.status, s.issues.E.metadata["work.status"], s.followed, s.refs.get("main")]).toEqual(["open", "approved", 1, M0]);
+	s.submitted = { sha: S1 }; // followPulls follows it from here: an approval or a wait runs no merge again
 	await s.round();
 	expect(s.merges.length).toBe(1);
 });
 
 test("a loop that stopped after main took the epic but before closing it runs merge again (already published) and closes it once", async () => {
 	const w = world();
-	w.refs.set("main", "s1");
+	w.refs.set("main", S1);
 	w.issues.E.metadata["work.status"] = "approved";
-	w.merge = (branch, tip) => ok(`Already published: main (s1) contains ${tip}. Nothing to check or merge.`);
+	w.merge = (branch, tip) => ok(`Already published: main (${S1}) contains ${tip}. Nothing to check or merge.`);
 	await w.round();
 	expect([w.merges.length, w.writes.filter((x) => x[1] === "close").length, w.escalated]).toEqual([1, 1, []]);
 });
