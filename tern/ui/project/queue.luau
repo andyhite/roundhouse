@@ -2,7 +2,8 @@
 -- The Project block's Queue (main.luau draws it): what the loop schedules, never a backlog a person orders, from the
 -- issues view's queue (src/tower/issues.js's queueOf). Three fixed groups, each folding on its heading: Up next (the
 -- loop's picks in its order: absolute rank, title, the session's next step: Implement, Review, Revise, Fix, Rebase), In
--- flight (activity, duration) and Held back (why each waits: a running session's files apart from kata's blockers).
+-- flight (activity, duration) and Held back (why each waits: a running session's files apart from kata's blockers); above
+-- them the capacity offer or a batch's note (boost.luau).
 -- Search filters by title, id, role or reason, keeping ranks. A press inspects (inspector.luau) beside the list or,
 -- narrow, under Back. Nothing here reorders work: that's kata's priorities and dependencies. Loop stopped: Up next is
 -- its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded groups,
@@ -175,6 +176,9 @@ function Queue.draw(parent: any, c: any)
 				end
 			end,
 		} })
+	if not c.stopped and (view.boost or view.batch) then
+		c.cta(main) -- the capacity offer, else a batch's note (boost.luau): never with the loop stopped
+	end
 	if c.stopped and #q.next > 0 then
 		kit.el(main, "stopped", "div", { class = "rhp-quiet rhp-lead", role = "note", text = "The loop is stopped: Up next is the order it starts them in." })
 	end

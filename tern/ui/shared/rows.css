@@ -110,4 +110,152 @@
 .rhs-more {
 	padding: 2px 6px 0;
 }
+/* the capacity sheet (tern/ui/shared/boost.luau) over either block: what more slots would start, and how to add them */
+.rhx-veil {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 12px;
+	background: rgba(0, 0, 0, 0.3);
+}
+.rhx-sheet {
+	box-sizing: border-box;
+	width: 440px;
+	max-width: 100%;
+	max-height: 100%;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 18px 20px 16px;
+	border-radius: var(--r-panel, 14px);
+	background: var(--bg-6, var(--bg-4, Canvas));
+	color: var(--t1, CanvasText);
+	box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+	border: 1px solid var(--l2, rgba(128, 128, 128, 0.25));
+}
+.rhx-title {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+}
+.rhx-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding-top: 4px;
+}
+.rhx-quiet {
+	margin: 0;
+	font-size: 12px;
+	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rhx-strong {
+	font-weight: 600;
+}
+.rhx-cap {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 14px;
+	border-radius: var(--r-ctl, 8px);
+	background: var(--fill-1, rgba(128, 128, 128, 0.08));
+}
+.rhx-cap-t {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.rhx-cap-n {
+	font-size: 16px;
+	font-weight: 600;
+}
+.rhx-marks {
+	display: inline-flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 3px;
+}
+.rhx-marks > i {
+	width: 9px;
+	height: 18px;
+	border-radius: 2px;
+	background: var(--sf-c-success, currentColor);
+}
+.rhx-h {
+	margin: 4px 0 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+.rhx-list {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.rhx-row {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 5px 0;
+}
+.rhx-row-t {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.rhx-row .rhx-quiet {
+	flex: none;
+}
+.rhx-modes {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.rhx-mode {
+	all: unset;
+	box-sizing: border-box;
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 12px;
+	border-radius: var(--r-ctl, 8px);
+	border: 1px solid var(--l2, rgba(128, 128, 128, 0.3));
+	cursor: pointer;
+}
+.rhx-mode[aria-checked="true"] {
+	border-color: var(--accent, currentColor);
+	background: var(--accent-tint, color-mix(in srgb, var(--accent, currentColor) 8%, transparent));
+}
+.rhx-mode:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhx-mode:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+.rhx-radio {
+	flex: none;
+	box-sizing: border-box;
+	width: 13px;
+	height: 13px;
+	margin-top: 3px;
+	border-radius: 50%;
+	border: 1px solid var(--l4, rgba(128, 128, 128, 0.6));
+}
+.rhx-mode[aria-checked="true"] .rhx-radio {
+	border: 4px solid var(--accent, currentColor);
+}
+.rhx-mode-text {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
 }

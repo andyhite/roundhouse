@@ -9,6 +9,8 @@
 --   state.all;
 -- - start (Start loop with slots, kept in the project's entry) and retry-start;
 -- - slots: a running loop's `roundhouse --slots N`;
+-- - boost (Shell.boost, from the dashboard's boost event or a Project block's): `roundhouse --boost --batch|--keep --expect --owner`
+--   for the offer the shell carries now (a plan that isn't it runs nothing), its word in `boosts` ({ [dir]: { seq, state, error } });
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
 --   dashboard shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
 -- - proj: project management (projects.luau): op candidates (Add project's choices), add (path, label: `project
@@ -52,6 +54,7 @@ local blocks = Base.blocks
 
 local LIST, TEXT, LINE = 20, 120, 400
 local preview: any = nil -- the shell's launch preview: { dir, slots, key, seq, busy, plan, error }
+local boosts: { [string]: any } = {} -- the last capacity boost per project dir: { seq, state (busy, done, failed), error }
 local adding: any = nil -- Add project's choices: { busy, items, error }
 local added: any = nil -- the last add: { busy, path, dir, name, warning, kata, already, error }
 local ops: { [string]: any } = {} -- "remove <dir>", "move <dir>": { error }
@@ -184,7 +187,11 @@ function Shell.shellWork(): any
 		needs[key] = needs[key] or { error = cap(why, LINE) }
 	end
 	local p = preview
-	return { busy = busy, failed = failed, all = all, slots = slots,
+	local words = {}
+	for dir in boosts do
+		words[dir] = Shell.boostWord(dir)
+	end
+	return { busy = busy, failed = failed, all = all, slots = slots, boosts = words,
 		preview = p and { dir = p.dir, slots = p.slots, key = p.key, busy = p.busy == true, error = cap(p.error), plan = planOf(p.plan) },
 		adding = adding and { busy = adding.busy == true, items = items, error = cap(adding.error, LINE) },
 		added = added and { busy = added.busy == true, path = added.path, dir = added.dir, name = cap(added.name), warning = cap(added.warning, LINE), kata = cap(added.kata), already = added.already == true, error = cap(added.error, LINE) },
@@ -291,6 +298,75 @@ end
 -- A slot count: a whole number from 1 (the Slots steppers' floor) to 999 (a bound on what a request names).
 local function count(n: any): number?
 	return if type(n) == "number" and n == math.floor(n) and n >= 1 and n <= 999 then n else nil
+end
+
+-- ── capacity boost ──────────────────────────────────────────────────────────────────────────────────────────────────
+-- The last boost's word for dir: { seq, state, error } (the pane that sent seq reads it back), or nil.
+function Shell.boostWord(dir: string): any
+	local b = boosts[dir]
+	return if b then { seq = b.seq, state = b.state, error = cap(b.error, LINE) } else nil
+end
+
+-- A boost refused before it ran (a pane's envelope that no longer fits): its sheet says why. One on its way keeps its word.
+function Shell.boostFail(dir: string, seq: number, why: string)
+	if not (boosts[dir] and boosts[dir].state == "busy") then
+		boosts[dir] = { seq = seq, state = "failed", error = why }
+		Watcher.shellBeat()
+	end
+end
+
+local BOOST_MODES = { batch = "--batch", keep = "--keep" }
+
+-- Adds the slots the person confirmed in dir's sheet: req { seq, mode ("batch" or "keep"), expect, owner }, checked against
+-- the offer towerView carries now (the same one both blocks draw), and nothing runs for a plan that isn't that one. The
+-- loop checks again (`roundhouse --boost`: a refusal says why on stderr). Keep slots also keeps the new count in the
+-- project's entry, as the Dashboard's Project settings do for a stopped loop. One boost at a time per project.
+function Shell.boost(cx: BlockCx, dir: string, req: any)
+	local seq = if type(req.seq) == "number" then req.seq else 0
+	local cur = boosts[dir]
+	if cur and cur.state == "busy" then
+		cx:toast("info", "Nothing added: another boost is on its way", "Try again once it's done")
+		return
+	end
+	local function fail(why: string)
+		boosts[dir] = { seq = seq, state = "failed", error = why }
+		Watcher.shellBeat()
+	end
+	local data = Base.latest.data
+	local offer = nil
+	for _, x in (if Base.latest.error == nil and type(data) == "table" and data.shell then data.shell.projects else {}) do
+		offer = if x.dir == dir then x.boost else offer
+	end
+	local flag = BOOST_MODES[req.mode]
+	if not flag or type(req.expect) ~= "string" or type(req.owner) ~= "string" then
+		fail("No slots added: that request can't be read")
+	elseif Base.latest.error ~= nil or not data then
+		fail("No slots added: Roundhouse is offline. Try again when it's back")
+	elseif not offer then
+		fail("No slots added: more slots wouldn't start anything now. Check the Queue and ask again.")
+	elseif offer.expect ~= req.expect or offer.owner ~= req.owner then
+		fail("No slots added: the plan changed since you saw it. Check it and confirm again.")
+	else
+		boosts[dir] = { seq = seq, state = "busy" }
+		local to, add = offer.to, offer.add
+		local ok, err = pcall(Base.roundhouse, { "--boost", flag, "--expect", offer.expect, "--owner", offer.owner }, dir, 15000, function(res: any)
+			if res.status == 0 then
+				boosts[dir] = { seq = seq, state = "done" }
+				if req.mode == "keep" then
+					pcall(Supervisor.setEntry, dir, { slots = to })
+				end
+				cx:toast("success", `Added {add} slot{if add == 1 then "" else "s"}`, if req.mode == "keep" then `The normal limit is {to}` else "For this batch")
+			else
+				boosts[dir] = { seq = seq, state = "failed", error = Base.failureText(res, "roundhouse --boost", 15000) }
+			end
+			Watcher.pollNow()
+			Watcher.shellBeat()
+		end)
+		if not ok then
+			boosts[dir] = { seq = seq, state = "failed", error = Base.errorLine(err) }
+		end
+		Watcher.shellBeat()
+	end
 end
 
 -- Runs the shell's preview's dry run (one at a time: only the latest's answer is kept).

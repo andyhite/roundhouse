@@ -1218,6 +1218,7 @@ end
 -- (item, need, issue, project, settings: openDash), retry "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request; kind
 -- all with dir "" and arg "<act>" or "<act>\n<dir>\n<dir>…", the projects the user confirmed: allAction), preview
 -- "<dir>\n<slots>" (or "" for none), acts (JSON: which of show-tab and retry act on its selection, each with the send it makes), and
+-- boost (JSON { dir, seq, mode, expect, owner }: the capacity sheet's Add, checked against the shell's offer by Shell.boost),
 -- proj and pref, a form's request as JSON ({ op, dir?, path?, label?, name?, check?,
 -- project?, by?, slots? } and { op, page?, id?, value?, drafts? }), checked against the answer as it is now rather than a rev: a
 -- form outlives the models drawn while it's filled in. Anything else, or a malformed one, does nothing.
@@ -1263,6 +1264,14 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 		end
 		d.palette = map
 		writeActions(tostring(cx.pane), ids)
+		return
+	elseif ev.ev == "boost" then
+		-- JSON { dir, seq, mode, expect, owner } from the capacity sheet: checked against the offer the shell carries now
+		-- (Shell.boost), not a rev, as a sheet outlives the models drawn while it's open
+		local ok, body = pcall(tern.json.decode, v)
+		if ok and type(body) == "table" and type(body.dir) == "string" then
+			Shell.boost(cx, body.dir, body)
+		end
 		return
 	elseif ev.ev == "proj" or ev.ev == "pref" then
 		local ok, body = pcall(tern.json.decode, v)

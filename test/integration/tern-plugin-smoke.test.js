@@ -1751,3 +1751,145 @@ test("the Project's Queue and Needs you draw their lists, a held-back issue and 
 	shot("decide-light-wide-needs-empty");
 	expect(seen).toEqual([]);
 }, 300_000);
+
+// The capacity boost (tern/ui/project/queue.luau's offer, tern/ui/shared/boost.luau's sheet, tern/ui/dashboard/main.luau's
+// "+N more?" chip; test/tern/ui/project/boost.cases.luau and test/tern/ui/dashboard/boost.cases.luau run what they decide on
+// the fake SDK) in a real Tern, on a project like the design's (docs/redesign/references/capacity.png, queue-batch.png,
+// dashboard-boost.png, mixed.png): a running loop with its three regular slots busy, four ready issues, and the loop's offer
+// (board.json boost) of two more slots. In a Project pane beside a terminal, wide and narrow, light then dark, a shot each
+// (`boost-<theme>-<width>-<state>.png`) of: the Queue's offer, its sheet; then, a batch running (two temporary slots, no
+// offer), the Queue's note. In the Dashboard, at an ordinary and a narrow width, light then dark, the amber chip beside the
+// three busy and the two blue marks, and its sheet (`boost-dash-<theme>-<width>-<state>.png`). Nothing is added: what Add
+// runs is the Luau cases'. No button outside the pane at its sides, every sheet inside it.
+test("the capacity boost draws the Queue's offer and its sheet, a batch's note, and the dashboard's chip and sheet, wide and narrow, light and dark, no button outside the pane", async () => {
+	install();
+	const a = await project("ballast");
+	const now = Date.now(), ago = (m) => new Date(now - m * 60_000).toISOString();
+	const ref = (id) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, status: "open" });
+	const issue = (id, title, work, extra = {}) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, title, status: "open", labels: [], priority: 2, created_at: ago(600), updated_at: ago(60),
+		child_counts: { open: 0, total: 0 }, metadata: { "intake.done": "done", ...(work ? { "work.status": work } : {}) }, comments: [], body: `About ${title}.`, ...extra });
+	const kid = (p, id, title, work, extra = {}) => issue(id, title, work, { parent: ref(p), ...extra });
+	const busy = (extra = {}) => ({ owner: "generator", metadata: { "intake.done": "done", "work.status": "building" }, ...extra });
+	const list = (batch) => [
+		issue("w142", "WEB-142 · Account recovery", null, { priority: 1, child_counts: { open: 3, total: 3 }, metadata: {} }),
+		kid("w142", "a7ks", "Create single-use recovery tokens", "ready", batch ? busy() : {}),
+		kid("w142", "b2", "Build the recovery form", "ready", { blocked: true, blocked_by: [ref("a7ks")] }),
+		kid("w142", "c3", "Connect the form to the recovery API", "ready", { blocked: true, blocked_by: [ref("a7ks"), ref("b2")] }),
+		issue("win", "Window restoration", null, { priority: 1, child_counts: { open: 3, total: 3 }, metadata: {} }),
+		kid("win", "y7hp", "Preserve split positions", "reviewing", { owner: "evaluator" }),
+		kid("win", "qjvn", "Restore the selected tab", null, busy()),
+		kid("win", "r9", "Retain split ratios across display changes", "ready", { priority: 3 }),
+		issue("rel", "Release preparation", null, { priority: 0, child_counts: { open: 2, total: 2 }, metadata: {} }),
+		kid("rel", "vs", "Verify release signatures", "ready", batch ? busy() : { priority: 0 }),
+		kid("rel", "hb", "Publish Homebrew formula", null, busy()),
+		issue("k9", "Refresh the troubleshooting guide", null, { metadata: { "intake.done": "done", "work.status": "ready" } }),
+	];
+	const kata = (issues) => writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
+	kata(list(false));
+	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: "loop1", continuous: true });
+	for (const [n, id, role, min] of [[1, "y7hp", "evaluator", 4], [2, "qjvn", "generator", 9], [3, "hb", "generator", 6]]) running(a, { runId: `r${n}`, id, role, title: id, tab: `99${n}`, start: Date.now() - min * 60_000 });
+	const OFFER = { slots: 3, busy: 3, starts: [{ role: "generator", id: "vs", title: "Verify release signatures" }, { role: "generator", id: "a7ks", title: "Create single-use recovery tokens" }],
+		waits: [{ id: "r9", title: "Retain split ratios across display changes", why: "both change src/layout.js", with: "vs" }] };
+	board(a, { boost: OFFER });
+	setProjects(a.dir);
+	ctl("plugins", "fixtures");
+	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
+	const panes = () => ctl("tree", PSEL).nodes.filter((n) => n.rect[2] > 0);
+	const under = (sel) => ctl("tree", `${PSEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const pwhy = () => `; the Project pane: ${JSON.stringify(ctl("tree", PSEL).nodes).slice(0, 3000)}`;
+	onEnd(() => { closeBlock(); for (let i = 0; i < 3 && panes().length; i++) { press(panes()[0]); try { ctl("close"); } catch {} } setProjects(); ctl("prefs", "close"); ctl("resize", ...WIDTHS.ordinary); });
+	const seen = [];
+	const whole = (what) => {
+		const p = panes()[0];
+		for (const n of under("button")) if (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+		for (const d of under(".rhx-sheet")) if (!inside(d.rect, p.rect)) seen.push(`${what}: the sheet at ${d.rect} leaves its pane ${p.rect}`);
+	};
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	ctl("type", `"cd ${a.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("the Project pane with its three destinations", () => under(".rhp-tab").length === 3, 60_000, { why: pwhy });
+	const tabOf = (label) => under(".rhp-tab").find((n) => n.text.startsWith(label));
+	const back = async () => { if (under(".rhp-coll .rhp-back").length) await clickUntil(() => press(under(".rhp-coll .rhp-back")[0]), "back to the list", () => !under(".rhp-coll .rhp-back").length, 10_000, { why: pwhy }); };
+	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
+	const each = async (states) => {
+		for (const theme of ["light", "dark"]) {
+			ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+			ctl("wait", "400");
+			if (ctl("state").theme !== theme) seen.push(`the ${theme} theme didn't take: ${ctl("state").theme}`);
+			for (const [width, size] of Object.entries(SIZES)) {
+				ctl("resize", ...size);
+				settle();
+				await states((s) => `boost-${theme}-${width}-${s}`);
+			}
+			ctl("prefs", "close");
+			ctl("wait", "400");
+		}
+	};
+	const lead = () => under(".rhq-boost-lead").map((n) => n.text).join("|");
+	const sheet = (title) => under(`.rhx-sheet[aria-label='${title}']`);
+	// the offer, then its sheet: the plan with each role, what waits, This batch chosen
+	await each(async (name) => {
+		await clickUntil(() => press(tabOf("Queue")), "the Queue", () => lead().includes("2 more issues can start now") || under(".rhp-coll .rhp-back").length > 0, 30_000, { why: pwhy });
+		await back();
+		await until("the offer", () => lead() === "2 more issues can start now", 30_000, { why: pwhy });
+		if (!under(".rhq-boost .rhq-quiet").some((n) => n.text === "All 3 slots are busy.")) seen.push(`${name("queue")}: no reason under the offer`);
+		whole(name("queue"));
+		shot(name("queue"));
+		await clickUntil(() => press(under(".rhq-boost .rhd-button")[0], "Add 2 slots…"), "the sheet", () => sheet("Add 2 slots?").length === 1, 10_000, { why: pwhy });
+		settle();
+		const rows = under(".rhx-row").map((n) => n.text).join("|");
+		if (!rows.includes("Verify release signatures") || !rows.includes("Implement")) seen.push(`${name("sheet")}: the plan shows ${rows}`);
+		if (!under(".rhx-sheet p.rhx-quiet").some((n) => n.text.includes("would wait"))) seen.push(`${name("sheet")}: no wait`);
+		if (under(".rhx-mode[aria-checked='true']").map((n) => n.text).join("").indexOf("This batch") !== 0) seen.push(`${name("sheet")}: This batch isn't chosen`);
+		whole(name("sheet"));
+		shot(name("sheet"));
+		await clickUntil(() => press(under(".rhx-sheet .rhx-actions .rhd-button").find((n) => n.text === "Cancel"), "Cancel"), "the sheet cancelled", () => sheet("Add 2 slots?").length === 0, 10_000, { why: pwhy });
+	});
+	// a batch running: two temporary slots, no offer, only the note
+	const lane = (id, issueId) => ({ id, kind: "issue", issue: issueId, batch: true, models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main", at: ago(5) }, at: ago(5) });
+	a.put("scopes/vs.json", lane("b1", "vs")); // a Run's file is named for its issue
+	a.put("scopes/a7ks.json", lane("b2", "a7ks"));
+	for (const [n, id, scope] of [[1, "vs", "b1"], [2, "a7ks", "b2"]]) running(a, { runId: `w${n}`, id, title: id, tab: `97${n}`, scope, start: Date.now() - n * 60_000 });
+	kata(list(true));
+	board(a, {});
+	await until("the batch's note", () => lead() === "2 slots for this batch", 60_000, { why: pwhy });
+	await each(async (name) => {
+		await clickUntil(() => press(tabOf("Queue")), "the Queue", () => lead() === "2 slots for this batch" || under(".rhp-coll .rhp-back").length > 0, 30_000, { why: pwhy });
+		await back();
+		if (!under(".rhq-boost .rhq-quiet").some((n) => n.text === "Back to 3 when these issues finish or block.")) seen.push(`${name("batch")}: no word on where capacity returns`);
+		if (under(".rhq-boost .rhd-button").length) seen.push(`${name("batch")}: a button with nothing behind it`);
+		whole(name("batch"));
+		shot(name("batch"));
+	});
+	// the dashboard: the offer beside the three busy marks and the batch's two blue ones
+	board(a, { boost: OFFER });
+	ctl("plugins", "run", "plugin.roundhouse.loops");
+	const marks = () => ["", "[data-busy]", "[data-extra]"].map((s) => nodes(`.rhb-marks > i${s}`).length).join("/"); // all/busy/blue
+	await until("3 busy and two blue marks, the chip", () => marks() === "5/3/2" && nodes(".rhb-boost").some((n) => n.text === "+2 more?"), 60_000, { why });
+	for (const theme of ["light", "dark"]) {
+		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+		ctl("wait", "400");
+		for (const [width, size] of Object.entries(DASH)) {
+			const name = (s) => `boost-dash-${theme}-${width}-${s}`;
+			ctl("resize", ...size);
+			settle();
+			await until("the chip", () => nodes(".rhb-boost").length === 1, 30_000, { why });
+			overflow(name("chip"), seen);
+			shot(name("chip"));
+			await clickUntil(() => press(nodes(".rhb-boost")[0], "+2 more?"), "the sheet", () => nodes(".rhx-sheet[aria-label='Add 2 slots to ballast?']").length === 1, 10_000, { why });
+			settle();
+			if (nodes(".rhx-mode[aria-checked='true']").map((n) => n.text).join("").indexOf("This batch") !== 0) seen.push(`${name("sheet")}: This batch isn't chosen`);
+			const dlg = nodes(".rhx-sheet")[0].rect, root = nodes(".rhd")[0].rect;
+			if (!inside(dlg, root)) seen.push(`${name("sheet")}: the sheet at ${dlg} leaves the dashboard ${root}`);
+			shot(name("sheet"));
+			await clickUntil(() => press(nodes(".rhx-sheet .rhx-actions .rhd-button").find((n) => n.text === "Cancel"), "Cancel"), "the sheet cancelled", () => nodes(".rhx-sheet").length === 0, 10_000, { why });
+		}
+		ctl("prefs", "close");
+		ctl("wait", "400");
+	}
+	expect(seen).toEqual([]);
+}, 300_000);

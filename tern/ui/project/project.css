@@ -878,6 +878,26 @@
 	font-size: 12px;
 	color: var(--t2, var(--sf-c-muted, currentColor));
 }
+/* the Queue's capacity offer, or the temporary slots a batch runs: a quiet surface above the groups, its one button at the right */
+.rhq-boost {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin: 0 0 8px;
+	padding: 10px 12px;
+	border-radius: var(--r-ctl, 8px);
+	background: var(--fill-1, rgba(128, 128, 128, 0.08));
+}
+.rhq-boost-t {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.rhq-boost-lead {
+	font-weight: 600;
+}
 .rhq-crit {
 	display: flex;
 	align-items: flex-start;

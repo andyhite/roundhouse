@@ -15,7 +15,7 @@
 -- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): settings (tern/ui/shared/settings.luau,
 --   loaded on first use; the model's `settings` is the page the host read);
 -- - issue "<dir>\n<id>" ("<dir>\n" for none) as the inspected issue changes, need (JSON { op, id, text?, digest?,
---   ask? }) and the browser's and inspector's own.
+--   ask? }), boost (JSON, boost.luau's) and the browser's and inspector's own.
 -- The head's cog ("Project settings", listed projects only) opens settings in place of the body; Back (Escape) returns
 -- to the destination as it was.
 local kit = tern.kit
@@ -29,6 +29,7 @@ local Decide = require("decide")
 local Discuss = require("discuss")
 local Publication = require("publication")
 local Run = require("run")
+local Boost = require("boost")
 
 local view = kit.view()
 local model: any = nil
@@ -341,7 +342,12 @@ local function draw(root: any, _ui: PaneUI)
 	Publication.settle(model.rev, model.issues.publication)
 	Run.model(dir, model.issues, model.rev, send, render)
 	local c = { issues = model.issues, needs = model.needs, project = p, send = send, render = render, need = s.need, needAt = s.needAt, queued = s.queued,
-		title = s.title, rowOf = s.rowOf, stopped = s.stopped, needSend = s.needSend }
+		title = s.title, rowOf = s.rowOf, stopped = s.stopped, needSend = s.needSend, cta = function(parent: any)
+			local iv = model.issues.view
+			Boost.cta(parent, iv.boost, iv.batch, function(ui: PaneUI, key: string)
+				Boost.open(ui, dir, key, "p/tabs/queue", render)
+			end)
+		end }
 	if tab == "queue" then
 		Queue.draw(body, c)
 	elseif tab == "needs" then
@@ -365,6 +371,10 @@ local function draw(root: any, _ui: PaneUI)
 	end
 	Discuss.dialog(box, { dir = dir, project = if p then p.name else dir, dojo = model.dojo, rev = model.rev, render = render, send = send })
 	Run.dialog(box, { dir = dir })
+	Boost.draw(box, { dir = dir, name = if p then p.name else dir, offer = if v then v.boost else nil, word = model.issues.boosted, render = render,
+		send = function(ui: PaneUI, key: string, req: any)
+			send(ui, key, "boost", json.encode(req))
+		end })
 	Publication.dialog(box, { dir = dir, rev = model.rev, render = render, send = send })
 end
 
@@ -386,6 +396,7 @@ function render(ui: PaneUI)
 		Requests.after(ui)
 		Publication.after(ui)
 		Run.after(ui)
+		Boost.after(ui)
 	end
 end
 
@@ -435,6 +446,7 @@ return {
 	end,
 	unmount = function(_ui: PaneUI)
 		view.reset()
+		Boost.reset()
 		inSettings, heldSettings = false, nil
 		if Settings then
 			Settings.reset()

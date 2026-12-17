@@ -39,12 +39,14 @@
 -- - act "<rev>\n<kind>\n<dir>\n<arg>": ctl (pause, resume, restart, unwant, stop, stop-now), start (the slot count),
 --   retry-start, slots (a running loop's new count), all (dir "", arg "<act>\n<dir>\n…": the targets confirmed);
 -- - preview "<dir>\n<slots>": what dir's loop would launch with slots ("" for none), for an open Start or Slots panel;
--- - acts "<JSON>": retry while offline, show-tab while a session's details are open; followed "<seq>"; and forms.luau's
+-- - boost "<JSON>" ({ dir, seq, mode, expect, owner }: the "+N more?" chip's sheet, shared/boost.luau), acts "<JSON>": retry while
+--   offline, show-tab while a session's details are open; followed "<seq>"; and forms.luau's
 --   proj (add, setup, setup-done, sync, move, remove and edit: Project settings' one save) and pref.
 -- rev is the model's it was pressed on: the host refuses an open, retry or act from a model it has since replaced.
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/dashboard.luau's); any other draws only a notice
 local json = require("json")
+local Boost: any = nil -- tern/ui/shared/boost.luau, loaded when a "+N more?" chip opens it (a pane draws it only then)
 
 -- forms.luau loads on first use, not with the entry: Tern loads a UI entry and every module it requires under one 50 ms
 -- budget. Until it loads, what init and restore hand it are held, saved gives the latter back, and the rest do nothing.
@@ -754,7 +756,7 @@ local function head(root: any, s: any)
 				end,
 			} }, "chev", "All loops")
 		-- the page's one primary action, but not while a dialog's or a page's own decision is the one to make
-		kit.button(acts, "add", { class = "rhd-button", ["data-variant"] = if dlg or nav.entry ~= "overview" then nil else "primary", disabled = offline(), on = {
+		kit.button(acts, "add", { class = "rhd-button", ["data-variant"] = if dlg or Boost and Boost.dir() or nav.entry ~= "overview" then nil else "primary", disabled = offline(), on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				go(ui, ev.key, "add")
 			end,
@@ -861,15 +863,27 @@ end
 
 local function marks(cell: any, p: any)
 	local m = p.marks
-	if not m then
-		return
+	if m then
+		local box = kit.el(cell, "marks", "span", { class = "rhb-marks", role = "img", tabindex = "0", ["aria-label"] = m.text, title = m.text })
+		for i = 1, math.min(math.max(m.slots, m.busy), 24) do
+			kit.el(box, i, "i", { ["data-busy"] = if i <= m.busy then "true" else nil })
+		end
+		for i = 1, math.min(m.extra or 0, 12) do
+			kit.el(box, "x" .. i, "i", { ["data-extra"] = "true" })
+		end
 	end
-	local box = kit.el(cell, "marks", "span", { class = "rhb-marks", role = "img", tabindex = "0", ["aria-label"] = m.text, title = m.text })
-	for i = 1, math.min(math.max(m.slots, m.busy), 24) do
-		kit.el(box, i, "i", { ["data-busy"] = if i <= m.busy then "true" else nil })
-	end
-	for i = 1, math.min(m.extra or 0, 12) do
-		kit.el(box, "x" .. i, "i", { ["data-extra"] = "true" })
+	-- an offer, not occupied capacity: more slots that would start work now (the same preview as the Project block's Queue)
+	local b = p.boost
+	if b then
+		local off = offline()
+		kit.button(cell, "boost", { class = "rhb-boost", ["aria-haspopup"] = "dialog", disabled = off,
+			["aria-label"] = `Add slots to {p.name}: {plural(b.add, "more issue")} can start now`,
+			title = if off then "Loop controls are unavailable while this is a snapshot" else `{plural(b.add, "more issue")} can start now if you add {plural(b.add, "slot")}`, on = {
+				click = function(ui: PaneUI, ev: PaneEvent)
+					Boost = Boost or require("boost")
+					Boost.open(ui, p.dir, ev.key, "shell/head/actions/add", render)
+				end,
+			} }, nil, `+{b.add} more?`)
 	end
 end
 
@@ -1267,6 +1281,15 @@ local function draw(root0: any, _ui: PaneUI)
 	if dlg and nav.entry == "overview" and #s.projects > 0 then
 		dialog(root)
 	end
+	if Boost and Boost.dir() and nav.entry == "overview" and #s.projects > 0 then
+		local dir = Boost.dir() :: string
+		local bp = project(dir)
+		local words = work().boosts
+		Boost.draw(root, { dir = dir, name = if bp then bp.name else dir, named = true, offer = if bp then bp.boost else nil, word = if type(words) == "table" then words[dir] else nil, render = render,
+			send = function(ui: PaneUI, key: string, req: any)
+				ui.send(key, "boost", json.encode(req))
+			end })
+	end
 end
 
 function render(ui: PaneUI)
@@ -1277,6 +1300,9 @@ function render(ui: PaneUI)
 	view.render(ui, "", nil, function(root)
 		draw(root, ui)
 	end)
+	if Boost then
+		Boost.after(ui)
+	end
 	if want then
 		if wantKey then
 			ui.focus(wantKey)
@@ -1449,5 +1475,8 @@ return {
 		dlg, want, dismissed, menuOn = nil, nil, nil, nil
 		table.clear(notes)
 		forms.reset()
+		if Boost then
+			Boost.reset()
+		end
 	end,
 }

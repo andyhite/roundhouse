@@ -73,6 +73,9 @@
 --   stop, on a Run runs.active lists at that revision under that loop owner (runs.owner, as the pane reviewed it), run as
 --   `roundhouse --run <id> --pause|--resume|--workers N|--stop --confirm --revision N --owner <runs.owner>`, which checks
 --   scope, revision and owner again. issues.runCtl says how it went.
+-- - boost "<JSON { dir, seq, mode (batch | keep), expect, owner }>" (tern/ui/shared/boost.luau): refused unless issues.view.boost
+--   is that offer, then Shell.boost runs `roundhouse --boost --batch|--keep --expect <ids> --owner <run>` (--keep also keeps
+--   the count in the project's entry). issues.boosted { seq, state, error } says how it went.
 -- Each block's project is also published in kv `views` ({ [pane]: { dir, mount } }, Base.publishViews) as it opens, is
 -- chosen and closes, or its project moves (Projects.edit), so the window half (tern/window/dojo.luau) reuses a Project
 -- block beside a conversation only when it shows that conversation's own project.
@@ -85,7 +88,7 @@ local Config = require("./settings")
 local Supervisor = require("./supervisor")
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
-local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true, publication = true, ["run-start"] = true, ["run-ctl"] = true }
+local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true, publication = true, ["run-start"] = true, ["run-ctl"] = true, boost = true }
 local DISCUSS = { discuss = true, ["discuss-cancel"] = true, ["copy-ref"] = true, dojo = true }
 local DISCUSS_MAX = 8000
 local DISCUSS_MS = 15000 * Base.SCALE
@@ -526,6 +529,24 @@ local function runCtl(state: any, rest: string, cx: BlockCx)
 	cx:render()
 end
 
+-- The boost event (see the header), rest its JSON { dir, seq, mode, expect, owner }: runs only the offer this block's model
+-- carries now (its expect), by Shell.boost, which checks the shell's too.
+local function boost(state: any, rest: string, cx: BlockCx)
+	local ok, body = pcall(tern.json.decode, rest)
+	if not (ok and type(body) == "table" and type(body.seq) == "number") then
+		return
+	end
+	local _, view = rowIn(state, nil)
+	local offer = view and view.boost
+	if body.dir ~= state.dir or not state.dir then
+		Shell.boostFail(state.dir or "", body.seq, "No slots added: that was for another project")
+	elseif not offer or offer.expect ~= body.expect or offer.owner ~= body.owner then
+		Shell.boostFail(state.dir, body.seq, "No slots added: the plan changed since you saw it. Check it and confirm again.")
+	else
+		Shell.boost(cx, state.dir, body)
+	end
+end
+
 -- ── the settings view (pref) ────────────────────────────────────────────────────────────────────────────────────────
 -- The block's settings page holder (settings.luau's Prefs) for the project it shows now; one for a project it no longer
 -- shows (chosen, or retargeted by a changed checkout path) is dropped, and the new one reads when the view asks.
@@ -683,6 +704,9 @@ tern.block.define("project", {
 		if m.issues and state.runCtl then
 			m.issues.runCtl = { seq = state.runCtl.seq, run = state.runCtl.run, op = state.runCtl.op, state = state.runCtl.state, error = state.runCtl.error }
 		end
+		if m.issues and state.dir then
+			m.issues.boosted = Shell.boostWord(state.dir)
+		end
 		local text = tern.json.encode(m)
 		if text ~= state.sent then
 			state.sent = text
@@ -700,7 +724,7 @@ tern.block.define("project", {
 			local ok, body = pcall(tern.json.decode, rest)
 			write = not (ok and type(body) == "table" and body.op == "read")
 		end
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "publication" or name == "run-start" or name == "run-ctl" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or name == "publication" or name == "run-start" or name == "run-ctl" or name == "boost" or name == "pref" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, mount, dir, rev, write)
@@ -723,6 +747,12 @@ tern.block.define("project", {
 				state.publication = { seq = tonumber(s), id = id, state = "failed", error = if dir ~= (state.dir or "") then "Nothing saved: that was for another project"
 					else "Nothing saved: the issues changed before your click. Check and save again" }
 				cx:render()
+			elseif mount == state.mount and name == "boost" then
+				local okB, body = pcall(tern.json.decode, rest)
+				if okB and type(body) == "table" and type(body.seq) == "number" and state.dir then
+					Shell.boostFail(state.dir, body.seq, if dir ~= (state.dir or "") then "No slots added: that was for another project"
+						else "No slots added: the plan changed since you saw it. Check it and confirm again.")
+				end
 			elseif mount == state.mount and (name == "run-start" or name == "run-ctl") then
 				local id, s = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)\n")
 				local why2 = if dir ~= (state.dir or "") then "Nothing done: that was for another project" else "Nothing done: the issues changed before your click. Check and try again"
@@ -769,6 +799,8 @@ tern.block.define("project", {
 			runStart(state, rest, cx)
 		elseif name == "run-ctl" then
 			runCtl(state, rest, cx)
+		elseif name == "boost" then
+			boost(state, rest, cx)
 		elseif name == "discuss-cancel" then
 			local id, n = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)$")
 			local d = state.discuss

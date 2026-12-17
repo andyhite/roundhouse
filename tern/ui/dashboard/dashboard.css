@@ -988,6 +988,31 @@ button.rhb-identity:focus-visible,
 .rhb-marks > i:not([data-extra]) + i[data-extra] {
 	margin-left: 3px;
 }
+/* an offer in the Slots cell, beside the marks: more slots that would start work now, not occupied capacity */
+.rhb-boost {
+	all: unset;
+	box-sizing: border-box;
+	flex: none;
+	margin-left: 8px;
+	padding: 1px 8px;
+	border-radius: 10px;
+	font-size: 12px;
+	font-weight: 500;
+	white-space: nowrap;
+	color: var(--sf-c-warning, currentColor);
+	background: color-mix(in srgb, var(--sf-c-warning, currentColor) 16%, transparent);
+	cursor: pointer;
+}
+.rhb-boost:hover {
+	background: color-mix(in srgb, var(--sf-c-warning, currentColor) 26%, transparent);
+}
+.rhb-boost:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhb-boost:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
 .rhb-main {
 	font-size: 12px;
 	color: var(--sf-c-muted, color-mix(in srgb, currentColor 60%, transparent));
