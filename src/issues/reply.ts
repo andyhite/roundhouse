@@ -34,38 +34,50 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand, bounded, commands } from "../runtime/command.ts";
+import type { RunCommand } from "../runtime/command.ts";
+import { isObject } from "../config/load.ts";
+import { messageOf, statusOf } from "./failure.ts";
 import { holdOf, questionOf, storedQuestion } from "./questions.ts";
-import { answerWrites, causeOf, issueStatus, normalizeShow, statusUnderHold, waitsOnYou } from "./status.ts";
+import { answerWrites, causeOf, issueStatus, normalizeShow, issuesOf, statusUnderHold, waitsOnYou } from "./status.ts";
+import type { KataIssue } from "./status.ts";
 import { loggedSpend, setBudget } from "../loop/budget.ts";
 import { requestClear } from "../loop/counters.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
 import { proposalsDir } from "../publish/guarded.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import { ACCEPT_KEY, acceptProblems, epicState } from "../publish/epic.ts";
+import type { EpicProblem } from "../publish/epic.ts";
+import { isRootPlan, readPlan } from "../publish/plan.ts";
 import { lockOwner } from "../runtime/owner-lock.ts";
 import { previewPatch } from "../publish/patch.ts";
 import { dropsChild } from "./sources.ts";
 
 const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs (it exits the process's script)
+const hasId = (i: KataIssue): i is KataIssue & { short_id: string } => i.short_id !== undefined;
+
+export interface ReplyDeps {
+	argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; stdin?: { isTTY?: boolean; text: () => Promise<string> };
+	stdout?: (text: string) => void; stderr?: (text: string) => void; platform?: NodeJS.Platform; kill?: (pid: number, signal: string) => unknown;
+}
 
 // argv as after `roundhouse` (waiting | reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]); returns the exit code. Commands run in cwd through
 // run, so tests run it in-process (test/support/loop-harness.js); stdin ({ isTTY, text() }: reply without -m) is the process's;
 // platform and kill are how it wakes the running loop (signalLoop in src/loop/signals.ts).
-export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) }) {
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid: number, signal: string) => process.kill(pid, signal) }: ReplyDeps): Promise<number> {
 	const [command, ...rest] = argv;
 	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
-	const env = { ...processEnv };
+	const env: NodeJS.ProcessEnv = { ...processEnv };
 	delete env.KATA_TEAMMATE;
 	delete env.KATA_AUTHOR;
 	const { must, kata } = commands(run, { cwd, env });
 	// waiting's shows, at most 8 at once: one process each, and a long waiting list would start them all together
-	const show = bounded(8, async (id) => normalizeShow(await kata("show", id)));
+	const show = bounded(8, async (id: string) => normalizeShow(await kata("show", id)));
 	let code = 0;
-	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
+	const fail: (text: string, c?: number) => never = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 
-	let id = null, message = null, budget = null, held = null;
-	const accept = [];
+	let id: string | null = null, message: string | null = null, budget: string | null = null, held: string | null = null;
+	const accept: string[] = [];
 	try {
 		if (command === "reply") {
 			[id] = rest;
@@ -86,42 +98,45 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		if (command === "reply" && message === null && budget === null && !accept.length && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower/tower.ts), and one after another
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
-		const [{ actor: human }, list, common] = await Promise.all([
+		const [me, list, common] = await Promise.all([
 			kata("whoami"),
 			command === "waiting" ? kata("list", "--status", "open", "--limit", "0") : null,
 			command === "waiting" ? run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env }).then((r) => (r.code ? null : r.out)) : null,
 		]);
+		const human = isObject(me) && typeof me.actor === "string" ? me.actor : "";
 		if (command === "waiting") {
-			const issues = (list.issues ?? list).filter(waitsOnYou);
-			const proposals = new Map();
-			let names = [];
-			try { names = common ? readdirSync(proposalsDir(common)) : []; } catch {} // none proposed yet
-			for (const n of names.filter((n) => n.endsWith(".json"))) {
-				const p = readJsonSafe(join(proposalsDir(common), n), null);
-				if (!p?.id) continue;
+			const issues = issuesOf(list).filter(waitsOnYou).filter(hasId);
+			const proposals = new Map<string, Record<string, unknown> & { files: string[] }>();
+			const pdir = common ? proposalsDir(common) : null;
+			let names: string[] = [];
+			try { names = pdir ? readdirSync(pdir) : []; } catch {} // none proposed yet
+			if (pdir) for (const n of names.filter((n) => n.endsWith(".json"))) {
+				const p = readJsonSafe(join(pdir, n), null);
+				if (!isObject(p) || typeof p.id !== "string" || !p.id) continue;
 				// the patch as the block shows it: its text bounded, its sha256 (what approve --patch checks), every file's stats; a proposal with
 				// no patch text is still listed (digest null), so the block says so rather than hiding it
 				const text = typeof p.patch === "string" ? p.patch : "", v = previewPatch(text);
-				proposals.set(p.id, { files: p.files ?? [], diff: v.diff, branch: p.branch ?? null, by: p.by ?? null, at: p.at ?? null, commit: p.commit ?? null, digest: text.trim() ? v.digest : null,
-					path: join(proposalsDir(common), n), bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats });
+				proposals.set(p.id, { files: Array.isArray(p.files) ? p.files.filter((f: unknown) => typeof f === "string") : [], diff: v.diff, branch: p.branch ?? null, by: p.by ?? null, at: p.at ?? null, commit: p.commit ?? null, digest: text.trim() ? v.digest : null,
+					path: join(pdir, n), bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats });
 			}
-			const withProposal = (e) => (proposals.has(e.id) ? { ...e, proposal: proposals.get(e.id) } : e);
+			const withProposal = <E extends { id: string }>(e: E) => { const proposal = proposals.get(e.id); return proposal ? { ...e, proposal } : e; };
 			const asked = issues.map(async (i) => {
 				const shown = await show(i.short_id), q = questionOf(shown.comments, human);
 				const key = i.metadata?.["source.key"], mirror = (i.labels ?? []).includes("source") && typeof key === "string";
-				return [i.created_at, withProposal({ id: i.short_id, uid: i.uid ?? null, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null,
+				return [i.created_at ?? "", withProposal({ id: i.short_id, uid: i.uid ?? null, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null,
 					question: q && { author: q.author, at: q.created_at, body: q.body }, reason: q?.reason ? { at: q.reason.created_at, body: q.reason.body } : null,
-					ask: storedQuestion(shown.issue, q), hold: holdOf(shown, human), ...(mirror ? { source: key } : {}) })];
+					ask: storedQuestion(shown.issue, q), hold: holdOf(shown, human), ...(mirror ? { source: key } : {}) })] as const;
 			});
 			// An issue waiting only on its proposal (its session handed off; it may be closed, landed): no question to answer.
-			const proposed = [...proposals.keys()].filter((id) => !issues.some((i) => i.short_id === id)).map(async (id) => {
-				let issue = {};
+			const proposed = [...proposals].filter(([id]) => !issues.some((i) => i.short_id === id)).map(async ([id, proposal]) => {
+				let issue: KataIssue = {};
 				try { issue = (await show(id)).issue; } catch {} // gone from kata: still listed, to approve or reject
-				return [issue.created_at ?? "", withProposal({ id, uid: issue.uid ?? null, title: issue.title ?? null, why: `proposes a change to ${proposals.get(id).files.join(", ")}: roundhouse approve ${id} applies it to main, --reject -m <why> drops it`, question: null, reason: null, ask: null })];
+				return [issue.created_at ?? "", withProposal({ id, uid: issue.uid ?? null, title: issue.title ?? null, why: `proposes a change to ${proposal.files.join(", ")}: roundhouse approve ${id} applies it to main, --reject -m <why> drops it`, question: null, reason: null, ask: null })] as const;
 			});
 			const out = (await Promise.all([...asked, ...proposed])).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e);
 			stdout(JSON.stringify(out, null, 2));
 		} else {
+			if (!id) fail(usage, 2); // reply's own check, above, already refused this
 			const shown = normalizeShow(await kata("show", id));
 			const short = shown.issue.short_id ?? id;
 			// waiting on you, or held some other way (blocked whatever its work.attention says): a reply is what takes a hold off
@@ -134,21 +149,21 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
 			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
-				.catch((e) => fail(`${e.message}\nNothing posted: run roundhouse reply inside the project's repository.`));
+				.catch((e: unknown) => fail(`${messageOf(e)}\nNothing posted: run roundhouse reply inside the project's repository.`));
 			const dir = join(common, "roundhouse");
 			// The problems accepted: each a current one of this epic's publication hold, read now, or the whole reply is refused.
-			let accepting = [], at = "";
+			let accepting: EpicProblem[] = [], at = "";
 			if (accept.length) {
-				const plan = readJsonSafe(join(dir, "plans", `${short}.json`), null);
-				if (plan?.root !== true) fail(`${short} isn't an epic root, so there is no publication to accept anything for: nothing posted.`, 2);
+				const plan = readPlan(dir, short);
+				if (!plan || !isRootPlan(plan)) fail(`${short} isn't an epic root, so there is no publication to accept anything for: nothing posted.`, 2);
 				if (issueStatus(shown) !== "blocked" || causeOf(shown).hold !== "publication") fail(`${short} isn't held for its publication problems, so there is nothing to accept: nothing posted.`, 2);
 				const head = await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${plan.branch}`], { cwd, env });
 				if (head.code) fail(`${short}'s epic branch ${plan.branch} is gone, so its problems can't be read: nothing posted.`, 2);
-				const st = await epicState({ id: short, plan, statusDir: dir, show: (ref) => kata("show", ref), git: (a) => run(["git", ...a], { cwd, env }), tip: head.out });
+				const st = await epicState({ id: short, plan, statusDir: dir, show: async (ref: string) => normalizeShow(await kata("show", ref)), git: (a: string[]) => run(["git", ...a], { cwd, env }), tip: head.out });
 				const byKey = new Map(st.found.map((p) => [p.key, p]));
 				const unknown = accept.filter((k) => !byKey.has(k));
 				if (unknown.length) fail(`${unknown.join(", ")} ${unknown.length === 1 ? "isn't a problem" : "aren't problems"} ${short} has now at ${head.out.slice(0, 12)}${st.found.length ? ` (its problems: ${st.found.map((p) => p.key).join(", ")})` : ""}: nothing posted, nothing accepted.`, 2);
-				accepting = [...new Set(accept)].map((k) => byKey.get(k));
+				accepting = [...new Set(accept)].flatMap((k) => byKey.get(k) ?? []);
 				at = `${plan.branch} at ${head.out.slice(0, 12)}`;
 			}
 			const text = (message ?? (budget !== null ? `Budget for this issue raised to $${budget}.` : accept.length ? `Accepted as it is for publication of ${at}: ${accept.join(", ")}.` : await stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
@@ -161,7 +176,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			// the retry case (reply went out, the answer failed): same author and same text. Author alone isn't
 			// enough: a question filed by the same actor must not swallow the answer.
 			const last = shown.comments.at(-1);
-			const posted = !(last?.author === human && last.body.trimEnd() === text);
+			const posted = !(last?.author === human && (last.body ?? "").trimEnd() === text);
 			if (posted) {
 				await must(["kata", "comment", short, "-m", text]);
 			}
@@ -170,38 +185,38 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const now = normalizeShow(await kata("show", short));
 			if (holdOf(now, human) !== hold) fail(`${was} on ${short}, but a new question replaced the one you replied to while it went out: nothing answered, it still waits on you. Read what it asks now, then reply to it.`);
 			// the first write after that read lands only on the issue as read (kata comments don't move its revision; writes do)
-			let guard = Number.isInteger(now.issue.revision) ? ["--if-match", String(now.issue.revision)] : [];
-			const guarded = (w) => { const g = guard; guard = []; return ["kata", ...w, ...g]; };
-			const replaced = (e) => (e.status === 6 ? `${was} on ${short}, but its hold changed as it was answered: nothing answered, it still waits on you. Read what it asks now, then reply to it.` : null);
+			let guard: string[] = Number.isInteger(now.issue.revision) ? ["--if-match", String(now.issue.revision)] : [];
+			const guarded = (w: string[]) => { const g = guard; guard = []; return ["kata", ...w, ...g]; };
+			const replaced = (e: unknown) => (statusOf(e) === 6 ? `${was} on ${short}, but its hold changed as it was answered: nothing answered, it still waits on you. Read what it asks now, then reply to it.` : null);
 			// after the post (a reply that never went out accepts nothing) and before the answer (the loop never re-checks the
 			// epic without them)
 			if (accepting.length) {
 				try { acceptProblems(dir, short, accepting, { by: human, at: new Date().toISOString(), reply: text }); } catch (e) {
-					fail(`${was} on ${short}, but recording what it accepts failed: ${e.message}\nNothing is accepted yet. Run the same command again to retry; the reply isn't posted twice.`);
+					fail(`${was} on ${short}, but recording what it accepts failed: ${messageOf(e)}\nNothing is accepted yet. Run the same command again to retry; the reply isn't posted twice.`);
 				}
 			}
 			const drop = !source && dropsChild(shown.issue, text);
 			// kata refuses a --wontfix message under 60 characters
 			if (drop) await must(guarded(["close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter, so this child won't be built."]))
-				.catch((e) => fail(replaced(e) ?? `${was} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
+				.catch((e: unknown) => fail(replaced(e) ?? `${was} on ${short}, but closing it failed: ${messageOf(e)}\nRun the same command again to retry; the reply isn't posted twice.`));
 			try {
 				if (!source && !drop) requestClear(dir, short); // before the answer, so the loop never re-checks the old counters
 				// a dropped child closed above keeps the status it closed with: only answered
 				for (const w of answerWrites(short, drop ? { ...now, issue: { ...now.issue, status: "closed" } } : now, human)) await must(guarded(w));
 			} catch (e) {
-				fail(replaced(e) ?? `${was} on ${short}, but answering it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`);
+				fail(replaced(e) ?? `${was} on ${short}, but answering it failed: ${messageOf(e)}\nRun the same command again to retry; the reply isn't posted twice.`);
 			}
 			const done = `${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; ${issueStatus(shown) === "blocked" ? `back to ${statusUnderHold(shown)}` : "answered"}.`;
 			if (source) { stdout(`${done} It's a tracker ticket's mirror, which is never built: it stays open${shown.children.length ? "" : `; plan it with roundhouse plan ${short}`}.`); return 0; }
 			if (drop) { stdout(`${done} Closed ${short} as wontfix: its tracker ticket left your filter. Its mirror closes at the next sync once nothing planned from it is open.`); return 0; }
-			const owner = lockOwner(join(dir, "loop.lock"));
+			const lock = lockOwner(join(dir, "loop.lock")), owner = lock && typeof lock.pid === "number" ? { ...lock, pid: lock.pid } : null;
 			let woke = false;
-			if (await loopRunning(owner, run, { platform })) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it
+			if (owner && await loopRunning(owner, run, { platform })) try { signalLoop(dir, owner, "SIGUSR2", { platform, kill }); woke = true; } catch {} // gone since: the next loop applies it
 			stdout(`${done}${budget === null ? "" : ` Its own budget is now $${budget}.`} It's back in the queue${woke ? ": the running loop picks it up now" : ": no loop is running, so the next loop picks it up"}.`);
 		}
 		return 0;
 	} catch (e) {
-		if (e !== FAILED) { stderr(e.message); return 1; }
+		if (e !== FAILED) { stderr(messageOf(e)); return 1; }
 		return code;
 	}
 }

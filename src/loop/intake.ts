@@ -4,12 +4,66 @@
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
-import { issueStatus, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
+import { issueStatus, issuesOf, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
+import type { KataIssue } from "../issues/status.ts";
 import { pruneBudgets } from "./budget.ts";
-import { CONFIG } from "../config/load.ts";
+import { CONFIG, isObject } from "../config/load.ts";
+import type { Config } from "../config/load.ts";
 import { failure } from "../integrations/gateway.ts";
+import type { makeGateway } from "../integrations/gateway.ts";
+import type { Checks } from "./main-check.ts";
+import { messageOf } from "./types.ts";
+import type { KataDo, Must, Paint, Say, ShowIssue } from "./types.ts";
 
-export function makeIntake({ config, human, gateway, judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }) {
+// An open issue as kata lists it, with the id every one has.
+type Row = KataIssue & { short_id: string };
+const hasId = (i: KataIssue): i is Row => typeof i.short_id === "string";
+export type Gateway = ReturnType<typeof makeGateway>;
+
+// One duplicate candidate the judge may choose: kata search's issue (title and body are free text).
+export interface IntakeCandidate { short_id: string; title?: unknown; body?: unknown }
+interface ScoreQuestion { type: "score"; instructions: string; criteria: string[] }
+// The questions of one intake request (see intakeQuestions).
+export interface IntakeQuestions {
+	priority?: ScoreQuestion;
+	buildable: { type: "noul"; instructions: string };
+	size: ScoreQuestion;
+	duplicate?: { type: "choice"; instructions: string; criteria: Record<string, string> };
+}
+// The judge's request for one issue: its text and acceptance entries.
+export interface IntakeState { title?: string; body: string; acceptance: { title?: string; body: string }[] }
+// The answers readIntake reads: priority is null when the issue had one, duplicate when the judge found none.
+export interface IntakeJudgement {
+	priority: { value: number; p: number | null } | null;
+	buildable: number;
+	oversized: number;
+	duplicate: { id: string; p: number | null } | null;
+}
+// What intake writes for one issue (see intakeOutcome).
+export interface IntakeOutcome { priority: number | null; source: "judge" | "default" | null; related: string | null; ask: boolean; notes: string[]; feed: string[]; reason?: string }
+
+export interface IntakeDeps {
+	config: Config;
+	human: string;
+	gateway: Gateway | null;
+	judge: string;
+	statusDir: string;
+	checks: Checks;
+	time: { now(): number };
+	kata: (...args: string[]) => Promise<unknown>;
+	kataDo: KataDo;
+	must: Must;
+	showIssue: ShowIssue;
+	say: Say;
+	clock: () => string;
+	bold: Paint;
+	red: Paint;
+	yellow: Paint;
+	draining: () => boolean;
+	gone: () => boolean;
+}
+
+export function makeIntake({ config, human, gateway, judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining, gone }: IntakeDeps) {
 	// ── intake ──────────────────────────────────────────────────────────────────────────────────
 	// Before each admission pass, every open issue without intake.done goes through intake once (roundhouse next skips it
 	// until then; see intakeKind, intakeQuestions and intakeOutcome in src/loop/intake.ts): with judgeType systemone, one SystemOne request
@@ -20,20 +74,21 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 	// admission that finds one running admits without waiting for it. A write that fails for one issue is warned once per
 	// issue and leaves it for the next pass; the others still go through.
 	let intaking = false, intakeFailing = false;
-	const intakeWarned = new Set();
+	const intakeWarned = new Set<string>();
 	const trusted = new Set([human, "generator", "evaluator", "roundhouse", ...config.authors]);
 	// Returns what it listed (with which schedules have come due, the one change in readiness no edit makes), for
 	// refreshQueue; null when another pass is running.
-	async function intake() {
+	async function intake(): Promise<string | null> {
 		if (intaking) return null;
 		intaking = true;
 		try {
 			const listed = await kata("list", "--status", "open", "--limit", "0");
-			pruneBudgets(statusDir, (listed.issues ?? listed).map((i) => i.short_id)); // a closed issue's own budget ends with it
-			await migrateStatuses(kataDo, listed.issues ?? listed); // a new issue's first status: triage
-			const now = time.now(), seen = JSON.stringify([listed, (listed.issues ?? listed).filter((i) => i.scheduled_on && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
+			const rows = issuesOf(listed).filter(hasId);
+			pruneBudgets(statusDir, rows.map((i) => i.short_id)); // a closed issue's own budget ends with it
+			await migrateStatuses(kataDo, rows); // a new issue's first status: triage
+			const now = time.now(), seen = JSON.stringify([listed, rows.filter((i) => typeof i.scheduled_on === "string" && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
 			let judgeDown = false;
-			for (const i of (listed.issues ?? listed).filter((i) => i.metadata?.["intake.done"] == null)) {
+			for (const i of rows.filter((i) => i.metadata?.["intake.done"] == null)) {
 				if (draining() || gone()) return seen;
 				const id = i.short_id;
 				try {
@@ -43,21 +98,21 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 						if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
 						await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue;
 					}
-					const stranger = !trusted.has(i.author);
+					const stranger = typeof i.author !== "string" || !trusted.has(i.author);
 					if (judgeDown && !stranger) continue;
-					let judged = null;
+					let judged: IntakeJudgement | null = null;
 					if (gateway && !stranger) {
 						try {
 							judged = await judgeIssue(i);
 							intakeFailing = false;
 						} catch (e) {
-							if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${judge} failed on ${id} (${e.message}); new issues wait for intake until it answers.`));
+							if (!intakeFailing) say(yellow(`${clock()}  The intake judge ${judge} failed on ${id} (${messageOf(e)}); new issues wait for intake until it answers.`));
 							intakeFailing = judgeDown = true;
 							continue;
 						}
 					}
 					const o = intakeOutcome(i, judged, config.intake.defaultPriority, stranger);
-					if (o.priority != null) {
+					if (o.priority != null && o.source != null) {
 						await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
 						await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");
 					}
@@ -71,7 +126,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					intakeWarned.delete(id);
 					say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
 				} catch (e) { // this issue's write failed: the rest still go through intake; it's tried again next pass
-					if (!intakeWarned.has(id)) say(red(`${clock()}  intake ${id}: ${e.message}; it waits for the next pass.`));
+					if (!intakeWarned.has(id)) say(red(`${clock()}  intake ${id}: ${messageOf(e)}; it waits for the next pass.`));
 					intakeWarned.add(id);
 				}
 			}
@@ -81,11 +136,13 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 	// The judge's one request for an issue: its text and acceptance children, and up to 5 open, non-acceptance issues
 	// kata search finds by its title as duplicate candidates. ponytail: body cut at a fixed length, as routeState's; and
 	// kata's lexical search (no embeddings configured) matches every word of the title, so it finds few candidates.
-	async function judgeIssue(i) {
+	async function judgeIssue(i: Row): Promise<IntakeJudgement> {
+		if (!gateway) throw new Error("no gateway");
 		const shown = await showIssue(i.short_id);
-		const found = JSON.parse(await must(["kata", "search", "--json", "--status", "open", "--no-label", "acceptance", "--limit", "6", "--", i.title]));
-		const candidates = (found.results ?? []).map((r) => r.issue).filter((c) => c?.short_id && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
-		const state = {
+		const found: unknown = JSON.parse(await must(["kata", "search", "--json", "--status", "open", "--no-label", "acceptance", "--limit", "6", "--", i.title ?? ""]));
+		const results: unknown[] = isObject(found) && Array.isArray(found.results) ? found.results : [];
+		const candidates = results.map((r) => (isObject(r) ? r.issue : undefined)).filter((c): c is IntakeCandidate => isObject(c) && typeof c.short_id === "string" && c.short_id !== "" && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
+		const state: IntakeState = {
 			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
 			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
 		};
@@ -97,7 +154,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 // Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
 // What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: source issues, acceptance
 // children, the main-check repair issue, and work already in flight), "wait" (blocked: until the hold comes off), or "check".
-export function intakeKind(issue, repairId) {
+export function intakeKind(issue: KataIssue, repairId: string | undefined): "exempt" | "wait" | "check" {
 	const under = statusUnderHold(issue);
 	if (!under || issue.short_id === repairId || issue.owner || ["building", "reviewing", "review", "rejected", "approved"].includes(under)) return "exempt";
 	return issueStatus(issue) === "blocked" ? "wait" : "check";
@@ -116,60 +173,63 @@ const SIZE_LEVELS = ["One coding session can build it", "A few coding sessions' 
 
 // The questions of one intake request: priority only when the issue has none, duplicate only when kata search found candidates
 // ({ short_id, title, body }; "none" is the no-duplicate answer, so an issue with that id can't be offered).
-export function intakeQuestions({ needsPriority, candidates }) {
-	const q = {};
-	if (needsPriority) q.priority = { type: "score", instructions: "How urgent is this issue for its project?", criteria: PRIORITY_LEVELS };
-	q.buildable = { type: "noul", instructions: "Does the issue state criteria a coding agent can build to and a reviewer can check, in its own text or its acceptance entries?" };
-	q.size = { type: "score", instructions: "How much work is this issue?", criteria: SIZE_LEVELS };
-	if (candidates.length) q.duplicate = { type: "choice", instructions: "Which of these other open issues asks for the same work as this one?", criteria: {
-		...Object.fromEntries(candidates.map((c) => [c.short_id, `${c.title}${c.body ? `: ${String(c.body).slice(0, 500)}` : ""}`])),
-		none: "None of them: this is different work",
-	} };
-	return q;
+export function intakeQuestions({ needsPriority, candidates }: { needsPriority: boolean; candidates: IntakeCandidate[] }): IntakeQuestions {
+	return {
+		...(needsPriority && { priority: { type: "score" as const, instructions: "How urgent is this issue for its project?", criteria: PRIORITY_LEVELS } }),
+		buildable: { type: "noul", instructions: "Does the issue state criteria a coding agent can build to and a reviewer can check, in its own text or its acceptance entries?" },
+		size: { type: "score", instructions: "How much work is this issue?", criteria: SIZE_LEVELS },
+		...(candidates.length && { duplicate: { type: "choice" as const, instructions: "Which of these other open issues asks for the same work as this one?", criteria: {
+			...Object.fromEntries(candidates.map((c) => [c.short_id, `${c.title}${c.body ? `: ${String(c.body).slice(0, 500)}` : ""}`])),
+			none: "None of them: this is different work",
+		} } }),
+	};
 }
 
 // The answers to intakeQuestions as { priority: { value, p } | null, buildable, oversized, duplicate: { id, p } | null },
 // or throws when one is out of shape. oversized: the top size level's probability; duplicate: the judge's pick unless "none".
-export function readIntake(answers, questions) {
-	const prob = (v) => typeof v === "number" && v >= 0 && v <= 1;
-	const bad = (what) => { throw new Error(`answered out of shape: ${what}`); };
-	let priority = null, duplicate = null;
+export function readIntake(answers: unknown, questions: IntakeQuestions): IntakeJudgement {
+	const prob = (v: unknown): v is number => typeof v === "number" && v >= 0 && v <= 1;
+	const bad = (what: string): never => { throw new Error(`answered out of shape: ${what}`); };
+	const part = (v: unknown): Record<string, unknown> => (isObject(v) ? v : {});
+	const root = part(answers);
+	let priority: IntakeJudgement["priority"] = null, duplicate: IntakeJudgement["duplicate"] = null;
 	if (questions.priority) {
-		const a = answers?.priority, value = Math.round(a?.score);
+		const a = part(root.priority), value = Math.round(Number(a.score));
 		if (!(value >= 0 && value <= 4)) bad("no answers.priority.score from 0 to 4");
-		const p = a.probabilities?.[String(value)];
+		const p = part(a.probabilities)[String(value)];
 		priority = { value, p: prob(p) ? p : null };
 	}
-	const buildable = answers?.buildable?.noul;
-	if (!prob(buildable)) bad("no answers.buildable.noul in 0..1");
-	const oversized = answers?.size?.probabilities?.[String(SIZE_LEVELS.length - 1)];
-	if (!prob(oversized)) bad(`no answers.size.probabilities["${SIZE_LEVELS.length - 1}"] in 0..1`);
+	const buildable = part(root.buildable).noul;
+	if (!prob(buildable)) return bad("no answers.buildable.noul in 0..1");
+	const oversized = part(part(root.size).probabilities)[String(SIZE_LEVELS.length - 1)];
+	if (!prob(oversized)) return bad(`no answers.size.probabilities["${SIZE_LEVELS.length - 1}"] in 0..1`);
 	if (questions.duplicate) {
-		const a = answers?.duplicate;
-		if (!Object.hasOwn(questions.duplicate.criteria, a?.choice)) bad("no answers.duplicate.choice among the candidates and none");
-		const p = a.probabilities?.[a.choice];
-		if (a.choice !== "none") duplicate = { id: a.choice, p: prob(p) ? p : null };
+		const a = part(root.duplicate), choice = a.choice;
+		if (typeof choice !== "string" || !Object.hasOwn(questions.duplicate.criteria, choice)) return bad("no answers.duplicate.choice among the candidates and none");
+		const p = part(a.probabilities)[choice];
+		if (choice !== "none") duplicate = { id: choice, p: prob(p) ? p : null };
 	}
 	return { priority, buildable, oversized, duplicate };
 }
 
 // One intake request through the gateway: readIntake's result, or throws why.
-export async function judgeIntake(gateway, judge, state, questions, opts) {
+export async function judgeIntake(gateway: Gateway, judge: string, state: IntakeState, questions: IntakeQuestions, opts?: Parameters<Gateway["request"]>[2]): Promise<IntakeJudgement> {
 	const r = await gateway.request("/v1/systemone", { model: judge, state, questions }, opts);
 	if (r.status < 200 || r.status > 299) throw new Error(failure(r));
-	return readIntake(r.body?.answers, questions);
+	return readIntake(isObject(r.body) ? r.body.answers : undefined, questions);
 }
 
 // What intake does with a judged issue (judged: readIntake's result, null without a judge): the kata writes and the
 // one comment and feed line. Thresholds: unbuildable below 0.5, a split at 0.7 or more, a duplicate at 0.8 or more.
 // stranger: its author isn't trusted (see authors): held (blocked), and never judged (judged is null).
-export function intakeOutcome(issue, judged, defaultPriority, stranger = false) {
-	const out = { priority: null, source: null, related: null, ask: false, notes: [], feed: [] };
-	const f2 = (p) => (typeof p === "number" ? p.toFixed(2) : "?");
+export function intakeOutcome(issue: KataIssue, judged: IntakeJudgement | null, defaultPriority: number, stranger = false): IntakeOutcome {
+	const out: IntakeOutcome = { priority: null, source: null, related: null, ask: false, notes: [], feed: [] };
+	const author = typeof issue.author === "string" ? issue.author : "";
+	const f2 = (p: unknown) => (typeof p === "number" ? p.toFixed(2) : "?");
 	if (issue.priority != null) out.feed.push(`priority ${issue.priority} (kept)`);
-	else if (judged) {
+	else if (judged?.priority) {
 		Object.assign(out, { priority: judged.priority.value, source: "judge" });
-		out.notes.push(`Priority ${judged.priority.value}: the issue had none, and the intake judge rates it ${PRIORITY_LEVELS[judged.priority.value].split(":")[0].toLowerCase()} (${f2(judged.priority.p)}).`);
+		out.notes.push(`Priority ${judged.priority.value}: the issue had none, and the intake judge rates it ${(PRIORITY_LEVELS[judged.priority.value] ?? "").split(":")[0]!.toLowerCase()} (${f2(judged.priority.p)}).`);
 		out.feed.push(`priority ${judged.priority.value} (judge ${f2(judged.priority.p)})`);
 	} else {
 		Object.assign(out, { priority: defaultPriority, source: "default" });
@@ -177,9 +237,9 @@ export function intakeOutcome(issue, judged, defaultPriority, stranger = false) 
 		out.feed.push(`priority ${defaultPriority} (default)`);
 	}
 	if (stranger) {
-		const who = issue.author || "an unknown author";
+		const who = author || "an unknown author";
 		out.ask = true;
-		out.notes.push(`Not admitted: filed by ${who}, who isn't you or one of the authors this loop takes work from (generator, evaluator, roundhouse and the authors setting). A session would take this issue's text as its instructions and run unattended with your credentials: read it, then reply (roundhouse reply ${issue.short_id}) to admit it${issue.author ? `, or add ${issue.author} to authors in ${CONFIG}` : ""}.`);
+		out.notes.push(`Not admitted: filed by ${who}, who isn't you or one of the authors this loop takes work from (generator, evaluator, roundhouse and the authors setting). A session would take this issue's text as its instructions and run unattended with your credentials: read it, then reply (roundhouse reply ${issue.short_id}) to admit it${author ? `, or add ${author} to authors in ${CONFIG}` : ""}.`);
 		out.reason = `filed by ${who}, not a trusted author`;
 		out.feed.push(`held: ${out.reason}`);
 	}
@@ -194,7 +254,7 @@ export function intakeOutcome(issue, judged, defaultPriority, stranger = false) 
 		out.notes.push(`This looks like several issues' worth of work (judge ${f2(judged.oversized)}): consider splitting it into issues one session can finish each. It is admitted as it is.`);
 		out.feed.push(`split suggested (${f2(judged.oversized)})`);
 	}
-	if (judged.duplicate && judged.duplicate.p >= 0.8) {
+	if (judged.duplicate && (judged.duplicate.p ?? 0) >= 0.8) {
 		out.related = judged.duplicate.id;
 		out.notes.push(`This looks like the same work as ${judged.duplicate.id} (judge ${f2(judged.duplicate.p)}): linked as related. Neither is closed; close one if they are duplicates.`);
 		out.feed.push(`related to ${judged.duplicate.id}`);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 // Readers see the old file or the whole new one, never half of it. The fsync makes the data durable
 // before the rename, so a power loss can't leave an empty file under the real name; a failed write
 // removes its temp file and leaves the target as it was.
-export function atomicWrite(path, text) {
+export function atomicWrite(path: string, text: string | Uint8Array): void {
 	const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
 	const fd = openSync(tmp, "w");
 	try {
@@ -19,17 +19,23 @@ export function atomicWrite(path, text) {
 }
 
 // True when both paths read as files with the same bytes (a link into another checkout's copy of a file counts as this tool's).
-export function sameContent(a, b) {
+export function sameContent(a: string, b: string): boolean {
 	try { return readFileSync(a).equals(readFileSync(b)); } catch { return false; }
 }
 
-export function readJson(path, fallback = null) {
-	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
+export const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// An error's errno-style code ("ENOENT", "EEXIST"), else undefined: caught values are unknown.
+export const errCode = (e: unknown): unknown => (typeof e === "object" && e !== null && "code" in e ? e.code : undefined);
+
+// The parsed file, or fallback when it doesn't exist; a file that can't be read or parsed throws. The shape is the caller's to check.
+export function readJson(path: string, fallback: unknown = null): unknown {
+	try { return JSON.parse(readFileSync(path, "utf8")); } catch (e) { if (errCode(e) === "ENOENT") return fallback; throw e; }
 }
 
-export const readJsonSafe = (path, fallback) => { try { return readJson(path, fallback); } catch { return fallback; } };
+export const readJsonSafe = (path: string, fallback: unknown = null): unknown => { try { return readJson(path, fallback); } catch { return fallback; } };
 
-export function excludeFromGit(common, paths) {
+export function excludeFromGit(common: string, paths: string[]): void {
 	const exclude = join(common, "info", "exclude");
 	const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
 	const lines = paths.map((p) => `/${p}`).filter((line) => !have.split("\n").includes(line));
@@ -38,7 +44,7 @@ export function excludeFromGit(common, paths) {
 
 // A crash mid-append leaves a partial last line: it doesn't count as written, and the next record
 // starts on a new line instead of gluing onto it.
-export function appendOnce(file, record) {
+export function appendOnce(file: string, record: { runId?: unknown }): boolean {
 	mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
 	const text = existsSync(file) ? readFileSync(file, "utf8") : "";
 	const complete = text.slice(0, text.lastIndexOf("\n") + 1);

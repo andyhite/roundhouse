@@ -31,70 +31,107 @@ import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdi
 import { join } from "node:path";
 import { planFile } from "../publish/plan.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
-import { waitsOnYou } from "../issues/status.ts";
+import { isObject } from "../config/load.ts";
+import { issuesOf, waitsOnYou } from "../issues/status.ts";
 import { skipReason } from "./admission.ts";
 import { logRecords, tally } from "./budget.ts";
+import type { Tally } from "./budget.ts";
 import { picks } from "./next.ts";
+import type { RunRecord } from "./records.ts";
+import { hasCode, messageOf } from "./types.ts";
+import type { KataIssue, ShowIssue } from "./types.ts";
+import type { LabelEntry } from "../issues/status.ts";
+
+// A Run's frozen publication plan (src/publish/plan.ts), as far as the loop reads it.
+export interface ScopePlan { root?: unknown; branch?: string; base?: string | null; epicBase?: string; integration?: string; publish?: string }
+// A Run, as saved in scopes/<issue>.json. Its `kind` is "issue" or "epic"; `starting` marks an epic Run, or a boost batch's
+// issue Run, still being started (batch: the batch's id; kept: the start keeps the issue's plan).
+export interface Scope {
+	id: string; kind: string; issue: string;
+	models: { generator: string | null; evaluator: string | null } | null;
+	plan: ScopePlan;
+	workers?: number | null; batch?: boolean; starting?: { pid: number; batch?: string; kept?: boolean }; at: string;
+}
+// An active Run as readScopes gives it: the saved Run with its latest control state (and an epic Run's members).
+export interface ActiveScope extends Scope { revision: number; paused: boolean; stopping: boolean; members?: string[] }
+// An epic Run's reservation of one issue under its parent (scopes/<member>.json).
+export interface MemberScope { id: string; kind: "member"; issue: string; of: string }
+export interface ScopeOutcome { status: string; reason?: string | null; why?: string }
+export interface ControlRecord { revision: number; paused?: boolean; workers?: number | null; stopping?: boolean; at?: string }
+export type ControlAction = "pause" | "resume" | "workers" | "stop";
+// Read directly: refused is set (and nothing else) when the control didn't apply; else scope and control, and unchanged when it already was so.
+export type ControlResult = { refused: string; scope?: undefined; control?: undefined; unchanged?: undefined } | { refused?: undefined; scope: ActiveScope; control: ControlRecord; unchanged?: boolean };
+export interface Publication { state: "per issue" | "published" | "not published"; target: string | null }
+// An ended Run's history (scopes/ended/<id>.json).
+export interface EndedScope extends Scope { ended: string; outcome: ScopeOutcome | null; spend: Tally; publication: Publication }
+export interface ScopesRead { scopes: ActiveScope[]; starting: Scope[]; members: MemberScope[]; unreadable: string[] }
+
+const isScope = (v: unknown, issue: string): v is Scope => isObject(v) && typeof v.id === "string" && Boolean(v.id) && v.issue === issue && isObject(v.models) && isObject(v.plan);
+const isMember = (v: unknown, issue: string): v is MemberScope => isObject(v) && v.kind === "member" && typeof v.id === "string" && Boolean(v.id) && v.issue === issue && typeof v.of === "string" && validIssue(v.of);
 
 const ID = /^[a-z0-9]+$/; // a kata short id: it names a file and a worktree
-export const validIssue = (id) => ID.test(id ?? "");
-const dirOf = (statusDir) => join(statusDir, "scopes");
-export const scopeFile = (statusDir, issue) => join(dirOf(statusDir), `${issue}.json`);
-const labelled = (c, l) => (c.labels ?? []).some((x) => (x?.label ?? x) === l);
+export const validIssue = (id: string | null | undefined): boolean => ID.test(id ?? "");
+const dirOf = (statusDir: string) => join(statusDir, "scopes");
+export const scopeFile = (statusDir: string, issue: string): string => join(dirOf(statusDir), `${issue}.json`);
+const labelled = (c: { labels?: LabelEntry[] }, l: string) => (c.labels ?? []).some((x) => (typeof x === "string" ? x : x.label) === l);
 
 // The active Runs, by issue, and their members: { scopes (an epic Run's with members, its member ids; each with its control
 // state: revision, paused, stopping, and an epic Run's workers as last set), starting (the epic Runs still being started,
 // never admitted), members, unreadable (paths) }.
-export function readScopes(statusDir) {
-	const scopes = [], starting = [], members = [], unreadable = [];
-	let names = [];
+export function readScopes(statusDir: string): ScopesRead {
+	const saved: Scope[] = [], starting: Scope[] = [], members: MemberScope[] = [], unreadable: string[] = [];
+	let names: string[] = [];
 	try { names = readdirSync(dirOf(statusDir)); } catch {}
 	const committed = new Set(names.filter((n) => n.endsWith(".batch")).map((n) => n.slice(0, -6)));
 	for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
 		const s = readJsonSafe(join(dirOf(statusDir), n), null), issue = n.slice(0, -5);
-		if (s?.kind === "member" && s.id && s.issue === issue && validIssue(s.of)) members.push(s);
-		else if (s?.id && s.issue === issue && s.models && s.plan) {
-			if (committed.has(s.starting?.batch)) { const { starting: _, ...active } = s; scopes.push(active); }
-			else (s.starting ? starting : scopes).push(s);
+		if (isMember(s, issue)) members.push(s);
+		else if (isScope(s, issue)) {
+			if (s.starting?.batch && committed.has(s.starting.batch)) { const { starting: _, ...active } = s; saved.push(active); }
+			else (s.starting ? starting : saved).push(s);
 		} else unreadable.push(join(dirOf(statusDir), n));
 	}
-	for (const s of scopes) {
+	const scopes = saved.map((s) => {
 		const c = controlOf(statusDir, s.id, names);
-		Object.assign(s, { revision: c.revision, paused: Boolean(c.paused), stopping: Boolean(c.stopping) }, s.kind === "epic" && c.workers ? { workers: c.workers } : {});
-		if (s.kind === "epic") s.members = members.filter((m) => m.id === s.id).map((m) => m.issue);
-	}
+		const active: ActiveScope = Object.assign(s, { revision: c.revision, paused: Boolean(c.paused), stopping: Boolean(c.stopping) }, s.kind === "epic" && c.workers ? { workers: c.workers } : {});
+		if (s.kind === "epic") active.members = members.filter((m) => m.id === s.id).map((m) => m.issue);
+		return active;
+	});
 	return { scopes, starting, members, unreadable };
 }
 
 // A Run's latest control ({ revision: 0 } before any): names, the scopes folder's listing when the caller has it.
-const controlPrefix = (id) => `${id}.control.`;
-function controlOf(statusDir, id, names = null) {
+const controlPrefix = (id: string) => `${id}.control.`;
+function controlOf(statusDir: string, id: string, names: string[] | null = null): ControlRecord {
 	try { names ??= readdirSync(dirOf(statusDir)); } catch { names = []; }
 	const top = Math.max(0, ...names.filter((n) => n.startsWith(controlPrefix(id))).map((n) => Number(n.slice(controlPrefix(id).length))).filter(Number.isSafeInteger));
-	return top ? readJsonSafe(join(dirOf(statusDir), `${controlPrefix(id)}${top}`), null) ?? { revision: top } : { revision: 0 };
+	if (!top) return { revision: 0 };
+	const c = readJsonSafe(join(dirOf(statusDir), `${controlPrefix(id)}${top}`), null);
+	return isObject(c) ? { revision: typeof c.revision === "number" ? c.revision : top, paused: Boolean(c.paused), stopping: Boolean(c.stopping), workers: typeof c.workers === "number" ? c.workers : null } : { revision: top };
 }
-const endedFile = (statusDir, id) => join(dirOf(statusDir), "ended", `${id}.json`);
+const endedFile = (statusDir: string, id: string) => join(dirOf(statusDir), "ended", `${id}.json`);
 
 // Applies a control to the active Run id: action "pause", "resume", "workers" (with workers: an epic Run's, 1 or more) or
 // "stop". revision: the Run's revision the control was decided on (null: any). Returns { scope, control, unchanged? } (the
 // Run as it is now; unchanged: it already was so, nothing written) or { refused } (why, as the command says it).
-export function controlScope(statusDir, id, action, { revision = null, workers = null, now = Date.now() } = {}) {
+export function controlScope(statusDir: string, id: string, action: ControlAction, { revision = null, workers = null, now = Date.now() }: { revision?: number | null; workers?: number | null; now?: number } = {}): ControlResult {
 	const r = readScopes(statusDir), scope = r.scopes.find((s) => s.id === id);
 	if (!scope) {
 		if (r.starting.some((s) => s.id === id)) return { refused: `Run ${id} is still starting: control it once it has started` };
 		const ended = validIssue(id) ? readJsonSafe(endedFile(statusDir, id), null) : null;
-		return { refused: ended ? `Run ${id} of ${ended.issue} has ended (${ended.outcome?.status ?? "ended"}): nothing to control` : `No active Run ${id}` };
+		const outcome = isObject(ended) && isObject(ended.outcome) ? ended.outcome.status : undefined;
+		return { refused: isObject(ended) ? `Run ${id} of ${String(ended.issue)} has ended (${typeof outcome === "string" ? outcome : "ended"}): nothing to control` : `No active Run ${id}` };
 	}
 	if (revision !== null && revision !== scope.revision) return { refused: `Run ${id} changed since revision ${revision} (it is at ${scope.revision}): read it again` };
 	if (scope.stopping) return { refused: `Run ${id} is stopping: it ends once its sessions are finalized` };
 	if (action === "workers" && scope.kind !== "epic") return { refused: `Run ${id} runs one issue, one session at a time: only an epic Run takes --workers` };
-	const next = { paused: scope.paused, workers: scope.kind === "epic" ? scope.workers : null, stopping: false };
+	const next: { paused: boolean; workers: number | null | undefined; stopping: boolean } = { paused: scope.paused, workers: scope.kind === "epic" ? scope.workers : null, stopping: false };
 	if (action === "pause") next.paused = true;
 	else if (action === "resume") next.paused = false;
 	else if (action === "workers") next.workers = workers;
 	else next.stopping = true;
 	if (next.paused === scope.paused && next.workers === (scope.kind === "epic" ? scope.workers : null) && !next.stopping) return { scope, control: { revision: scope.revision }, unchanged: true };
-	const control = { revision: scope.revision + 1, ...next, at: new Date(now).toISOString() };
+	const control: ControlRecord & { revision: number } = { revision: scope.revision + 1, ...next, at: new Date(now).toISOString() };
 	if (!linkNew(statusDir, join(dirOf(statusDir), `${controlPrefix(id)}${control.revision}`), control)) return { refused: `Run ${id} changed meanwhile (another control took revision ${control.revision}): read it again` };
 	// the Run may have ended between the read and the write: its control then holds nothing
 	if (scopeOf(statusDir, scope.issue) !== id) return { refused: `Run ${id} ended meanwhile: nothing to control` };
@@ -103,10 +140,14 @@ export function controlScope(statusDir, id, action, { revision = null, workers =
 
 // The id of the active Run issue is in (its own, or the epic Run it is a member of), or null; read on every claim, so a
 // claim and a Run never both take one issue.
-export const scopeOf = (statusDir, issue) => (validIssue(issue) ? readJsonSafe(scopeFile(statusDir, issue), null)?.id ?? null : null);
+export const scopeOf = (statusDir: string, issue: string): string | null => {
+	if (!validIssue(issue)) return null;
+	const s = readJsonSafe(scopeFile(statusDir, issue), null);
+	return isObject(s) && typeof s.id === "string" ? s.id : null;
+};
 // Makes path hold text, or leaves the text another writer put there first: returns what the file holds (null: it was
 // removed meanwhile).
-function linkOnce(path, text) {
+function linkOnce(path: string, text: string): string | null {
 	const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
 	const fd = openSync(tmp, "w");
 	try {
@@ -114,20 +155,20 @@ function linkOnce(path, text) {
 		linkSync(tmp, path);
 		return text;
 	} catch (e) {
-		if (e.code === "EEXIST") { try { return readFileSync(path, "utf8"); } catch { return null; } }
+		if (hasCode(e, "EEXIST")) { try { return readFileSync(path, "utf8"); } catch { return null; } }
 		throw e;
 	} finally { rmSync(tmp, { force: true }); }
 }
-const decidedFile = (statusDir, scope) => join(dirOf(statusDir), `${scope.id}.decided`);
+const decidedFile = (statusDir: string, scope: Pick<Scope, "id">) => join(dirOf(statusDir), `${scope.id}.decided`);
 
 // What holds issue, as a refusal says it: "a Run of g1 is already active", "g1 is in Run <id> of e1".
-export function heldBy(statusDir, issue) {
+export function heldBy(statusDir: string, issue: string): string {
 	const s = readJsonSafe(scopeFile(statusDir, issue), null);
-	return s?.kind === "member" ? `${issue} is in Run ${s.id} of ${s.of}` : `a Run of ${issue} is already active`;
+	return isObject(s) && s.kind === "member" ? `${issue} is in Run ${String(s.id)} of ${String(s.of)}` : `a Run of ${issue} is already active`;
 }
 
 // Writes data as file's whole content, or returns false when the name is taken: written aside, then linked to its name.
-function linkNew(statusDir, file, data) {
+function linkNew(statusDir: string, file: string, data: object): boolean {
 	mkdirSync(dirOf(statusDir), { recursive: true, mode: 0o700 });
 	const text = JSON.stringify(data);
 	return linkOnce(file, text) === text;
@@ -135,56 +176,57 @@ function linkNew(statusDir, file, data) {
 
 // Saves a new Run for issue, or returns null when the issue already is in one. An epic Run is saved starting (pid's), and
 // so is a batch's issue Run (stage: the batch's id, from batchId) until commitBatch.
-export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1, batch = false, stage = null }, now = Date.now(), pid = process.pid) {
-	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true, ...(stage ? { starting: { pid, batch: stage } } : {}) } : {}), at: new Date(now).toISOString() };
+export function createScope(statusDir: string, { kind = "issue", issue, models, plan, workers = 1, batch = false, stage = null }: { kind?: string; issue: string; models: Scope["models"]; plan: ScopePlan; workers?: number | null; batch?: boolean; stage?: string | null }, now = Date.now(), pid = process.pid): Scope | null {
+	const scope: Scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true, ...(stage ? { starting: { pid, batch: stage } } : {}) } : {}), at: new Date(now).toISOString() };
 	return linkNew(statusDir, scopeFile(statusDir, issue), scope) ? scope : null;
 }
 
 // Makes a started epic Run active, for the loop to admit: only its starting process calls it, once all is reserved.
-export function activateScope(statusDir, scope) {
+export function activateScope(statusDir: string, scope: Scope): Omit<Scope, "starting"> {
 	const { starting, ...active } = scope;
 	atomicWrite(scopeFile(statusDir, scope.issue), JSON.stringify(active));
 	return active;
 }
 
 // A batch's lane, still private, saved again by its starting process (its kept mark, its frozen plan): the new scope.
-export function restageScope(statusDir, scope) {
+export function restageScope(statusDir: string, scope: Scope): Scope {
 	atomicWrite(scopeFile(statusDir, scope.issue), JSON.stringify(scope));
 	return scope;
 }
 
 // A batch: its id, then every issue Run of it made active at once by its starting process (a single link(2)).
-export const batchId = () => randomBytes(8).toString("hex");
-const batchFile = (statusDir, id) => join(dirOf(statusDir), `${id}.batch`);
-export const commitBatch = (statusDir, id, now = Date.now()) => linkNew(statusDir, batchFile(statusDir, id), { at: new Date(now).toISOString() });
+export const batchId = (): string => randomBytes(8).toString("hex");
+const batchFile = (statusDir: string, id: string) => join(dirOf(statusDir), `${id}.batch`);
+export const commitBatch = (statusDir: string, id: string, now = Date.now()): boolean => linkNew(statusDir, batchFile(statusDir, id), { at: new Date(now).toISOString() });
 // Removes each batch file no Run names any more (its lanes all ended); the loop calls it each round. A batch file is made
 // only after its lanes, so one that names none is done with.
-export function sweepBatches(statusDir) {
-	let names = [];
+export function sweepBatches(statusDir: string): void {
+	let names: string[] = [];
 	try { names = readdirSync(dirOf(statusDir)); } catch {}
 	const done = names.filter((n) => n.endsWith(".batch"));
 	if (!done.length) return;
-	const used = new Set(names.filter((n) => n.endsWith(".json")).map((n) => readJsonSafe(join(dirOf(statusDir), n), null)?.starting?.batch));
+	const used = new Set(names.filter((n) => n.endsWith(".json")).map((n) => { const s = readJsonSafe(join(dirOf(statusDir), n), null); return isObject(s) && isObject(s.starting) ? s.starting.batch : undefined; }));
 	for (const n of done) if (!used.has(n.slice(0, -6))) rmSync(join(dirOf(statusDir), n), { force: true });
 }
 
 // Reserves issue for epic Run scope: null once it is the Run's, else what holds it (its scope or member file; {} if unreadable).
-export function reserveMember(statusDir, scope, issue) {
+export function reserveMember(statusDir: string, scope: Pick<Scope, "id" | "issue">, issue: string): Record<string, unknown> | null {
 	if (linkNew(statusDir, scopeFile(statusDir, issue), { id: scope.id, kind: "member", issue, of: scope.issue })) return null;
 	const s = readJsonSafe(scopeFile(statusDir, issue), null);
-	return s?.id === scope.id ? null : s ?? {};
+	if (isObject(s) && s.id === scope.id) return null;
+	return isObject(s) ? s : {};
 }
 
 // Gives back an epic Run's member: only while the file is still that Run's.
-export function releaseMember(statusDir, scope, issue) {
+export function releaseMember(statusDir: string, scope: Pick<Scope, "id">, issue: string): void {
 	if (scopeOf(statusDir, issue) === scope.id) rmSync(scopeFile(statusDir, issue), { force: true });
 }
-const releaseMembers = (statusDir, scope) => { for (const m of readScopes(statusDir).members) if (m.id === scope.id) releaseMember(statusDir, scope, m.issue); };
+const releaseMembers = (statusDir: string, scope: Pick<Scope, "id">) => { for (const m of readScopes(statusDir).members) if (m.id === scope.id) releaseMember(statusDir, scope, m.issue); };
 
 // The loop claims under scope (src/loop/runs.ts reserve, its record already saved; for an epic Run's member, scope.issue is
 // the member): true when the Run is the loop's, false when its start was withdrawn. The scope is read after the decision,
 // so a withdrawal that removed the file (and its decision) before this made a new one still refuses the claim.
-export function takeScope(statusDir, scope) {
+export function takeScope(statusDir: string, scope: Pick<Scope, "id" | "issue">): boolean {
 	const path = decidedFile(statusDir, scope);
 	if (linkOnce(path, "taken") !== "taken") return false;
 	if (scopeOf(statusDir, scope.issue) === scope.id) return true;
@@ -194,14 +236,14 @@ export function takeScope(statusDir, scope) {
 
 // Removes a Run whose start was refused after it was saved, members first, unless the loop already took it: true when it
 // was removed, false when the loop holds it (the Run started after all).
-export function dropScope(statusDir, scope) {
+export function dropScope(statusDir: string, scope: Pick<Scope, "id" | "issue" | "starting">): boolean {
 	const path = decidedFile(statusDir, scope);
 	if (linkOnce(path, "withdrawn") !== "withdrawn") return false;
 	withdraw(statusDir, scope);
 	return true;
 }
 // A batch lane's start that kept its issue's plan takes it back too: nothing of a withdrawn batch stays frozen.
-const withdraw = (statusDir, scope) => {
+const withdraw = (statusDir: string, scope: Pick<Scope, "id" | "issue" | "starting">) => {
 	releaseMembers(statusDir, scope);
 	if (scopeOf(statusDir, scope.issue) === scope.id) {
 		if (scope.starting?.kept) rmSync(planFile(statusDir, scope.issue), { force: true });
@@ -215,18 +257,18 @@ const withdraw = (statusDir, scope) => {
 // publishes nothing of its own: each issue by its own plan), target }), then its members, its control and its active file.
 // Returns true once it wrote that record; ending one already ended (or ended part-way: the record is there) writes nothing
 // again and only finishes the removal.
-export function endScope(statusDir, scope, outcome, now = Date.now()) {
+export function endScope(statusDir: string, scope: Scope, outcome: ScopeOutcome | null, now = Date.now()): boolean {
 	if (scopeOf(statusDir, scope.issue) !== scope.id) return false;
 	const fresh = !existsSync(endedFile(statusDir, scope.id));
 	if (fresh) {
 		mkdirSync(join(dirOf(statusDir), "ended"), { recursive: true, mode: 0o700 });
 		const spend = tally(logRecords(join(statusDir, "log.jsonl")).filter((r) => r.scope === scope.id));
-		const done = outcome.status === "closed" && outcome.reason === "done";
-		const publication = { state: scope.kind === "epic" && !scope.plan.root ? "per issue" : done ? "published" : "not published", target: scope.plan.root ? `${scope.plan.branch} into main` : scope.plan.base ?? null };
+		const done = outcome?.status === "closed" && outcome.reason === "done";
+		const publication: Publication = { state: scope.kind === "epic" && !scope.plan.root ? "per issue" : done ? "published" : "not published", target: scope.plan.root ? `${scope.plan.branch} into main` : scope.plan.base ?? null };
 		atomicWrite(endedFile(statusDir, scope.id), JSON.stringify({ ...scope, ended: new Date(now).toISOString(), outcome, spend, publication }));
 	}
 	releaseMembers(statusDir, scope);
-	let names = [];
+	let names: string[] = [];
 	try { names = readdirSync(dirOf(statusDir)); } catch {}
 	for (const n of names.filter((n) => n.startsWith(controlPrefix(scope.id)))) rmSync(join(dirOf(statusDir), n), { force: true });
 	rmSync(scopeFile(statusDir, scope.issue), { force: true });
@@ -235,16 +277,16 @@ export function endScope(statusDir, scope, outcome, now = Date.now()) {
 }
 
 // What a stopped Run ends with: nothing more of it runs and its finished work stays; an epic root's branch is not published.
-export const stoppedOutcome = (scope) => ({ status: "stopped", reason: `stopped by you: nothing more of it runs and finished work stays${scope.kind === "epic" && scope.plan.root ? `; ${scope.plan.branch} keeps what was integrated, unpublished` : ""}` });
+export const stoppedOutcome = (scope: Scope): ScopeOutcome => ({ status: "stopped", reason: `stopped by you: nothing more of it runs and finished work stays${scope.kind === "epic" && scope.plan.root ? `; ${scope.plan.branch} keeps what was integrated, unpublished` : ""}` });
 
 // A Run a cut-off writer left part-way: a withdrawal decided (its .decided says withdrawn) but its files still there, or
 // an end whose history is written but whose active file is still there. Finished here, once and quietly, as the writer
 // would have: only files still naming this Run go, so a newer Run of the same issue keeps its own. Returns what it
 // finished ("withdrawn", "ended") or null for a Run that is whole.
-export function settleScope(statusDir, scope) {
+export function settleScope(statusDir: string, scope: Scope): "ended" | "withdrawn" | null {
 	if (scopeOf(statusDir, scope.issue) !== scope.id) return null;
 	if (existsSync(endedFile(statusDir, scope.id))) { endScope(statusDir, scope, null); return "ended"; }
-	let decided = null;
+	let decided: string | null = null;
 	try { decided = readFileSync(decidedFile(statusDir, scope), "utf8"); } catch {}
 	if (decided !== "withdrawn") return null;
 	withdraw(statusDir, scope);
@@ -252,67 +294,68 @@ export function settleScope(statusDir, scope) {
 }
 
 // The ended Runs, newest first (at most limit): their history as endScope wrote it.
-export function endedScopes(statusDir, limit = 20) {
-	let names = [];
+const isEnded = (v: unknown): v is EndedScope => isObject(v) && typeof v.id === "string" && Boolean(v.id) && typeof v.ended === "string" && Boolean(v.ended);
+export function endedScopes(statusDir: string, limit = 20): EndedScope[] {
+	let names: string[] = [];
 	try { names = readdirSync(join(dirOf(statusDir), "ended")); } catch {}
-	return names.filter((n) => n.endsWith(".json")).map((n) => readJsonSafe(join(dirOf(statusDir), "ended", n), null)).filter((s) => s?.id && s.ended)
+	return names.filter((n) => n.endsWith(".json")).map((n) => readJsonSafe(join(dirOf(statusDir), "ended", n), null)).filter(isEnded)
 		.sort((a, b) => b.ended.localeCompare(a.ended)).slice(0, limit);
 }
 
 // The issues under parent id, read live: { all (id -> kata's child row, every descendant but acceptance entries), work (the
 // open ones a session builds now: not a source record, and no open issue under it; a parent of others is built only once
 // they are closed, as the issue that rounds them off) }. show(ref): `kata show <ref> --json`, parsed.
-export async function membership(show, id) {
-	const all = new Map(), waiting = new Set(), todo = [id];
-	while (todo.length) {
-		const ref = todo.shift();
+export interface Membership { all: Map<string, KataIssue>; work: string[] }
+export async function membership(show: ShowIssue, id: string): Promise<Membership> {
+	const all = new Map<string, KataIssue>(), waiting = new Set<string>(), todo = [id];
+	for (let ref = todo.shift(); ref !== undefined; ref = todo.shift()) {
 		for (const c of (await show(ref)).children ?? []) {
-			if (labelled(c, "acceptance") || c.short_id === id || all.has(c.short_id)) continue;
-			all.set(c.short_id, c);
+			const cid = c.short_id;
+			if (cid === undefined || labelled(c, "acceptance") || cid === id || all.has(cid)) continue;
+			all.set(cid, c);
 			if (c.status !== "closed") waiting.add(ref);
-			todo.push(c.short_id);
+			todo.push(cid);
 		}
 	}
-	return { all, work: [...all.values()].filter((c) => c.status !== "closed" && !waiting.has(c.short_id) && !labelled(c, "source")).map((c) => c.short_id) };
+	return { all, work: [...all].filter(([cid, c]) => c.status !== "closed" && !waiting.has(cid) && !labelled(c, "source")).map(([cid]) => cid) };
 }
 
 // Reserves every issue under scope's parent: { members } once all are the Run's, else { conflicts } (each "id (what
 // holds it)"), or { problem } when kata can't be read. A refused start gives back what it reserved with dropScope, which
 // leaves them to a loop that already claimed under the Run, so the unit is withdrawn or kept whole.
-export async function reserveAll(statusDir, scope, show) {
-	let tree;
-	try { tree = await membership(show, scope.issue); } catch (e) { return { problem: `can't read the issues under ${scope.issue}: ${e.message}` }; }
-	const conflicts = [];
+export async function reserveAll(statusDir: string, scope: Scope, show: ShowIssue): Promise<{ members: string[] } | { conflicts: string[] } | { problem: string }> {
+	let tree: Membership;
+	try { tree = await membership(show, scope.issue); } catch (e) { return { problem: `can't read the issues under ${scope.issue}: ${messageOf(e)}` }; }
+	const conflicts: string[] = [];
 	for (const id of tree.all.keys()) {
 		const h = reserveMember(statusDir, scope, id);
-		if (h) conflicts.push(`${id} (${h.kind === "member" ? `in Run ${h.id} of ${h.of}` : h.id ? `Run ${h.id} of ${h.issue}` : "an unreadable Run file"})`);
+		if (h) conflicts.push(`${id} (${h.kind === "member" ? `in Run ${String(h.id)} of ${String(h.of)}` : h.id ? `Run ${String(h.id)} of ${String(h.issue)}` : "an unreadable Run file"})`);
 	}
 	if (conflicts.length) return { conflicts };
 	return { members: [...tree.all.keys()] };
 }
 
-const issues = (v) => (Array.isArray(v) ? v : v?.issues ?? []);
-const heldByRecord = (id, records) => {
+const heldByRecord = (id: string, records: RunRecord[]) => {
 	const held = records.find((r) => r.id === id);
 	return held ? `${id} is held by a ${held.role} run of the loop (${held.state})` : null;
 };
 // Why issue id can't start a Run now, or null: open is kata list's open issues, ready kata ready's, as roundhouse next
 // reads them; records the loop's saved run records (one for id holds it). A Run takes only what the loop itself would pick.
-export function issueRefusal(id, { open, ready, records = [] }) {
+export function issueRefusal(id: string, { open, ready, records = [] }: { open: unknown; ready: unknown; records?: RunRecord[] }): string | null {
 	const held = heldByRecord(id, records);
 	if (held) return held;
 	if (picks(ready, { only: id }).length) return null;
-	const issue = issues(open).find((i) => i.short_id === id);
+	const issue = issuesOf(open).find((i) => i.short_id === id);
 	if (!issue) return `${id} isn't an open issue`;
-	return `${id} can't run now: ${skipReason(issue, { open: issues(open), ready: new Set(issues(ready).map((i) => i.short_id)), gate: null, limit: () => null, paused: false, slots: 0, inUse: 0 })}`;
+	return `${id} can't run now: ${skipReason(issue, { open: issuesOf(open), ready: new Set(issuesOf(ready).map((i) => i.short_id)), gate: null, limit: () => null, paused: false, slots: 0, inUse: 0 })}`;
 }
 
 // Why parent id can't start an epic Run now, or null: open and records as issueRefusal's. The parent itself is never built,
 // so its readiness doesn't matter (its issues wait for their own blockers); a claimed, held or waiting parent is refused.
-export function epicRefusal(id, { open, records = [] }) {
+export function epicRefusal(id: string, { open, records = [] }: { open: unknown; records?: RunRecord[] }): string | null {
 	const held = heldByRecord(id, records);
 	if (held) return held;
-	const issue = issues(open).find((i) => i.short_id === id);
+	const issue = issuesOf(open).find((i) => i.short_id === id);
 	if (!issue) return `${id} isn't an open issue`;
 	if (issue.owner) return `${id} can't run now: owned by ${issue.owner}`;
 	if (labelled(issue, "acceptance")) return `${id} is an acceptance criterion: its parent's evaluator checks it`;

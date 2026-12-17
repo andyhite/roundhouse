@@ -2,25 +2,25 @@
 
 
 // A managed session's ROUNDHOUSE_SESSION is <issue>-<run uuid>.
-export const sessionIssue = (session) => session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") || null;
+export const sessionIssue = (session: string | null | undefined) => session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") || null;
 
 // The run uuid in a managed session's ROUNDHOUSE_SESSION (the run record's runId), or null. It names a file, so only a uuid passes.
-export const sessionRunId = (session) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(session ?? "")?.[1] ?? null;
+export const sessionRunId = (session: string | null | undefined) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(session ?? "")?.[1] ?? null;
 
 // The simple commands of a shell line, each its words with quotes removed, redirections and leading NAME=value
 // assignments and wrappers (env, command, exec, nohup, time) dropped. Quoted text never splits or starts a command,
 // so a commit message or comment naming one isn't one.
 // ponytail: text inside sh -c '…', eval or "$(…)" isn't parsed; a guard against forgetting, not evasion. A heredoc's body is skipped, up to its delimiter line.
-export function shellCommands(line) {
-	const cmds = [];
-	let words = [], word = null, q = null, target = false; // target: the next word is a redirection's file or fd
-	const heredocs = []; // {delim, strip}: bodies that start after the current line
+export function shellCommands(line: string): string[][] {
+	const cmds: string[][] = [];
+	let words: string[] = [], word: string | null = null, q: string | null = null, target = false; // target: the next word is a redirection's file or fd
+	const heredocs: { delim: string; strip: boolean }[] = []; // bodies that start after the current line
 	const endWord = () => { if (word !== null && !target) words.push(word); else if (word !== null) target = false; word = null; };
 	const endCmd = () => { endWord(); target = false; if (words.length) cmds.push(words); words = []; };
 	for (let i = 0; i < line.length; i++) {
 		const c = line[i];
-		if (q === "'") { if (c === "'") q = null; else word += c; continue; }
-		if (q === '"') { if (c === '"') q = null; else word += c === "\\" && /["\\$`]/.test(line[i + 1]) ? line[++i] : c; continue; }
+		if (q === "'") { if (c === "'") q = null; else word = (word ?? "") + c; continue; }
+		if (q === '"') { if (c === '"') q = null; else word = (word ?? "") + (c === "\\" && /["\\$`]/.test(line[i + 1]) ? line[++i] : c); continue; }
 		if (c === "\\") { if (line[i + 1] !== "\n") word = (word ?? "") + (line[i + 1] ?? ""); i++; continue; }
 		if (c === "'" || c === '"') { q = c; word ??= ""; continue; }
 		if (c === "#" && word === null) { while (i + 1 < line.length && line[i + 1] !== "\n") i++; continue; }
@@ -29,7 +29,7 @@ export function shellCommands(line) {
 			let j = i + 2, strip = false, delim = "";
 			if (line[j] === "-") { strip = true; j++; }
 			while (line[j] === " " || line[j] === "\t") j++;
-			for (let dq = null; j < line.length && (dq || !/[\s;&|()<>]/.test(line[j])); j++) {
+			for (let dq: string | null = null; j < line.length && (dq || !/[\s;&|()<>]/.test(line[j])); j++) {
 				const d = line[j];
 				if (dq) { if (d === dq) dq = null; else delim += d; } else if (d === "'" || d === '"') dq = d; else if (d === "\\") delim += line[++j] ?? ""; else delim += d;
 			}
@@ -67,7 +67,7 @@ export function shellCommands(line) {
 // .roundhouse.json commands: each is refused only as typed (its own simple commands, in order, word for word, wherever
 // they appear), so the same command with test files appended still runs. The precheck only for a generator: it runs
 // through `roundhouse verify --pre`, its own line; an evaluator may run it among the tests it exercises.
-export function bashRefusal(command, { role, check, precheck, id }) {
+export function bashRefusal(command: string, { role, check, precheck, id }: { role?: string | null; check?: unknown; precheck?: unknown; id?: string | null }): string | null {
 	const cmds = shellCommands(command);
 	for (const words of cmds) {
 		// `bun bin/roundhouse …` runs roundhouse too: the interpreter is a wrapper here.
@@ -79,8 +79,8 @@ export function bashRefusal(command, { role, check, precheck, id }) {
 		if (sub === "config" && (rest[0] === "set" || rest[0] === "unset")) return "roundhouse: a session never runs `roundhouse config set` or `unset`: the settings are the human's. It did not run. Propose a change to .roundhouse.json with the handoff tool's `proposal` instead.";
 		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
 	}
-	const same = (a, b) => a.length === b.length && a.every((w, k) => w === b[k]);
-	const typed = (line) => {
+	const same = (a: string[], b: string[]) => a.length === b.length && a.every((w, k) => w === b[k]);
+	const typed = (line: unknown) => {
 		const own = typeof line === "string" ? shellCommands(line) : [];
 		return own.length > 0 && cmds.some((_, i) => own.every((w, j) => cmds[i + j] && same(cmds[i + j], w)));
 	};

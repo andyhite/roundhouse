@@ -15,38 +15,57 @@
 // pid (names the temp files), signals (process: where SIGINT, SIGTERM and SIGHUP arrive), stdout(text), stderr(text).
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { RunCommand } from "../runtime/command.ts";
 import { runCommand } from "../runtime/command.ts";
+import { isRecord } from "../runtime/files.ts";
 import { PUSH_RETRY } from "./published.ts";
-import { clean, pushCommand, runPush } from "./merge.ts";
+import { clean, pushCommand, runPush, type PushOutcome, type PushProc, type PushStart } from "./merge.ts";
+import type { Clock } from "./verify.ts";
 
 const usage = "usage: roundhouse push";
-const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, signals = process, stdout = console.log, stderr = console.error }) {
-	const end = (code, text, out = code === 0 ? stdout : stderr) => { if (text) out(text); return code; };
+// A failed or pending publication record, as written (the rest of its fields are kept as they are).
+interface Owed { sha: string; remote?: unknown; [key: string]: unknown }
+// main's dependencies, as the header lists them; each defaults to the real effect.
+export interface PushDeps {
+	argv: string[];
+	cwd?: string;
+	env?: NodeJS.ProcessEnv;
+	run?: RunCommand;
+	push?: PushStart;
+	clock?: Clock;
+	pid?: number;
+	signals?: { on(signal: NodeJS.Signals, fn: () => void): unknown; off(signal: NodeJS.Signals, fn: () => void): unknown };
+	stdout?: (text: string) => void;
+	stderr?: (text: string) => void;
+}
+
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, push = pushCommand, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, signals = process, stdout = console.log, stderr = console.error }: PushDeps): Promise<number> {
+	const end = (code: number, text?: string, out = code === 0 ? stdout : stderr) => { if (text) out(text); return code; };
 	if (argv[1] === "-h" || argv[1] === "--help") return end(0, usage);
 	if (argv.length > 1) return end(2, usage);
 	if (env.ROUNDHOUSE_MANAGED === "1") return end(1, "Stopping: roundhouse push is for people: a loop's session publishes through roundhouse merge; nothing pushed.");
-	const git = (...args) => run(["git", "-C", cwd, ...args], { cwd, env });
+	const git = (...args: string[]) => run(["git", "-C", cwd, ...args], { cwd, env });
 	const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
 	if (common.code) return end(common.code, common.err || "Run roundhouse inside a git repository.");
 	const root = dirname(common.out), pubs = join(common.out, "roundhouse/published");
 
 	// The failed or pending records, as written.
-	const owed = [];
-	let names = [];
+	const owed: Owed[] = [];
+	let names: string[] = [];
 	try { names = readdirSync(pubs).filter((n) => n.endsWith(".json")).sort(); } catch {}
 	for (const n of names) {
-		let p;
+		let p: unknown;
 		try { p = JSON.parse(readFileSync(join(pubs, n), "utf8")); } catch { continue; }
-		if ((p?.push === "failed" || p?.push === "pending") && /^[0-9a-f]+$/.test(p.sha)) owed.push(p);
+		if (isRecord(p) && (p.push === "failed" || p.push === "pending") && typeof p.sha === "string" && /^[0-9a-f]+$/.test(p.sha)) owed.push({ ...p, sha: p.sha });
 	}
 	if (!owed.length) return end(0, "Nothing to push");
 
 	const config = await git("show", "refs/heads/main:.roundhouse.json");
-	let policy;
+	let policy: unknown;
 	try { policy = JSON.parse(config.out); } catch {}
-	if (config.code || policy === null || typeof policy !== "object") return end(1, "Stopping: can't read main's .roundhouse.json; nothing pushed.");
+	if (config.code || !isRecord(policy)) return end(1, "Stopping: can't read main's .roundhouse.json; nothing pushed.");
 	if (policy.push === false) return end(0, 'Pushing is disabled: .roundhouse.json says "push": false. Nothing pushed.');
 	const seconds = env.ROUNDHOUSE_PUSH_TIMEOUT || "120";
 	if (!/^\d+$/.test(seconds) || seconds === "0") return end(1, `Stopping: ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '${seconds}'.`);
@@ -56,10 +75,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const named = await git("config", "branch.main.remote");
 	const remote = named.code ? "origin" : named.out, rname = clean(remote);
 
-	let current = null, signalled = false;
+	let current: PushProc | null = null, signalled = false;
 	const stop = () => { signalled = true; current?.kill("SIGTERM"); };
 	for (const s of SIGNALS) signals.on(s, stop);
-	let sent;
+	let sent: PushOutcome;
 	try {
 		sent = await runPush(push, ["git", "-C", root, "push", "--quiet", remote, "main"], {
 			cwd, env, file: join(pubs, `${tip.out}.push.${pid}`), seconds: Number(seconds),

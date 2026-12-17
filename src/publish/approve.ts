@@ -24,11 +24,13 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { runCommand } from "../runtime/command.ts";
+import { runCommand, type CommandOptions, type RunCommand } from "../runtime/command.ts";
+import { messageOf } from "../issues/failure.ts";
 import { normalizeShow } from "../issues/status.ts";
+import type { Must } from "../loop/types.ts";
 import { kataProject } from "../projects/setup.ts";
 import { GUARDED, guardedPath, proposalsDir } from "./guarded.ts";
-import { readJson } from "../runtime/files.ts";
+import { isRecord, readJson } from "../runtime/files.ts";
 import { patchDigest } from "./patch.ts";
 
 const usage = "usage: roundhouse approve <id> [--now] [--patch <sha256>] | roundhouse approve <id> --reject -m <why> [--patch <sha256>] | roundhouse approve <id> --show";
@@ -36,8 +38,8 @@ const FAILED = Symbol("failed");
 
 // The hunk of patch that git reported failing ("patch failed: <file>:<line>", line being the hunk's old start), as its
 // @@ header, or null.
-export function failedHunk(patch, file, line) {
-	let cur = null, header = false;
+export function failedHunk(patch: string, file: string, line: number): string | null {
+	let cur: string | null = null, header = false;
 	for (const l of patch.split("\n")) {
 		if (l.startsWith("diff --git ")) { cur = null; header = true; continue; }
 		if (header && l.startsWith("--- ") && !l.endsWith("/dev/null")) cur = l.slice(4);
@@ -54,14 +56,14 @@ export function failedHunk(patch, file, line) {
 
 // The paths a patch touches, from git's own reading of it: apply --numstat -z names each file's new path (a rename's
 // old one only in its "rename from" header, which a quoted name leaves quoted: not a guarded path, so refused).
-export function patchPaths(numstat, patch) {
+export function patchPaths(numstat: string, patch: string): string[] {
 	const paths = new Set(numstat.split("\0").filter(Boolean).map((e) => e.split("\t").slice(2).join("\t")).filter(Boolean));
 	for (const l of patch.split("\n")) if (l.startsWith("rename from ")) paths.add(l.slice("rename from ".length));
 	return [...paths];
 }
 
 // Where refs/heads/main is checked out, or "" (must: the caller's git runner that fails on an error).
-export async function mainWorktree(must) {
+export async function mainWorktree(must: Must): Promise<string> {
 	let path = "", mainWt = "";
 	for (const l of (await must(["git", "worktree", "list", "--porcelain"])).split("\n")) {
 		if (l.startsWith("worktree ")) path = l.slice("worktree ".length);
@@ -69,11 +71,23 @@ export async function mainWorktree(must) {
 	}
 	return mainWt;
 }
+// What commitToMain takes: git through run (the result is read) and must (fails on an error), where it runs, the folder for
+// its temporary index, how to change that index, and the commit's message and the ref move's reason.
+export interface CommitToMainDeps {
+	run: RunCommand;
+	must: Must;
+	cwd: string;
+	env: NodeJS.ProcessEnv;
+	tmp: string;
+	stage: (index: { cwd: string; env: NodeJS.ProcessEnv }, base: string) => Promise<void>;
+	message: string;
+	reason: string;
+}
 // One commit on main's tree, built in a temporary index (tmp/index) so no checkout changes but main's own, then main
 // moved to it: fast-forwarded where it is checked out (git refuses if that would overwrite local changes), elsewhere by
 // compare-and-swap on the ref. stage(index, base) changes the index ({ cwd, env } for must). roundhouse approve and
 // roundhouse config --project share it. moved: the move's result; nonzero code, main untouched.
-export async function commitToMain({ run, must, cwd, env, tmp, stage, message, reason }) {
+export async function commitToMain({ run, must, cwd, env, tmp, stage, message, reason }: CommitToMainDeps) {
 	const index = { cwd, env: { ...env, GIT_INDEX_FILE: join(tmp, "index") } };
 	const base = await must(["git", "rev-parse", "--verify", "-q", "refs/heads/main"]);
 	await must(["git", "read-tree", base], index);
@@ -86,22 +100,32 @@ export async function commitToMain({ run, must, cwd, env, tmp, stage, message, r
 		: await run(["git", "update-ref", "-m", reason, "refs/heads/main", commit, base], { cwd, env });
 	return { base, commit, moved };
 }
-export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }) {
+// main's dependencies, as the header lists them; each defaults to the real effect.
+export interface ApproveDeps {
+	argv: string[];
+	cwd?: string;
+	env?: NodeJS.ProcessEnv;
+	run?: RunCommand;
+	stdout?: (text: string) => void;
+	stderr?: (text: string) => void;
+	platform?: NodeJS.Platform;
+}
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform }: ApproveDeps): Promise<number> {
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
 	delete env.KATA_AUTHOR;
 	let code = 0;
-	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
-	const must = async (cmd, opts = {}) => {
+	const fail: (text: string, c?: number) => never = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
+	const must: Must = async (cmd, opts: CommandOptions = {}) => {
 		const r = await run(cmd, { cwd, env, ...opts });
 		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
 		return r.out;
 	};
-	const kata = async (...args) => JSON.parse(await must(["kata", ...args, "--json"]));
-	let tmp = null;
+	const kata = async (...args: string[]): Promise<unknown> => JSON.parse(await must(["kata", ...args, "--json"]));
+	let tmp: string | null = null;
 	try {
 		const [, id, ...rest] = argv;
-		let reject = false, now = false, show = false, why = null, expect = null, bad = false;
+		let reject = false, now = false, show = false, why: string | null = null, expect: string | null = null, bad = false;
 		for (let i = 0; i < rest.length; i++) {
 			const a = rest[i];
 			if (a === "--reject") reject = true;
@@ -112,42 +136,48 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			else bad = true;
 		}
 		if (!id || id.startsWith("-") || bad || (show && (reject || now || why !== null || expect !== null)) || (reject ? now || why === null : why !== null)) fail(usage, 2);
-		if (reject && !why.trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
+		if (reject && !why?.trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
 		if (processEnv.ROUNDHOUSE_MANAGED === "1") fail("roundhouse approve is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
 		// git apply reads a patch's paths from where it runs: from a subfolder it would skip the root's files and exit 0.
 		cwd = await must(["git", "rev-parse", "--show-toplevel"]);
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
 		const file = join(proposalsDir(common), `${id}.json`);
-		let p;
-		try { p = readJson(file); } catch { fail(`${file} is not readable JSON. Nothing changed.`); }
+		let stored: unknown;
+		try { stored = readJson(file); } catch { fail(`${file} is not readable JSON. Nothing changed.`); }
+		const p = isRecord(stored) ? stored : {};
+		const patch = typeof p.patch === "string" && p.patch ? p.patch : null;
+		const noProposal: () => never = () => fail(`No proposal pending for ${id}. Nothing changed.`);
 		// a proposal file with no patch text (the block lists it, Approve off) can still be rejected, to clear it
-		if (!p?.patch && !(reject && p?.id)) fail(`No proposal pending for ${id}. Nothing changed.`);
-		if (show) { stdout(p.patch.replace(/\n$/, "")); return 0; }
-		const digest = p.patch ? patchDigest(p.patch) : null;
+		if (!patch && !(reject && p.id)) noProposal();
+		if (show && patch) { stdout(patch.replace(/\n$/, "")); return 0; }
+		const digest = patch ? patchDigest(patch) : null;
 		if (expect !== null && expect !== digest) fail(`${id}'s proposal changed since the patch you reviewed (sha256 ${expect.slice(0, 12)}, now ${digest?.slice(0, 12) ?? "none"}): nothing changed and the proposal is kept. Review the new patch, then try again.`);
-		const { actor: by } = await kata("whoami");
-		const proposed = p.files ?? [];
-		const record = (r) => appendFileSync(join(common, "roundhouse", "approvals.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), id, by, files: proposed, branch: p.branch, ...r })}\n`);
+		const who = await kata("whoami");
+		const by = isRecord(who) && typeof who.actor === "string" ? who.actor : undefined;
+		const proposed = Array.isArray(p.files) ? p.files.filter((f): f is string => typeof f === "string") : [];
+		const proposedBranch = typeof p.branch === "string" ? p.branch : undefined, proposedCommit = typeof p.commit === "string" ? p.commit : undefined;
+		const record = (r: Record<string, unknown>) => appendFileSync(join(common, "roundhouse", "approvals.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), id, by, files: proposed, branch: proposedBranch, ...r })}\n`);
 
 		if (reject) {
-			const reason = why.trim();
+			const reason = (why ?? "").trim();
 			await must(["kata", "comment", id, "-m", `Rejected the proposed change to ${proposed.join(", ")}: ${reason}`]);
 			record({ decision: "rejected", reason });
 			rmSync(file, { force: true });
 			stdout(`Rejected ${id}'s proposal (${proposed.join(", ")}): commented the reason on ${id} and dropped it.`);
 			return 0;
 		}
+		if (!patch) noProposal(); // only a rejection goes on without a patch to apply
 
 		// What the patch itself touches, read before anything else: only guarded paths may be applied, and the
 		// proposal's own files field (the commit message's and summary's) is not trusted to say.
 		tmp = mkdtempSync(join(tmpdir(), "roundhouse-approve-"));
 		const patchFile = join(tmp, "proposal.patch");
-		writeFileSync(patchFile, p.patch);
-		const files = patchPaths(await must(["git", "apply", "--numstat", "-z", patchFile]), p.patch);
+		writeFileSync(patchFile, patch);
+		const files = patchPaths(await must(["git", "apply", "--numstat", "-z", patchFile]), patch);
 		const outside = files.filter((f) => !guardedPath(f, platform));
 		if (!files.length || outside.length) fail(`${id}'s proposal changes ${outside.length ? `${outside.join(", ")}, not a guarded path (${GUARDED.join(", ")})` : "no file"}: approve applies only changes to guarded files. Nothing changed and the proposal is kept: reject it (--reject -m <why>) and ask for a new one.`);
 		if (!now) {
-			const branch = p.branch, git = (...args) => run(["git", ...args], { cwd, env });
+			const branch = proposedBranch, git = (...args: string[]) => run(["git", ...args], { cwd, env });
 			const has = branch && !(await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code;
 			const landed = has
 				? !(await git("merge-base", "--is-ancestor", `refs/heads/${branch}`, "refs/heads/main")).code
@@ -158,12 +188,12 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		// The commit shape a session's commits have (omp/prompts/roundhouse-next.md): Conventional Commits, the issue in the
 		// Refs trailer, named with the kata project the main checkout is bound to.
 		const project = kataProject(dirname(common));
-		const message = `chore: apply the approved change to ${files.join(", ")}\n\nProposed in ${id}'s handoff${p.branch ? ` on ${p.branch}` : ""}${p.commit ? ` (${p.commit})` : ""}; approved by ${by}${now ? " before the branch was in main (--now)" : ""}.\n\nRefs: ${project ? `${project}#` : ""}${id}`;
+		const message = `chore: apply the approved change to ${files.join(", ")}\n\nProposed in ${id}'s handoff${proposedBranch ? ` on ${proposedBranch}` : ""}${proposedCommit ? ` (${proposedCommit})` : ""}; approved by ${by}${now ? " before the branch was in main (--now)" : ""}.\n\nRefs: ${project ? `${project}#` : ""}${id}`;
 		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: `roundhouse approve ${id}`, stage: async (index, base) => {
 			const applied = await run(["git", "apply", "--cached", patchFile], index);
 			if (applied.code) {
 				const [, f, line] = /patch failed: (.+):(\d+)/.exec(applied.err) ?? /error: (.+?): /.exec(applied.err) ?? [];
-				const hunk = f && line ? failedHunk(p.patch, f, Number(line)) : null;
+				const hunk = f && line ? failedHunk(patch, f, Number(line)) : null;
 				fail(`${id}'s proposal doesn't apply to main (${base.slice(0, 12)}): ${f ? `${f}${hunk ? `, hunk ${hunk}` : line ? `, the hunk at line ${line}` : ""}` : "see git's output"}. Main and the proposal are untouched: reject it (--reject -m <why>) and ask for a new one.\n${applied.err}`);
 			}
 		} });
@@ -173,7 +203,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${files.join(", ")}); recorded in ${join(common, "roundhouse", "approvals.jsonl")}. Not pushed: the next roundhouse merge pushes main.`);
 		return 0;
 	} catch (e) {
-		if (e !== FAILED) { stderr(e.message); return 1; }
+		if (e !== FAILED) { stderr(messageOf(e)); return 1; }
 		return code;
 	} finally {
 		if (tmp) rmSync(tmp, { recursive: true, force: true });

@@ -11,18 +11,37 @@
 import { homedir } from "node:os";
 import { BOARD } from "../config/load.ts";
 import { dojoOf } from "./dojo.ts";
+import type { DojoAgent, Interactive } from "./dojo.ts";
 import { evidenceOf, repoFacts } from "./facts.ts";
+import type { Agents, Ctx, Facts, MergeEntry, ReadFacts, Repo } from "./facts.ts";
 import { feedOf } from "./feed.ts";
+import type { FeedItem } from "./feed.ts";
 import { issuesKey, issueView, shellIssuesOf } from "./issues.ts";
+import type { IssueView, ShellIssues } from "./issues.ts";
 import { batchOf, boostOf, markRuns, runsOf } from "./runs.ts";
 import { inboxAnswer, inboxOf, needKinds, needsList, repoNeeds, shellNeedsOf } from "./needs.ts";
+import type { Inbox, ShellNeeds } from "./needs.ts";
 import { activityOf, labelsOf, overviewOf, sectionOf, shellButton, shellOf, shellSessionOf, todayOf } from "./overview.ts";
+import type { All, OverviewHead, Section, Shell } from "./overview.ts";
 import { dockOf, mergingOf, sessionsOf } from "./sessions.ts";
+import type { Pane, Sessions, Target } from "./sessions.ts";
 import { sidebarOf } from "./sidebar.ts";
+import type { Sidebar, SidebarNeed } from "./sidebar.ts";
 import { alertsOf, blockStatusOf, carlyContext, carlyLoopOf, findOf, noticesOf, statusLineOf, toastOf, waitingOf } from "./window.ts";
+import type { CarlyLoop, FindRow, Notice, StatusLine, Toast, WaitingAgent } from "./window.ts";
+
+// What towerView answers: the plugin's contract (tern/host and tern/window draw it); every field is described below.
+export interface Place { dir: string; name: string; path: string; dirs: string[] }
+export interface TowerView {
+	title: string; head: OverviewHead; all: All; sections: Section[]; targets: Record<string, Target>; ids: Record<string, true>; notices: Notice[]; toast: Toast | null; seen: Record<string, boolean>;
+	sessions: Record<string, Omit<Pane, "wait">>; waiting: WaitingAgent[]; status: StatusLine[]; blockStatus: { state: string; msg: string } | null; carly: { context: string; loops: CarlyLoop[] };
+	find: FindRow[]; places: Place[]; dojo: Record<string, DojoAgent[]>; sidebar: Sidebar; shell: Shell; shellIssues: Record<string, ShellIssues>; shellNeeds: ShellNeeds;
+}
+// What towerView keeps of each repo while it composes: its facts, its sections and what each feature built from them.
+interface Part { f: Facts; section: Section; sess: Sessions | null; fed: FeedItem[]; alerts: Notice[]; notices: Notice[] }
 
 // A Needs you row's type label in the dashboard's list, by its kind (an alert is a stuck session).
-const NEED_TYPE = { question: "Question", proposal: "Proposal", blocked: "Blocked run", alert: "Stuck session" };
+const NEED_TYPE: Record<string, string> = { question: "Question", proposal: "Proposal", blocked: "Blocked run", alert: "Stuck session" };
 // What the Tern plugin shows, from each repo's reads (src/tower/collect.ts): repos = [{ dir, name, dirs (every spelling of
 // the repo's folder and its worktrees' that a pane may report), status | null, error | null, last: { at, status } | null
 // (the last clean status that was read, kept for when this refresh's fails), worktrees (where its sessions' worktrees
@@ -54,12 +73,13 @@ const NEED_TYPE = { question: "Question", proposal: "Proposal", blocked: "Blocke
 // - sidebar: sidebarOf's. shell: shellOf's (its projects' loop, marks, ready, today and each session's activity, since,
 //   path, latest and origin, summary and activity: overview.ts documents them). shellIssues: { [issuesKey of a project's
 //   dir]: its Issues view }. shellNeeds: the Needs you inbox the Project block reads.
-export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null, home = process.env.HOME || homedir(), interactive = {}) {
+export function towerView(repos: Repo[], now = Date.now(), agents?: Agents | null, asked?: Record<string, string> | null, outage: string | null = null, seen: Record<string, boolean> | null = null,
+	home = process.env.HOME || homedir(), interactive: Interactive = {}): TowerView {
 	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
-	const targets = {}, ctx = { now, agents, asked, home, targets };
+	const targets: Record<string, Target> = {}, ctx: Ctx = { now, agents, asked, home, targets };
 	const needs = needsList(now);
 	let questions = 0;
-	const parts = repos.map((repo) => {
+	const base: Part[] = repos.map((repo) => {
 		const f = repoFacts(repo, ctx);
 		questions += repoNeeds(f, ctx, needs);
 		const sess = f.s ? sessionsOf(f, ctx) : null;
@@ -71,40 +91,42 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	// the kata project its repo is bound to (its issues' project; the repo's own folder while that isn't known) and the
 	// issue's id: two clones of one kata project share what either's loop holds, follows or checks, while the same id in
 	// another project is another issue. A claim none of them explains reads interrupted.
-	const whole = (f) => f.fresh && !f.partial;
-	const scopeOf = (f) => (f.repo.issues ?? []).find((i) => i.project)?.project ?? `dir ${f.dir}`;
-	const live = new Set(), checks = new Map(), pulls = new Map(), since = new Map();
-	for (const { f } of parts) if (whole(f)) {
-		const at = (id) => `${scopeOf(f)}\u0000${id}`;
+	const whole = (f: Facts): f is ReadFacts => Boolean(f.fresh) && !f.partial;
+	const scopeOf = (f: Facts) => (f.repo.issues ?? []).find((i) => i.project)?.project ?? `dir ${f.dir}`;
+	const live = new Set<string>(), checks = new Map<string, string>(), pulls = new Map<string, MergeEntry>(), since = new Map<string, number>();
+	for (const { f } of base) if (whole(f)) {
+		const at = (id: string) => `${scopeOf(f)}\u0000${id}`;
 		for (const r of [...f.s.active, ...f.s.pending]) live.add(at(r.id));
 		for (const r of f.s.active) { const c = f.checks.attempt(r); if (c && checks.get(at(r.id)) !== "running") checks.set(at(r.id), c); }
-		for (const r of f.s.active) if (Number.isFinite(r.start) && !(since.get(at(r.id)) <= r.start)) since.set(at(r.id), r.start);
+		for (const r of f.s.active) { const prev = since.get(at(r.id)); if (Number.isFinite(r.start) && !(prev !== undefined && prev <= r.start)) since.set(at(r.id), r.start); }
 		for (const m of mergingOf(f.s)) pulls.set(at(m.id), m);
 	}
-	for (const p of parts) {
-		const at = (id) => `${scopeOf(p.f)}\u0000${id}`;
+	const parts = base.map((p) => {
+		const at = (id: string) => `${scopeOf(p.f)}\u0000${id}`, s = p.f.s;
 		// what only the loop knows of its own project: the picks a clash holds back, and when each session it runs started
-		p.issueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
+		const view: IssueView = issueView(p.f.dir, p.f.repo.issues ?? null, p.f.repo.issuesError ?? null, evidenceOf(p.f.repo, home), p.f.repo.board ?? BOARD, now,
 			whole(p.f) ? (id) => ({ live: live.has(at(id)), check: checks.get(at(id)), pull: pulls.get(at(id)), since: since.get(at(id)) }) : null,
-			{ waits: p.f.fresh && Array.isArray(p.f.s?.waits) ? p.f.s.waits : [], started: new Map(p.f.fresh && p.f.s ? p.f.s.active.filter((r) => Number.isFinite(r.start)).map((r) => [r.id, r.start]) : []) });
-		p.issueView.runs = runsOf(p.f.s, p.f.repo.issues ?? [], whole(p.f) && Array.isArray(p.f.repo.issues));
-		markRuns(p.issueView.rows, p.issueView.runs);
+			{ waits: p.f.fresh && s && Array.isArray(s.waits) ? s.waits : [], started: new Map(p.f.fresh && s ? s.active.filter((r) => Number.isFinite(r.start)).map((r): [string, number] => [r.id, r.start]) : []) });
+		view.runs = runsOf(s, p.f.repo.issues ?? [], whole(p.f) && Array.isArray(p.f.repo.issues));
+		markRuns(view.rows, view.runs);
 		// the capacity boost on offer (both blocks draw the same one) and the temporary slots a batch runs now
-		p.issueView.boost = boostOf(p.f.s, p.issueView, whole(p.f) && Array.isArray(p.f.repo.issues));
-		p.issueView.batch = batchOf(p.f.s);
-	}
+		view.boost = boostOf(s, view, whole(p.f) && Array.isArray(p.f.repo.issues));
+		view.batch = batchOf(s);
+		return { ...p, issueView: view };
+	});
 	const facts = parts.map((p) => p.f), sections = parts.map((p) => p.section);
-	const byDir = (fn) => Object.fromEntries(parts.map((p) => [p.f.dir, fn(p)]));
-	const own = (list, dir) => list.filter((r) => r.dir === dir);
+	const byDir = <T>(fn: (p: Part) => T): Record<string, T> => Object.fromEntries(parts.map((p): [string, T] => [p.f.dir, fn(p)]));
+	const own = <R extends { dir: string }>(list: R[], dir: string) => list.filter((r) => r.dir === dir);
 	// the Sessions rows, every section's in section order
 	const rows = parts.flatMap(({ f, sess }) => (sess?.rows ?? []).map((r) => ({ ...r, dir: f.dir })));
 	// Needs you, one table per project in section order (a stable sort keeps each project's own order)
-	const place = new Map(sections.map((s, i) => [s.dir, i]));
-	const needList = needs.rows().toSorted((a, b) => place.get(a.dir) - place.get(b.dir));
-	for (const row of needList) if (targets[row.id] && ["questions", "proposals"].includes(row.item.filter)) targets[row.id].inbox = inboxAnswer(targets[row.id], row.item);
+	const place = new Map(sections.map((s, i): [string, number] => [s.dir, i]));
+	const needList = needs.rows().toSorted((a, b) => (place.get(a.dir) ?? 0) - (place.get(b.dir) ?? 0));
+	for (const row of needList) if (targets[row.id] && ["questions", "proposals"].includes(row.item.filter ?? "")) targets[row.id].inbox = inboxAnswer(targets[row.id], row.item);
 	const counted = needs.counted(), neededRows = counted.map(({ row }) => row);
 	const dock = dockOf(parts.flatMap(({ f }) => (f.s ? f.s.recent.map((r) => ({ repo: f.repo, r })) : [])), ctx);
-	const ids = Object.fromEntries([...rows, ...needList, ...dock, ...sections.map((s) => ({ id: `project ${s.dir}` })), ...parts.flatMap((p) => p.issueView.rows)].filter((r) => !r.disabled).map((r) => [r.id, true]));
+	const named: { id: string; disabled?: string }[] = [...rows, ...needList, ...dock, ...sections.map((s) => ({ id: `project ${s.dir}` })), ...parts.flatMap((p) => p.issueView.rows)];
+	const ids = Object.fromEntries(named.filter((r) => !r.disabled).map((r): [string, true] => [r.id, true]));
 	// the Feed, newest first (an entry with a bad date last): the dashboard's Activity
 	const feedAll = parts.flatMap((p) => p.fed).sort((a, b) => (b.at || 0) - (a.at || 0));
 	const needItem = new Map(needList.map((r) => [r.id, r.item]));
@@ -112,27 +134,30 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 	const label = labelsOf(sections, home);
 	const side = parts.flatMap((p) => p.sess?.side ?? []);
 	const reasons = needs.reasons();
-	const sideNeeds = needList.filter((r) => !r.disabled).map((r) => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null }));
+	const sideNeeds = needList.filter((r) => !r.disabled).map((r): SidebarNeed => ({ id: r.id, dir: r.dir, kind: r.item.kind, tone: r.item.tone, issue: r.item.issue, title: r.item.label, why: reasons.get(r.id), pane: targets[r.id]?.pane ?? null }));
 	// the feed's alerts first, as an error, then the rest
 	const notices = [...parts.flatMap((p) => p.alerts), ...parts.flatMap((p) => p.notices)], shown = toastOf(notices, sections, seen);
 	const carly = parts.filter((p) => p.f.listed).map((p) => carlyLoopOf(p.f, own(sideNeeds, p.f.dir).map((n) => ({ ...n, question: targets[n.id]?.question ?? null }))));
-	const inbox = { all: inboxOf(counted, now), ...byDir(({ f }) => inboxOf(counted.filter((n) => n.row.dir === f.dir), now)) };
-	const panes = Object.assign({}, ...parts.map((p) => p.sess?.panes ?? {}));
+	const inbox: Record<string, Inbox> = { all: inboxOf(counted, now), ...byDir(({ f }) => inboxOf(counted.filter((n) => n.row.dir === f.dir), now)) };
+	const panes: Record<string, Pane> = Object.fromEntries(parts.flatMap((p) => Object.entries(p.sess?.panes ?? {})));
 	return { title, head, all, sections, targets, ids, notices, toast: shown.toast, seen: shown.seen,
 		sessions: Object.fromEntries(Object.entries(panes).map(([pane, { wait, ...s }]) => [pane, s])), waiting: waitingOf(panes, agents, asked),
-		status: parts.map((p) => { const mine = counted.filter((n) => n.row.dir === p.f.dir); return p.f.s ? statusLineOf(p.f, { count: mine.length, kinds: needKinds(mine) }) : null; }).filter(Boolean),
+		status: parts.flatMap((p) => { const mine = counted.filter((n) => n.row.dir === p.f.dir), line = p.f.s ? statusLineOf(p.f, { count: mine.length, kinds: needKinds(mine) }) : null; return line ? [line] : []; }),
 		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly, sideNeeds.map((n) => `${label(n.dir)} ${n.issue}`)), loops: carly },
-		find: findOf(parts.map(({ f, section, issueView: v }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
+		find: findOf(parts.map(({ f, section }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
 		places: sections.filter((s) => s.listed).map((s) => ({ dir: s.dir, name: label(s.dir), path: s.path, dirs: (s.dirs ?? []).filter((d) => d !== s.dir) })),
 		dojo: dojoOf(repos, interactive, agents, new Set(Object.keys(panes))),
 		sidebar: sidebarOf({ head, totals, label, sessions: side, needs: sideNeeds,
 			projects: sections.map((s) => ({ dir: s.dir, name: label(s.dir), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls })) }),
-		shell: shellOf({ head, totals, all, needs: sideNeeds.map((n) => ({ ...n, project: label(n.dir), age: needItem.get(n.id).value, type: NEED_TYPE[n.kind] ?? "Unknown" })), activity: activityOf(feedAll, label, now),
-			projects: sections.map((s, i) => ({ dir: s.dir, dirs: (s.dirs ?? []).filter((d) => d !== s.dir), name: label(s.dir), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
-				loop: s.loop, marks: s.marks, ready: parts[i].f.repo.issues ? parts[i].issueView.rows.filter((r, n) => r.ticket === "todo" && !r.context && !r.acceptance && !r.closed && !parts[i].f.repo.issues[n].children.open).length : null, today: todayOf(parts[i].f, now),
-				listed: s.listed, setup: s.setup, sync: s.sync, main: s.card.main, meter: s.card.meter, boost: parts[i].issueView.boost,
-				waiting: s.waiting, update: s.update, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
-				sessions: own(side, s.dir).map((x) => shellSessionOf(x, parts[i].sess.live[x.id], parts[i].issueView.rows)), issues: issuesKey(s.dir) })) }),
-		shellIssues: Object.fromEntries(parts.map((p) => [issuesKey(p.f.dir), shellIssuesOf(p.issueView)])),
+		shell: shellOf({ head, totals, all, needs: sideNeeds.map((n) => ({ ...n, project: label(n.dir), age: needItem.get(n.id)?.value ?? "", type: NEED_TYPE[n.kind] ?? "Unknown" })), activity: activityOf(feedAll, label, now),
+			projects: sections.map((s, i) => {
+				const part = parts[i], issues = part.f.repo.issues;
+				return { dir: s.dir, dirs: (s.dirs ?? []).filter((d) => d !== s.dir), name: label(s.dir), path: s.path, detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, badge: s.page.badge,
+					loop: s.loop, marks: s.marks, ready: issues ? part.issueView.rows.filter((r, n) => r.ticket === "todo" && !r.context && !r.acceptance && !r.closed && !issues[n].children.open).length : null, today: todayOf(part.f, now),
+					listed: s.listed, setup: s.setup, sync: s.sync, main: s.card.main, meter: s.card.meter, boost: part.issueView.boost ?? null,
+					waiting: s.waiting, update: s.update, live: s.live, buttons: s.buttons.map((b) => shellButton(b, s.controls)),
+					sessions: own(side, s.dir).map((x) => shellSessionOf(x, part.sess?.live[x.id], part.issueView.rows)), issues: issuesKey(s.dir) };
+			}) }),
+		shellIssues: Object.fromEntries(parts.map((p): [string, ShellIssues] => [issuesKey(p.f.dir), shellIssuesOf(p.issueView)])),
 		shellNeeds: shellNeedsOf(inbox, needList, targets, label) };
 }

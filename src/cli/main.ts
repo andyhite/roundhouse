@@ -11,7 +11,8 @@ import { TOOL, toolVersion } from "../runtime/tool-root.ts";
 const cmd = process.argv[2];
 // next, status, history, checks, costs, tower, issue, waiting, reply, answer, unblock, plan, sync, task, approve, config, init, project, supervise, doctor, cleanup, evidence, push and --dry-run export main({ argv })
 // (they run in-process in the tests): their code is the exit code.
-const inProcess = { next: "../loop/next.ts", status: "../status/status.ts", history: "../status/status.ts", checks: "../status/status.ts", costs: "../status/costs.ts", tower: "../tower/tower.ts", issue: "../issues/issue.ts", waiting: "../issues/reply.ts", reply: "../issues/reply.ts", answer: "../issues/answer.ts", unblock: "../issues/unblock.ts", plan: "../issues/plan.ts", sync: "../issues/sources.ts", task: "../loop/tasks.ts", approve: "../publish/approve.ts", config: "../config/config.ts", init: "../projects/init.ts", project: "../projects/project.ts", supervise: "../projects/supervise.ts", doctor: "../projects/doctor.ts", cleanup: "../projects/cleanup.ts", evidence: "../issues/evidence-prune.ts", push: "../publish/push.ts" }[cmd];
+const modules: Record<string, string> = { next: "../loop/next.ts", status: "../status/status.ts", history: "../status/status.ts", checks: "../status/status.ts", costs: "../status/costs.ts", tower: "../tower/tower.ts", issue: "../issues/issue.ts", waiting: "../issues/reply.ts", reply: "../issues/reply.ts", answer: "../issues/answer.ts", unblock: "../issues/unblock.ts", plan: "../issues/plan.ts", sync: "../issues/sources.ts", task: "../loop/tasks.ts", approve: "../publish/approve.ts", config: "../config/config.ts", init: "../projects/init.ts", project: "../projects/project.ts", supervise: "../projects/supervise.ts", doctor: "../projects/doctor.ts", cleanup: "../projects/cleanup.ts", evidence: "../issues/evidence-prune.ts", push: "../publish/push.ts" };
+const inProcess = cmd === undefined ? undefined : modules[cmd];
 // --dry-run belongs to the bare command: beside a subcommand it is a usage error (after -m it is a reply's text; cleanup has its own).
 if (cmd && cmd !== "cleanup" && !cmd.startsWith("-") && process.argv.slice(3).some((a, i, v) => a === "--dry-run" && v[i - 1] !== "-m")) { console.error(`roundhouse: --dry-run takes no command.\n${(await import("./args.ts")).usage}`); process.exit(2); }
 if (inProcess || process.argv.includes("--dry-run")) process.exit(await (await import(inProcess ?? "../loop/dry-run.ts")).main({ argv: process.argv.slice(2) }));
@@ -19,7 +20,7 @@ else if (cmd === "verify" || cmd === "merge") {
 	// startVerify and startMerge end this process themselves, with their exit code, once they are done (src/publish/verify.ts, src/publish/merge.ts).
 	const run = cmd === "verify" ? (await import("../publish/verify.ts")).startVerify : (await import("../publish/merge.ts")).startMerge;
 	const v = run({ argv: process.argv.slice(2) });
-	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => v.signal(s));
+	for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, () => v.signal(s));
 	process.on("exit", v.cleanup); // however the process ends, what it holds goes with it
 	await v.exited;
 } else {
@@ -34,7 +35,7 @@ else if (cmd === "verify" || cmd === "merge") {
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group). On Windows nothing is
 	// passed on: child.kill there ends the loop without its cleanup, and Ctrl-C and closing the console (SIGINT, SIGHUP)
 	// reach every process of the console, the loop too.
-	if (process.platform !== "win32") for (const s of ["SIGTERM", "SIGHUP"]) process.on(s, () => child.kill(s));
+	if (process.platform !== "win32") for (const s of ["SIGTERM", "SIGHUP"] as const) process.on(s, () => child.kill(s));
 	else process.on("SIGHUP", () => {});
 	process.on("SIGINT", () => {});
 	process.exit((await child.exited) ?? 1);

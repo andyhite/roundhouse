@@ -1,19 +1,23 @@
 // The feed (feed.jsonl): appended with a cap, and its tail read back.
 import { appendFileSync, closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { isObject } from "../config/load.ts";
 import { atomicWrite } from "../runtime/files.ts";
+
+// One line of feed.jsonl; the loop and roundhouse verify add more keys of their own.
+export interface FeedEntry { time?: string; level?: string; issue?: string | null; text: string; [key: string]: unknown }
 
 // The newest n entries of a headless loop's feed.jsonl ({time, level, issue, text}), newest first; [] when
 // there's none. Only the file's last 64 KiB are read; a torn or partial line is skipped.
-export function readFeed(file, n = 20) {
-	let fd;
+export function readFeed(file: string, n = 20): FeedEntry[] {
+	let fd: number | undefined;
 	try {
 		fd = openSync(file, "r");
 		const size = statSync(file).size, start = Math.max(0, size - 65_536), buf = Buffer.alloc(size - start);
 		readSync(fd, buf, 0, buf.length, start);
 		const lines = buf.toString("utf8").split("\n").slice(start ? 1 : 0);
-		const out = [];
+		const out: FeedEntry[] = [];
 		for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
-			try { const e = JSON.parse(lines[i]); if (e && typeof e.text === "string") out.push(e); } catch {}
+			try { const e: unknown = JSON.parse(lines[i]); if (isObject(e) && typeof e.text === "string") out.push({ ...e, text: e.text }); } catch {}
 		}
 		return out;
 	} catch { return []; } finally { if (fd !== undefined) closeSync(fd); }
@@ -25,7 +29,7 @@ export function readFeed(file, n = 20) {
 // ponytail: the cut is a rewrite, so an append from the other writer during it is lost; a lock if that ever matters.
 const FEED_CAP = 1 << 20;
 
-export function appendFeed(file, entry, cap = FEED_CAP) {
+export function appendFeed(file: string, entry: object, cap = FEED_CAP) {
 	let size = 0, torn = false;
 	try {
 		const fd = openSync(file, "r"), last = Buffer.alloc(1);

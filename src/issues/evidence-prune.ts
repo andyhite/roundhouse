@@ -13,9 +13,11 @@
 // main(deps) as src/projects/cleanup.ts's: argv as after `roundhouse`, commands through run; returns the exit code (0 done, 1 a
 // refusal or a failed read or attachment, 2 usage).
 import { runCommand } from "../runtime/command.ts";
+import type { CommandResult, RunCommand } from "../runtime/command.ts";
+import { isObject } from "../config/load.ts";
 
 export const META_KEY = "evidence.attachments";
-const UNITS = { h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+const UNITS: Record<string, number> = { h: 3_600_000, d: 86_400_000, w: 604_800_000 };
 const RECLAIM = ["docbank trash empty", "docbank vault gc --run", "docbank storage repack"];
 
 const usage = `usage: roundhouse evidence prune --older-than <N>d [--run] [--json]
@@ -26,14 +28,19 @@ const usage = `usage: roundhouse evidence prune --older-than <N>d [--run] [--jso
   to finish what a failed run left. Space is reclaimed only by what the output names (docbank trash empty, docbank vault
   gc --run, docbank storage repack), which roundhouse never runs.`;
 
-const bytes = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
-const tryJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
-const said = (r) => (r.err || r.out || `status ${r.code}`).trim().slice(-300);
+const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
+const tryJson = (s: string): unknown => { try { return JSON.parse(s); } catch { return null; } };
+const said = (r: CommandResult) => (r.err || r.out || `status ${r.code}`).trim().slice(-300);
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, now = () => Date.now(), stdout = console.log, stderr = console.error }) {
+// one attachment of a closed issue's evidence.attachments: what is read of its reference, and how pruning it went
+interface PruneFile { id: string; name: string | null; size: number; version: string | null; outcome: string; error?: string }
+interface PruneIssue { issue: string; closedAt: unknown; files: PruneFile[]; record: string[] }
+export interface PruneDeps { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; now?: () => number; stdout?: (text: string) => void; stderr?: (text: string) => void }
+
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, now = () => Date.now(), stdout = console.log, stderr = console.error }: PruneDeps): Promise<number> {
 	const args = argv.slice(2);
 	if (argv[1] !== "prune" || args.includes("--help") || args.includes("-h")) { (argv[1] === "prune" ? stdout : stderr)(usage); return argv[1] === "prune" ? 0 : 2; }
-	let older = null, doRun = false, json = false;
+	let older: string | null = null, doRun = false, json = false;
 	for (let k = 0; k < args.length; k++) {
 		if (args[k] === "--run") doRun = true;
 		else if (args[k] === "--json") json = true;
@@ -45,31 +52,33 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (env.ROUNDHOUSE_MANAGED === "1") { stderr("roundhouse evidence prune is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed."); return 1; }
 
 	const cutoff = now() - Number(m[1]) * UNITS[m[2]];
-	const exec = (cmd) => run(cmd, { cwd, env, timeout: 60_000 });
+	const exec = (cmd: string[]) => run(cmd, { cwd, env, timeout: 60_000 });
 	const listed = await exec(["kata", "list", "--status", "closed", "--meta", META_KEY, "--limit", "0", "--json"]);
-	const issues = listed.code ? null : tryJson(listed.out)?.issues;
+	const body = listed.code ? null : tryJson(listed.out), issues: unknown = isObject(body) ? body.issues : null;
 	if (!Array.isArray(issues)) { stderr(`couldn't list the closed issues: ${said(listed)}. Nothing changed.`); return 1; }
 
-	const report = [];
-	for (const issue of issues) {
-		const closed = Date.parse(issue.closed_at);
+	const report: PruneIssue[] = [], rows: unknown[] = issues;
+	for (const issue of rows) {
+		if (!isObject(issue) || typeof issue.short_id !== "string") continue;
+		const closed = typeof issue.closed_at === "string" ? Date.parse(issue.closed_at) : NaN;
 		if (issue.status !== "closed" || !(closed < cutoff)) continue;
-		const had = issue.metadata?.[META_KEY], ids = typeof had === "string" ? tryJson(had) : had;
-		if (!Array.isArray(ids) || !ids.length) continue;
-		const files = ids.map((id) => {
-			const ref = issue.metadata[id] ?? issue.metadata[`attachment.${id}`];
-			return { id, name: ref?.name ?? null, size: Number(ref?.size) || 0, version: ref?.docbank_version ?? null, outcome: doRun ? "pending" : "would" };
+		const meta = isObject(issue.metadata) ? issue.metadata : {}, had = meta[META_KEY], listedIds: unknown = typeof had === "string" ? tryJson(had) : had;
+		const ids = Array.isArray(listedIds) ? listedIds.filter((id): id is string => typeof id === "string") : [];
+		if (!ids.length) continue;
+		const files = ids.map((id): PruneFile => {
+			const found = meta[id] ?? meta[`attachment.${id}`], ref = isObject(found) ? found : {};
+			return { id, name: typeof ref.name === "string" ? ref.name : null, size: Number(ref.size) || 0, version: typeof ref.docbank_version === "string" ? ref.docbank_version : null, outcome: doRun ? "pending" : "would" };
 		});
 		report.push({ issue: issue.short_id, closedAt: issue.closed_at, files, record: ids });
 	}
 
 	if (doRun) for (const r of report) {
 		for (const f of r.files) {
-			const fail = (why) => { f.outcome = "failed"; f.error = why; };
-			let node = null; // null: no document to trash (its reference is gone, or the document is)
+			const fail = (why: string) => { f.outcome = "failed"; f.error = why; };
+			let node: string | null = null; // null: no document to trash (its reference is gone, or the document is)
 			if (f.version) {
 				const v = await exec(["docbank", "document", "versions", "show", f.version, "--json"]);
-				if (!v.code) node = tryJson(v.out)?.node_id ?? null;
+				if (!v.code) { const got = tryJson(v.out); node = isObject(got) && (typeof got.node_id === "string" || typeof got.node_id === "number") ? String(got.node_id) : null; }
 				else if (!/not_found/.test(v.err + v.out)) { fail(`docbank document versions show ${f.version}: ${said(v)}`); continue; }
 				if (!v.code && node === null) { fail(`docbank document versions show ${f.version}: no node_id in its answer`); continue; }
 			}
@@ -83,7 +92,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			}
 			f.outcome = "done";
 		}
-		const left = r.record.filter((id) => r.files.find((f) => f.id === id).outcome === "failed");
+		const left = r.record.filter((id) => r.files.find((f) => f.id === id)?.outcome === "failed");
 		if (left.length === r.record.length) continue;
 		const set = left.length ? await exec(["kata", "meta", "set", r.issue, META_KEY, JSON.stringify(left), "--json-value"]) : await exec(["kata", "meta", "unset", r.issue, META_KEY]);
 		if (set.code) for (const f of r.files) if (f.outcome === "done") { f.outcome = "failed"; f.error = `pruned, but the record of ${r.issue} couldn't be updated (run it again): ${said(set)}`; }

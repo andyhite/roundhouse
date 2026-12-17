@@ -17,7 +17,7 @@ export const guardedSpecs = () => GUARDED.map((g) => `:(icase)${g}`);
 // p as git or a patch names it; one with a .. segment is never guarded. Any case names the same file on every platform
 // (see guardedSpecs). On Windows either separator does too (.omp\x.md is .omp/x.md); elsewhere a backslash is part of a
 // name, so .omp\x.md is a file at the root.
-export const guardedPath = (p, platform = process.platform) => {
+export const guardedPath = (p: string, platform: NodeJS.Platform = process.platform) => {
 	const parts = (platform === "win32" ? p.replaceAll("\\", "/") : p).toLowerCase().split("/");
 	return !parts.includes("..") && GUARDED.some((g) => g.toLowerCase() === parts[0]);
 };
@@ -25,13 +25,13 @@ export const guardedPath = (p, platform = process.platform) => {
 // A session's proposed change to the guarded files (the handoff tool's proposal), kept outside its branch until the
 // human approves or rejects it (src/publish/approve.ts): { id, branch, commit (the handoff's), by (role), at, files, patch
 // (what `git diff` printed, against the branch's copies) }.
-export const proposalsDir = (common) => join(common, "roundhouse", "proposals");
+export const proposalsDir = (common: string) => join(common, "roundhouse", "proposals");
 
 // The guarded files a branch changes: diff is `git diff --name-only main...<branch> -- <guardedSpecs()>`, status is
 // `git status --porcelain --ignored --untracked-files=all -- <guardedSpecs()>` in the worktree (what is not committed yet,
 // untracked or ignored). The kata link the loop makes under .omp is expected and left out, in any case: on a
 // case-insensitive disk a branch's .OMP folder holds it, and git names it .OMP/extensions/kata.js.
-export function guardedFiles(diff, status) {
+export function guardedFiles(diff: string, status: string) {
 	const files = new Set(diff.split("\n").filter(Boolean));
 	for (const l of status.split("\n")) {
 		const f = l.replace(/^\s*\S+\s+/, ""); // the status code (the output may be trimmed of its leading space) and its gap
@@ -42,4 +42,4 @@ export function guardedFiles(diff, status) {
 
 // The guarded names (GUARDED) a dependent's new text has that its old text doesn't: such an answer is never applied or
 // passed on, since an issue's text must not carry an instruction to change what the evaluator loads or trusts.
-export const guardedNamed = (old, now) => GUARDED.filter((g) => now.includes(g) && !old.includes(g));
+export const guardedNamed = (old: string, now: string) => GUARDED.filter((g) => now.includes(g) && !old.includes(g));

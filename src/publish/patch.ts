@@ -7,16 +7,18 @@ import { createHash } from "node:crypto";
 // What `roundhouse waiting` lists of a patch's text: the first lines up to either limit, cut at a line.
 export const PATCH_LIMIT = { bytes: 64 * 1024, lines: 1500 };
 
-export const patchDigest = (patch) => createHash("sha256").update(patch).digest("hex");
+export const patchDigest = (patch: string) => createHash("sha256").update(patch).digest("hex");
 
 // The files of a `git diff` patch, in order: { path (the new one), from (a rename's old path, else null), status (modified |
 // added | deleted | renamed), binary (git printed no text for it), adds, dels (lines counted after its first hunk), text
 // (its section of the patch) }. Text with no `diff --git` header is one section named "patch". Paths come from git's
 // headers as printed: a quoted name (spaces or non-ASCII in it) keeps git's quoting. shortcut: mode-only changes show as
 // modified with no lines, upgrade when a proposal needs them told apart.
-export function patchSections(patch) {
-	const out = [];
-	let cur = null, inHunk = false;
+export interface PatchSection { path: string; from: string | null; status: "modified" | "added" | "deleted" | "renamed"; binary: boolean; adds: number; dels: number; text: string }
+type Building = Omit<PatchSection, "text"> & { lines: string[] };
+export function patchSections(patch: string): PatchSection[] {
+	const out: Building[] = [];
+	let cur: Building | null = null, inHunk = false;
 	const lines = patch.split("\n");
 	if (lines.at(-1) === "") lines.pop();
 	for (const line of lines) {
@@ -46,10 +48,10 @@ export function patchSections(patch) {
 // A patch as `roundhouse waiting` lists it: { diff (its text up to the limit, cut at a line; one line longer than the
 // byte limit is cut within it), truncated, bytes, lines (the whole patch's), digest, stats (every file's patchSections
 // entry without its text, so a file past the cut is still named) }.
-export function previewPatch(patch, limit = PATCH_LIMIT) {
+export function previewPatch(patch: string, limit = PATCH_LIMIT) {
 	const lines = patch.split("\n");
 	if (lines.at(-1) === "") lines.pop();
-	const shown = [];
+	const shown: string[] = [];
 	let used = 0, cut = false;
 	for (const l of lines) {
 		const b = Buffer.byteLength(l) + 1;

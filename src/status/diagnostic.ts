@@ -4,8 +4,10 @@
 // says so. Everything printed is sanitized first (sanitize below). The tower attaches it to each failed finished session
 // (towerView's target `report`); the block copies it only when you press Copy on the review.
 import { homedir } from "node:os";
+import { isObject } from "../config/load.ts";
 import { modelShown } from "../config/models.ts";
 import { outcomeOf } from "../loop/records.ts";
+import type { LogRecord } from "../loop/records.ts";
 import { dur } from "../runtime/time.ts";
 
 // The outcomes a report is offered for: the sessions that did not end well and whose reason is worth handing to someone.
@@ -36,7 +38,7 @@ const PATHS = /(?<![\w.:/\\-])(?:~?\/|[A-Za-z]:\\)(?:[^\s"'`<>()[\]{}|,;:\\/]+[\
 const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]?|\x1b[@-_]?|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 
 // text with terminal escapes removed and credentials replaced, nothing else changed.
-export function redact(text) {
+export function redact(text: unknown) {
 	let s = String(text ?? "").replace(/\r\n?/g, "\n").replace(ESCAPES, "");
 	for (const re of SECRETS) s = s.replace(re, MARK);
 	return s.replace(NAMED, (_, name, sep) => `${name}${sep}${MARK}`);
@@ -44,7 +46,7 @@ export function redact(text) {
 
 // text with escapes removed, credentials and paths replaced; the whole of it, however long (read from its last RAW
 // characters). home: the user's home folder, which no path may name.
-export function sanitize(text, home = process.env.HOME || homedir()) {
+export function sanitize(text: unknown, home = process.env.HOME || homedir()) {
 	let s = String(text ?? "");
 	if (s.length > RAW) s = s.slice(-RAW);
 	s = redact(s);
@@ -54,28 +56,28 @@ export function sanitize(text, home = process.env.HOME || homedir()) {
 }
 
 // One line of text for a field: sanitized, whitespace folded, cut to LINE characters (marked); null for none.
-function line(value, home) {
+function line(value: unknown, home: string) {
 	if (typeof value !== "string" || !value.trim()) return null;
 	const t = sanitize(value, home).replace(/\s+/g, " ").trim();
 	return t.length > LINE ? `${t.slice(0, LINE - 1)}… [truncated]` : t;
 }
 
 // The last lines of a text, sanitized: at most OUTPUT_LINES lines and OUTPUT_CHARS characters, the start left out and said so.
-function tail(value, home) {
+function tail(value: unknown, home: string) {
 	if (typeof value !== "string" || !value.trim()) return null;
 	const lines = sanitize(value, home).split("\n").map((l) => l.trimEnd());
 	while (lines.length && !lines[0].trim()) lines.shift();
-	while (lines.length && !lines.at(-1).trim()) lines.pop();
+	while (lines.length && !lines.at(-1)?.trim()) lines.pop();
 	const kept = lines.slice(-OUTPUT_LINES);
 	let out = kept.join("\n"), cut = kept.length < lines.length || String(value).length > RAW;
 	if (out.length > OUTPUT_CHARS) out = out.slice(-OUTPUT_CHARS), cut = true;
 	return { text: out, cut };
 }
 
-const when = (iso) => (typeof iso === "string" && Number.isFinite(Date.parse(iso)) ? new Date(iso).toISOString() : null);
+const when = (iso: unknown) => (typeof iso === "string" && Number.isFinite(Date.parse(iso)) ? new Date(iso).toISOString() : null);
 
 // The report for log record r of project (its display name), or null when r's outcome isn't one it is offered for.
-export function diagnosticReport(r, { project, home = process.env.HOME || homedir() } = {}) {
+export function diagnosticReport(r: LogRecord, { project, home = process.env.HOME || homedir() }: { project?: string | null; home?: string } = {}) {
 	const outcome = outcomeOf(r);
 	if (!REPORTED.has(outcome)) return null;
 	const none = "unavailable";
@@ -88,8 +90,9 @@ export function diagnosticReport(r, { project, home = process.env.HOME || homedi
 	for (const n of notes.slice(0, NOTES)) { const l = line(n, home); if (l) reasons.push(`note: ${l}`); }
 	if (notes.length > NOTES) reasons.push(`${notes.length - NOTES} more notes left out [truncated]`);
 	const message = line(r.handoff?.message, home);
-	const output = tail(r.handoff?.unverified?.lastComment?.body, home);
-	const start = Date.parse(r.start), end = Date.parse(r.end), took = end >= start ? dur(end - start) : "";
+	const unverified = r.handoff?.unverified;
+	const output = tail(isObject(unverified) && isObject(unverified.lastComment) ? unverified.lastComment.body : undefined, home);
+	const start = Date.parse(r.start ?? ""), end = Date.parse(r.end ?? ""), took = end >= start ? dur(end - start) : "";
 	const model = line(modelShown(r, { bare: false }), home);
 	const rows = [
 		["Project", line(project, home)],

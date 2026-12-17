@@ -5,8 +5,8 @@
 // lines are indented one level deeper than the entry, so entries stay easy to find (test/src/cli/args.test.js reads them back that way).
 const HELP_WIDTH = 100;
 
-const wrapHelp = (text, first, rest) => {
-	const lines = [];
+const wrapHelp = (text: string, first: string, rest: string): string[] => {
+	const lines: string[] = [];
 	let cur = first;
 	for (const word of text.split(" ")) {
 		if (cur.trim() && cur.length + 1 + word.length > HELP_WIDTH) { lines.push(cur); cur = rest + word; } else cur += (cur.trim() ? " " : "") + word;
@@ -14,9 +14,9 @@ const wrapHelp = (text, first, rest) => {
 	return [...lines, cur];
 };
 
-const helpEntry = (form, what) => [...wrapHelp(form, "  roundhouse", "      "), ...wrapHelp(what, "      ", "      ")].join("\n");
+const helpEntry = (form: string, what: string) => [...wrapHelp(form, "  roundhouse", "      "), ...wrapHelp(what, "      ", "      ")].join("\n");
 
-const helpGroup = (title, entries) => `${title}\n${entries.map(([form, what]) => helpEntry(form, what)).join("\n")}`;
+const helpGroup = (title: string, entries: [string, string][]) => `${title}\n${entries.map(([form, what]) => helpEntry(form, what)).join("\n")}`;
 
 const EVERYDAY = helpGroup("Everyday:", [
 	["doctor [--json]", "read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)"],
@@ -70,75 +70,87 @@ const INTERNAL = helpGroup("Used by the plugin and sessions:", [
 export const usage = `usage: roundhouse <command> [options]; start with \`roundhouse doctor\`\n\n${EVERYDAY}\n\n${LESS_OFTEN}\n\n${INTERNAL}\n\nEvery command in full: docs/cli.md`;
 
 // What `roundhouse help` prints: the usage, then the installed version when there is one.
-export const helpText = (version) => (version ? `${usage}\nroundhouse ${version}` : usage);
+export const helpText = (version: string | null) => (version ? `${usage}\nroundhouse ${version}` : usage);
 
 // Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
 export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
 
-export function parseArgs(argv) {
-	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null };
+// What the loop's flags parse to; a refusal is { error } alone, so every other field reads undefined there.
+export interface LoopArgs {
+	slots: number; slotsGiven: boolean; stop: boolean; now: boolean; pause: boolean; resume: boolean; help: boolean; dryRun: boolean; json: boolean;
+	session: string | null; issue: string | null; epic: boolean; workers: number | null; runs: boolean; runId: string | null; confirm: boolean;
+	revision: number | null; owner: string | null; boost: "batch" | "keep" | null; expect: string[] | null;
+	model?: string; generatorModel?: string; evaluatorModel?: string; judgeModel?: string;
+	error?: undefined;
+}
+export type ArgsRefusal = { error: string } & { [K in Exclude<keyof LoopArgs, "error">]?: undefined };
+const TOGGLES = { "--stop": "stop", "--now": "now", "--pause": "pause", "--resume": "resume", "--runs": "runs", "--confirm": "confirm" } as const;
+const MODEL_FLAGS = { "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" } as const;
+
+export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
+	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null };
 	// Each refusal says what was wrong, then the usage.
-	const refuse = (why) => ({ error: `${why}\n${usage}` });
-	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
+	const refuse = (why: string): ArgsRefusal => ({ error: `${why}\n${usage}` });
+	const got = (v: string | undefined) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
 	const headless = argv[0] === "run";
-	let boosted = false, mode = null; // --boost, and its --batch or --keep
+	let boosted = false, mode: "batch" | "keep" | null = null; // --boost, and its --batch or --keep
 	for (let i = headless ? 1 : 0; i < argv.length; i++) {
-		if (argv[i] === "--help" || argv[i] === "-h") out.help = true;
-		else if (["--stop", "--now", "--pause", "--resume"].includes(argv[i])) out[argv[i].slice(2)] = true;
-		else if (argv[i] === "--session") {
+		const arg = argv[i]!;
+		if (arg === "--help" || arg === "-h") out.help = true;
+		else if (arg in TOGGLES) out[TOGGLES[arg as keyof typeof TOGGLES]] = true; // `in` doesn't narrow a string to the keys
+		else if (arg === "--session") {
 			if (!headless) return refuse("--session goes with run: roundhouse run --session <name>.");
 			const v = argv[++i];
 			if (!v?.trim() || v.startsWith("-")) return refuse(`--session takes a session name${got(v)}.`);
 			out.session = v;
-		} else if (argv[i] === "--dry-run") out.dryRun = true;
-		else if (argv[i] === "--runs" || argv[i] === "--confirm") out[argv[i].slice(2)] = true;
-		else if (argv[i] === "--boost") boosted = true;
-		else if (argv[i] === "--batch" || argv[i] === "--keep") {
+		} else if (arg === "--dry-run") out.dryRun = true;
+		else if (arg === "--boost") boosted = true;
+		else if (arg === "--batch" || arg === "--keep") {
 			if (mode) return refuse("one boost at a time: --batch or --keep.");
-			mode = argv[i].slice(2);
-		} else if (argv[i] === "--expect") {
+			mode = arg === "--batch" ? "batch" : "keep";
+		} else if (arg === "--expect") {
 			const v = argv[++i];
-			if (!/^[a-z0-9]+(,[a-z0-9]+)*$/.test(v ?? "")) return refuse(`--expect takes the proposed issue ids, comma-separated${got(v)}.`);
+			if (v === undefined || !/^[a-z0-9]+(,[a-z0-9]+)*$/.test(v)) return refuse(`--expect takes the proposed issue ids, comma-separated${got(v)}.`);
 			out.expect = v.split(",");
 		}
-		else if (argv[i] === "--run") {
+		else if (arg === "--run") {
 			const v = argv[++i];
-			if (!/^[a-z0-9]+$/.test(v ?? "")) return refuse(`--run takes a Run's id${got(v)}.`);
+			if (v === undefined || !/^[a-z0-9]+$/.test(v)) return refuse(`--run takes a Run's id${got(v)}.`);
 			out.runId = v;
-		} else if (argv[i] === "--revision") {
+		} else if (arg === "--revision") {
 			const v = argv[++i];
-			if (!/^\d+$/.test(v ?? "")) return refuse(`--revision takes a whole number${got(v)}.`);
+			if (v === undefined || !/^\d+$/.test(v)) return refuse(`--revision takes a whole number${got(v)}.`);
 			out.revision = Number(v);
-		} else if (argv[i] === "--owner") {
+		} else if (arg === "--owner") {
 			const v = argv[++i];
-			if (!/^(\d+|none)$/.test(v ?? "")) return refuse(`--owner takes the loop's run (status --json loop.run) or none${got(v)}.`);
+			if (v === undefined || !/^(\d+|none)$/.test(v)) return refuse(`--owner takes the loop's run (status --json loop.run) or none${got(v)}.`);
 			out.owner = v;
 		}
-		else if (argv[i] === "--json") out.json = true;
-		else if (argv[i] === "--slots") {
+		else if (arg === "--json") out.json = true;
+		else if (arg === "--slots") {
 			const v = argv[++i];
-			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return refuse(`--slots takes a whole number, 1 or more${got(v)}.`);
+			if (v === undefined || !/^\d+$/.test(v) || Number(v) < 1) return refuse(`--slots takes a whole number, 1 or more${got(v)}.`);
 			out.slots = Number(v);
 			out.slotsGiven = true;
-		} else if (["--model", "--generator-model", "--evaluator-model", "--judge-model"].includes(argv[i])) {
-			const flag = argv[i], v = argv[++i];
+		} else if (arg in MODEL_FLAGS) {
+			const flag = arg as keyof typeof MODEL_FLAGS, v = argv[++i];
 			if (!v?.trim() || v.startsWith("-")) return refuse(`${flag} takes a model selector${got(v)}.`);
-			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
-		} else if (argv[i] === "run") return refuse("run comes first: roundhouse run --session <name> [--slots N].");
-		else if (argv[i] === "--issue" || argv[i] === "--epic") {
-			const flag = argv[i];
+			out[MODEL_FLAGS[flag]] = v;
+		} else if (arg === "run") return refuse("run comes first: roundhouse run --session <name> [--slots N].");
+		else if (arg === "--issue" || arg === "--epic") {
+			const flag = arg;
 			if (!headless) return refuse(`${flag} goes with run: roundhouse run --session <name> ${flag} <id>.`);
 			if (out.issue) return refuse("one Run at a time: --issue or --epic, once.");
 			const v = argv[++i];
-			if (!/^[a-z0-9]+$/.test(v ?? "")) return refuse(`${flag} takes an issue id${got(v)}.`);
+			if (v === undefined || !/^[a-z0-9]+$/.test(v)) return refuse(`${flag} takes an issue id${got(v)}.`);
 			out.issue = v;
 			out.epic = flag === "--epic";
-		} else if (argv[i] === "--workers") {
+		} else if (arg === "--workers") {
 			const v = argv[++i];
-			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return refuse(`--workers takes a whole number, 1 or more${got(v)}.`);
+			if (v === undefined || !/^\d+$/.test(v) || Number(v) < 1) return refuse(`--workers takes a whole number, 1 or more${got(v)}.`);
 			out.workers = Number(v);
 		}
-		else return refuse(`unknown option ${JSON.stringify(argv[i])}.`);
+		else return refuse(`unknown option ${JSON.stringify(arg)}.`);
 	}
 	// bare `--slots N` (no run, no --dry-run) is a control like --pause: one control at a time
 	const setSlots = !headless && out.slotsGiven && !out.dryRun;
@@ -146,7 +158,7 @@ export function parseArgs(argv) {
 	if (out.runId) {
 		// a Run's control: one of --pause, --resume, --workers N or --stop --confirm
 		if (headless) return refuse("--run is a control: roundhouse --run <run id> --pause.");
-		if (out.stop + out.pause + out.resume + (out.workers !== null) !== 1 || setSlots || out.dryRun || out.json || boosted || mode || out.expect) return refuse("one Run control at a time: --run <run id> with --pause, --resume, --workers N or --stop --confirm.");
+		if (Number(out.stop) + Number(out.pause) + Number(out.resume) + Number(out.workers !== null) !== 1 || setSlots || out.dryRun || out.json || boosted || mode || out.expect) return refuse("one Run control at a time: --run <run id> with --pause, --resume, --workers N or --stop --confirm.");
 		if (out.now) return refuse("--stop --now is the loop's: a Run's stop always lets its sessions finish.");
 		if (out.stop && !out.confirm) return refuse("--run <run id> --stop needs --confirm: its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays and an unfinished epic is never published.");
 		return out;
@@ -161,7 +173,7 @@ export function parseArgs(argv) {
 		return out;
 	}
 	if (out.confirm || out.revision !== null || out.owner !== null) return refuse("--confirm, --revision and --owner go with --run <run id>.");
-	if (out.stop + out.pause + out.resume + setSlots > 1) return refuse("one control at a time: --stop, --pause, --resume or --slots N.");
+	if (Number(out.stop) + Number(out.pause) + Number(out.resume) + Number(setSlots) > 1) return refuse("one control at a time: --stop, --pause, --resume or --slots N.");
 	if (out.json && !out.dryRun) return refuse("--json goes with --dry-run.");
 	if (headless && !out.help) {
 		if (out.stop || out.pause || out.resume || out.dryRun) return refuse("run takes no --stop, --pause, --resume or --dry-run.");

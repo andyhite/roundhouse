@@ -17,22 +17,39 @@
 export const SIDEBAR_ROWS = 20;
 const SIDEBAR_CONTROLS = ["pause", "resume", "stop"];
 const SIDEBAR_TEXT = 120;
-const sideCap = (s) => (typeof s !== "string" ? s ?? null : s.length > SIDEBAR_TEXT ? `${s.slice(0, SIDEBAR_TEXT - 1)}…` : s);
-export function sidebarOf({ head, totals, label, projects: all, sessions, needs }) {
-	const capRow = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, k === "id" || k === "dir" ? v : sideCap(v)]));
-	const list = (rows) => rows.slice(0, SIDEBAR_ROWS).map(capRow);
-	const withProject = (r) => ({ ...r, project: label(r.dir) });
+// What the sidebar summary holds (towerView's `sidebar`): the head and totals towerView composed, a project's entry, a Needs you row and
+// a project's group of rows. A flat list's row names its project (withProject); a group's rows leave dir and project out.
+export interface SidebarHead { updated: string; stale: boolean; error?: string | null }
+export interface Totals { loops: number; busy: number; slots: number; extra: number; needs: number }
+export interface SidebarControl { act: string; label: string }
+export interface SidebarProject { dir: string; name: string; detail: string; tone: string; needs: number; controls: SidebarControl[] }
+export interface SidebarNeed { id: string; dir: string; kind: string; tone: string; issue: string | null; title: string; why: string | undefined; pane: number | null; project?: string }
+export interface SidebarSession { id: string; dir: string; issue: string; title: string; role: string | null; state: string; tone: string; pane: number; project?: string }
+export type Grouped<R> = Omit<R, "dir" | "project">;
+export interface SidebarGroup { dir: string; name: string; needs: Grouped<SidebarNeed>[]; sessions: Grouped<SidebarSession>[]; more: number }
+export interface Sidebar {
+	head: { updated: string; stale: boolean; error: string | null }; totals: Totals; projects: SidebarProject[]; sessions: SidebarSession[]; needs: SidebarNeed[]; groups: SidebarGroup[];
+	more: { projects: number; sessions: number; needs: number; groups: number };
+}
+const sideText = (s: string) => (s.length > SIDEBAR_TEXT ? `${s.slice(0, SIDEBAR_TEXT - 1)}…` : s);
+const sideCap = (s: unknown) => (typeof s === "string" ? sideText(s) : s ?? null);
+// capRow keeps a row's own shape (it cuts long strings and turns undefined into null), which a walk over its entries can't say.
+const capRow = <T extends object>(r: T): T => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, k === "id" || k === "dir" ? v : sideCap(v)])) as T;
+export function sidebarOf({ head, totals, label, projects: all, sessions, needs }: { head: SidebarHead; totals: Totals; label: (dir: string) => string; projects: SidebarProject[]; sessions: SidebarSession[]; needs: SidebarNeed[] }): Sidebar {
+	const list = <R extends object>(rows: R[]) => rows.slice(0, SIDEBAR_ROWS).map(capRow);
+	const withProject = <R extends { dir: string }>(r: R) => ({ ...r, project: label(r.dir) });
 	const projects = all.map((p) => ({ ...p, controls: p.controls.filter((c) => SIDEBAR_CONTROLS.includes(c.act)).map((c) => ({ act: c.act, label: c.label })) }));
 	let room = SIDEBAR_ROWS, hidden = 0;
-	const groups = [];
+	const groups: SidebarGroup[] = [];
 	for (const { dir, name } of projects) {
-		const own = (rows) => rows.filter((r) => r.dir === dir);
-		const mine = [own(needs), own(sessions)], total = mine[0].length + mine[1].length;
-		const [n, s] = mine.map((rows) => { const kept = rows.slice(0, room); room -= kept.length; return kept.map(({ dir: _d, project: _p, ...r }) => capRow(r)); });
+		const own = <R extends { dir: string }>(rows: R[]) => rows.filter((r) => r.dir === dir);
+		const ownNeeds = own(needs), ownSessions = own(sessions), total = ownNeeds.length + ownSessions.length;
+		const take = <R extends { dir: string; project?: string }>(rows: R[]) => { const kept = rows.slice(0, room); room -= kept.length; return kept.map(({ dir: _d, project: _p, ...r }) => capRow(r)); };
+		const n = take(ownNeeds), s = take(ownSessions);
 		const kept = n.length + s.length;
 		if (kept) groups.push({ dir, name, needs: n, sessions: s, more: total - kept });
 		else hidden += total;
 	}
-	return { head: { updated: head.updated, stale: head.stale, error: sideCap(head.error ?? null) }, totals, projects: list(projects), sessions: list(sessions.map(withProject)), needs: list(needs.map(withProject)), groups,
+	return { head: { updated: head.updated, stale: head.stale, error: head.error == null ? null : sideText(head.error) }, totals, projects: list(projects), sessions: list(sessions.map(withProject)), needs: list(needs.map(withProject)), groups,
 		more: { projects: Math.max(0, projects.length - SIDEBAR_ROWS), sessions: Math.max(0, sessions.length - SIDEBAR_ROWS), needs: Math.max(0, needs.length - SIDEBAR_ROWS), groups: hidden } };
 }

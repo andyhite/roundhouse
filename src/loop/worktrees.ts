@@ -12,16 +12,33 @@ import { commandOut } from "../runtime/command.ts";
 import { excludeFromGit, sameContent } from "../runtime/files.ts";
 import { ownCopy, place, refreshCopy } from "../integrations/links.ts";
 import { readPlan } from "../publish/plan.ts";
+import { isObject } from "../config/load.ts";
+import type { Must, Run } from "./types.ts";
 
-export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }) {
-	const put = (src, dest, kind) => place(src, dest, { platform, env, symlink, kind });
+// The config keys worktrees read: shared paths (globs allowed) and whether omp clones the checkout.
+export interface WorktreesConfig { shared: readonly string[]; clone: boolean }
+export interface WorktreesDeps {
+	config: WorktreesConfig; root: string; common: string; wtDir: string; tool: string;
+	run: Run; must: Must; syncMain: () => Promise<unknown>; warn: (text: string) => void;
+	platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; symlink?: typeof symlinkSync;
+}
+export interface Worktrees {
+	worktree(id: string): Promise<string>;
+	add(wt: string, commit: string): Promise<void>;
+	linkShared(wt: string, fresh?: boolean): Promise<void>;
+	pristine(wt: string, sha: string): Promise<void>;
+	drift(wt: string, sha: string): Promise<string | null>;
+}
+
+export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }: WorktreesDeps): Worktrees {
+	const put = (src: string, dest: string, kind: string) => place(src, dest, { platform, env, symlink, kind });
 	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
 	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
 	// worktree. They, .evidence, the kata extension link and a worktrees folder inside the repo stay out of git
 	// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
 	// its link dangles until then and is relinked on each launch. .evidence is where a session keeps its evidence,
 	// and it's each worktree's own: it goes when the worktree does, after the loop attached what the handoffs cite (src/loop/evidence.ts).
-	const glob = (p) => /[*?[]/.test(p);
+	const glob = (p: string) => /[*?[]/.test(p);
 	// Globs are expanded at each launch: a match created after the loop started is linked too.
 	const shared = () => config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 	const inRepo = relative(root, wtDir);
@@ -35,19 +52,19 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 	// plain checkout and says so: one warning, and the launch goes on. clone false: a plain git checkout.
 	// -f (git): a folder deleted while still registered makes a plain add refuse ("missing but already registered");
 	// it overrides only that for this path. omp's add takes that case itself.
-	async function add(wt, commit) {
+	async function add(wt: string, commit: string): Promise<void> {
 		if (!config.clone) return void (await must(["git", "worktree", "add", "-f", "--detach", wt, commit], { timeout: 0 })); // a big checkout has no short deadline either
 		const cmd = ["omp", "worktree", "add", "-q", "--detach", "-C", root, wt, commit];
 		const r = await run(cmd, { timeout: 0 }); // a copy where the disk can't clone has no short deadline
 		commandOut(cmd, r);
 		const fell = /worktree clone fell back to plain checkout:?(.*)/.exec(r.err.replace(/\x1b\[[\d;]*m/g, ""));
-		if (fell) warn(`${basename(wt)}: omp made a plain checkout in ${wt}, not a clone (${fell[1].trim() || "no reason given"}): ignored files such as build folders weren't carried, so it builds them from scratch.`);
+		if (fell) warn(`${basename(wt)}: omp made a plain checkout in ${wt}, not a clone (${(fell[1] ?? "").trim() || "no reason given"}): ignored files such as build folders weren't carried, so it builds them from scratch.`);
 		for (const p of [".evidence", ...(wtInRepo ? [wtInRepo] : [])]) rmSync(join(wt, p), { recursive: true, force: true });
 	}
 	// fresh: wt was just made. A clone carries the main checkout's shared files and folders as copies: each one main
 	// doesn't track becomes the link. Otherwise only a missing (or dangling) link is made, and a shared file that is the
 	// tool's copy is refreshed from the main checkout's: a copy goes one way, so edits to it in a worktree stay there.
-	async function linkShared(wt, fresh = false) {
+	async function linkShared(wt: string, fresh = false): Promise<void> {
 		const paths = shared();
 		const tracked = fresh && paths.length ? (await must(["git", "ls-files", "-z", "--", ...paths], { cwd: wt })).split("\0").filter(Boolean) : [];
 		for (const path of paths) { // a dangling link (its target removed) fails existsSync but still blocks symlinkSync
@@ -62,12 +79,12 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 	}
 	// A new worktree starts from its issue's target: main, or for an epic's issue its epic's branch (its kept plan,
 	// src/publish/plan.ts), so its work is built and checked on what it integrates into.
-	async function worktree(id) {
+	async function worktree(id: string): Promise<string> {
 		const wt = join(wtDir, id);
 		const fresh = !existsSync(wt);
 		if (fresh) {
 			const plan = readPlan(join(common, "roundhouse"), id);
-			const base = plan?.integration === "epic" && !plan.root ? plan.base : "main";
+			const base = isObject(plan) && plan.integration === "epic" && !plan.root && typeof plan.base === "string" ? plan.base : "main";
 			if (base === "main") await syncMain(); // publish "merge-request": new work starts from what the remote's main has
 			await add(wt, base);
 		}
@@ -85,8 +102,8 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 		return wt;
 	}
 	// null when wt is a detached, clean checkout of sha (ignored build folders don't count), else why not.
-	async function drift(wt, sha) {
-		const git = (...a) => run(["git", ...a], { cwd: wt });
+	async function drift(wt: string, sha: string): Promise<string | null> {
+		const git = (...a: string[]) => run(["git", ...a], { cwd: wt });
 		const head = await git("rev-parse", "HEAD");
 		if (head.code || head.out !== sha) return `its HEAD is ${head.out.slice(0, 8) || "unreadable"}, not ${sha.slice(0, 8)}`;
 		if ((await git("symbolic-ref", "-q", "HEAD")).code !== 1) return "its HEAD isn't detached";
@@ -97,11 +114,11 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 	// wt, one of the loop's own folders (.main-check, a task's), made a pristine checkout of sha: tracked changes dropped,
 	// untracked (not ignored) files cleaned, then detached at sha. Ignored build folders stay. A folder that isn't this
 	// repository's worktree is left alone. A new one is made as a session's worktree is (add), at sha.
-	async function pristine(wt, sha) {
+	async function pristine(wt: string, sha: string): Promise<void> {
 		const fresh = !existsSync(wt);
 		if (fresh) await add(wt, sha);
 		else {
-			const git = (...a) => must(["git", ...a], { cwd: wt });
+			const git = (...a: string[]) => must(["git", ...a], { cwd: wt });
 			const [top, gc] = [await git("rev-parse", "--show-toplevel"), await git("rev-parse", "--path-format=absolute", "--git-common-dir")];
 			if (realpathSync(top) !== realpathSync(wt) || realpathSync(gc) !== realpathSync(common)) throw new Error(`${wt} isn't this repository's worktree; left alone`);
 			await git("reset", "--hard", "-q");

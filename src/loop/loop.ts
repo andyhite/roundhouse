@@ -75,7 +75,7 @@ import { runUsage } from "../integrations/omp-usage.ts";
 import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
 import { makeTernView } from "../integrations/tern-view.ts";
 
-import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, waitsOnYou } from "../issues/status.ts";
+import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, issuesOf, waitsOnYou } from "../issues/status.ts";
 import { submittedWork } from "../publish/published.ts";
 import { makeAdmission } from "./admission.ts";
 import { makeRuns } from "./runs.ts";
@@ -102,6 +102,24 @@ import { appendFeed } from "../status/feed.ts";
 import { readReported, sessionAlert, usageLimitOf } from "../status/reported.ts";
 import { linkTool } from "../integrations/links.ts";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import type { Config } from "../config/load.ts";
+import type { Router } from "./routing.ts";
+import type { ModelArgs } from "../config/models.ts";
+import type { Gateway } from "../integrations/gateway.ts";
+import type { Judge } from "../integrations/omp.ts";
+import type { CommandResult } from "../runtime/command.ts";
+import type { LogRecord, RunRecord } from "./records.ts";
+import { flagOf, messageOf } from "./types.ts";
+import type { KataDo, LoopTime, Paint, Run, Say, ShowIssue, Timer } from "./types.ts";
+import type { LoopOwner } from "./signals.ts";
+import type { Plan, PlanResult } from "../publish/plan.ts";
+import type { ActiveScope, ControlAction, Scope } from "./scopes.ts";
+import type { TernView } from "../integrations/tern-view.ts";
+import type { GatewayChild, GatewayModel, GatewaySpawn } from "../integrations/gateway.ts";
+import type { TernSpawn } from "../integrations/tern-view.ts";
+import type { SpawnWait, WaitChild } from "./tabs.ts";
+import type { Role } from "./types.ts";
+import { isObject } from "../config/load.ts";
 
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -143,12 +161,57 @@ import { makeWorktrees } from "./worktrees.ts";
 // The handle: exited (a promise of that code), ready (settles once startup is done or failed), signal(name)
 // (SIGTERM/SIGHUP drain, SIGINT interrupts, SIGUSR1 detaches, SIGUSR2 is a reply), stop() (drain), pause(),
 // resume(), tick(), state() (what it holds now) and cleanup() (what an exit releases: the lock, start-error.json).
-export const realClock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval, sleep: (n) => Bun.sleep(n) };
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = Bun.spawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal), symlink = symlinkSync, bun = { version: Bun.version, path: process.execPath } }) {
-	let resolveExit;
-	const handle = { exited: new Promise((r) => { resolveExit = r; }), handlers: {}, cleanups: [] };
+// What the loop starts and doesn't wait for (the notify hook, the keep-awake inhibitor, the gateway, `tern events`, a session's `tern wait`),
+// as Bun.spawn runs them: one child shape for all of them.
+export type LoopChild = GatewayChild & WaitChild;
+export type LoopSpawn = (cmd: string[], opts: Parameters<GatewaySpawn>[1] | Parameters<SpawnWait>[1] | Parameters<TernSpawn>[1] | { cwd?: string; stdin?: "ignore"; stdout?: "ignore"; stderr?: "ignore"; stdio?: ["ignore", "ignore", "ignore"] }) => LoopChild;
+export interface LoopClock extends LoopTime { setInterval(fn: () => void, ms: number): Timer; clearInterval(t: Timer): void }
+export const realClock: LoopClock = { now: Date.now, setTimeout: (fn, n) => setTimeout(fn, n), clearTimeout: (t) => clearTimeout(t), setInterval: (fn, n) => setInterval(fn, n), clearInterval: (t) => clearInterval(t), sleep: (n) => Bun.sleep(n) };
+
+// Everything the loop does goes through these (see the comment above); each has the real one as its default.
+export interface LoopDeps {
+	argv: string[];
+	cwd?: string;
+	env?: NodeJS.ProcessEnv;
+	run?: Run;
+	spawn?: LoopSpawn;
+	clock?: LoopClock;
+	pid?: number;
+	flock?: typeof fileLock;
+	exit?: (code: number) => void;
+	stdout?: (text: string) => void;
+	stderr?: (text: unknown) => void;
+	platform?: NodeJS.Platform;
+	kill?: (pid: number, signal: string) => unknown;
+	symlink?: typeof symlinkSync;
+	bun?: { version: string; path: string };
+}
+// What the loop is once startLoop returns it: its signals and cleanups, and, once startup is done, the controls (stop … state).
+export interface LoopHandle {
+	exited: Promise<number>;
+	handlers: Record<string, () => void>;
+	cleanups: (() => void)[];
+	code?: number;
+	error?: unknown;
+	ready: Promise<void>;
+	unhandled?: (e: unknown) => void;
+	signal(name: string): void;
+	cleanup(): void;
+	end(code: number): void;
+	stop?(): void;
+	pause?(): void;
+	resume?(): void;
+	tick?(): Promise<void>;
+	controlRun?(id: string, action: ControlAction, opts?: { revision?: number | null; workers?: number | null; owner?: unknown }): { refused?: string; unchanged?: boolean; scope?: unknown };
+	state?(): { running: RunRecord[]; pending: RunRecord[]; finished: LogRecord[]; waiting: unknown[]; draining: boolean; paused: boolean; idle: boolean; checking: string | null; admitting: number };
+}
+// TypeScript can't pick one of Bun.spawn's overloads for options that are only known as a union, so the real one is typed by LoopSpawn here.
+export const bunSpawn = Bun.spawn as unknown as LoopSpawn;
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = bunSpawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal), symlink = symlinkSync, bun = { version: Bun.version, path: process.execPath } }: LoopDeps): LoopHandle {
+	let resolveExit: (code: number) => void = () => {};
+	const handle: LoopHandle = { exited: new Promise<number>((r) => { resolveExit = r; }), handlers: {}, cleanups: [], ready: Promise.resolve(), signal: () => {}, cleanup: () => {}, end: () => {} };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
-	handle.signal = (name) => (handle.handlers[name] ?? (() => handle.end(128 + (constants.signals[name] ?? 0))))();
+	handle.signal = (name) => (handle.handlers[name] ?? (() => handle.end(128 + (constants.signals[name as keyof typeof constants.signals] ?? 0))))();
 	handle.cleanup = () => { for (const f of handle.cleanups.splice(0)) try { f(); } catch {} };
 	handle.end = (code) => {
 		if (handle.code !== undefined) return;
@@ -157,27 +220,36 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, stdout, stderr, platform, kill, symlink, bun }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, exit, stdout, stderr, platform, kill, symlink, bun }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
 		stderr(e);
 		handle.end(1);
-	});
+	}) as Promise<void>;
 	return handle;
 }
+// What the loop reads of loop.lock/owner.json: its pid, the run it is (a ms timestamp), the token that says the lock is its own, its slot count.
+interface Owner extends LoopOwner { token?: unknown; slots?: unknown }
+const ownerOf = (v: unknown): Owner | null => (isObject(v) && typeof v.pid === "number" ? { ...v, pid: v.pid } : null);
+type Shown = Awaited<ReturnType<ShowIssue>>;
+type Submitted = NonNullable<ReturnType<typeof submittedWork>>;
+interface Request { id: string; pub: Submitted }
+// kata's "no such issue" exits: the issue is gone (see requestsOf).
+const isGone = (e: unknown) => [2, 3, 4].includes(Number(isObject(e) ? e.status : NaN));
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill, symlink, bun }, handle) {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill, symlink, bun }: Required<LoopDeps>, handle: LoopHandle): Promise<void> {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
-	const exit = (code) => handle.end(code);
-	const quit = (code) => { exit(code); throw STOPPED; }; // at startup: nothing after it runs
-	const timers = new Set();
+	const exit = (code: number) => handle.end(code);
+	function quit(code: number): never { exit(code); throw STOPPED; } // at startup: nothing after it runs
+	const timers = new Set<Timer>();
 	handle.cleanups.push(() => { for (const t of timers) { time.clearTimeout(t); time.clearInterval(t); } });
-	const after = (fn, n) => { if (gone()) return; const t = time.setTimeout(() => { timers.delete(t); fn(); }, n); timers.add(t); };
-	const repeat = (fn, n) => { if (gone()) return; timers.add(time.setInterval(fn, n)); };
-	const args = parseArgs(argv);
-	if (args.error) { stderr(args.error); quit(2); }
+	const after = (fn: () => void, n: number) => { if (gone()) return; const t = time.setTimeout(() => { timers.delete(t); fn(); }, n); timers.add(t); };
+	const repeat = (fn: () => unknown, n: number) => { if (gone()) return; timers.add(time.setInterval(fn, n)); };
+	const parsed = parseArgs(argv);
+	if (parsed.error !== undefined) { stderr(parsed.error); quit(2); }
+	const args = parsed;
 	if (args.help) { stdout(usage); quit(0); }
 	let slots = args.issue || args.runs ? 0 : args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile); a Run's own loop has none
 	// Continuous scheduling: the loop picks work across the project (intake, tasks, its slots, main's repair, landings, epics).
@@ -185,17 +257,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// and exits once none is left.
 	const continuous = !args.issue && !args.runs;
 	// A Run's models are its own; the loop's (and its judge's) come from everything else.
-	const loopArgs = args.issue ? { judgeModel: args.judgeModel } : args;
+	const loopArgs: ModelArgs = args.issue ? { judgeModel: args.judgeModel } : args;
 	const runModels = args.issue ? { generator: args.generatorModel ?? args.model ?? null, evaluator: args.evaluatorModel ?? args.model ?? null } : null;
 	// bare `roundhouse --slots N`: a control, like --pause
 	const control = args.slotsGiven && !args.session && !args.dryRun;
 	const tool = TOOL;
 	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
-	const ms = (n) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
+	const ms = (n: number) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
 	// What tests wait on instead of sleeping, to show something didn't happen: with ROUNDHOUSE_ROUNDS set, each of the
 	// loop's rounds (an admission pass, a status read, the periodic checks) appends "<name>" to that file as it
 	// starts and "<name> done" as it ends (fx.rounds in test/support/loop-fixture.js).
-	const round = (name) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
+	const round = (name: string) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
 	const startHash = toolHash(tool); // before anything awaits: the code this loop runs, for the tower's update notice
 	// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
 	// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
@@ -208,35 +280,35 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 
 	// ── output ──────────────────────────────────────────────────────────────────────────────────
 	// Lines keep their colour codes until feed() reads a line's level from them.
-	const ansi = (n) => (s) => `\x1b[${n}m${s}\x1b[0m`;
+	const ansi = (n: number): Paint => (s) => `\x1b[${n}m${s}\x1b[0m`;
 	const [dim, bold, red, green, yellow, blue, magenta, cyan] = [2, 1, 31, 32, 33, 34, 35, 36].map(ansi);
 	const clock = () => new Date(time.now()).toTimeString().slice(0, 5);
 	// Text over n characters keeps its first n (its last n with tail), marked where it was cut.
-	const clip = (s, n, tail) => (s.length <= n ? s : tail ? `…${s.slice(-n)}` : `${s.slice(0, n)}…`);
-	const roleTag = (role) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
+	const clip = (s: string, n: number, tail?: boolean) => (s.length <= n ? s : tail ? `…${s.slice(-n)}` : `${s.slice(0, n)}…`);
+	const roleTag = (role: string) => (role === "evaluator" ? magenta : cyan)(role.padEnd(9));
 	let started = false;
 	// One say() is one feed entry. Its level is its first colour (red error, yellow warn, green ok, else info) unless
 	// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
 	// on you, or waiting on another session).
 	const feedFile = join(common, "roundhouse", "feed.jsonl");
-	function feed(lines, level, kind) {
+	function feed(lines: string[], level?: string, kind?: string) {
 		if (gone()) return;
 		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
 		const colour = /\x1b\[(3[1-6])m/.exec(text)?.[1];
-		const known = started ? new Set([...running.values(), ...pending.values(), ...finished, ...waitingOn()].map((r) => r.id ?? r.short_id).concat([...clashes.keys()])) : new Set();
+		const known = started ? new Set<string | undefined>([...[...running.values(), ...pending.values(), ...finished].map((r) => r.id), ...waitingOn().map((i) => i.short_id), ...clashes.keys()]) : new Set<string | undefined>();
 		// Capped: a reader skips a feed line over 64 KiB, and a command's error can be any size.
-		const entry = { time: new Date(time.now()).toISOString(), level: level ?? ({ 31: "error", 33: "warn", 32: "ok" }[colour] ?? "info"), issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000), ...(kind && { kind }) };
+		const entry = { time: new Date(time.now()).toISOString(), level: level ?? (colour ? { "31": "error", "33": "warn", "32": "ok" }[colour] : undefined) ?? "info", issue: plain.match(/[\w-]+/g)?.find((w) => known.has(w)) ?? null, text: clip(plain.trim(), 8000), ...(kind && { kind }) };
 		try { appendFeed(feedFile, entry); } catch {} // bounded, and readable after a torn line (appendFeed in src/status/feed.ts)
 		if (started) saveBoard();
 	}
-	const say = (...lines) => void (lines.length && feed(lines));
+	const say: Say = (...lines) => void (lines.length && feed(lines));
 	let hookFailed = false; // the notify hook's first failure is reported; later ones would only repeat it
 	// Notifications go only to the user's notify hook: Tern toasts what the user sees (alerts in the feed, the
 	// board's issues waiting on you). kind: the watch's (approval, stuck, provider), kept on the feed entry so the block
 	// can leave a live approval Tern already announces to Tern.
-	function notify(text) {
+	function notify(text: string) {
 		if (gone() || !config.notify) return;
-		const failed = (why) => {
+		const failed = (why: string) => {
 			if (hookFailed) return;
 			hookFailed = true;
 			say(yellow(`${clock()}  The notify command failed (${why}); the loop goes on, and further failures aren't reported.`));
@@ -244,60 +316,62 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// The message is $1, an argument of its own: it never becomes shell text.
 		try {
 			spawn([sh, "-c", config.notify, "roundhouse-notify", clip(text, 2000)], { cwd: root, stdin: "ignore", stdout: "ignore", stderr: "ignore" }) // an argv too long throws E2BIG
-				.exited.then((code) => code && failed(`exit ${code}`), (e) => failed(e.message));
+				.exited.then((code) => code && failed(`exit ${code}`), (e: unknown) => failed(messageOf(e)));
 		} catch (e) {
-			failed(e.message);
+			failed(messageOf(e));
 		}
 	}
-	function alert(text, kind) {
+	function alert(text: string, kind?: string) {
 		feed([text], "alert", kind);
 		notify(text);
 	}
 	// Every fail() is at startup. Its message is also saved in start-error.json for `status --json` (the Tern
 	// block shows it on a stopped project), until a loop gets through startup or a running one exits. retryable: it may
 	// pass on its own (a probe's timeout, connection error or 5xx), so supervision starts the loop again after its backoff.
-	function fail(text, { retryable = false } = {}) {
+	function fail(text: string, { retryable = false } = {}): never {
 		if (args.session) feed([text], "error");
 		stderr(text);
 		if (!(args.stop || args.pause || args.resume || control || args.boost)) saveStartError(text, retryable);
 		quit(1);
 	}
-	function saveStartError(text, retryable = false) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text, ...(retryable && { retryable }) })); } catch {} }
+	function saveStartError(text: string, retryable = false) { try { atomicWrite(startErrorFile, JSON.stringify({ at: time.now(), error: text, ...(retryable && { retryable }) })); } catch {} }
 
+	// The loop that owns this repo, when its owner.json names a live one.
+	const liveOwner = async () => { const owner = ownerOf(readJsonSafe(join(lockDir, "owner.json"), null)); return owner && (await loopRunning(owner, run, { platform })) ? owner : null; };
 	// ── commands ────────────────────────────────────────────────────────────────────────────────
 	// Short controls have a deadline (runCommand's default); project checks and cache copies pass timeout: 0.
 	// Once the loop has exited a command never settles: what was waiting on it ends with the loop.
-	const run = (cmd, opts = {}) => (gone() ? new Promise(() => {}) : exec(cmd, { cwd: root, env, ...opts }));
+	const run: Run = (cmd, opts = {}) => (gone() ? new Promise<CommandResult>(() => {}) : exec(cmd, { cwd: root, env, ...opts }));
 	// A failure's text (commandOut in src/runtime/command.ts) is its last 2000 characters (where a command says what went wrong): it goes on into
 	// the feed, run records and the notify hook's argv, worded as roundhouse reply and --dry-run word it.
 	const { must, kata } = commands(run);
 	// roundhouse next (src/loop/next.ts) in this process, its kata calls through run, failing as must does.
-	const next = async (...a) => commandOut(["roundhouse", "next", ...a], await nextRun(a, { cwd: root, env, run }));
-	const showIssue = async (id) => normalizeShow(await kata("show", id));
+	const next = async (...a: string[]) => commandOut(["roundhouse", "next", ...a], await nextRun(a, { cwd: root, env, run }));
+	const showIssue = async (id: string) => normalizeShow(await kata("show", id));
 	// The human's own writes and the loop's, whatever the starting environment's KATA_* says.
-	const as = (author) => {
+	const as = (author?: string | null) => {
 		const e = { ...env };
 		delete e.KATA_TEAMMATE;
 		if (author) e.KATA_AUTHOR = author;
 		else delete e.KATA_AUTHOR;
 		return { env: e };
 	};
-	const kataDo = (args, who) => must(["kata", ...args], as(who));
+	const kataDo = (args: string[], who?: string | Record<string, string | undefined>) => must(["kata", ...args], typeof who === "object" ? { env: who } : as(who));
 	// A hold the loop puts on an issue (a budget or a limit reached, a run it can't finish cleanly, a branch no evaluator may
 	// see): blocked, work.attention needs-human with the reason, message as a comment; back to before when it's answered
 	// (else where it is, its claim released). cause: the hold's typed cause (CAUSES.blocked in src/issues/status.ts), when one fits;
 	// returned: the rejected cause a hold that returns to rejected keeps for the attempt after it.
 	// Read first, so the move is conditional on the status it holds; one lost race is read again.
-	const escalate = async (id, message, { before = null, cause = null, returned = null } = {}) => {
+	const escalate = async (id: string, message: string, { before = null, cause = null, returned = null }: { before?: string | null; cause?: string | null; returned?: string | null } = {}) => {
 		for (let tries = 0; ; tries++) {
-			try { return await moveStatus(kataDo, id, await showIssue(id), undefined, "blocked", { comment: message, as: "roundhouse", attention: "needs-human", reason: holdReason(message), before, cause, returned }); } catch (e) { if (!e.lost || tries) throw e; }
+			try { return await moveStatus(kataDo, id, await showIssue(id), undefined, "blocked", { comment: message, as: "roundhouse", attention: "needs-human", reason: holdReason(message), before, cause, returned }); } catch (e) { if (!flagOf(e, "lost") || tries) throw e; }
 		}
 	};
 	// A stopped epic Run's root stays unpublished until you hand it back: a hold on the root (unless one is on it already),
 	// put before the Run ends, so continuous scheduling (checkEpics leaves a held root alone) can't publish it once the Run
 	// is gone, nor can a later loop. Your reply hands it to the loop, which publishes it once every issue under it is closed;
 	// a new Run of it needs that reply too. Returns null once it is held (or needs no hold), else the error.
-	const holdStopped = async (scope, shown) => {
+	const holdStopped = async (scope: Scope, shown: Shown): Promise<unknown> => {
 		if (scope.kind !== "epic" || !scope.plan.root || shown.issue.status === "closed" || issueStatus(shown) === "blocked") return null;
 		try { await escalate(scope.issue, `roundhouse: Run ${scope.id} of ${scope.issue} was stopped: ${scope.plan.branch} keeps what was integrated and is not published. Reply to hand it to the loop, which publishes it once every issue under it is closed (or reply, then start a new Run of it).`); return null; } catch (e) { return e; }
 	};
@@ -308,21 +382,24 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// merge (the issue goes where followPulls sends it, held or back for work: the Run ends stopped). Saved stopping, it is followed across a restart the same way.
 	// An epic Run's issues are its too (integration "issue": each child is its own request), so the Run stays while any is
 	// open; the issues it reserved and never started stay reserved, untouched, until it ends.
-	const submittedFor = (shown) => (shown.issue.status !== "closed" && issueStatus(shown) === "approved" ? submittedWork(statusDir, shown.issue.metadata?.["work.branch"]) : null);
+	const submittedFor = (shown: Shown) => {
+		const branch = shown.issue.metadata?.["work.branch"];
+		return shown.issue.status !== "closed" && issueStatus(shown) === "approved" && typeof branch === "string" ? submittedWork(statusDir, branch) : null;
+	};
 	// The requests a stopping Run waits on, [{ id, pub }]: its issue's (shown: as read, null when closed or gone) and its
 	// members'. A member that can't be read now (other than gone) throws: the Run waits a round rather than end past it.
-	const requestsOf = async (scope, shown) => {
-		const own = shown && submittedFor(shown), reqs = own ? [{ id: scope.issue, pub: own }] : [];
+	const requestsOf = async (scope: ActiveScope, shown: Shown | null) => {
+		const own = shown && submittedFor(shown), reqs: Request[] = own ? [{ id: scope.issue, pub: own }] : [];
 		for (const id of scope.kind === "epic" ? scope.members ?? [] : []) {
-			let m;
-			try { m = await showIssue(id); } catch (e) { if ([2, 3, 4].includes(e.status)) continue; throw e; }
+			let m: Shown;
+			try { m = await showIssue(id); } catch (e) { if (isGone(e)) continue; throw e; }
 			const pub = submittedFor(m);
 			if (pub) reqs.push({ id, pub });
 		}
 		return reqs;
 	};
-	const prWords = (pub) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
-	const requestWords = (reqs) => {
+	const prWords = (pub: Submitted) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
+	const requestWords = (reqs: Request[]) => {
 		if (reqs.length === 1) { const [{ id, pub }] = reqs; return `${pub.branch} was already submitted as ${prWords(pub)}, which the stop doesn't close or cancel: it can still merge there (approved and auto-merged, or merged by someone). The loop follows it with no session and no new publication: merged, ${id} closes and the Run ends; closed unmerged or unable to merge, ${id} is ${pub.epic ? "held for you" : "held for you (closed) or sent back for work (can't merge)"} and the Run ends stopped`; }
 		const list = reqs.map(({ id, pub }) => `${id}'s ${pub.branch} as ${prWords(pub)}`);
 		return `${reqs.length} requests were already submitted (${list.slice(0, -1).join(", ")} and ${list.at(-1)}), which the stop doesn't close or cancel: each can still merge there (approved and auto-merged, or merged by someone). The loop follows each with no session and no new publication: merged, its issue closes; closed unmerged or unable to merge, its issue is held for you (closed) or sent back for work (can't merge). The Run ends once none is left open; nothing else of it starts`;
@@ -345,23 +422,23 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// refuses it, as --revision refuses a Run that changed since. A stop of a Run with no loop and no session of it left ends
 	// it here, under the loop's lock, so no loop can claim under it meanwhile; else the loop that holds or next adopts it does.
 	if (args.runId) {
-		const no = (text) => { stderr(text); quit(1); };
-		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
-		const live = await loopRunning(owner, run, { platform });
-		const ownerNow = live ? String(owner.run ?? "") : "none";
+		function no(text: string): never { stderr(text); return quit(1); }
+		const owner = await liveOwner();
+		const live = owner !== null;
+		const ownerNow = owner ? String(owner.run ?? "") : "none";
 		if (args.owner !== null && args.owner !== ownerNow) no(`Run ${args.runId} not changed: the repo's loop changed since (you saw ${args.owner === "none" ? "no loop" : `loop run ${args.owner}`}; ${live ? `loop run ${ownerNow} runs now` : "no loop runs now"}): read it again.`);
 		const action = args.pause ? "pause" : args.resume ? "resume" : args.stop ? "stop" : "workers";
 		const r = controlScope(statusDir, args.runId, action, { revision: args.revision, workers: args.workers, now: time.now() });
-		if (r.refused) no(`Run ${args.runId} not changed: ${r.refused}.`);
+		if (r.refused !== undefined) no(`Run ${args.runId} not changed: ${r.refused}.`);
 		const s = r.scope, name = `Run ${s.id} of ${s.issue}`, rev = `revision ${s.revision}`;
 		if (r.unchanged) { stdout(`${name} already ${s.paused ? "is paused" : action === "workers" ? `runs ${s.workers} worker${s.workers === 1 ? "" : "s"}` : "runs"} (${rev}): nothing changed.`); quit(0); }
-		if (live) try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop applies it
-		const later = live ? `loop ${owner.pid} applies it now` : `no loop runs: the next one applies it (roundhouse run --session <name> --runs starts one for the saved Runs alone)`;
+		if (owner) try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop applies it
+		const later = owner ? `loop ${owner.pid} applies it now` : `no loop runs: the next one applies it (roundhouse run --session <name> --runs starts one for the saved Runs alone)`;
 		if (action === "pause") stdout(`Paused ${name} (${rev}): no new session or hand-off of it; its running sessions finish. roundhouse --run ${s.id} --resume resumes it. ${later}.`);
 		else if (action === "resume") stdout(`Resumed ${name} (${rev}): ${later}.`);
 		else if (action === "workers") stdout(`${name} runs ${s.workers} worker${s.workers === 1 ? "" : "s"} from now on (${rev}): more start work at once; with fewer, running sessions finish and nothing new starts until it is under ${s.workers}. ${later}.`);
 		else if (live) {
-			let reqs = [];
+			let reqs: Request[] = [];
 			try { const shown = await showIssue(s.issue); reqs = await requestsOf(s, shown.issue.status === "closed" ? null : shown); } catch {} // unread: the loop's feed says it once it applies the stop
 			stdout(`Stopping ${name} (${rev}): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays${reqs.length ? `. ${requestWords(reqs)}` : s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}. ${later}.`);
 		} else {
@@ -370,26 +447,26 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			try {
 				const { records: saved, unreadable } = got?.ok ? loadRecords(join(statusDir, "runs")) : { records: [], unreadable: [] };
 				const held = saved.some((x) => x.scope === s.id) || unreadable.length > 0, root = s.kind === "epic" && s.plan.root;
-				let unheld = null, reqs = [], unread = null;
+				let unheld: unknown = null, reqs: Request[] = [], unread: unknown = null;
 				if (got?.ok && !held) try {
-					let shown = null;
-					try { shown = await showIssue(s.issue); } catch (e) { if (root || ![2, 3, 4].includes(e.status)) throw e; }
+					let shown: Shown | null = null;
+					try { shown = await showIssue(s.issue); } catch (e) { if (root || !isGone(e)) throw e; }
 					reqs = await requestsOf(s, shown?.issue.status === "closed" ? null : shown);
-					if (!reqs.length && root) unheld = await holdStopped(s, shown);
+					if (!reqs.length && root && shown) unheld = await holdStopped(s, shown);
 				} catch (e) { if (root) unheld = e; else unread = e; }
 				if (got?.ok && !held && !unheld && !unread && !reqs.length && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${root ? ` and ${s.plan.branch} is not published: it waits for your reply` : ""}.`);
 				else if (reqs.length) stdout(`Stopping ${name} (${rev}): nothing more of it starts. ${requestWords(reqs)}. No loop runs now: the next one follows ${reqs.length === 1 ? "it" : "them"} (roundhouse run --session <name> --runs starts one for the saved Runs alone).`);
-				else stdout(`Stopping ${name} (${rev}): ${unheld ? `its epic ${s.issue} couldn't be held (${unheld.message})` : unread ? `its issues couldn't be read (${unread.message})` : got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
+				else stdout(`Stopping ${name} (${rev}): ${unheld ? `its epic ${s.issue} couldn't be held (${messageOf(unheld)})` : unread ? `its issues couldn't be read (${messageOf(unread)})` : got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
 			} finally { if (got?.ok) releaseLock(lockDir, got.token); }
 		}
 		quit(0);
 	}
 	if (args.stop || args.pause || args.resume || control) {
-		const owner = readJson(join(lockDir, "owner.json"), null);
-		if (!(await loopRunning(owner, run, { platform }))) fail("No loop is running.");
+		const owner = await liveOwner();
+		if (!owner) return fail("No loop is running.");
 		if (args.stop) {
 			// It can exit between the check and the signal: say so, not a stack.
-			try { signalLoop(statusDir, owner, args.now ? "SIGUSR1" : "SIGTERM", { platform, kill }); } catch (e) { fail(e.code === "ESRCH" ? "The loop exited meanwhile." : `Couldn't signal loop ${owner.pid}: ${e.message}`); }
+			try { signalLoop(statusDir, owner, args.now ? "SIGUSR1" : "SIGTERM", { platform, kill }); } catch (e) { fail(isObject(e) && e.code === "ESRCH" ? "The loop exited meanwhile." : `Couldn't signal loop ${owner.pid}: ${messageOf(e)}`); }
 			stdout(args.now ? `Asked loop ${owner.pid} to exit now: running sessions are left for the next loop.` : `Asked loop ${owner.pid} to drain: no new sessions, it exits when the running ones are finalized.`);
 		} else if (args.resume) {
 			rmSync(pauseFile, { force: true });
@@ -408,28 +485,30 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// Only doctor and init checked the Bun version; an old Bun starts the loop into the subprocess-wait bug the minimum exists for.
 	{ const old = bunProblem(bun); if (old) fail(`${old.text} ${old.next} Nothing was claimed.`); }
 
-	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(e.message); } })();
+	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(messageOf(e)); } })();
 	// Before anything is claimed: main must hold the config its checks and merges read (trunkRefusal in src/projects/setup.ts).
 	{ const why = await trunkRefusal((cmd) => run(cmd)); if (why) fail(why); }
 	// ── a Run (run --issue) ─────────────────────────────────────────────────────────────────────
 	// A Run is started only on what the loop itself would pick now, and before anything is claimed: it never takes
 	// work another session or Run holds (src/loop/scopes.ts). Refused, it exits 1 having changed nothing. An epic Run
 	// (--epic) takes the issues under its parent, read live; the parent itself is never built.
-	const refuse = (text) => { stderr(text); quit(1); };
-	const runPlan = async (id = args.issue) => { // the issue's publication plan, read-only: { plan } or { problem }
+	function refuse(text: string): never { stderr(text); return quit(1); }
+	const issueId = args.issue ?? ""; // the Run's issue: what follows only runs once --issue is set
+	const runPlan = async (id = issueId): Promise<PlanResult> => { // the issue's publication plan, read-only: { plan } or { problem }
 		const kept = readPlan(statusDir, id);
-		const r = kept ? { plan: kept } : resolvePlan(config, await issueChain(showIssue, id), (ref) => readPlan(statusDir, ref));
-		return r.plan?.root && !args.epic ? { problem: `${id} is an epic: its children are the work; run them with --epic ${id}` } : r;
+		const r: PlanResult = kept ? { plan: kept } : resolvePlan(config, await issueChain(showIssue, id), (ref) => readPlan(statusDir, ref));
+		return "plan" in r && r.plan.root && !args.epic ? { problem: `${id} is an epic: its children are the work; run them with --epic ${id}` } : r;
 	};
+	const problemOf = (r: PlanResult | { plan: Plan } | { problem: string }) => ("problem" in r ? r.problem : null);
 	// own: a Run's id, whose run records (the loop's claims under it) are that Run's progress, not a reason to refuse it.
-	const runRefusal = async (own = null) => {
+	const runRefusal = async (own: string | null = null): Promise<string | null> => {
 		const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
 		const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own || r.scope !== own);
-		if (!args.epic) return issueRefusal(args.issue, { open, ready, records }) ?? (await runPlan()).problem ?? null;
-		const why = epicRefusal(args.issue, { open, records });
+		if (!args.epic) return issueRefusal(issueId, { open, ready, records }) ?? problemOf(await runPlan());
+		const why = epicRefusal(issueId, { open, records });
 		if (why) return why;
-		if (!(await membership(showIssue, args.issue)).all.size) return `${args.issue} has no issues under it: run it with --issue ${args.issue}`;
-		return (await runPlan()).problem ?? null;
+		if (!(await membership(showIssue, issueId)).all.size) return `${issueId} has no issues under it: run it with --issue ${issueId}`;
+		return problemOf(await runPlan());
 	};
 	// Saves the Run (its models and frozen plan) once the issue can run, and for an epic Run reserves every issue under it
 	// (all or none), then checks again: a claim the loop made meanwhile (it saves its run record before it reads the scope
@@ -438,26 +517,26 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// took has started. An epic Run stays private (starting) until both pass, so the loop never claims under one that is
 	// refused: a refusal always withdraws it whole. Returns the scope.
 	async function startRun() {
-		const why = await runRefusal().catch((e) => e.message);
+		const why = await runRefusal().catch((e: unknown) => messageOf(e));
 		if (why) refuse(`No Run started: ${why}.`);
-		const frozen = await freezePlan(statusDir, args.issue, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
-		if (frozen.problem) refuse(`No Run started: ${args.issue}'s publication can't be planned: ${frozen.problem}.`);
-		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: args.issue, models: runModels, plan: frozen.plan, workers: args.workers }, time.now(), pid);
-		if (!scope) refuse(`No Run started: ${heldBy(statusDir, args.issue)}.`);
+		const frozen = await freezePlan(statusDir, issueId, config, showIssue, time.now(), (a: string[]) => run(["git", ...a])).catch((e: unknown) => ({ problem: messageOf(e) }));
+		if ("problem" in frozen) return refuse(`No Run started: ${issueId}'s publication can't be planned: ${frozen.problem}.`);
+		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: issueId, models: runModels, plan: frozen.plan, workers: args.workers }, time.now(), pid);
+		if (!scope) return refuse(`No Run started: ${heldBy(statusDir, issueId)}.`);
 		if (args.epic) {
-			const r = await reserveAll(statusDir, scope, showIssue).catch((e) => ({ problem: e.message }));
-			const again = r.members && await runRefusal(scope.id).catch((e) => e.message);
-			if (!r.members || again) {
+			const r = await reserveAll(statusDir, scope, showIssue).catch((e: unknown) => ({ problem: messageOf(e) }));
+			const again = "members" in r ? await runRefusal(scope.id).catch((e: unknown) => messageOf(e)) : null;
+			if (!("members" in r) || again) {
 				dropScope(statusDir, scope);
-				refuse(`No Run started: ${again || (r.problem ?? `${args.issue} overlaps other Runs, so none of its issues was taken: ${r.conflicts.join(", ")}`)}.`);
+				return refuse(`No Run started: ${again || ("problem" in r ? r.problem : `${issueId} overlaps other Runs, so none of its issues was taken: ${"conflicts" in r ? r.conflicts.join(", ") : ""}`)}.`);
 			}
 			return activateScope(statusDir, scope);
 		}
-		const again = await runRefusal(scope.id).catch((e) => e.message);
+		const again = await runRefusal(scope.id).catch((e: unknown) => messageOf(e));
 		if (again && dropScope(statusDir, scope)) refuse(`No Run started: ${again}.`);
 		return scope;
 	}
-	const runLine = (scope) => `Run ${scope.id} of ${scope.kind === "epic" ? `the issues under ${scope.issue} (${scope.workers} worker${scope.workers === 1 ? "" : "s"})` : scope.issue}: generator on ${scope.models.generator ?? "the project's model"}, evaluator on ${scope.models.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.root ? `${scope.plan.publish} of ${scope.plan.branch} into main once all are done` : `${scope.plan.publish} into ${scope.plan.base}`}`;
+	const runLine = (scope: Omit<Scope, "starting">) => `Run ${scope.id} of ${scope.kind === "epic" ? `the issues under ${scope.issue} (${scope.workers} worker${scope.workers === 1 ? "" : "s"})` : scope.issue}: generator on ${scope.models?.generator ?? "the project's model"}, evaluator on ${scope.models?.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.root ? `${scope.plan.publish} of ${scope.plan.branch} into main once all are done` : `${scope.plan.publish} into ${scope.plan.base}`}`;
 	// ── a capacity boost (--boost) ──────────────────────────────────────────────────────────────
 	// The running loop's offer (board.json boost: its admission's projection) taken for exactly the issues the person
 	// confirmed (--expect, in the offer's order). Before anything is saved, claimed or resized it is checked again: another
@@ -467,54 +546,57 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// waits on you (admitRuns), never taking other work. --keep raises the loop's regular count by as many, as --slots N
 	// does (the plugin keeps that count across restarts).
 	if (args.boost) {
-		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
-		if (!(await loopRunning(owner, run, { platform }))) refuse("No slots added: no loop is running.");
+		const expect = args.expect ?? [];
+		const owner = await liveOwner();
+		if (!owner) return refuse("No slots added: no loop is running.");
 		if (args.owner !== null && args.owner !== String(owner.run ?? "")) refuse(`No slots added: the repo's loop changed since (you saw loop run ${args.owner}; loop run ${owner.run ?? "?"} runs now): read it again.`);
-		const offer = readJsonSafe(join(lockDir, "board.json"), null)?.boost ?? null;
-		const now = offer?.starts?.map((s) => s.id) ?? [];
-		if (now.join(",") !== args.expect.join(",")) refuse(`No slots added: the plan changed since you saw it: ${now.length ? `now ${now.join(", ")} can start` : "nothing more can start now"} (you confirmed ${args.expect.join(", ")}). Check it and confirm again.`);
-		const fresh = async (own = new Set()) => {
+		const board = readJsonSafe(join(lockDir, "board.json"), null), boosted = isObject(board) ? board.boost : null;
+		const offer = isObject(boosted) && typeof boosted.slots === "number" ? { slots: boosted.slots, starts: Array.isArray(boosted.starts) ? boosted.starts : [] } : null;
+		const now = (offer?.starts ?? []).map((s: unknown) => (isObject(s) ? String(s.id) : ""));
+		if (now.join(",") !== expect.join(",")) refuse(`No slots added: the plan changed since you saw it: ${now.length ? `now ${now.join(", ")} can start` : "nothing more can start now"} (you confirmed ${expect.join(", ")}). Check it and confirm again.`);
+		if (!offer) return refuse("No slots added: the loop offers no more slots now.");
+		const fresh = async (own = new Set<string>()) => {
 			const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
-			const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own.has(r.scope));
-			return (id) => issueRefusal(id, { open, ready, records });
+			const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own.has(r.scope ?? ""));
+			return (id: string) => issueRefusal(id, { open, ready, records });
 		};
-		const why = await fresh().then((refusal) => args.expect.map(refusal).filter(Boolean), (e) => [e.message]);
+		const why = await fresh().then((refusal) => expect.map(refusal).filter(Boolean), (e: unknown) => [messageOf(e)]);
 		if (why.length) refuse(`No slots added: ${why.join("; ")}. Check the plan again and confirm.`);
-		const n = args.expect.length;
+		const n = expect.length;
 		if (args.boost === "keep") {
 			if (owner.run == null) refuse(`No slots added: loop ${owner.pid} predates --slots; Stop and Start it first.`);
 			atomicWrite(slotsFile, JSON.stringify({ run: owner.run, slots: offer.slots + n }));
 			try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: nothing more starts
-			stdout(`Asked loop ${owner.pid} to run ${offer.slots + n} slots (was ${offer.slots}): ${args.expect.join(", ")} can start now, and later work can use them too.`);
+			stdout(`Asked loop ${owner.pid} to run ${offer.slots + n} slots (was ${offer.slots}): ${expect.join(", ")} can start now, and later work can use them too.`);
 			quit(0);
 		}
 		// All or nothing: every issue is saved private first (starting, this batch's: the loop admits and picks none of it), kata
 		// is read once more (a claim the loop made meanwhile keeps its issue), each plan is frozen only then, and one link(2)
-		// makes the whole batch active (src/loop/scopes.js commitBatch). Any refusal before that withdraws every lane saved,
+		// makes the whole batch active (src/loop/scopes.ts commitBatch). Any refusal before that withdraws every lane saved,
 		// with the plans this apply kept, so a refused batch leaves nothing that runs, nothing frozen and no claim; a start cut
 		// off before it is withdrawn by the loop (its process is gone), one cut off after it runs whole.
 		const stage = batchId();
-		const saved = [];
-		let no = null; // why the batch is refused, once it is
+		const saved: Scope[] = [];
+		let no: string | null = null; // why the batch is refused, once it is
 		try {
-			for (const id of args.expect) {
-				const planned = await runPlan(id).catch((e) => ({ problem: e.message }));
-				const scope = planned.problem ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: planned.plan, batch: true, stage }, time.now(), pid);
-				if (!scope) { no = `${id} ${planned.problem ? `can't be planned: ${planned.problem}` : `is taken: ${heldBy(statusDir, id)}`}`; break; }
+			for (const id of expect) {
+				const planned = await runPlan(id).catch((e: unknown): PlanResult => ({ problem: messageOf(e) }));
+				const scope = "problem" in planned ? null : createScope(statusDir, { kind: "issue", issue: id, models: { generator: null, evaluator: null }, plan: planned.plan, batch: true, stage }, time.now(), pid);
+				if (!scope) { no = `${id} ${"problem" in planned ? `can't be planned: ${planned.problem}` : `is taken: ${heldBy(statusDir, id)}`}`; break; }
 				saved.push(scope);
 			}
 			if (!no) {
-				const again = await fresh(new Set(saved.map((s) => s.id))).catch((e) => new Error(`kata couldn't be read again: ${e.message}`));
+				const again = await fresh(new Set(saved.map((s) => s.id))).catch((e: unknown) => new Error(`kata couldn't be read again: ${messageOf(e)}`));
 				no = again instanceof Error ? again.message : saved.map((s) => again(s.issue)).filter(Boolean).join("; ") || null;
 			}
 			for (let i = 0; !no && i < saved.length; i++) {
-				const s = readPlan(statusDir, saved[i].issue) ? saved[i] : (saved[i] = restageScope(statusDir, { ...saved[i], starting: { ...saved[i].starting, kept: true } }));
-				const frozen = await freezePlan(statusDir, s.issue, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
-				if (frozen.problem) no = `${s.issue} can't be planned: ${frozen.problem}`;
+				const s = readPlan(statusDir, saved[i].issue) ? saved[i] : (saved[i] = restageScope(statusDir, { ...saved[i], starting: { pid, ...saved[i].starting, kept: true } }));
+				const frozen = await freezePlan(statusDir, s.issue, config, showIssue, time.now(), (a: string[]) => run(["git", ...a])).catch((e: unknown) => ({ problem: messageOf(e) }));
+				if ("problem" in frozen) no = `${s.issue} can't be planned: ${frozen.problem}`;
 				else saved[i] = restageScope(statusDir, { ...s, plan: frozen.plan });
 			}
 			if (!no && !commitBatch(statusDir, stage, time.now())) no = "its batch couldn't be saved";
-		} catch (e) { no = `its batch couldn't be saved: ${e.message}`; }
+		} catch (e) { no = `its batch couldn't be saved: ${messageOf(e)}`; }
 		if (no) {
 			for (const s of saved) dropScope(statusDir, s);
 			refuse(`No slots added: ${no}. Nothing of this batch started; check the plan again and confirm.`);
@@ -526,9 +608,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	if (args.issue) {
 		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now).
-		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
-		if (await loopRunning(owner, run, { platform })) {
-			if (readJsonSafe(join(lockDir, "board.json"), null)?.draining) refuse(`No Run started: loop ${owner.pid} is draining. Start the Run once it has exited.`);
+		const owner = await liveOwner();
+		if (owner) {
+			const board = readJsonSafe(join(lockDir, "board.json"), null);
+			if (isObject(board) && board.draining) refuse(`No Run started: loop ${owner.pid} is draining. Start the Run once it has exited.`);
 			const scope = await startRun();
 			try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop adopts the Run
 			stdout(`${runLine(scope)}. Handed to loop ${owner.pid}: it runs in none of its slots.`);
@@ -545,8 +628,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// notify and for the checks its roundhouse verify runs: without one the loop doesn't start.
 	const features = platformFeatures({ platform, env, which: (n) => Bun.which(n, { PATH: env.PATH ?? "" }) });
 	{ const held = heldWithoutDetection(config, sources, features.screenLock, root, env); if (held) fail(`${held.text} Set holdWhenLocked to false there, then start again. Nothing was claimed.`); }
-	const sh = features.shell ? features.shell.path : "sh";
-	if (!sh) fail(`${featureLine(features.shell)} ${features.shell.next} Then start again. Nothing was claimed.`);
+	const shell = features.shell;
+	if (shell && !shell.path) return fail(`${featureLine(shell)} ${shell.next} Then start again. Nothing was claimed.`);
+	const sh = shell?.path ?? "sh";
 	// mcpServers: an omp that predates mcp.allowedServers and --only-mcp would load every server, so the loop doesn't
 	// start on one, nor on an omp whose version can't be read (ompMcpProblem in src/integrations/omp.ts): the limit is never dropped quietly.
 	if (config.mcpServers) {
@@ -557,30 +641,30 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const models = resolveModels(loopArgs, config.model); // read once: a running loop never switches models
 	const presets = resolvePresets(config.model); // the omp preset each role's sessions start on (null: omp's default preset)
 	// With judgeType llm (the default), the startup probe and every judge call run omp -p through ompPrint (src/integrations/omp.ts) on this loop's run.
-	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
+	const routeFor: Record<string, string> = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/extensions/one-shot.ts)
 	const pinned = config.route ? routableRoles(loopArgs).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
 	const routed = config.route ? routableRoles(loopArgs).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
-	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
-	let judge = null; // askModel's calls (clashes, agents' questions): model.judge through the gateway with judgeType systemone, else omp -p
-	let gateway = null; // judgeType systemone's `omp auth-gateway stdio` child: routing's judgments and intake's
+	let router: Router | null = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
+	let judge: Judge | null = null; // askModel's calls (clashes, agents' questions): model.judge through the gateway with judgeType systemone, else omp -p
+	let gateway: Gateway | null = null; // judgeType systemone's `omp auth-gateway stdio` child: routing's judgments and intake's
 	const wtDir = resolve(root, config.worktrees);
 	const runStart = time.now();
 	// The count `roundhouse --slots N` asked this run for, else null.
-	const slotsAsked = () => { try { const v = readJson(slotsFile, null); return v?.run === runStart && Number.isSafeInteger(v.slots) && v.slots >= 1 ? v.slots : null; } catch { return null; } };
+	const slotsAsked = (): number | null => { try { const v = readJson(slotsFile, null); return isObject(v) && v.run === runStart && typeof v.slots === "number" && Number.isSafeInteger(v.slots) && v.slots >= 1 ? v.slots : null; } catch { return null; } };
 	// roundhouse reply sends SIGUSR2 once it asked for a clear (statusDir/replied) and took the hold off:
 	// apply it and look for work now. In before the lock is ours, so the signal never meets its default action (exit).
 	// A clear that can't be applied (an unreadable replied folder, a full disk writing counters.json) is said, not
 	// thrown: a throw here would be uncaught and end the loop. The next admission applies it again.
 	handle.handlers.SIGUSR2 = () => {
 		if (initializing) return;
-		try { applyClears(statusDir, counters); } catch (e) { say(red(`${clock()}  applying a reply's clear: ${e.message}; the loop goes on`)); }
+		try { applyClears(statusDir, counters); } catch (e) { say(red(`${clock()}  applying a reply's clear: ${messageOf(e)}; the loop goes on`)); }
 		tick();
 	};
 	// roundhouse --stop --now; acted on once startup is done (detachIfAsked).
-	let detachAsked = false;
+	let detachAsked: boolean | "told" = false;
 	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
-	let lockToken = null;
+	let lockToken: string | null = null;
 	{
 		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash, continuous } }); // roundhouse status --json reads slots, session, hash and continuous; --pause names run
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
@@ -594,15 +678,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// a teammate's clone nothing made them, so the loop links each one a project doesn't override, as init does.
 	for (const file of readdirSync(join(tool, PROMPTS)).filter((n) => n.endsWith(".md")).sort()) {
 		if (existsSync(join(root, ".omp/commands", file))) continue;
-		let did;
-		try { did = linkTool(join(tool, PROMPTS, file), join(ompAgentDir(env), "prompts", file), { platform, env, symlink }); } catch (e) { fail(`Couldn't link the prompt ${file}: ${e.message}. Run roundhouse init, then start again. Nothing was claimed.`); }
+		let did: string;
+		try { did = linkTool(join(tool, PROMPTS, file), join(ompAgentDir(env), "prompts", file), { platform, env, symlink }); } catch (e) { fail(`Couldn't link the prompt ${file}: ${messageOf(e)}. Run roundhouse init, then start again. Nothing was claimed.`); }
 		if (!did.startsWith("kept ")) say(`${clock()}  ${did[0].toUpperCase()}${did.slice(1)} (the prompt ${file.slice(0, -3)} sessions run)`);
 	}
 	// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
 	// (roundhouse supervise) tells it from a crash by this, written as the loop exits.
 	const stoppedFile = join(statusDir, "stopped.json");
-	const stopped = (how) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: time.now(), how })); } catch {} };
-	const pausedNow = () => { try { return readJson(pauseFile)?.run === runStart; } catch { return false; } };
+	const stopped = (how: string) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: time.now(), how })); } catch {} };
+	const pausedNow = () => { try { const p = readJson(pauseFile); return isObject(p) && p.run === runStart; } catch { return false; } };
 	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
 	// Startup awaits probes of up to 60 s with the lock already held: a Stop, hangup or Ctrl-C there has nothing to drain
@@ -623,26 +707,27 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	mkdirSync(dirname(startupLock), { recursive: true });
 	let startup = await flock(startupLock);
 	while (startup.code === 75) {
-		await new Promise((r) => after(r, ms(200)));
+		await new Promise<void>((r) => after(r, ms(200)));
 		startup = await flock(startupLock);
 	}
-	if (startup.code !== 0) fail(`Couldn't take the startup lock ${startupLock}: ${startup.error ?? `${lockTool(Bun.which, platform)} exited ${startup.code}.`} Nothing was claimed.`);
-	let releaseStartup = startup.release;
+	if (!("release" in startup)) return fail(`Couldn't take the startup lock ${startupLock}: ${("error" in startup && startup.error) || `${lockTool(Bun.which, platform)} exited ${startup.code}.`} Nothing was claimed.`);
+	let releaseStartup: (() => void) | null = startup.release;
 	const startupDone = () => { const r = releaseStartup; releaseStartup = null; r?.(); }; // once: its fd number may be reused after
 	handle.cleanups.push(startupDone);
 	{
 		// The file a role's selector or preset came from, for the line that refuses it.
-		const fileOf = (source) => source === "user" ? userConfigFile(env) : source === "project" ? join(root, CONFIG) : "the defaults";
+		const fileOf = (source: string) => source === "user" ? userConfigFile(env) : source === "project" ? join(root, CONFIG) : "the defaults";
 		// A configured preset omp doesn't have (or an omp too old to start sessions on one) refuses the start before any
 		// claim or probe: every session of that role would fail. omp's config is read once here, at the main checkout.
 		const omp = Object.values(presets).some(Boolean) ? await readOmpModels(run, root) : null;
 		{ const why = presetRefusal(omp, presets, () => fileOf(sources.model)); if (why) fail(`${why}\nNothing was claimed. Fix model.generatorPreset or model.evaluatorPreset in .roundhouse.json or the user config, or omp's modelPresets, then start again.`); }
 		// A role on a preset is probed on the model that preset maps its selector to (a concrete selector stays itself), as its
 		// sessions will run: an omp -p or gateway probe takes no preset.
-		const onPreset = (role, sel) => presets[role] ? resolveModel(sel, presetRoles(omp, presets[role])).resolved ?? sel : sel;
-		const tiers = routed.length || pinned.length ? Object.fromEntries(Object.entries(config.route.tiers).map(([t, sel]) => [`tier ${t}`, sel]))
-			: subagentTier ? { [`tier ${subagentTier}`]: config.route.tiers[subagentTier] } : {};
-		const warn = (line) => say(yellow(line));
+		const onPreset = (role: Role, sel: string | null | undefined) => presets[role] ? resolveModel(sel, presetRoles(omp, presets[role])).resolved ?? sel : sel;
+		const tierSelectors: Record<string, string> = config.route?.tiers ?? {};
+		const tiers: Record<string, string | undefined> = routed.length || pinned.length ? Object.fromEntries(Object.entries(tierSelectors).map(([t, sel]) => [`tier ${t}`, sel]))
+			: subagentTier ? { [`tier ${subagentTier}`]: tierSelectors[subagentTier] } : {};
+		const warn = (line: string) => say(yellow(line));
 		// With model.judgeType systemone, one `omp auth-gateway stdio` child serves every judgment (routing's and intake's),
 		// askModel's questions and the startup probes for the loop's life (it ends with the loop). Before anything is
 		// claimed, its omp has to serve judge models and the judge has to answer one tiny judgment. With omp each probe
@@ -651,28 +736,29 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (s1) handle.cleanups.push(() => s1.gateway.close());
 		gateway = s1?.gateway ?? null;
 		// Reading the gateway's model list (no model call) comes first: a selector it doesn't list is refused before any chat probe is sent for it.
-		const listed = !s1 ? null : gatewayModels(s1.gateway).then((m) => ({ m }), (e) => ({ e }));
+		const listed: Promise<{ m?: GatewayModel[]; e?: unknown }> | null = !s1 ? null : gatewayModels(s1.gateway).then((m) => ({ m }), (e: unknown) => ({ e }));
 		const judged = !s1 ? null : (async () => {
 			try {
 				const l = await listed;
-				if (l.e) throw l.e;
-				await checkJudges(s1.gateway, undefined, l.m);
-				await judgeTier(s1.gateway, s1.judge, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." });
-				if (routed.length) router = makeRouter(config.route, s1.judge, s1.gateway, warn);
+				if (l?.e) throw l.e;
+				await checkJudges(s1.gateway, undefined, l?.m);
+				await judgeTier(s1.gateway, s1.judge, { role: "generator", title: "Rename a variable", body: "Rename x to count in one file." }, undefined);
+				if (routed.length && config.route) router = makeRouter(config.route, s1.judge, s1.gateway, warn, undefined);
 				return null;
-			} catch (e) { return e.message; }
+			} catch (e) { return messageOf(e); }
 		})();
-		const probe = s1 ? async (model) => {
+		const probe = s1 ? async (model: string) => {
 			const l = await listed;
-			if (l.m && selectorListed(l.m, model) === false) throw Object.assign(new Error("is not in the gateway's model list: check its spelling (omp models find <pattern> lists what omp serves)"), { notListed: true });
+			if (l?.m && selectorListed(l.m, model) === false) throw Object.assign(new Error("is not in the gateway's model list: check its spelling (omp models find <pattern> lists what omp serves)"), { notListed: true });
 			await gatewayProbe(s1.gateway, model, { timeoutMs: 60_000 });
-		} : (model) => ompProbe(model, 60_000, run);
+		} : (model: string) => ompProbe(model, 60_000, run);
 		// A role the route launches (judged or pinned) never runs its own model: only the others are probed.
 		// a Run's own models (run --issue): probed as the roles' are, under "run <role>"
-		const runProbes = runModels ? ["generator", "evaluator"].filter((role) => runModels[role]).map((role) => [`run ${role}`, onPreset(role, runModels[role])]) : [];
-		const toProbe = Object.fromEntries([...["generator", "evaluator"].map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : onPreset(role, models[role])]), ["judge", s1 ? null : models.judge], ...Object.entries(tiers), ...runProbes]);
+		const roles: Role[] = ["generator", "evaluator"];
+		const runProbes = runModels ? roles.filter((role) => runModels[role]).map((role) => [`run ${role}`, onPreset(role, runModels[role])] as const) : [];
+		const toProbe: Record<string, string | null | undefined> = Object.fromEntries([...roles.map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : onPreset(role, models[role])] as const), ["judge", s1 ? null : models.judge] as const, ...Object.entries(tiers), ...runProbes]);
 		const [failed, judgeWhy] = await Promise.all([probeModels(toProbe, { exec: probe }), judged]);
-		const from = (role) => role.startsWith("tier ") ? fileOf(sources.route) : role.startsWith("run ") || (loopArgs[`${role}Model`] ?? loopArgs.model) ? "the command line" : fileOf(sources.model);
+		const from = (role: string) => role.startsWith("tier ") ? fileOf(sources.route) : role.startsWith("run ") || ((role === "generator" ? loopArgs.generatorModel : role === "evaluator" ? loopArgs.evaluatorModel : undefined) ?? loopArgs.model) ? "the command line" : fileOf(sources.model);
 		// omp itself missing (clone: false skips the worktree check above) is one cause, whatever each probe said; every probe failing, or one saying
 		// there are no credentials, points at omp login.
 		const whys = [...failed.map((f) => f.why), judgeWhy];
@@ -685,17 +771,18 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`,
 			// A model not listed, or no login, is no passing trouble: only a start whose every probe failed on one is retried.
 			{ retryable: !failed.some((f) => f.notListed) && !whys.some(ompSignedOut) && whys.filter(Boolean).every(probeTransient) });
-		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model, schema) => ompPrint(prompt, timeoutMs, model, run, schema), s1);
+		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model, schema) => ompPrint(prompt, timeoutMs, model, run, schema), s1 ?? undefined);
 	}
 	startupDone();
-	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
+	const whoami: unknown = JSON.parse(await must(["kata", "whoami", "--json"], as()));
+	const human = isObject(whoami) && typeof whoami.actor === "string" ? whoami.actor : ""; // whose comments are the human's
 	// run --issue with no loop running: its Run is saved now, with the lock held and startup checked, before recovery.
 	if (args.issue) say(runLine(await startRun()));
 	else if (args.runs) for (const s of readScopes(statusDir).scopes) say(runLine(s));
 
 	const records = makeRecords(join(statusDir, "runs"));
 	// Corrupt durable state is reported and left as it is, never reset to zero.
-	const strict = (file, make) => { try { return make(file); } catch (e) { return fail(`${file} is unreadable (${e.message}). Left untouched: fix or delete it, then start again.`); } };
+	const strict = <T,>(file: string, make: (f: string) => T): T => { try { return make(file); } catch (e) { return fail(`${file} is unreadable (${messageOf(e)}). Left untouched: fix or delete it, then start again.`); } };
 	const counters = strict(join(statusDir, "counters.json"), (f) => makeCounters(f, config.limits));
 	const checks = strict(join(statusDir, "checks.json"), (f) => makeChecks(f, time.now));
 	const landings = strict(join(statusDir, "landings.json"), (f) => makeLandings(f, time.now)); // checkLandings
@@ -705,20 +792,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// off (statusMigration in src/issues/status.ts), before recovery releases claims by status. A second start finds nothing to write.
 	// A loop running only Runs writes no other issue: the Run's own issue already has its status (it had to be ready).
 	if (continuous) {
-		try { const open = await kata("list", "--status", "open", "--limit", "0"); await migrateStatuses(kataDo, open.issues ?? open); }
-		catch (e) { fail(`Couldn't give the open issues their work.status: ${e.message}. Nothing was claimed.`); }
+		try { const open = await kata("list", "--status", "open", "--limit", "0"); await migrateStatuses(kataDo, issuesOf(open)); }
+		catch (e) { fail(`Couldn't give the open issues their work.status: ${messageOf(e)}. Nothing was claimed.`); }
 	}
 	if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
 
-	const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
-	const pending = new Map(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
-	const finished = [];
+	const running = new Map<string, RunRecord>(); // runId -> record: launching, running or finalizing: holds a slot
+	const pending = new Map<string, RunRecord>(); // runId -> record: recovery or blocked: no slot, claim and worktree kept
+	const finished: LogRecord[] = [];
 	let draining = false, paused = false, idle = false, interrupts = 0, ticking = false, tickAgain = false, watching = false, holderNow = "", screenLocked = false;
 	let admitting = 0; // no exit until startup is done and no claim is in flight
 	// Drain handlers replace the startup ones; recovery below doesn't await before they matter, so a signal never meets the default action.
 	for (const signal of ["SIGTERM", "SIGHUP"]) handle.handlers[signal] = () => drain(signal);
 	handle.handlers.SIGINT = interrupt;
-	handle.unhandled = (e) => say(red(`${clock()}  ${e?.message ?? e}`)); // the script's process routes its unhandled rejections here
+	handle.unhandled = (e) => say(red(`${clock()}  ${messageOf(e)}`)); // the script's process routes its unhandled rejections here
 	async function admit() { // every fill, counted until its claim is launched or released
 		round("admit");
 		try {
@@ -769,7 +856,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		only: () => (continuous ? null : new Set(runIssues())), // scheduling off: only the Runs' pull requests (an epic Run's issues' too)
 	});
 	// Epics: each epic root's branch is published once, after its issues (src/loop/epics.ts); made as a session's worktree.
-	const makeTree = async (wt, branch) => { await add(wt, branch); await linkShared(wt, true); await must(["git", "switch", "-q", branch], { cwd: wt }); };
+	const makeTree = async (wt: string, branch: string) => { await add(wt, branch); await linkShared(wt, true); await must(["git", "switch", "-q", branch], { cwd: wt }); };
 	const { checkEpics, publishing: publishingEpic, busy: epicBusy } = makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo, escalate, showIssue, makeTree, submittedHead, followPulls, landings, checkLandings,
 		say, clock, green, yellow, red, bold, dim, finishIfDone, draining: isDraining, gone, held: heldRoots });
 	// --stop --now stops intake before its next issue as a drain does: the one being written still gets its intake.done.
@@ -777,8 +864,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// A new source mirror (a tracker ticket now yours) is announced once, by whichever sees it first: the loop's own sync
 	// pass that made it, or waiting on you finding one a hand-run roundhouse sync made.
 	const mirrorsAnnounced = new Set();
-	const mirrorWhy = (key) => `${key} was assigned to you: plan it`;
-	function announceMirror(id, key) {
+	const mirrorWhy = (key: string) => `${key} was assigned to you: plan it`;
+	function announceMirror(id: string, key: string) {
 		if (mirrorsAnnounced.has(id)) return;
 		mirrorsAnnounced.add(id);
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${mirrorWhy(key)}`);
@@ -786,20 +873,20 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	const { checkWaiting, listWaiting, waiting: waitingOn } = makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round });
 	// With source configured: a reconcile of its tickets at startup and every source.every seconds (src/issues/sources.ts).
-	const sourcePass = continuous && config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
+	const sourcePass = continuous && config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a: string[]) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
 		announceMirror, say, clock, yellow, red, draining: isDraining, gone, round }).pass;
 	// With tasks configured: each runs when due, the ones missed while no loop ran once at startup (src/loop/tasks.ts). A
 	// worktree task's landing is a landing for the main check. Scheduled tasks are continuous scheduling's too.
-	const tasks = continuous && config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a) => kataDo(a, "roundhouse"), pristine, add, linkShared, tool, flock, time, cleanups: handle.cleanups,
+	const tasks = continuous && config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a: string[]) => kataDo(a, "roundhouse"), pristine, add, linkShared, tool, flock, time, cleanups: handle.cleanups,
 		say, alert, clock, dim, green, landed: () => void checkMain(), draining: isDraining, gone, finishIfDone }) : null;
 
 	// ── tabs, runs and admission ────────────────────────────────────────────────────────────────
 	// The session named by --session.
-	const ternSession = args.session;
+	const ternSession = args.session ?? ""; // set: only a --boost or Run control gets here without one, and they have exited
 	// What the loop knows of Tern (makeTernView): read with tern inspect once as the loop starts and whenever its
 	// `tern events` child ends, kept current by that child's lines in between. Made just before recovery.
-	let tern = null;
-	const view = () => tern;
+	let tern: TernView | null = null;
+	const view = (): TernView => { if (!tern) throw new Error("Tern's view isn't made yet"); return tern; }; // launches start only after recovery has made it
 	const occupied = () => [...running.values()].filter((r) => !r.scope).length; // the loop's slots: a Run's sessions hold none
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
 	// The tabs sessions run in (src/loop/tabs.ts), the runs: claim, launch, finalization and recovery (src/loop/runs.ts), and
@@ -808,7 +895,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const { reserve, unreserve, launch, block, finalizeRun, recover, finalizing, windowWait, checkWindow } = makeRuns({
 		config, env, platform, tool, root, statusDir, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
-		say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining: isDraining, checkPause, drain, onReserve: () => { idle = false; }, launched: (id) => clashes.delete(id),
+		say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining: isDraining, checkPause, drain, onReserve: () => { idle = false; }, launched: (id: string) => clashes.delete(id),
 	});
 	const { fill, fillScope, project, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld, queue, clashes } = makeAdmission({
 		config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
@@ -827,13 +914,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (settled.length) ({ scopes, starting, members } = readScopes(statusDir));
 		for (const f of unreadable) if (!runsWarned.has(f)) { runsWarned.add(f); say(red(`${clock()}  Unreadable Run ${f}: left untouched; fix or delete it.`)); }
 		// shortcut: a reused pid keeps a dead start's Run until that process exits; add the start time if that ever matters
-		for (const s of starting) if (!pidAlive(s.starting.pid) && dropScope(statusDir, s)) say(`${clock()}  ${dim("−")} ${bold(s.issue)}  ${dim(`Run ${s.id}'s start was cut off: withdrawn, nothing of it ran`)}`);
+		for (const s of starting) if (!pidAlive(s.starting?.pid) && dropScope(statusDir, s)) say(`${clock()}  ${dim("−")} ${bold(s.issue)}  ${dim(`Run ${s.id}'s start was cut off: withdrawn, nothing of it ran`)}`);
 		for (const m of members) if (![...scopes, ...starting].some((s) => s.id === m.id)) releaseMember(statusDir, { id: m.id }, m.issue);
-		sweepBatches(statusDir); // a batch whose lanes all ended (src/loop/scopes.js commitBatch)
+		sweepBatches(statusDir); // a batch whose lanes all ended (src/loop/scopes.ts commitBatch)
 		return scopes;
 	}
 	// A session of Run id still running or being finalized (a blocked one waits for you, not for the Run).
-	const runHolds = (id) => [...running.values(), ...pending.values()].some((r) => r.scope === id && r.state !== "blocked");
+	const runHolds = (id: string) => [...running.values(), ...pending.values()].some((r) => r.scope === id && r.state !== "blocked");
 	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own
 	// (fillScope), beside the loop's slots, unless it is paused. A stopping Run admits nothing and ends (stopped, or closed
 	// when its issue closed meanwhile) once none of its sessions, and no check or publication of its epic, is left; one whose
@@ -846,12 +933,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			sayControl(scope);
 			if (scope.stopping) {
 				if (runHolds(scope.id) || epicBusy(scope.issue)) { left++; continue; }
-				let shown = null;
+				let shown: Shown | null = null;
 				const root = scope.kind === "epic" && scope.plan.root;
-				try { shown = await showIssue(scope.issue); } catch (e) { if (root && ![2, 3, 4].includes(e.status)) { left++; continue; } } // a root unread now is held once it reads
-				const closed = shown?.issue.status === "closed" ? closureOf(shown).reason : null;
-				let reqs;
-				try { reqs = await requestsOf(scope, closed ? null : shown); } catch (e) { runOnce(`${scope.id} requests`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't read its issues' requests (${e.message}); tried again next round`)); left++; continue; }
+				try { shown = await showIssue(scope.issue); } catch (e) { if (root && !isGone(e)) { left++; continue; } } // a root unread now is held once it reads
+				const closed = shown && shown.issue.status === "closed" ? closureOf(shown)?.reason ?? null : null;
+				let reqs: Request[];
+				try { reqs = await requestsOf(scope, closed ? null : shown); } catch (e) { runOnce(`${scope.id} requests`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't read its issues' requests (${messageOf(e)}); tried again next round`)); left++; continue; }
 				if (reqs.length) {
 					const said = runSaid.get(`${scope.id} request`) ?? "";
 					if (reqs.some((r) => !said.includes(r.pub.sha))) say(yellow(`${clock()}  ■ Run ${scope.id} of ${scope.issue} is stopping: ${requestWords(reqs)}`));
@@ -860,7 +947,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 					continue;
 				}
 				const unheld = shown && !closed ? await holdStopped(scope, shown) : null;
-				if (unheld) { runOnce(`${scope.id} hold`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't hold ${scope.issue} unpublished (${unheld.message}); tried again next round`)); left++; continue; }
+				if (unheld) { runOnce(`${scope.id} hold`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't hold ${scope.issue} unpublished (${messageOf(unheld)}); tried again next round`)); left++; continue; }
 				endRun(scope, closed ? { status: "closed", reason: closed } : stoppedOutcome(scope));
 				continue;
 			}
@@ -869,15 +956,15 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			// issue closes: your answer sends the issue back to the loop's own slots, and the lane never takes other work.
 			const retire = scope.batch && !runHolds(scope.id);
 			if (!ids().includes(scope.issue) || retire) {
-				let shown;
+				let shown: Shown;
 				try { shown = await showIssue(scope.issue); } catch (e) {
-					if ([2, 3, 4].includes(e.status)) { endRun(scope, { status: "gone", why: e.message }); continue; }
-					say(red(`${clock()}  Run of ${scope.issue}: ${e.message}; tried again next round`));
+					if (isGone(e)) { endRun(scope, { status: "gone", why: messageOf(e) }); continue; }
+					say(red(`${clock()}  Run of ${scope.issue}: ${messageOf(e)}; tried again next round`));
 					left++;
 					continue;
 				}
-				if (shown.issue.status === "closed") { endRun(scope, { status: "closed", reason: closureOf(shown).reason }); continue; }
-				if (retire && (waitsOnYou(shown.issue) || issueStatus(shown) === "blocked")) { endRun(scope, { status: "held", reason: shown.issue.metadata?.["work.attention_msg"] ?? "waits on you" }); continue; }
+				if (shown.issue.status === "closed") { endRun(scope, { status: "closed", reason: closureOf(shown)?.reason }); continue; }
+				if (retire && (waitsOnYou(shown.issue) || issueStatus(shown) === "blocked")) { const msg = shown.issue.metadata?.["work.attention_msg"]; endRun(scope, { status: "held", reason: typeof msg === "string" ? msg : "waits on you" }); continue; }
 			}
 			left++;
 			if (!scope.paused) await fillScope(scope);
@@ -885,41 +972,41 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (!continuous && !left) drain("No Run is left");
 	}
 	// What a Run's controls changed, said once per revision as the loop first applies it (a Run adopted paused says so too).
-	const controlSaid = new Map(); // scope id -> { revision, paused, workers } as last said
-	function sayControl(scope) {
+	const controlSaid = new Map<string, { revision: unknown; paused: unknown; workers: unknown }>(); // scope id -> { revision, paused, workers } as last said
+	function sayControl(scope: ActiveScope) {
 		const was = controlSaid.get(scope.id);
 		if (was?.revision === scope.revision) return;
 		controlSaid.set(scope.id, { revision: scope.revision, paused: scope.paused, workers: scope.workers });
 		const name = `Run ${scope.id} of ${scope.issue}`, n = [...running.values()].filter((r) => r.scope === scope.id).length;
 		const sessions = `${n} running session${n === 1 ? "" : "s"}`;
 		if (scope.stopping) say(yellow(`${clock()}  ■ ${name} is stopping: ${sessions} finish, nothing more of it starts, then it ends and gives back what it reserved`));
-		else if (was && was.workers !== scope.workers) say(`${clock()}  ${name}: workers ${was.workers} → ${scope.workers} (${sessions}${n > scope.workers ? `, none stopped: nothing new starts until it is under ${scope.workers}` : ""})`);
+		else if (was && was.workers !== scope.workers) say(`${clock()}  ${name}: workers ${was.workers} → ${scope.workers} (${sessions}${scope.workers != null && n > scope.workers ? `, none stopped: nothing new starts until it is under ${scope.workers}` : ""})`);
 		else if (scope.paused && !was?.paused) say(yellow(`${clock()}  ⏸ ${name} is paused: no new session or hand-off of it; ${sessions} finish. roundhouse --run ${scope.id} --resume resumes it`));
 		else if (!scope.paused && was?.paused) say(green(`${clock()}  ▶ ${name} resumed`));
 	}
-	const runSaid = new Map(); // "<scope id> <issue>" -> what the feed last said of it, so a state that repeats each round is said once
-	const runOnce = (key, text) => { if (runSaid.get(key) !== text) say(text); runSaid.set(key, text); };
+	const runSaid = new Map<string, string>(); // "<scope id> <issue>" -> what the feed last said of it, so a state that repeats each round is said once
+	const runOnce = (key: string, text: string) => { if (runSaid.get(key) !== text) say(text); runSaid.set(key, text); };
 	// An epic Run's round: its parent's issues read live. Each new one is reserved (one in another Run is left to it, never
 	// taken); each moved away is given back and skipped, or, while a session of this Run holds it, kept until that session
 	// ends and given no further role. Its sessions take the open ones kata lists as ready (fillScope). It ends once its
 	// parent is closed (an epic root: by its one publication, src/loop/epics.ts), or, a parent that publishes nothing of
 	// its own, once every issue under it is closed. Returns whether it is still active.
-	async function epicRound(scope) {
-		const holds = (id) => [...running.values(), ...pending.values()].some((r) => r.scope === scope.id && (id === undefined || r.id === id));
-		const unread = (e) => { runOnce(`${scope.id} read`, red(`${clock()}  Run of the issues under ${scope.issue}: ${e.message}; tried again next round`)); return true; };
-		let shown, tree;
+	async function epicRound(scope: ActiveScope) {
+		const holds = (id?: string) => [...running.values(), ...pending.values()].some((r) => r.scope === scope.id && (id === undefined || r.id === id));
+		const unread = (e: unknown) => { runOnce(`${scope.id} read`, red(`${clock()}  Run of the issues under ${scope.issue}: ${messageOf(e)}; tried again next round`)); return true; };
+		let shown: Shown, tree: Awaited<ReturnType<typeof membership>> | undefined;
 		try { shown = await showIssue(scope.issue); } catch (e) {
-			if ([2, 3, 4].includes(e.status) && !holds()) { endRun(scope, { status: "gone", why: e.message }); return false; }
+			if (isGone(e) && !holds()) { endRun(scope, { status: "gone", why: messageOf(e) }); return false; }
 			return unread(e);
 		}
 		try { if (shown.issue.status !== "closed") tree = await membership(showIssue, scope.issue); } catch (e) { return unread(e); }
 		runSaid.delete(`${scope.id} read`);
 		if (!tree) {
 			if (holds()) return true;
-			endRun(scope, { status: "closed", reason: closureOf(shown).reason });
+			endRun(scope, { status: "closed", reason: closureOf(shown)?.reason });
 			return false;
 		}
-		const mine = new Set(scope.members);
+		const mine = new Set(scope.members ?? []);
 		for (const id of tree.all.keys()) {
 			if (mine.has(id)) continue;
 			const h = reserveMember(statusDir, scope, id);
@@ -927,7 +1014,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			mine.add(id);
 			say(`${clock()}  ${blue("+")} ${bold(id)}  joins the Run of ${scope.issue}`);
 		}
-		for (const id of scope.members) {
+		for (const id of scope.members ?? []) {
 			if (tree.all.has(id)) continue;
 			if (holds(id)) { runOnce(`${scope.id} ${id}`, `${clock()}  ${yellow("⚑")} ${bold(id)}  left ${scope.issue} mid-session: its session finishes, and nothing more of it runs in this Run`); continue; }
 			releaseMember(statusDir, scope, id);
@@ -942,7 +1029,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (!scope.paused) await fillScope({ ...scope, members: [...mine] }, tree.work.filter((id) => mine.has(id)));
 		return true;
 	}
-	function endRun(scope, outcome) {
+	function endRun(scope: Scope, outcome: { status: string; reason?: string | null; why?: string }) {
 		if (!endScope(statusDir, scope, outcome, time.now())) return;
 		const why = `${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`;
 		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  ${scope.batch ? `its temporary slot retired: ${why}` : `Run ${scope.id} ended: ${why}`}`);
@@ -960,8 +1047,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// (project): { slots (the regular count it was made for), busy, starts, waits } only while every regular slot is busy
 	// and nothing but a slot holds launches back (no pause, drain, Tern window wait or locked screen) and more would start;
 	// null otherwise, so a boost with no gain is never offered. Scheduling off has no regular slots to boost.
-	let boost = null;
-	async function boostNow() {
+	let boost: Awaited<ReturnType<typeof boostNow>> = null;
+	async function boostNow(): Promise<{ slots: number; busy: number; starts: unknown[]; waits: unknown[] } | null> {
 		if (!continuous || draining || detachAsked || checkPause() || windowWait() || lockHeld() || occupied() < slots) return null;
 		const p = await project().catch(() => null); // each issue's own failure is a wait already: this is the queue unread
 		return p?.starts.length ? { slots, busy: occupied(), starts: p.starts, waits: p.waits } : null;
@@ -971,7 +1058,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// block): rewritten when it changes, and gone with the lock when the loop exits.
 	let savedBoard = "";
 	function saveBoard() {
-		const free = Math.max(0, slots - occupied()); // over the count after `--slots N` lowered it: none free
+		const queueNow = queue(), free = Math.max(0, slots - occupied()); // over the count after `--slots N` lowered it: none free
 		const text = JSON.stringify({
 			continuous,
 			// the active Runs, each with its sessions now (role, state)
@@ -984,10 +1071,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			boost, // what more workers would start now, while only slots hold them back (boostNow), else null
 			waits: [...clashes].map(([id, c]) => ({ id, title: c.title, with: c.with, withTitle: c.withTitle, why: c.why })),
 			// held: what clash detection holds the issue back for in the latest fill, else null
-			queue: queue() && { ready: queue().ready.map((i) => ({ ...i, held: clashes.has(i.id) ? { with: clashes.get(i.id).with, why: clashes.get(i.id).why } : null })), notReady: queue().notReady },
+			queue: queueNow && { ready: queueNow.ready.map((i) => { const c = clashes.get(i.id); return { ...i, held: c ? { with: c.with, why: c.why } : null }; }), notReady: queueNow.notReady },
 			alerts: Object.fromEntries([...running.values()].filter((t) => t.alerted).map((t) => [t.runId, t.alerted])),
 			checking: mainCheckingSha(),
-			waitingOnYou: waitingOn().map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? (i.labels?.includes("source") && i.metadata?.["source.key"] ? mirrorWhy(i.metadata["source.key"]) : null) })),
+			waitingOnYou: waitingOn().map((i) => ({ id: i.short_id, title: i.title, why: i.metadata?.["work.attention_msg"] ?? (i.labels?.includes("source") && typeof i.metadata?.["source.key"] === "string" ? mirrorWhy(i.metadata["source.key"]) : null) })),
 			merging: merging(), // issues whose submitted pull request the loop follows (followPulls)
 			lock: config.lock ? { holder: holderNow || null } : null,
 			infra: counters.state.infra,
@@ -1003,11 +1090,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	let lockLost = false;
 	function ownLock() {
 		if (lockLost) return false;
-		let owner;
-		try { owner = readJson(join(lockDir, "owner.json"), null); } catch (e) { if (!(e instanceof SyntaxError)) return false; }
+		let raw: unknown;
+		try { raw = readJson(join(lockDir, "owner.json"), null); } catch (e) { if (!(e instanceof SyntaxError)) return false; }
+		const owner = ownerOf(raw);
 		if (owner?.token === lockToken) return true;
 		lockLost = true;
-		const why = owner === null ? "loop.lock's owner.json is gone" : owner?.pid ? `loop.lock now names pid ${owner.pid}, not this loop` : "loop.lock's owner.json no longer names this loop";
+		const why = raw === null ? "loop.lock's owner.json is gone" : owner?.pid ? `loop.lock now names pid ${owner.pid}, not this loop` : "loop.lock's owner.json no longer names this loop";
 		alert(`The loop lost its lock (${why}): it starts nothing more and exits once its running sessions are finalized.`);
 		drain(`Lost the lock: ${why}`);
 		return false;
@@ -1018,10 +1106,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (draining && !initializing && !admitting && !running.size && !mainChecking() && !finalizing() && !landingNow() && !followingPulls() && !publishingEpic() && !tasks?.running()) finish();
 	}
 	function finish() {
-		const counts = {};
+		const counts: Record<string, number> = {};
 		for (const r of finished) counts[outcomeOf(r)] = (counts[outcomeOf(r)] ?? 0) + 1;
 		say("", bold(`This run: ${finished.length} sessions`) + (finished.length ? dim(` · ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(" · ")}`) : ""),
-			...finished.map((r) => `  ${new Date(r.end).toTimeString().slice(0, 5)}  ${roleTag(r.role)} ${bold(r.id)}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, r.work, ...r.labels].filter(Boolean).join(", "))}`));
+			...finished.map((r) => `  ${new Date(r.end ?? 0).toTimeString().slice(0, 5)}  ${roleTag(r.role ?? "")} ${bold(r.id ?? "")}  ${dim(r.exit === -1 ? "tab closed" : r.exit ? `exited ${r.exit}` : [r.status, r.work, ...(r.labels ?? [])].filter(Boolean).join(", "))}`));
 		listWaiting();
 		for (const r of pending.values()) say(yellow(`Left for you: ${r.id} (${r.role}) ${r.state}: ${r.reason ?? r.lockPending}. Record ${join(records.dir, r.runId + ".json")}`));
 		notify("The loop stopped.");
@@ -1051,7 +1139,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			}
 			finishIfDone();
 		} catch (e) {
-			say(red(`${clock()}  ${e.message}`), dim("       Trying again in a minute."));
+			say(red(`${clock()}  ${messageOf(e)}`), dim("       Trying again in a minute."));
 		} finally {
 			ticking = false;
 			if (tickAgain) { tickAgain = false; after(tick, 0); }
@@ -1085,7 +1173,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				// a check waiting its turn for a verification slot (or a precheck for its own) is waiting, not stuck: the block shows who holds them
 				const inLine = () => [verifyDir(common, config.checks, env), precheckDir(common)].some((dir) => verifyState(dir).waiting.some((w) => w.session === t.session));
 				const kind = a?.kind === "stuck" && inLine() ? null : a?.kind ?? null;
-				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a.why}.`, kind);
+				if (kind && kind !== t.alerted) alert(`${t.id} (${t.title}) ${a?.why}.`, kind);
 				t.alerted = kind;
 				overBudget(t);
 				resumeAfterLimit(t, reported);
@@ -1095,16 +1183,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// A session omp holds at its provider's usage limit (omp/extensions/one-shot.ts) is told once, when the reset has passed, to carry on:
 	// its inbox starts the turn. rec.limitTold is the report's `since` it was told for, so a session that hits the limit again
 	// (a new report) is told again at its new reset, and one told but not yet started isn't told twice.
-	function resumeAfterLimit(rec, reported) {
+	function resumeAfterLimit(rec: RunRecord, reported: ReturnType<typeof readReported>) {
 		const at = usageLimitOf(reported);
-		if (at === null || time.now() < at || rec.limitTold === reported.since) return;
+		if (at === null || !reported || time.now() < at || rec.limitTold === reported.since) return;
 		const told = tell(rec.inboxFile, "roundhouse: your provider's usage limit has reset. Carry on with your work where you stopped.", time.now());
 		if (!told) return; // no inbox (an older loop started it): nothing to say, nothing to repeat
 		rec.limitTold = reported.since;
 		records.save(rec);
 		say(`${clock()}  ${green("▶")} ${bold(rec.id)}  its provider's usage limit reset: told its session to continue`);
 	}
-	function overBudget(rec) {
+	function overBudget(rec: RunRecord) {
 		const own = readBudgets(statusDir)[rec.id], limit = own ?? config.budget?.issue;
 		if (limit == null || rec.budgetTold) return;
 		const spent = loggedSpend(logFile, { id: rec.id }) + (runUsage(rec, ompSessionsDir(env))?.cost ?? 0);
@@ -1120,7 +1208,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// The first interrupt (Ctrl-C), SIGTERM, SIGHUP or --stop drains: nothing new starts, no hand-offs,
 	// running sessions finish and are finalized (bounded retries, then blocked), then it exits. A second
 	// Ctrl-C, or --stop --now, detaches: exit now; every record is already on disk for the next loop.
-	function drain(why) {
+	function drain(why?: string) {
 		if (draining) return;
 		draining = true;
 		interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
@@ -1173,9 +1261,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		slots = want;
 		say(`${clock()}  slots ${was} → ${slots} (${occupied()} running, draining ${Math.max(0, occupied() - slots)} to fit)`);
 		try {
-			const owner = readJson(join(lockDir, "owner.json"), null);
+			const owner = ownerOf(readJson(join(lockDir, "owner.json"), null));
 			if (owner?.token === lockToken) atomicWrite(join(lockDir, "owner.json"), JSON.stringify({ ...owner, slots }));
-		} catch (e) { say(red(`${clock()}  saving the slot count in the lock: ${e.message}`)); }
+		} catch (e) { say(red(`${clock()}  saving the slot count in the lock: ${messageOf(e)}`)); }
 		if (slots > was && !initializing) void tick();
 	}
 
@@ -1184,7 +1272,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const inhibitor = features.keepAwake.state === "on" && inhibitorCommand(config.keepAwake, features.keepAwake.tool, pid);
 	if (config.keepAwake !== "off" && features.keepAwake.state !== "on") say(yellow(featureLine(features.keepAwake)));
 	else if (inhibitor) try { const p = spawn(inhibitor, { stdio: ["ignore", "ignore", "ignore"] }); handle.cleanups.push(() => p.kill()); }
-	catch (e) { say(yellow(`${inhibitor[0]} couldn't start (${e.message}): the machine may sleep while sessions run.`)); }
+	catch (e) { say(yellow(`${inhibitor[0]} couldn't start (${messageOf(e)}): the machine may sleep while sessions run.`)); }
 	started = true;
 	say(`${bold(`${name} loop`)}  ${dim(`${continuous ? `${slots} slot${slots === 1 ? "" : "s"}` : "scheduling off: Runs only"} · tabs in Tern session ${ternSession}`)}`);
 
@@ -1197,7 +1285,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			changed: tabChanged,
 			broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)),
 		});
-		handle.cleanups.push(() => tern.close());
+		handle.cleanups.push(() => tern?.close());
 		await tern.ready;
 		await recover(saved);
 	}
@@ -1214,11 +1302,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	if (config.lock) holderNow = (await run([config.lock, "holder"])).out; // watch() reads it again once a minute
 
 	repeat(tick, 60_000);
-	const every = (name, fn, period) => repeat(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
+	const every = (name: string, fn: () => unknown, period: number) => repeat(async () => { round(name); try { await fn(); } finally { round(`${name} done`); } }, period);
 	every("pause", () => { ownLock(); checkPause(); checkSlots(); }, ms(1000));
 	every("window", checkWindow, ms(2000));
 	repeat(() => watch().catch((e) => say(red(`watching: ${e.message}`))), 60_000);
-	if (sourcePass) repeat(sourcePass, config.source.every * 1000);
+	if (sourcePass && config.source) repeat(sourcePass, config.source.every * 1000);
 	initializing = false;
 	rmSync(startErrorFile, { force: true });
 	// What the handle offers besides signals: a drain, the pause --pause and --resume write, a tick, and a look inside.
@@ -1229,10 +1317,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		tick,
 		// A Run's control from the loop's owner, validated as `roundhouse --run` validates one (owner: this loop's run, as
 		// status --json says it; undefined: any), applied on the round it starts: controlScope's answer, or { refused }.
-		controlRun: (id, action, { revision = null, workers = null, owner } = {}) => {
+		controlRun: (id: string, action: ControlAction, { revision = null, workers = null, owner }: { revision?: number | null; workers?: number | null; owner?: unknown } = {}) => {
 			if (owner !== undefined && String(owner) !== String(runStart)) return { refused: `the repo's loop changed since (it is run ${runStart})` };
 			const r = controlScope(statusDir, id, action, { revision, workers, now: time.now() });
-			if (!r.refused && !r.unchanged) void tick();
+			if (r.refused === undefined && !r.unchanged) void tick();
 			return r;
 		},
 		state: () => ({ running: [...running.values()], pending: [...pending.values()], finished: [...finished], waiting: [...waitingOn()], draining, paused, idle, checking: mainCheckingSha(), admitting }),

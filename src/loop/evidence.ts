@@ -15,21 +15,36 @@
 import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
+import { isObject } from "../config/load.ts";
 import { parseHandoff } from "../issues/handoff.ts";
 import { logRecords } from "./budget.ts";
+import { messageOf } from "./types.ts";
+import type { Paint, Say, ShowIssue } from "./types.ts";
+
+export interface EvidenceDeps {
+	logFile: string;
+	show: ShowIssue;
+	// kata as roundhouse, failing as must does: its stdout.
+	kata: (args: string[], opts?: { timeout?: number }) => Promise<string>;
+	say: Say;
+	clock: () => string;
+	yellow: Paint;
+}
+// [name relative to .evidence, real path]
+export type CitedFile = [string, string];
 
 export const META_KEY = "evidence.attachments";
 const NOT_CONFIGURED = "docbank_not_configured";
 
-const within = (root, p) => p === root || p.startsWith(root + sep);
+const within = (root: string, p: string) => p === root || p.startsWith(root + sep);
 
 // Every cited path that is a file in wt's .evidence (or in a cited folder there), as [name relative to .evidence, real path],
 // in path order. A link that leads out of .evidence is never followed: an entry is agent-written text.
-export function citedFiles(entries, wt) {
-	let root;
+export function citedFiles(entries: string[], wt: string): CitedFile[] {
+	let root: string;
 	try { root = realpathSync(join(wt, ".evidence")); } catch { return []; }
-	const found = new Map(); // real path -> relative name
-	const walk = (dir) => {
+	const found = new Map<string, string>(); // real path -> relative name
+	const walk = (dir: string) => {
 		for (const d of readdirSync(dir, { withFileTypes: true })) { // a Dirent doesn't follow links: a linked entry is neither file nor folder here
 			const p = join(dir, d.name);
 			if (d.isDirectory()) walk(p);
@@ -37,19 +52,19 @@ export function citedFiles(entries, wt) {
 		}
 	};
 	for (const entry of entries) {
-		let real;
+		let real: string;
 		try { real = realpathSync(resolve(wt, entry)); } catch { continue; } // gone since
 		if (!within(root, real)) continue;
 		const st = statSync(real);
 		if (st.isDirectory()) walk(real);
 		else if (st.isFile()) found.set(real, relative(root, real));
 	}
-	return [...found].map(([real, rel]) => [rel, real]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	return [...found].map(([real, rel]): CitedFile => [rel, real]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 // The flat names of citedFiles' results (id: the issue, whose own folder's name is dropped), one per file, all different.
-export function flatNames(files, id) {
-	const used = new Set();
+export function flatNames(files: CitedFile[], id: string): string[] {
+	const used = new Set<string>();
 	return files.map(([rel]) => {
 		const parts = rel.split(sep);
 		if (parts.length > 1 && parts[0] === id) parts.shift();
@@ -61,45 +76,49 @@ export function flatNames(files, id) {
 	});
 }
 
-export function makeEvidence({ logFile, show, kata, say, clock, yellow }) {
+export function makeEvidence({ logFile, show, kata, say, clock, yellow }: EvidenceDeps): { keep(id: string, wt: string, handoff: unknown): Promise<string | null> } {
 	let said = false; // Docbank's absence is said once per loop run
-	const entries = (id, handoff) => [...new Set([
-		...logRecords(logFile).filter((r) => r.id === id).flatMap((r) => r.handoff?.reported?.evidence ?? []),
-		...(parseHandoff(handoff)?.evidence ?? []),
-	].filter((e) => typeof e === "string" && /^\.evidence\/[^\n]+$/.test(e)))];
+	const entries = (id: string, handoff: unknown): string[] => {
+		const cited: unknown[] = [
+			...logRecords(logFile).filter((r) => r.id === id).flatMap((r) => r.handoff?.reported?.evidence ?? []),
+			...(parseHandoff(handoff)?.evidence ?? []),
+		];
+		return [...new Set(cited.filter((e): e is string => typeof e === "string" && /^\.evidence\/[^\n]+$/.test(e)))];
+	};
 
 	// Keeps what id's handoffs cite from wt's .evidence as the issue's attachments. null: the worktree may go (nothing was
 	// cited, it is kept, or this kata has no Docbank); else why it must stay, in words for a run's notes.
 	// ponytail: a name over kata's 255 bytes fails the upload and the worktree stays; shorten it if that is ever seen.
-	async function keep(id, wt, handoff) {
-		let stage = null;
+	async function keep(id: string, wt: string, handoff: unknown): Promise<string | null> {
+		let stage: string | null = null;
 		try {
 			const files = citedFiles(entries(id, handoff), wt);
 			if (!files.length) return null;
 			const names = flatNames(files, id);
-			stage = mkdtempSync(join(tmpdir(), "roundhouse-evidence-"));
-			files.forEach(([, real], n) => copyFileSync(real, join(stage, names[n])));
-			let out;
-			try { out = await kata(["docbank", "attachments", "add", id, ...names.map((n) => join(stage, n)), "--reuse-existing", "--json"], { timeout: 600_000 }); }
+			const dir = (stage = mkdtempSync(join(tmpdir(), "roundhouse-evidence-")));
+			files.forEach(([, real], n) => copyFileSync(real, join(dir, names[n] ?? "")));
+			let out: string;
+			try { out = await kata(["docbank", "attachments", "add", id, ...names.map((n) => join(dir, n)), "--reuse-existing", "--json"], { timeout: 600_000 }); }
 			catch (e) {
-				if (!String(e.message).includes(NOT_CONFIGURED)) throw e;
+				if (!messageOf(e).includes(NOT_CONFIGURED)) throw e;
 				if (!said) {
 					said = true;
 					say(yellow(`${clock()}  Evidence is not kept: kata has no Docbank (${NOT_CONFIGURED}), so a landed issue's .evidence/ goes with its worktree. kata docbank setup turns it on.`));
 				}
 				return null;
 			}
-			const made = JSON.parse(out).results ?? [];
-			const ids = names.map((n) => made.find((r) => r.file === join(stage, n))?.attachment_id);
+			const parsed: unknown = JSON.parse(out);
+			const made: unknown[] = isObject(parsed) && Array.isArray(parsed.results) ? parsed.results : [];
+			const ids = names.map((n) => { const r = made.find((m) => isObject(m) && m.file === join(dir, n)); return isObject(r) ? r.attachment_id : undefined; });
 			const missing = names.filter((n, i) => !ids[i]);
 			if (missing.length) throw new Error(`kata gave no attachment for ${missing.join(", ")}`);
 			const had = (await show(id)).issue.metadata?.[META_KEY];
-			const prior = typeof had === "string" ? JSON.parse(had) : had;
+			const prior: unknown = typeof had === "string" ? JSON.parse(had) : had;
 			const all = [...new Set([...(Array.isArray(prior) ? prior : []), ...ids])];
 			if (all.length !== (Array.isArray(prior) ? prior.length : 0)) await kata(["meta", "set", id, META_KEY, JSON.stringify(all), "--json-value"]);
 			return null;
 		} catch (e) {
-			return `couldn't keep its evidence as attachments: ${e.message}`;
+			return `couldn't keep its evidence as attachments: ${messageOf(e)}`;
 		} finally {
 			if (stage) rmSync(stage, { recursive: true, force: true });
 		}

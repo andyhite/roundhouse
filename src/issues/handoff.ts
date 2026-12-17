@@ -1,44 +1,54 @@
 // Handoffs: what a session leaves (snapshot, work.handoff), and what the handoff tool checks and writes.
-import { questionProblems, questionWrites } from "./questions.ts";
+import { isQuestion, questionProblems, questionWrites } from "./questions.ts";
 import { CAUSES, issueStatus, statusWrites } from "./status.ts";
+import type { KataComment, KataIssue, KataLabel } from "./status.ts";
 import { GUARDED, guardedPath } from "../publish/guarded.ts";
+import { isObject } from "../config/load.ts";
 
 // work.branch is metadata any session can write and reaches git by name: a leading `-` would be an option, `main`
 // would be "in main" trivially (and `branch -d main` would follow), and a name git rejects makes every retry fail.
 // Simple names only: git's own ref-format rules for what the pattern admits (no `..`, `//`, trailing `/` or `.`,
 // `.lock`, or a component starting with `.`), and never main.
-export const validBranch = (b) => typeof b === "string" && /^[A-Za-z0-9][\w./-]*$/.test(b) && b.toLowerCase() !== "main"
+export const validBranch = (b: unknown): b is string => typeof b === "string" && /^[A-Za-z0-9][\w./-]*$/.test(b) && b.toLowerCase() !== "main"
 	&& !/\.\.|\/\/|[/.]$|\.lock(\/|$)|(^|\/)\./.test(b);
 
 // What "progress" compares: the branch HEAD, the acceptance entries' states, the issue's state and labels.
-export function snapshot(shown, head) {
-	const issue = shown.issue ?? {};
+export interface Snapshot {
+	head: string | null; status: string; labels: string[]; work: unknown; before: unknown; children: Record<string, string>; branch: unknown;
+	meta: { handoff: unknown; evidence: unknown; attention: unknown; message: unknown };
+	comment: { author: string | undefined; at: string | undefined; body: string } | null;
+}
+// what snapshot and the handoff checks read of a show: normalizeShow's, or a partial one (kata omits what a leaf issue lacks)
+export interface ShownIssue { issue?: KataIssue; labels?: KataLabel[]; children?: KataIssue[]; comments?: KataComment[] }
+export function snapshot(shown: ShownIssue, head?: string | null): Snapshot {
+	const issue = shown.issue ?? {}, last = shown.comments?.at(-1);
 	return {
 		head: head ?? null,
 		status: issue.status ?? "?",
 		labels: (shown.labels ?? []).map((l) => l.label).sort(),
 		work: issue.metadata?.["work.status"] ?? null, before: issue.metadata?.["work.status_before"] ?? null,
-		children: Object.fromEntries((shown.children ?? []).map((c) => [c.short_id ?? c.title, c.status ?? "?"])),
+		children: Object.fromEntries((shown.children ?? []).map((c) => [String(c.short_id ?? c.title), c.status ?? "?"])),
 		branch: issue.metadata?.["work.branch"] ?? "",
 		meta: { handoff: issue.metadata?.["work.handoff"] ?? null, evidence: issue.metadata?.["work.evidence"] ?? null, attention: issue.metadata?.["work.attention"] ?? null, message: issue.metadata?.["work.attention_msg"] ?? null },
-		comment: (shown.comments ?? []).at(-1) ? (({ author, created_at, body }) => ({ author, at: created_at, body: String(body ?? "").slice(0, 1000) }))(shown.comments.at(-1)) : null,
+		comment: last ? { author: last.author, at: last.created_at, body: String(last.body ?? "").slice(0, 1000) } : null,
 	};
 }
 
-export const sigOf = (s) => JSON.stringify([s.head, s.status, s.work ?? null, s.labels, s.children]);
+export const sigOf = (s: Snapshot): string => JSON.stringify([s.head, s.status, s.work ?? null, s.labels, s.children]);
 
 // work.handoff is {commit, acceptance:[ids], evidence:[...], blocker} written by the agent. Valid
 // objects are carried as they are; anything else is kept as `unverified` reference and never read
 // as proof that something was verified.
-export function parseHandoff(raw) {
+export interface Handoff { commit: string; acceptance: string[]; evidence: string[]; blocker: string | null }
+export function parseHandoff(raw: unknown): Handoff | null {
 	let h = raw;
 	if (typeof raw === "string") { try { h = JSON.parse(raw); } catch { return null; } }
-	const list = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
-	if (!h || typeof h !== "object" || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(h.commit ?? "") || !list(h.acceptance) || !list(h.evidence) || !(h.blocker === null || typeof h.blocker === "string")) return null;
+	const list = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+	if (!isObject(h) || typeof h.commit !== "string" || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(h.commit) || !list(h.acceptance) || !list(h.evidence) || !(h.blocker === null || typeof h.blocker === "string")) return null;
 	return { commit: h.commit, acceptance: h.acceptance, evidence: h.evidence, blocker: h.blocker };
 }
 
-export function buildHandoff(before, after) {
+export function buildHandoff(before: Snapshot | null | undefined, after: Snapshot) {
 	const changed = Object.entries(after.children).filter(([k, v]) => before?.children?.[k] !== v).map(([id, to]) => ({ id, from: before?.children?.[id] ?? null, to }));
 	const reported = parseHandoff(after.meta.handoff);
 	return {
@@ -57,7 +67,7 @@ export function buildHandoff(before, after) {
 // parseHandoff) and differ from start, its value when the session started, so it is this session's. An unknown start
 // (undefined: kata couldn't be read then) can't tell an earlier session's handoff from this one's: refused, so only
 // the handoff tool's own success (omp/extensions/one-shot.ts) ends such a session, as it ends one whose handoff repeats the last.
-export function handoffRefusal(id, start, shown) {
+export function handoffRefusal(id: string, start: unknown, shown: ShownIssue): string | null {
 	const now = snapshot(shown).meta.handoff;
 	if (start !== undefined && parseHandoff(now) && JSON.stringify(now) !== JSON.stringify(start)) return null;
 	const why = now == null ? "has no work.handoff"
@@ -70,18 +80,19 @@ export function handoffRefusal(id, start, shown) {
 // The one shape of a loop session's commit message (omp/prompts/roundhouse-next.md, Rules), as the handoff tool names it.
 const COMMIT_TYPES = ["feat", "fix", "docs", "test", "refactor", "perf", "ci", "chore"];
 
-const commitShape = (ref) => `\`<type>[(<scope>)][!]: <description>\`, a blank line, an optional body, then the trailer \`Refs: ${ref}\` in the last paragraph. type is one of ${COMMIT_TYPES.join(", ")}; scope is one lowercase word; description starts lowercase, has no trailing period and no issue id, and the whole subject is at most 72 characters; \`!\` marks a breaking change and needs a \`BREAKING CHANGE: <what breaks>\` paragraph in the body`;
+const commitShape = (ref: string) => `\`<type>[(<scope>)][!]: <description>\`, a blank line, an optional body, then the trailer \`Refs: ${ref}\` in the last paragraph. type is one of ${COMMIT_TYPES.join(", ")}; scope is one lowercase word; description starts lowercase, has no trailing period and no issue id, and the whole subject is at most 72 characters; \`!\` marks a breaking change and needs a \`BREAKING CHANGE: <what breaks>\` paragraph in the body`;
 
 // Why each commit in commits is outside that shape for issue id of kata project (null: unknown, then any project's
 // <name>#<id> but the placeholder `project` counts), one "<sha> <subject>: <reasons>" line each; [] when all are in it.
 // commits: [{ sha (short), subject, body (the whole message), refs (its Refs trailers' values, as git parses them) }].
-export function commitProblems(commits, project, id) {
+export interface CommitInfo { sha: string; subject: string; body: string; refs: string[] }
+export function commitProblems(commits: CommitInfo[], project: string | null, id: string): string[] {
 	const head = new RegExp(`^(?:${COMMIT_TYPES.join("|")})(?:\\([a-z][a-z0-9-]*\\))?(!?): (.*)$`);
 	const named = new RegExp(`(^|[^A-Za-z0-9])${id}($|[^A-Za-z0-9])`);
-	const ours = (r) => (project ? r === `${project}#${id}` : r.endsWith(`#${id}`) && !r.startsWith("project#"));
-	const out = [];
+	const ours = (r: string) => (project ? r === `${project}#${id}` : r.endsWith(`#${id}`) && !r.startsWith("project#"));
+	const out: string[] = [];
 	for (const { sha, subject, body, refs } of commits) {
-		const why = [], m = head.exec(subject);
+		const why: string[] = [], m = head.exec(subject);
 		if (!m) why.push(`the subject isn't \`<type>[(<scope>)][!]: <description>\` with a type of ${COMMIT_TYPES.join(", ")}`);
 		else {
 			if (!/^[^A-Z\s]/.test(m[2])) why.push("the description starts with a capital or a space");
@@ -96,6 +107,15 @@ export function commitProblems(commits, project, id) {
 	return out;
 }
 
+// the handoff tool's parameters (omp/extensions/one-shot.ts); question is checked by questionProblems, not trusted
+export interface HandoffInput {
+	commit: string; acceptance: string[]; evidence: string[]; message?: string; verdict?: string; question?: unknown;
+	blocker?: string | null; attention?: string; cause?: string | null; proposal?: string;
+}
+export interface HandoffDeps {
+	shown: ShownIssue; commit: string | null; head: string | null; exists: (path: string) => boolean; guarded?: string[]; commits?: CommitInfo[];
+	project?: string | null; proposal?: { files: string[]; error?: string | null } | null; now?: string;
+}
 // The handoff tool (omp/extensions/one-shot.ts): what to write for a session's outcome, or the reasons it can't be written yet.
 // input is the tool's parameters; commit is input.commit resolved to a full sha (null: no such commit) and head is the
 // tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
@@ -114,8 +134,8 @@ export function commitProblems(commits, project, id) {
 // to changes; on a closed one, none. cause (an evaluator's fail): why it goes back, one of CAUSES.rejected (review
 // when not given: its verdict; verification, a check failed; conflict, its branch can't merge), stored as the
 // rejected status's work.status_reason (or the one its hold returns to).
-export function handoffPlan(role, id, input, { shown, commit, head, exists, guarded = [], commits = [], project = null, proposal = null, now = new Date().toISOString() }) {
-	const snap = snapshot(shown), bad = [];
+export function handoffPlan(role: string, id: string, input: HandoffInput, { shown, commit, head, exists, guarded = [], commits = [], project = null, proposal = null, now = new Date().toISOString() }: HandoffDeps): { error: string } | { writes: string[][] } {
+	const snap = snapshot(shown), bad: string[] = [];
 	const { acceptance, evidence, message, verdict, question = null } = input;
 	// sessions pass the word for "nothing" as often as JSON null: both mean no blocker, so neither makes the issue stuck
 	const blocker = /^(|null|none|n\/a|no|nil)$/i.test((input.blocker ?? "").trim()) ? null : input.blocker;
@@ -127,13 +147,13 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	if (role === "evaluator" && verdict !== "pass" && verdict !== "fail") bad.push("an evaluator's verdict must be pass or fail");
 	const target = role === "generator" ? "review" : verdict === "fail" ? "rejected" : "approved", cur = issueStatus(shown);
 	const cause = target === "rejected" ? input.cause ?? "review" : null;
-	if (input.cause != null && !(target === "rejected" && CAUSES.rejected.includes(input.cause))) bad.push(`cause ${input.cause}: only an evaluator's fail names a cause, one of ${CAUSES.rejected.join(", ")}`);
+	if (input.cause != null && !(target === "rejected" && CAUSES.rejected.some((c) => c === input.cause))) bad.push(`cause ${input.cause}: only an evaluator's fail names a cause, one of ${CAUSES.rejected.join(", ")}`);
 	const froms = role === "generator" ? ["building", "review", "blocked"] : ["reviewing", "approved", "rejected", "blocked"];
 	if (cur !== null && !froms.includes(cur)) bad.push(`${id}'s work.status is ${cur}, not ${role === "generator" ? "building" : "reviewing"}: this session doesn't hold it`);
 	if (!commit) bad.push(`commit ${input.commit} is not a commit in this repository`);
 	else if (!head) bad.push(`work.branch ${snap.branch ? `(${snap.branch}) names no branch` : "is not set"}`);
 	else if (commit !== head) bad.push(`commit ${commit} is not the head of work.branch ${snap.branch} (${head})`);
-	const bare = (s) => s.replace(/^.*#/, "");
+	const bare = (s: string) => s.replace(/^.*#/, "");
 	for (const a of acceptance) if (!Object.keys(snap.children).some((c) => bare(c) === bare(a))) bad.push(`acceptance ${a} is not a child of ${id}`);
 	for (const e of evidence) if (/^\.evidence\/[^\n]+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
@@ -146,18 +166,18 @@ export function handoffPlan(role, id, input, { shown, commit, head, exists, guar
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
 	if (role === "evaluator" && verdict === "pass") {
 		// the acceptance children, from the raw show (snapshot keeps only their status); none: the issue's own text is the contract
-		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (l.label ?? l) === "acceptance")).map((c) => c.short_id ?? c.title);
+		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (typeof l === "string" ? l : l.label) === "acceptance")).map((c) => String(c.short_id ?? c.title));
 		const missing = required.filter((c) => !acceptance.some((a) => bare(a) === bare(c)));
 		if (missing.length) bad.push(`a passing evaluator must list every acceptance child; missing: ${missing.join(", ")}`);
 	}
 	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
-	const writes = [
+	const writes: string[][] = [
 		["meta", "set", id, "work.handoff", JSON.stringify({ commit, acceptance, evidence, blocker }), "--json-value"],
 		["meta", "set", id, "work.attention", attention],
-		["meta", "set", id, "work.attention_msg", "--", message], // `--`: kata reads a message starting with "-" as flags
+		["meta", "set", id, "work.attention_msg", "--", message ?? ""], // `--`: kata reads a message starting with "-" as flags
 	];
 	if (cur === null) return { writes };
-	if (question) writes.push(...questionWrites(role, id, question, shown, now, { before: target, returned: cause }));
+	if (isQuestion(question)) writes.push(...questionWrites(role, id, question, shown, now, { before: target, returned: cause }));
 	else writes.push(...(cur === "blocked" ? statusWrites(id, shown, undefined, "blocked", { before: target, returned: cause }) : statusWrites(id, shown, cur, target, { by: role, cause })));
 	return { writes };
 }

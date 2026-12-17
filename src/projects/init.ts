@@ -19,9 +19,11 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT } from "../runtime/tool-root.ts";
-import { CONFIG, DEFAULTS, loadConfig, userConfigFile } from "../config/load.ts";
+import { CONFIG, DEFAULTS, isObject, loadConfig, userConfigFile } from "../config/load.ts";
 import { ompAgentDir } from "../integrations/omp.ts";
-import { kataNotFound, missingProject, noMain, remoteId } from "./setup.ts";
+import { kataNotFound, messageOf, missingProject, noMain, remoteId, tomlProjectName } from "./setup.ts";
+import type { CliDeps } from "./setup.ts";
+import type { RunCommand } from "../runtime/command.ts";
 import { prFindings } from "../publish/github.ts";
 import { excludeFromGit, readJson, readJsonSafe } from "../runtime/files.ts";
 import { lockLocation, lockTool, noLockTool, ternVersion, toolFindings } from "../runtime/platform.ts";
@@ -35,18 +37,23 @@ const FAILED = Symbol("failed");
 const NEW_BUDGET = { issue: 10, run: 50 };
 // How init's refusal of a name another checkout uses starts: src/projects/project.ts tells the block by it which field to ask again.
 export const NAME_TAKEN = "kata already has a project named";
-const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+const FLAGS: Record<string, "check" | "project" | "worktrees" | undefined> = { "--check": "check", "--project": "project", "--worktrees": "worktrees" };
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {} }) {
+// The warnings (each with its fix) and next steps a run reports, apart, for src/projects/project.ts to hand the Tern block.
+export interface InitSteps { warnings: string[]; next: string[] }
+export interface InitDeps extends CliDeps { symlink?: typeof symlinkSync; report?: (steps: InitSteps) => void }
+
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {} }: InitDeps): Promise<number> {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
-	const wrote = [];
+	const wrote: string[] = [];
 	let code = 0;
-	const fail = (text, c = 1) => { stderr(c === 1 ? `${text} ${wrote.length ? `Left on disk: ${wrote.join(", ")}.` : "Nothing changed."}` : text); code = c; throw FAILED; };
+	const fail: (text: string, c?: number) => never = (text, c = 1) => { stderr(c === 1 ? `${text} ${wrote.length ? `Left on disk: ${wrote.join(", ")}.` : "Nothing changed."}` : text); code = c; throw FAILED; };
 	try {
-		const opts = {};
+		const opts: { check?: string; project?: string; worktrees?: string } = {};
 		const args = argv.slice(1);
 		for (let i = 0; i < args.length; i++) {
-			const key = { "--check": "check", "--project": "project", "--worktrees": "worktrees" }[args[i]];
+			const key = FLAGS[args[i]];
 			if (args[i] === "--help" || args[i] === "-h") { stdout(usage); return 0; }
 			if (key === "check" && args[i + 1] !== undefined && !args[i + 1].trim()) fail("--check must be a command, not blank.");
 			if (!key || !args[i + 1] || args[i + 1].startsWith("--")) fail(usage, 2); // `--check --project x` is a mistake, not a check
@@ -61,13 +68,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const main = dirname(common);
 		// warnings: what's wrong with this machine or repo (each with its fix); next: the steps every setup ends with.
 		// Printed as one numbered "Next:" list; `report` gets them apart, for the Tern block's Set up.
-		const done = [], warnings = [], next = [];
+		const done: string[] = [], warnings: string[] = [], next: string[] = [];
 
-		const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
+		const which = (name: string) => Bun.which(name, { PATH: env.PATH ?? "" });
 		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which, await ternVersion(run, which, env));
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
 		if (!lockTool(which, platform)) fail(noLockTool(platform).join(". "));
-		warnings.push(...tools.filter((f) => f.status === "fail").map((f) => f.next));
+		warnings.push(...tools.flatMap((f) => (f.status === "fail" && f.next ? [f.next] : [])));
 		// The loop's trunk is the branch named main; say so now rather than at the first landing.
 		if ((await run(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"], { cwd: here, env })).code) {
 			const branch = (await run(["git", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: here, env })).out || null;
@@ -75,15 +82,16 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			warnings.push(noMain(branch, hasCommits).join(" "));
 		}
 		// A rerun keeps existing files, so a flag that differs from them would be silently ignored: refuse instead.
-		let kept;
-		try { kept = readJson(join(here, CONFIG), null); } catch (e) { fail(`${join(here, CONFIG)} isn't valid JSON: ${e.message}.`); }
+		let kept: Record<string, unknown> | null = null;
+		try { const raw: unknown = readJson(join(here, CONFIG), null); kept = isObject(raw) ? raw : null; } catch (e) { fail(`${join(here, CONFIG)} isn't valid JSON: ${messageOf(e)}.`); }
 		// The user config's worktrees fill in for a project file that leaves them out (else the built-in default), and its budget
 		// wins over the one a new project file would start with, so a user budget means none is written.
-		const user = readJsonSafe(userConfigFile(env), {}) ?? {};
-		const globalWorktrees = user.worktrees ?? DEFAULTS.worktrees, userBudget = Object.hasOwn(Object(user), "budget");
-		let keptProject;
+		const userRaw: unknown = readJsonSafe(userConfigFile(env), {});
+		const user: Record<string, unknown> = isObject(userRaw) ? userRaw : {};
+		const globalWorktrees = user.worktrees ?? DEFAULTS.worktrees, userBudget = Object.hasOwn(user, "budget");
+		let keptProject: string | undefined;
 		if (opts.project && existsSync(join(here, ".kata.toml")))
-			try { keptProject = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
+			try { keptProject = tomlProjectName(readFileSync(join(here, ".kata.toml"), "utf8")) ?? undefined; } catch (e) { fail(`can't read .kata.toml: ${messageOf(e)}`); }
 		const ignored = [
 			kept && opts.check && opts.check !== kept.check && `--check (${CONFIG} has ${JSON.stringify(kept.check)})`,
 			kept && opts.worktrees && opts.worktrees !== (kept.worktrees ?? globalWorktrees) && `--worktrees (${CONFIG} has ${JSON.stringify(kept.worktrees ?? globalWorktrees)})`,
@@ -96,7 +104,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!hasConfig && !check) fail(`Pass --check '<command>': the command that passes (exit 0) when the project builds and its tests pass. ${usage}`, 2);
 
 		// kata: the project this repo's issues live in.
-		const show = (name) => run(["kata", "projects", "show", name, "--json"], { cwd: here, env });
+		const show = (name: string) => run(["kata", "projects", "show", name, "--json"], { cwd: here, env });
 		if (existsSync(join(here, ".kata.toml"))) done.push("kept .kata.toml");
 		else {
 			const project = opts.project ?? basename(main).toLowerCase();
@@ -105,8 +113,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			wrote.push(".kata.toml (kata init)");
 			done.push(`bound kata project ${project} (.kata.toml)`);
 		}
-		let proj;
-		try { proj = Bun.TOML.parse(readFileSync(join(here, ".kata.toml"), "utf8")).project?.name; } catch (e) { fail(`can't read .kata.toml: ${e.message}`); }
+		let proj: string | null = null;
+		try { proj = tomlProjectName(readFileSync(join(here, ".kata.toml"), "utf8")); } catch (e) { fail(`can't read .kata.toml: ${messageOf(e)}`); }
 		if (!proj) fail(".kata.toml names no [project] name.");
 		const shown = await show(proj);
 		if (shown.code && kataNotFound(shown)) { const m = missingProject(proj); fail(`${m.text} ${m.next}`); }
@@ -121,14 +129,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			done.push(`wrote ${CONFIG} (check: ${check})`, userBudget ? "budget: from your user config" : `budget: $${NEW_BUDGET.issue} per issue, $${NEW_BUDGET.run} per run (change it in ${CONFIG} or the block's settings)`);
 			if (noRemote) done.push("push: off (this repo has no remote)");
 		}
-		let config;
-		try { config = loadConfig(here, env); } catch (e) { fail(e.message); }
+		let config: ReturnType<typeof loadConfig>;
+		try { config = loadConfig(here, env); } catch (e) { fail(messageOf(e)); }
 		// publish "merge-request": gh's setup, each problem a step (and the approvals note a line of what's there).
 		if (config.publish === "merge-request")
 			for (const f of await prFindings({ run, cwd: here, env, which, autoMerge: config.autoMerge }))
 				if (f.status === "ok") done.push(f.text); else warnings.push(f.next ? `${f.text} ${f.next}` : f.text);
 
-		const link = (src, dest) => done.push(linkTool(src, dest, { platform, env, symlink }));
+		const link = (src: string, dest: string) => done.push(linkTool(src, dest, { platform, env, symlink }));
 		link(join(tool, KATA_SOURCE), join(here, KATA_EXT));
 		excludeFromGit(common, [KATA_EXT]);
 		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) warnings.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
@@ -138,11 +146,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else link(join(tool, PROMPTS, name), join(agentDir, "prompts", name));
 		}
 
-		const lock = readJson(join(here, CONFIG)).lock;
+		const written: unknown = readJson(join(here, CONFIG));
+		const lock = isObject(written) ? written.lock : undefined;
 		if (typeof lock === "string") {
 			const { path, onPath } = lockLocation(lock, here, which, platform);
 			if (onPath && !path) warnings.push(`${CONFIG} names lock ${lock}, which isn't on PATH (a lock with no / is looked up there).`);
-			else if (!onPath && !existsSync(path)) warnings.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
+			else if (!onPath && !(path && existsSync(path))) warnings.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
 		}
 		next.push("Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.",
 			"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
@@ -161,14 +170,19 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 // on a name kata has joins that project: refused when other checkouts use it (its aliases: a folder, or a git remote for a
 // repo with one), unless one of them is this repo. A project nobody is bound to is free. Returns null, or why not (starting
 // NAME_TAKEN for a taken name); writes nothing when it refuses. `timeout` bounds each kata call (none: no deadline).
-export async function bindKata({ run, here, main, env, project, timeout }) {
+export interface BindKataDeps { run: RunCommand; here: string; main: string; env: NodeJS.ProcessEnv; project: string; timeout?: number }
+export async function bindKata({ run, here, main, env, project, timeout }: BindKataDeps): Promise<string | null> {
 	const known = await run(["kata", "projects", "show", project, "--json"], { cwd: here, env, timeout });
 	if (!known.code) {
-		let aliases;
-		try { aliases = JSON.parse(known.out).aliases ?? []; } catch { return `kata projects show ${project} returned unreadable JSON.`; }
+		let aliases: unknown[];
+		try {
+			const shown: unknown = JSON.parse(known.out);
+			if (!isObject(shown)) throw new Error("not an object");
+			aliases = Array.isArray(shown.aliases) ? shown.aliases : [];
+		} catch { return `kata projects show ${project} returned unreadable JSON.`; }
 		const remotes = (await run(["git", "config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: here, env, timeout })).out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean).map(remoteId);
 		const users = aliases.map((a) => {
-			const id = a.alias_identity ?? "", path = /^local:\/\/(\/.*)$/.exec(id)?.[1];
+			const id = isObject(a) && typeof a.alias_identity === "string" ? a.alias_identity : "", path = /^local:\/\/(\/.*)$/.exec(id)?.[1];
 			return path ? { name: path, mine: [here, main].some((d) => real(d) === real(path)) } : { name: id, mine: remotes.includes(remoteId(id)) };
 		});
 		if (users.length && !users.some((u) => u.mine))

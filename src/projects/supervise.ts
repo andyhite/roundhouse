@@ -19,21 +19,73 @@ import { runCommand } from "../runtime/command.ts";
 import { atomicWrite, readJson } from "../runtime/files.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
+import { isObject } from "../config/load.ts";
+import type { CliDeps } from "./setup.ts";
 
 const RETRY_MS = 60_000; // long enough for a busy index or a moving .git; a timeout alone retries forever (a live loop's git under load)
-const safe = (f) => { try { return readJson(f); } catch { return null; } };
+const safe = (f: string): Record<string, unknown> | null => { try { const v: unknown = readJson(f); return isObject(v) ? v : null; } catch { return null; } };
 
-export async function main({ argv, env = process.env, run = runCommand, now: clock = Date.now, alive = pidAlive, stdout = console.log, stderr = console.error, platform = process.platform }) {
-	let projects;
+// What the plugin knows about one project it keeps running (see supervision()); every field is optional because the
+// plugin's entry is JSON it builds in Luau, read here by field, never trusted whole.
+export interface PluginProject {
+	dir?: string;
+	name?: string;
+	slots?: number | string;
+	own?: boolean;
+	exit?: { status: number | null; ms: number; stderr?: string; timedOut?: boolean } | null;
+	since?: number | null;
+	restart?: number | null;
+	backoff?: number;
+	quick?: number;
+	due?: number | null;
+	retrying?: number | null;
+}
+const num = (v: unknown) => (typeof v === "number" ? v : undefined);
+const numOrNull = (v: unknown) => (v === null ? null : num(v));
+function pluginProject(p: unknown): PluginProject {
+	if (!isObject(p)) return {};
+	const e = p.exit;
+	const exit = isObject(e) ? { status: num(e.status) ?? null, ms: num(e.ms) ?? 0, stderr: typeof e.stderr === "string" ? e.stderr : undefined, timedOut: e.timedOut === true } : e === null ? null : undefined;
+	return {
+		dir: typeof p.dir === "string" ? p.dir : undefined,
+		name: typeof p.name === "string" ? p.name : undefined,
+		slots: typeof p.slots === "number" || typeof p.slots === "string" ? p.slots : undefined,
+		own: Boolean(p.own),
+		exit,
+		since: numOrNull(p.since),
+		restart: numOrNull(p.restart),
+		backoff: num(p.backoff),
+		quick: num(p.quick),
+		due: numOrNull(p.due),
+		retrying: numOrNull(p.retrying),
+	};
+}
+
+// What supervision() decides, and bookkeeping() adds to it for the plugin (the contract above and below).
+export interface Decision { act: "running" | "restarting" | "starting" | "stopped" | "start" | "failed" | "retry"; delay?: number; quick?: number; error?: string; save?: boolean }
+export interface Answer extends Decision {
+	dir?: string | null;
+	args?: string[];
+	keep?: Record<string, number | null | undefined>;
+	set?: { restart?: false; run?: false; since?: number; pid?: false };
+	wake?: number;
+	launch?: boolean;
+	warn?: string;
+}
+
+export async function main({ argv, env = process.env, run = runCommand, now: clock = Date.now, alive = pidAlive, stdout = console.log, stderr = console.error, platform = process.platform }: Omit<CliDeps, "cwd"> & { now?: () => number; alive?: (pid: unknown) => boolean }): Promise<number> {
+	let projects: unknown[];
 	try {
 		const at = argv.indexOf("--projects");
-		projects = JSON.parse(argv[at + 1]);
-		if (at < 0 || !Array.isArray(projects)) throw new Error();
+		const parsed: unknown = JSON.parse(argv[at + 1]);
+		if (at < 0 || !Array.isArray(parsed)) throw new Error();
+		projects = parsed;
 	} catch { stderr("usage: roundhouse supervise --projects JSON"); return 2; }
 
 	const now = clock();
-	const decide = async (p) => {
-		if (typeof p?.dir !== "string") throw new Error(`a project entry without a dir: ${JSON.stringify(p)}`);
+	const decide = async (raw: unknown): Promise<Answer> => {
+		const p = pluginProject(raw);
+		if (typeof p.dir !== "string") throw new Error(`a project entry without a dir: ${JSON.stringify(raw)}`);
 		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: p.dir, env: { ...env, LC_ALL: "C" }, timeout: 5_000 });
 		if (r.code) {
 			const why = r.err || `git exited ${r.code}`;
@@ -44,14 +96,14 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 		}
 		const state = join(r.out, "roundhouse");
 		const owner = lockOwner(join(state, "loop.lock"));
-		const d = supervision(p, { alive: ownerAlive(owner, alive), pid: owner?.pid ?? null, stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
+		const d = supervision(p, { alive: ownerAlive(owner, alive), pid: typeof owner?.pid === "number" ? owner.pid : null, stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
 		if (d.save) { mkdirSync(state, { recursive: true, mode: 0o700 }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }
 		const { save, ...answer } = d;
 		if (d.act !== "start") return { dir: p.dir, ...answer };
 		const named = typeof p.name === "string" && p.name.trim() ? p.name.trim() : (platform === "win32" ? win32 : posix).basename(p.dir);
 		return { dir: p.dir, ...answer, args: ["run", "--session", named, "--slots", String(p.slots ?? 2)] };
 	};
-	const out = await Promise.all(projects.map((p) => decide(p).catch((e) => ({ dir: p?.dir ?? null, act: "retry", error: e.message })).then((d) => bookkeeping(p, d, now))));
+	const out = await Promise.all(projects.map((raw) => decide(raw).catch((e): Answer => ({ dir: isObject(raw) && typeof raw.dir === "string" ? raw.dir : null, act: "retry", error: e instanceof Error ? e.message : String(e) })).then((d) => bookkeeping(pluginProject(raw), d, now))));
 	stdout(JSON.stringify({ now, projects: out }));
 	return 0;
 }
@@ -77,20 +129,22 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 //   1 s doubling to 60 s, from 1 s again after a run of 60 s. `quick` (when above 0) is the plugin's count to keep.
 const SUPERVISE = { startupMs: 10_000, healthyMs: 60_000, minDelay: 1_000, maxDelay: 60_000, quickExits: 5 };
 
-export function supervision(p, repo) {
+export function supervision(p: PluginProject, repo: { alive: boolean; pid: number | null; stopped: Record<string, unknown> | null; startError: Record<string, unknown> | null }): Decision {
 	if (repo.alive) return p.restart != null && repo.pid === p.restart ? { act: "restarting" } : { act: "running" };
 	if (p.own) return { act: "starting" };
 	if (p.since == null) return { act: "start", delay: 0 };
-	const since = (f) => typeof f?.at === "number" && f.at >= p.since;
-	if (since(repo.stopped) || p.exit?.status === 0) return { act: "stopped" };
+	const launched = p.since;
+	const since = (f: Record<string, unknown> | null): f is Record<string, unknown> => typeof f?.at === "number" && f.at >= launched;
+	const exit = p.exit ?? null;
+	if (since(repo.stopped) || exit?.status === 0) return { act: "stopped" };
 	const backoff = () => Math.min(SUPERVISE.maxDelay, Math.max(SUPERVISE.minDelay, (p.backoff ?? 0) * 2));
-	if (since(repo.startError)) return repo.startError.retryable === true ? { act: "start", delay: backoff() } : { act: "failed", error: repo.startError.error };
-	const said = (p.exit?.stderr ?? "").trim().split("\n").slice(-8).join("\n");
-	const fast = p.exit && !p.exit.timedOut && p.exit.ms < SUPERVISE.startupMs;
+	if (since(repo.startError)) return repo.startError.retryable === true ? { act: "start", delay: backoff() } : { act: "failed", error: typeof repo.startError.error === "string" ? repo.startError.error : "the loop's last start failed" };
+	const said = (exit?.stderr ?? "").trim().split("\n").slice(-8).join("\n");
+	const fast = exit && !exit.timedOut && exit.ms < SUPERVISE.startupMs;
 	if (fast && said) return { act: "failed", error: said, save: true };
 	const quick = fast ? (p.quick ?? 0) + 1 : 0;
-	if (quick >= SUPERVISE.quickExits) return { act: "failed", error: `exited ${p.exit.status} after ${+(p.exit.ms / 1000).toFixed(1)} s with no output, ${quick} times in a row`, save: true };
-	const healthy = !p.exit || p.exit.timedOut || p.exit.ms >= SUPERVISE.healthyMs;
+	if (quick >= SUPERVISE.quickExits) return { act: "failed", error: `exited ${exit?.status} after ${+((exit?.ms ?? 0) / 1000).toFixed(1)} s with no output, ${quick} times in a row`, save: true };
+	const healthy = !exit || exit.timedOut || exit.ms >= SUPERVISE.healthyMs;
 	return { act: "start", delay: healthy ? SUPERVISE.minDelay : backoff(), ...(quick ? { quick } : {}) };
 }
 
@@ -103,22 +157,22 @@ export function supervision(p, repo) {
 //   loop a Restart detached is gone. A set the plugin can't write voids the rest of the answer: it asks again next round.
 // - wake: ms until a start falls due, with the first answer that sets its due, so a round comes then and not a backstop later.
 // - launch: true when the plugin launches d.args now (its due has come); warn: a line for its log (failed's, stopped's error).
-export function bookkeeping(p, d, now) {
-	const was = { backoff: p?.backoff ?? 0, quick: p?.quick ?? 0, due: p?.due ?? null, retrying: null };
-	const set = {}, out = { ...d };
+export function bookkeeping(p: PluginProject | null | undefined, d: Decision, now: number): Answer {
+	const was: Record<string, number | null> = { backoff: p?.backoff ?? 0, quick: p?.quick ?? 0, due: p?.due ?? null, retrying: null };
+	const set: NonNullable<Answer["set"]> = {}, out: Answer = { ...d };
 	if (p?.restart != null && d.act !== "restarting" && d.act !== "retry") set.restart = false;
-	let keep = was;
+	let keep: Record<string, number | null> = was;
 	if (d.act === "retry") keep = { ...was, retrying: p?.retrying ?? now }; // git couldn't answer: everything stays as it was
 	else if (d.act === "stopped" || d.act === "failed") {
 		set.run = false;
 		keep = {};
 		if (d.error) out.warn = d.error;
 	} else if (d.act === "start") {
-		const due = was.due ?? now + d.delay;
-		if (was.due === null && d.delay > 0) out.wake = d.delay;
+		const delay = d.delay ?? 0, due = was.due ?? now + delay;
+		if (was.due === null && delay > 0) out.wake = delay;
 		if (now >= due) {
 			Object.assign(set, { since: now, pid: false });
-			keep = { backoff: d.delay, quick: d.quick ?? 0, due: null, retrying: null };
+			keep = { backoff: delay, quick: d.quick ?? 0, due: null, retrying: null };
 			out.launch = true;
 		} else keep = { ...was, due };
 	} else if (d.act !== "restarting") { // running, starting: a start no longer waits (restarting: the detached loop still runs)

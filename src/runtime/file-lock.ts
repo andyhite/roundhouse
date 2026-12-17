@@ -4,9 +4,15 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { constants } from "node:os";
 import { onExit } from "./command.ts";
-import { lockTool, noLockTool } from "./platform.ts";
+import { lockTool, noLockTool, type Which } from "./platform.ts";
 
-const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
+const exitFor = (sig: NodeJS.Signals | null) => 128 + (sig ? constants.signals[sig] ?? 0 : 0);
+
+// The outcome of asking once: held ({ code: 0 }, with what releases it), or why not (75 while another holds it, 127 with no tool, else its failure).
+export type FileLockResult =
+	| { code: 0; fd: number; release: () => void }
+	| { code: 0; pid: number | undefined; guard: (pid: number) => void; release: () => void }
+	| { code: number; error?: string };
 
 // flock(2) on file through the lock tool (lockTool: lockf, else flock) on a descriptor of this process (its fd 3), asked
 // once without waiting: both lock the descriptor they're given and exit 75 while another holds it (flock's -E). The
@@ -14,21 +20,21 @@ const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 // Its exit is read through onExit: a lost exit event would leave a waiter asking for good, its ticket holding its place.
 // With neither tool on PATH: { code: 127, error } naming both and the next step; nothing is opened.
 // On Windows (platform win32), windowsLock below instead.
-export function fileLock(file, which = Bun.which, platform = process.platform) {
+export function fileLock(file: string, which: Which = Bun.which, platform: NodeJS.Platform = process.platform): Promise<FileLockResult> {
 	const tool = lockTool(which, platform);
 	if (!tool) return Promise.resolve({ code: 127, error: noLockTool(platform).join(". ") });
-	if (platform === "win32") return windowsLock(file, which(tool));
-	return new Promise((resolve) => {
+	if (platform === "win32") return windowsLock(file, which(tool) ?? tool);
+	return new Promise<FileLockResult>((resolve) => {
 		const fd = openSync(file, "a");
 		let done = false;
-		const end = (r) => {
+		const end = (r: FileLockResult) => {
 			if (done) return;
 			done = true;
 			stop();
 			if (r.code !== 0) closeSync(fd);
 			resolve(r);
 		};
-		const p = nodeSpawn(which(tool), tool === "lockf" ? ["-s", "-t", "0", "3"] : ["-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
+		const p = nodeSpawn(which(tool) ?? tool, tool === "lockf" ? ["-s", "-t", "0", "3"] : ["-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
 		const stop = onExit(p, (code, signal) => end(code === 0 ? { code, fd, release: () => closeSync(fd) } : { code: code ?? exitFor(signal) }));
 		p.on("error", (e) => end({ code: 127, error: `can't run ${tool}: ${e.message}.` }));
 	});
@@ -84,10 +90,10 @@ while ($true) {
 	foreach ($p in $live) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
 	Start-Sleep -Milliseconds 200
 }`;
-function windowsLock(file, powershell) {
-	return new Promise((resolve) => {
+function windowsLock(file: string, powershell: string): Promise<FileLockResult> {
+	return new Promise<FileLockResult>((resolve) => {
 		let done = false, said = "", err = "";
-		const end = (r) => {
+		const end = (r: FileLockResult) => {
 			if (done) return;
 			done = true;
 			stop();
@@ -96,14 +102,16 @@ function windowsLock(file, powershell) {
 		const p = nodeSpawn(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(LOCK_SCRIPT, "utf16le").toString("base64")], {
 			stdio: ["pipe", "pipe", "pipe"], detached: true, windowsHide: true, env: { ...process.env, ROUNDHOUSE_LOCK_FILE: file },
 		});
-		p.stdout.setEncoding("utf8").on("data", (t) => {
+		// stdio is all piped (below), so the streams exist
+		const { stdin, stdout, stderr } = p;
+		stdout!.setEncoding("utf8").on("data", (t) => {
 			if (!/^ok\r?$/m.test(said += t)) return;
-			p.stdout.destroy();
-			p.stderr.destroy();
+			stdout!.destroy();
+			stderr!.destroy();
 			p.unref(); // a lock never keeps its owner running
-			end({ code: 0, pid: p.pid, guard: (pid) => p.stdin.write(`${pid}\n`), release: () => { try { p.stdin.end("release\n"); } catch {} } });
+			end({ code: 0, pid: p.pid, guard: (pid) => { stdin!.write(`${pid}\n`); }, release: () => { try { stdin!.end("release\n"); } catch {} } });
 		});
-		p.stderr.setEncoding("utf8").on("data", (t) => { err += t; });
+		stderr!.setEncoding("utf8").on("data", (t) => { err += t; });
 		const stop = onExit(p, (code) => end(code === 75 ? { code } : { code: code || 1, error: `powershell couldn't lock ${file}${err.trim() ? `: ${err.trim()}` : ""}.` }));
 		p.on("error", (e) => end({ code: 127, error: `can't run powershell: ${e.message}.` }));
 	});

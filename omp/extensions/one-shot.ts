@@ -52,31 +52,43 @@ import { guardedFiles, guardedSpecs, proposalsDir } from "../../src/publish/guar
 import { atomicWrite } from "../../src/runtime/files.ts";
 import { usageResetAt } from "../../src/status/reported.ts";
 import { makeSessionDetails } from "../../src/integrations/session-details.ts";
+import { isObject } from "../../src/config/load.ts";
+import type { OmpApi, OmpContext, OmpEvent } from "../../src/integrations/omp-api.ts";
+import type { HandoffInput } from "../../src/issues/handoff.ts";
+import { normalizeShow } from "../../src/issues/status.ts";
+import type { KataIssue, KataShow } from "../../src/issues/status.ts";
+
+// What omp's retry events and the usage-limit stop leave in the state file (see the header).
+interface Retry { attempt?: number; maxAttempts?: number; error: string | null; model: string | null | undefined }
+interface UsageLimit { resetsAt: string; model: string | undefined; error: string }
+interface Fallback { from?: string; to?: string }
+// makeSessionDetails's handle, as this file uses it.
+interface Details { current(): Record<string, unknown> | undefined; poke(): void; stop(): void; compacted(): void }
 
 // A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
 // arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
 // an omp that runs without ROUNDHOUSE_MANAGED, read back from the file the loop saved beside its run's --config overlay
 // (runEnvFile in src/loop/sessions.ts), or null when the env is there or the overlay is no run's.
-export function restoredEnv(argv, env) {
+export function restoredEnv(argv: string[], env: NodeJS.ProcessEnv): Record<string, unknown> | null {
 	if (env.ROUNDHOUSE_MANAGED === "1") return null;
 	for (let i = argv.indexOf("--config"); i >= 0; i = argv.indexOf("--config", i + 1)) {
 		const file = runEnvFile(argv[i + 1] ?? "");
-		if (file) try { return JSON.parse(readFileSync(file, "utf8")); } catch {}
+		if (file) try { const saved: unknown = JSON.parse(readFileSync(file, "utf8")); if (isObject(saved)) return saved; } catch {}
 	}
 	return null;
 }
 
-function guard(pi) {
+function guard(pi: OmpApi) {
 	const role = process.env.KATA_AUTHOR, id = sessionIssue(process.env.ROUNDHOUSE_SESSION);
 	// The check is main's committed one (as verify and merge run it), read from git so a branch's own copy of the file
 	// can't change what's refused and a session in a subdirectory still finds it. When main's copy can't be read (git
 	// fails or times out, the file isn't JSON), the last one read in this process stands; with none yet, the copy at
 	// the session's HEAD; with neither, there is no check to refuse.
-	let lastMain;
-	const read = async (ref, cwd) => {
+	let lastMain: Record<string, unknown> | undefined;
+	const read = async (ref: string, cwd: string): Promise<Record<string, unknown> | undefined> => {
 		try {
 			const r = await pi.exec("git", ["show", `${ref}:.roundhouse.json`], { cwd, timeout: 10_000 });
-			if (r.code === 0) return JSON.parse(r.stdout) ?? {};
+			if (r.code === 0) { const parsed: unknown = JSON.parse(r.stdout); return isObject(parsed) ? parsed : {}; }
 		} catch {}
 	};
 	pi.on("tool_call", async (event, ctx) => {
@@ -87,15 +99,15 @@ function guard(pi) {
 		if (reason) return { block: true, reason };
 	});
 	if (!id) return;
-	const show = async (cwd) => {
+	const show = async (cwd: string): Promise<KataShow> => {
 		const r = await pi.exec("kata", ["show", id, "--json"], { cwd, timeout: 10_000 });
 		if (r.code !== 0) throw new Error(r.stderr);
-		return JSON.parse(r.stdout);
+		return normalizeShow(JSON.parse(r.stdout));
 	};
 	// The way a managed session finishes: typed parameters, checked against git and kata, then every kata write the
 	// prompt's Finish used to ask for by hand. A refusal throws before anything is written.
 	const z = pi.zod;
-	pi.registerTool({
+	pi.registerTool<HandoffInput>({
 		name: "handoff",
 		label: "Handoff",
 		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the issue's work.status for your role (generator: review; evaluator: approved on a pass, which roundhouse merge needs before it publishes, rejected on a fail); with a question, also work.question, the question as a comment and work.status blocked, returning there once answered. Call it after committing (an evaluator whose merge then fails calls it again, with verdict fail). Refused, with nothing written, if the issue's work.status isn't this session's (building for a generator, reviewing or approved for an evaluator), the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes a guarded path (AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex, any case), the proposal is not a patch to those files alone that applies to this branch's copies, (generator) a commit on the branch that main lacks is outside the commit shape (a Conventional Commits subject, the trailer Refs: <project>#${id}), attention is needs-human without a question, or the question does not fit its shape.`,
@@ -122,7 +134,7 @@ function guard(pi) {
 		}),
 		async execute(_callId, input, _signal, _update, ctx) {
 			if (ctx.agent?.kind === "sub") throw new Error("handoff is for the main session, not a subagent");
-			const git = async (...args) => {
+			const git = async (...args: string[]) => {
 				const r = await pi.exec("git", args, { cwd: ctx.cwd, timeout: 10_000 });
 				return r.code === 0 ? r.stdout.trim() : null;
 			};
@@ -142,10 +154,10 @@ function guard(pi) {
 			});
 			const top = await git("rev-parse", "--show-toplevel");
 			// The proposal must parse, apply to this branch's copies (main's, as the guard keeps them) and touch only guarded files.
-			let patch = null, proposal = null;
+			let patch: string | null = null, proposal: { files: string[]; error: string | null } | null = null;
 			if (input.proposal) {
 				const file = resolve(ctx.cwd, input.proposal);
-				try { patch = readFileSync(file, "utf8"); } catch (e) { proposal = { files: [], error: `can't read it (${e.code ?? e.message})` }; }
+				try { patch = readFileSync(file, "utf8"); } catch (e) { proposal = { files: [], error: `can't read it (${typeof e === "object" && e !== null && "code" in e ? e.code : e instanceof Error ? e.message : String(e)})` }; }
 				if (patch !== null) {
 					const r = await pi.exec("git", ["apply", "--check", "--numstat", file], { cwd: ctx.cwd, timeout: 10_000 });
 					proposal = r.code === 0
@@ -153,7 +165,7 @@ function guard(pi) {
 						: { files: [], error: `git apply can't apply it to this branch's copies: ${r.stderr.trim()}` };
 				}
 			}
-			const plan = handoffPlan(role, id, input, {
+			const plan = handoffPlan(role ?? "", id, input, {
 				shown,
 				commit: await git("rev-parse", "--verify", "--quiet", `${input.commit}^{commit}`),
 				head,
@@ -163,9 +175,9 @@ function guard(pi) {
 				project: top ? kataProject(top) : null,
 				proposal,
 			});
-			if (plan.error) throw new Error(plan.error);
+			if ("error" in plan) throw new Error(plan.error);
 			// Saved before the kata writes, so no handoff is recorded without its proposal; a retry saves it again.
-			if (patch !== null) {
+			if (patch !== null && proposal) {
 				const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
 				if (!common) throw new Error("can't find this repository's git directory to save the proposal; nothing was written");
 				mkdirSync(proposalsDir(common), { recursive: true, mode: 0o700 });
@@ -176,18 +188,18 @@ function guard(pi) {
 				if (r.code !== 0) throw new Error(`kata ${args.slice(0, 2).join(" ")} failed after ${i} of ${plan.writes.length} writes: ${r.stderr.trim()}. Fix that and call handoff again.`);
 			}
 			handed = true;
-			return { content: [{ type: "text", text: `Recorded the handoff on ${id}: ${plan.writes.map((w) => w.slice(0, 2).concat(w[3]).join(" ")).join(", ")}.${patch !== null ? ` Saved the proposal (${proposal.files.join(", ")}) for the human: roundhouse approve ${id}.` : ""}` }], details: { writes: plan.writes } };
+			return { content: [{ type: "text", text: `Recorded the handoff on ${id}: ${plan.writes.map((w) => w.slice(0, 2).concat(w[3]).join(" ")).join(", ")}.${patch !== null && proposal ? ` Saved the proposal (${proposal.files.join(", ")}) for the human: roundhouse approve ${id}.` : ""}` }], details: { writes: plan.writes } };
 		},
 	});
 	// start: work.handoff as the session found it (undefined: unread); handed: the handoff tool succeeded in this process
-	let start, handed = false, refusals = 0;
+	let start: unknown, handed = false, refusals = 0;
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return;
 		try { start = snapshot(await show(ctx.cwd)).meta.handoff; } catch {}
 	});
 	pi.on("session_stop", async (_event, ctx) => {
 		if (handed || refusals >= 3) return;
-		let shown;
+		let shown: KataShow;
 		try { shown = await show(ctx.cwd); } catch { return; }
 		const reason = handoffRefusal(id, start, shown);
 		if (!reason) return;
@@ -199,12 +211,12 @@ function guard(pi) {
 // What a compaction summary must keep of the prompt's start: the issue, role and branch, the acceptance criteria
 // verbatim as kata has them now (the acceptance children, else the issue's own text), and the handoff rule. `show` is
 // `kata show --json`'s parsed output, or null when kata failed: then only the ids, from the last read, are named.
-let lastIds = [];
-export function compactionContext(id, role, show) {
+let lastIds: string[] = [];
+export function compactionContext(id: string, role: string, show: KataShow | null): string[] {
 	const issue = show?.issue ?? {};
 	const kids = (show?.children ?? []).filter((c) => (c.labels ?? []).includes("acceptance"));
-	if (show) lastIds = kids.map((c) => c.short_id);
-	const text = (c) => `${c.short_id ?? id}: ${c.title ?? ""}${c.body ? `\n${c.body}` : ""}`;
+	if (show) lastIds = kids.flatMap((c) => c.short_id ?? []);
+	const text = (c: KataIssue) => `${c.short_id ?? id}: ${c.title ?? ""}${c.body ? `\n${c.body}` : ""}`;
 	const criteria = !show
 		? `kata was unavailable, so the criteria's text is not here: run kata show ${id} and read ${lastIds.length ? `its acceptance children (${lastIds.join(", ")})` : "its acceptance children, or its own text if it has none"}.`
 		: kids.length ? kids.map(text).join("\n\n") : `(none labelled acceptance: the issue's own text)\n${text({ ...issue, short_id: id })}`;
@@ -216,20 +228,20 @@ export function compactionContext(id, role, show) {
 }
 
 // Tool approvals pending in this omp process, by approvalId: every pi instance (main and subagents) feeds it
-const pendingApprovals = new Set();
+const pendingApprovals = new Set<unknown>();
 // The main session's live details (makeSessionDetails), which every pi instance's activity refreshes
-let details = null;
-export default function oneShot(pi) {
+let details: Details | null = null;
+export default function oneShot(pi: OmpApi) {
 	Object.assign(process.env, restoredEnv(process.argv, process.env)); // before anything here reads it
 	if (process.env.ROUNDHOUSE_MANAGED === "1") guard(pi);
 	// Managed main session only: a subagent compacts its own context, and a manual session has no issue in its env.
 	pi.on("session.compacting", async (_event, ctx) => {
 		const id = process.env.ROUNDHOUSE_ISSUE;
 		if (process.env.ROUNDHOUSE_MANAGED !== "1" || !id || ctx.agent?.kind === "sub") return;
-		let show = null;
+		let show: KataShow | null = null;
 		try {
 			const r = await pi.exec("kata", ["show", id, "--json"], { cwd: ctx.cwd, timeout: 10_000 });
-			if (r.code === 0) show = JSON.parse(r.stdout);
+			if (r.code === 0) show = normalizeShow(JSON.parse(r.stdout));
 		} catch {}
 		return { context: compactionContext(id, process.env.KATA_AUTHOR ?? "agent", show) };
 	});
@@ -241,9 +253,9 @@ export default function oneShot(pi) {
 	if (subagentModel) pi.on("before_subagent_spawn", () => ({ model: subagentModel, note: "roundhouse route.subagents" }));
 	pi.on("tool_approval_requested", (e) => { pendingApprovals.add(e?.approvalId); });
 	pi.on("tool_approval_resolved", (e) => { pendingApprovals.delete(e?.approvalId); });
-	const tools = new Map(); // the main agent's running tools by call id, oldest first (the state below keeps it)
+	const tools = new Map<unknown, { name: string | undefined; since: string }>(); // the main agent's running tools by call id, oldest first (the state below keeps it)
 	const openAsk = () => { for (const [id, t] of tools) if (t.name === "ask") return { id, since: t.since }; return null; };
-	const delivered = new Set(); // ask ids this process already delivered an answer to
+	const delivered = new Set<unknown>(); // ask ids this process already delivered an answer to
 	const inbox = process.env.ROUNDHOUSE_INBOX;
 	if (inbox) pi.on("session_start", (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return; // a subagent's copy shares the env: only the main session reads it
@@ -268,12 +280,12 @@ export default function oneShot(pi) {
 			}
 		}, 1_000);
 	});
-	let timer, retrying = false, usageLimit = null, looking = false;
+	let timer: NodeJS.Timeout | undefined, retrying = false, usageLimit: UsageLimit | null = null, looking = false;
 	// The pause lets a mechanical "Continue" nudge start its run before the check. A check that finds the
 	// session busy pauses again, so a finished session always ends without a further agent_end; the
 	// clearTimeout keeps only one check pending. A session stopped at its provider's usage limit (usageLimit, below)
 	// isn't finished either: it waits, however long, for the loop to tell it the limit has reset.
-	const pause = (ctx) => {
+	const pause = (ctx: OmpContext) => {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
 			if (!retrying && !usageLimit && !looking && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
@@ -292,7 +304,9 @@ export default function oneShot(pi) {
 		try {
 			const provider = last.provider ?? ctx.models?.current?.()?.provider;
 			const r = await pi.exec("omp", ["usage", "--json"], { cwd: ctx.cwd, timeout: 30_000 });
-			const at = r.code === 0 ? usageResetAt(JSON.parse(r.stdout).reports, provider, Date.now()) : null;
+			let reports: unknown;
+			if (r.code === 0) { const parsed: unknown = JSON.parse(r.stdout); reports = isObject(parsed) ? parsed.reports : undefined; }
+			const at = r.code === 0 ? usageResetAt(reports, provider, Date.now()) : null;
 			if (at !== null) usageLimit = { resetsAt: new Date(at).toISOString(), model: last.model ? `${provider}/${last.model}` : provider, error: String(last.errorMessage ?? "").split("\n")[0].slice(0, 200) };
 		} catch {} // omp can't say: an ordinary stop
 		looking = false;
@@ -306,44 +320,49 @@ export default function oneShot(pi) {
 	const file = process.env.ROUNDHOUSE_STATE;
 	if (!file) return;
 	const now = () => new Date().toISOString();
-	let base = "working", approvals = 0, state = null, since = now(), retry = null, fallback = null;
-	const write = (s) => {
+	let base = "working", approvals = 0, state: string | null = null, since = now(), retry: Retry | null = null, fallback: Fallback | null = null;
+	const write = (s: object) => {
 		writeFileSync(`${file}.tmp`, JSON.stringify(s));
 		renameSync(`${file}.tmp`, file);
+	};
+	const readState = (): Record<string, unknown> => {
+		const s: unknown = JSON.parse(readFileSync(file, "utf8"));
+		if (!isObject(s)) throw new Error("state file is not an object");
+		return s;
 	};
 	// retrying until omp's auto_retry_end: the failing request is the main agent's whatever it was doing
 	const report = (paid = 0) => {
 		const s = approvals ? "waiting_approval" : openAsk() ? "waiting_input" : retry ? "retrying" : usageLimit ? "usage_limit" : base;
 		if (s !== state) { state = s; since = now(); }
 		let cost = 0; // subagents add to it in the file between the main agent's events
-		try { cost = JSON.parse(readFileSync(file, "utf8")).cost ?? 0; } catch {}
+		try { const c = readState().cost; if (typeof c === "number") cost = c; } catch {}
 		const ask = openAsk();
 		write({ state, since, activity: now(), tool: tools.values().next().value ?? null, cost: cost + paid, ...(ask && { ask }), ...(retry && { retry }), ...(usageLimit && { usageLimit }), ...(fallback && { fallback }), ...details?.current() });
 	};
 	rewrite = () => report();
 	// A subagent runs its own copy of this extension, so its events only move the main session's activity and
 	// cost in the file (sync read and write: nothing else runs between them); the main agent's set its state.
-	const on = (name, fn = () => {}) => pi.on(name, (event, ctx) => {
+	const on = (name: string, fn: (event: OmpEvent, ctx: OmpContext) => void = () => {}) => pi.on(name, (event, ctx) => {
 		const paid = name === "message_end" && event.message?.role === "assistant" ? event.message.usage?.cost?.total ?? 0 : 0;
 		details?.poke();
 		if (ctx.agent?.kind !== "sub") { fn(event, ctx); return report(paid); }
-		try { const s = JSON.parse(readFileSync(file, "utf8")); write({ ...s, activity: now(), cost: (s.cost ?? 0) + paid }); } catch {} // no main state yet: nothing to move
+		try { const s = readState(); write({ ...s, activity: now(), cost: (typeof s.cost === "number" ? s.cost : 0) + paid }); } catch {} // no main state yet: nothing to move
 	});
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return;
 		details?.stop(); // a new main session in this process: the last one's reads are over
 		details = makeSessionDetails({
-			breakdown: typeof ctx.getContextBreakdown === "function" ? () => ctx.getContextBreakdown() : null,
-			jobs: typeof ctx.getAsyncJobSnapshot === "function" ? () => ctx.getAsyncJobSnapshot() : null,
-			write: (d) => { try { write({ ...JSON.parse(readFileSync(file, "utf8")), ...d }); } catch {} }, // no main state yet: report() carries them
-			timers: { set: (fn, ms) => ctx.setTimeout(fn, ms), clear: (t) => ctx.clearTimer(t) },
+			breakdown: typeof ctx.getContextBreakdown === "function" ? () => ctx.getContextBreakdown?.() : null,
+			jobs: typeof ctx.getAsyncJobSnapshot === "function" ? () => ctx.getAsyncJobSnapshot?.() : null,
+			write: (d: Record<string, unknown>) => { try { write({ ...readState(), ...d }); } catch {} }, // no main state yet: report() carries them
+			timers: { set: (fn: () => void, ms: number) => ctx.setTimeout(fn, ms), clear: (t: unknown) => ctx.clearTimer(t) },
 			now: Date.now,
 		});
 		details.poke();
 	});
 	for (const name of ["session_compact", "auto_compaction_end"]) pi.on(name, (_event, ctx) => { if (ctx.agent?.kind !== "sub") details?.compacted(); });
 	pi.on("session_shutdown", (_event, ctx) => { if (ctx.agent?.kind !== "sub") { details?.stop(); details = null; } });
-	const current = (ctx) => { const m = ctx.models?.current?.(); return m ? `${m.provider}/${m.id}` : null; };
+	const current = (ctx: OmpContext) => { const m = ctx.models?.current?.(); return m ? `${m.provider}/${m.id}` : null; };
 	on("agent_start", () => { base = "working"; });
 	on("agent_end", () => { base = "idle"; tools.clear(); approvals = 0; });
 	on("message_end");
@@ -355,7 +374,7 @@ export default function oneShot(pi) {
 	on("auto_retry_start", (e, ctx) => { retry = { attempt: e.attempt, maxAttempts: e.maxAttempts, error: e.errorMessage ?? null, model: current(ctx) }; });
 	on("auto_retry_end", () => { retry = null; });
 	// the provider answered: working again, though omp ends the retry only once the reply has arrived
-	on("after_provider_response", (e) => { if (e.status < 400) retry = null; });
+	on("after_provider_response", (e) => { if (typeof e.status === "number" && e.status < 400) retry = null; });
 	on("retry_fallback_applied", (e) => { fallback = { from: e.from, to: e.to }; if (retry) retry = { ...retry, model: e.to }; });
 	on("retry_fallback_succeeded");
 	on("credential_disabled");

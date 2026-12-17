@@ -12,21 +12,27 @@
 // - Never a Dojo agent: a loop's worker (its flag, or a pane a loop session runs), one in the repo's worktrees folder
 //   (where workers run), one exited or with no state.
 // What a busy one (working, waiting for input) may receive is the window's and the block's call: it is listed, state and all.
-export function dojoOf(repos, interactive, agents, loops) {
+import { isObject } from "../config/load.ts";
+import type { Agents, Repo } from "./facts.ts";
+// interactive is the window's agents as JSON (--interactive): each one's { cwd, managed, aliases? } is checked here, not trusted.
+export type Interactive = Record<string, unknown>;
+export interface DojoAgent { pane: number; cwd: string; state: string; aliases?: string[] }
+export function dojoOf(repos: Repo[], interactive: Interactive | null | undefined, agents: Agents | undefined, loops: Set<string>): Record<string, DojoAgent[]> {
 	const listed = repos.filter((r) => r.listed);
-	const out = Object.fromEntries(listed.map((r) => [r.dir, []]));
-	const under = (path, d) => typeof d === "string" && d !== "" && (path === d || path.startsWith(d.endsWith("/") ? d : `${d}/`));
+	const out: Record<string, DojoAgent[]> = Object.fromEntries(listed.map((r) => [r.dir, []]));
+	const under = (path: string, d: unknown) => typeof d === "string" && d !== "" && (path === d || path.startsWith(d.endsWith("/") ? d : `${d}/`));
 	for (const [pane, a] of Object.entries(interactive ?? {})) {
 		const state = agents?.[pane];
-		if (!a || typeof a.cwd !== "string" || a.managed !== false || loops.has(String(pane)) || typeof state !== "string" || state === "exited") continue;
-		let best = [], depth = 0;
+		if (!isObject(a) || typeof a.cwd !== "string" || a.managed !== false || loops.has(String(pane)) || typeof state !== "string" || state === "exited") continue;
+		const cwd = a.cwd;
+		let best: Repo[] = [], depth = 0;
 		for (const r of listed) {
-			const d = Math.max(0, ...[r.dir, ...(r.dirs ?? [])].filter((x) => under(a.cwd, x)).map((x) => x.length));
+			const d = Math.max(0, ...[r.dir, ...(r.dirs ?? [])].filter((x) => under(cwd, x)).map((x) => x.length));
 			if (d > depth) [best, depth] = [[r], d];
 			else if (d && d === depth) best.push(r);
 		}
-		const aliases = Array.isArray(a.aliases) ? a.aliases.filter((x) => typeof x === "string") : [];
-		for (const r of best) if (!under(a.cwd, r.worktrees ?? `${r.dir}/.worktrees`)) out[r.dir].push({ pane: Number(pane), cwd: a.cwd, state, ...(aliases.length ? { aliases } : {}) });
+		const aliases = Array.isArray(a.aliases) ? a.aliases.filter((x): x is string => typeof x === "string") : [];
+		for (const r of best) if (!under(cwd, r.worktrees ?? `${r.dir}/.worktrees`)) out[r.dir].push({ pane: Number(pane), cwd, state, ...(aliases.length ? { aliases } : {}) });
 	}
 	for (const list of Object.values(out)) list.sort((x, y) => x.pane - y.pane);
 	return out;

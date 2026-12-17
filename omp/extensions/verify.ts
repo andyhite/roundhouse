@@ -21,18 +21,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onExit } from "../../src/runtime/command.ts";
+import type { OmpApi } from "../../src/integrations/omp-api.ts";
 
 const BIN = fileURLToPath(new URL("../../bin/roundhouse", import.meta.url));
 const TAIL = 8000;
 const POLL = 250;
 
-export default function verify(pi) { tool(pi); }
+export default function verify(pi: OmpApi) { tool(pi); }
 
 // bin and grace are seams for tests (test/omp/extensions/verify.test.js): a stand-in roundhouse and a short grace.
-export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
+export function tool(pi: OmpApi, { bin = BIN, grace = 10_000 }: { bin?: string; grace?: number } = {}) {
 	if (process.env.KATA_AUTHOR === "evaluator") return;
 	const z = pi.zod;
-	pi.registerTool({
+	pi.registerTool<{ fresh?: boolean }>({
 		name: "verify",
 		label: "Verify",
 		description: "Run this project's configured check once through `roundhouse verify --pre`: it waits its turn behind the repo's other checks (progress says its place in line and who holds the turn), then runs the check and returns its exit status and the output's tail. When .roundhouse.json sets `precheck`, it runs that precheck instead (its own line, never behind a full check) and the result says so; the full check then runs at merge. A failing check is an error with the failing output. No timeout to set: the call ends when the check does. `fresh` skips reusing a recorded pass of this clean commit.",
@@ -51,15 +52,16 @@ export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 				if (!s) return;
 				out = (out + s).slice(-4 * TAIL);
 				const lines = (line + s).split("\n");
-				line = lines.pop();
+				line = lines.pop() ?? "";
 				for (const l of lines) if (l.startsWith("roundhouse verify:")) {
 					if (l.startsWith("roundhouse verify: precheck ")) what = "the precheck";
 					onUpdate?.({ content: [{ type: "text", text: l }] });
 				}
 			};
-			let child, kill, poll, code, sig, error;
+			let kill: NodeJS.Timeout | undefined, poll: NodeJS.Timeout | undefined;
+			let code: number | null | undefined, sig: NodeJS.Signals | null | undefined, error: Error | undefined;
 			try {
-				child = spawn(bin, ["verify", "--pre", ...(params?.fresh ? ["--fresh"] : [])], { cwd: ctx.cwd, env: process.env, stdio: ["ignore", fd, fd] });
+				const child = spawn(bin, ["verify", "--pre", ...(params?.fresh ? ["--fresh"] : [])], { cwd: ctx.cwd, env: process.env, stdio: ["ignore", fd, fd] });
 				const stop = () => {
 					child.kill("SIGTERM");
 					kill = setTimeout(() => child.kill("SIGKILL"), grace);
@@ -67,7 +69,7 @@ export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 				signal?.addEventListener("abort", stop, { once: true });
 				poll = setInterval(read, POLL);
 				// onExit, not the exit event alone: bun can drop it (src/runtime/command.ts), which would leave the call waiting for good
-				({ code, sig, error } = await new Promise((resolve) => {
+				({ code, sig, error } = await new Promise<{ code?: number | null; sig?: NodeJS.Signals | null; error?: Error }>((resolve) => {
 					const unwatch = onExit(child, (code, sig) => resolve({ code, sig }));
 					child.on("error", (error) => { unwatch(); resolve({ error }); });
 				}));
@@ -83,7 +85,7 @@ export function tool(pi, { bin = BIN, grace = 10_000 } = {}) {
 			const tail = out.trim().slice(-TAIL) || "(no output)";
 			const status = code ?? `signal ${sig}`;
 			if (signal?.aborted) throw new Error(`cancelled: roundhouse verify ended (exit ${status})\n${tail}`);
-			if (code !== 0 && /^roundhouse verify: .*nothing ran\b/.test(tail.split("\n").at(-1))) {
+			if (code !== 0 && /^roundhouse verify: .*nothing ran\b/.test(tail.split("\n").at(-1) ?? "")) {
 				throw new Error(code === 75
 					? `gave up waiting for a verification slot; nothing ran. Call verify again.\n${tail}`
 					: `roundhouse verify couldn't run ${what} (exit ${status}); nothing ran.\n${tail}`);

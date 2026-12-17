@@ -18,7 +18,7 @@ export const TOOL_DIRS = ["bin", "src", "omp"];
 
 // roundhouse's version, plugin.toml's (the package Tern installs; tool is its root), null when unreadable: doctor and
 // `roundhouse --version` print it.
-export const toolVersion = (tool) => { try { return Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")).version ?? null; } catch { return null; } };
+export const toolVersion = (tool: string): string | null => { try { const t = Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")); return "version" in t && typeof t.version === "string" ? t.version : null; } catch { return null; } };
 
 // omp reads kata's contract from each checkout's .omp/extensions/kata.js (never user-level, so only
 // roundhouse projects get it). The link stays out of git status via the repo's info/exclude.
@@ -32,7 +32,7 @@ export const KATA_EXT = ".omp/extensions/kata.js";
 // update notice.
 const EDITOR_LEFTOVER = /(\.sw[a-p]|~)$/;
 
-export function toolHash(dir) {
+export function toolHash(dir: string): string {
 	const h = new Bun.CryptoHasher("sha1");
 	for (const d of TOOL_DIRS) {
 		if (!existsSync(join(dir, d))) continue;

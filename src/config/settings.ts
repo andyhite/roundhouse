@@ -37,7 +37,18 @@
 // A `then` row is { id, set } (id parts like an argv element's), so the block can edit and write it before the read
 // that draws it.
 
-const SECTIONS = [
+import type { ConfigReport, ReportKey, TaskReport } from "./config.ts";
+import { isObject } from "./load.ts";
+
+type Obj = Record<string, unknown>;
+// A row of a section: id and control always, the rest (hint, run, draft, needs, swaps, …) as the block reads them.
+type Row = { id: string; label?: string | null; control: Obj; [extra: string]: unknown };
+export type Section = { id: string; title: string; page: string; rows: Row[] };
+type Page = { id: string; label: string; icon: string; changed?: number; group?: string; disabled?: string };
+export type SettingsView = { pages: Page[]; leads: Record<string, string>; sections: Section[] };
+// One listed project: its report, or why it can't be read.
+export type ProjectPage = { dir: string; name: string; label?: string; report: ConfigReport; error?: undefined } | { dir: string; name: string; label?: undefined; report?: undefined; error: string };
+const SECTIONS: [string, string, (k: string) => boolean][] = [
 	["models", "Models", (k) => k.startsWith("model.")],
 	["routing", "Routing", (k) => k.startsWith("route.")],
 	["budget", "Budget and limits", (k) => /^(budget|limits)\.|^(holdWhenLocked|keepAwake)$/.test(k)],
@@ -54,27 +65,27 @@ const SECTIONS = [
 const ROUTE_NEEDS = /^route\.tiers\./;
 const RESTART = "Running loops read settings when they start";
 // Steppers whose unit is too small to step by one.
-const STEPS = { "ask.timeoutSeconds": 60 };
-const scope = (page) => (page === "global" ? "--user" : "--project");
+const STEPS: Record<string, number> = { "ask.timeoutSeconds": 60 };
+const scope = (page: string) => (page === "global" ? "--user" : "--project");
 // A leaf row's writes (see the header).
-const writes = (page, key) => ({ set: ["config", "set", scope(page), "--text", key, { value: true }], unset: ["config", "unset", scope(page), key] });
+const writes = (page: string, key: string) => ({ set: ["config", "set", scope(page), "--text", key, { value: true }], unset: ["config", "unset", scope(page), key] });
 
-const shown = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") || "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
-const hint = (k) => `${k.doc} (${k.key})`;
-const text = (v) => (v === null || v === undefined ? "" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
+const shown = (v: unknown) => (v === null || v === undefined ? "not set" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") || "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const hint = (k: { doc: string; key: string }) => `${k.doc} (${k.key})`;
+const text = (v: unknown) => (v === null || v === undefined ? "" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
 // What an unset key falls back to past its schema default (resolveModels in src/config/models.ts): a role's model to the page's Default
 // model, and that to omp's own default role, @default.
-const fallback = (keys, k, inherited) => inherited
+const fallback = (keys: ReportKey[], k: ReportKey, inherited: unknown) => inherited
 	?? (/^model\.(generator|evaluator)$/.test(k.key) ? keys.find((x) => x.key === "model.default")?.value : null)
 	?? (/^model\.(default|generator|evaluator)$/.test(k.key) ? "@default" : null);
 
 // One key's control: set is what this scope's file sets (undefined when unset), inherited what applies without it.
-export function control(k, set, inherited) {
+export function control(k: ReportKey, set: unknown, inherited: unknown): Obj {
 	// a file's null turns a setting off: the loop reads the default
 	const value = set === undefined ? inherited : set ?? k.default;
 	if (k.type === "boolean") return { k: "switch", on: value === true };
 	if (k.type === "enum") {
-		const options = [...(k.default === null ? [{ value: "", label: "Not set" }] : []), ...k.enum.map((v) => ({ value: v, label: k.optionLabels?.[v] ?? v }))];
+		const options = [...(k.default === null ? [{ value: "", label: "Not set" }] : []), ...(k.enum ?? []).map((v) => ({ value: v, label: k.optionLabels?.[v] ?? v }))];
 		return { k: "choice", value: value ?? "", options };
 	}
 	if (k.type === "integer") return { k: "number", value: value ?? k.default ?? k.min ?? 0, min: k.min, max: k.max, step: STEPS[k.key] ?? 1 };
@@ -85,7 +96,7 @@ export function control(k, set, inherited) {
 const ROLE_MODELS = /^model\.(default|generator|evaluator)$/;
 // A page's sections. off: how its Turn off routing removes the route, "unset" or "null" (see the header). A routed page
 // leaves out the role models, which nothing it launches runs.
-function rows(page, keys, row, off) {
+function rows(page: string, keys: ReportKey[], row: (k: ReportKey) => Row, off: "unset" | "null"): Section[] {
 	const routed = keys.find((k) => k.key === "route.tiers.light")?.value != null;
 	return SECTIONS.map(([id, title, has]) => {
 		// autoMerge only acts on a merge request: with merge as the publish method nothing reads it, so it isn't offered
@@ -105,10 +116,9 @@ function rows(page, keys, row, off) {
 
 // A project page's Tasks section and a section per task (see the header). keys: the report's (its task leaves among
 // them); tasks: the report's tasks.
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-function taskSections(dir, keys, tasks) {
+function taskSections(dir: string, keys: ReportKey[], tasks: TaskReport[] | undefined): Section[] {
 	const name = `task-name@${dir}`;
-	const out = [{ id: `tasks@${dir}`, title: "Tasks", page: dir, rows: [
+	const out: Section[] = [{ id: `tasks@${dir}`, title: "Tasks", page: dir, rows: [
 		{ id: name, label: "New task", hint: `Its name: lowercase letters, digits and -. ${RESTART} (tasks too); Run now runs a task as the file has it now.`, draft: true, control: { k: "text", value: "", mono: true, placeholder: "Name" } },
 		{ id: `task-add@${dir}`, label: "Add task", hint: "Adds it daily at 09:00, running the command you type next (kept in this clone until it is in).", needs: [name], run: ["config", "set", "--project", "--new", ["tasks.", { draft: name }], JSON.stringify({ at: "09:00" })],
 			then: { id: ["tasks.", { draft: name }, `.command@${dir}`], set: ["config", "set", "--project", "--text", ["tasks.", { draft: name }, ".command"], { value: true }] }, control: { k: "action", act: "task-add", label: "Add task" } },
@@ -116,14 +126,14 @@ function taskSections(dir, keys, tasks) {
 	const priority = keys.find((x) => x.key === "intake.defaultPriority")?.value ?? 2;
 	for (const t of tasks ?? []) {
 		const n = t.name, task = isObject(t.task) ? t.task : {}, key = `tasks.${n}`, issue = isObject(task.issue) ? task.issue : {};
-		const k = (l) => keys.find((x) => x.key === `${key}.${l}`);
-		const id = (l) => `${key}.${l}@${dir}`;
-		const field = (l, control) => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...writes(dir, `${key}.${l}`), ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
+		const k = (l: string) => { const found = keys.find((x) => x.key === `${key}.${l}`); if (!found) throw new Error(`the report has no ${key}.${l} key`); return found; };
+		const id = (l: string) => `${key}.${l}@${dir}`;
+		const field = (l: string, control: Obj): Row => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...writes(dir, `${key}.${l}`), ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
 		// the argv writing the whole task with drop's keys gone and add's set: a choice's one write
-		const swap = (drop, add) => ["config", "set", "--project", key, JSON.stringify({ ...Object.fromEntries(Object.entries(task).filter(([x]) => !drop.includes(x))), ...add })];
+		const swap = (drop: string[], add: Obj) => ["config", "set", "--project", key, JSON.stringify({ ...Object.fromEntries(Object.entries(task).filter(([x]) => !drop.includes(x))), ...add })];
 		const trigger = "every" in task ? "every" : "at", action = "issue" in task ? "issue" : "command";
 		const needs = [!("every" in task || "at" in task) && "a trigger", !("command" in task || "issue" in task) && "an action"].filter(Boolean);
-		const rows = [
+		const rows: Row[] = [
 			{ id: `task-run.${n}@${dir}`, label: t.draft ? "Draft: not in the file yet" : t.line, task: n, wait: t.wait,
 				hint: t.draft ? `Kept in this clone until it has ${needs.join(" and ") || "what it lacks"}; then it is written to main.` : "Its last run and when it is next due. Run now runs it as the file has it, loop running or not.",
 				...(t.draft ? { disabled: "A draft can't run yet." } : t.running && { disabled: "Running now: the loop's run, or another roundhouse task run." }),
@@ -156,11 +166,11 @@ function taskSections(dir, keys, tasks) {
 	return out;
 }
 
-export function settingsView(user, projects) {
+export function settingsView(user: ConfigReport, projects: ProjectPage[]): SettingsView {
 	const running = projects.filter((p) => p.report?.running);
-	const pages = [{ id: "global", label: "Global", icon: "globe", changed: user.keys.filter((k) => k.userValue !== undefined).length }];
-	const leads = {};
-	const sections = [];
+	const pages: Page[] = [{ id: "global", label: "Global", icon: "globe", changed: user.keys.filter((k) => k.userValue !== undefined).length }];
+	const leads: Record<string, string> = {};
+	const sections: Section[] = [];
 	if (running.length) {
 		leads.global = `${RESTART}. Running now: ${running.map((p) => p.name).join(", ")}.`;
 		sections.push({ id: "applying@global", title: "Applying", page: "global", rows: [{ id: "restart-all@global", label: "Restart all", hint: `Restarts ${running.map((p) => p.name).join(", ")}.`, control: { k: "action", act: "restart-all", label: "Restart all" } }] });
@@ -171,7 +181,7 @@ export function settingsView(user, projects) {
 		control: control(k, k.userValue, fallback(user.keys, k, k.default)),
 	}), "unset"));
 	for (const p of projects) {
-		if (p.error) {
+		if (!p.report) {
 			pages.push({ id: p.dir, label: p.name, group: "Projects", icon: "folder", disabled: p.error });
 			continue;
 		}

@@ -35,20 +35,37 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { commitToMain, mainWorktree } from "../publish/approve.ts";
+import type { CommandOptions, RunCommand } from "../runtime/command.ts";
 import { runCommand } from "../runtime/command.ts";
-import { BOARD, BOUNDS, CHECKS, CONFIG, DEFAULTS, LIMITS, mergeConfig, TIERS, USER_KEYS, userConfigFile } from "./load.ts";
+import { BOARD, BOUNDS, CHECKS, CONFIG, DEFAULTS, errorMessage, isObject, LIMITS, mergeConfig, TIERS, USER_KEYS, userConfigFile } from "./load.ts";
+import type { Config, ConfigSources } from "./load.ts";
 import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.ts";
-import { ownerAlive } from "../runtime/owner-lock.ts";
+import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { settingsView } from "./settings.ts";
+import type { ProjectPage } from "./settings.ts";
 import { nextDue, taskRecord, taskWhen } from "../loop/tasks.ts";
+
+type Obj = Record<string, unknown>;
+type Alive = (pid: unknown) => boolean;
+// One setting's schema (see SCHEMA): user says whether the user config takes it; enum/min/max/exclusiveMin bound it.
+type Leaf = { label: string; type: string; default: unknown; doc: string; enum?: readonly string[]; optionLabels?: Partial<Record<string, string>>; min?: number; max?: number; exclusiveMin?: number; optional?: boolean; user: boolean };
+export type SchemaKey = Leaf & { key: string };
+export type TaskLeaf = Leaf & { leaf: string };
+// A row of the report (see reportKeys): its schema, what each file sets, the effective value and where it comes from.
+export type ReportKey = SchemaKey & { task?: string; draft?: boolean; userValue?: unknown; projectValue?: unknown; value: unknown; source: string };
+export type TaskReport = { name: string; task: unknown; draft: boolean; line: string | null; running: boolean; wait: number };
+// What `config --json` prints (see report).
+export type ConfigReport = { scope: "user" | "project"; userFile: string; projectFile: string | null; running: boolean; sources?: ConfigSources; keys: ReportKey[]; tasks?: TaskReport[] };
+export type ConfigDeps = { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; alive?: Alive; stdout?: (text: string) => void; stderr?: (text: string) => void };
+// Where a config is read from: cwd, the environment, the command runner and the pid check.
+type WhereDeps = { cwd: string; env: NodeJS.ProcessEnv; run: RunCommand; alive?: Alive };
 
 const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key>";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
-const fail = (text, code = 1, why = null) => { throw Object.assign(new Error(text), { code, why }); };
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function fail(text: string, code = 1, why: string | null = null): never { throw Object.assign(new Error(text), { code, why }); }
 const ROUTE_TIERS = ["auto", ...TIERS];
-const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const TIER_NAMES = Object.fromEntries(TIERS.map((t) => [t, cap(t)]));
 const TIER_LABELS = { auto: "Auto (the judge picks)", ...TIER_NAMES };
 
@@ -56,7 +73,7 @@ const TIER_LABELS = { auto: "Auto (the judge picks)", ...TIER_NAMES };
 // (inclusive) or exclusiveMin (the value must be above it), as the loop's validation accepts, where the value is bounded.
 // An enum's optionLabels name the values that aren't readable as they are; the value written
 // stays the raw one.
-export const SCHEMA = [
+export const SCHEMA: SchemaKey[] = [
 	{ key: "check", label: "Check command", type: "string", default: null, doc: "Command (sh -c) that passes with exit 0; required." },
 	{ key: "precheck", label: "Precheck command", type: "string", default: null, doc: "The check's fast part, run by a generator's verify tool; the full check runs at merge." },
 	{ key: "worktrees", label: "Worktrees folder", type: "string", default: DEFAULTS.worktrees, doc: "Where session worktrees go, relative to the repo root." },
@@ -95,7 +112,7 @@ export const SCHEMA = [
 ].map((s) => ({ ...s, user: USER_KEYS.includes(s.key.split(".")[0]) }));
 
 // A task's leaves (tasksProblem in src/config/load.ts), each row's key tasks.<name>.<leaf>. optional: a blank field unsets it.
-export const TASK_SCHEMA = [
+export const TASK_SCHEMA: TaskLeaf[] = [
 	{ leaf: "every", label: "Every", type: "integer", ...BOUNDS.every, default: null, doc: "Seconds between runs, 60 or more (the trigger, or Daily at)." },
 	{ leaf: "at", label: "Daily at", type: "string", default: null, doc: 'Local time it runs once a day, "HH:MM" (the trigger, or Every).' },
 	{ leaf: "if", label: "Only if", type: "string", optional: true, default: null, doc: "Command (sh -c) that must exit 0 for a run to go ahead; otherwise the run is skipped." },
@@ -108,17 +125,17 @@ export const TASK_SCHEMA = [
 	{ leaf: "issue.labels", label: "Issue labels", type: "string[]", optional: true, default: [], doc: "Labels the issue gets." },
 ].map((s) => ({ ...s, user: false }));
 // A key's schema: SCHEMA's, or a task leaf's with its key; undefined for neither.
-export function schemaOf(key) {
+export function schemaOf(key: string): (Leaf & { key: string; task?: string }) | undefined {
 	const m = /^tasks\.([^.]+)\.(.+)$/.exec(key), t = m && TASK_SCHEMA.find((s) => s.leaf === m[2]);
-	return t ? { ...t, key, task: m[1] } : SCHEMA.find((s) => s.key === key);
+	return m && t ? { ...t, key, task: m[1] } : SCHEMA.find((s) => s.key === key);
 }
-const draftsFile = (common) => join(common, "roundhouse", "task-drafts.json");
-const readDrafts = (common) => { const d = readJsonSafe(draftsFile(common), {}); return isObject(d) ? d : {}; };
+const draftsFile = (common: string) => join(common, "roundhouse", "task-drafts.json");
+const readDrafts = (common: string): Obj => { const d = readJsonSafe(draftsFile(common), {}); return isObject(d) ? d : {}; };
 
 // A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.
-const expand = (prefix, v) => typeof v !== "string" ? v : prefix === "model" ? { default: v } : prefix === "route.roles" ? { generator: v, evaluator: v } : v;
+const expand = (prefix: string, v: unknown) => typeof v !== "string" ? v : prefix === "model" ? { default: v } : prefix === "route.roles" ? { generator: v, evaluator: v } : v;
 // The value at path, undefined when unset; null when an ancestor is null (a project null is the built-in default).
-export function leaf(obj, path) {
+export function leaf(obj: unknown, path: string[]): unknown {
 	let v = obj;
 	for (const [i, k] of path.entries()) {
 		v = expand(path.slice(0, i).join("."), v);
@@ -131,18 +148,19 @@ export function leaf(obj, path) {
 // Where a leaf's effective value comes from, under readConfig's overlay: the project file replaces a key, except at
 // these objects, which merge entry by entry when both files hold objects.
 const MERGES = new Set(["limits", "budget", "model", "intake", "ask", "checks", "board", "route", "route.tiers", "route.roles"]);
-export function sourceOf(path, user, project) {
-	const raw = (o, pre) => pre.reduce((v, k) => (isObject(v) ? v[k] : undefined), o);
+export function sourceOf(path: string[], user: unknown, project: unknown): "user" | "project" | "default" {
+	const raw = (o: unknown, pre: string[]) => pre.reduce<unknown>((v, k) => (isObject(v) ? v[k] : undefined), o);
 	for (let i = 1; i <= path.length; i++) {
 		const pre = path.slice(0, i), pv = raw(project, pre);
 		if (pv === undefined) return leaf(user, path) !== undefined ? "user" : "default";
 		if (i === path.length) return "project";
 		if (!(MERGES.has(pre.join(".")) && isObject(pv) && isObject(raw(user, pre)))) return leaf(project, path) === undefined ? "default" : "project";
 	}
+	return "default"; // only an empty path gets here, and no key is empty
 }
 // obj with path set to value (or removed, value undefined), as a copy; emptied objects on the way are removed too.
-export function edited(obj, path, value) {
-	const set = (o, i) => {
+export function edited(obj: unknown, path: string[], value: unknown): Obj {
+	const set = (o: unknown, i: number): Obj => {
 		const k = path[i], cur = isObject(o) ? { ...o } : {};
 		if (i === path.length - 1) { if (value === undefined) delete cur[k]; else cur[k] = value; return cur; }
 		const below = expand(path.slice(0, i + 1).join("."), cur[k]);
@@ -157,7 +175,7 @@ export function edited(obj, path, value) {
 // The value a settings field's text stands for, by the key's schema: a list is comma-separated, a number parsed, a
 // blank nullable value null, a blank optional task leaf undefined (unset); anything else as typed, for the loop's
 // validation to judge.
-export function fromText(key, text) {
+export function fromText(key: string, text: string): unknown {
 	const s = schemaOf(key);
 	if (!s) fail(`${key} is not a setting. Nothing changed.`);
 	const t = text.trim(), nullable = s.type.endsWith("|null") || (s.type === "enum" && s.default === null);
@@ -171,22 +189,22 @@ export function fromText(key, text) {
 }
 
 // Where cwd's config lives and what both files hold; refusals throw (fail).
-async function where({ cwd, env, run, alive }) {
+async function where({ cwd, env, run, alive }: WhereDeps) {
 	const userFile = userConfigFile(env);
-	const readFile = (file, fallback) => { try { return readJson(file, fallback); } catch (e) { fail(`${file} isn't valid JSON: ${e.message}. Nothing changed.`); } };
+	const readFile = (file: string, fallback: unknown): unknown => { try { return readJson(file, fallback); } catch (e) { return fail(`${file} isn't valid JSON: ${errorMessage(e)}. Nothing changed.`); } };
 	const user = readFile(userFile, {});
 	const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
 	const common = r.code ? null : r.out.trim();
-	const root = common && dirname(common), projectFile = root && join(root, CONFIG);
-	const running = Boolean(common) && ownerAlive(readJsonSafe(join(common, "roundhouse/loop.lock/owner.json"), null), alive);
-	const merge = (raw, u) => { try { return mergeConfig(raw, u, { projectFile: projectFile ?? CONFIG, userFile }); } catch (e) { fail(`${e.message}. Nothing changed.`); } };
+	const root = common ? dirname(common) : null, projectFile = root ? join(root, CONFIG) : null;
+	const running = common !== null && ownerAlive(lockOwner(join(common, "roundhouse/loop.lock")), alive);
+	const merge = (raw: unknown, u: unknown) => { try { return mergeConfig(raw, u, { projectFile: projectFile ?? CONFIG, userFile }); } catch (e) { return fail(`${errorMessage(e)}. Nothing changed.`); } };
 	return { userFile, readFile, user, common, root, projectFile, running, merge };
 }
 
 // A report's keys: each SCHEMA key (only the user's for the user scope) with what each file sets and the merged value;
 // for a project, then each task's leaves (TASK_SCHEMA): main's file's tasks, then the drafts main lacks (draft: true).
-export function reportKeys(user, project, config, userScope, drafts = {}) {
-	const keys = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
+export function reportKeys(user: unknown, project: unknown, config: Config, userScope: boolean, drafts: Obj = {}): ReportKey[] {
+	const keys: ReportKey[] = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
 		const path = s.key.split("."), v = leaf(config, path);
 		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
 	});
@@ -198,46 +216,48 @@ export function reportKeys(user, project, config, userScope, drafts = {}) {
 	return keys;
 }
 // The project file's tasks, then the drafts it lacks: [{ name, task, draft }].
-const tasksOf = (project, drafts) => {
-	const main = isObject(project?.tasks) ? project.tasks : {};
+const tasksOf = (project: unknown, drafts: Obj): { name: string; task: unknown; draft: boolean }[] => {
+	const main = isObject(project) && isObject(project.tasks) ? project.tasks : {};
 	return [...Object.entries(main).map(([name, task]) => ({ name, task, draft: false })), ...Object.entries(drafts).filter(([n]) => !(n in main)).map(([name, task]) => ({ name, task, draft: true }))];
 };
 // The project report's tasks (see the header): records from statusDir (.git/roundhouse), now in ms, alive(pid).
-export function reportTasks(project, drafts, config, statusDir, now, alive = pidAlive) {
+export function reportTasks(project: unknown, drafts: Obj, config: Config, statusDir: string, now: number, alive: Alive = pidAlive): TaskReport[] {
 	return tasksOf(project, drafts).map(({ name, task, draft }) => {
 		const t = (!draft && config.tasks?.[name]) || task, rec = taskRecord(statusDir, name);
-		const line = draft ? null : taskWhen({ last: rec?.started == null ? null : rec, next: nextDue(t, rec, now) }, now);
-		return { name, task, draft, line, running: Boolean(rec?.running && alive(rec.running.pid)), wait: ((Number(t.timeout) || 600) + (t.worktree ? config.checks.timeout : 0) + 60) * 1000 };
+		const tt = isObject(t) ? t : {}, started = isObject(rec) ? rec.started : undefined, holder = isObject(rec) && isObject(rec.running) ? rec.running : null;
+		const timing = { every: typeof tt.every === "number" ? tt.every : undefined, at: typeof tt.at === "string" ? tt.at : undefined };
+		const line = draft ? null : taskWhen({ last: started == null ? null : rec, next: nextDue(timing, rec, now) }, now);
+		return { name, task, draft, line, running: Boolean(holder && alive(holder.pid)), wait: ((Number(tt.timeout) || 600) + (tt.worktree ? config.checks.timeout : 0) + 60) * 1000 };
 	});
 }
 
 // What `config --json` prints for cwd: the user scope alone, or cwd's project over it.
-async function report(deps, userScope) {
+async function report(deps: WhereDeps, userScope: boolean): Promise<ConfigReport> {
 	const { userFile, readFile, user, common, root, projectFile, running, merge } = await where(deps);
 	if (!userScope && !common) fail("roundhouse config: not in a git repository; roundhouse config --user reads the user config alone.");
-	const project = userScope ? null : readFile(projectFile, null);
+	const project = userScope || !projectFile ? null : readFile(projectFile, null);
 	if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`, 1, "unset");
 	const { config, sources } = merge(project, user);
-	const drafts = userScope ? {} : readDrafts(common);
+	const drafts = userScope || !common ? {} : readDrafts(common);
 	const keys = reportKeys(user, project, config, userScope, drafts);
-	const tasks = userScope ? undefined : reportTasks(project, drafts, config, join(common, "roundhouse"), Number(deps.env.ROUNDHOUSE_NOW) || Date.now(), deps.alive);
+	const tasks = userScope || !common ? undefined : reportTasks(project, drafts, config, join(common, "roundhouse"), Number(deps.env.ROUNDHOUSE_NOW) || Date.now(), deps.alive);
 	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys, tasks };
 }
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }) {
-	const must = async (cmd, opts = {}) => {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }: ConfigDeps): Promise<number> {
+	const must = async (cmd: string[], opts: CommandOptions = {}): Promise<string> => {
 		const r = await run(cmd, { cwd, env, ...opts });
 		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
 		return r.out;
 	};
-	let tmp = null;
+	let tmp: string | null = null;
 	try {
 		const [, verb, ...given] = argv;
 		const write = verb === "set" || verb === "unset";
 		// A project-only key (tasks.<name>… or a schema key the user config doesn't take) may leave out --project.
 		const at = given.find((a) => !a.startsWith("--"));
 		const args = write && !["--user", "--project"].includes(given[0]) && at && (at.startsWith("tasks.") || schemaOf(at)?.user === false) ? ["--project", ...given] : given;
-		const flags = [];
+		const flags: string[] = [];
 		let i = 1;
 		while (write && ["--text", "--new"].includes(args[i])) flags.push(args[i++]);
 		const text = flags.includes("--text"), fresh = flags.includes("--new");
@@ -252,15 +272,15 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const user = await report({ ...deps, cwd }, true);
 			// --names: unreadable, or a blank name, is the folder's name
 			const ni = args.indexOf("--names");
-			let names = {};
+			let names: unknown = {};
 			if (ni >= 0) try { names = JSON.parse(args[ni + 1]) ?? {}; } catch {}
-			const label = (dir) => (typeof names[dir] === "string" && names[dir].trim() ? names[dir] : undefined);
-			const page = async (dir) => {
+			const label = (dir: string) => { const n = isObject(names) ? names[dir] : undefined; return typeof n === "string" && n.trim() ? n : undefined; };
+			const page = async (dir: string): Promise<ProjectPage> => {
 				try { return { dir, name: label(dir) ?? basename(dir), label: label(dir), report: await report({ ...deps, cwd: dir }, false) }; }
-				catch (e) { return { dir, name: label(dir) ?? basename(dir), error: e.why === "unset" ? "Set up first" : e.message }; }
+				catch (e) { return { dir, name: label(dir) ?? basename(dir), error: isObject(e) && e.why === "unset" ? "Set up first" : errorMessage(e) }; }
 			};
 			const dirs = args.filter((a, i) => a !== "--json" && (ni < 0 || (i !== ni && i !== ni + 1)));
-			const projects = dirs.length ? await Promise.all(dirs.map(page)) : [await page(cwd)].filter((p) => !p.error);
+			const projects = dirs.length ? await Promise.all(dirs.map(page)) : [await page(cwd)].filter((p) => !("error" in p));
 			stdout(JSON.stringify(settingsView(user, projects)));
 			return 0;
 		}
@@ -277,13 +297,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const { userFile, readFile, user, common, projectFile, running, merge: validate } = await where({ cwd, env, run, alive });
 		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
 		const [scope, key, raw] = rest, path = key.split(".");
-		const merge = (p, u) => {
+		const merge = (p: unknown, u: unknown) => {
 			try { return validate(p, u); } catch (e) {
-				if (path[0] !== "route" || path.length < 2 || !/route\.tiers/.test(e.message)) throw e;
-				fail(`${e.message.replace(/\. Nothing changed\.$/, "")}: set route in one step: roundhouse config set ${scope} route '{"tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
+				if (path[0] !== "route" || path.length < 2 || !/route\.tiers/.test(errorMessage(e))) throw e;
+				fail(`${errorMessage(e).replace(/\. Nothing changed\.$/, "")}: set route in one step: roundhouse config set ${scope} route '{"tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
 			}
 		};
-		let value;
+		let value: unknown;
 		if (verb === "set" && text) value = fromText(key, raw);
 		else if (verb === "set") try {
 			value = JSON.parse(raw);
@@ -291,7 +311,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (schemaOf(key)?.type === "string" && typeof value !== "string") value = raw;
 		} catch {
 			// A bare word for a text or choice key is that text (model.judge x); anything else must be JSON.
-			if (/^(string|enum)(\|null)?$/.test(schemaOf(key)?.type)) value = raw;
+			if (/^(string|enum)(\|null)?$/.test(schemaOf(key)?.type ?? "")) value = raw;
 			else fail(`${JSON.stringify(raw)} isn't JSON: quote a string ('"x"'). Nothing changed.`, 2);
 		}
 		const said = value !== undefined ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
@@ -299,7 +319,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (scope === "--user") {
 			if (verb === "unset" && leaf(user, path) === undefined) { stdout(`${key} isn't set in ${userFile}. Nothing changed.`); return 0; }
 			const next = edited(user, path, value);
-			const here = common ? readFile(projectFile, null) : null;
+			const here = projectFile ? readFile(projectFile, null) : null;
 			merge(here, next);
 			mkdirSync(dirname(userFile), { recursive: true });
 			atomicWrite(userFile, `${JSON.stringify(next, null, 2)}\n`);
@@ -309,15 +329,16 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		if (!common) fail("roundhouse config --project: not in a git repository. Nothing changed.");
 		const shown = await run(["git", "show", `refs/heads/main:${CONFIG}`], { cwd, env, trim: false });
-		let base;
-		try { base = shown.code ? null : JSON.parse(shown.out); } catch (e) { fail(`main's committed ${CONFIG} isn't valid JSON: ${e.message}. Nothing changed.`); }
+		let base: unknown;
+		try { base = shown.code ? null : JSON.parse(shown.out); } catch (e) { fail(`main's committed ${CONFIG} isn't valid JSON: ${errorMessage(e)}. Nothing changed.`); }
 		if (base === null) fail(`main has no committed ${CONFIG}: run roundhouse init and commit it. Nothing changed.`);
 		// a task main lacks: built in its draft until it has a trigger and an action (see the header)
 		const name = path[0] === "tasks" && path.length > 1 ? path[1] : null;
-		const drafts = name ? readDrafts(common) : {}, inMain = name !== null && isObject(base.tasks) && name in base.tasks;
+		const baseTasks = isObject(base) ? base.tasks : undefined;
+		const drafts = name ? readDrafts(common) : {}, inMain = name !== null && isObject(baseTasks) && name in baseTasks;
 		if (fresh && (name ? inMain || name in drafts : leaf(base, path) !== undefined)) fail(`${name ? `tasks.${name}: a task named ${name} exists already` : `${key} is set already`}. Nothing changed.`);
-		const keepDrafts = (d) => { mkdirSync(dirname(draftsFile(common)), { recursive: true, mode: 0o700 }); atomicWrite(draftsFile(common), `${JSON.stringify(d, null, 2)}\n`); };
-		let task;
+		const keepDrafts = (d: Obj) => { mkdirSync(dirname(draftsFile(common)), { recursive: true, mode: 0o700 }); atomicWrite(draftsFile(common), `${JSON.stringify(d, null, 2)}\n`); };
+		let task: unknown;
 		if (name && !inMain && (name in drafts || verb === "set")) {
 			task = path.length === 2 ? value : edited(isObject(drafts[name]) ? drafts[name] : {}, path.slice(2), value);
 			if (task === undefined || (isObject(task) && !Object.keys(task).length)) {
@@ -326,19 +347,20 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				stdout(`${key}: the draft task ${name} is removed. Main is unchanged.`);
 				return 0;
 			}
-			const needs = isObject(task) ? [!("every" in task || "at" in task) && "a trigger (every or at)", !("command" in task || "issue" in task) && "an action (command or issue)"].filter(Boolean) : [];
-			if (needs.length) {
+			const taskObj = isObject(task) ? task : null;
+			const needs = taskObj ? [!("every" in taskObj || "at" in taskObj) && "a trigger (every or at)", !("command" in taskObj || "issue" in taskObj) && "an action (command or issue)"].filter(Boolean) : [];
+			if (taskObj && needs.length) {
 				// any problem but the missing parts is refused: checked with stand-ins for them
-				merge(edited(base, ["tasks", name], { ...(!("every" in task || "at" in task) && { every: 60 }), ...(!("command" in task || "issue" in task) && { command: "true" }), ...task }), user);
+				merge(edited(base, ["tasks", name], { ...(!("every" in taskObj || "at" in taskObj) && { every: 60 }), ...(!("command" in taskObj || "issue" in taskObj) && { command: "true" }), ...taskObj }), user);
 				let why = "";
-				try { mergeConfig(edited(base, ["tasks", name], task), user, { projectFile: CONFIG, userFile }); } catch (e) { why = ` (${e.message})`; }
+				try { mergeConfig(edited(base, ["tasks", name], task), user, { projectFile: CONFIG, userFile }); } catch (e) { why = ` (${errorMessage(e)})`; }
 				keepDrafts({ ...drafts, [name]: task });
 				stdout(`${key}: ${said}, kept as a draft in ${draftsFile(common)}${why}. Main gets tasks.${name} once it has ${needs.join(" and ")}.`);
 				return 0;
 			}
 		}
 		if (value === undefined && leaf(base, path) === undefined) { stdout(`${key} isn't set in main's ${CONFIG}. Nothing changed.`); return 0; }
-		const next = edited(base, task !== undefined ? ["tasks", name] : path, task !== undefined ? task : value);
+		const next = edited(base, name !== null && task !== undefined ? ["tasks", name] : path, task !== undefined ? task : value);
 		merge(next, user);
 		const mainWt = await mainWorktree(must);
 		if (mainWt && (await must(["git", "status", "--porcelain", "--", CONFIG], { cwd: mainWt })).trim())
@@ -347,7 +369,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const file = join(tmp, CONFIG), indent = /^\t/m.test(shown.out) ? "\t" : 2;
 		writeFileSync(file, `${JSON.stringify(next, null, indent)}\n`);
 		const message = `roundhouse config: ${verb} ${key}`;
-		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: message, stage: async (index) => {
+		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: message, stage: async (index: CommandOptions) => {
 			const blob = (await must(["git", "hash-object", "-w", file])).trim();
 			await must(["git", "update-index", "--add", "--cacheinfo", `100644,${blob},${CONFIG}`], index);
 		} });
@@ -356,8 +378,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		stdout(`${CONFIG}: ${said}, committed to main as ${commit.slice(0, 12)}. Not pushed: the next roundhouse merge pushes main. It applies at the next loop start.${restart}`);
 		return 0;
 	} catch (e) {
-		stderr(e.message);
-		return typeof e.code === "number" ? e.code : 1;
+		stderr(errorMessage(e));
+		return isObject(e) && typeof e.code === "number" ? e.code : 1;
 	} finally {
 		if (tmp) rmSync(tmp, { recursive: true, force: true });
 	}

@@ -28,14 +28,60 @@ import { claimState } from "./admission.ts";
 import { loggedSpend, usd } from "./budget.ts";
 import { finalize } from "./finalize.ts";
 import { clearSteps as clearPlan, stepLines } from "./records.ts";
+import type { LogRecord, Records, RunRecord } from "./records.ts";
 import { runEnvFile, sessionPath, tabName, tabProgram } from "./sessions.ts";
+import { isObject } from "../config/load.ts";
+import type { Config, Tier } from "../config/load.ts";
+import type { CommandOptions } from "../runtime/command.ts";
+import type { LaunchPlan } from "./admission.ts";
+import type { Counters } from "./counters.ts";
+import type { FinalizeCtx } from "./finalize.ts";
+import type { Landings } from "./landings.ts";
+import type { Tabs, TernViewApi } from "./tabs.ts";
+import { flagOf, messageOf } from "./types.ts";
+import type { KataDo, KataShow, LoopTime, Must, Paint, Role, Run, Say, ShowIssue } from "./types.ts";
+import type { Plan } from "../publish/plan.ts";
+import type { CommandResult } from "../runtime/command.ts";
+
+export interface RunsDeps extends Pick<Tabs, "openTab" | "sessionBlocks" | "closeTab" | "exitCode"> {
+	config: Config; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; tool: string; root: string; statusDir: string; wtDir: string;
+	ternSession: string; view: () => TernViewApi;
+	records: Records; counters: Counters; landings: Landings; logFile: string; runStart: number;
+	running: Map<string, RunRecord>; pending: Map<string, RunRecord>; finished: LogRecord[];
+	subagentTier: Tier | null | undefined;
+	time: LoopTime; ms: (n: number) => number; after: (fn: () => unknown, ms: number) => unknown;
+	run: Run; must: Must; kataDo: KataDo; as: (role: string) => CommandOptions;
+	escalate: (id: string, text: string, opts?: { cause?: string }) => Promise<unknown>;
+	showIssue: ShowIssue;
+	next: (...args: string[]) => Promise<string>;
+	worktree: (id: string) => Promise<string>;
+	keepEvidence: (id: string, wt: string, handoff: unknown) => Promise<string | null>;
+	submittedHead: (branch: string) => Promise<unknown>;
+	checkMain: () => unknown; checkLandings: () => unknown; followPulls: () => unknown;
+	admit: () => Promise<unknown>; finishIfDone: () => void; tick: () => unknown;
+	say: Say; alert: (text: string) => void; clock: () => string; roleTag: (role: string) => string;
+	red: Paint; yellow: Paint; green: Paint; blue: Paint; magenta: Paint; dim: Paint; bold: Paint;
+	draining: () => boolean; checkPause: () => boolean; drain: (why: string) => void; onReserve: () => void; launched: (id: string) => void;
+}
+export interface Runs {
+	reserve(role: Role, id: string, plan: LaunchPlan): Promise<RunRecord | null>;
+	unreserve(rec: RunRecord): Promise<void>;
+	launch(rec: RunRecord): Promise<boolean | "keep">;
+	block(rec: RunRecord, why: string): void;
+	finalizeRun(rec: RunRecord, retrying?: boolean): Promise<void>;
+	recover(saved: RunRecord[]): Promise<void>;
+	finalizing(): number;
+	windowWait(): boolean;
+	checkWindow(): void;
+}
 
 export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
 	time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
-	say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining, checkPause, drain, onReserve, launched }) {
-	const finalizing = new Set();
-	const retries = new Set(); // runIds with the one pending finalization retry: other callers leave it to that timer
-	const ctx = {
+	say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining, checkPause, drain, onReserve, launched }: RunsDeps): Runs {
+	const finalizing = new Set<string>();
+	const retries = new Set<string>(); // runIds with the one pending finalization retry: other callers leave it to that timer
+	const lockCommand = config.lock;
+	const ctx: FinalizeCtx = {
 		run, must, kataDo, escalate, records, counters, logFile, keepEvidence, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, sessions: ompSessionsDir(env),
 		show: showIssue,
 		// A claim's status and the claim are touched only while work.run still matches this record's token
@@ -48,9 +94,10 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			const s = await showIssue(id);
 			if (claimState(s, role, token) !== "ours") return;
 			const held = role === "evaluator" ? "reviewing" : "building", st = issueStatus(s), before = s.issue.metadata?.["work.status_before"];
-			let move = null;
-			if (st === held) move = () => moveStatus(kataDo, id, s, held, releasedStatus(s), { as: "roundhouse" });
-			else if (st === "approved" && role === "evaluator" && !(await submittedHead(s.issue.metadata?.["work.branch"]))) move = () => moveStatus(kataDo, id, s, "approved", "review", { as: "roundhouse" });
+			const branch = s.issue.metadata?.["work.branch"];
+			let move: (() => Promise<unknown>) | null = null;
+			if (st === held) move = () => moveStatus(kataDo, id, s, held, releasedStatus(s) ?? undefined, { as: "roundhouse" });
+			else if (st === "approved" && role === "evaluator" && !(typeof branch === "string" && (await submittedHead(branch)))) move = () => moveStatus(kataDo, id, s, "approved", "review", { as: "roundhouse" });
 			else if (st === "blocked" && (before === "building" || before === "reviewing")) move = () => kataDo(["meta", "set", id, "work.status_before", before === "reviewing" ? "review" : "ready"], "roundhouse");
 			if (!move) return;
 			try { await move(); } catch (e) {
@@ -65,20 +112,20 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 				if (claimState(again, role, token) === "ours" && again.issue.owner === role) throw e;
 			}
 		},
-		lock: config.lock && {
-			command: config.lock,
-			holder: () => must([config.lock, "holder"]),
-			recover: (session) => must([config.lock, "recover"], { env: { ...env, ROUNDHOUSE_SESSION: session } }),
-		},
+		lock: lockCommand ? {
+			command: lockCommand,
+			holder: () => must([lockCommand, "holder"]),
+			recover: (session) => must([lockCommand, "recover"], { env: { ...env, ROUNDHOUSE_SESSION: session } }),
+		} : null,
 		tern: { close: (tab) => must(["tern", "close", tab]), rename: (tab, name) => must(["tern", "rename", tab, name]) },
-		onFinished: (record) => finished.push(record),
+		onFinished: (record) => { finished.push(record); },
 		landed: (id, sha) => landings.add(id, sha), // finalize's landing step; finalizeRun then checks it
 	};
 
 	// The run's token (it becomes the issue's work.run) is saved in a "claiming" record before next --claim
 	// claims, so there is no window where a claim exists that no record explains. Whatever follows (a
 	// conflict, a crash, a timeout) is settled by what the issue says about that token.
-	async function reserve(role, id, plan) {
+	async function reserve(role: Role, id: string, plan: LaunchPlan): Promise<RunRecord | null> {
 		// The issue's publication plan (src/publish/plan.ts) is fixed before its execution starts, from the project's defaults and
 		// its choices, and kept: a later change to either never redirects it. One that can't be planned (an unsupported or
 		// conflicting choice, an epic branch someone else owns) is held for you before anything is claimed, so nothing runs
@@ -86,18 +133,18 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// loop publishes its branch once they are done (src/loop/epics.ts). A read that fails here is tried once more after the
 		// claim, where a failure blocks the claim for you as any failed read of a claimed issue does.
 		const freeze = () => freezePlan(statusDir, id, config, showIssue, time.now(), (a) => run(["git", ...a]));
-		const held = async (why) => {
+		const held = async (why: string) => {
 			// The loop reads .roundhouse.json once, at its start: a reply alone retries with the defaults it already holds.
 			await escalate(id, `roundhouse: its publication can't be planned: ${why}. Nothing ran or was published. Change that choice on the issue (kata meta set), then reply and it runs again; a fix in the project's .roundhouse.json instead reaches this loop only once it restarts: commit it to main, stop and start the loop, then reply.`);
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  its publication can't be planned: needs you`);
 			return null;
 		};
-		let planned = null;
+		let planned: { plan: Plan } | { problem: string } | null = null;
 		try { planned = await freeze(); } catch {}
-		if (planned?.problem) return held(planned.problem);
+		if (planned && "problem" in planned) return held(planned.problem);
 		if (planned?.plan.root) return null;
 		const token = randomUUID();
-		const rec = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, done: {}, notes: [], launch: {}, ...plan };
+		const rec: RunRecord = { runId: token, id, title: id, role, token, session: `${id}-${token}`, state: "claiming", start: time.now(), wt: join(wtDir, id), tab: null, done: {}, notes: [], launch: {}, ...plan };
 		records.save(rec);
 		running.set(token, rec);
 		onReserve();
@@ -106,10 +153,10 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// for one issue never both go ahead. A claim under a Run also takes it, so a start refused meanwhile can't drop
 		// it from under the claim (src/loop/scopes.ts).
 		if (scopeOf(statusDir, id) !== (rec.scope ?? null) || (rec.scope && !takeScope(statusDir, { id: rec.scope, issue: id }))) { running.delete(token); records.remove(token); return null; }
-		let out;
+		let out: string;
 		try { out = await next("--claim", "--only", id, "--role", role, "--run", token); } catch (e) {
 			// A deadline means the outcome is unknown (a submitted claim may still land): never reconcile it away.
-			if (e.timedOut) block(rec, `the claim command for ${id} timed out and may have taken effect: ${e.message}`);
+			if (flagOf(e, "timedOut")) block(rec, `the claim command for ${id} timed out and may have taken effect: ${messageOf(e)}`);
 			else await settleClaim(rec);
 			throw e;
 		}
@@ -118,23 +165,23 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		rec.state = "claimed";
 		try { records.save(rec); } catch (e) {
 			// a claim no saved record explains would sit in running forever (never launched, never released): give it back
-			alert(`${id} (${role}): its run record couldn't be saved after claiming it (${e.message}); the claim is given back`);
+			alert(`${id} (${role}): its run record couldn't be saved after claiming it (${messageOf(e)}); the claim is given back`);
 			await unreserve(rec);
 			throw e;
 		}
-		const shown = await showIssue(id).catch((e) => { block(rec, `couldn't read ${id} after claiming it: ${e.message}`); throw e; });
+		const shown = await showIssue(id).catch((e: unknown) => { block(rec, `couldn't read ${id} after claiming it: ${messageOf(e)}`); throw e; });
 		if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
 			block(rec, `roundhouse next claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
 			throw new Error(`${id}: claim not held by ${role}`);
 		}
 		if (!planned) {
 			try { planned = await freeze(); } catch (e) {
-				block(rec, `couldn't read the publication choices of ${id} and its parents: ${e.message}`);
+				block(rec, `couldn't read the publication choices of ${id} and its parents: ${messageOf(e)}`);
 				throw e;
 			}
-			if (planned.problem || planned.plan.root) {
+			if ("problem" in planned || planned.plan.root) {
 				await unreserve(rec);
-				return planned.problem ? held(planned.problem) : null;
+				return "problem" in planned ? held(planned.problem) : null;
 			}
 		}
 		rec.target = planned.plan.integration === "epic" ? planned.plan.base : "main";
@@ -144,68 +191,68 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 	// next --claim returned without a usable answer (a kata call failed mid-claim). work.run == the
 	// record's token: ours, give it back. Owned by this role under any other token (or none): could be ours
 	// half set up or another session's, so a human decides. Free or another owner: never claimed, drop it.
-	async function settleClaim(rec) {
-		let shown;
-		try { shown = await showIssue(rec.id); } catch (e) { return block(rec, `couldn't read ${rec.id} to settle a claim that may have happened: ${e.message}`); }
+	async function settleClaim(rec: RunRecord): Promise<void> {
+		let shown: KataShow;
+		try { shown = await showIssue(rec.id); } catch (e) { return block(rec, `couldn't read ${rec.id} to settle a claim that may have happened: ${messageOf(e)}`); }
 		if ((shown.issue.metadata?.["work.run"] ?? null) === rec.token) return unreserve(rec);
 		if (shown.issue.owner === rec.role) return block(rec, `${rec.id} is owned by ${rec.role} but its work.run isn't this run's token ${rec.token}: the claim may have been interrupted mid-setup, or it may be another session's`);
 		running.delete(rec.runId);
 		records.remove(rec.runId);
 	}
 	// Gives the claim back, if it is still this record's. If that fails the record stays, blocked.
-	async function unreserve(rec) {
+	async function unreserve(rec: RunRecord): Promise<void> {
 		running.delete(rec.runId);
 		try {
 			await retry(async () => { await ctx.release(rec.id, rec.role, rec.token); await ctx.clearWorking(rec.id, rec.role, rec.token); }, ctx.retry);
 			records.remove(rec.runId);
 		} catch (e) {
-			block(rec, `couldn't release the claim on ${rec.id}: ${e.message}`);
+			block(rec, `couldn't release the claim on ${rec.id}: ${messageOf(e)}`);
 		}
 	}
 	// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
 	// checkWindow sees a window (the view's window clients), then it ticks.
 	let windowWait = false;
-	function waitForWindow(why) {
+	function waitForWindow(why: string) {
 		if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
 		windowWait = true;
 	}
 	function checkWindow() {
-		if (!windowWait || !(view().windows() > 0)) return;
+		if (!windowWait || !((view().windows() ?? 0) > 0)) return;
 		windowWait = false;
 		say(green(`${clock()}  A Tern window is open: launching again`));
 		void tick();
 	}
-	async function launch(rec) {
+	async function launch(rec: RunRecord): Promise<boolean | "keep"> {
 		const { role, id } = rec;
 		rec.state = "launching";
 		records.save(rec);
-		let before = null; // the block ids just before tern new tab, while its answer is still owed
+		let before: Set<string> | null = null; // the block ids just before tern new tab, while its answer is still owed
 		// The blocks tern may have made for this launch before it failed: new ones in this worktree.
 		const made = async () => {
 			const wt = [rec.wt, realpathSync(rec.wt)];
-			return (await sessionBlocks()).filter((b) => !before.has(String(b.id)) && wt.includes(b.cwd)).map((b) => String(b.id));
+			return (await sessionBlocks()).filter((b) => !before?.has(b.id) && wt.includes(b.cwd)).map((b) => b.id);
 		};
-		const clean = async (why) => {
+		const clean = async (why: string) => {
 			if (rec.tab) await closeTab(rec.tab, id);
 			else if (before) { // tern may have made the tab and then failed: closing it ends the omp it started
 				try { for (const b of await made()) await closeTab(b, id); } catch (e) {
-					why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${e.message}): close it if it's there`;
+					why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${messageOf(e)}): close it if it's there`;
 				}
 			}
 			rec.tab = null;
 			say(red(`${clock()}  ✗ can't start ${role} ${id}: ${why}`));
 			return false;
 		};
-		let shown, branch;
+		let shown: KataShow, branch: unknown;
 		try {
 			shown = await showIssue(id);
-			rec.title = shown.issue.title;
+			rec.title = shown.issue.title ?? id;
 			branch = shown.issue.metadata?.["work.branch"];
 			rec.wt = await worktree(id);
-			rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${branch}` : "HEAD"], { cwd: rec.wt })).out || null);
+			rec.pre = snapshot(shown, (await run(["git", "rev-parse", "--verify", "--quiet", branch ? `refs/heads/${String(branch)}` : "HEAD"], { cwd: rec.wt })).out || null);
 		} catch (e) {
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
-			return clean(e.message);
+			return clean(messageOf(e));
 		}
 		if (draining() || checkPause()) return false; // asked for, not a failure: fill gives the claim back
 		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), rec.preset, the omp preset
@@ -240,12 +287,13 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// goes on where it stopped, its work and context kept, and exitCode's wait asks the same block again, so the run
 		// still has one omp and starts no other. What Tern drops comes back from the overlay's path: the env is saved beside
 		// it (runEnvFile), and omp/extensions/one-shot.ts reads it back into an omp that runs without it (restoredEnv).
-		const vars = {
+		const subModel = subagentTier ? config.route?.tiers[subagentTier] : undefined;
+		const vars: Record<string, string> = {
 			PATH: sessionPath(platform, tool, env.PATH), KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,
 			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_TARGET: rec.target ?? "main", ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout),
-			...(subagentTier ? { ROUNDHOUSE_SUBAGENT_MODEL: config.route.tiers[subagentTier] } : {}),
+			...(subModel ? { ROUNDHOUSE_SUBAGENT_MODEL: subModel } : {}),
 		};
-		const envFile = runEnvFile(rec.configFile);
+		const envFile = runEnvFile(rec.configFile) ?? ""; // a run's overlay always ends in .config.yml
 		atomicWrite(envFile, JSON.stringify(vars));
 		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
 		// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
@@ -269,24 +317,24 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			before = null;
 		} catch (e) {
 			// A deadline means tern may still open the tab, with omp in it: only the human can say.
-			if (e.timedOut) {
-				block(rec, `tern new timed out and may still open ${id}'s tab in session ${ternSession}, with omp running in it: ${e.message}`);
+			if (flagOf(e, "timedOut")) {
+				block(rec, `tern new timed out and may still open ${id}'s tab in session ${ternSession}, with omp running in it: ${messageOf(e)}`);
 				infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 				return "keep";
 			}
-			if (before && view().windows() === 0) { waitForWindow(e.message); return clean(e.message); } // not an infrastructure failure
+			if (before && view().windows() === 0) { waitForWindow(messageOf(e)); return clean(messageOf(e)); } // not an infrastructure failure
 			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
-			return clean(e.message);
+			return clean(messageOf(e));
 		}
 		// omp runs in rec.tab now: a failure from here never releases the claim under it (fill's unreserve); it blocks.
-		let renamed;
+		let renamed: CommandResult;
 		try {
 			records.save(rec);
 			renamed = await run(["tern", "rename", rec.tab, tabName(rec.title, role, rec.id)]); // a tab left unnamed still runs its session
 			rec.state = "running";
 			records.save(rec);
 		} catch (e) {
-			block(rec, `its session runs in tab ${rec.tab} in session ${ternSession}, but its run record couldn't be saved: ${e.message}`);
+			block(rec, `its session runs in tab ${rec.tab} in session ${ternSession}, but its run record couldn't be saved: ${messageOf(e)}`);
 			return "keep";
 		}
 		if (renamed.code) say(yellow(`${clock()}  couldn't name ${id}'s tab (${renamed.err.trim() || renamed.out.trim() || `status ${renamed.code}`}); its session runs unnamed`));
@@ -297,18 +345,18 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 	}
 	// Ambiguous: only the human can say what happened. The claim, tab and worktree stay. A record that can't be saved
 	// is still blocked here (and said so): throwing would let a caller release what it blocks.
-	function block(rec, why) {
+	function block(rec: RunRecord, why: string): void {
 		rec.state = "blocked";
 		rec.reason = why;
-		try { records.save(rec); } catch (e) { why += ` (its blocked record couldn't be saved either: ${e.message}; the record on disk is older)`; }
+		try { records.save(rec); } catch (e) { why += ` (its blocked record couldn't be saved either: ${messageOf(e)}; the record on disk is older)`; }
 		running.delete(rec.runId);
 		pending.set(rec.runId, rec);
 		alert(`${rec.id} (${rec.role}) is blocked: ${why}`);
 		say(...clearSteps(rec));
 	}
 	// Written to the feed (status --json and the block show them too): nothing is released or deleted for the human.
-	const clearSteps = (rec) => stepLines(clearPlan(rec, join(records.dir, `${rec.runId}.json`))).map((l) => dim(`       ${l}`));
-	function infraCheck(n, why) {
+	const clearSteps = (rec: RunRecord) => stepLines(clearPlan(rec, join(records.dir, `${rec.runId}.json`))).map((l) => dim(`       ${l}`));
+	function infraCheck(n: number, why: string) {
 		if (n < config.limits.infra || draining()) return;
 		drain(`${n} infrastructure failures in a row, the last: ${why}`);
 		alert("The loop stopped: repeated infrastructure failures.");
@@ -322,51 +370,51 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		drain(`This run's sessions spent ${usd(spent)} of its ${usd(limit)} budget (budget.run)`);
 		alert(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`);
 	}
-	async function ended(rec, code) {
+	async function ended(rec: RunRecord, code: number) {
 		rec.exit = code;
 		rec.state = "finalizing";
 		records.save(rec);
 		if (code > 0) rec.notes.push(`exited ${code}`);
 		await finalizeRun(rec);
 	}
-	async function finalizeRun(rec, retrying = false) {
+	async function finalizeRun(rec: RunRecord, retrying = false): Promise<void> {
 		if (retrying) retries.delete(rec.runId);
 		else if (retries.has(rec.runId)) return;
 		if (rec.state === "done" || finalizing.has(rec.runId)) return;
 		finalizing.add(rec.runId);
 		try {
-			await finalize(ctx, rec);
-			if (rec.state === "done") {
+			const settled = await finalize(ctx, rec); // the same record, its state moved on
+			if (settled.state === "done") {
 				running.delete(rec.runId);
 				pending.delete(rec.runId);
-				say(...outcomeLines(rec.final));
+				if (rec.final) say(...outcomeLines(rec.final));
 				if (counters.state.infra >= config.limits.infra) infraCheck(counters.state.infra, `the ${rec.role} session on ${rec.id} ended with ${rec.exit}`);
 				runBudget();
-			} else if (rec.state === "recovery") {
+			} else if (settled.state === "recovery") {
 				running.delete(rec.runId);
 				pending.set(rec.runId, rec);
 				say(yellow(`${clock()}  ⚑ ${rec.id}: lock recovery pending (${rec.lockPending}); worktree and claim kept`));
 			}
 		} catch (e) {
-			rec.failures = (rec.failures ?? 0) + 1;
+			const failures = (rec.failures = (rec.failures ?? 0) + 1), message = messageOf(e), status = e instanceof Error ? Reflect.get(e, "status") : undefined;
 			// kata's usage, validation or not-found exits (2-4): the issue was deleted or can't be read as it was claimed;
 			// asking again every minute never settles it, so it's blocked at once and frees its slot.
-			const lost = [2, 3, 4].includes(e.status) && e.message.startsWith("kata ");
-			if (!lost) say(red(`${clock()}  finalizing ${rec.id}: ${e.message}`));
-			if (e.ambiguous) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${e.message}`);
-			else if (lost) block(rec, `${rec.id} is gone from kata or can't be read (${e.message}), so it can't be finalized`);
-			else if (draining() && rec.failures >= 3) block(rec, `finalizing failed ${rec.failures} times: ${e.message}`);
-			else { rec.state = "finalizing"; records.save(rec); retries.add(rec.runId); after(() => finalizeRun(rec, true), ms(Math.min(60, 5 * rec.failures) * 1000)); }
+			const lost = typeof status === "number" && [2, 3, 4].includes(status) && message.startsWith("kata ");
+			if (!lost) say(red(`${clock()}  finalizing ${rec.id}: ${message}`));
+			if (flagOf(e, "ambiguous")) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${message}`);
+			else if (lost) block(rec, `${rec.id} is gone from kata or can't be read (${message}), so it can't be finalized`);
+			else if (draining() && failures >= 3) block(rec, `finalizing failed ${failures} times: ${message}`);
+			else { rec.state = "finalizing"; records.save(rec); retries.add(rec.runId); after(() => finalizeRun(rec, true), ms(Math.min(60, 5 * failures) * 1000)); }
 		} finally {
 			finalizing.delete(rec.runId);
 		}
 		void checkMain();
 		void checkLandings();
 		void followPulls();
-		admit().catch((e) => say(red(`${clock()}  ${e.message}`)));
+		admit().catch((e: unknown) => say(red(`${clock()}  ${messageOf(e)}`)));
 		finishIfDone();
 	}
-	function outcomeLines(r) {
+	function outcomeLines(r: LogRecord): string[] {
 		const outcome = r.exit === -1 ? yellow("■ tab closed")
 			: r.exit !== 0 ? red(`✗ exited ${r.exit}`)
 			: r.status === "closed" ? green("✓ closed")
@@ -375,21 +423,21 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			: r.work === "review" ? blue("→ review")
 			: r.work === "approved" ? green("✓ approved")
 			: dim("… unfinished");
-		return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role)} ${bold(r.id)}  ${dim(mins(Date.parse(r.end) - Date.parse(r.start)))}  ${dim([r.work, ...r.labels].filter(Boolean).join(", "))}`,
-			...r.notes.map((n) => `       ${dim("·")} ${n}`)];
+		return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role ?? "")} ${bold(r.id ?? "")}  ${dim(mins(Date.parse(r.end ?? "") - Date.parse(r.start ?? "")))}  ${dim([r.work, ...(r.labels ?? [])].filter(Boolean).join(", "))}`,
+			...(r.notes ?? []).map((n) => `       ${dim("·")} ${n}`)];
 	}
 	// Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
-	function watchExit(rec) {
+	function watchExit(rec: RunRecord) {
 		rec.alerted = null;
-		const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e) => {
-			say(red(`${rec.id}: ${e.message}`));
+		const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e: unknown) => {
+			say(red(`${rec.id}: ${messageOf(e)}`));
 			after(observe, ms(5000));
 		});
 		observe();
 	}
 	// What an earlier loop left (saved: its run records, loaded by the loop before it made the Tern view): each record is
 	// registered, released, blocked or watched again, as its state says.
-	async function recover(saved) {
+	async function recover(saved: RunRecord[]): Promise<void> {
 	for (const rec of saved) {
 		if (rec.state === "blocked" || rec.state === "recovery") { pending.set(rec.runId, rec); continue; }
 		// The loop died around next --claim, whose kata claim may outlive it and still land: only a human can say it's over.
@@ -411,12 +459,12 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 	// A loop that died between tern new and saving the tab left omp running in a tab no record names. Tabs in this
 	// session at the run's worktree that no other record holds are named for the human, never adopted: a session kept
 	// open after it failed, or a shell, can sit at the same worktree. Returns the blocked record's reason.
-	async function unrecordedTab(rec, saved) {
+	async function unrecordedTab(rec: RunRecord, saved: RunRecord[]): Promise<string> {
 		const wt = [rec.wt, (() => { try { return realpathSync(rec.wt); } catch { return rec.wt; } })()];
 		const others = new Set(saved.filter((r) => r !== rec && r.tab).map((r) => String(r.tab)));
-		let tabs;
-		try { tabs = (await sessionBlocks()).filter((b) => wt.includes(b.cwd) && !others.has(String(b.id))).map((b) => String(b.id)); } catch (e) {
-			return `launch state unknown: no tab was recorded, and tern couldn't be asked for one at ${rec.wt} (${e.message}); its omp may run in a tab of session ${ternSession} there`;
+		let tabs: string[];
+		try { tabs = (await sessionBlocks()).filter((b) => wt.includes(b.cwd) && !others.has(b.id)).map((b) => b.id); } catch (e) {
+			return `launch state unknown: no tab was recorded, and tern couldn't be asked for one at ${rec.wt} (${messageOf(e)}); its omp may run in a tab of session ${ternSession} there`;
 		}
 		return tabs.length ? `launch state unknown: no tab was recorded, but tab ${tabs.join(", ")} in session ${ternSession} is at its worktree ${rec.wt}, where its omp may run`
 			: `launch state unknown: no tab was recorded and session ${ternSession} has none at its worktree ${rec.wt}`;

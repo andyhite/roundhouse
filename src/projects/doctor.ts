@@ -14,16 +14,20 @@
 // cwd with env through run, HOME and PATH are env's, platform is the OS (process.platform's names) and tool the
 // roundhouse folder it reports (this checkout's by default), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT, toolVersion } from "../runtime/tool-root.ts";
 import { runCommand } from "../runtime/command.ts";
-import { CONFIG, TIERS, heldWithoutDetection, readConfig, judgeTypeOf, routeRoles, userConfigFile } from "../config/load.ts";
+import type { CommandOptions } from "../runtime/command.ts";
+import { CONFIG, TIERS, isObject, heldWithoutDetection, readConfig, judgeTypeOf, routeRoles, userConfigFile } from "../config/load.ts";
+import type { Config, ConfigSources, ModelObject } from "../config/load.ts";
 import { modelShown, readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels } from "../config/models.ts";
 import { MIN_OMP_MCP, ompAgentDir, ompWorktreeProblem } from "../integrations/omp.ts";
 import { makeCounters } from "../loop/counters.ts";
 import { makeChecks } from "../loop/main-check.ts";
 import { clearSteps, loadRecords, stepLines } from "../loop/records.ts";
-import { kataNotFound, missingProject, noMain } from "./setup.ts";
+import { kataNotFound, messageOf, missingProject, noMain, tomlProjectName } from "./setup.ts";
+import type { CliDeps } from "./setup.ts";
 import { prFindings, readCi } from "../publish/github.ts";
 import { readJson, sameContent } from "../runtime/files.ts";
 import { ownerAlive } from "../runtime/owner-lock.ts";
@@ -37,28 +41,39 @@ const usage = `usage: roundhouse doctor [--json]
   Read-only report on this repo's loop setup and state: tools, config, models, kata binding, links,
   publish remote, loop and run records. Exits 1 when a finding needs fixing. Changes nothing.`;
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, alive = pidAlive, platform = process.platform, tool = TOOL }) {
+// One thing doctor found: its area, a status (ok; fail: something to fix, `next` its one manual step; unknown: couldn't be
+// told from here; note: an optional feature that is off), what it says, and the facts --json carries.
+export interface Finding { area: string; status: "ok" | "fail" | "unknown" | "note"; text: string; next: string | null; data: object | null }
+export interface DoctorDeps extends CliDeps { alive?: (pid: unknown) => boolean; tool?: string }
+
+// What the repo check finds, for the checks that follow it: the checkout doctor runs from, the main checkout, and the git dir.
+interface Repo { here: string; root: string; common: string }
+
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, alive = pidAlive, platform = process.platform, tool = TOOL }: DoctorDeps): Promise<number> {
 	const args = argv.slice(1);
 	if (args.includes("--help") || args.includes("-h")) { stdout(usage); return 0; }
 	if (args.some((a) => a !== "--json")) { stderr(usage); return 2; }
 	const json = args.includes("--json");
-	const which = (name) => Bun.which(name, { PATH: env.PATH ?? "" });
+	const which = (name: string) => Bun.which(name, { PATH: env.PATH ?? "" });
 	const genv = { ...env, GIT_OPTIONAL_LOCKS: "0" };
-	const git = (cwd, ...a) => run(["git", ...a], { cwd, env: genv, timeout: 10_000 });
-	const findings = [];
-	const add = (area, status, text, next = null, data = null) => findings.push({ area, status, text, next, data });
+	const git = (dir: string, ...a: string[]) => run(["git", ...a], { cwd: dir, env: genv, timeout: 10_000 });
+	const findings: Finding[] = [];
+	const add = (area: string, status: Finding["status"], text: string, next: string | null = null, data: object | null = null) => findings.push({ area, status, text, next, data });
 	// One check's crash is its own unknown finding, never the end of the report.
-	async function check(area, fn) { try { await fn(); } catch (e) { add(area, "unknown", `couldn't check: ${e.message}`); } }
+	async function check(area: string, fn: () => unknown) { try { await fn(); } catch (e) { add(area, "unknown", `couldn't check: ${messageOf(e)}`); } }
 
-	let here = null, root = null, common = null, config = null, sources = null, hasMain = false;
+	// Set by the checks below, read after them: a variable assigned in a callback would still read as its initial null here.
+	const ctx: { repo: Repo | null; config: ReturnType<typeof readConfig>["config"] | null; sources: ReturnType<typeof readConfig>["sources"] | null } = { repo: null, config: null, sources: null };
+	let hasMain = false;
 
 	await check("tools", async () => findings.push(...toolFindings({ version: Bun.version, path: process.execPath }, which, await ternVersion(run, which, env))));
 
 	await check("repo", async () => {
 		const r = await git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
 		if (r.code) return add("repo", "fail", `not inside a git repository (${r.err || r.code}).`, "cd into the project's checkout and run roundhouse doctor again.");
-		[here, common] = r.out.split("\n");
-		root = dirname(common);
+		const [here, common] = r.out.split("\n");
+		const root = dirname(common);
+		ctx.repo = { here, root, common };
 		const branch = (await git(here, "symbolic-ref", "--short", "-q", "HEAD")).out || null;
 		const hasCommits = !(await git(here, "rev-parse", "--verify", "--quiet", "HEAD")).code;
 		const dirty = (await git(here, "status", "--porcelain")).out.split("\n").filter(Boolean).length;
@@ -78,61 +93,65 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 	});
 
-	if (root) {
+	if (ctx.repo) {
+		const { here, root, common } = ctx.repo;
 		await check("config", async () => {
 			// The loop reads the main checkout's working copy; it judges main by the check committed on main.
-			try { ({ config, sources } = readConfig(root, env)); } catch (e) { // the loop's own startup message, naming its file(s) once
-				add("config", "fail", e.message, e.files?.length ? `Fix ${e.files.join(" and ")} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : "Run roundhouse init --check '<command>' there.");
+			try { ({ config: ctx.config, sources: ctx.sources } = readConfig(root, env)); } catch (e) { // the loop's own startup message, naming its file(s) once
+				const files = e instanceof Error && "files" in e && Array.isArray(e.files) ? e.files : [];
+				add("config", "fail", messageOf(e), files.length ? `Fix ${files.join(" and ")} (Roundhouse's docs/configuration.md lists every key), then start the loop again.` : "Run roundhouse init --check '<command>' there.");
 			}
+			const { config } = ctx;
 			if (config) add("config", "ok", `${join(root, CONFIG)} is valid (what the loop reads at startup)`, null, { file: join(root, CONFIG), check: config.check, push: config.push, worktrees: config.worktrees, lock: config.lock });
 			if (!hasMain) return; // the repo finding already says so; a second fail would double-report one cause
 			const shown = await git(root, "show", `refs/heads/main:${CONFIG}`);
-			let committed = null;
-			try { committed = JSON.parse(shown.out)?.check; } catch {}
+			let committed: unknown = null;
+			try { const parsed: unknown = JSON.parse(shown.out); committed = isObject(parsed) ? parsed.check : null; } catch {}
 			if (shown.code || typeof committed !== "string" || !committed.trim())
 				return add("config", "fail", shown.code ? `${CONFIG} isn't committed on main: main's check can never pass.` : `${CONFIG} on main has no valid check command: main's check can never pass.`, `Commit a valid ${CONFIG} on a branch and merge it to main.`);
 			add("config", "ok", `main's committed check: ${committed}`, null, { committedCheck: committed });
 			for (const dir of new Set([root, here])) {
-				let wc;
-				try { wc = readJson(join(dir, CONFIG), null)?.check; } catch { continue; } // the main checkout's broken file is reported above; a worktree's own isn't what anything runs
+				let wc: unknown;
+				try { const parsed: unknown = readJson(join(dir, CONFIG), null); wc = isObject(parsed) ? parsed.check : undefined; } catch { continue; } // the main checkout's broken file is reported above; a worktree's own isn't what anything runs
 				if (typeof wc === "string" && wc !== committed)
 					add("config", "ok", `the working copy in ${dir} says check ${JSON.stringify(wc)}, which differs from main's; the loop and roundhouse merge use main's committed ${JSON.stringify(committed)}.`, null, { checkout: dir, workingCheck: wc, committedCheck: committed });
 			}
 		});
 
 		// The loop makes worktrees with omp worktree add unless clone is false; `omp worktree --help` only prints.
+		const { config } = ctx;
 		if (config?.clone && which("omp")) await check("tools", async () => {
-			const why = await ompWorktreeProblem((cmd, o) => run(cmd, { ...o, cwd: root, env }));
+			const why = await ompWorktreeProblem((cmd: string[], o?: CommandOptions) => run(cmd, { ...o, cwd: root, env }));
 			if (why) add("tools", "fail", why, "Update omp (an omp with `omp worktree add`), or set \"clone\": false.");
 			else add("tools", "ok", "omp has worktree add (the loop's worktrees are clones of the main checkout)");
 		});
 
 		await check("models", async () => {
 			if (!config) return add("models", "unknown", `the role models can't be resolved until ${CONFIG} is valid.`);
-			const c = typeof config.model === "string" ? { default: config.model } : config.model ?? {};
+			const c: ModelObject = typeof config.model === "string" ? { default: config.model } : config.model ?? {};
 			const models = resolveModels({}, config.model);
 			// The file a value comes from: the project's wins, then the user's. A string where the path goes deeper
 			// (route.roles: "heavy") sets everything below it. The project file reads as CONFIG, the user file by path.
 			const projectFile = join(root, CONFIG), userFile = userConfigFile(env);
-			const docs = [[CONFIG, readJson(projectFile, {})], [userFile, readJson(userFile, {})]];
-			const isSet = (doc, path) => {
+			const docs: [string, unknown][] = [[CONFIG, readJson(projectFile, {})], [userFile, readJson(userFile, {})]];
+			const isSet = (doc: unknown, path: string[]) => {
 				let v = doc;
-				for (const k of path) { if (v === null || v === undefined) return false; if (typeof v !== "object") return true; v = v[k]; }
+				for (const k of path) { if (v === null || v === undefined) return false; if (typeof v !== "object") return true; v = isObject(v) ? v[k] : undefined; }
 				return v !== undefined;
 			};
-			const fileOf = (...path) => docs.find(([, doc]) => isSet(doc, path))?.[0] ?? null;
-			const modelPath = (role) => role === "judge" ? (c.judge ? ["model", "judge"] : null)
-				: c[role] ? ["model", role] : c.default ? (typeof config.model === "string" ? ["model"] : ["model", "default"]) : null;
-			const routed = Boolean(config.route);
-			const named = (path) => `${path.join(".")} in ${fileOf(...path)}`;
-			const sourced = (path) => `${fileOf(...path)} ${path.join(".")}`;
+			const fileOf = (...path: string[]) => docs.find(([, doc]) => isSet(doc, path))?.[0] ?? null;
+			const modelPath = (role: string) => role === "judge" ? (c.judge ? ["model", "judge"] : null)
+				: (role === "generator" || role === "evaluator") && c[role] ? ["model", role] : c.default ? (typeof config.model === "string" ? ["model"] : ["model", "default"]) : null;
+			const route = config.route, tiers: Record<string, string> = route?.tiers ?? {};
+			const named = (path: string[]) => `${path.join(".")} in ${fileOf(...path)}`;
+			const sourced = (path: string[]) => `${fileOf(...path)} ${path.join(".")}`;
 			// The one omp call doctor makes (read-only: it reads omp's config, no model or provider). null: omp can't say.
 			const omp = await readOmpModels((cmd, o) => run(cmd, { ...o, env }), root);
 			// A role's preset (model.generatorPreset, model.evaluatorPreset) maps omp's roles for its sessions; none: omp's default preset.
-			const presets = resolvePresets(config.model);
-			const presetWhy = presetRefusal(omp, presets, (role) => fileOf("model", `${role}Preset`));
+			const presets: Record<string, string | null> = resolvePresets(config.model);
+			const presetWhy = presetRefusal(omp, presets, (role) => fileOf("model", `${role}Preset`) ?? "its default");
 			if (presetWhy) add("models", "fail", presetWhy.replace(/\n/g, " "), "Fix the preset name, or add the preset to omp's modelPresets; until then the loop refuses to start.", { presets });
-			const presetText = (role) => presets[role] ? ` on preset ${presets[role]} (${named(["model", `${role}Preset`])})` : omp?.preset && omp.presets?.[omp.preset] ? ` on omp's default preset ${omp.preset}` : "";
+			const presetText = (role: string) => presets[role] ? ` on preset ${presets[role]} (${named(["model", `${role}Preset`])})` : omp?.preset && omp.presets?.[omp.preset] ? ` on omp's default preset ${omp.preset}` : "";
 			for (const [role, selector] of Object.entries(models)) {
 				const path = modelPath(role);
 				const preset = presets[role] ?? null;
@@ -146,22 +165,22 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 						{ role, selector, modelRole, resolved, judgeType: type, source: path ? sourced(path) : "roundhouse's default", typeSource: fileOf(...tp) ? sourced(tp) : "default" });
 					continue;
 				}
-				if (routed && role !== "judge") {
-					const routing = routeRoles(config.route)[role], tier = routing === "auto" ? null : routing;
-					const p = typeof config.route.roles === "string" ? ["route", "roles"] : ["route", "roles", role];
+				if (route && role !== "judge") {
+					const roles: Record<string, string> = routeRoles(route), routing = roles[role], tier = routing === "auto" ? null : routing;
+					const p = typeof route.roles === "string" ? ["route", "roles"] : ["route", "roles", role];
 					const file = fileOf(...p); // null: left out, so "auto"
 					const setting = file ? `${p.join(".")} in ${file}` : "route.roles default";
 					add("models", "ok", (tier
-						? `${role}: pinned to the ${tier} tier, ${config.route.tiers[tier]} (${setting})`
+						? `${role}: pinned to the ${tier} tier, ${tiers[tier]} (${setting})`
 						: `${role}: auto, the judge picks a tier (${setting}); the standard tier if the judgment fails`) + presetText(role),
-						null, { role, routing, selector: tier ? config.route.tiers[tier] : null, ...(preset && { preset }), fallback: tier ? null : config.route.tiers.standard, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
+						null, { role, routing, selector: tier ? tiers[tier] : null, ...(preset && { preset }), fallback: tier ? null : route.tiers.standard, source: file ? `${file} ${p.join(".")}` : "default", routed: true });
 					continue;
 				}
 				add("models", "ok", `${role}: ${shown}${path ? ` (${named(path)})` : selector ? ` (${fallback})` : ""}${presetText(role)}`, null, { role, selector, ...(preset && { preset }), modelRole, resolved, source: path ? sourced(path) : fallback });
 			}
-			if (routed) for (const tier of TIERS) {
+			if (route) for (const tier of TIERS) {
 				const p = ["route", "tiers", tier];
-				add("models", "ok", `${tier} tier: ${config.route.tiers[tier]} (${named(p)})`, null, { tier, selector: config.route.tiers[tier], source: sourced(p), routed: true });
+				add("models", "ok", `${tier} tier: ${tiers[tier]} (${named(p)})`, null, { tier, selector: tiers[tier], source: sourced(p), routed: true });
 			}
 			add("models", "unknown", "selectors are as configured; --model flags to roundhouse run override them, and the loop probes each one when it starts. Provider credentials aren't tested here.");
 		});
@@ -169,17 +188,17 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		await check("kata", async () => {
 			const file = join(root, ".kata.toml");
 			if (!existsSync(file)) return add("kata", "fail", `${file} is missing: the repo isn't bound to a kata project.`, `Run roundhouse init in ${root}.`);
-			let name;
-			try { name = Bun.TOML.parse(readFileSync(file, "utf8")).project?.name; } catch (e) { return add("kata", "fail", `${file} is unreadable: ${e.message}`, `Fix ${file}: it needs [project] name = "<kata project>".`); }
+			let name: string | null = null;
+			try { name = tomlProjectName(readFileSync(file, "utf8")); } catch (e) { return add("kata", "fail", `${file} is unreadable: ${messageOf(e)}`, `Fix ${file}: it needs [project] name = "<kata project>".`); }
 			if (!name) return add("kata", "fail", `${file} names no [project] name.`, `Add [project] name = "<kata project>" to ${file}.`);
 			if (!which("kata")) return add("kata", "unknown", `bound to ${name} in .kata.toml; kata isn't on PATH to confirm it exists.`, null, { project: name });
 			const r = await run(["kata", "projects", "show", name, "--json"], { cwd: root, env, timeout: 10_000 });
-			let info = null;
-			try { info = JSON.parse(r.out).project; } catch {}
+			let uid: unknown = null;
+			try { const parsed: unknown = JSON.parse(r.out); const info = isObject(parsed) ? parsed.project : null; uid = isObject(info) ? info.uid : null; } catch {}
 			if (r.code && kataNotFound(r)) { const m = missingProject(name); add("kata", "fail", m.text, m.next, { project: name }); }
 			else if (r.code) add("kata", "fail", `kata projects show ${name} failed: ${r.err || r.out || r.code}`, `Check the name in ${file} against kata projects list.`, { project: name });
-			else if (!info?.uid) add("kata", "unknown", `bound to ${name}; kata projects show gave no project back.`, null, { project: name });
-			else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid: info.uid });
+			else if (!uid) add("kata", "unknown", `bound to ${name}; kata projects show gave no project back.`, null, { project: name });
+			else add("kata", "ok", `bound to kata project ${name}`, null, { project: name, uid });
 		});
 
 		// Whether kata's daemon has a Docbank, where the loop keeps a landed issue's cited evidence as attachments. kata has no
@@ -188,8 +207,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		await check("docbank", async () => {
 			if (!existsSync(join(root, ".kata.toml")) || !which("kata")) return; // the kata finding says what is wrong
 			const issues = await run(["kata", "list", "--status", "all", "--limit", "1", "--json"], { cwd: root, env, timeout: 10_000 });
-			let ref = null;
-			try { ref = JSON.parse(issues.out).issues?.[0]?.short_id ?? null; } catch {}
+			let ref: string | null = null;
+			try { const parsed: unknown = JSON.parse(issues.out); const first = isObject(parsed) && Array.isArray(parsed.issues) ? parsed.issues[0] : null; ref = isObject(first) && typeof first.short_id === "string" ? first.short_id : null; } catch {}
 			if (!ref) return add("docbank", "unknown", "whether kata has a Docbank can't be told: the project has no issue to ask about.");
 			const r = await run(["kata", "docbank", "attachments", "link", ref, "/roundhouse-doctor/probe-no-such-file", "--json"], { cwd: root, env, timeout: 10_000 });
 			const said = `${r.err}\n${r.out}`;
@@ -200,7 +219,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 		// A link init makes: ok when it resolves to this tool's file (or a copy with the same content; on Windows a junction,
 		// or roundhouse's own copy while it is up to date), fail when missing, dangling, a plain file, a stale copy or another content.
-		const link = (area, dest, want, fix, aside) => {
+		const link = (area: string, dest: string, want: string, fix: string, aside: string) => {
 			let st = null;
 			try { st = lstatSync(dest); } catch {}
 			if (!st) return add(area, "fail", `${dest} is missing.`, fix, { path: dest, target: null });
@@ -244,10 +263,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		await check("main CI", async () => {
 			if (config?.publish !== "merge-request" || !which("gh")) return;
 			let ci;
-			try { ci = await readCi({ run, cwd: root, env }, "main"); } catch (e) { return add("main CI", "unknown", `couldn't read the CI status of main on GitHub: ${e.message}`); }
+			try { ci = await readCi({ run, cwd: root, env }, "main"); } catch (e) { return add("main CI", "unknown", `couldn't read the CI status of main on GitHub: ${messageOf(e)}`); }
 			const at = ci.sha?.slice(0, 12), data = { sha: ci.sha, kind: ci.kind };
 			if (ci.kind === "none") add("main CI", "unknown", `main (${at}) has no CI status on GitHub: no check run or status is reported for it, so whether it is green isn't known. The loop treats main as unchecked, not as failing.`, "Make a workflow run on pushes to main (on: push, not only pull_request), or add the commit status your checks report.", data);
-			else if (ci.kind === "failed") add("main CI", "fail", `CI fails on main (${at}): ${ci.checks.map((c) => c.name).join(", ") || ci.text}.`, "Fix main on a branch and merge it; a running loop files a repair issue.", { ...data, checks: ci.checks });
+			else if (ci.kind === "failed") add("main CI", "fail", `CI fails on main (${at}): ${(ci.checks ?? []).map((c) => c.name).join(", ") || ci.text}.`, "Fix main on a branch and merge it; a running loop files a repair issue.", { ...data, checks: ci.checks });
 			else if (ci.kind === "ok") add("main CI", "ok", `CI passes on main (${at})`, null, data);
 			else if (ci.kind === "pending") add("main CI", "ok", `CI is still running on main (${at})`, null, data);
 			else add("main CI", "unknown", `couldn't read the CI status of main on GitHub: ${ci.text}.`, null, data);
@@ -262,8 +281,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				else add("lock", "ok", `lock ${config.lock} is on PATH at ${path}; its holder isn't asked (that runs project code).`, null, { path });
 				return;
 			}
-			let st = null;
-			try { st = statSync(path); } catch {}
+			let st: Stats | null = null;
+			if (path) try { st = statSync(path); } catch {}
 			if (!st) add("lock", "fail", `${CONFIG} names lock ${config.lock}, which doesn't exist.`, `Create ${path} (an executable taking acquire, release, recover or holder), or remove lock from ${CONFIG}.`);
 			else if (platform !== "win32" && !(st.mode & 0o111)) add("lock", "fail", `lock ${path} isn't executable.`, `chmod +x ${path}`); // Windows has no execute bits: its mode says nothing
 			else add("lock", "ok", `lock ${path} exists; its holder isn't asked (that runs project code).`, null, { path });
@@ -285,30 +304,32 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		});
 		await check("loop", () => {
 			const ownerFile = join(dir, "loop.lock/owner.json");
-			let owner;
-			try { owner = readJson(ownerFile, null); } catch (e) { return add("loop", "unknown", `${ownerFile} is unreadable (${e.message}): can't tell whether a loop runs.`, null, { running: null }); }
+			let owner: Record<string, unknown> | null = null;
+			try { const parsed: unknown = readJson(ownerFile, null); owner = isObject(parsed) ? parsed : null; } catch (e) { return add("loop", "unknown", `${ownerFile} is unreadable (${messageOf(e)}): can't tell whether a loop runs.`, null, { running: null }); }
 			const running = ownerAlive(owner, alive);
-			if (running) return add("loop", "ok", `running (pid ${owner.pid}${owner.slots ? `, ${owner.slots} slots` : ""}${owner.session ? `, Tern session ${owner.session}` : ""})`, null, { running, pid: owner.pid, session: owner.session ?? null });
+			if (running && owner) return add("loop", "ok", `running (pid ${owner.pid}${owner.slots ? `, ${owner.slots} slots` : ""}${owner.session ? `, Tern session ${owner.session}` : ""})`, null, { running, pid: owner.pid, session: owner.session ?? null });
 			add("loop", "ok", "stopped", null, { running: false });
-			let err = null;
+			let err: unknown = null;
 			try { err = readJson(join(dir, "start-error.json"), null); } catch {}
-			if (err?.error) add("loop", "fail", `its last start failed: ${err.error}`, "Fix that, then Start the loop in the Roundhouse block.", { startError: err });
+			if (isObject(err) && err.error) add("loop", "fail", `its last start failed: ${err.error}`, "Fix that, then Start the loop in the Roundhouse block.", { startError: err });
 		});
 
 		await check("state", () => {
 			// Corrupt durable state stops the loop at startup; its own wording says what to do.
-			for (const [file, make] of [["counters.json", makeCounters], ["checks.json", makeChecks]]) {
-				try { make(join(dir, file)); } catch (e) { add("state", "fail", `${join(dir, file)} is unreadable (${e.message}): the loop refuses to start.`, "Left untouched: fix or delete it, then start again.", { file: join(dir, file) }); }
+			const parts: [string, (file: string) => unknown][] = [["counters.json", makeCounters], ["checks.json", makeChecks]];
+			for (const [file, make] of parts) {
+				try { make(join(dir, file)); } catch (e) { add("state", "fail", `${join(dir, file)} is unreadable (${messageOf(e)}): the loop refuses to start.`, "Left untouched: fix or delete it, then start again.", { file: join(dir, file) }); }
 			}
 		});
 
 		await check("main check", async () => {
 			const sha = (await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main")).out;
 			if (!sha) return;
-			let checks = {};
-			try { checks = readJson(join(dir, "checks.json"), {}) ?? {}; } catch { return; } // reported under state
-			const status = checks.results?.[sha]?.status ?? null; // the loop records ok | fail | unknown (src/loop/main-check.ts makeChecks)
-			if (status === "fail") add("main check", "fail", `main ${sha.slice(0, 12)} fails its check${checks.repair ? `: the loop admits only repair issue ${checks.repair.issue} until it passes` : ""}.`, checks.repair ? `kata show ${checks.repair.issue}` : "Fix main's check on a branch and merge it.", { sha, status, repair: checks.repair ?? null });
+			let checks: Record<string, unknown> = {};
+			try { const parsed: unknown = readJson(join(dir, "checks.json"), {}); checks = isObject(parsed) ? parsed : {}; } catch { return; } // reported under state
+			const entry = isObject(checks.results) ? checks.results[sha] : undefined, repair = isObject(checks.repair) ? checks.repair : null;
+			const status = isObject(entry) ? entry.status ?? null : null; // the loop records ok | fail | unknown (src/loop/main-check.ts makeChecks)
+			if (status === "fail") add("main check", "fail", `main ${sha.slice(0, 12)} fails its check${repair ? `: the loop admits only repair issue ${repair.issue} until it passes` : ""}.`, repair ? `kata show ${repair.issue}` : "Fix main's check on a branch and merge it.", { sha, status, repair });
 			else if (status === "ok") add("main check", "ok", `main ${sha.slice(0, 12)} passes its check`, null, { sha, status });
 			else if (status === "unknown") add("main check", "unknown", `main ${sha.slice(0, 12)}'s last check was inconclusive (interrupted or couldn't run); a running loop checks it again.`, null, { sha, status });
 			else add("main check", "unknown", `main ${sha.slice(0, 12)} hasn't been checked by a loop yet (the doctor never runs it).`, null, { sha, status });
@@ -334,7 +355,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (!config) return add("leftovers", "unknown", `worktrees, branches and stashes of closed issues can't be listed until ${CONFIG} is valid.`);
 			if (!hasMain) return; // "safe" means in main; the repo finding already says there's none
 			const found = await listLeftovers({ root, worktrees: config.worktrees, git, run, env, which });
-			if (found.unknown) return add("leftovers", "unknown", found.unknown);
+			if (!found.items) return add("leftovers", "unknown", found.unknown);
 			for (const i of found.items) add("leftovers", "unknown", i.text, i.next, i.data);
 			if (!found.items.length) add("leftovers", "ok", "no worktree, branch or stash of a closed issue is left behind", null, { count: 0 });
 		});
@@ -343,9 +364,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	// After the config: the keep-awake finding states the level the config sets; holdWhenLocked needs screen-lock detection,
 	// without which the loop refuses to start (src/loop/loop.ts), in the same words.
 	await check("platform", () => {
+		const { config, sources } = ctx;
 		const features = platformFeatures({ platform, which, env });
 		findings.push(...platformFindings(features, config?.keepAwake ?? null));
-		const held = config && heldWithoutDetection(config, sources, features.screenLock, root, env);
+		const held = config && ctx.repo && heldWithoutDetection(config, sources, features.screenLock, ctx.repo.root, env);
 		if (held) add("platform", "fail", held.text, `Set holdWhenLocked to false in ${held.file}.`, { holdWhenLocked: true, file: held.file });
 	});
 
@@ -355,8 +377,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const sha = existsSync(join(tool, ".git")) ? (await git(tool, "rev-parse", "--verify", "--quiet", "HEAD")).out || null : null;
 		add("tool", "ok", `roundhouse ${version ?? "version unknown"} at ${tool}${sha ? ` (git ${sha.slice(0, 12)})` : ""}`, null, { path: tool, version, sha });
 		const onPath = which("roundhouse");
-		let real = null;
-		try { real = onPath && realpathSync(onPath); } catch {}
+		let real: string | null = null;
+		try { real = onPath ? realpathSync(onPath) : null; } catch {}
 		// one copy whatever the spelling: on Windows the launcher PATH finds is bin\roundhouse.cmd, in any case or separator
 		const same = ["roundhouse", ...(platform === "win32" ? ["roundhouse.cmd"] : [])].some((n) => samePath(real, join(tool, "bin", n), platform));
 		if (!onPath) add("tool", "unknown", "roundhouse isn't on PATH in this shell; the loop's sessions get its bin/ anyway.", null, { onPath: null });
@@ -364,12 +386,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");
 	});
 
-	const rank = { fail: 0, unknown: 1, note: 2, ok: 3 };
+	const rank: Record<Finding["status"], number> = { fail: 0, unknown: 1, note: 2, ok: 3 };
 	findings.sort((a, b) => rank[a.status] - rank[b.status]); // stable: areas keep their order within a status
 	const failed = findings.filter((f) => f.status === "fail").length;
 	if (json) stdout(JSON.stringify({ ok: !failed, failed, findings }, null, 2));
 	else {
-		const mark = { fail: "✗", unknown: "?", note: "·", ok: "✓" };
+		const mark: Record<Finding["status"], string> = { fail: "✗", unknown: "?", note: "·", ok: "✓" };
 		stdout([failed ? `${failed} problem${failed === 1 ? "" : "s"} to fix:` : "Nothing to fix.",
 			...findings.flatMap((f) => [`${mark[f.status]} ${f.area}: ${f.text}`, ...(f.next ? f.next.split("\n").map((l, i) => `    ${i ? "" : "next: "}${l}`) : [])])].join("\n"));
 	}

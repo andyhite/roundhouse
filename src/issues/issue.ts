@@ -40,30 +40,45 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { runCommand, commands } from "../runtime/command.ts";
+import type { RunCommand } from "../runtime/command.ts";
 import { modelShown } from "../config/models.ts";
 import { loadRecords, outcomeOf } from "../loop/records.ts";
-import { activityOf, causeOf, closureOf, normalizeShow, reworkLabel, ticketOf } from "./status.ts";
+import type { LogRecord, RunRecord } from "../loop/records.ts";
+import { activityOf, causeOf, closureOf, issueOf, issuesOf, normalizeShow, reworkLabel, ticketOf } from "./status.ts";
+import type { KataIssue } from "./status.ts";
 import { linkRefusal } from "./links.ts";
 import { SAVE_CHOICE, readPlan } from "../publish/plan.ts";
+import type { Plan } from "../publish/plan.ts";
 import { publicationEdit, publicationOf } from "../publish/publication.ts";
-import { readConfig } from "../config/load.ts";
+import { isObject, readConfig } from "../config/load.ts";
+import type { Config } from "../config/load.ts";
+import { errCode } from "../runtime/files.ts";
+import { messageOf, statusOf } from "./failure.ts";
 
 const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue --labels";
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
-const LOCKED_LABELS = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
+const LOCKED_LABELS: Record<string, string> = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
 const QUOTE = 200;
+
+// what a record says an attempt changed among the acceptance entries: { id, from, to } each
+const changedOf = (r: LogRecord) => {
+	const a = r.handoff?.acceptance, changed = isObject(a) ? a.changed : undefined;
+	return Array.isArray(changed) ? changed.filter(isObject) : [];
+};
+const isAcceptance = (l: string | { label: string }) => (typeof l === "string" ? l : l.label) === "acceptance";
+const CRITERIA_LABELS: Record<string, string> = { passed: "Passed", "needs-work": "Needs work", "not-reviewed": "Not yet reviewed" };
 
 // The acceptance criteria among kata show's children, each { id, title, state, label }: passed (closed as done), closed
 // (closed any other way: label says how), needs-work (open after an evaluator reviewed the issue since the criterion
 // existed, or reopened by one), else not-reviewed. logged: the issue's log.jsonl records.
-export function criteriaOf(children, logged) {
-	const reviews = logged.filter((r) => r.role === "evaluator").map((r) => Date.parse(r.end ?? r.start));
-	const reopened = new Set(logged.flatMap((r) => (r.handoff?.acceptance?.changed ?? []).filter((c) => c.from === "closed").map((c) => c.id)));
-	return children.filter((c) => (c.labels ?? []).some((l) => (l.label ?? l) === "acceptance")).map((c) => {
+export function criteriaOf(children: KataIssue[], logged: LogRecord[]) {
+	const reviews = logged.filter((r) => r.role === "evaluator").map((r) => Date.parse(r.end ?? r.start ?? ""));
+	const reopened = new Set(logged.flatMap((r) => changedOf(r).filter((c) => c.from === "closed").map((c) => c.id)));
+	return children.filter((c) => (c.labels ?? []).some(isAcceptance)).map((c) => {
 		const closure = closureOf(c), made = Date.parse(c.created_at ?? "");
 		const state = closure ? (closure.delivered ? "passed" : "closed")
 			: reopened.has(c.short_id) || reviews.some((t) => !(t < made)) ? "needs-work" : "not-reviewed";
-		return { id: c.short_id, title: c.title ?? null, state, label: { passed: "Passed", "needs-work": "Needs work", "not-reviewed": "Not yet reviewed" }[state] ?? closure.label };
+		return { id: c.short_id, title: c.title ?? null, state, label: CRITERIA_LABELS[state] ?? closure?.label };
 	});
 }
 
@@ -71,7 +86,7 @@ export function criteriaOf(children, logged) {
 // note (closureOf's label) once closed; else ticket (ticketOf), activity (activityOf, kata's alone: what only the loop
 // knows is the list's own row's), attention (work.attention while it isn't ok), hold (a blocked one's cause) and blockers
 // (its open blocked-by issues), each only when set.
-function childOf(c) {
+function childOf(c: KataIssue) {
 	const head = { id: c.short_id, title: c.title ?? null }, closure = closureOf(c);
 	if (closure) return { ...head, closed: true, note: closure.label };
 	const ticket = ticketOf(c), activity = activityOf(c), att = c.metadata?.["work.attention"], { hold } = causeOf(c);
@@ -81,9 +96,15 @@ function childOf(c) {
 }
 
 // What an attempt's outcome says to a person (outcomeOf's, per role).
-const OUTCOMES = { closed: "Closed", "needs-human": "Needs you", blocked: "Blocked", approved: "Approved", "to review": "Sent for review",
+const OUTCOMES: Record<string, string> = { closed: "Closed", "needs-human": "Needs you", blocked: "Blocked", approved: "Approved", "to review": "Sent for review",
 	unfinished: "Unfinished", failed: "Failed", interrupted: "Interrupted", "tab closed": "Tab closed" };
-const ms = (t) => (typeof t === "number" ? t : Date.parse(t ?? ""));
+const REWORKED: Record<string, string> = { Revising: "Revision", Fixing: "Fix", Rebasing: "Rebase" };
+const ms = (t: number | string | undefined): number => (typeof t === "number" ? t : Date.parse(t ?? ""));
+export interface Attempt {
+	run: string | null; role: string | null; label: string; cause: string | null; start: string | null; end: string | null; ran: number | null; running: boolean;
+	outcome: string; cost: number | null; model: string | null; message: unknown; blocker: unknown; commit: string | null; evidence: string[];
+	criteria: { id: unknown; result: string }[]; worktree: string | null; notes: string[];
+}
 // An issue's attempts, newest first, from its log.jsonl records (logged) and the running sessions' run records (running):
 // { attempts: [{ run, role, label (Implementation, Revision, Fix, Rebase, Review, else the role), cause (why it was sent
 // back: review, verification or conflict; null for none), start, end (null while it runs), ran (ms; null unknown), running,
@@ -91,43 +112,49 @@ const ms = (t) => (typeof t === "number" ? t : Date.parse(t ?? ""));
 // in one line), blocker, commit, evidence ([paths]), criteria ([{ id, result: passed | failed }]: what it closed or reopened),
 // worktree, notes (the loop's diagnostics) }], ran (the known durations' sum), cost (the known costs' sum, null when none is
 // known), unknownCost (how many attempts' cost isn't known) }. A running one's cost and end are unknown, not 0.
-export function attemptsOf(logged, running) {
-	const label = (r) => (r.role === "evaluator" ? "Review" : r.role === "generator" ? { Revising: "Revision", Fixing: "Fix", Rebasing: "Rebase" }[reworkLabel(r.cause)] ?? "Implementation" : r.role ?? "Session");
-	const iso = (t) => (Number.isFinite(ms(t)) ? new Date(ms(t)).toISOString() : null);
-	const done = logged.map((r) => {
+export function attemptsOf(logged: LogRecord[], running: RunRecord[]) {
+	const label = (r: { role?: string | null; cause?: string | null }) => (r.role === "evaluator" ? "Review" : r.role === "generator" ? REWORKED[reworkLabel(r.cause) ?? ""] ?? "Implementation" : r.role ?? "Session");
+	const iso = (t: number | string | undefined) => (Number.isFinite(ms(t)) ? new Date(ms(t)).toISOString() : null);
+	const done = logged.map((r): Attempt => {
 		const h = r.handoff ?? {}, rep = h.reported ?? null, o = outcomeOf(r);
 		const sentBack = o === "sent back" ? (r.role === "evaluator" ? "Changes requested" : "Sent back") : null;
 		return { run: r.runId ?? null, role: r.role ?? null, label: label(r), cause: r.cause ?? null, start: iso(r.start), end: iso(r.end),
 			ran: Number.isFinite(ms(r.end) - ms(r.start)) ? ms(r.end) - ms(r.start) : null, running: false, outcome: sentBack ?? OUTCOMES[o] ?? o,
 			cost: typeof r.omp?.cost === "number" ? r.omp.cost : null, model: modelShown(r) || null, message: h.message ?? null, blocker: h.blocker ?? null,
 			commit: rep?.commit ?? h.commit ?? null, evidence: rep?.evidence ?? [],
-			criteria: (h.acceptance?.changed ?? []).map((c) => ({ id: c.id, result: c.to === "closed" ? "passed" : c.from === "closed" ? "failed" : null })).filter((c) => c.result),
+			criteria: changedOf(r).flatMap((c) => { const result = c.to === "closed" ? "passed" : c.from === "closed" ? "failed" : null; return result ? [{ id: c.id, result }] : []; }),
 			worktree: r.wt ?? null, notes: (r.notes ?? []).slice(0, 5) };
 	});
-	const live = running.map((r) => ({ run: r.runId, role: r.role ?? null, label: label(r), cause: r.cause ?? null, start: iso(r.start), end: null, ran: null, running: true,
+	const live = running.map((r): Attempt => ({ run: r.runId, role: r.role ?? null, label: label(r), cause: r.cause ?? null, start: iso(r.start), end: null, ran: null, running: true,
 		outcome: r.state === "blocked" ? "Stuck: needs clearing" : "Running", cost: null, model: modelShown(r) || null, message: null, blocker: null, commit: null,
 		evidence: [], criteria: [], worktree: r.wt ?? null, notes: r.state === "blocked" ? (r.notes ?? []).slice(0, 5) : [] }));
-	const attempts = [...done, ...live].sort((a, b) => (ms(b.start) || 0) - (ms(a.start) || 0));
+	const attempts = [...done, ...live].sort((a, b) => (ms(b.start ?? undefined) || 0) - (ms(a.start ?? undefined) || 0));
 	const known = attempts.filter((a) => a.cost !== null);
-	return { attempts, ran: attempts.reduce((s, a) => s + (a.ran ?? 0), 0), cost: known.length ? known.reduce((s, a) => s + a.cost, 0) : null, unknownCost: attempts.length - known.length };
+	return { attempts, ran: attempts.reduce((s, a) => s + (a.ran ?? 0), 0), cost: known.length ? known.reduce((s, a) => s + (a.cost ?? 0), 0) : null, unknownCost: attempts.length - known.length };
 }
+
+// the issue's finished sessions' log.jsonl records and its running sessions' run records
+interface IssueRecords { logged: LogRecord[]; running: RunRecord[] }
 
 // The issue's log.jsonl records, oldest first (only lines naming it are parsed; a torn one is skipped), and its sessions'
 // run records; null when there's no git common dir to read them from.
-async function recordsOf(run, cwd, env, id) {
+async function recordsOf(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv, id: string): Promise<IssueRecords | null> {
 	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
 	if (common.code) return null;
 	const dir = join(common.out.trim(), "roundhouse"), needle = JSON.stringify(id);
 	let text = "";
-	try { text = readFileSync(join(dir, "log.jsonl"), "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
-	const logged = text.split("\n").filter((l) => l.includes(needle)).flatMap((l) => { try { const r = JSON.parse(l); return r?.id === id ? [r] : []; } catch { return []; } });
+	try { text = readFileSync(join(dir, "log.jsonl"), "utf8"); } catch (e) { if (errCode(e) !== "ENOENT") throw e; }
+	// every field of a LogRecord is optional, so an object naming this issue is one
+	const isLogged = (v: unknown): v is LogRecord => isObject(v) && v.id === id;
+	const logged = text.split("\n").filter((l) => l.includes(needle)).flatMap((l) => { try { const r: unknown = JSON.parse(l); return isLogged(r) ? [r] : []; } catch { return []; } });
 	return { logged, running: loadRecords(join(dir, "runs")).records.filter((r) => r.id === id) };
 }
 
 // What publication reads besides kata: { defaults (main's config), kept (readPlan's), branchTaken (name) }, { error } when
 // the config can't be read, or null outside a git repo. Main's config is the main checkout's (the common dir's parent; a
 // separate git dir: this checkout's top), as the loop reads it.
-async function planning(run, cwd, env) {
+interface Planning { defaults: Config; kept: (id: string) => Plan | null; branchTaken: (name: string) => Promise<boolean> }
+async function planning(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv): Promise<Planning | { error: string } | null> {
 	const g = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { cwd, env });
 	if (g.code) return null;
 	const [common, top] = g.out.trim().split("\n");
@@ -136,20 +163,24 @@ async function planning(run, cwd, env) {
 	try {
 		return { defaults: readConfig(root, env).config, kept: (id) => readPlan(statusDir, id),
 			branchTaken: async (name) => (await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${name}`], { cwd, env })).code === 0 };
-	} catch (e) { return { error: e.message.split("\n")[0] }; }
+	} catch (e) { return { error: messageOf(e).split("\n")[0] }; }
 }
-const listed = (l) => (Array.isArray(l) ? l : l.issues ?? []);
 
-export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }) {
-	const env = { ...processEnv };
+export interface IssueDeps {
+	argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; stdout?: (text: string) => void; stderr?: (text: string) => void;
+}
+
+export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdout = console.log, stderr = console.error }: IssueDeps): Promise<number> {
+	const env: NodeJS.ProcessEnv = { ...processEnv };
 	delete env.KATA_TEAMMATE;
 	delete env.KATA_AUTHOR;
 	const { must, kata } = commands(run, { cwd, env, timeout: 20_000 });
-	const line = (e) => e.message.split("\n").find((l) => l.trim()) ?? String(e);
+	const line = (e: unknown) => messageOf(e).split("\n").find((l) => l.trim()) ?? String(e);
 	const args = argv.slice(1);
 	if (args.length === 1 && args[0] === "--labels") {
 		try {
-			stdout(JSON.stringify((await kata("labels")).labels.map((l) => l.label)));
+			const labels = await kata("labels");
+			stdout(JSON.stringify((isObject(labels) && Array.isArray(labels.labels) ? labels.labels : []).flatMap((l: unknown) => (isObject(l) && typeof l.label === "string" ? [l.label] : []))));
 			return 0;
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 	}
@@ -158,8 +189,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const [op, blocker] = rest;
 		if (rest.length !== 2 || !(op === "add" || op === "rm") || !/^([\w.-]+#)?[\w-]+$/.test(blocker ?? "") || (op === "add" && blocker.includes("#"))) { stderr(usage); return 2; }
 		try {
-			const listed = await kata("list", "--status", "all", "--limit", "0");
-			const why = linkRefusal(Array.isArray(listed) ? listed : listed.issues ?? [], op, blocker, id);
+			const issues = issuesOf(await kata("list", "--status", "all", "--limit", "0"));
+			const why = linkRefusal(issues, op, blocker, id);
 			if (why) { stderr(`${why} Nothing changed.`); return 1; }
 			await must(["kata", "edit", id, op === "add" ? "--blocked-by" : "--remove-blocked-by", blocker]);
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
@@ -188,8 +219,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		return 0;
 	}
 	if (id && !id.startsWith("-") && !id.includes("#") && verb === "publication") {
-		const FLAGS = { "--rev": "rev", "--integration": "integration", "--publish": "publish", "--auto-merge": "autoMerge", "--branch": "branch" };
-		const opts = {};
+		const FLAGS: Record<string, string> = { "--rev": "rev", "--integration": "integration", "--publish": "publish", "--auto-merge": "autoMerge", "--branch": "branch" };
+		const opts: Record<string, string> = {};
 		for (let k = 0; k < rest.length; k += 2) {
 			const f = FLAGS[rest[k]];
 			if (!f || rest[k + 1] === undefined || f in opts) { stderr(usage); return 2; }
@@ -201,27 +232,32 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		try {
 			const p = await planning(run, cwd, env);
 			if (!p) { stderr("roundhouse issue: not in a git repo: nothing changed."); return 1; }
-			if (p.error) { stderr(`roundhouse issue: ${p.error}: nothing changed.`); return 1; }
-			const issues = listed(await kata("list", "--status", "all", "--limit", "0"));
+			if ("error" in p) { stderr(`roundhouse issue: ${p.error}: nothing changed.`); return 1; }
+			const issues = issuesOf(await kata("list", "--status", "all", "--limit", "0"));
 			const shown = publicationOf(p.defaults, issues, p.kept, id);
 			if (!shown) { stderr(`${id} isn't one of this project's issues: nothing changed.`); return 1; }
 			if (shown.editor?.id !== id || shown.editor.rev !== rev) { stderr(`${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`); return 1; }
-			const taken = changes.branch ? await p.branchTaken(changes.branch) : false;
+			const branch = changes.branch, taken = typeof branch === "string" && branch ? await p.branchTaken(branch) : false;
 			const edit = publicationEdit(p.defaults, issues, p.kept, id, changes, () => taken);
-			if (edit.problem) { stderr(`${edit.problem}: nothing changed.`); return 1; }
+			if ("problem" in edit) { stderr(`${edit.problem}: nothing changed.`); return 1; }
 			// each write only on the revision the one before left: a newer save, or any other write, stops this one
-			let at = issues.find((i) => i.short_id === id).revision;
+			let at = issues.find((i) => i.short_id === id)?.revision;
 			if (!Number.isInteger(at)) { stderr(`roundhouse issue: kata gave no revision for ${id}: nothing changed.`); return 1; }
-			const write = async ([op, key, value]) => { at = (await kata("meta", op, id, key, ...(op === "set" ? [value] : []), "--if-match", String(at))).issue.revision; };
+			const write = async ([op, key, value]: string[]) => {
+				const done = await kata("meta", op, id, key, ...(op === "set" ? [value] : []), "--if-match", String(at));
+				const next = isObject(done) ? issueOf(done.issue).revision : undefined;
+				if (next === undefined) throw new Error(`kata gave no revision for ${id}`);
+				at = next;
+			};
 			try { await write(["set", SAVE_CHOICE, edit.save]); } catch (e) {
-				if (e.status === 6) { stderr(`${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`); return 1; }
+				if (statusOf(e) === 6) { stderr(`${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`); return 1; }
 				throw e;
 			}
 			try {
 				for (const w of edit.writes) await write(w);
 				await write(["unset", SAVE_CHOICE]);
 			} catch (e) {
-				stderr(`${e.status === 6 ? `${id} changed while it was saved` : `roundhouse issue: ${line(e)}`}: the save stopped before it finished. ${id}'s publication stands whole as its newest save decided: look at it again and save once more to finish it.`);
+				stderr(`${statusOf(e) === 6 ? `${id} changed while it was saved` : `roundhouse issue: ${line(e)}`}: the save stopped before it finished. ${id}'s publication stands whole as its newest save decided: look at it again and save once more to finish it.`);
 				return 1;
 			}
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
@@ -234,7 +270,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	try {
 		shown = normalizeShow(await kata("show", ids[0]));
 	} catch (e) {
-		stderr(e.status === 4 ? `roundhouse issue: kata doesn't know ${ids[0]} in this project` : `roundhouse issue: ${line(e)}`);
+		stderr(statusOf(e) === 4 ? `roundhouse issue: kata doesn't know ${ids[0]} in this project` : `roundhouse issue: ${line(e)}`);
 		return 1;
 	}
 	const i = shown.issue, m = i.metadata ?? {};
@@ -243,28 +279,30 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	const blockedBy = blocks.filter((l) => l.to.short_id === i.short_id).map((l) => l.from), blocking = blocks.filter((l) => l.from.short_id === i.short_id).map((l) => l.to);
 	// kata answers the files as an object keyed by attachment id (ULIDs: JSON keeps their order); without a Docbank it fails with
 	// the code docbank_not_configured, which is no files, not a failed read
-	const files = () => kata("docbank", "attachments", "ls", ids[0]).then((r) => Object.entries(r.attachments ?? {}).map(([id, a]) => ({ id, name: a.name ?? id, size: a.size ?? null })),
-		(e) => (String(e.message).includes("docbank_not_configured") ? [] : Promise.reject(e)));
-	let titles, attachments, records, publication;
+	const files = () => kata("docbank", "attachments", "ls", ids[0]).then((r) => {
+		const listed = isObject(r) && isObject(r.attachments) ? r.attachments : {};
+		return Object.entries(listed).map(([id, a]) => { const f = isObject(a) ? a : {}; return { id, name: f.name ?? id, size: f.size ?? null }; });
+	}, (e: unknown) => (messageOf(e).includes("docbank_not_configured") ? [] : Promise.reject(e)));
+	let titles: Map<string, string | null>, attachments: { id: string; name: unknown; size: unknown }[], records: IssueRecords | null, publication: unknown;
 	try {
 		[titles, attachments, records, publication] = await Promise.all([
-			Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter(Boolean))]
-				.map(async (ref) => [ref, await kata("show", ref).then((s) => s.issue?.title ?? null, () => null)])).then((e) => new Map(e)),
+			Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter((ref): ref is string => Boolean(ref)))]
+				.map(async (ref): Promise<[string, string | null]> => [ref, await kata("show", ref).then((s) => (isObject(s) && isObject(s.issue) && typeof s.issue.title === "string" ? s.issue.title : null), () => null)])).then((e) => new Map(e)),
 			files(),
-			recordsOf(run, cwd, env, i.short_id),
-			planning(run, cwd, env).then(async (p) => (!p || p.error ? p
-				: publicationOf(p.defaults, listed(await kata("list", "--status", "all", "--limit", "0")), p.kept, i.short_id))).catch((e) => ({ error: line(e) })),
+			recordsOf(run, cwd, env, i.short_id ?? ids[0]),
+			planning(run, cwd, env).then(async (p) => (!p || "error" in p ? p
+				: publicationOf(p.defaults, issuesOf(await kata("list", "--status", "all", "--limit", "0")), p.kept, i.short_id ?? ids[0]))).catch((e: unknown) => ({ error: line(e) })),
 		]);
 	} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
-	const rel = (b) => ({ id: b.short_id, title: titles.get(b.short_id) ?? null, open: b.status !== "closed" });
+	const rel = (b: KataIssue) => ({ id: b.short_id, title: titles.get(b.short_id ?? "") ?? null, open: b.status !== "closed" });
 	const closed = i.status === "closed";
 	stdout(JSON.stringify({
 		id: i.short_id, title: i.title ?? null, status: m["work.status"] ?? null,
 		attention: m["work.attention"] && m["work.attention"] !== "ok" ? { state: m["work.attention"], message: m["work.attention_msg"] ?? null } : null,
-		owner: i.owner ?? null, priority: i.priority ?? null, labels: shown.labels.map((l) => l.label ?? l),
+		owner: i.owner ?? null, priority: i.priority ?? null, labels: shown.labels.map((l) => l.label),
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
 		branch: m["work.branch"] ?? null,
-		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id) ?? null } : null,
+		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id ?? "") ?? null } : null,
 		children: shown.children.map(childOf),
 		criteria: criteriaOf(shown.children, records?.logged ?? []),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
@@ -273,7 +311,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			id: c.uid ?? null, ref: c.handle ?? null, author: c.author ?? null, at: c.created_at ?? null, body: c.body ?? "",
 			reply: c.reply_to_uid ? { id: c.reply_to_uid, ref: c.reply?.handle ?? null, kind: c.reply_kind ?? c.reply?.kind ?? "reply", author: c.reply?.author ?? null, body: String(c.reply?.body ?? "").slice(0, QUOTE) } : null })),
 		history: records ? attemptsOf(records.logged, records.running) : null,
-		publication: publication ? (publication.error ? { error: publication.error } : publication) : null,
+		publication: isObject(publication) && publication.error ? { error: publication.error } : publication ?? null,
 	}));
 	return 0;
 }

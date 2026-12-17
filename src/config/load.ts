@@ -5,13 +5,63 @@ import { STATUSES } from "../issues/status.ts";
 import { readJson } from "../runtime/files.ts";
 import { KEEP_AWAKE, pathsOf, userConfigDir } from "../runtime/platform.ts";
 
+type Obj = Record<string, unknown>;
+
+export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// A string that is one of list's: the typed form of list.includes for a value read from a file.
+const oneOf = (list: readonly string[], v: unknown) => typeof v === "string" && list.includes(v);
+
+// The shapes of the effective config (mergeConfig's result). Every field is validated before it is built, so these are what the
+// validators below accept, with the defaults filled in.
+export type Limits = { noProgress: number; rounds: number; infra: number };
+export type ChecksConfig = { concurrent: number; scope: "repo" | "machine"; timeout: number };
+export type Tier = "light" | "standard" | "heavy";
+export type ModelObject = { default?: string | null; generator?: string | null; evaluator?: string | null; judge?: string | null; generatorPreset?: string | null; evaluatorPreset?: string | null; judgeType?: "llm" | "systemone" | null };
+export type ModelConfig = string | ModelObject | null;
+export type RouteConfig = { tiers: Record<Tier, string>; roles?: Tier | "auto" | { generator?: Tier | "auto"; evaluator?: Tier | "auto" }; subagents?: Tier };
+export type BoardColumn = { readonly title: string; readonly statuses: readonly string[] };
+export type BoardConfig = { readonly columns: readonly BoardColumn[]; doneDays: number };
+export type SourceConfig = { command: string; every: number };
+export type TaskIssue = { title: string; body?: string; priority?: number; labels?: string[] };
+export type TaskConfig = { every?: number; at?: string; command?: string; issue?: TaskIssue; if?: string; timeout: number; worktree?: boolean };
+export type Config = {
+	check: string;
+	precheck?: string;
+	worktrees: string;
+	shared: readonly string[];
+	clone: boolean;
+	lock: string | null;
+	push: boolean;
+	integration: "issue" | "epic";
+	publish: "merge" | "merge-request";
+	autoMerge: boolean;
+	holdWhenLocked: boolean;
+	keepAwake: "off" | "idle" | "display" | "system";
+	budget: { issue?: number | null; run?: number | null } | null;
+	notify: string | null;
+	route: RouteConfig | null;
+	authors: readonly string[];
+	model?: ModelConfig;
+	limits: Limits;
+	intake: { defaultPriority: number };
+	ask: { timeoutSeconds: number };
+	checks: ChecksConfig;
+	board: BoardConfig;
+	source?: SourceConfig | null;
+	tasks?: Record<string, TaskConfig> | null;
+	mcpServers?: string[] | null;
+};
+// Where each top-level key of the config came from.
+export type ConfigSources = Record<string, "user" | "project" | "default">;
+
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
 // infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
-export const LIMITS = { noProgress: 3, rounds: 3, infra: 3 };
+export const LIMITS: Limits = { noProgress: 3, rounds: 3, infra: 3 };
 
 // Why the loop refuses to start on holdWhenLocked, or null: it is on and screen-lock detection isn't. file: the config that
 // sets it (sources: readConfig's). The loop's startup and doctor say it in these words.
-export function heldWithoutDetection(config, sources, screenLock, root, env) {
+export function heldWithoutDetection(config: { holdWhenLocked?: unknown }, sources: ConfigSources | null | undefined, screenLock: { state: string; why: string | null }, root: string, env?: NodeJS.ProcessEnv) {
 	if (!config.holdWhenLocked || screenLock.state === "on") return null;
 	const file = sources?.holdWhenLocked === "user" ? userConfigFile(env) : join(root, CONFIG);
 	return { file, text: `holdWhenLocked is true in ${file}, but screen-lock detection is ${screenLock.state}: ${screenLock.why}.` };
@@ -21,7 +71,7 @@ export function heldWithoutDetection(config, sources, screenLock, root, env) {
 // the slots among this repo's checks; "machine" among every repo on this machine whose checks say machine.
 // timeout (seconds, default 1200) ends a check that runs longer: verify TERMs then KILLs its process group. A project with a
 // longer check raises it (the longest full check recorded here ran 676 s). There is no way to switch it off.
-export const CHECKS = { concurrent: 1, scope: "repo", timeout: 1200 };
+export const CHECKS: ChecksConfig = { concurrent: 1, scope: "repo", timeout: 1200 };
 
 // Every numeric bound a setting has: the validators below and roundhouse config's SCHEMA (src/config/config.ts) both read these, so
 // changing one changes the refusal and the help together. min and max are inclusive; exclusiveMin: the value must be above it.
@@ -36,21 +86,21 @@ export const BOUNDS = {
 	every: { min: 60 }, // source.every, a task's every
 };
 
-export const within = (v, { min = -Infinity, max = Infinity, exclusiveMin = -Infinity }) => v >= min && v <= max && v > exclusiveMin;
+export const within = (v: unknown, { min = -Infinity, max = Infinity, exclusiveMin = -Infinity }: { min?: number; max?: number; exclusiveMin?: number }) => typeof v === "number" && v >= min && v <= max && v > exclusiveMin;
 
 // The words a refusal gives a lower bound, as "positive" where the bound is that.
-const intWord = (b) => (b.min === 1 ? "a positive integer" : `an integer, ${b.min} or more`);
+const intWord = (b: { min?: number }) => (b.min === 1 ? "a positive integer" : `an integer, ${b.min} or more`);
 
-const numWord = (b) => (b.exclusiveMin === 0 ? "a positive number" : `a number above ${b.exclusiveMin}`);
+const numWord = (b: { exclusiveMin?: number }) => (b.exclusiveMin === 0 ? "a positive number" : `a number above ${b.exclusiveMin}`);
 
-export function checksProblem(v) {
+export function checksProblem(v: unknown) {
 	if (v === undefined) return null;
-	if (!v || typeof v !== "object" || Array.isArray(v)) return "checks must be an object with concurrent, scope and timeout";
+	if (!isObject(v)) return "checks must be an object with concurrent, scope and timeout";
 	const extra = Object.keys(v).filter((k) => !(k in CHECKS));
 	return [
 		extra.length && `checks has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only concurrent, scope and timeout`,
 		"concurrent" in v && !(Number.isInteger(v.concurrent) && within(v.concurrent, BOUNDS.concurrent)) && `checks.concurrent ${JSON.stringify(v.concurrent)} must be ${intWord(BOUNDS.concurrent)}`,
-		"scope" in v && !["repo", "machine"].includes(v.scope) && `checks.scope ${JSON.stringify(v.scope)} must be repo or machine`,
+		"scope" in v && !(v.scope === "repo" || v.scope === "machine") && `checks.scope ${JSON.stringify(v.scope)} must be repo or machine`,
 		"timeout" in v && !(Number.isFinite(v.timeout) && within(v.timeout, BOUNDS.timeout)) && `checks.timeout ${JSON.stringify(v.timeout)} must be ${numWord(BOUNDS.timeout)} of seconds`,
 	].filter(Boolean).join("; ") || null;
 }
@@ -106,26 +156,29 @@ export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks", "board"];
 
-export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, integration: "issue", publish: "merge", autoMerge: false, holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
+export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze<string[]>([]), clone: true, lock: null, push: true, integration: "issue", publish: "merge", autoMerge: false, holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze<string[]>([]) });
+
+const DEFAULT_VALUES: Obj = DEFAULTS;
 
 const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source", "tasks", "mcpServers"];
 
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
-const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
+const REMOVED: Record<string, string> = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 
 // Settings whose old values are refused, never rewritten: the file is the person's to change (no migration).
-const RETIRED = { publishMethod: 'a merge request always merges with a merge commit, so main keeps the verified sha: remove it' };
+const RETIRED: Record<string, string> = { publishMethod: 'a merge request always merges with a merge commit, so main keeps the verified sha: remove it' };
 
 // What each retired publish value is now called.
-const RENAMED = { local: "merge", pr: "merge-request" };
-const renamed = (publish) => `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
+const RENAMED: Record<string, string> = { local: "merge", pr: "merge-request" };
+const renamedKey = (v: unknown): v is string => typeof v === "string" && Object.hasOwn(RENAMED, v);
+const renamed = (publish: string) => `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
 
 // Every retired key and value a .roundhouse.json's contents hold, as one refusal with the hand edit that fixes them all, or
 // null. All at once: roundhouse config validates the whole candidate file, so it refuses each change while another remains.
-export function retiredProblem(raw) {
+export function retiredProblem(raw: Obj) {
 	const why = [], fix = [];
 	for (const k of Object.keys(RETIRED)) if (raw[k] !== undefined) { why.push(`${k} is no longer a setting (${RETIRED[k]})`); fix.push(`delete "${k}"`); }
-	if (Object.hasOwn(RENAMED, raw.publish)) { why.push(renamed(raw.publish)); fix.push(`change "publish": "${raw.publish}" to "${RENAMED[raw.publish]}"`); }
+	if (renamedKey(raw.publish)) { why.push(renamed(raw.publish)); fix.push(`change "publish": "${raw.publish}" to "${RENAMED[raw.publish]}"`); }
 	if (!why.length) return null;
 	return `${why.join("; ")}. roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit ${CONFIG} by hand (${fix.join(" and ")}, in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep`;
 }
@@ -134,8 +187,8 @@ export function retiredProblem(raw) {
 // issue's choices over them (src/publish/plan.ts resolvePlan). The retired publish values name their new ones (and "pr"
 // that a merge request now waits for a person unless autoMerge is true). "merge-request" pushes the branch, so it needs
 // push. A file's retired keys and values are retiredProblem's.
-export function publishProblem({ integration = "issue", publish = "merge", autoMerge = false, push = true } = {}) {
-	if (Object.hasOwn(RENAMED, publish)) return renamed(publish);
+export function publishProblem({ integration = "issue", publish = "merge", autoMerge = false, push = true }: { integration?: unknown; publish?: unknown; autoMerge?: unknown; push?: unknown } = {}) {
+	if (renamedKey(publish)) return renamed(publish);
 	if (publish !== "merge" && publish !== "merge-request") return `publish must be "merge" or "merge-request", got ${JSON.stringify(publish)}`;
 	if (integration !== "issue" && integration !== "epic") return `integration must be "issue" or "epic", got ${JSON.stringify(integration)}`;
 	if (typeof autoMerge !== "boolean") return `autoMerge must be true or false, got ${JSON.stringify(autoMerge)}`;
@@ -143,29 +196,29 @@ export function publishProblem({ integration = "issue", publish = "merge", autoM
 	return null;
 }
 
-export const userConfigFile = (env = process.env, platform = process.platform) => pathsOf(platform).join(userConfigDir(env, platform), "config.json");
+export const userConfigFile = (env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform) => pathsOf(platform).join(userConfigDir(env, platform), "config.json");
 
-export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
-function overlay(key, u, p) {
+function overlay(key: string, u: unknown, p: unknown): unknown {
 	if (!isObject(u) || !isObject(p)) return p;
 	if (key === "route") return { ...u, ...p, ...(isObject(u.tiers) && isObject(p.tiers) && { tiers: { ...u.tiers, ...p.tiers } }), ...(isObject(u.roles) && isObject(p.roles) && { roles: { ...u.roles, ...p.roles } }) };
 	return ["limits", "budget", "model", "intake", "ask", "checks", "board"].includes(key) ? { ...u, ...p } : p;
 }
 
-export const loadConfig = (root, env) => readConfig(root, env).config;
+export const loadConfig = (root: string, env?: NodeJS.ProcessEnv) => readConfig(root, env).config;
 
 // A config error naming the files to fix (none: there is no project file to fix).
-const configError = (message, ...files) => Object.assign(new Error(message), { files });
+const configError = (message: string, ...files: string[]) => Object.assign(new Error(message), { files });
 
 // The effective config and where each top-level key came from: user, project or default (a key both files set is project).
-export function readConfig(root, env = process.env) {
+export function readConfig(root: string, env: NodeJS.ProcessEnv = process.env) {
 	const projectFile = join(root, CONFIG), userFile = userConfigFile(env);
-	let raw;
-	try { raw = readJson(projectFile, null); } catch (e) { throw configError(`${projectFile} isn't valid JSON: ${e.message}`, projectFile); }
+	let raw: unknown;
+	try { raw = readJson(projectFile, null); } catch (e) { throw configError(`${projectFile} isn't valid JSON: ${errorMessage(e)}`, projectFile); }
 	if (raw === null) throw configError(`${CONFIG} is missing in ${root}: run roundhouse init`);
-	let user;
-	try { user = readJson(userFile, {}); } catch (e) { throw configError(`${userFile} isn't valid JSON: ${e.message}`, userFile); }
+	let user: unknown;
+	try { user = readJson(userFile, {}); } catch (e) { throw configError(`${userFile} isn't valid JSON: ${errorMessage(e)}`, userFile); }
 	return mergeConfig(raw, user, { projectFile, userFile });
 }
 
@@ -173,60 +226,61 @@ export function readConfig(root, env = process.env) {
 // checkout's): its checks overlaid on the user config's as mergeConfig does, a project null being the built-in default.
 // { checks } or { problem }; the merged checks are what's validated, so a user value the project's hides is no problem,
 // and the problem names the files as mergeConfig does (file: the project copy's name in it).
-export function committedChecks(projectChecks, env = process.env, file = CONFIG) {
+export function committedChecks(projectChecks: unknown, env: NodeJS.ProcessEnv = process.env, file = CONFIG): { checks: ChecksConfig } | { problem: string } {
 	if (projectChecks === null) return { checks: { ...CHECKS } };
 	const userFile = userConfigFile(env);
-	let user;
-	try { user = readJson(userFile, {}); } catch (e) { return { problem: `${userFile} isn't valid JSON: ${e.message}` }; }
+	let user: unknown;
+	try { user = readJson(userFile, {}); } catch (e) { return { problem: `${userFile} isn't valid JSON: ${errorMessage(e)}` }; }
 	const u = isObject(user) ? user.checks : undefined;
 	const [checks, from] = projectChecks === undefined ? [u, userFile]
 		: isObject(u) && isObject(projectChecks) ? [{ ...u, ...projectChecks }, `${file} merged over ${userFile}`]
 		: [projectChecks, file];
 	const bad = checksProblem(checks);
-	return bad ? { problem: `${from}: ${bad}` } : { checks: { ...CHECKS, ...checks } };
+	return bad ? { problem: `${from}: ${bad}` } : { checks: { ...CHECKS, ...(isObject(checks) ? checks : {}) } };
 }
 
 // readConfig on contents already read (roundhouse config validates a candidate file this way before writing it). raw
 // null: no project file, so only the user file's keys are validated (roundhouse config --user outside a project).
-export function mergeConfig(raw, user, { projectFile, userFile }) {
+export function mergeConfig(raw: unknown, user: unknown, { projectFile, userFile }: { projectFile: string; userFile: string }): { config: Config; sources: ConfigSources } {
 	const userOnly = raw === null;
-	if (userOnly) raw = {};
-	if (!isObject(raw)) throw configError(`${projectFile} must be a JSON object`, projectFile);
-	const removed = Object.keys(raw).filter((k) => k in REMOVED);
+	const project = userOnly ? {} : raw;
+	if (!isObject(project)) throw configError(`${projectFile} must be a JSON object`, projectFile);
+	const removed = Object.keys(project).filter((k) => k in REMOVED);
 	if (removed.length) { const it = removed.length > 1 ? "them" : "it"; throw configError(`${projectFile}: ${removed.map((k) => `${k} is no longer a setting (${REMOVED[k]})`).join("; ")}: remove ${it}; "clone" replaces ${it} (true by default; false makes plain checkouts that carry no ignored files)`, projectFile); }
-	const retired = retiredProblem(raw);
+	const retired = retiredProblem(project);
 	if (retired) throw configError(`${projectFile}: ${retired}`, projectFile);
-	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
+	const unknown = Object.keys(project).filter((k) => !PROJECT_KEYS.includes(k));
 	if (unknown.length) throw configError(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`, projectFile);
 	if (!isObject(user)) throw configError(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`, userFile);
-	for (const [doc, file] of [[raw, projectFile], [user, userFile]]) if (isObject(doc?.route) && "judge" in doc.route) throw configError(`${file}: route.judge moved to model.judge with model.judgeType "systemone"`, file);
+	const docs: [Obj, string][] = [[project, projectFile], [user, userFile]];
+	for (const [doc, file] of docs) if (isObject(doc.route) && "judge" in doc.route) throw configError(`${file}: route.judge moved to model.judge with model.judgeType "systemone"`, file);
 	const refused = Object.keys(user).filter((k) => !USER_KEYS.includes(k));
 	if (refused.length) throw configError(`${userFile}: ${refused.map((k) => PROJECT_KEYS.includes(k) ? `${k} is project-only` : `${k} is not a setting`).join("; ")}: the user config takes only ${USER_KEYS.join(", ")}; set the rest in each project's ${CONFIG}`, userFile);
-	const c = { ...DEFAULTS, ...user }, from = {};
+	const c: Obj = { ...DEFAULTS, ...user }, from: Record<string, string> = {};
 	for (const k of PROJECT_KEYS) from[k] = "default";
 	for (const k of Object.keys(user)) from[k] = "user";
-	for (const [k, v] of Object.entries(raw)) {
-		if (v === null) { if (k in DEFAULTS) c[k] = DEFAULTS[k]; else if (OBJECT_KEYS.includes(k)) c[k] = {}; else if (k !== "precheck") c[k] = null; }
+	for (const [k, v] of Object.entries(project)) {
+		if (v === null) { if (k in DEFAULTS) c[k] = DEFAULT_VALUES[k]; else if (OBJECT_KEYS.includes(k)) c[k] = {}; else if (k !== "precheck") c[k] = null; }
 		else c[k] = k in user ? overlay(k, user[k], v) : v;
 		from[k] = k in user && v !== null && isObject(user[k]) && isObject(v) && c[k] !== v ? "both" : "project";
 	}
 	// Absolute on either platform (win32's reading covers /x too: \x, C:\x, C:/x; C:x is drive-relative): the same config is
 	// read by clones on any OS.
-	const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !win32.isAbsolute(s) && !/^[A-Za-z]:/.test(s));
+	const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string" && s && !win32.isAbsolute(s) && !/^[A-Za-z]:/.test(s));
 	// A .. entry, under either separator, would link or ignore something outside the repo.
-	const escaping = (k) => { const e = c[k].find((s) => s.split(/[\\/]/).includes("..")); return e !== undefined && `${k} entry ${JSON.stringify(e)} must not contain a .. segment`; };
-	const bad = [
+	const escaping = (k: string, list: string[]) => { const e = list.find((s) => s.split(/[\\/]/).includes("..")); return e !== undefined && `${k} entry ${JSON.stringify(e)} must not contain a .. segment`; };
+	const checked: [string, string | false | null][] = [
 		["check", (typeof c.check !== "string" || !c.check.trim()) && "check must be a command"],
 		["precheck", c.precheck !== undefined && (typeof c.precheck !== "string" || !c.precheck.trim()) && "precheck must be a command (or left out)"],
 		["worktrees", (typeof c.worktrees !== "string" || !c.worktrees) && "worktrees must be a path"],
-		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared")],
+		["shared", !strings(c.shared) ? "shared must be a list of relative paths" : escaping("shared", c.shared)],
 		["clone", typeof c.clone !== "boolean" && "clone must be true or false"],
 		["lock", c.lock !== null && typeof c.lock !== "string" && "lock must be a command or null"],
 		["model", modelProblem(c.model)],
 		["push", typeof c.push !== "boolean" && "push must be true or false"],
 		["publish", typeof c.push === "boolean" && publishProblem(c)],
 		["holdWhenLocked", typeof c.holdWhenLocked !== "boolean" && "holdWhenLocked must be true or false"],
-		["keepAwake", !(typeof c.keepAwake === "boolean" || KEEP_AWAKE.includes(c.keepAwake)) && `keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got ${JSON.stringify(c.keepAwake)}`],
+		["keepAwake", !(typeof c.keepAwake === "boolean" || oneOf(KEEP_AWAKE, c.keepAwake)) && `keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got ${JSON.stringify(c.keepAwake)}`],
 		["budget", budgetProblem(c.budget)],
 		["limits", limitsProblem(c.limits)],
 		["notify", c.notify !== null && (typeof c.notify !== "string" || !c.notify.trim()) && "notify must be a command or null"],
@@ -239,28 +293,30 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 		["source", sourceProblem(c.source)],
 		["mcpServers", mcpProblem(c.mcpServers)],
 		["tasks", tasksProblem(c.tasks)],
-	].filter(([k, why]) => why && (!userOnly || USER_KEYS.includes(k)));
+	];
+	const bad = checked.filter((e): e is [string, string] => Boolean(e[1]) && (!userOnly || USER_KEYS.includes(e[0])));
 	if (bad.length) {
-		const files = { user: [userFile], both: [projectFile, userFile] }, byFile = new Map(), named = new Set();
+		const files: Record<string, string[]> = { user: [userFile], both: [projectFile, userFile] }, byFile = new Map<string, string[]>(), named = new Set<string>();
 		for (const [k, why] of bad) {
-			const fs = files[from[k]] ?? [projectFile], f = fs.join(" merged over ");
+			const fs = files[from[k] ?? ""] ?? [projectFile], f = fs.join(" merged over ");
 			for (const x of fs) named.add(x);
 			byFile.set(f, [...(byFile.get(f) ?? []), why]);
 		}
 		throw configError([...byFile].map(([f, whys]) => `${f}: ${whys.join("; ")}`).join("; "), ...named);
 	}
 	if (typeof c.keepAwake === "boolean") c.keepAwake = c.keepAwake ? "system" : "off";
-	c.limits = { ...LIMITS, ...c.limits };
-	c.intake = { defaultPriority: 2, ...c.intake };
-	c.ask = { timeoutSeconds: 600, ...c.ask };
-	c.checks = { ...CHECKS, ...c.checks };
-	c.board = { ...BOARD, ...c.board };
-	if (c.source) c.source = { every: 300, ...c.source };
-	if (c.tasks) c.tasks = Object.fromEntries(Object.entries(c.tasks).map(([n, t]) => [n, { timeout: 600, ...t }]));
-	return { config: c, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) };
+	c.limits = { ...LIMITS, ...(isObject(c.limits) ? c.limits : {}) };
+	c.intake = { defaultPriority: 2, ...(isObject(c.intake) ? c.intake : {}) };
+	c.ask = { timeoutSeconds: 600, ...(isObject(c.ask) ? c.ask : {}) };
+	c.checks = { ...CHECKS, ...(isObject(c.checks) ? c.checks : {}) };
+	c.board = { ...BOARD, ...(isObject(c.board) ? c.board : {}) };
+	if (isObject(c.source)) c.source = { every: 300, ...c.source };
+	if (isObject(c.tasks)) c.tasks = Object.fromEntries(Object.entries(c.tasks).map(([n, t]) => [n, { timeout: 600, ...(isObject(t) ? t : {}) }]));
+	// Every key was validated above (or defaulted), so c has Config's shape; TS can't follow the validators' checks.
+	return { config: c as Config, sources: Object.fromEntries(Object.entries(from).map(([k, s]) => [k, s === "both" ? "project" : s])) as ConfigSources };
 }
 
-const selector = (v) => v == null || (typeof v === "string" && Boolean(v.trim()));
+const selector = (v: unknown) => v == null || (typeof v === "string" && Boolean(v.trim()));
 
 const ROLE_KEYS = ["default", "generator", "evaluator", "judge"];
 
@@ -269,34 +325,34 @@ const PRESET_KEYS = ["generatorPreset", "evaluatorPreset"];
 const JUDGE_TYPES = ["llm", "systemone"];
 
 // What the judge is: "llm" (any model, asked through omp -p) unless model.judgeType says "systemone" (a SystemOne model, only served through omp's auth gateway).
-export const judgeTypeOf = (model) => (model && typeof model === "object" && model.judgeType) || "llm";
+export const judgeTypeOf = (model: unknown): string => (isObject(model) && typeof model.judgeType === "string" && model.judgeType) || "llm";
 
-const unknownKeys = (name, v, keys) => {
+const unknownKeys = (name: string, v: Obj, keys: readonly string[]) => {
 	const extra = Object.keys(v).filter((k) => !keys.includes(k));
 	return extra.length ? `${name} has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only ${keys.slice(0, -1).join(", ")} and ${keys.at(-1)}` : null;
 };
 
-function modelProblem(m) {
+function modelProblem(m: unknown) {
 	if (selector(m)) return null;
 	if (!isObject(m)) return "model must be a non-blank omp model selector, null, or an object with only default, generator, evaluator and judge selectors, generatorPreset and evaluatorPreset omp preset names and a judgeType of llm or systemone";
-	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType", ...PRESET_KEYS]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || JUDGE_TYPES.includes(v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of llm or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp ${PRESET_KEYS.includes(k) ? "preset name" : "model selector"} or null`).join("; ") || null;
+	return unknownKeys("model", m, [...ROLE_KEYS, "judgeType", ...PRESET_KEYS]) || Object.entries(m).filter(([k, v]) => k === "judgeType" ? !(v == null || oneOf(JUDGE_TYPES, v)) : !selector(v)).map(([k, v]) => k === "judgeType" ? `model.judgeType ${JSON.stringify(v)} is not a judgeType of llm or systemone` : `model.${k} ${JSON.stringify(v)} must be a non-blank omp ${PRESET_KEYS.includes(k) ? "preset name" : "model selector"} or null`).join("; ") || null;
 }
 
-function budgetProblem(b) {
+function budgetProblem(b: unknown) {
 	if (b === null) return null;
 	if (!isObject(b)) return `budget must be null or an object with only issue and run, each ${numWord(BOUNDS.budget)} of USD`;
 	return unknownKeys("budget", b, ["issue", "run"]) || Object.entries(b).filter(([, v]) => !(v === null || (Number.isFinite(v) && within(v, BOUNDS.budget)))).map(([k, v]) => `budget.${k} ${JSON.stringify(v)} must be ${numWord(BOUNDS.budget)} of USD or null`).join("; ") || null;
 }
 
-function limitsProblem(l) {
+function limitsProblem(l: unknown) {
 	if (l === undefined) return null;
 	if (!isObject(l)) return `limits must be an object with only noProgress, rounds and infra, each ${intWord(BOUNDS.limit)}`;
 	return unknownKeys("limits", l, Object.keys(LIMITS)) || Object.entries(l).filter(([, v]) => !(Number.isInteger(v) && within(v, BOUNDS.limit))).map(([k, v]) => `limits.${k} ${JSON.stringify(v)} must be ${intWord(BOUNDS.limit)}`).join("; ") || null;
 }
 
-function intakeProblem(i) {
+function intakeProblem(i: unknown) {
 	if (i === undefined) return null;
-	if (!i || typeof i !== "object" || Array.isArray(i)) return "intake must be an object with only defaultPriority";
+	if (!isObject(i)) return "intake must be an object with only defaultPriority";
 	const extra = Object.keys(i).filter((k) => k !== "defaultPriority");
 	if (extra.length) return `intake has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only defaultPriority`;
 	if (i.defaultPriority !== undefined && !(Number.isInteger(i.defaultPriority) && within(i.defaultPriority, BOUNDS.priority)))
@@ -304,7 +360,7 @@ function intakeProblem(i) {
 	return null;
 }
 
-function askProblem(a) {
+function askProblem(a: unknown) {
 	if (a === undefined) return null;
 	if (!isObject(a) || Object.keys(a).some((k) => k !== "timeoutSeconds")) return "ask must be an object with only timeoutSeconds";
 	if (a.timeoutSeconds !== undefined && !(Number.isInteger(a.timeoutSeconds) && within(a.timeoutSeconds, BOUNDS.askTimeout)))
@@ -312,7 +368,7 @@ function askProblem(a) {
 	return null;
 }
 
-function sourceProblem(s) {
+function sourceProblem(s: unknown) {
 	if (s == null) return null;
 	if (!isObject(s)) return "source must be null or an object with command and every";
 	const extra = Object.keys(s).filter((k) => k !== "command" && k !== "every");
@@ -328,7 +384,7 @@ function sourceProblem(s) {
 // mcp.allowedServers [] as no limit at all: every server it discovers.
 export const MCP_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 
-export function mcpProblem(v) {
+export function mcpProblem(v: unknown) {
 	if (v == null) return null;
 	if (!Array.isArray(v)) return `mcpServers must be a list of MCP server names, or null for every server omp discovers, got ${JSON.stringify(v)}`;
 	if (!v.length) return "mcpServers must name at least one MCP server: omp reads an empty list as every server (leave it out, or null, for that)";
@@ -346,7 +402,7 @@ export function mcpProblem(v) {
 // Why tasks (above) is refused, or null: every problem of every task, each naming its key.
 const TASK_NAME = /^[a-z0-9-]+$/, TASK_KEYS = ["every", "at", "command", "issue", "if", "timeout", "worktree"], ISSUE_KEYS = ["title", "body", "priority", "labels"];
 
-function issueProblem(at, v) {
+function issueProblem(at: string, v: unknown) {
 	if (!isObject(v)) return `${at}.issue must be an object with a title, and optionally body, priority and labels`;
 	const out = [], extra = Object.keys(v).filter((k) => !ISSUE_KEYS.includes(k));
 	if (extra.length) out.push(`${at}.issue has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only title, body, priority and labels`);
@@ -357,11 +413,11 @@ function issueProblem(at, v) {
 	return out.join("; ") || null;
 }
 
-function tasksProblem(t) {
+function tasksProblem(t: unknown) {
 	if (t == null) return null;
 	if (!isObject(t)) return "tasks must be an object of named tasks, each { every or at, command or issue }";
 	const out = [];
-	const command = (v) => typeof v === "string" && Boolean(v.trim());
+	const command = (v: unknown) => typeof v === "string" && Boolean(v.trim());
 	for (const [name, x] of Object.entries(t)) {
 		const at = `tasks.${name}`;
 		if (!TASK_NAME.test(name)) { out.push(`${at}: a task's name must be lowercase letters, digits and -`); continue; }
@@ -389,7 +445,7 @@ function tasksProblem(t) {
 // The board's default: a column per status, titled as the status, and Done for 3 days (see board above).
 export const BOARD = Object.freeze({ columns: Object.freeze(STATUSES.map((s) => Object.freeze({ title: s[0].toUpperCase() + s.slice(1), statuses: Object.freeze([s]) }))), doneDays: 3 });
 
-function boardProblem(b) {
+function boardProblem(b: unknown) {
 	if (b === undefined) return null;
 	if (!isObject(b)) return "board must be an object with only columns and doneDays";
 	const out = [], extra = Object.keys(b).filter((k) => k !== "columns" && k !== "doneDays");
@@ -406,7 +462,7 @@ function boardProblem(b) {
 				if (typeof c.title !== "string" || !c.title.trim()) out.push(`${at} needs a title (a non-blank string)`);
 				if (!Array.isArray(c.statuses) || !c.statuses.length) return out.push(`${at}${typeof c.title === "string" && c.title.trim() ? ` (${c.title})` : ""} needs statuses: a non-empty list of ${STATUSES.join(", ")}`);
 				for (const s of c.statuses) {
-					if (!STATUSES.includes(s)) out.push(`${at} has unknown status ${JSON.stringify(s)}: only ${STATUSES.join(", ")}`);
+					if (!oneOf(STATUSES, s)) out.push(`${at} has unknown status ${JSON.stringify(s)}: only ${STATUSES.join(", ")}`);
 					else if (seen.has(s)) out.push(`board.columns lists status ${s} more than once: a status belongs to one column`);
 					else seen.set(s, n);
 				}
@@ -417,18 +473,18 @@ function boardProblem(b) {
 }
 
 // route.roles as { generator, evaluator }, each "auto" (the judge picks) or the tier it is pinned to.
-export const routeRoles = (r) => { const v = r?.roles ?? "auto"; return typeof v === "string" ? { generator: v, evaluator: v } : { generator: "auto", evaluator: "auto", ...v }; };
+export const routeRoles = (r: unknown): { generator: string; evaluator: string } => { const v = (isObject(r) ? r.roles : undefined) ?? "auto"; return typeof v === "string" ? { generator: v, evaluator: v } : { generator: "auto", evaluator: "auto", ...(isObject(v) ? v : {}) }; };
 
 // model.judge with model.judgeType "systemone" is any omp selector for a SystemOne judge model (typesafe/jev-1.14.0, openrouter/typesafe/jev-1.14,
 // @judge, a comma list): it goes to omp's gateway as the request's model, and omp resolves it (makeGateway).
 export const TIERS = ["light", "standard", "heavy"];
 
-function routeProblem(r, judgeType) {
+function routeProblem(r: unknown, judgeType: string) {
 	if (r === null) return null;
-	if (typeof r !== "object" || Array.isArray(r)) return "route must be null or an object with tiers, roles and subagents";
+	if (!isObject(r)) return "route must be null or an object with tiers, roles and subagents";
 	const extra = Object.keys(r).filter((k) => !["tiers", "roles", "subagents"].includes(k));
 	if (extra.length) return `route has unknown key${extra.length === 1 ? "" : "s"} ${extra.join(", ")}: only tiers, roles and subagents`;
-	if (r.subagents !== undefined && !TIERS.includes(r.subagents)) return `route.subagents ${JSON.stringify(r.subagents)} must be ${TIERS.join(", ")}`;
+	if (r.subagents !== undefined && !oneOf(TIERS, r.subagents)) return `route.subagents ${JSON.stringify(r.subagents)} must be ${TIERS.join(", ")}`;
 	const choices = ["auto", ...TIERS];
 	const v = r.roles;
 	if (v !== undefined) {
@@ -438,12 +494,12 @@ function routeProblem(r, judgeType) {
 		else {
 			const unknown = Object.keys(v).filter((k) => k !== "generator" && k !== "evaluator");
 			if (unknown.length) return `route.roles has unknown key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}: only generator and evaluator`;
-			const bad = Object.entries(v).find(([, t]) => !choices.includes(t));
+			const bad = Object.entries(v).find(([, t]) => !oneOf(choices, t));
 			if (bad) return `route.roles.${bad[0]} ${JSON.stringify(bad[1])} ${why}`;
 		}
 	}
 	const t = r.tiers;
-	if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).length !== TIERS.length || !TIERS.every((k) => typeof t[k] === "string" && t[k].trim()))
+	if (!isObject(t) || Object.keys(t).length !== TIERS.length || !TIERS.every((k) => { const s = t[k]; return typeof s === "string" && s.trim(); }))
 		return "route.tiers must have exactly light, standard and heavy, each a non-blank omp model selector";
 	if (judgeType !== "systemone" && !Object.values(routeRoles(r)).every((t) => t !== "auto"))
 		return 'route.roles with a role on "auto" needs a SystemOne judge: set model.judgeType to "systemone" (and model.judge), or pin both roles to a tier';
