@@ -23,10 +23,15 @@
 -- (tern/ui/project/discuss.luau), each for this block's project:
 -- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send. Refused (the model's dojo.send says why, the UI keeps its
 --   draft) while another is on its way, for an issue the project doesn't list, a blank or overlong message (DISCUSS_MAX
---   bytes: it travels in a URL), or a pane that isn't one of the project's idle conversations (towerView's dojo).
---   Else handed to the window as roundhouse://discuss/<request> (tern/window/dojo.luau checks it again, live, and asks
---   that agent once), the model's dojo.send busy until the window's word comes back through the inbox (projectAction's
---   `discussed`) or DISCUSS_MS pass with none. Sent drops the issue's draft from keep, as a post does.
+--   bytes), or a pane that isn't one of the project's idle conversations (towerView's dojo). Else recorded as pending in
+--   kv PENDING under a new unguessable id (<mount>-<seq>-<nonce>) bound to this block's pane and mount, the project, the
+--   issue, the conversation (pane and folder) and the exact message, and handed to the window as roundhouse://discuss/<id>:
+--   the link carries the id alone, never the text. tern/window/dojo.luau acts only on an id recorded here, once, checks it
+--   again live and asks that agent. The model's dojo.send stays busy until the window's word comes back through the inbox
+--   (projectAction's `discussed`) or DISCUSS_MS pass with none (expired). The entry goes on the word, on expiry, on
+--   discuss-cancel and on unmount, so the window refuses the id after any of those; a host load drops every entry a
+--   previous host left. Sent drops the issue's draft from keep, as a post does.
+-- - discuss-cancel "<dir>\n<id>\n<seq>": the dialog closed while that Send waits for the window: its entry goes.
 -- - copy-ref "<dir>\n<id>": the issue's qualified reference to the clipboard; dojo "<dir>": the project's Dojo
 --   (roundhouse://dojo/<dir>). Neither sends anything to an agent.
 local Base = require("./base")
@@ -36,10 +41,22 @@ local projectBlocks = Base.projectBlocks
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
 local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true }
-local DISCUSS = { discuss = true, ["copy-ref"] = true, dojo = true }
+local DISCUSS = { discuss = true, ["discuss-cancel"] = true, ["copy-ref"] = true, dojo = true }
 local DISCUSS_MAX = 8000
 local DISCUSS_MS = 15000 * Base.SCALE
+local PENDING = "discuss" -- kv, written here only: the Sends on their way, { [id]: { block, mount, dir, issue, pane, cwd, text } }
 local seq = 0
+
+-- Records (entry) or drops (nil) Send id in kv PENDING; false when kv can't be read or written.
+local function pending(id: string, entry: any): boolean
+	return (pcall(function()
+		local all = tern.kv.get(PENDING)
+		all = if type(all) == "table" then all else {}
+		all[id] = entry
+		tern.kv.set(PENDING, if next(all) then all else nil)
+	end))
+end
+pcall(tern.kv.set, PENDING, nil) -- a previous host's Sends: none is on its way any more
 
 local function projectIn(shell: any, dir: any): any
 	for _, p in (if shell and type(dir) == "string" then shell.projects else {}) do
@@ -133,12 +150,17 @@ local function discuss(state: any, rest: string, cx: BlockCx)
 	elseif agent.state ~= "idle" then
 		fail("Nothing sent: that conversation is busy")
 	else
-		local sid = `{state.mount}-{s}`
+		local sid = string.format("%s-%d-%08x", state.mount, s :: number, math.random(0, 0x7fffffff))
+		if not pending(sid, { block = cx.pane, mount = state.mount, dir = state.dir, issue = id, pane = pane, cwd = agent.cwd, text = text }) then
+			fail("Nothing sent: Roundhouse couldn't record that Send. Try again")
+			return
+		end
 		state.discuss = { seq = s, issue = id, pane = pane, cwd = agent.cwd, state = "busy", id = sid }
-		cx:open(`roundhouse://discuss/{Base.esc(tern.json.encode({ id = sid, block = cx.pane, dir = state.dir, pane = pane, cwd = agent.cwd, text = text }))}`)
+		cx:open(`roundhouse://discuss/{sid}`)
 		tern.timer(DISCUSS_MS, function()
 			local d = state.discuss
 			if d and d.id == sid and d.state == "busy" then
+				pending(sid, nil)
 				d.state, d.error = "failed", "No word from Tern's window on that Send: look in the conversation before you send it again"
 				if projectBlocks[cx] then
 					cx:render()
@@ -149,13 +171,14 @@ local function discuss(state: any, rest: string, cx: BlockCx)
 end
 
 -- The window's word on a Send (tern/window/dojo.luau, through dashboard.luau's inbox): `discussed` { id, ok, error }.
--- Only the Send on its way, by its id, takes it.
+-- Only the Send on its way, by its id, takes it; one cancelled meanwhile still takes a word that it was sent.
 Dashboard.projectAction = function(state: any, act: string, value: string, cx: BlockCx)
 	local ok, r = pcall(tern.json.decode, value)
 	local d = state.discuss
-	if act ~= "discussed" or not (ok and type(r) == "table" and d and d.id == r.id and d.state == "busy") then
+	if act ~= "discussed" or not (ok and type(r) == "table" and d and d.id == r.id and (d.state == "busy" or (d.cancelled and r.ok == true))) then
 		return
 	end
+	pending(d.id, nil)
 	if r.ok == true then
 		d.state = "sent"
 		local kept = state.keep and state.keep.discuss
@@ -263,6 +286,14 @@ tern.block.define("project", {
 			end
 		elseif name == "discuss" then
 			discuss(state, rest, cx)
+		elseif name == "discuss-cancel" then
+			local id, n = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)$")
+			local d = state.discuss
+			if d and d.state == "busy" and d.issue == id and d.seq == tonumber(n) then
+				pending(d.id, nil)
+				d.state, d.cancelled = "failed", true
+				d.error = "Cancelled: withdrawn, unless Tern's window had already sent it (it says so if it did)"
+			end
 		elseif name == "copy-ref" or name == "dojo" then
 			local d, id = string.match(rest, "^([^\n]*)\n?(.*)$")
 			local r, view = rowIn(state, id)
@@ -292,7 +323,10 @@ tern.block.define("project", {
 			end
 		end
 	end,
-	unmount = function(_state, cx)
+	unmount = function(state, cx)
+		if state.discuss and state.discuss.state == "busy" then
+			pending(state.discuss.id, nil)
+		end
 		projectBlocks[cx] = nil
 	end,
 })

@@ -63,7 +63,7 @@
 --
 -- Window-only effects go through routes tern/window/main.luau and dojo.luau claim: roundhouse://focus/<pane> shows a Tern
 -- tab, roundhouse://browse/<url> opens kata's web UI in a browser block beside the block, roundhouse://dojo/<dir> opens a
--- project's Dojo and roundhouse://discuss/<request> sends a Project block's Discuss (project.luau). A loop's alerts toast once, as error
+-- project's Dojo and roundhouse://discuss/<id> sends a Project block's Discuss (project.luau). A loop's alerts toast once, as error
 -- toasts naming the project, like the other notices (towerView's toast: notices new at once share one, at the most severe
 -- one's level), but for a live approval Tern lists as waiting: Tern announces it.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its navigation. Its first

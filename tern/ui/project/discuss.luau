@@ -9,9 +9,10 @@
 -- thread) and your question. Send is pressable only with a question, a chosen conversation still listed and idle, and
 -- nothing on its way; one Send at a time, whatever the clicks. Sent closes the dialog and drops the draft; a refusal or
 -- failure keeps both, the reason under them. Copy reference copies the qualified reference, with or without a
--- conversation. Opening, choosing and Cancel (or Escape) send nothing. Drafts are this pane's, by project and issue,
--- kept across a reload (Discuss.saved). It sends data the host half checks (tern/host/project.luau):
--- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send;
+-- conversation. Opening, choosing and Cancel (or Escape) send nothing; one while a Send waits for Tern's window withdraws
+-- it. Drafts are this pane's, by project and issue, kept across a reload (Discuss.saved). It sends data the host half
+-- checks (tern/host/project.luau):
+-- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send; discuss-cancel "<dir>\n<id>\n<seq>": withdraw that Send;
 -- - copy-ref "<dir>\n<id>": Copy reference; dojo "<dir>": Open Dojo.
 local kit = tern.kit
 
@@ -111,6 +112,10 @@ function Discuss.dialog(box: any, c: any)
 	local send = if type(dojo.send) == "table" and dojo.send.issue == o.id then dojo.send else nil
 	local busy = sending[k] ~= nil
 	local function close(ui: PaneUI)
+		local w = sending[k]
+		if w then -- a Send still waiting for the window: withdraw it
+			c.send(ui, o.back, "discuss-cancel", `{o.dir}\n{o.id}\n{w.seq}`)
+		end
 		open = nil
 		c.render(ui)
 		ui.focus(o.back)

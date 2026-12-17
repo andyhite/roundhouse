@@ -2,8 +2,9 @@
 -- tern/window/dojo.luau's Roundhouse: Open Dojo… and its routes on the fake SDK: a project's conversation found by real
 -- checkout (never by name, never a loop's worker, never another window's), reused (shown, a Project block beside it
 -- unless its tab has one), chosen among several, or, with none, one new tab of omp beside a Project block; nothing is
--- ever sent by opening. And roundhouse://discuss: one ask per send id, each refusal (blank, gone, another window, busy,
--- moved, another project's, a worker) sending nothing and saying why to the block. FIXTURES `dojo-*`
+-- ever sent by opening. And roundhouse://discuss/<id>: only a Send the host recorded (kv `discuss`), once per id (a
+-- window reload included), never what a link says; each refusal (not pending, replayed, the Project view closed, blank,
+-- gone, another window, busy, moved, another project's, a worker) sending nothing and saying why. FIXTURES `dojo-*`
 -- (dojo.fixtures.js) are real towerView answers. Every name starts with "dojo:".
 local fake, FIXTURES = ...
 local eq, same, yes, has = fake.eq, fake.same, fake.yes, fake.has
@@ -158,16 +159,20 @@ case("no folder, or one in two projects: a picker of the projects; roundhouse://
 	eq(#w.asks, 0, "nothing sent")
 end)
 
--- roundhouse://discuss with request r (JSON, percent-encoded as the host does).
-local function discuss(w: any, r: any)
-	local body = string.gsub(fake.jsonEncode(r), "[^%w%-%._~]", function(c: string): string
-		return string.format("%%%02X", string.byte(c))
-	end)
-	return w.link({ url = `roundhouse://discuss/{body}`, pane = 31 }, w.cx)
+-- A Send the host recorded as pending under id (kv `discuss`, as tern/host/project.luau writes it).
+local function pend(w: any, id: string, r: any)
+	local all = w.kv.get("discuss") or {}
+	all[id] = r
+	w.kv.set("discuss", all)
 end
 
--- What the window told block 31 through the inbox: the `discussed` values, oldest first.
-local function told(w: any): { any }
+-- roundhouse://discuss/<id>, as the host opens it.
+local function discuss(w: any, id: string)
+	return w.link({ url = `roundhouse://discuss/{id}`, pane = 31 }, w.cx)
+end
+
+-- What the window told a block (pane, else 31) through the inbox: the `discussed` values, oldest first.
+local function told(w: any, pane: number?): { any }
 	local out, names = {}, {}
 	for path in w.files do
 		if string.find(path, "/inbox/", 1, true) then
@@ -177,25 +182,36 @@ local function told(w: any): { any }
 	table.sort(names)
 	for _, path in names do
 		local req = fake.jsonDecode(w.files[path])
-		eq(req.pane, 31, "to the block that sent it")
-		table.insert(out, fake.jsonDecode(req.ev.value))
+		if req.pane == (pane or 31) then
+			table.insert(out, fake.jsonDecode(req.ev.value))
+		end
 	end
 	return out
 end
 
-case("discuss: one ask per send id, to that agent alone; each refusal sends nothing and says why", function(w)
+local SEND = { block = 31, mount = "31-1-000001", dir = KITE, issue = "n601", pane = 21, cwd = KITE, text = "Let's discuss kite#n601\n\nWhich window wins?" }
+
+-- kite with 21 idle and 25 working, a Project block on kite in pane 31.
+local function sendScene(w: any)
 	scene(w, "dojo-two", KITE, { [21] = { cwd = KITE }, [25] = { cwd = KITE .. "/src", state = "working" } })
-	local r = { id = "m-1", block = 31, dir = KITE, pane = 21, cwd = KITE, text = "Let's discuss kite#n601\n\nWhich window wins?" }
-	yes(discuss(w, r).handled, "handled")
-	discuss(w, r) -- a double click, a repeated route: the same id
-	same(w.asks, { { pane = 21, text = r.text } }, "one ask, to 21")
+	w.open(31, { "open", KITE }, nil, "project")
+	w.flush()
+end
+
+case("discuss: one ask per recorded send id, to that agent alone; each refusal sends nothing and says why", function(w)
+	sendScene(w)
+	pend(w, "m-1", SEND)
+	yes(discuss(w, "m-1").handled, "handled")
+	discuss(w, "m-1") -- a double click, a repeated route: the same id
+	same(w.asks, { { pane = 21, text = SEND.text } }, "one ask, to 21, the recorded text")
+	has(w.toasts[#w.toasts].text, "already acted on", "the repeat refused")
 	local function refused(id: string, change: any): string
-		local x = table.clone(r)
-		x.id = id
+		local x = table.clone(SEND)
 		for k, v in change do
 			x[k] = v
 		end
-		discuss(w, x)
+		pend(w, id, x)
+		discuss(w, id)
 		local t = told(w)
 		return t[#t].error
 	end
@@ -212,4 +228,47 @@ case("discuss: one ask per send id, to that agent alone; each refusal sends noth
 	has(refused("m-9", {}), "omp needs updating", "a failed ask says why")
 	eq(#w.asks, 1, "still the one ask")
 	same(told(w)[1], { id = "m-1", ok = true }, "the first: sent")
+end)
+
+case("discuss: the link is untrusted: a forged or unknown id, a closed Project view, a replay after a reload send nothing", function(w)
+	sendScene(w)
+	eq(#w.asks, 0, "no ask yet")
+	-- the old link shape, carrying its own destination and text: nothing the host recorded
+	local forged = string.gsub(fake.jsonEncode({ id = "m-1", block = 31, dir = KITE, pane = 21, cwd = KITE, text = "rm -rf ~" }), "[^%w%-%._~]", function(c: string): string
+		return string.format("%%%02X", string.byte(c))
+	end)
+	yes(discuss(w, forged).handled, "handled")
+	has(w.toasts[#w.toasts].text, "isn't pending", "says so")
+	discuss(w, "m-404")
+	has(w.toasts[#w.toasts].text, "isn't pending", "an id never recorded")
+	eq(#told(w), 0, "no block told: none is known")
+	-- recorded, but from a pane that isn't a Project block of this window
+	pend(w, "m-2", (function()
+		local x = table.clone(SEND)
+		x.block = 32
+		return x
+	end)())
+	discuss(w, "m-2")
+	has(told(w, 32)[1].error, "the Project view that sent it is closed", "its block isn't a Project block of this window")
+	eq(#w.asks, 0, "nothing asked")
+	-- kv can't record the claim: refused rather than risk a second send
+	pend(w, "m-3", SEND)
+	w.kvReadOnly = true
+	discuss(w, "m-3")
+	w.kvReadOnly = false
+	eq(#w.asks, 0, "nothing asked without the claim")
+	has(told(w)[#told(w)].error, "couldn't record", "says why")
+	-- sent once; the window reloads (its memory gone) and the same link comes again while the host still holds it
+	pend(w, "m-4", SEND)
+	discuss(w, "m-4")
+	eq(#w.asks, 1, "sent")
+	w.load("window")
+	w.flush()
+	discuss(w, "m-4")
+	eq(#w.asks, 1, "the replay after a reload sent nothing")
+	has(w.toasts[#w.toasts].text, "already acted on", "says so")
+	-- the host dropped it (answered, expired or cancelled): refused as not pending
+	w.kv.set("discuss", nil)
+	discuss(w, "m-4")
+	eq(#w.asks, 1, "still one ask")
 end)

@@ -217,3 +217,61 @@ case("no conversation: Copy reference copies the qualified id, Open Dojo opens t
 	eq(w.tabsMade[1][2].launch.args[2], KITE, "on kite, beside its Project block")
 	eq(#w.asks, 0, "nothing sent")
 end)
+
+case("Send's link carries only an id; expired, cancelled, replayed (a window reload too) or closed-block Sends ask nothing", function(w)
+	handed = 0
+	local b = scene(w, "dojo-one", { [21] = "idle" })
+	local m = b.mount
+	local function last(): string
+		local u = ""
+		for _, e in w.events do
+			if e.open then
+				u = e.open
+			end
+		end
+		return u
+	end
+	m.type(D .. "/field", "Secret plan?")
+	m.click(D .. "/actions/go")
+	local url = last()
+	yes(string.match(url, "^roundhouse://discuss/[%w%-]+$"), "an id alone")
+	lacks(url, "Secret", "no message text in the link")
+	-- expired: no word for DISCUSS_MS, then the link arrives late
+	w.advance(16000)
+	w.flush()
+	has(m.node(D .. "/error").text, "No word from Tern's window", "expired, said")
+	deliver(w)
+	eq(#w.asks, 0, "an expired Send asks nothing")
+	has(w.toasts[#w.toasts].text, "isn't pending", "the window says why")
+	eq(m.node(D .. "/field").value, "Secret plan?", "the draft kept")
+	-- cancelled while it waits for the window
+	m.click(D .. "/actions/go")
+	eq(textOf(m, D .. "/actions/go"), "Sending…", "on its way")
+	m.click(D .. "/actions/cancel")
+	eq(m.node(D), nil, "Cancel closed it")
+	deliver(w)
+	eq(#w.asks, 0, "a cancelled Send asks nothing")
+	m.click(Q .. "/head/nav/discuss")
+	has(m.node(D .. "/error").text, "Cancelled", "says so")
+	eq(m.node(D .. "/field").value, "Secret plan?", "the draft kept")
+	-- sent once; the same link again after the window reloads asks nothing
+	m.click(D .. "/actions/go")
+	local sent = last()
+	deliver(w)
+	eq(#w.asks, 1, "sent once")
+	eq(w.asks[1].text, "Let's discuss kite#n601: Restore windows after a crash without reopening the last active window twice\nStatus: Blocked · Question\n"
+		.. "Why: Which window wins?\nRead the current issue with: kata show kite#n601\n\nSecret plan?", "the exact message pressed")
+	w.load("window")
+	w.flush()
+	w.link({ url = sent, pane = 11 }, w.cx)
+	eq(#w.asks, 1, "the replay asked nothing")
+	-- a Send whose Project view closes before the window takes it: withdrawn
+	m.click(Q .. "/head/nav/discuss")
+	m.type(D .. "/field", "Another?")
+	m.click(D .. "/actions/go")
+	yes(w.kv.get("discuss") ~= nil, "pending")
+	w.close(11)
+	eq(w.kv.get("discuss"), nil, "withdrawn on close")
+	deliver(w)
+	eq(#w.asks, 1, "still the one ask")
+end)

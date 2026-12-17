@@ -32,7 +32,7 @@
 --     automation is window-only).
 --   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (tern/host/lens.luau); opens the block
 --     on the Issues tab of the project <dir> is in, issue <id> selected, as Find… does.
---   - roundhouse://dojo/<dir> and roundhouse://discuss/<request>: a Project block's Open Dojo and Discuss Send (dojo.luau).
+--   - roundhouse://dojo/<dir> and roundhouse://discuss/<id>: a Project block's Open Dojo and Discuss Send (dojo.luau).
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project, Set up and Settings are the block's own pages: no route here.
