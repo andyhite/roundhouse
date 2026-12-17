@@ -337,8 +337,8 @@ local function litOf(g: any): { [number]: boolean }?
 end
 
 -- A card's fill, ink and look: closed (the muted fill), attention (the warning fill), busy (the accent), plain. An External
--- card is always drawn on the plain surface (its dashed outline is its look), so it takes the plain surface's ink: it keeps
--- its status text, but not the white ink only the solid fills carry.
+-- card takes the same fill as any card (the approved study fills active and waiting External cards); its dashed outline is
+-- what marks it External.
 local function look(c: any, g: any, roll: any): any
 	local r = c.row
 	if not r then
@@ -348,8 +348,6 @@ local function look(c: any, g: any, roll: any): any
 	local parent = g.P.parent[c.at]
 	if r.closed then
 		return { fill = "--l2", ink = "--t2", sub = "--t3", kind = "closed" }
-	elseif c.ext then
-		return { fill = "--bg-3", ink = "--t1", sub = "--t2", kind = "plain" }
 	elseif (parent and x and #x.busy > 0) or (not parent and r.activity and not r.activity.waiting and not r.attention and g.P.state[c.at] and g.P.state[c.at].tone == "accent") then
 		return { fill = "--accent-fill", ink = "#ffffff", sub = "#ffffff", kind = "busy" }
 	elseif r.attention or (parent and x and x.needs > 0) then
@@ -375,8 +373,8 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 		table.insert(items, { "rect", x - 4, y - 4, CW + 8, CH + 8, stroke = "--accent", width = 2, radius = 12 })
 	end
 	if c.ext then
-		table.insert(items, { "rect", x, y, CW, CH, fill = if L.kind == "closed" then "--l2" else "--bg-3", radius = 8, hit = `c\t{c.key}` })
-		stroke(items, roundRect(x + 0.5, y + 0.5, CW - 1, CH - 1, 8), 1.2, "--t4", 4, 3)
+		table.insert(items, { "rect", x, y, CW, CH, fill = L.fill, radius = 8, hit = `c\t{c.key}` })
+		stroke(items, roundRect(x + 0.5, y + 0.5, CW - 1, CH - 1, 8), 1.2, if solid then "#ffffffb3" else "--t4", 4, 3)
 	elseif L.kind == "plain" and not dim then
 		table.insert(items, { "rect", x, y, CW, CH, fill = L.fill, stroke = "--l3", width = 1, radius = 8, hit = `c\t{c.key}` })
 	else
@@ -386,8 +384,8 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	local ty = y + 21
 	if c.ext then
 		local where = if c.up then c.up.title elseif r then g.project else (string.match(c.key, "^([^#]+)#") or "")
-		icon(items, "external", left, ty - 10, 12, "--t3")
-		table.insert(items, { "text", left + 16, ty, cut(`External · {where}`, 11, false, w - 16), size = 11, ink = "--t3" })
+		icon(items, "external", left, ty - 10, 12, if solid then L.sub else "--t3")
+		table.insert(items, { "text", left + 16, ty, cut(`External · {where}`, 11, false, w - 16), size = 11, ink = if solid then L.sub else "--t3" })
 		ty += 19
 	end
 	local parent = c.at and g.P.parent[c.at]

@@ -1595,6 +1595,11 @@
 .rhg-item[data-ext] {
 	border: 1px dashed var(--t4, rgba(128, 128, 128, 0.5));
 }
+/* on the accent or warning fill the dashed outline takes the fill's white ink */
+.rhg-item[data-ext][data-look="busy"],
+.rhg-item[data-ext][data-look="needs"] {
+	border-color: rgba(255, 255, 255, 0.7);
+}
 .rhg-item[data-dim] {
 	border-color: transparent;
 	background: var(--fill-1, transparent);

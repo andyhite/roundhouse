@@ -237,12 +237,6 @@ case("a click inspects in place; a double-click opens a parent's level, Inspect 
 	same(ids(cards(m)), { "disp", "lay", "n601", "ratio", "recov", "save", "sign" }, "its immediate children and the External sign")
 	has(texts(m), "External · Release preparation", "sign names its parent")
 	has(texts(m), "Go to Release preparation", "and offers to go there")
-	-- an External card is drawn on the plain surface, so its ink is the plain surface's even though its issue is busy
-	for _, it in drawing(m) do
-		if it.kind == "text" and it.text == "Release preparation" then
-			eq(it.ink, "--t1", "the External card's title keeps the plain surface's ink, not the fills' white")
-		end
-	end
 	eq(cards(m).n601.fill, "--warn-fill", "the question: the warning fill")
 	eq(cards(m).save.fill, "--l2", "a done prerequisite: muted")
 	eq(cards(m).lay.fill, "--accent-fill", "Session layout: work under it")
@@ -295,6 +289,17 @@ case("Go to shows an External card where it lives, selected and inspected; Go to
 	same(crumbs(m), { "ballast", "Release preparation*" }, "sign's own level")
 	eq(m.model.issues.detail.issue, "sign", "sign inspected")
 	same(ids(cards(m)), { "impl", "kn1", "notes", "recov", "sign" }, "rel's children with its own outside ends")
+	-- an External card is filled as any card: kn1 waits on you, so the warning fill with white ink and a white dashed outline
+	eq(cards(m).kn1.fill, "--warn-fill", "the External kn1: the warning fill")
+	local outline, title = nil, nil
+	for _, it in drawing(m) do
+		if it.kind == "text" and string.find(it.text, "Pick the focus", 1, true) == 1 then
+			title = it.ink
+		end
+		outline = outline or (it.kind ~= "rect" and it.kind ~= "text" and it.stroke == "#ffffffb3")
+	end
+	eq(title, "#ffffff", "its title in the fill's white ink")
+	yes(outline, "its dashed outline in white")
 	same(runs(w), { "/r/ballast: issue sign --json" }, "only a read")
 end)
 
