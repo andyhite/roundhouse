@@ -165,7 +165,7 @@ async function status(exec, json, env, alive) {
 		hash: live(owner?.hash),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), held: live(board?.held), waits: live(board?.waits), queue: live(board?.queue), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
-		// issues whose submitted pull request (publish "pr") the loop follows: [{ id, title, pr: { number, url }, state, approvers, since }]
+		// issues whose submitted pull request (publish "merge-request") the loop follows: [{ id, title, pr: { number, url }, state, wait ("approval", "merge" or null), approvers, since }]
 		merging: live(board?.merging),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
 		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)

@@ -146,25 +146,32 @@ concurrent("doctor never shows a password or token from the push remote, in URL 
 	}
 });
 
-concurrent('doctor reports a publish "pr" project\'s GitHub setup, each problem with what to change', async () => {
+concurrent('doctor reports a publish "merge-request" project\'s GitHub setup, each problem with what to change; auto-merge only matters with autoMerge true', async () => {
 	const { w, r } = healthy();
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "pr" }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "merge-request", autoMerge: true }));
 	const pr = async () => (await doctor(w)).report.findings.filter((f) => f.area === "publish" && !/^main pushes to|^push access/.test(f.text)).map(({ status, text, next }) => ({ status, text, next }));
-	expect(await pr()).toEqual([{ status: "fail", text: 'gh isn\'t on PATH: publish "pr" opens pull requests with the GitHub CLI.', next: 'Install it (brew install gh), or set "publish": "local".' }]);
+	expect(await pr()).toEqual([{ status: "fail", text: 'gh isn\'t on PATH: publish "merge-request" opens pull requests with the GitHub CLI.', next: 'Install it (brew install gh), or set "publish": "merge".' }]);
 	const gh = w.github({ signedIn: false });
 	expect(await pr()).toEqual([{ status: "fail", text: "gh isn't signed in to GitHub: roundhouse merge can't open pull requests.", next: "Run gh auth login." }]);
 	Object.assign(gh, { signedIn: true, mergeCommitAllowed: false, autoMergeAllowed: false, rules: [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }], protection: { required_approving_review_count: 2 } });
 	const settings = "Settings → General → Pull Requests of o/r";
 	expect(await pr()).toEqual([
-		{ status: "fail", text: 'o/r doesn\'t allow merge commits, the only method publish "pr" uses (rebase and squash give main new SHAs): auto-merge can\'t be turned on.', next: `Turn on "Allow merge commits" in ${settings}.` },
-		{ status: "fail", text: "o/r has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass.", next: `Turn on "Allow auto-merge" in ${settings}.` },
-		{ status: "ok", text: "main requires 2 approving reviews: each pull request waits for a person to approve it before auto-merge merges it (roundhouse never approves).", next: null },
+		{ status: "fail", text: 'o/r doesn\'t allow merge commits, the only method publish "merge-request" uses (rebase and squash give main new SHAs): pull requests can\'t land as verified.', next: `Turn on "Allow merge commits" in ${settings}.` },
+		{ status: "fail", text: 'o/r has auto-merge disabled: roundhouse merge can\'t leave a pull request to merge once its checks pass ("autoMerge": true).', next: `Turn on "Allow auto-merge" in ${settings}, or set "autoMerge": false (a person merges each request).` },
+		{ status: "ok", text: "main requires 2 approving reviews: each pull request waits for a person to approve it before it can merge (roundhouse never approves).", next: null },
 	]);
 	Object.assign(gh, { mergeCommitAllowed: true, autoMergeAllowed: true, rules: [], protection: null });
 	expect(await pr()).toEqual([
 		{ status: "ok", text: "o/r allows merge commits, the method roundhouse merge's pull requests use.", next: null },
 		{ status: "ok", text: "o/r allows auto-merge.", next: null },
 		{ status: "ok", text: "main requires no approving review: auto-merge merges a pull request once its required checks pass.", next: null },
+	]);
+	// autoMerge false (the default): the repo's auto-merge setting isn't asked about
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "merge-request" }));
+	gh.autoMergeAllowed = false;
+	expect(await pr()).toEqual([
+		{ status: "ok", text: "o/r allows merge commits, the method roundhouse merge's pull requests use.", next: null },
+		{ status: "ok", text: "main requires no approving review: a pull request waits only for a person to merge it.", next: null },
 	]);
 	gh.protection = "forbidden";
 	expect((await pr()).filter((f) => f.status === "unknown")).toEqual([{ status: "unknown", text: "couldn't read main's branch protection on o/r: whether pull requests wait for a person's approval isn't known.", next: null }]);
@@ -186,9 +193,9 @@ concurrent("doctor says whether kata has a Docbank, by asking to link a path tha
 	expect(found((await doctor(w)).report)[0]).toMatchObject({ status: "unknown", text: expect.stringContaining("can't be told: {\"error\"") });
 });
 
-concurrent('doctor reports the CI status of main for a publish "pr" project: no status at all is unknown, not a failure', async () => {
+concurrent('doctor reports the CI status of main for a publish "merge-request" project: no status at all is unknown, not a failure', async () => {
 	const { w, r } = healthy();
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "pr" }));
+	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: CHECK, publish: "merge-request" }));
 	const gh = w.github();
 	const ci = async () => (await doctor(w)).report.findings.filter((f) => f.area === "main CI").map(({ status, text, next }) => ({ status, text, next }));
 	const { oid } = gh.ci, at = oid.slice(0, 12);

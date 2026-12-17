@@ -43,7 +43,8 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		conflicts: new Set(), // commits a rebase can't replay cleanly
 		live: new Set(), // the pids of the merges still running (alive)
 		onCheck: (c) => c.exit(0),
-		kata: () => { throw new Error("this world has no kata"); },
+		// No issue owns any branch: merge publishes by the project's defaults (src/publish/plan.js).
+		kata: (args) => { if (args.join(" ") === "list --limit 0 --json") return answer(0, "[]"); throw new Error("this world has no kata"); },
 		gh: () => { throw new Error("this world has no gh"); },
 	};
 	let n = 0, pids = 7_000_000;
@@ -222,9 +223,10 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	};
 
 	// GitHub, as gh sees it: g.prs ({ number, url, head (branch), base, title, body, state, auto: the merge method
-	// auto-merge is on with }), g.calls (each gh argv) and g.envs (its env). autoMergeAllowed false refuses gh pr merge
-	// --auto as GitHub does; fail: a gh subcommand ("pr list", "pr create", "pr merge") that fails with that message. A
-	// pull request's head commit is what the branch's last push left on the remote (the world's first).
+	// auto-merge is on with, cross: from a fork's branch of that name }), g.calls (each gh argv) and g.envs (its env).
+	// autoMergeAllowed false refuses gh pr merge --auto as GitHub does; fail: a gh subcommand ("pr list", "pr create",
+	// "pr merge") that fails with that message. A pull request's head commit is what the branch's last push left on the
+	// remote (the world's first).
 	w.github = ({ autoMergeAllowed = true, fail = {} } = {}) => {
 		const g = { prs: [], calls: [], envs: [], autoMergeAllowed, fail };
 		const pushed = (branch) => [...w.remotes.values()][0]?.branches.get(branch) ?? null;
@@ -233,7 +235,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			g.envs.push(e);
 			const sub = a.slice(0, 2).join(" "), opt = (k) => a[a.indexOf(k) + 1];
 			if (g.fail[sub]) return answer(1, "", g.fail[sub]);
-			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && p.head === opt("--head")).map(({ number, url }) => ({ number, url }))));
+			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && p.head === opt("--head") && p.base === opt("--base")).map(({ number, url, head, base, cross }) => ({ number, url, headRefName: head, baseRefName: base, isCrossRepository: Boolean(cross) }))));
 			if (sub === "pr create") {
 				const number = 100 + g.prs.length, url = `https://github.com/o/r/pull/${number}`;
 				g.prs.push({ number, url, head: opt("--head"), base: opt("--base"), title: opt("--title"), body: opt("--body"), state: "OPEN", auto: null });

@@ -48,7 +48,8 @@ describe("roundhouse config", () => {
 		expect(keys["model.default"]).toMatchObject({ userValue: "user/model", value: "user/model", source: "user" });
 		expect(keys["checks.concurrent"]).toMatchObject({ user: true, projectValue: 2, value: 2, source: "project" });
 		expect(keys["checks.timeout"]).toMatchObject({ value: 1200, source: "default" });
-		expect(keys.publish).toMatchObject({ type: "enum", enum: ["local", "pr"], default: "local", source: "default" });
+		expect(keys.publish).toMatchObject({ type: "enum", enum: ["merge", "merge-request"], default: "merge", source: "default" });
+		expect(keys.autoMerge).toMatchObject({ type: "boolean", default: false, value: false, source: "default" });
 		expect(keys.check).toMatchObject({ projectValue: "exit 0", source: "project" });
 		expect(typeof keys.check.doc).toBe("string");
 		expect(keys["limits.rounds"].label).toBe("Review rounds");
@@ -97,8 +98,9 @@ describe("roundhouse config", () => {
 			[["--user", "limits.rounds", "-1"], `${userFile(fx)}: limits.rounds -1 must be a positive integer`],
 			[["--project", "budjet", "{\"issue\": 5}"], "budjet is not a setting"],
 			[["--project", "budget.issue", "0"], "budget.issue 0 must be a positive number of USD or null"],
-			...["check", "precheck", "shared", "lock", "publish", "publishMethod"].map((k) => [["--user", k, k === "shared" ? "[]" : "\"x\""], `${userFile(fx)}: ${k} is project-only`]),
-			[["--project", "publishMethod", "\"squash\""], 'publishMethod must be "merge", got "squash"'],
+			...["check", "precheck", "shared", "lock", "publish", "autoMerge"].map((k) => [["--user", k, k === "shared" ? "[]" : k === "autoMerge" ? "true" : "\"x\""], `${userFile(fx)}: ${k} is project-only`]),
+			[["--project", "publish", "\"pr\""], 'publish "pr" is no longer a value: use "merge-request"'],
+			[["--project", "publishMethod", "\"merge\""], "publishMethod is no longer a setting"],
 		];
 		for (const [args, message] of cases) {
 			const r = await cli(fx, ["config", "set", ...args]);
@@ -193,7 +195,7 @@ describe("roundhouse config", () => {
 		expect(v.pages.map((p) => p.label)).toEqual(["Global", "Mine", "plain"]);
 		const rows = Object.fromEntries(v.sections.flatMap((s) => s.rows.map((row) => [row.id, { ...row, page: s.page, section: s.title }])));
 		// Global: only the user config's keys
-		expect(["check", "precheck", "shared", "lock", "publish", "publishMethod"].filter((k) => rows[`${k}@global`])).toEqual([]);
+		expect(["check", "precheck", "shared", "lock", "publish", "autoMerge"].filter((k) => rows[`${k}@global`])).toEqual([]);
 		expect(rows["limits.rounds@global"]).toMatchObject({ page: "global", section: "Budget and limits", changed: true, defaultLabel: "Default: 3", control: { k: "number", value: 5, min: 1 } });
 		// a project: every key, its effective value, changed where its file sets it, the inherited value as defaultLabel
 		const at = (k) => rows[`${k}@${fx.repo}`];
@@ -204,7 +206,8 @@ describe("roundhouse config", () => {
 		expect(at("push")).toMatchObject({ changed: true, defaultLabel: "Default: true", control: { k: "switch", on: false } });
 		expect(at("limits.rounds")).toMatchObject({ changed: false, defaultLabel: "Global: 5", control: { k: "number", value: 5 } });
 		expect(at("limits.infra")).toMatchObject({ changed: true, control: { value: 4 } });
-		expect(at("publish").control).toEqual({ k: "choice", value: "local", options: [{ value: "local", label: "Local fast-forward" }, { value: "pr", label: "Pull request" }] });
+		expect(at("publish").control).toEqual({ k: "choice", value: "merge", options: [{ value: "merge", label: "Merge to main" }, { value: "merge-request", label: "Merge request" }] });
+		expect(at("autoMerge")).toMatchObject({ section: "Publishing", changed: false, control: { k: "switch", on: false } });
 		expect(at("publish")).toMatchObject({ label: "Publish method", hint: expect.stringContaining("(publish)") });
 		expect(at("limits.rounds")).toMatchObject({ label: "Review rounds", hint: "Evaluations in a row that may send an issue back. (limits.rounds)" });
 		expect(at("route.tiers.light")).toMatchObject({ section: "Routing", draft: true, control: { k: "text", value: "" } });
@@ -289,7 +292,7 @@ describe("roundhouse config", () => {
 
 	test("set --text reads a settings field's text by the key's schema; a blank check is refused with the loop's message", async () => {
 		const fx = await fixture();
-		const cases = [["shared", " .env , .envrc,", [".env", ".envrc"]], ["limits.rounds", "6", 6], ["budget.run", " ", null], ["push", "false", false], ["notify", "say hi", "say hi"], ["route.subagents", "", null], ["publish", "pr", "pr"], ["mcpServers", " allowed, other ", ["allowed", "other"]], ["mcpServers", " ", null]];
+		const cases = [["shared", " .env , .envrc,", [".env", ".envrc"]], ["limits.rounds", "6", 6], ["budget.run", " ", null], ["push", "false", false], ["notify", "say hi", "say hi"], ["route.subagents", "", null], ["publish", "merge-request", "merge-request"], ["autoMerge", "true", true], ["mcpServers", " allowed, other ", ["allowed", "other"]], ["mcpServers", " ", null]];
 		for (const [key, text, value] of cases) expect([key, fromText(key, text)]).toEqual([key, value]);
 		expect(() => fromText("limits.rounds", "five")).toThrow("limits.rounds must be a number");
 		let r = await cli(fx, ["config", "set", "--user", "--text", "limits.rounds", "6"]);

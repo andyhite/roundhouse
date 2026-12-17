@@ -1,6 +1,6 @@
 // config/load.js: loadConfig and readConfig, every field's validation, user and project merge, checksProblem.
 import { describe, expect } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, readConfig, routeRoles, checksProblem, committedChecks, loadConfig as loadConfigRaw, BOARD } from "../../../src/config/load.js";
 import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
@@ -19,14 +19,14 @@ describe("loadConfig", () => {
 		expect(() => loadConfig(at())).toThrow("run roundhouse init");
 	});
 	test("only check is required; the rest defaults", () => {
-		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, board: BOARD });
+		expect(loadConfig(at({ check: "make test" }))).toEqual({ check: "make test", worktrees: ".worktrees", shared: [], clone: true, lock: null, push: true, integration: "issue", publish: "merge", autoMerge: false, holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: [], limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, board: BOARD });
 	});
 	test("every bad field is named, and absolute shared paths are refused", () => {
 		expect(() => loadConfig(at({ check: " ", shared: ["/etc"], push: "yes" }))).toThrow(/check must be a command; shared must be a list of relative paths; push must be true or false/);
 	});
 	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
 		const root = at({ check: "x", budjet: { run: 1 } });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, clone, lock, push, publish, publishMethod, holdWhenLocked, keepAwake, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, clone, lock, push, integration, publish, autoMerge, holdWhenLocked, keepAwake, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
 		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
 		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], clone: false, lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
 		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
@@ -52,15 +52,26 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", precheck: null })).precheck).toBeUndefined(); // null is the default: left out
 		expect(() => loadConfig(at({ check: "x" }), withUser({ precheck: "y" }))).toThrow(/precheck is project-only/);
 	});
-	test('publish is "local" or "pr" and publishMethod only "merge": rebase, squash and unknown values are refused when read; both are project-only', () => {
-		expect(loadConfig(at({ check: "x", publish: "pr", publishMethod: "merge" }))).toMatchObject({ publish: "pr", publishMethod: "merge" });
-		expect(loadConfig(at({ check: "x", publish: "local" })).publish).toBe("local");
-		for (const m of ["rebase", "squash"]) expect(() => loadConfig(at({ check: "x", publish: "pr", publishMethod: m }))).toThrow(`publishMethod must be "merge", got "${m}": "${m}" gives main new commit SHAs, so main would never contain the verified sha`);
-		expect(() => loadConfig(at({ check: "x", publishMethod: "fast" }))).toThrow('publishMethod must be "merge", got "fast": it is the only method');
-		for (const publish of ["github", true]) expect(() => loadConfig(at({ check: "x", publish }))).toThrow(`publish must be "local" or "pr", got ${JSON.stringify(publish)}`);
-		expect(loadConfig(at({ check: "x", publish: null })).publish).toBe("local");
-		expect(() => loadConfig(at({ check: "x", publish: "pr", push: false }))).toThrow('publish "pr" pushes the branch: it needs push true');
-		expect(() => loadConfig(at({ check: "x" }), withUser({ publish: "pr" }))).toThrow(/publish is project-only/);
+	test('publish is "merge" or "merge-request", autoMerge a boolean, integration "issue": all project-only; retired values and epic integration are refused with what to write instead, and the file is left as it was', () => {
+		expect(loadConfig(at({ check: "x", publish: "merge-request", autoMerge: true }))).toMatchObject({ integration: "issue", publish: "merge-request", autoMerge: true });
+		expect(loadConfig(at({ check: "x", publish: "merge", integration: "issue" })).publish).toBe("merge");
+		expect(loadConfig(at({ check: "x", publish: null, autoMerge: null }))).toMatchObject({ publish: "merge", autoMerge: false });
+		for (const [config, why] of [
+			[{ publish: "pr" }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)'],
+			[{ publish: "local" }, 'publish "local" is no longer a value: use "merge"'],
+			[{ publish: "merge-request", publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it)"],
+			[{ integration: "epic" }, 'integration "epic" isn\'t supported yet: use "issue" (each issue lands by itself)'],
+			[{ integration: "individual" }, 'integration must be "issue", got "individual"'],
+			[{ autoMerge: "on" }, 'autoMerge must be true or false, got "on"'],
+			[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],
+			[{ publish: true }, 'publish must be "merge" or "merge-request", got true'],
+			[{ publish: "merge-request", push: false }, 'publish "merge-request" pushes the branch: it needs push true'],
+		]) {
+			const root = at({ check: "x", ...config }), file = join(root, ".roundhouse.json"), bytes = readFileSync(file);
+			expect(() => loadConfig(root)).toThrow(`${file}: ${why}`);
+			expect(readFileSync(file).equals(bytes)).toBe(true); // refused, never rewritten
+		}
+		for (const k of ["publish", "autoMerge", "integration"]) expect(() => loadConfig(at({ check: "x" }), withUser({ [k]: k === "autoMerge" ? true : "merge" }))).toThrow(new RegExp(`${k} is project-only`));
 	});
 	test("a shared entry with a .. segment is refused; nested paths and dotted names are fine", () => {
 		expect(() => loadConfig(at({ check: "x", shared: ["../x"] }))).toThrow(/shared entry "\.\.\/x" must not contain a \.\. segment/);
@@ -219,8 +230,8 @@ describe("loadConfig", () => {
 			expect(off).toMatchObject({ route: null, limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: null, model: null, notify: null, push: true });
 		});
 		test("a project null is the built-in default whether or not the user config sets the key", () => {
-			const keys = { limits: null, intake: null, ask: null, checks: null, keepAwake: null, worktrees: null, clone: null, push: null, authors: null, holdWhenLocked: null, budget: null, route: null, notify: null, model: null, shared: null, lock: null, publish: null, publishMethod: null, source: null };
-			const builtIn = { limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, keepAwake: "idle", worktrees: ".worktrees", clone: true, push: true, authors: [], holdWhenLocked: false, budget: null, route: null, notify: null, model: null, shared: [], lock: null, publish: "local", publishMethod: "merge", source: null };
+			const keys = { limits: null, intake: null, ask: null, checks: null, keepAwake: null, worktrees: null, clone: null, push: null, authors: null, holdWhenLocked: null, budget: null, route: null, notify: null, model: null, shared: null, lock: null, publish: null, autoMerge: null, source: null };
+			const builtIn = { limits: { noProgress: 3, rounds: 3, infra: 3 }, intake: { defaultPriority: 2 }, ask: { timeoutSeconds: 600 }, checks: { concurrent: 1, scope: "repo", timeout: 1200 }, keepAwake: "idle", worktrees: ".worktrees", clone: true, push: true, authors: [], holdWhenLocked: false, budget: null, route: null, notify: null, model: null, shared: [], lock: null, publish: "merge", autoMerge: false, source: null };
 			const user = withUser({ limits: { rounds: 5 }, intake: { defaultPriority: 4 }, ask: { timeoutSeconds: 60 }, checks: { concurrent: 3 }, keepAwake: "system", worktrees: "../wt", clone: false, push: false, authors: ["bot"], holdWhenLocked: true, budget: { run: 9 }, notify: "say", model: "u/m" });
 			for (const env of [{ HOME: tmp() }, user]) expect(loadConfig(at({ check: "x", precheck: null, ...keys }), env)).toMatchObject(builtIn);
 		});
@@ -251,8 +262,8 @@ describe("loadConfig", () => {
 			expect(committedChecks(undefined, { HOME: tmp() })).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
 		});
 		test("project-only and unknown keys in it are refused, naming the key and the file", () => {
-			const env = withUser({ check: "make", precheck: "p", shared: [], lock: "scripts/lock", publish: "pr", publishMethod: "merge", colour: "red" });
-			expect(() => loadConfig(at({ check: "x" }), env)).toThrow(`${join(env.HOME, ".config/roundhouse/config.json")}: check is project-only; precheck is project-only; shared is project-only; lock is project-only; publish is project-only; publishMethod is project-only; colour is not a setting`);
+			const env = withUser({ check: "make", precheck: "p", shared: [], lock: "scripts/lock", publish: "merge-request", autoMerge: true, colour: "red" });
+			expect(() => loadConfig(at({ check: "x" }), env)).toThrow(`${join(env.HOME, ".config/roundhouse/config.json")}: check is project-only; precheck is project-only; shared is project-only; lock is project-only; publish is project-only; autoMerge is project-only; colour is not a setting`);
 			const bad = withUser([]);
 			expect(() => loadConfig(at({ check: "x" }), bad)).toThrow("config.json must be a JSON object");
 		});
@@ -265,7 +276,7 @@ describe("loadConfig", () => {
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
 			const { sources } = readConfig(at({ check: "x", limits: { infra: 2 }, shared: [".evidence"] }), env);
-			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", publish: "default", publishMethod: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", source: "default", tasks: "default", mcpServers: "default" });
+			expect(sources).toEqual({ worktrees: "default", shared: "project", clone: "default", lock: "default", push: "default", integration: "default", publish: "default", autoMerge: "default", holdWhenLocked: "default", keepAwake: "default", budget: "default", notify: "user", route: "default", authors: "default", check: "project", precheck: "default", model: "user", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", source: "default", tasks: "default", mcpServers: "default" });
 		});
 	});
 });
@@ -278,7 +289,7 @@ describe("user and project config merge", () => {
 		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
 		const { config, sources } = readConfig(root, { HOME: home });
 		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
-		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", publish: "default", publishMethod: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default", tasks: "default", mcpServers: "default" });
+		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", integration: "default", publish: "default", autoMerge: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default", tasks: "default", mcpServers: "default" });
 	});
 });
 

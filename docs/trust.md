@@ -34,7 +34,7 @@ Roundhouse has no telemetry, checks for no updates and fetches no code while it 
 | Terminal screens and agents' questions | The judge model's provider (omp's `@smol` role by default), one `omp -p` call per question | Always |
 | Each new issue's title, body and acceptance entries | The SystemOne judge, through `omp auth-gateway` | Only with `model.judgeType` `systemone` |
 | `main` | Its git remote (`git push`) | After every landing, unless `"push": false` |
-| Branches and pull requests | GitHub, through `gh` and `git push` | Only with `publish: "pr"` |
+| Branches and pull requests | GitHub, through `gh` and `git push` | Only with `publish: "merge-request"` |
 | Each notification's text: issue ids and titles, spend, error text | Wherever your `notify` command sends it | Only with `notify` set |
 | A failed session's diagnostic report: its identifiers, model, timing, failure reason and the tail of its last comment, sanitized | Your clipboard | Only when you press Copy in its review (the block's **Copy diagnostic report…**); never automatically |
 | Tracker reads | Wherever your `source.command` asks | Only with `source` set |

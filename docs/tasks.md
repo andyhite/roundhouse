@@ -66,7 +66,7 @@ With `"worktree": true`, `if` and `command` run in a fresh worktree of their own
 - **No new commits and a clean tree:** the run passes and nothing is published. The worktree and branch are removed, and no check runs.
 - **Uncommitted changes or untracked files:** the run fails, naming the task and the files: a task must commit what it means to keep. Nothing is published.
 - **Commits that change `AGENTS.md`, `.roundhouse.json` or `.omp`:** refused, as a session's branch is: the run fails saying so, and nothing is published. A human changes those on `main`.
-- **Other new commits:** published as [`roundhouse merge`](cli.md#roundhouse-merge) publishes, with no evaluator session. Under `publish` `"local"` the full check runs on the branch's head under the publish lock, then `main` fast-forwards and is pushed as [`push`](configuration.md#roundhousejson) says. Under `"pr"` a pull request titled `Task <name>` is opened with auto-merge, as for a session's branch, and CI is the check.
+- **Other new commits:** published as [`roundhouse merge`](cli.md#roundhouse-merge) publishes, with no evaluator session. Under `publish` `"merge"` the full check runs on the branch's head under the publish lock, then `main` fast-forwards and is pushed as [`push`](configuration.md#roundhousejson) says. Under `"merge-request"` a pull request titled `Task <name>` is opened, as for a session's branch (with auto-merge only when `autoMerge` is true, else it waits for a person to merge it), and CI is the check. A worktree task uses the project's defaults.
 
 A failed check, or a `main` that moved so the branch can't fast-forward, fails the run saying which; `main` is untouched. A failed run's worktree and branch are kept so you can read them, until the task's next run starts: that run removes them and starts again from the new `main`. [`roundhouse cleanup`](cli.md#roundhouse-cleanup) and `doctor` treat a task's worktree and branch as they treat a closed issue's.
 
@@ -115,7 +115,7 @@ v="v$(cat VERSION)"
 git tag -a "$v" -m "$v" && git push origin "$v"
 ```
 
-The tag is a second task because the bump isn't on `main` until its check passes: `bump-version` ends with its commit checked and landed, or failed and kept off `main` (with `"pr"`, still waiting on its pull request). Tagging inside it would tag a commit that may never reach `main`. `tag-release` reads `main` itself, so it tags only a version that landed.
+The tag is a second task because the bump isn't on `main` until its check passes: `bump-version` ends with its commit checked and landed, or failed and kept off `main` (with `"merge-request"`, still waiting on its pull request). Tagging inside it would tag a commit that may never reach `main`. `tag-release` reads `main` itself, so it tags only a version that landed.
 
 ## When a task fails
 

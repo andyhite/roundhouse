@@ -477,11 +477,11 @@ describe("main check", () => {
 });
 
 
-// ── publish "pr": local main follows the remote's, and CI is main's check ──────────────────
+// ── publish "merge-request": local main follows the remote's, and CI is main's check ──────────────────
 describe("publish pr: main", () => {
 	const URL = "https://github.com/o/r.git";
 	// limits.infra: the fake agent of a launched g1 ends at once (exit 99), which a default loop drains on after three
-	const fixture = async (config = {}) => { const fx = await harnessFixture({ publish: "pr", limits: { infra: 1000 }, ...config }); fx.r.remote("origin", URL); return fx; };
+	const fixture = async (config = {}) => { const fx = await harnessFixture({ publish: "merge-request", limits: { infra: 1000 }, ...config }); fx.r.remote("origin", URL); return fx; };
 	// kata's create answers fix1 (test/support/fake-loop-kata.js); blocked keeps admission from launching it
 	const seedRepair = (fx) => setKata(fx, (s) => { s.issues.fix1 = { short_id: "fix1", title: "Fix main", status: "open", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" } }; });
 	const mainOf = (fx) => gitIn(fx, "rev-parse", "main");
@@ -667,13 +667,13 @@ describe("published", () => {
 });
 
 
-// ── pull requests: a publish "pr" project's submitted pull request, followed each round with gh ──
+// ── pull requests: a publish "merge-request" project's submitted pull request, followed each round with gh ──
 describe("pull requests", () => {
 	const URL = "https://github.com/o/r/pull/7";
 	const open = (over = {}) => ({ state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "", reviewRequests: [], statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }], mergeCommit: null, ...over });
 	// g1's branch, one commit past main, that roundhouse merge submitted as pull request #7 (its record), g1 at work.status
 	// `status`; `children` are acceptance entries under it. gh answers gh.view (a test changes it) and logs each call.
-	const submitted = async (fx, status, { children = [], view = open() } = {}) => {
+	const submitted = async (fx, status, { children = [], view = open(), autoMerge } = {}) => {
 		await gitIn(fx, "checkout", "-q", "-b", "roundhouse/g1");
 		writeFileSync(join(fx.repo, "work.txt"), "work\n");
 		await gitIn(fx, "commit", "-qam", "work");
@@ -681,7 +681,7 @@ describe("pull requests", () => {
 		await gitIn(fx, "checkout", "-q", "main");
 		fx.r.remote("origin", "https://github.com/o/r.git");
 		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
-		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha } }));
+		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha }, ...(autoMerge === undefined ? {} : { autoMerge }) }));
 		setKata(fx, (s) => {
 			Object.assign(s.issues.g1, { labels: [], metadata: { "intake.done": "done", "work.branch": "roundhouse/g1", "work.status": status } });
 			for (const id of children) s.issues[id] = { short_id: id, title: `Entry ${id}`, status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
@@ -798,6 +798,33 @@ describe("pull requests", () => {
 		const from = fx.clock.now();
 		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
 		expect(fx.clock.now() - from).toBeLessThanOrEqual(60_000); // the next round
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 120_000);
+
+	test("a team-reviewed request (autoMerge false) waits for approval, then for a person to merge it, holding no slot; the approval alone closes nothing, and the merge closes it once", async () => {
+		const fx = await fixture({ notify: NOTIFY_LOG });
+		const passed = [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }];
+		const { sha, gh } = await submitted(fx, "approved", { autoMerge: false, view: open({ reviewDecision: "REVIEW_REQUIRED", reviewRequests: [{ __typename: "Team", slug: "web" }], statusCheckRollup: passed }) });
+		const loop = startLoop(fx);
+		expect((await until(fx, "g1 waiting for approval", (s) => s.merging?.[0]?.state === "waiting for review")).merging[0]).toMatchObject({ wait: "approval", approvers: ["team web"] });
+		await waitFor(fx, "the approval notice", () => fx.lines("hook.log").some((l) => l.includes("g1 waits for review") && l.includes("can approve it, and then someone merges it")));
+
+		gh.view = open({ reviewDecision: "APPROVED", mergeStateStatus: "CLEAN", statusCheckRollup: passed }); // approved; nobody merged it
+		const s = await until(fx, "g1 waiting for a merge", (s) => s.merging?.[0]?.state === "waiting for someone to merge it");
+		expect(s.merging[0]).toMatchObject({ wait: "merge" });
+		expect(s.active).toEqual([]);
+		await waitFor(fx, "the merge notice", () => fx.lines("hook.log").some((l) => l.includes("g1 waits for someone to merge it")));
+		const before = writes(fx).length;
+		await fx.assertQuiet(120, "a kata write or a second merge notice", () => writes(fx).length === before && fx.lines("hook.log").filter((l) => l.includes("merge it")).length === 1);
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "approved" } });
+		expect(record(fx, sha)).toMatchObject({ push: "submitted", notified: "merge" });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+
+		merged(fx, sha, gh); // a person merged it
+		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
+		await fx.assertQuiet(60, "a second close", () => fx.lines("kata.log").filter((l) => l.startsWith("close g1")).length === 1);
+		expect(record(fx, sha)).toMatchObject({ push: "merged" });
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 120_000);

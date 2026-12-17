@@ -10,7 +10,7 @@
 // roundhouse/task-<name> from main, and the command may commit there. Exit 0 with nothing new passes (worktree and branch
 // removed); uncommitted or untracked files fail; commits that change a guarded path (GUARDED in src/publish/guarded.js) are refused; any other
 // commits are published by `roundhouse merge <branch> --verified <head>` (src/publish/merge.js: main's check under the publish
-// lock, then fast-forward and push; publish "pr": a pull request titled "Task <name>", ROUNDHOUSE_TASK telling merge).
+// lock, then fast-forward and push; publish "merge-request": a pull request titled "Task <name>", ROUNDHOUSE_TASK telling merge).
 // A landing is appended to log.jsonl (role task, id task:<name>). A failed run keeps its worktree and branch until the
 // task's next run starts, which removes them.
 // One run at a time per task, loop or `roundhouse task run`: each takes tasks/<name>.lock (fileLock (src/runtime/file-lock.js)) first.
@@ -83,7 +83,7 @@ async function clear(wt, branch, run, must) {
 }
 
 // One run of task name, by the rules above. Returns { outcome: "pass" | "skip" | "fail" | "busy", reason, output, rec,
-// landed (the sha a worktree run put on main), submitted (its pull request, publish "pr") } (busy: another run of it holds
+// landed (the sha a worktree run put on main), submitted (its pull request, publish "merge-request") } (busy: another run of it holds
 // its lock; nothing ran or was recorded). started() is called once it holds the lock.
 // deps: statusDir, wtDir, env, sh, run, must, kata(args) (one kata call as roundhouse, its stdout), pristine, add and
 // linkShared (src/loop/worktrees.js), tool (this checkout of roundhouse, whose merge publishes), flock, clock { now, setTimeout,

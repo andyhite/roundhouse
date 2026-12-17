@@ -7,7 +7,7 @@
 // repo runs the current version.
 // Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked.
 // On Windows a link is placed as src/integrations/links.js does (a copy where the system refuses a symlink), and a copy of its own
-// whose source changed is refreshed. For a publish "pr" project it also
+// whose source changed is refreshed. For a publish "merge-request" project it also
 // reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
 // what it wrote. Before kata init it asks kata about the name: one kata project is one issue queue, shared by every
 // checkout bound to it, so a name another checkout already uses is refused (NAME_TAKEN, nothing written; --project picks
@@ -123,9 +123,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		let config;
 		try { config = loadConfig(here, env); } catch (e) { fail(e.message); }
-		// publish "pr": gh's setup, each problem a step (and the approvals note a line of what's there).
-		if (config.publish === "pr")
-			for (const f of await prFindings({ run, cwd: here, env, which }))
+		// publish "merge-request": gh's setup, each problem a step (and the approvals note a line of what's there).
+		if (config.publish === "merge-request")
+			for (const f of await prFindings({ run, cwd: here, env, which, autoMerge: config.autoMerge }))
 				if (f.status === "ok") done.push(f.text); else warnings.push(f.next ? `${f.text} ${f.next}` : f.text);
 
 		const link = (src, dest) => done.push(linkTool(src, dest, { platform, env, symlink }));

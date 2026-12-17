@@ -63,8 +63,10 @@ export function checksProblem(v) {
 // made by omp worktree add as clones of the main checkout (ignored files such as build folders carried), or plain checkouts.
 // lock: a project command with holder/recover/release for a resource one session uses at a time.
 // push: whether merge pushes main after publishing. model: omp model selector(s), see resolveModels.
-// publish: "local" (merge checks and fast-forwards main itself) or "pr" (merge opens a pull request with auto-merge and
-// CI is the check); publishMethod: how that pull request merges, only "merge" (see publishProblem).
+// integration: what a piece of work lands on, "issue" (each issue on main by itself; "epic" is refused, not supported yet).
+// publish: how it lands, "merge" (merge checks and fast-forwards main itself) or "merge-request" (merge opens a pull
+// request and CI is the check); autoMerge: whether that request merges itself once its checks pass (default false: it
+// waits for a person to merge it). The three are the project's defaults; an issue may choose otherwise (src/publish/plan.js).
 // holdWhenLocked: whether a locked screen (macOS) holds back new sessions, for repos whose sessions drive an app on screen.
 // keepAwake: KEEP_AWAKE's level (false is "off", true "system"), normalized to the level: what the loop's inhibitor
 // (inhibitorCommand) and each session's omp (power.sleepPrevention) keep awake.
@@ -81,7 +83,7 @@ export function checksProblem(v) {
 // merges tiers and roles key by key. A project null is the key's built-in default, whether or not the user config sets
 // it (precheck: left out). Validation runs on the merged result, each message naming the file(s) its key came from (the
 // error's files, which doctor's next step names). The rest (PROJECT_KEYS not in
-// USER_KEYS: check, precheck, shared, lock, publish, publishMethod, source, tasks, mcpServers) describe one repo and are refused in the user config.
+// USER_KEYS: check, precheck, shared, lock, integration, publish, autoMerge, source, tasks, mcpServers) describe one repo and are refused in the user config.
 // checks: { concurrent?, scope?, timeout? } merged over CHECKS (timeout 1200 s unless set), see verifyDir; roundhouse verify
 // reads main's committed copy, overlaid on the user config's (committedChecks).
 // source: null (off), or { command, every }: the command roundhouse sync (src/issues/sources.js) runs to list the outside
@@ -103,20 +105,31 @@ export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push"
 // Object keys a project null resets to their built-in default ({} filled in after validation) and that merge one level.
 const OBJECT_KEYS = ["limits", "intake", "ask", "checks", "board"];
 
-export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, publish: "local", publishMethod: "merge", holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
+export const DEFAULTS = Object.freeze({ worktrees: ".worktrees", shared: Object.freeze([]), clone: true, lock: null, push: true, integration: "issue", publish: "merge", autoMerge: false, holdWhenLocked: false, keepAwake: "idle", budget: null, notify: null, route: null, authors: Object.freeze([]) });
 
 const PROJECT_KEYS = [...Object.keys(DEFAULTS), "check", "precheck", "model", "limits", "intake", "ask", "checks", "board", "source", "tasks", "mcpServers"];
 
 // Settings a project file may still hold that are gone, and why: each stops the loop and fails doctor, naming what replaced it.
 const REMOVED = { caches: "worktrees are cloned by omp worktree add, which carries ignored files such as build folders", busy: "worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for" };
 
-// Why publish/publishMethod (missing: their defaults) are refused, or null. Only "merge" keeps the verified sha in
-// main: GitHub's rebase and squash both give main new commits, so "already published" (main contains the sha) would
-// never hold. "pr" pushes the branch, so it needs push. merge checks main's committed copy the same way.
-export function publishProblem({ publish = "local", publishMethod = "merge", push = true } = {}) {
-	if (publish !== "local" && publish !== "pr") return `publish must be "local" or "pr", got ${JSON.stringify(publish)}`;
-	if (publishMethod !== "merge") return `publishMethod must be "merge", got ${JSON.stringify(publishMethod)}: ${["rebase", "squash"].includes(publishMethod) ? `"${publishMethod}" gives main new commit SHAs, so main would never contain the verified sha` : "it is the only method"}`;
-	if (publish === "pr" && push === false) return 'publish "pr" pushes the branch: it needs push true';
+// Settings whose old values are refused, never rewritten: the file is the person's to change (no migration).
+const RETIRED = { publishMethod: 'a merge request always merges with a merge commit, so main keeps the verified sha: remove it' };
+
+// What each retired publish value is now called.
+const RENAMED = { local: "merge", pr: "merge-request" };
+
+// Why integration/publish/autoMerge (missing: their defaults) are refused, or null: the project's defaults, or one
+// issue's choices over them (src/publish/plan.js resolvePlan). The retired publish values name their new ones (and "pr"
+// that a merge request now waits for a person unless autoMerge is true). "merge-request" pushes the branch, so it needs
+// push. "epic" integration is refused rather than published to main as issues. merge checks main's committed copy the same way.
+export function publishProblem({ integration = "issue", publish = "merge", autoMerge = false, push = true, publishMethod } = {}) {
+	if (publishMethod !== undefined) return `publishMethod is no longer a setting (${RETIRED.publishMethod})`;
+	if (publish in RENAMED) return `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
+	if (publish !== "merge" && publish !== "merge-request") return `publish must be "merge" or "merge-request", got ${JSON.stringify(publish)}`;
+	if (integration === "epic") return 'integration "epic" isn\'t supported yet: use "issue" (each issue lands by itself)';
+	if (integration !== "issue") return `integration must be "issue", got ${JSON.stringify(integration)}`;
+	if (typeof autoMerge !== "boolean") return `autoMerge must be true or false, got ${JSON.stringify(autoMerge)}`;
+	if (publish === "merge-request" && push === false) return 'publish "merge-request" pushes the branch: it needs push true';
 	return null;
 }
 
@@ -171,6 +184,8 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	if (!isObject(raw)) throw configError(`${projectFile} must be a JSON object`, projectFile);
 	const removed = Object.keys(raw).filter((k) => k in REMOVED);
 	if (removed.length) { const it = removed.length > 1 ? "them" : "it"; throw configError(`${projectFile}: ${removed.map((k) => `${k} is no longer a setting (${REMOVED[k]})`).join("; ")}: remove ${it}; "clone" replaces ${it} (true by default; false makes plain checkouts that carry no ignored files)`, projectFile); }
+	const retired = Object.keys(raw).filter((k) => k in RETIRED);
+	if (retired.length) throw configError(`${projectFile}: ${retired.map((k) => `${k} is no longer a setting (${RETIRED[k]})`).join("; ")}`, projectFile);
 	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
 	if (unknown.length) throw configError(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`, projectFile);
 	if (!isObject(user)) throw configError(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`, userFile);

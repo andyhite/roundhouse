@@ -1,4 +1,4 @@
-// Pull requests (publish "pr", src/loop/loop.js): the approved issues the loop follows with gh each round. makePulls(deps) is
+// Pull requests (publish "merge-request", src/loop/loop.js): the approved issues the loop follows with gh each round. makePulls(deps) is
 // called once by the loop, which passes the state and effects it uses: env, statusDir, wtDir, running and pending (its
 // run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, showIssue), keepEvidence (src/loop/evidence.js),
 // the feed (say, notify, clock, clip and its colours), round, saveBoard, finishIfDone, checkLandings (src/loop/landings.js),
@@ -13,19 +13,22 @@ import { submittedWork } from "./published.js";
 import { atomicWrite } from "../runtime/files.js";
 
 export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
-	// ── pull requests (publish "pr") ────────────────────────────────────────────────────────────
-	// An evaluator's roundhouse merge in a publish "pr" project submits a pull request (its record's push "submitted",
+	// ── pull requests (publish "merge-request") ─────────────────────────────────────────────────
+	// An evaluator's roundhouse merge under a "merge-request" plan submits a pull request (its record's push "submitted",
 	// src/publish/merge.js) and leaves the issue open, approved (the evaluator's pass). It waits there, which roundhouse next never picks:
 	// no slot, no session. Each round (followPulls: every tick and after each finalize) the loop reads each approved
-	// issue's pull request with gh (prState) and acts on it: merged lands it as a local publish would (landPull);
+	// issue's pull request with gh (prState, by the record's autoMerge: a record from before it is auto-merge on) and acts
+	// on it: merged lands it as a local publish would (landPull);
 	// failed checks send it back for work (rejected) and count a failed round toward limits.rounds; a conflict, or
 	// behind a main it must be up to date with, sends it back to be rebased, uncounted; closed unmerged asks you
-	// (blocked, back to ready once answered); waiting for a required approval stays approved and files nothing, the feed and notify hook told once
-	// (the record's notified). An issue for review that isn't claimed and whose branch head is a submitted record's is
+	// (blocked, back to ready once answered); awaiting approval (a required approval not given) and awaiting merge
+	// (autoMerge false: approved, its checks done, nobody has merged it) stay approved and file nothing, the feed and
+	// notify hook told once per wait (the record's notified). Only a merge closes the issue, never an approval.
+	// An issue for review that isn't claimed and whose branch head is a submitted record's is
 	// moved to approved here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
 	// the records. A failure to read or act is said once per issue and tried again the next round; the board shows each
-	// followed issue with its pull request's state (merging).
-	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, approvers, since }
+	// followed issue with its pull request's state (merging: its text, and wait "approval" or "merge" while it waits on a person).
+	const merging = new Map(); // id -> { id, title, pr: { number, url }, state, wait, approvers, since }
 	const prWarned = new Map(); // id -> the failure the feed last said for it
 	let followingPulls = false;
 	const prWords = (pub) => `pull request #${pub.pr.number}${pub.pr.url ? ` (${pub.pr.url})` : ""}`;
@@ -66,7 +69,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 					await followPull(i, pub);
 					prWarned.delete(id);
 				} catch (e) {
-					merging.set(id, { ...(merging.get(id) ?? { id, title: i.title ?? id, pr: pub ? { number: pub.pr.number, url: pub.pr.url ?? null } : null, approvers: null, since: null }), state: `not followed: ${e.message}` });
+					merging.set(id, { ...(merging.get(id) ?? { id, title: i.title ?? id, pr: pub ? { number: pub.pr.number, url: pub.pr.url ?? null } : null, wait: null, approvers: null, since: null }), state: `not followed: ${e.message}` });
 					if (prWarned.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  merging: ${e.message}; tried again next round`));
 					prWarned.set(id, e.message);
 				}
@@ -81,15 +84,17 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		const id = i.short_id, n = pub.pr.number;
 		const out = await must(["gh", "pr", "view", String(n), "--json", PR_FIELDS], { env: { ...env, GH_PROMPT_DISABLED: "1" } });
 		let st;
-		try { st = prState(JSON.parse(out)); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
-		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, approvers: st.approvers ?? null, since: Date.parse(pub.at) || null });
+		try { st = prState(JSON.parse(out), pub.autoMerge !== false); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
+		const wait = { review: "approval", merge: "merge" }[st.kind] ?? null;
+		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, wait, approvers: st.approvers ?? null, since: Date.parse(pub.at) || null });
 		if (st.kind === "pending") return;
-		if (st.kind === "review") {
-			if (pub.notified === "review") return;
-			const who = st.approvers.length ? st.approvers.join(", ") : "anyone allowed to approve pull requests in the repository";
-			say(`${clock()}  ${yellow("⏸")} ${bold(id)}  ${prWords(pub)} is ${st.text}: ${who} can approve it, and it merges once approved`);
-			notify(`${id} waits for review: ${prWords(pub)}; ${who} can approve it.`);
-			return saveRecord(pub, { notified: "review" });
+		if (wait) {
+			if (pub.notified === st.kind) return;
+			const who = st.approvers?.length ? st.approvers.join(", ") : `anyone allowed to ${wait === "approval" ? "approve" : "merge"} pull requests in the repository`;
+			const next = wait === "merge" ? "can merge it; it stays open until then" : pub.autoMerge === false ? "can approve it, and then someone merges it" : "can approve it, and it merges once approved";
+			say(`${clock()}  ${yellow("⏸")} ${bold(id)}  ${prWords(pub)} is ${st.text}: ${who} ${next}`);
+			notify(`${id} ${wait === "merge" ? "waits for someone to merge it" : "waits for review"}: ${prWords(pub)}; ${who} ${next}.`);
+			return saveRecord(pub, { notified: st.kind });
 		}
 		if (st.kind === "merged") return landPull(i, pub);
 		// back to work, the record last, so a retry finds it again. Closed unmerged is held (blocked), back to ready once answered.

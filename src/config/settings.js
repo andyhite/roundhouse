@@ -45,7 +45,7 @@ const SECTIONS = [
 	["budget", "Budget and limits", (k) => /^(budget|limits)\.|^(holdWhenLocked|keepAwake)$/.test(k)],
 	["checks", "Checks", (k) => /^(check|precheck|lock)$|^checks\./.test(k)],
 	["worktrees", "Worktrees", (k) => ["worktrees", "shared", "clone"].includes(k)],
-	["publishing", "Publishing", (k) => ["push", "publish", "publishMethod"].includes(k)],
+	["publishing", "Publishing", (k) => ["push", "publish", "autoMerge"].includes(k)],
 	["intake", "Intake and questions", (k) => k === "authors" || /^(intake|ask)\./.test(k)],
 	["source", "Source", (k) => k.startsWith("source.")],
 	["board", "Board", (k) => k.startsWith("board.")],

@@ -1021,7 +1021,7 @@ case("Settings: a project's rows map to controls by schema, with its effective v
 		return r[`{key}@{ALPHA}`]
 	end
 	same({ at("push").control.k, at("push").control.on, at("push").changed, at("push").defaultLabel }, { "switch", false, true, "Default: true" }, "push: a switch, off, set by the project")
-	same({ at("publish").control.k, at("publish").control.value, at("publish").changed }, { "choice", "local", false }, "publish: a choice")
+	same({ at("publish").control.k, at("publish").control.value, at("publish").changed }, { "choice", "merge", false }, "publish: a choice")
 	same({ at("limits.rounds").control.k, at("limits.rounds").control.value, at("limits.rounds").changed, at("limits.rounds").defaultLabel }, { "number", 5, false, "Global: 5" }, "limits.rounds: a stepper showing the user's 5")
 	same({ at("limits.infra").control.value, at("limits.infra").changed }, { 4, true }, "limits.infra: the project's 4")
 	same({ at("notify").control.k, at("notify").control.mono }, { "text", true }, "notify: mono text")
@@ -1049,14 +1049,14 @@ case("Settings: rows are named, not keypathed, with the keypath in the hint and 
 	end
 	same(
 		{ r[`publish@{ALPHA}`].control.options[1].label, r[`publish@{ALPHA}`].control.options[2].label, r[`publish@{ALPHA}`].control.options[2].value },
-		{ "Local fast-forward", "Pull request", "pr" },
+		{ "Merge to main", "Merge request", "merge-request" },
 		"option labels, raw values"
 	)
 	set(b, `limits.rounds@{ALPHA}`, "6")
-	set(b, `publish@{ALPHA}`, "pr")
+	set(b, `publish@{ALPHA}`, "merge-request")
 	w.flush()
 	local sets = configCalls(w, "set")
-	same({ args(sets[1]), args(sets[2]) }, { "config set --project --text limits.rounds 6", "config set --project --text publish pr" }, "a change runs the raw key and value")
+	same({ args(sets[1]), args(sets[2]) }, { "config set --project --text limits.rounds 6", "config set --project --text publish merge-request" }, "a change runs the raw key and value")
 end)
 
 case("Settings: Models holds a preset row per role, kept on a routed page that hides the role models; typing one writes model.<role>Preset", function(w)
@@ -1097,12 +1097,12 @@ case("Settings: a switch, a stepper, a choice and a text field each run config s
 	eq(sets[1].cwd, ALPHA, "in ralpha's repo")
 	same({ rows(b)["push@" .. ALPHA].control.on, #configCalls(w, "view") }, { true, 3 }, "the row shows the new value from the next read")
 	set(b, "limits.rounds@" .. ALPHA, "6")
-	set(b, "publish@" .. ALPHA, "pr")
+	set(b, "publish@" .. ALPHA, "merge-request")
 	set(b, "notify@" .. ALPHA, "say")
 	w.flush()
 	sets = configCalls(w, "set")
 	eq(args(sets[2]), "config set --project --text limits.rounds 6", "the stepper")
-	eq(args(sets[3]), "config set --project --text publish pr", "the choice")
+	eq(args(sets[3]), "config set --project --text publish merge-request", "the choice")
 	eq(args(sets[4]), "config set --project --text notify say", "the text field")
 	-- Reset: unset; on Global, --user in HOME
 	pref(b, { op = "reset", id = "limits.infra@" .. ALPHA })

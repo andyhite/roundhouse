@@ -63,7 +63,7 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 		const wt = join(wtDir, id);
 		const fresh = !existsSync(wt);
 		if (fresh) {
-			await syncMain(); // publish "pr": new work starts from what the remote's main has
+			await syncMain(); // publish "merge-request": new work starts from what the remote's main has
 			await add(wt, "main");
 		}
 		await linkShared(wt, fresh);

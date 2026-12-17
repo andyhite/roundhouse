@@ -1,6 +1,6 @@
 // The loop's runs (src/loop/loop.js): claiming an issue for a session, launching it in a tab, finalizing it once it
 // ends, and recovering the runs an earlier loop left. makeRuns(deps) is called once by the loop, which passes the state
-// and effects they use: config, env, platform, tool, root and wtDir; ternSession and view() (the loop's makeTernView) and
+// and effects they use: config, env, platform, tool, root, statusDir and wtDir; ternSession and view() (the loop's makeTernView) and
 // the tabs (makeTabs: openTab, sessionBlocks, closeTab, exitCode); records, counters, landings, logFile and runStart;
 // running, pending and finished (the loop's maps of the records holding a slot or held for you, and the finished runs);
 // subagentTier; time, ms and after; the commands (run, must, kataDo, as, escalate, showIssue, next) and the parts it
@@ -18,6 +18,7 @@ import { ompSessionsDir } from "../integrations/omp.js";
 import { snapshot } from "../issues/handoff.js";
 import { causeOf, issueStatus, moveStatus, releasedStatus } from "../issues/status.js";
 import { kataProject } from "../projects/setup.js";
+import { freezePlan } from "../publish/plan.js";
 import { atomicWrite } from "../runtime/files.js";
 import { retry } from "../runtime/retry.js";
 import { mins } from "../runtime/time.js";
@@ -28,7 +29,7 @@ import { finalize } from "./finalize.js";
 import { clearSteps as clearPlan, stepLines } from "./records.js";
 import { runEnvFile, sessionPath, tabName, tabProgram } from "./sessions.js";
 
-export function makeRuns({ config, env, platform, tool, root, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
+export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
 	time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
 	say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining, checkPause, drain, onReserve, launched }) {
 	const finalizing = new Set();
@@ -102,6 +103,20 @@ export function makeRuns({ config, env, platform, tool, root, wtDir, ternSession
 		if (shown.issue.owner !== role || claimState(shown, role, token) !== "ours") {
 			block(rec, `roundhouse next claimed ${id} as ${role} but its owner is ${shown.issue.owner ?? "nobody"} and work.run is ${shown.issue.metadata?.["work.run"] ?? "unset"}, not ${token}`);
 			throw new Error(`${id}: claim not held by ${role}`);
+		}
+		// The issue's publication plan (src/publish/plan.js) is fixed as its execution starts, from the project's defaults and
+		// its choices, and kept: a later change to either never redirects it. One that can't be planned (an unsupported
+		// choice) gives the claim back and is held for you, so nothing runs that could only be published some other way.
+		let planned;
+		try { planned = await freezePlan(statusDir, id, config, (ref) => (ref === id ? shown : showIssue(ref)), time.now()); } catch (e) {
+			block(rec, `couldn't read the publication choices of ${id} and its parents: ${e.message}`);
+			throw e;
+		}
+		if (planned.problem) {
+			await unreserve(rec);
+			await escalate(id, `roundhouse: its publication can't be planned: ${planned.problem}. Nothing ran or was published; change that choice (or the project's .roundhouse.json), then reply and it runs again.`);
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  its publication can't be planned: needs you`);
+			return null;
 		}
 		return rec;
 	}

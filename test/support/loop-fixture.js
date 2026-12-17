@@ -270,17 +270,23 @@ fi
 [ "$role" = generator ] && kata meta set "$id" work.status review --if-value building >/dev/null
 exit 0
 `;
-// A folder holding only the fake omp above, to put first on PATH for a spawned roundhouse merge whose train makes its
-// worktree with omp worktree add (test/src/publish/merge.test.js); its FAKE_DIR switches are off unless env sets FAKE_DIR.
+// A folder holding only the fake omp above and a kata that owns no branch (list prints [], so merge publishes by the
+// project's defaults), to put first on PATH for a spawned roundhouse merge whose train makes its worktree with omp
+// worktree add (test/src/publish/merge.test.js); its FAKE_DIR switches are off unless env sets FAKE_DIR.
+const emptyKata = "#!/bin/sh\n[ \"$1\" = list ] && { echo '[]'; exit 0; }\necho \"fake kata: no answer for $*\" >&2\nexit 2\n";
 export function fakeOmpBin() {
 	const bin = scratchDir("omp-");
 	if (windows) {
 		mkdirSync(join(bin, "fakes"));
 		writeFileSync(join(bin, "fakes", "omp"), fakeOmp.replace(/^#!\/bin\/sh\n/, `#!${sh}\n`));
+		writeFileSync(join(bin, "fakes", "kata"), emptyKata.replace(/^#!\/bin\/sh\n/, `#!${sh}\n`));
 		linkExe(join(bin, "omp.exe"));
+		linkExe(join(bin, "kata.exe"));
 	} else {
-		writeFileSync(join(bin, "omp"), fakeOmp);
-		chmodSync(join(bin, "omp"), 0o755);
+		for (const [name, text] of [["omp", fakeOmp], ["kata", emptyKata]]) {
+			writeFileSync(join(bin, name), text);
+			chmodSync(join(bin, name), 0o755);
+		}
 	}
 	return bin;
 }

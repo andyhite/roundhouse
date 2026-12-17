@@ -7,7 +7,7 @@
 // runs the project's check or lock or tern's daemon, and never fetches or pushes. Its outside
 // calls are read-only: git, `tern --version` (the Tern floor, MIN_TERN in src/runtime/platform.js; it reaches no daemon), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
 // and `omp config list --json` (readOmpModels in src/config/models.js: model roles and presets, for the models findings; it never starts an
-// omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "pr" project gh's reads (prFindings in src/publish/github.js: auth status, repo view, two GETs;
+// omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "merge-request" project gh's reads (prFindings in src/publish/github.js: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
 // Recovery steps are printed, never run.
 // main(deps) (argv as after `roundhouse`) returns the exit code, printing through stdout/stderr; its commands run in
@@ -238,11 +238,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const shown = url.out.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/@\s]*@/i, "$1");
 			add("publish", "ok", `main pushes to ${remote} (${shown})`, null, { remote, url: shown });
 			add("publish", "unknown", "push access isn't tested: a configured remote doesn't prove credentials or permission to push.");
-			if (config?.publish === "pr") findings.push(...await prFindings({ run, cwd: root, env, which }));
+			if (config?.publish === "merge-request") findings.push(...await prFindings({ run, cwd: root, env, which, autoMerge: config.autoMerge }));
 		});
-		// publish "pr": CI is main's check, so a main with no CI status at all can't be told green or red (the loop treats it as unknown).
+		// publish "merge-request": CI is main's check, so a main with no CI status at all can't be told green or red (the loop treats it as unknown).
 		await check("main CI", async () => {
-			if (config?.publish !== "pr" || !which("gh")) return;
+			if (config?.publish !== "merge-request" || !which("gh")) return;
 			let ci;
 			try { ci = await readCi({ run, cwd: root, env }, "main"); } catch (e) { return add("main CI", "unknown", `couldn't read the CI status of main on GitHub: ${e.message}`); }
 			const at = ci.sha?.slice(0, 12), data = { sha: ci.sha, kind: ci.kind };

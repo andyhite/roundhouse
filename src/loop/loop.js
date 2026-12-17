@@ -45,14 +45,14 @@
 // configured, each runs when due beside admission, headless at main, in no slot (makeTasks in src/loop/tasks.js): one run of a
 // task at a time, none started while draining, and a drain waits for the ones running.
 //
-// Merges aren't the loop's job: the evaluator merges with roundhouse merge. With publish "pr" that merge only submits a
+// Merges aren't the loop's job: the evaluator merges with roundhouse merge. With publish "merge-request" that merge only submits a
 // pull request; the issue waits approved (no slot) while the loop follows it with gh each round (followPulls). A closed issue whose
 // branch isn't in main is reopened for the evaluator. A closed issue whose branch is (a landing) has the open issues
 // tied to it checked once against what it delivered, beside admission (checkLandings). After main changes, the loop runs the check at
 // that SHA in its pristine .main-check, through roundhouse verify --fresh (src/publish/verify.js), so it takes its
 // turn with the sessions' and merges' checks and never reuses a pass recorded in another worktree; a wait
 // that gives up runs nothing and records nothing. A failing main admits only its repair issue
-// until a later SHA passes. With publish "pr" the loop's local main follows the remote's (syncMain: fetched and
+// until a later SHA passes. With publish "merge-request" the loop's local main follows the remote's (syncMain: fetched and
 // fast-forwarded each round and before a worktree is made, never forced), and CI is main's check: nothing runs in
 // .main-check; the CI status of the remote main head is read with gh (readMainCI): failed files the same repair
 // issue, pending waits, no status at all is unknown. Finished sessions are logged to .git/roundhouse/log.jsonl with their
@@ -557,7 +557,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// what each fill may claim (src/loop/admission.js) are parts of their own too.
 	const { openTab, sessionBlocks, closeTab, exitCode, changed: tabChanged } = makeTabs({ session: ternSession, view, run, must, spawn, root, env, time, ms, gone, alert, cleanups: handle.cleanups });
 	const { reserve, unreserve, launch, block, finalizeRun, recover, finalizing, windowWait, checkWindow } = makeRuns({
-		config, env, platform, tool, root, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
+		config, env, platform, tool, root, statusDir, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
 		say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining: isDraining, checkPause, drain, onReserve: () => { idle = false; }, launched: (id) => clashes.delete(id),
 	});
@@ -630,14 +630,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (ticking) return void (tickAgain = true); // a reply (SIGUSR2) asked for it mid-tick: once more after this one
 		ticking = true;
 		try {
-			await syncMain(); // publish "pr": local main follows the remote's before anything reads it
+			await syncMain(); // publish "merge-request": local main follows the remote's before anything reads it
 			void checkWaiting();
 			const main = checkMain();
 			void checkLandings();
 			void followPulls();
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
-			if (config.publish === "pr") await main; // CI is a quick read, not a build: admission below sees a red main
+			if (config.publish === "merge-request") await main; // CI is a quick read, not a build: admission below sees a red main
 			await admit();
 			if (!running.size && !idle && !draining && !paused && !windowWait() && !lockHeld()) {
 				idle = true;

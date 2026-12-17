@@ -46,17 +46,24 @@
 // SIGINT, SIGTERM or SIGHUP end a wait at once and a check once verify has stopped it (the check is sent SIGTERM),
 // and publish nothing of their own: exit 130. A waiter a holder has already claimed stays in that holder's train, so
 // its branch may still land after it ended.
-// publish "pr" in main's .roundhouse.json: after the same refusals (snapshot, stale, the managed-session rule, a branch
-// that changes .roundhouse.json) it takes no publish lock and runs no check: it reads the branch's head on the remote (a
-// head this repository lacks is refused, exit 1), force-pushes the branch under a lease on that head (bounded like
-// the main push), finds the branch's open pull request into main or opens one (gh pr create, titled and described
-// from the kata issue whose work.branch is the branch, or "Task <name>" under ROUNDHOUSE_TASK, a worktree task's branch
-// that no issue owns: src/loop/tasks.js), and turns on auto-merge with a merge commit pinned to the
-// verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes.
-// Main is untouched. Its record is push "submitted" with pr {number, url, head}, the issue gets a comment, and it
-// prints "SUBMITTED: <sha> …" and exits 0. It never approves a pull request. A failed push or gh step exits 1. The loop
-// follows the pull request from there (src/loop/loop.js followPulls) and rewrites the record's push once it ends.
-// publish and publishMethod in main's copy are checked as readConfig checks them (publishProblem).
+// A merge publishes by the publication plan of the issue that owns the branch (src/publish/plan.js: kept since the issue's
+// first claim, else resolved now from main's committed .roundhouse.json and the issue's choices, and kept before anything
+// is pushed; a worktree task's branch, ROUNDHOUSE_TASK, takes the project's defaults). A plan it can't make (kata
+// unreadable, an unsupported choice such as integration "epic") is refused, main untouched: nothing falls through to main.
+// publish "merge-request": after the same refusals (snapshot, stale, the managed-session rule, a branch that changes
+// .roundhouse.json) it takes no publish lock and runs no check. It first records what it means to do (push "requesting":
+// branch, sha, base, issue, autoMerge), then reads the branch's head on the remote (a head this repository lacks is
+// refused, exit 1), force-pushes the branch under a lease on that head (bounded like the main push), finds this
+// repository's own open pull request from the branch into the plan's base (a fork's branch of the same name is never
+// adopted) or opens one (gh pr create, titled and described from the kata issue, or "Task <name>" under ROUNDHOUSE_TASK:
+// src/loop/tasks.js). With autoMerge true it turns on auto-merge with a merge commit pinned to the verified sha (gh pr
+// merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes; with autoMerge false it
+// never asks GitHub to merge: the request waits for a person to approve and merge it. Main is untouched. Its record is
+// push "submitted" with pr {number, url, head}, the issue gets a comment, and it prints "SUBMITTED: <sha> …" and exits
+// 0. A rerun after a failure or a crash between the push and the record finds the same request rather than opening a
+// second. It never approves a pull request. A failed push or gh step exits 1. The loop follows the pull request from
+// there (src/publish/pulls.js) and rewrites the record's push once it ends.
+// integration, publish and autoMerge in main's copy are checked as readConfig checks them (publishProblem).
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
@@ -88,6 +95,7 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand, commands } from "../runtime/command.js";
 import { CHECKS, committedChecks, CONFIG, DEFAULTS, publishProblem, userConfigFile } from "../config/load.js";
+import { freezePlan, resolvePlan } from "./plan.js";
 import { sessionRunId } from "../integrations/session-guard.js";
 import { issueStatus } from "../issues/status.js";
 import { mergeWait } from "./checks.js";
@@ -243,6 +251,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const found = up(await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: start, env }));
 	if (found.code) { stderr(found.err); quit(found.code); }
 	const common = found.out, root = dirname(common);
+	let listed = null; // kata list --json's output, once read
 	if (env.ROUNDHOUSE_MANAGED === "1") {
 		const author = env.KATA_AUTHOR ?? "";
 		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, then call the handoff tool, which hands the issue over for review.`); quit(1); }
@@ -255,6 +264,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const issues = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
 		if (issues.code) { if (issues.err) stderr(issues.err); stderr(`Stopping: can't read kata to check that an approved issue owns ${branch}; main untouched.`); quit(1); }
 		const owner = ownerOf(issues.out, branch);
+		listed = issues.out;
 		if (!owner) { stderr(`Stopping: no issue with work.status approved has work.branch ${branch}: an evaluator hands off with verdict pass (the handoff tool) before it merges; main untouched.`); quit(1); }
 		if (owner !== rec.id) { stderr(`Stopping: the run record for ${session} is for issue ${rec.id}, but ${branch} belongs to ${owner}; main untouched.`); quit(1); }
 	}
@@ -394,8 +404,35 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const first = await policyAt(base);
 	// No env var: the lock wait follows checks.timeout, as verify's does (a problem in checks is verify's to report).
 	const timeout = lockTimeout ?? String(mergeWait(committedChecks(first.checks, env).checks ?? CHECKS));
-	// publish "pr": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
-	if (first.publish === "pr") {
+	const task = env.ROUNDHOUSE_TASK || null;
+	const said = (r) => r.err || r.out || `exit ${r.code}`;
+	let issue = null;
+	if (!task) {
+		if (listed === null) {
+			const found = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
+			if (found.code) fail(`can't read kata to find the publication plan of the issue that owns ${branch}: ${said(found)}; main untouched.`);
+			listed = found.out;
+		}
+		issue = issueOf(listed, branch);
+	}
+	const show = async (ref) => {
+		const r = up(await run(["kata", "show", ref, "--json"], { cwd: start, env }));
+		if (r.code) throw new Error(said(r));
+		return JSON.parse(r.out);
+	};
+	let planned;
+	try { planned = issue ? await freezePlan(join(common, "roundhouse"), issue.short_id, first, show, clock.now()) : resolvePlan(first); } catch (e) {
+		if (e === STOPPED) throw e;
+		fail(`can't read the publication choices of ${issue.short_id} and its parents: ${e.message}; main untouched.`);
+	}
+	const plan = planned.plan;
+	const unplanned = planned.problem ?? publishProblem({ ...plan, push: first.push });
+	if (unplanned) fail(`${issue ? `${issue.short_id}'s publication plan: ` : ""}${unplanned}; main untouched.`);
+	// publish "merge-request": CI is the check and GitHub merges, so no lock and no local check; main stays as it is.
+	if (plan.publish === "merge-request") {
+		const intent = { sha, branch, at: stamp(clock.now()), remote: rname, base: plan.base, issue: issue?.short_id ?? null, autoMerge: plan.autoMerge };
+		// What it means to do, before anything reaches the remote. A rerun at a submitted sha keeps that record until it replaces it.
+		if (readJsonSafe(join(pubs, `${sha}.json`), null)?.push !== "submitted") save(sha, { ...intent, push: "requesting" });
 		// Never discard what someone else pushed to the branch: read its remote head first. A head this repository lacks
 		// is theirs (an earlier version of this work, from before a rebase, is always here): refuse. Otherwise the push
 		// holds a lease on exactly that head (empty: the branch must not exist yet), so a push in between fails it.
@@ -407,14 +444,13 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
 		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		const gh = async (...args) => up(await run(["gh", ...args], { cwd: wt, env: { ...env, GH_PROMPT_DISABLED: "1" } }));
-		const said = (r) => r.err || r.out || `exit ${r.code}`;
-		const listed = await gh("pr", "list", "--head", branch, "--base", "main", "--state", "open", "--json", "number,url");
-		let pr;
-		try { pr = listed.code ? undefined : JSON.parse(listed.out)[0] ?? null; } catch {}
-		if (pr === undefined) fail(`gh pr list failed: ${said(listed)}; main untouched. roundhouse doctor checks gh's setup.`);
-		const task = env.ROUNDHOUSE_TASK || null;
-		const found = task ? null : await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env });
-		const issue = task || up(found).code ? null : issueOf(found.out, branch);
+		const open = await gh("pr", "list", "--head", branch, "--base", plan.base, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository");
+		let prs;
+		try { prs = open.code ? undefined : JSON.parse(open.out); } catch {}
+		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; main untouched. roundhouse doctor checks gh's setup.`);
+		// Only this repository's own request from exactly this branch into the plan's base is this work's: a fork's branch
+		// of the same name is someone else's.
+		let pr = prs.find((p) => p?.isCrossRepository === false && p.headRefName === branch && p.baseRefName === plan.base) ?? null;
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
 		else {
 			let source = null;
@@ -423,21 +459,24 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			}
 			const title = task ? `Task ${task}` : issue ? prTitle(issue, source) : branch;
 			const body = `${issue?.body ? `${issue.body}\n\n---\n` : ""}${issue ? `kata issue ${issue.short_id}, ` : task ? `roundhouse task ${task}, ` : ""}verified at ${sha}; opened by roundhouse merge.${source ? `\nSource: ${source.url || source.key}` : ""}`;
-			const made = await gh("pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", body);
+			const made = await gh("pr", "create", "--base", plan.base, "--head", branch, "--title", title, "--body", body);
 			const num = /\/pull\/(\d+)\s*$/.exec(made.out);
 			if (made.code || !num) fail(`gh pr create failed: ${said(made)}; main untouched.`);
 			pr = { number: Number(num[1]), url: made.out.trim() };
 			stdout(`Opened pull request #${pr.number} for ${branch}: ${pr.url}`);
 		}
-		// --match-head-commit: GitHub merges exactly the verified commit, or refuses if the branch moved meanwhile.
-		const auto = await gh("pr", "merge", String(pr.number), "--auto", "--merge", "--match-head-commit", sha);
-		if (auto.code) fail(`couldn't turn on auto-merge for pull request #${pr.number} (${pr.url}): ${said(auto)}; it stays open, main untouched. roundhouse doctor names the repo setting to change.`);
-		save(sha, { sha, branch, at: stamp(clock.now()), remote: rname, push: "submitted", pr: { number: pr.number, url: pr.url, head: sha } });
+		if (plan.autoMerge) {
+			// --match-head-commit: GitHub merges exactly the verified commit, or refuses if the branch moved meanwhile.
+			const auto = await gh("pr", "merge", String(pr.number), "--auto", "--merge", "--match-head-commit", sha);
+			if (auto.code) fail(`couldn't turn on auto-merge for pull request #${pr.number} (${pr.url}): ${said(auto)}; it stays open, main untouched. roundhouse doctor names the repo setting to change.`);
+		}
+		save(sha, { ...intent, push: "submitted", pr: { number: pr.number, url: pr.url, head: sha } });
+		const how = plan.autoMerge ? "auto-merge on with a merge commit" : "auto-merge off";
 		if (issue) {
-			const c = up(await run(["kata", "comment", issue.short_id, "-m", `Submitted ${branch} at ${sha} as pull request #${pr.number} (${pr.url}), auto-merge on with a merge commit: it merges once its checks pass. main is untouched until then.`], { cwd: start, env }));
+			const c = up(await run(["kata", "comment", issue.short_id, "-m", `Submitted ${branch} at ${sha} as pull request #${pr.number} (${pr.url}), ${how}: ${plan.autoMerge ? "it merges once its checks pass" : "it waits for a person to approve and merge it"}. main is untouched until then.`], { cwd: start, env }));
 			if (c.code) stdout(`Warning: couldn't comment the pull request on kata issue ${issue.short_id}: ${said(c)}`);
 		}
-		stdout(`SUBMITTED: ${sha} as pull request #${pr.number} (${pr.url}), auto-merge on with a merge commit; main is untouched until it merges.`);
+		stdout(`SUBMITTED: ${sha} as pull request #${pr.number} (${pr.url}), ${how}; main is untouched until it merges.`);
 		prune();
 		quit(0);
 	}

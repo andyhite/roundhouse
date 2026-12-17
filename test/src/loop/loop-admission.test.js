@@ -1154,6 +1154,40 @@ test("a command's huge error is cut before the feed, the run record and the noti
 	expect(loop.out).not.toContain("The notify command failed");
 }, 60_000);
 
+// ── publication plans: fixed as an issue's execution starts (src/publish/plan.js) ─────────────
+test("the first claim keeps the issue's publication plan, and a plan already kept is left as it is whatever the defaults say now", async () => {
+	const run = async (meta, kept) => {
+		const fx = await fixture(); // the project's defaults: issue, merge, no auto-merge
+		setKata(fx, (s) => { Object.assign(s.issues.g1.metadata, meta); });
+		const plans = join(fx.repo, ".git/roundhouse/plans");
+		if (kept) { mkdirSync(plans, { recursive: true }); writeFileSync(join(plans, "g1.json"), JSON.stringify(kept)); }
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 launched", () => existsSync(fx.f("omp-g1.started")));
+		loop.stop();
+		fx.release("g1");
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		return JSON.parse(readFileSync(join(plans, "g1.json"), "utf8"));
+	};
+	// the issue's own choices over the project's defaults
+	expect(await run({ "publication.publish": "merge-request", "publication.autoMerge": "true" })).toMatchObject({ integration: "issue", publish: "merge-request", autoMerge: true, base: "main", from: { integration: "project", publish: "g1", autoMerge: "g1" } });
+	// kept under other defaults or choices before: untouched
+	const kept = { integration: "issue", publish: "merge-request", autoMerge: false, base: "main", from: {}, at: "2026-01-01T00:00:00.000Z" };
+	expect(await run({}, kept)).toEqual(kept);
+}, 60_000);
+
+test("an issue whose publication can't be planned (epic integration) gives its claim back and is held for you: no session, no plan, nothing published", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g1.metadata["publication.integration"] = "epic"; });
+	const loop = startLoop(fx);
+	await waitFor(fx, "g1 held", () => fx.issue().metadata["work.status"] === "blocked");
+	expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.attention": "needs-human" } });
+	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration "epic" isn\'t supported yet') && l.includes("g1's publication.integration"))).toBe(true);
+	expect(loop.out).toContain("its publication can't be planned: needs you");
+	expect([existsSync(fx.f("omp-g1.started")), existsSync(join(fx.repo, ".git/roundhouse/plans/g1.json")), fx.count("tern.log", /^tern new /)]).toEqual([false, false, 0]);
+	loop.stop();
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+}, 60_000);
+
 // ── claims: an issue that waits is decided before any claim, so it is never claimed, labelled and released ──
 test("a clashing generator and an over-budget evaluator get no claim, assign, working label or unassign across several admission rounds", async () => {
 	const fx = await fixture({ budget: { issue: 2 } });

@@ -1,7 +1,7 @@
 // Main stays green (src/loop/loop.js): after main changes the loop checks it at that SHA in its pristine .main-check, through
-// roundhouse verify --fresh (src/publish/verify.js), or with publish "pr" reads the CI status of the remote's main; a failing main
+// roundhouse verify --fresh (src/publish/verify.js), or with publish "merge-request" reads the CI status of the remote's main; a failing main
 // files one repair issue (and admission narrows to it, checks.gate) until a later SHA passes. Local main follows the
-// remote's for publish "pr" (syncMain). makeMainCheck(deps) is called once by the loop, which passes the state and
+// remote's for publish "merge-request" (syncMain). makeMainCheck(deps) is called once by the loop, which passes the state and
 // effects it uses: config, env, platform (process.platform's names), root, common, tool, statusDir, mainCheck, records, checks (checks.json), the commands
 // (run, must, as, kataDo, showIssue), the feed (say, alert, clock, clip and its colours), its timers (after, ms, round),
 // tick and finishIfDone, and its state as getters: draining(), with pristine and drift (src/loop/worktrees.js). It returns
@@ -147,7 +147,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		const sayErr = (key, text) => { erred.add(key); once(key, text, (t) => say(red(`${clock()}  ${t}`))); };
 		try {
 			const closedRepair = await ensureRepair();
-			const ci = config.publish === "pr"; // CI is the check: the remote main head's status is read, and nothing runs here
+			const ci = config.publish === "merge-request"; // CI is the check: the remote main head's status is read, and nothing runs here
 			let sha;
 			try { sha = ci ? await remoteMain() : await must(["git", "rev-parse", "main"]); } catch (e) { if (!ci) throw e; return void once("ci", e.message, (t) => say(red(`${clock()}  checking main: ${t}`))); }
 			// a failed CI is read again each round, so a rerun that passes closes the repair issue
@@ -228,8 +228,8 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		} else await must(["git", "update-ref", "-m", "roundhouse: pull request merged", "refs/heads/main", tip, await must(["git", "rev-parse", "--verify", "refs/heads/main"])]);
 	}
 
-	// ── local main follows the remote's (publish "pr") ──────────────────────────────────────────
-	// With "pr" GitHub merges, so main moves on the remote and local main goes stale. Each round (tick) and before a
+	// ── local main follows the remote's (publish "merge-request") ──────────────────────────────────────────
+	// With "merge-request" GitHub merges, so main moves on the remote and local main goes stale. Each round (tick) and before a
 	// worktree is made, the remote's main is fetched and local main fast-forwarded to it (fastForward, as landing a
 	// merged pull request does). Local main with commits the remote lacks is never forced: a notice, once per pair.
 	const toldOnce = new Map(); // key -> the text last said under it: what repeats each round is said once
@@ -240,10 +240,10 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		await must(["git", "fetch", "--quiet", remote, "main"], { env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
 		return { remote, tip: await must(["git", "rev-parse", "--verify", `refs/remotes/${remote}/main`]) };
 	}
-	// the remote main head as last fetched: what a "pr" project's main check reads CI for
+	// the remote main head as last fetched: what a "merge-request" project's main check reads CI for
 	const remoteMain = async () => must(["git", "rev-parse", "--verify", `refs/remotes/${await mainRemote()}/main`]);
 	let syncing = null;
-	const syncMain = () => (config.publish === "pr" && !draining() ? (syncing ??= syncMainNow().finally(() => { syncing = null; })) : Promise.resolve());
+	const syncMain = () => (config.publish === "merge-request" && !draining() ? (syncing ??= syncMainNow().finally(() => { syncing = null; })) : Promise.resolve());
 	async function syncMainNow() {
 		try {
 			const { remote, tip } = await fetchMain();
