@@ -1085,20 +1085,22 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	ctl("resize", ...SIZES.narrow);
 	settle();
 	await closeSheet();
-	// Type again (Escape clears the field first) while it doesn't hold the query: under load a press and its keys can land
-	// while the pane remounts after a Reload or before the field has focus, and then type nowhere with no Reload to redo them.
+	// Type again (Escape clears the field first) every 2 s until the list says no match, whatever the field shows: under
+	// load a press and its keys can land while the pane remounts after a Reload or before the field has focus, and type
+	// nowhere; or the field keeps the typed text while the entry, paused on the input event that overran, never saw it
+	// (main at 58e9039), and then nothing redoes it. Text typed twice still matches nothing.
 	let typed = 0;
 	await until("no match", () => {
 		if (under(".rhp-empty").some((n) => n.text.includes("No issues match"))) return true;
 		const field = under(".rhp-search")[0];
-		if (field && Date.now() - typed > 2000 && !(field.value ?? field.text ?? "").includes("nothing like this")) {
+		if (field && Date.now() - typed > 2000) {
 			press(field, "the search field");
 			ctl("key", "Escape");
 			ctl("type", '"nothing like this"');
 			typed = Date.now();
 		}
 		return false;
-	}, 10_000, { why: pwhy });
+	}, 10_000, { why: () => `; the search field: ${JSON.stringify(under(".rhp-search")[0] ?? null)}${pwhy()}` });
 	expect(under(".rhp-empty .rhd-button").length).toBe(1); // Clear search
 	shot("browser-no-match");
 	await clickUntil(() => press(under(".rhp-empty .rhd-button")[0], "Clear search"), "the search cleared", () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
