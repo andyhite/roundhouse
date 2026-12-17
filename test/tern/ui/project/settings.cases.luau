@@ -521,7 +521,7 @@ case("a dashboard reopened on Settings before the watcher's first answer reads t
 	end)
 	w.kv.set("projects", { { path = ALPHA } })
 	w.load("host")
-	local b = w.open(5, nil, { nav = { entry = "settings", tab = "", rail = 2400 } })
+	local b = w.open(5, nil, { nav = { entry = "settings" } })
 	w.flush()
 	eq(#configCalls(w, "view"), 0, "nothing asked before the answer")
 	eq(#w.toasts, 0, "and nothing refused")

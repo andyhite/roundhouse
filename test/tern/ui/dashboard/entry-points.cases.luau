@@ -359,6 +359,93 @@ case("an open of a running session with no tab goes to its details dialog; a nee
 	eq(pb.mount.model.go.seq, 2, "and handed the go")
 end)
 
+-- ---- project identity: the same issue id in two projects, a reordered list, two Project mounts, stale presses
+
+local BETAQ = "%2Fr%2Fbeta"
+
+-- The newest go a Project block was handed, or nil.
+local function goOf(pb: any): any
+	return pb.mount.model.go
+end
+
+case("the same issue id in two projects: the dashboard's press, Find… and a lens link each reach the Project block of the project they name; the other project's open block is left alone", function(w)
+	scene(w, "route-dup")
+	local b = w.open(5)
+	w.tabOf[5] = 1
+	local pa = w.open(6, { "open", ALPHA }, nil, "project")
+	local pb = w.open(7, { "open", BETA }, nil, "project")
+	w.flush()
+	local a0 = goOf(pa)
+	-- an Activity row's press, as the dashboard sends it: beta's u1, by folder and id
+	b.event({ ev = "open", value = `{b.mount.model.rev}\nissue\n{BETA}\nu1` })
+	eq(urls(w)[#urls(w)], "roundhouse://focus/7", "beta's own block shown")
+	same({ goOf(pb).tab, goOf(pb).issue }, { "issues", "u1" }, "and handed beta's u1")
+	same(goOf(pa), a0, "alpha's block untouched")
+	-- Find… on alpha's u1: its project's block, the one in pane 6
+	w.commands.find.run(w.cx)
+	local item = nil
+	for _, it in w.picks[#w.picks].opts.items do
+		if string.find(it.label, "Untangle the keys", 1, true) then
+			item = it
+		end
+	end
+	w.picks[#w.picks].cb(assert(item, "Find… lists alpha's u1"), nil, w.cx)
+	w.advance(300)
+	eq(urls(w)[#urls(w)], "roundhouse://focus/6", "alpha's own block shown")
+	same({ goOf(pa).issue, goOf(pb).seq }, { "u1", goOf(pb).seq }, "alpha's block handed its u1, beta's not handed another")
+	local bseq = goOf(pb).seq
+	-- a lens row's link naming beta's folder
+	w.link({ url = `roundhouse://issue/{BETAQ}/u1`, pane = 3 }, w.cx)
+	w.advance(300)
+	eq(urls(w)[#urls(w)], "roundhouse://focus/7", "beta's block again")
+	eq(goOf(pb).seq, bseq + 1, "handed one more go")
+	eq(#w.newBlocks, 0, "no block opened for any of it")
+end)
+
+case("a reordered list: once beta moves above alpha, a project's row, a session and a request still reach their own project by folder", function(w)
+	scene(w, "route-dup")
+	local b = w.open(5)
+	w.flush()
+	b.event({ ev = "proj", value = encode({ op = "move", dir = BETA, by = -1 }) })
+	eq(w.kv.get("projects")[1].path, BETA, "beta first in the list")
+	w.say(w.children[1], FIXTURES["route-moved"])
+	w.flush()
+	eq(b.mount.model.shell.projects[1].dir, BETA, "and first on the table")
+	b.event({ ev = "action", act = "project", value = "/r/alpha/.worktrees/c1" })
+	eq(entry(b.mount), ALPHA, "a worktree's folder: alpha")
+	eq(b.mount.focused, ROW, "alpha's own row focused")
+	b.event({ ev = "open", value = `{b.mount.model.rev}\nitem\nrun r1` })
+	has(b.mount.text(), "alpha · Regular slot · c1", "r1's details, alpha's")
+	b.event({ ev = "open", value = `{b.mount.model.rev}\nneed\nask /r/beta#q1` })
+	b.event({ ev = "open", value = `{b.mount.model.rev}\nissue\n{ALPHA}\nu1` })
+	same(urls(w), { PROJECT .. BETAQ .. "/need/" .. Q1, PROJECT .. A .. "/issue/u1" }, "q1 in beta's block, u1 in alpha's")
+end)
+
+case("stale presses: an open or a control on a model since replaced runs nothing and says so; a session's details an entry point opened don't open again after a reload", function(w)
+	scene(w, "route")
+	local b = w.open(5)
+	w.flush()
+	local old = b.mount.model.rev
+	w.say(w.children[1], FIXTURES["route-dup"]) -- beta's u1 arrives: a new model
+	w.flush()
+	yes(b.mount.model.rev ~= old, "the model moved on")
+	b.event({ ev = "open", value = `{old}\nissue\n{ALPHA}\nu1` })
+	eq(w.toasts[#w.toasts].text, "That changed before your click", "said")
+	b.event({ ev = "act", value = `{old}\nctl\n{ALPHA}\npause` })
+	same({ #urls(w), #w.callsWith("--pause") }, { 0, 0 }, "nothing opened or run")
+	-- an entry point's session details, followed once; a reload starts from the page, not that go again
+	b.event({ ev = "action", act = "item", value = "run r1" })
+	yes(b.mount.node(DIALOG), "r1's details")
+	b.mount.press("escape")
+	eq(b.mount.node(DIALOG), nil, "closed")
+	local saved = b.saved
+	w.close(5)
+	local again = w.open(5, nil, saved)
+	w.flush()
+	eq(entry(again.mount), ALPHA, "the page kept")
+	eq(again.mount.node(DIALOG), nil, "the details not opened again")
+end)
+
 -- ---- the host's inbox
 
 case("the inbox: a request is applied once and deleted; a stale one, one for a pane with no block and a malformed one are dropped and deleted", function(w)

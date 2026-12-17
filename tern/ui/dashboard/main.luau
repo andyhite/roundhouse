@@ -30,15 +30,15 @@
 -- and down send at once, and a failure of those shows under the project's row. Add project and Settings are pages of
 -- their own in place of the table (forms.luau's), with Dashboard to go back.
 -- It reads nothing and runs nothing; what it sends is data the host checks:
--- - nav "2400\n\n<entry>": the page shown (overview, add or settings), sent on each move; a saved one naming a project's dir
---   (the retired project page) lands on the overview with that row focused;
+-- - nav "<entry>": the page shown (overview, add or settings), sent on each move; a saved one naming a project's dir
+--   (an entry point's reveal) lands on the overview with that row focused;
 -- - keep "<JSON>": { forms, table: { sort, desc, folds } }, after an event that changed it; restored at mount;
 -- - open "<rev>\n<kind>\n<value>": item (a session: its tab shown), need (a Needs you row: the Project block on it), issue
 --   ("<dir>\n<id>": the Project block on it), project (a dir: Open Project) or settings (a dir: its Project block on its settings view);
 -- - retry "<rev>": Reconnect;
 -- - act "<rev>\n<kind>\n<dir>\n<arg>": ctl (pause, resume, restart, unwant, stop, stop-now), start (the slot count),
---   retry-start, slots (a running loop's new count), all (dir "", arg "<act>\n<dir>\n…": the targets confirmed);
--- - preview "<dir>\n<slots>": what dir's loop would launch with slots ("" for none), for an open Start or Slots panel;
+--   retry-start, all (dir "", arg "<act>\n<dir>\n…": the targets confirmed);
+-- - preview "<dir>\n<slots>": what dir's loop would launch with slots ("" for none), for an open Start dialog;
 -- - boost "<JSON>" ({ dir, seq, mode, expect, owner }: the "+N more?" chip's sheet, shared/boost.luau), acts "<JSON>": retry while
 --   offline, show-tab while a session's details are open; followed "<seq>"; and forms.luau's
 --   proj (add, setup, setup-done, sync, move, remove and edit: Project settings' one save) and pref.
@@ -167,7 +167,7 @@ local function busyOf(target: string): string?
 end
 
 local function sendNav(ui: PaneUI, key: string)
-	ui.send(key, "nav", `2400\n\n{nav.entry}`)
+	ui.send(key, "nav", nav.entry)
 end
 
 local function sendOpen(ui: PaneUI, key: string, kind: string, value: string)
@@ -1238,7 +1238,7 @@ local function draw(root0: any, _ui: PaneUI)
 		settle()
 		if nav.entry ~= "overview" and nav.entry ~= "add" and nav.entry ~= "settings" then
 			if project(nav.entry) then
-				want = `row {nav.entry}` -- a saved page of a project (the retired project page): its row on the table
+				want = `row {nav.entry}` -- a saved reveal of a project: its row on the table
 			end
 			nav.entry = "overview"
 		end
@@ -1342,10 +1342,10 @@ forms.init({
 	end,
 })
 
--- Where an entry point asked the dashboard to open (the host's go: { seq, entry, tab?, sel?, confirm?, followed? }), followed
+-- Where an entry point asked the dashboard to open (the host's go: { seq, entry, session?, confirm?, followed? }), followed
 -- once per seq, at mount or on an update, and never once the host marks it followed: a project's row shown (unfolded,
--- focused), with its session's details open (tab sessions, sel the session) or its Stop dialog (confirm stop); Stop all's
--- dialog (entry overview, confirm stop-all); Add project or Settings. Following sends nothing.
+-- focused), with its session's details open (session: its row id) or its Stop dialog (confirm stop); an All loops
+-- dialog (entry overview, confirm all-start, all-restart or all-stop); Add project or Settings. Following sends nothing.
 local followed: number? = nil
 local acked: number? = nil -- the last followed seq the host was told of
 local function follow(g: any): boolean
@@ -1357,8 +1357,8 @@ local function follow(g: any): boolean
 	local p = project(g.entry)
 	if p then
 		reveal(nil, "", p.dir)
-		if g.tab == "sessions" and type(g.sel) == "string" and sessionOf(p, g.sel) then
-			open("session", "", { dir = p.dir, id = g.sel })
+		if type(g.session) == "string" and sessionOf(p, g.session) then
+			open("session", "", { dir = p.dir, id = g.session })
 		elseif g.confirm == "stop" and buttonOf(p, "stop") then
 			stopDialog(p, "")
 		end
@@ -1369,8 +1369,9 @@ local function follow(g: any): boolean
 		end
 	elseif g.entry == "overview" then
 		nav.entry = "overview"
-		if g.confirm == "stop-all" and #targetsOf("stop") > 0 then
-			open("all-stop", "", { targets = targetsOf("stop"), choice = "stop" })
+		local act = ({ ["all-start"] = "start", ["all-restart"] = "restart", ["all-stop"] = "stop" })[g.confirm or ""]
+		if act and #targetsOf(act) > 0 then
+			open(g.confirm, "", { targets = targetsOf(act), choice = "stop" })
 		end
 	end
 	return true

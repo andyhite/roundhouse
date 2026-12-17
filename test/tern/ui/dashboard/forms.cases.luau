@@ -122,7 +122,7 @@ end
 
 -- ---- Add project
 
-case("Add project: the rail opens it, asking for its choices; a choice and a name run one project add; Add reads busy and a second press runs nothing", function(w)
+case("Add project: the head's button opens it, asking for its choices; a choice and a name run one project add; Add reads busy and a second press runs nothing", function(w)
 	local m, b = host(w, "form")
 	m.click(HEAD .. "/add")
 	local c = w.callsWith("candidates")[1]

@@ -47,13 +47,13 @@
 --
 -- A running loop's controls (towerView's `controls`): Pause or Resume, Restart (a listed project's loop) and Stop, each
 -- running `roundhouse <flags>` in the repo (selection.luau's control) after the dashboard asked its own questions
--- (Stop now or Let them finish: the choice arrives chosen). A loop stopped from here stays shown, as stopped, until it
+-- (Drain or Stop now: the choice arrives chosen). A loop stopped from here stays shown, as stopped, until it
 -- runs again (`--keep`). Restart runs `--stop --now`, then keeps the project running with the loop's slots and session
 -- (keepRunning); the supervisor starts the next loop once the detached one is gone. The head's Start all, Stop all and
 -- Restart all, the update notice's Restart and the palette's commands (tern/window/main.luau) run one project's action on each
--- listed project towerView's `all` names (allAction); the head lists the projects whose action failed. A running loop that
--- isn't draining (towerView's `live`) has its Slots changed by `roundhouse --slots N` in the repo (setSlots), and the
--- project's kv entry follows the count the loop runs, so a restart keeps it.
+-- listed project towerView's `all` names (allAction); the head lists the projects whose action failed. Project settings'
+-- Regular slots on a running loop that isn't draining (towerView's `live`) runs `roundhouse --slots N` in the repo
+-- (setSlots), and the project's kv entry follows the count the loop runs, so a restart keeps it.
 --
 -- Needs you answers run through selection.luau (send, decide, agent): a reply runs `roundhouse reply <id> -m <text>`
 -- in the repo, an omp question's answer `roundhouse answer <run> --ask <ask> -m <text>` (no interrupt: its omp takes the

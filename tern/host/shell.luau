@@ -8,7 +8,6 @@
 --   project it lists, or only on req.targets (the dirs the user confirmed) among them; failures and skips by project in
 --   state.all;
 -- - start (Start loop with slots, kept in the project's entry) and retry-start;
--- - slots: a running loop's `roundhouse --slots N`;
 -- - boost (Shell.boost, from the dashboard's boost event or a Project block's): `roundhouse --boost --batch|--keep --expect --plan --owner`
 --   for the offer the shell carries now (a plan that isn't it runs nothing), its word in `boosts` ({ [dir]: { seq, state, error } });
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
@@ -529,14 +528,6 @@ function Shell.shellAction(state: any, cx: BlockCx, req: any)
 			Start.start(state, cx, s.dir)
 		else
 			Start.retryStart(state, cx, s.dir)
-		end
-	elseif kind == "slots" and s then
-		local n = count(req.slots)
-		if not (n and s.live) then
-			no()
-		elseif n ~= s.live.slots then
-			state.liveSlots[s.dir] = n
-			Start.setSlots(state, cx, s.dir)
 		end
 	elseif kind == "preview" then
 		local n = count(req.slots)

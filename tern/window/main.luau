@@ -3,9 +3,9 @@
 -- session's tab) and surfaces.luau (the status displays: the status-line segment, the sidebar, the status bar indicator
 -- and its overview). This file holds:
 -- - palette commands, all going to the window's one Roundhouse block (the host's `loops`; shown, switching Tern session
---   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows its Overview; Add project… asks
---   for Add project; Settings opens its settings over it; Go to project opens the focused pane's project's page; Start
---   all, Stop all and Restart all run the block's head action; Answer waiting agent… (listed only while a loop session's
+--   if needed), else opening it: Roundhouse: Open overview (ctrl+alt+shift+r) shows the Dashboard; Add project… asks
+--   for Add project; Settings opens Roundhouse settings in it; Go to project reveals the focused pane's project's row;
+--   Start all, Stop all and Restart all open the block's All loops dialogs; Answer waiting agent… (listed only while a loop session's
 --   agent asks an omp question: kv `tower`'s waiting entries with input "ask") and Next waiting agent
 --   (ctrl+alt+shift+n), the latter listed while any loop session's agent waits for input (an approval or dialog too),
 --   answer it from a pick and prompt (the block sends it: `roundhouse answer`, no interrupt), or show its tab (the one
@@ -194,8 +194,8 @@ allCommand("restart-all", "Roundhouse: Restart all", "restart")
 allCommand("stop-all", "Roundhouse: Stop all", "stop-all")
 allCommand("start-all", "Roundhouse: Start all", "start")
 
--- Roundhouse: Go to project: the focused pane's project's page in the block. Which project the directory is in
--- is the host's (a listed project's checkout or one of its worktrees); none says so there.
+-- Roundhouse: Go to project: the focused pane's project's row on the Dashboard, revealed. Which project the directory is
+-- in is the host's (a listed project's checkout or one of its worktrees); none says so there.
 tern.command({
 	id = "open-project",
 	title = "Roundhouse: Go to project",
@@ -266,8 +266,8 @@ tern.command({
 	end,
 })
 
--- Opens the block on the Issues tab of the project path is in, issue id selected (none: the tab alone); the block says so
--- when it no longer lists it.
+-- Hands the block the issue id of the project path is in (none: the project alone): the block opens that project's
+-- Project block on it, or says so when it no longer lists it.
 local function openIssue(cx: WindowCx, path: string, id: string?)
 	local args = if id then { "issue", path, id } else { "issue", path }
 	toBlock(cx, { ev = "action", act = "issue", value = tern.json.encode({ path = path, id = id }) }, args)
@@ -277,8 +277,8 @@ end
 -- running sessions, its queue's picks in pick order and the issues it holds back with why, grouped by project, each
 -- row's detail leading with it (one id in two projects is two rows). Typing filters on a row's label: a project's
 -- name, an issue's or a session's id and title. The choice is looked up again in kv `tower` as it is then: a row gone
--- since says so; a session shows its own tab (closed since: says so); a project opens its page, an issue its project's
--- Issues tab with it selected, a more row that tab alone. Nothing listed: a toast, no empty picker. Dismissed: nothing.
+-- since says so; a session shows its own tab (closed since: says so); a project reveals its row on the Dashboard, an issue
+-- opens in its project's Project block, a more row that block alone. Nothing listed: a toast, no empty picker. Dismissed: nothing.
 local function findRows(): { any }
 	return (get("tower") or {}).find or {}
 end

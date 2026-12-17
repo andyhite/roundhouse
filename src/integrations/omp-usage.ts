@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { ompSessionsDir } from "./omp.ts";
 import { isRecord, readJsonSafe } from "../runtime/files.ts";
-import { redact } from "../status/diagnostic.ts";
+import { redact } from "../runtime/redact.ts";
 import { readReported } from "../status/reported.ts";
 
 type Obj = Record<string, unknown>;

@@ -7,7 +7,6 @@ import { reworkLabel } from "../issues/status.ts";
 import { landedOf, outcomeOf } from "../loop/records.ts";
 import { homePath } from "../runtime/platform.ts";
 import { ago, mins, short } from "../runtime/time.ts";
-import { diagnosticReport } from "../status/diagnostic.ts";
 import { LIFE_AT, LIFECYCLE, stepLook, usageLimitOf } from "../status/reported.ts";
 import { isObject } from "../config/load.ts";
 import type { Reported } from "../status/reported.ts";
@@ -31,7 +30,7 @@ export interface Detail {
 // What an action names and its inspector shows, by row id (sessions here, questions and proposals in needs.ts; inbox is added by towerView).
 export interface Target {
 	dir: string; id: string; pane: number | null; evidence: string; hasEvidence: boolean; asked: string | null; alert: string | null; reason: string | null; clear: RunLike["clear"] | null;
-	question: string | null; detail: Detail; input?: { kind: string; run: string; ask: string | null } | null; report?: string;
+	question: string | null; detail: Detail; input?: { kind: string; run: string; ask: string | null } | null;
 	plan?: string; ask?: Ask | null; said?: string | null; from?: string; asks?: string; hold?: string | null; proposal?: Proposal; unblock?: number; inbox?: Answer;
 }
 // A loop session's tab as the window's agents and Carly read it (sessionsOf's panes).
@@ -275,8 +274,7 @@ export function sessionsOf(f: ReadFacts, ctx: Ctx): Sessions {
 }
 
 // The latest DOCK finished sessions across the repos (finished: [{ repo, r }], each repo's status recent), newest first,
-// as row ids ({ id: "done <runId>" }). Their targets go in ctx.targets, with a failed, blocked or tab-closed run's
-// diagnostic report.
+// as row ids ({ id: "done <runId>" }). Their targets go in ctx.targets.
 const DOCK = 100;
 export function dockOf(finished: { repo: Repo; r: LogRow }[], ctx: Ctx): { id: string }[] {
 	const { now, asked, targets } = ctx;
@@ -288,9 +286,6 @@ export function dockOf(finished: { repo: Repo; r: LogRow }[], ctx: Ctx): { id: s
 		targets[id] = sessionTarget(repo, r, null, null, asked, detailOf(repo, r, [["Outcome", [{ t: outcome, s: OUTCOME_TONE[outcome] ?? "muted" }], "kv"], ["Ended", [{ t: when, s: "mono" }], "kv"],
 			...(acc?.total ? [["Criteria", [{ t: `${acc.closed}/${acc.total}`, s: "mono" }], "kv"] as DetailFact] : []),
 			...(commit ? [["Commit", [{ t: commit.text.slice(0, 8), s: "mono" }, { t: commit.text.slice(8), s: commit.dot }], "kv"] as DetailFact] : [])], ctx, null, landedOf(r) ? "on main" : "unknown"));
-		// a failed, blocked or tab-closed run: the report its sheet's Copy diagnostic report… reviews and copies (src/status/diagnostic.ts)
-		const report = diagnosticReport(r, { project: repo.name, home: ctx.home });
-		if (report) targets[id].report = report;
 		return { id };
 	});
 }

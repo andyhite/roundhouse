@@ -1,7 +1,7 @@
 --!strict
 -- The dashboard service of a `loops` block: what its native UI (tern/ui/dashboard/main.luau) draws and what it may do. The block's
 -- `model` is Dashboard.dashModel, its `event` Dashboard.dashEvent; the block keeps the shell handlers' own state (running, setups, ...)
--- and this file adds state.dash beside it: nav (entry, tab, rail, keep), go, rev, asked and palette.
+-- and this file adds state.dash beside it: nav (entry, keep), go, rev, asked and palette.
 -- - Data is the watcher's last answer in memory (Base.latest.data: `shell`, which the dashboard draws, and by project key
 --   `shellIssues`, `shellNeeds`, which only the Project blocks read) and Shell.shellWork() (what the controls run, shell.luau). The
 --   model's `state` is "missing" before the first answer, "stale" while the latest answer is an outage snapshot or none usable
@@ -42,7 +42,6 @@ local READ_MS = 2000 * Base.SCALE
 -- Three of the watcher's 10 s backstops, and a little: an answer older than this came from a watcher that stopped.
 local STALE_S = 35 * Base.SCALE
 local ASKED_S = 10
-local RAIL_MIN, RAIL_MAX = 1200, 5000 -- the rail's share, in basis points (tern/ui/dashboard/main.luau's)
 -- The detail handed over is bounded: its body's first DETAIL_BODY bytes, its last DETAIL_COMMENTS comments (earlier: how
 -- many before them), each its first DETAIL_COMMENT bytes, its first DETAIL_FILES attachments, its newest DETAIL_ATTEMPTS
 -- attempts (more: how many after them), each message and blocker its first DETAIL_TEXT bytes.
@@ -166,7 +165,7 @@ local function needsView(): any
 end
 
 -- Whether entry names something the dashboard can show in this shell: overview, add (Add project), settings or a
--- listed project's dir (its management page).
+-- listed project's dir (its row on the table, revealed).
 local function listedEntry(shell: any, entry: string): boolean
 	if entry == "overview" or entry == "add" or entry == "settings" then
 		return true
@@ -174,16 +173,14 @@ local function listedEntry(shell: any, entry: string): boolean
 	return projectIn(shell, entry) ~= nil
 end
 
--- A navigation (kv `dashboard`, or a saved block's) as a nav; keep, what the UI keeps beside it (selections, filters,
--- drafts), as it was sent. With a shell, an entry no longer listed is the Overview.
+-- A navigation (kv `dashboard`, or a saved block's) as a nav; keep, what the UI keeps beside it (sort, folds, drafts),
+-- as it was sent. With a shell, an entry no longer listed is the Overview.
 local function cleanNav(n: any, shell: any?): any
 	if type(n) ~= "table" then
 		return nil
 	end
 	return {
 		entry = if type(n.entry) == "string" and (not shell or listedEntry(shell, n.entry)) then n.entry else "overview",
-		tab = if type(n.tab) == "string" then n.tab else "",
-		rail = if type(n.rail) == "number" then math.clamp(n.rail, RAIL_MIN, RAIL_MAX) else nil,
 		keep = if type(n.keep) == "table" then n.keep else nil,
 	}
 end
@@ -514,8 +511,6 @@ local function refusal(shell: any, req: any): string?
 		return if ok then nil else "That loop no longer offers it"
 	elseif req.kind == "start" or req.kind == "retry-start" then
 		return if offered(req.kind) and (req.kind == "retry-start" or okCount) then nil else "That project can't be started now"
-	elseif req.kind == "slots" then
-		return if p.live and okCount and n ~= p.live.slots then nil else "That loop's slots can't change to that now"
 	elseif req.kind == "all" then
 		if req.targets then
 			-- allAction says why it leaves a target out: the act only has to be one it runs
@@ -776,10 +771,11 @@ end
 -- { "settings" } their pages (asking for Add project's choices, or reading Global settings, as their own entries do);
 -- { "project", path } the project path is in (go { entry = dir }: the UI reveals its row); { "issue", path, id? } the
 -- Project block on that project, id selected; { "item", id } a Needs you row (the Project block on that request) or a
--- running session (go { entry = dir, tab = "sessions", sel = id }: the UI opens its details); { "ctl", act, dir } Stop's
--- dialog on that project, any other control run as the UI's own button does (request); { "all", act } Stop all's dialog
--- (act stop-all or stop), any other all-action run at once. What's no longer listed says so: a path in no project goes
--- nowhere, an issue gone opens its project without it, an item gone does nothing.
+-- running session (go { entry = dir, session = id }: the UI opens its details); { "ctl", act, dir } Stop's
+-- dialog on that project, any other control run as the UI's own button does (request); { "all", act } the All loops
+-- dialog of that act (start, restart, or stop-all / stop), naming its projects before anything runs; none to act on
+-- says so. What's no longer listed says so: a path in no project goes nowhere, an issue gone opens its project without
+-- it, an item gone does nothing.
 local function goTo(state: any, cx: BlockCx, args: { string })
 	local d = state.dash
 	local shell = shellNow()
@@ -814,7 +810,7 @@ local function goTo(state: any, cx: BlockCx, args: { string })
 		end
 		for _, p in shell.projects do
 			if not t and find(p, "sessions", "id", a) then
-				t = { entry = p.dir, tab = "sessions", sel = a }
+				t = { entry = p.dir, session = a }
 			end
 		end
 		if not t then
@@ -831,19 +827,20 @@ local function goTo(state: any, cx: BlockCx, args: { string })
 			request(state, cx, { kind = "ctl", dir = b, act = a })
 		end
 	elseif kind == "all" and a then
-		local strip = a == "stop-all" or a == "stop"
-		t = { entry = "overview", confirm = if strip then "stop-all" else nil }
-		if not strip then
-			request(state, cx, { kind = "all", act = a })
+		local act = if a == "stop-all" then "stop" else a
+		local why = if act == "start" or act == "restart" or act == "stop" then refusal(shell, { kind = "all", act = act }) else "That isn't something the dashboard does"
+		if why then
+			cx:toast("info", why, "The dashboard shows what Roundhouse offers now")
+			return
 		end
+		t = { entry = "overview", confirm = "all-" .. act }
 	else
 		return
 	end
 	d.goSeq += 1
-	d.go = { seq = d.goSeq, entry = t.entry, tab = t.tab, sel = t.sel, confirm = t.confirm }
-	local tab = t.tab or d.nav.tab
-	d.nav = { entry = t.entry, tab = tab, rail = d.nav.rail, keep = d.nav.keep }
-	setKept({ entry = t.entry, tab = tab })
+	d.go = { seq = d.goSeq, entry = t.entry, session = t.session, confirm = t.confirm }
+	d.nav = { entry = t.entry, keep = d.nav.keep }
+	setKept({ entry = t.entry })
 	if t.entry == "add" and not (type(Shell.shellWork().adding) == "table" and Shell.shellWork().adding.busy) then
 		request(state, cx, { kind = "proj", op = "candidates" })
 	elseif t.entry == "settings" then
@@ -1214,7 +1211,7 @@ local function writeActions(pane: string, ids: { string }?)
 	end
 end
 
--- The UI's events, which are data: nav "<rail>\n<tab>\n<entry>", keep (its JSON), followed "<go seq>", open "<rev>\n<kind>\n<value>"
+-- The UI's events, which are data: nav "<entry>", keep (its JSON), followed "<go seq>", open "<rev>\n<kind>\n<value>"
 -- (item, need, issue, project, settings: openDash), retry "<rev>", act "<rev>\n<kind>\n<dir>\n<act or slots>" (a control: request; kind
 -- all with dir "" and arg "<act>" or "<act>\n<dir>\n<dir>…", the projects the user confirmed: allAction), preview
 -- "<dir>\n<slots>" (or "" for none), acts (JSON: which of show-tab and retry act on its selection, each with the send it makes), and
@@ -1226,12 +1223,10 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 	local d = state.dash
 	local v = if type(ev.value) == "string" then ev.value else ""
 	if ev.ev == "nav" then
-		local rail, tab, entry = string.match(v, "^(%d+)\n([%w%-]*)\n(.+)$")
-		if rail and listedEntry(shellNow(), entry) then
-			local clamped = math.clamp(tonumber(rail) :: number, RAIL_MIN, RAIL_MAX)
-			setKept({ entry = entry, tab = tab, rail = clamped })
-			local moved = d.nav.entry ~= entry or d.nav.tab ~= tab
-			d.nav = { entry = entry, tab = tab, rail = clamped, keep = d.nav.keep }
+		if listedEntry(shellNow(), v) then
+			setKept({ entry = v })
+			local moved = d.nav.entry ~= v
+			d.nav = { entry = v, keep = d.nav.keep }
 			if moved then
 				rerender(cx)
 			end
@@ -1318,7 +1313,7 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 			request(state, cx, { kind = "all", act = act or arg, targets = targets })
 		elseif kind == "ctl" and dir ~= "" then
 			request(state, cx, { kind = "ctl", dir = dir, act = arg })
-		elseif (kind == "start" or kind == "slots") and dir ~= "" and string.match(arg, "^%d+$") then
+		elseif kind == "start" and dir ~= "" and string.match(arg, "^%d+$") then
 			request(state, cx, { kind = kind, dir = dir, slots = tonumber(arg) })
 		elseif kind == "retry-start" and dir ~= "" then
 			request(state, cx, { kind = kind, dir = dir })
@@ -1412,7 +1407,7 @@ end
 -- reload's: they were handled once) as an entry point, waiting for the first answer.
 function Dashboard.dashInit(state: any, cx: BlockCx, args: any, saved: any)
 	local shell = shellNow()
-	local nav = (if type(saved) == "table" then cleanNav(saved.nav, shell) else nil) or cleanNav(get("dashboard"), shell) or { entry = "overview", tab = "" }
+	local nav = (if type(saved) == "table" then cleanNav(saved.nav, shell) else nil) or cleanNav(get("dashboard"), shell) or { entry = "overview" }
 	local d: any = { nav = nav, rev = 0, goSeq = 0, asked = {}, palette = {} }
 	state.dash = d
 	sync(state)
@@ -1436,7 +1431,7 @@ function Dashboard.dashSettle(state: any, cx: BlockCx)
 	local shell = shellNow()
 	if shell then
 		if not listedEntry(shell, d.nav.entry) then
-			d.nav = { entry = "overview", tab = d.nav.tab, rail = d.nav.rail, keep = d.nav.keep }
+			d.nav = { entry = "overview", keep = d.nav.keep }
 		end
 		if d.go and not listedEntry(shell, d.go.entry) then
 			d.go = nil
@@ -1449,7 +1444,7 @@ end
 -- What init rebuilds the navigation from.
 function Dashboard.dashSave(state: any): any
 	local n = state.dash.nav
-	return { nav = { entry = n.entry, tab = n.tab, rail = n.rail, keep = n.keep } }
+	return { nav = { entry = n.entry, keep = n.keep } }
 end
 
 -- The block ended: its entry in tern.kv `actions` goes.

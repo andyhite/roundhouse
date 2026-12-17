@@ -89,9 +89,9 @@ case("a draft kept for a form not shown survives the events before it opens, and
 	eq(#w.events, events, "nothing handed to a pane")
 end)
 
-case("a page saved as a project's dir (the retired project page) comes back as the dashboard with that row focused: a reload and another pane", function(w)
+case("a page saved as a project's dir (an entry point's reveal) comes back as the dashboard with that row focused: a reload and another pane", function(w)
 	scene(w)
-	w.kv.set("dashboard", { entry = ALPHA, tab = "", rail = 2400 })
+	w.kv.set("dashboard", { entry = ALPHA })
 	local b = w.open(5)
 	local m = b.mount
 	yes(m.node(TABLE), "its own: on the dashboard")

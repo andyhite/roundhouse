@@ -42,8 +42,8 @@ local function dryRun(st: any, dir: string, args: { string }, current: () -> boo
 	end)
 end
 
--- The running loop's Slots Apply: `roundhouse --slots N` in dir with the field's count (state.liveSlots), one control at
--- a time per loop. The field keeps the count until the loop runs it (publish), so a failure leaves it to retry.
+-- A running loop's new Regular slots (Project settings' save, projects.luau): `roundhouse --slots N` in dir with the count
+-- (state.liveSlots), one control at a time per loop. The count stays until the loop runs it (publish), so a failure leaves it to retry.
 local function setSlots(state: any, cx: BlockCx, dir: string)
 	local n = state.liveSlots[dir]
 	if not n or state.running[dir] then

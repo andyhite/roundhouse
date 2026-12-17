@@ -30,7 +30,7 @@ local function scene(w: any): (any, any)
 		return nil
 	end)
 	w.kv.set("projects", { { path = ALPHA }, { path = "/r/beta" } })
-	w.kv.set("dashboard", { entry = ALPHA, tab = "sessions", rail = 2400 })
+	w.kv.set("dashboard", { entry = ALPHA })
 	w.load("host")
 	w.load("window")
 	table.insert(w.panes, 7)

@@ -122,5 +122,5 @@ case("Open Project opens the project's block, a session item goes to the dashboa
 	open(b, "item", "run r1")
 	same(#urls(w, n), 1, "a session opens no block")
 	local go = b.mount.model.go
-	same({ go.entry, go.tab, go.sel }, { ALPHA, "sessions", "run r1" }, "its details in the dashboard")
+	same({ go.entry, go.session }, { ALPHA, "run r1" }, "its details in the dashboard")
 end)

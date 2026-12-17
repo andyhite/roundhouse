@@ -895,10 +895,15 @@ local function livePlans(S: any)
 	end
 end
 
-case("a running loop's Apply sends one roundhouse --slots in the project, refuses a second while it runs, and the preview follows the loop's slot changes", function(w)
+-- Project settings' save of a running loop's Regular slots, as the dialog sends it.
+local function saveSlots(S: any, n: number)
+	S.b.event({ ev = "proj", value = encode({ op = "edit", dir = DIR, slots = n }) })
+end
+
+case("Project settings' Regular slots on a running loop sends one roundhouse --slots in the project, refuses a second while it runs, and the preview follows the loop's slot changes", function(w)
 	local S = scene(w, "loops-running", { before = livePlans })
 	S.select()
-	S.b.event({ ev = "preview", value = DIR .. "\n2" }) -- the Slots panel's preview, at the loop's own slots
+	S.b.event({ ev = "preview", value = DIR .. "\n2" }) -- a preview at the loop's own slots
 	w.flush()
 	eq(#dryRuns(w), 1, "previews")
 	eq(dryRuns(w)[1].cwd, DIR, "the preview's directory")
@@ -906,10 +911,10 @@ case("a running loop's Apply sends one roundhouse --slots in the project, refuse
 	eq(S.preview().plan.slots, 2, "the preview at 2 slots")
 	has(encode(S.preview().plan), "no free slot (2 slots, 2 in use)", "the skipped issues")
 
-	-- Apply: one `roundhouse --slots 5`, in the project; while it runs another press sends nothing
-	S.press("slots", DIR, 5)
+	-- Save: one `roundhouse --slots 5`, in the project; while it runs another save sends nothing
+	saveSlots(S, 5)
 	local call = S.ran("--slots", { "--slots", "5" })
-	S.press("slots", DIR, 5)
+	saveSlots(S, 5)
 	eq(#S.runs("--slots"), 1, "sends while one runs")
 	S.finish(call, { status = 0 })
 	w.advance(20000)
@@ -922,7 +927,7 @@ case("a running loop's Apply sends one roundhouse --slots in the project, refuse
 	S.loopSlots = 3
 	S.answer("loops-slots-3")
 	has(encode(S.preview().plan), "owned by generator (building)", "the running issue's reason")
-	S.b.event({ ev = "preview", value = DIR .. "\n3" }) -- the panel asks again at its own count
+	S.b.event({ ev = "preview", value = DIR .. "\n3" }) -- asked again at its own count
 	w.flush()
 	eq(S.preview().plan.slots, 3, "the preview at 3 slots")
 	eq(S.entry(DIR).slots, 3, "the entry's kept slots after another change")
@@ -932,14 +937,14 @@ case("a running loop's Apply sends one roundhouse --slots in the project, refuse
 	end
 end)
 
-case("a Slots Apply that fails shows roundhouse's error in the page and runs again on the next press", function(w)
+case("a running loop's Regular slots that roundhouse refuses shows its error in the page and runs again on the next save", function(w)
 	local S = scene(w, "loops-running")
 	S.select()
-	S.press("slots", DIR, 3)
+	saveSlots(S, 3)
 	S.finish(S.ran("--slots", { "--slots", "3" }), { status = 1, stderr = "Loop 4242 predates --slots; Stop and Start it to use it.\n" })
 	has(S.text(), "Loop 4242 predates --slots; Stop and Start it to use it.", "the page")
-	S.press("slots", DIR, 3)
-	eq(#S.runs("--slots"), 2, "Apply tries again")
+	saveSlots(S, 3)
+	eq(#S.runs("--slots"), 2, "the save tries again")
 	lacks(S.text(), "predates --slots", "the page while it retries")
 	S.finish(S.runs("--slots")[2], { status = 1, timedOut = true })
 	has(S.text(), "roundhouse --slots 3 timed out after 15 s", "the page after a timeout")
@@ -1215,34 +1220,40 @@ case("a bulk Stop names a confirmed project that no longer offers it, and acts o
 	same(S.b.mount.model.work.all, { label = "Stop all", failed = {}, skipped = { { dir = TAU, text = "It no longer offers that" } } }, "tau reported")
 end)
 
-case("the palette's Start all, Restart all and Stop all run the head's action in the open block, else in one they open, once its first answer is in", function(w)
+case("the palette's Start all, Restart all and Stop all open the head's All loops dialog in the open block, else in one they open, once its first answer is in; nothing runs before its confirmation", function(w)
 	local S = fleetScene(w, nil, running(RHO, SIGMA))
-	-- Start all, no block of the session open: one opens with { all, start }, and acts on its first answer
+	local GO = "shell/veil/dialog/actions/go"
+	-- Start all, no block of the session open: one opens with { all, start }, and shows the dialog on its first answer
 	local did = palette(S, "start-all", {})
 	same(did, { { block = "roundhouse.loops", args = { "all", "start" }, where = "beside" } }, "what Start all did")
 	local opened = w.open(6, did[1].args)
-	eq(#w.callsWith("--stop"), 0, "runs before an answer")
-	eq(#w.children, 1, "processes before an answer")
 	S.answer("loops-fleet-two")
-	eq(#w.children, 3, "processes once the answer is in: tau and phi start")
+	eq(#w.children, 1, "nothing started: the dialog asks first")
+	has(opened.mount.text(), "Start 2 loops?", "the Start dialog, naming tau and phi")
+	opened.mount.click(GO)
+	w.flush()
+	eq(#w.children, 3, "confirmed: tau and phi start")
 	same({ table.unpack(w.children[2].argv, 3) }, { "run", "--session", "tau", "--slots", "1" }, "tau's loop")
 	same({ table.unpack(w.children[3].argv, 3) }, { "run", "--session", "phi", "--slots", "2" }, "phi's loop")
 	eq(#ranIn(w, RHO, "--stop") + #ranIn(w, SIGMA, "--stop"), 0, "rho and sigma are left alone")
-	yes(opened, "the block")
-	-- Restart all, a block open: its pane gets the event and the focus; every running loop restarts
+	w.close(6)
+	-- Restart all, a block open: its pane gets the event and the focus, and the dialog; Restart restarts every running loop
 	S.answer("loops-fleet-four")
 	did = palette(S, "restart-all", { { pane = 5, block = "roundhouse.loops" } })
 	same({ did[1], did[2].event, did[2].pane }, { { focus = 5 }, { ev = "action", act = "all=restart" }, 5 }, "what Restart all did")
 	eq(#did, 2, "what Restart all did: no block opened")
 	S.b.event(did[2].event)
+	has(S.text(), "Restart 4 loops?", "Restart all's dialog")
+	eq(#w.callsWith("--stop"), 0, "nothing restarted before the confirmation")
+	S.b.mount.click(GO)
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		eq(#ranIn(w, dir, "--stop"), 1, `runs of --stop --now in {dir}`)
 	end
-	-- Stop all opens its strip there, as its button does
+	-- Stop all opens its dialog there, as its button does
 	did = palette(S, "stop-all", { { pane = 5, block = "roundhouse.loops" } })
 	same(did[2].event, { ev = "action", act = "all=stop-all" }, "what Stop all did")
 	S.b.event(did[2].event)
-	has(S.text(), "Stop 4 loops?", "Stop all's strip")
+	has(S.text(), "Stop 4 loops?", "Stop all's dialog")
 	for _, dir in { RHO, SIGMA, TAU, PHI } do
 		w.reply(ranIn(w, dir, "--stop")[1], { status = 0 })
 	end
