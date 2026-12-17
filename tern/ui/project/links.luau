@@ -138,9 +138,11 @@ function Links.card(ui: PaneUI, g: any, key: string)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- The concrete pairs the open rm dialog offers, from the level as it is now: { b, d (issue ids or a ref), direct }.
-local function pairsOf(g: any, e: any): { any }
-	local out = {}
+-- The concrete pairs the open rm dialog offers, from the level as it is now: { b, d (issue ids or a ref), direct }, and
+-- how many more its edges carry that the shell cut (an edge's more: indirect pairs through issues past its listing
+-- limit, never offered, since only a listed pair is a link this dialog can name).
+local function pairsOf(g: any, e: any): ({ any }, number)
+	local out, more = {}, 0
 	local rows = g.view.rows
 	local function keyOf(k: any): string
 		return if type(k) == "number" then rows[k].issue else k
@@ -155,9 +157,12 @@ local function pairsOf(g: any, e: any): { any }
 					table.insert(out, { b = b, d = d, direct = direct })
 				end
 			end
+			if e.curve ~= "direct" then
+				more += edge.more or 0
+			end
 		end
 	end
-	return out
+	return out, more
 end
 
 -- A card as the graph draws it, in a dialog: el its node's key, key the issue (or ref).
@@ -211,11 +216,11 @@ function Links.dialog(box: any, g: any)
 	end
 	local roll = Graph.rollup(g)
 	local title, lead
-	local pairs, chosen, multi = {}, nil, false
+	local pairs, chosen, multi, more = {}, nil, false, 0
 	if e.kind == "add" then
 		title = "Add dependency"
 	else
-		pairs = pairsOf(g, e)
+		pairs, more = pairsOf(g, e)
 		for _, p in pairs do
 			chosen = if e.pick == `{p.b}>{p.d}` then p else chosen
 		end
@@ -226,11 +231,14 @@ function Links.dialog(box: any, g: any)
 			chosen = pairs[1]
 		end
 		multi = #pairs > 1 or e.gone == true
-		local direct = #pairs == 1 and pairs[1].direct and not e.card
-		title = if direct or (e.card and #pairs == 1) then "Remove dependency?" elseif e.card then "Remove a dependency?" else "Remove underlying dependency?"
-		lead = if #pairs == 0 then "This dependency is no longer there: nothing to remove."
+		local direct = #pairs == 1 and pairs[1].direct and not e.card and more == 0
+		local cut = if more > 0 then ` {more} more {if more == 1 then "runs" else "run"} through issues past this project's listing limit and can't be listed here.` else ""
+		title = if direct or (e.card and #pairs == 1 and more == 0) then "Remove dependency?" elseif e.card then "Remove a dependency?" else "Remove underlying dependency?"
+		lead = if #pairs == 0 and more > 0 then `{more} dependenc{if more == 1 then "y runs" else "ies run"} through issues past this project's listing limit and can't be listed here: nothing to remove.`
+			elseif #pairs == 0 then "This dependency is no longer there: nothing to remove."
 			elseif e.gone and not chosen then "The pair you chose is no longer there: nothing was removed. Choose again."
-			elseif multi then (if e.card or e.gone then "Select one pair to unlink." else "Select one pair to unlink. The dashed arrow stays until the last dependency is removed.")
+			elseif multi then (if e.card or e.gone then "Select one pair to unlink." else "Select one pair to unlink. The dashed arrow stays until the last dependency is removed.") .. cut
+			elseif more > 0 then `Only this dependency can be removed here.{cut}`
 			elseif direct or e.card then "These tickets will remain in the project. Only this dependency will be removed."
 			else "This arrow comes from the following dependency. Remove it from these tickets?"
 	end

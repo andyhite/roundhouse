@@ -3,8 +3,8 @@
 import { expect, test } from "bun:test";
 import { BOARD } from "../../../src/config/load.js";
 import { graphOf } from "../../../src/tower/graph.js";
-import { issueTree, issueView, shellIssuesOf } from "../../../src/tower/issues.js";
-import { ballastIssues, NOW } from "../../support/graph-fixture.js";
+import { ISSUE_BYTES, issueTree, issueView, shellIssuesOf } from "../../../src/tower/issues.js";
+import { ballastIssues, NOW, trimmedIssues } from "../../support/graph-fixture.js";
 
 const viewOf = ({ open, closed = [], queue = { ready: [], notReady: [] } }) => issueView("/r/p", issueTree(open, closed, queue, NOW, 3), null, () => null, BOARD, NOW);
 // a level as ids: cards "id@x,y" (ext "*"), edges "from>to D|I|DI: pairs"
@@ -130,4 +130,32 @@ test("shellIssuesOf's cut keeps only the kept rows' levels, cards and pairs", ()
 		expect(l.edges.every((e) => e.from <= n && e.to <= n && e.pairs.every(([b, d]) => b <= n && d <= n))).toBe(true);
 	}
 	expect(s.graph.levels[0].edges).toHaveLength(n - 1);
+});
+
+test("shellIssuesOf's cut keeps each kept edge's flags true to kata, counts the pairs it cut, and makes none up", () => {
+	const v = viewOf(trimmedIssues());
+	const s = shellIssuesOf(v);
+	const n = s.rows.length, at = (id) => s.rows.findIndex((r) => r.issue === id) + 1;
+	expect(at("a0")).toBeGreaterThan(0);
+	expect(at("a598")).toBe(0);
+	expect(at("a599")).toBe(0);
+	const g = named(s), lv = Object.fromEntries(s.graph.levels.map((l) => [l.at ? s.rows[l.at - 1].issue : "", l]));
+	const edge = (l, a, b) => lv[l].edges.find((e) => e.from === at(a) && e.to === at(b));
+	// P > A: its last pair cut, still dashed (p1 does block a599 in kata), with no pair to offer and one counted
+	expect(g[""].edges).toContain("P>A I: ");
+	expect(edge("", "P", "A").more).toBe(1);
+	// Q > A: direct and indirect at once, one indirect pair cut and the kept ones listed
+	expect(g[""].edges).toContain("Q>A DI: Q>A, q1>a0");
+	expect(edge("", "Q", "A").more).toBe(1);
+	expect(lv[""].more).toBe(2);
+	// External endpoints: Q's level keeps the listed a0 and counts the cut a598; P's level keeps no edge to the cut a599
+	expect(g.Q.edges).toEqual(["q1>a0 D: q1>a0"]);
+	expect(g.Q.cards.map((c) => c.split("@")[0])).toEqual(["q1", "a0*"]);
+	expect(lv.Q.more).toBe(1);
+	expect(g.P.edges).toEqual([]);
+	expect(lv.P.more).toBe(1);
+	expect(edge("Q", "q1", "a0").more).toBeUndefined();
+	// every pair the cut keeps is listed and real, and the whole stays bounded
+	for (const l of s.graph.levels) for (const e of l.edges) for (const [b, d] of e.pairs) expect((typeof b !== "number" || b <= n) && d <= n).toBe(true);
+	expect(Buffer.byteLength(JSON.stringify(s))).toBeLessThanOrEqual(ISSUE_BYTES);
 });

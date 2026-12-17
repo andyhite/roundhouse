@@ -649,8 +649,9 @@ function Graph.pathTo(view: any, id: string, rowsByIssue: { [string]: number }):
 	return out
 end
 
--- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, indirect,
--- from, to (the edge's cards' keys) }.
+-- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, from, to (the
+-- edge's cards' keys), curve }: one per arrow the wide drawing has, so an edge both direct and indirect lists both, each
+-- opening only its own pairs.
 function Graph.relations(level: any, g: any, key: string): { any }
 	local out = {}
 	local function name(k: any): string
@@ -662,14 +663,21 @@ function Graph.relations(level: any, g: any, key: string): { any }
 	local function keyOf(k: any): string
 		return if type(k) == "number" then g.view.rows[k].issue else k
 	end
+	local function add(e: any, dir: string, other: any)
+		for _, curve in { "direct", "indirect" } do
+			if e[curve] then
+				table.insert(out, { dir = dir, title = name(other), direct = curve == "direct", curve = curve, from = keyOf(e.from), to = keyOf(e.to) })
+			end
+		end
+	end
 	for _, e in level.edges do
 		if keyOf(e.from) == key then
-			table.insert(out, { dir = "Blocks", title = name(e.to), direct = e.direct, indirect = e.indirect, from = key, to = keyOf(e.to) })
+			add(e, "Blocks", e.to)
 		end
 	end
 	for _, e in level.edges do
 		if keyOf(e.to) == key then
-			table.insert(out, { dir = "Blocked by", title = name(e.from), direct = e.direct, indirect = e.indirect, from = keyOf(e.from), to = key })
+			add(e, "Blocked by", e.from)
 		end
 	end
 	return out
@@ -941,11 +949,11 @@ function Graph.draw(main: any, g: any)
 			local rel = kit.el(item, `r{n}`, "button", { class = "rhg-rel", type = "button", tabindex = "-1", ["data-indirect"] = not x.direct,
 				title = "Remove this dependency…", on = {
 					click = function(ui: PaneUI, _ev: PaneEvent)
-						links.edge(ui, g, x.from, x.to)
+						links.edge(ui, g, x.from, x.to, x.curve)
 					end,
 				} })
 			kit.el(rel, "mark", "i", { class = "rhg-mark", ["aria-hidden"] = "true" })
-			kit.el(rel, "t", "span", { text = `{x.dir} {x.title}` })
+			kit.el(rel, "t", "span", { text = `{x.dir} {x.title}{if x.direct then "" else " (through a child)"}` })
 		end
 	end
 	-- the legend, under the drawing
@@ -957,6 +965,11 @@ function Graph.draw(main: any, g: any)
 	kit.el(ind, "mark", "i", { class = "rhg-mark" })
 	kit.el(ind, "t", "span", { text = "Indirect" })
 	kit.el(legend, "hint", "span", { class = "rhg-hint", text = "Prerequisite → dependent · Double-click a parent to open" })
+	-- links the shell cut with the rows past its limit (shellIssuesOf): said, never drawn or offered as made-up pairs
+	if (level.more or 0) > 0 then
+		kit.el(main, "gmore", "p", { class = "rhq-text", role = "status",
+			text = `{level.more} more dependenc{if level.more == 1 then "y here involves" else "ies here involve"} issues past this project's listing limit: not all are drawn or listed.` })
+	end
 end
 
 -- A card's text as the narrow list and the link dialogs draw it, into item: External and where (an outside card), the

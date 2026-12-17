@@ -59,6 +59,22 @@ export function ballastIssues({ project = "ballast", progress = false } = {}) {
 	return { open, closed, queue };
 }
 
+// A project too large for the shell (shellIssuesOf keeps its first rows): epics P (p1, p2), Q (q1) and A (a0 … a599, so its
+// last children are past the cut). p1 blocks a599 alone (top: a dashed P > A whose last pair is cut; level P: an External
+// a599 cut), Q blocks A itself and q1 blocks a0 and a598 (top: a solid and dashed Q > A with one pair cut; level Q: the
+// External a0 kept, a598 cut).
+export function trimmedIssues(project = "ballast") {
+	let n = 0;
+	const ref = (id) => ({ short_id: id, project, qualified_id: `${project}#${id}`, status: "open" });
+	const k = (id, extra = {}) => ({ short_id: id, qualified_id: `${project}#${id}`, project, title: `Issue ${id}`, status: "open", priority: 2, labels: [],
+		created_at: iso(30 * DAY - n++ * MIN), child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, ...extra });
+	const after = (...ids) => ({ blocked_by: ids.map(ref) });
+	const by = { a0: after("q1"), a598: after("q1"), a599: after("p1") };
+	const open = [k("P"), k("p1", { parent: ref("P") }), k("p2", { parent: ref("P") }), k("Q"), k("q1", { parent: ref("Q") }), k("A", after("Q")),
+		...Array.from({ length: 600 }, (_, i) => k(`a${i}`, { parent: ref("A"), ...by[`a${i}`] }))];
+	return { open, closed: [], queue: { ready: [], notReady: [] } };
+}
+
 // The ballast project as towerView reads it: its loop running three sessions (split reviewing, tab fixing, impl implementing).
 export function ballastRepo(issueTree, opts = {}) {
 	const { open, closed, queue } = ballastIssues(opts);

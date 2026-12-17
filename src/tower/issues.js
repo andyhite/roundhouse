@@ -222,7 +222,7 @@ export function issueView(dir, issues, error, evidence, board, now, loop = null,
 // more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a row's parent
 // comes before it, so every kept row's parent is kept), more counting the rest: orders, the board's cards, the queue's
 // entries and the graph's levels, cards and edges keep the kept rows (a held entry's why its first ISSUE_TEXT characters, an
-// edge's pairs those between kept rows), each row's kids counts its kept children.
+// edge's pairs those between kept rows, what the graph cut counted in more: keepGraph), each row's kids counts its kept children.
 export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024;
 const ISSUE_TEXT = 200, TITLE_TEXT = 400; // a title stays whole well past the 300 characters the Project browser is checked with
 export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
@@ -247,9 +247,20 @@ export function shellIssuesOf(view) {
 }
 
 // graph (graphOf's) with only what the first n rows draw: their levels, cards and edges, each edge's pairs between them.
+// Neither flag of a kept edge changes: its direct pair joins its two kept cards, so only indirect pairs are cut, and its
+// dashed arrow stays even with none left to list. What is cut is counted, never made up: an edge's more (its pairs left
+// out) and a level's more (every pair it left out, those of edges cut with an endpoint too), each only when above 0.
 function keepGraph(graph, n) {
 	const ok = (k) => typeof k !== "number" || k <= n;
-	return { links: graph.links.filter(([b, d]) => b <= n && d <= n),
-		levels: graph.levels.filter((l) => l.at <= n).map((l) => ({ ...l, cards: l.cards.filter((c) => ok(c.at ?? c.ref)),
-			edges: l.edges.filter((e) => ok(e.from) && ok(e.to)).map((e) => ({ ...e, pairs: e.pairs.filter(([b, d]) => ok(b) && ok(d)) })) })) };
+	const level = (l) => {
+		let more = 0;
+		const edges = [];
+		for (const e of l.edges) {
+			const pairs = e.pairs.filter(([b, d]) => ok(b) && ok(d)), cut = e.pairs.length - pairs.length;
+			more += cut;
+			if (ok(e.from) && ok(e.to)) edges.push({ ...e, pairs, ...(cut ? { more: cut } : {}) });
+		}
+		return { ...l, cards: l.cards.filter((c) => ok(c.at ?? c.ref)), edges, ...(more ? { more } : {}) };
+	};
+	return { links: graph.links.filter(([b, d]) => b <= n && d <= n), levels: graph.levels.filter((l) => l.at <= n).map(level) };
 }

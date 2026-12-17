@@ -8,9 +8,10 @@
 //                   layout still blocks it through Restore the selected tab, the dashed edge kept
 //   links-all-gone: after tab > recov went too: no edge left from Session layout
 //   links-mixed:    guide blocks WEB-142 itself and its child w3: the top's guide > web edge both solid and dashed
+//   links-trimmed:  a project too large for the shell (trimmedIssues): links cut with the rows past its limit
 import { issueTree } from "../../../../src/tower/issues.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
-import { ballastIssues, ballastRepo, NOW } from "../../../support/graph-fixture.js";
+import { ballastIssues, ballastRepo, NOW, trimmedIssues } from "../../../support/graph-fixture.js";
 
 const answer = (edit, requeue = (q) => q) => {
 	const repo = ballastRepo(issueTree);
@@ -32,5 +33,6 @@ export function fixtures() {
 			by.get("w3").blocked_by = [ref("guide")];
 			by.get("web").blocked_by = [...(by.get("web").blocked_by ?? []), ref("guide")];
 		}),
+		"links-trimmed": JSON.stringify(towerView([{ ...ballastRepo(issueTree), issues: issueTree(...Object.values(trimmedIssues()), NOW, 3) }], NOW, {}, {})),
 	};
 }
