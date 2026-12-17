@@ -1147,6 +1147,12 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	whole("dojo-new");
 	shot("browser-dojo-new");
 	await until("the Dojo's omp listed as the project's conversation", () => (data("kv.json")?.tower?.dojo?.[a.dir] ?? []).length === 1, 30_000, { why: pwhy });
+	// Open Dojo again: its conversation is listed now, its tab already holds a Project pane on this very project (the host's
+	// kv `views` names it), so nothing is added and nothing is sent
+	ctl("plugins", "run", "plugin.roundhouse.dojo");
+	ctl("wait", "1500");
+	expect(ctl("state").tabs.length).toBe(tabs + 1);
+	expect(ctl("state").tabs.find((t) => t.active).panes).toBe(2);
 	await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Restore windows after a crash"))), "n601's inspector in the Dojo",
 		() => under(".rhq-discuss").length === 1, 30_000, { why: pwhy });
 	// the dialog naming it, light and dark, wide and narrow (`browser-discuss-agent-<theme>-<width>`), then Cancel: nothing sent

@@ -7,9 +7,9 @@
 -- - Roundhouse: Open Dojo…: the project of the focused pane's checkout (towerView's places, the deepest match, as Open
 --   Project Beside matches it), else a picker (the folder in two projects: just those; else every listed one). Its
 --   live agents: none, one new tab `Dojo · <name>` with omp started in the checkout beside a Project block on it (Dojo,
---   no prompt: nothing is sent); one, its tab shown, with a Project block split beside it unless its tab holds one
---   already (nothing else of the layout moves); several, a picker of them. The route roundhouse://dojo/<dir> (a Project
---   block's Open Dojo) does the same for that project.
+--   no prompt: nothing is sent); one, its tab shown, with a Project block split beside it unless its tab holds one on
+--   that project already (a Project block on another project stays as it is; nothing else of the layout moves); several,
+--   a picker of them. The route roundhouse://dojo/<dir> (a Project block's Open Dojo) does the same for that project.
 -- - roundhouse://discuss/<id>: a Project block's Send. The link is untrusted and carries only an id: what is sent, to
 --   whom, and which block hears back is the pending Send the host half (tern/host/project.luau) recorded under that id
 --   in kv `discuss` (bound to the Project block's pane and mount, the project, the issue, the conversation and the exact
@@ -64,15 +64,19 @@ end
 
 local STATES = { idle = "idle", working = "working", waiting_input = "waiting for input" }
 
--- Shows agent c of project p, and a Project block beside it on p unless its tab has one.
+-- Shows agent c of project p, and a Project block beside it on p unless its tab already holds one on p (kv `views`,
+-- which tern/host/project.luau keeps: pane -> { dir }). A Project block on another project is left as it is, drafts
+-- included; one not known to show p (no record) isn't taken for it.
 local function reveal(cx: WindowCx, p: any, c: any)
 	if Block.focus(cx, c.pane) ~= "shown" then
 		cx:toast("error", "That conversation's tab is gone")
 		return
 	end
 	local tab = cx.session:tab_of(c.pane)
+	local views = Block.get("views")
 	for _, x in cx.session:panes() do
-		if x.block == Block.PROJECT and tab ~= nil and cx.session:tab_of(x.pane) == tab then
+		local v = if type(views) == "table" then views[tostring(x.pane)] else nil
+		if x.block == Block.PROJECT and tab ~= nil and cx.session:tab_of(x.pane) == tab and type(v) == "table" and v.dir == p.dir then
 			return
 		end
 	end

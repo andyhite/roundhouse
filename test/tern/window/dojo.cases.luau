@@ -103,6 +103,38 @@ case("one: its tab shown and a Project block split beside it, once; the same nam
 	eq(#w.asks, 0, "nothing sent")
 end)
 
+case("one: a Project block in the tab counts only when it shows this project: wrong, correct, both, repeated, another tab", function(w)
+	scene(w, "dojo-one", KITE, { [21] = { cwd = KITE } })
+	-- kite's conversation (pane 21), a Project block on the other kite (31) beside it: not kite's
+	w.open(31, { "open", TWIN }, nil, "project")
+	w.flush()
+	w.tabOf[31] = w.tabOf[21]
+	run(w)
+	same(opened(w), { "roundhouse.project open /r/kite target=21 focus=false" }, "kite's own Project block opened beside the conversation")
+	yes(w.blocks[31] ~= nil, "the other kite's block stays, as it was")
+	-- it opens (in the same tab): repeated Open adds nothing, with the wrong one still there
+	w.open(41, { "open", KITE }, nil, "project")
+	w.flush()
+	w.tabOf[41] = w.tabOf[21]
+	w.focused = 9
+	run(w)
+	run(w)
+	eq(#w.newBlocks, 1, "both in the tab: the right one found, nothing added")
+	eq(w.focused, 21, "the conversation shown")
+	-- the right one closes: the wrong one alone doesn't count again
+	w.close(41)
+	run(w)
+	eq(#w.newBlocks, 2, "only the other kite's left: kite's opened again")
+	-- a Project block on kite in another tab (a split elsewhere, another window's) isn't this conversation's
+	w.open(51, { "open", KITE }, nil, "project")
+	w.flush()
+	w.tabOf[51] = 999
+	w.close(31)
+	run(w)
+	eq(#w.newBlocks, 3, "kite's block in another tab doesn't count")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
 case("several: a picker of them; the choice looked up again; dismissed or gone, nothing opens", function(w)
 	scene(w, "dojo-two", KITE, { [21] = { cwd = KITE }, [25] = { cwd = KITE .. "/src" } })
 	run(w)

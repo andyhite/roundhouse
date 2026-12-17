@@ -47,6 +47,9 @@
 --   rm of a pair the graph shown no longer has. The model's issues.link { seq, op, state (busy, done, failed), error }
 --   says how it went (an envelope refused also ends it failed); once it ran, the watcher polls at once (the Graph, the
 --   Queue's eligibility) and both ends' details are read again (the inspector).
+-- Each block's project is also published in kv VIEWS ({ [pane]: { dir, mount } }, written here only) as it opens, is
+-- chosen and closes, so the window half (tern/window/dojo.luau) reuses a Project block beside a conversation only when
+-- it shows that conversation's own project.
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
@@ -70,6 +73,19 @@ local function pending(id: string, entry: any): boolean
 	end))
 end
 pcall(tern.kv.set, PENDING, nil) -- a previous host's Sends: none is on its way any more
+
+local VIEWS = "views" -- kv, written here only: each open Project block's project, { [pane]: { dir, mount } }
+pcall(tern.kv.set, VIEWS, nil) -- a previous host's blocks: this host's re-register as they open
+
+local function publishViews()
+	local all = {}
+	for cx, s in projectBlocks do
+		if s.dir then
+			all[tostring(cx.pane)] = { dir = s.dir, mount = s.mount }
+		end
+	end
+	pcall(tern.kv.set, VIEWS, if next(all) then all else nil)
+end
 
 local function projectIn(shell: any, dir: any): any
 	for _, p in (if shell and type(dir) == "string" then shell.projects else {}) do
@@ -287,6 +303,7 @@ tern.block.define("project", {
 			Dashboard.projectGo(state, args[3], args[4])
 		end
 		projectBlocks[cx] = state
+		publishViews()
 		state.posted = function(k: string, bcx: BlockCx)
 			local ins = state.keep and state.keep.inspector
 			if type(ins) == "table" and type(ins.drafts) == "table" and ins.drafts[k] ~= nil then
@@ -372,6 +389,7 @@ tern.block.define("project", {
 		elseif name == "choose" then
 			if projectIn(Base.latest.data and Base.latest.data.shell, rest) then
 				state.dir, state.want, state.keep, state.go = rest, nil, nil, nil
+				publishViews()
 				cx:save()
 			else
 				cx:toast("info", "That project is no longer listed")
@@ -426,6 +444,7 @@ tern.block.define("project", {
 			pending(state.discuss.id, nil)
 		end
 		projectBlocks[cx] = nil
+		publishViews()
 	end,
 })
 
