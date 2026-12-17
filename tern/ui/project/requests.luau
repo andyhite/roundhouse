@@ -114,6 +114,7 @@ function Requests.draw(parent: any, c: any)
 	end
 	-- the selection's request gone (answered here or elsewhere, or filtered out): the next one selected in its place, its
 	-- inspector closed until it's opened (its issue is read then), the focus on it
+	local focusAfter: string? = nil -- the row (or "" the list) to focus once drawn: the selection moved by an answer
 	if u.sel and not byId[u.sel] then
 		local was = table.find(u.order, u.sel)
 		local nextId = nil
@@ -121,7 +122,7 @@ function Requests.draw(parent: any, c: any)
 			nextId = nextId or (if byId[u.order[i]] then u.order[i] else nil)
 		end
 		if was and u.open then
-			pending = if nextId then `{parent.key}/needs/body/main/{nextId}` else `{parent.key}/needs/body/main`
+			focusAfter = nextId or ""
 		end
 		u.sel, u.open, u.issue = nextId, false, nil
 	end
@@ -165,7 +166,7 @@ function Requests.draw(parent: any, c: any)
 					local to = if sel then sel.row.id else rows[1].row.id
 					u.sel = to
 					c.render(ui)
-					ui.focus(`{mainKey}/{to}`)
+					ui.focus(keyOf[to] or mainKey)
 				end
 			end,
 		} })
@@ -201,7 +202,7 @@ function Requests.draw(parent: any, c: any)
 						c.send(ui, ev.key, "issue", `{dir}\n{byId[id].row.item.issue or ""}`)
 					end
 					c.render(ui)
-					ui.focus(`{mainKey}/{id}`)
+					ui.focus(keyOf[id] or mainKey)
 				end
 			end,
 		} })
@@ -253,6 +254,10 @@ function Requests.draw(parent: any, c: any)
 		if ctx ~= "" then
 			kit.el(el, "ctx", "div", { class = "rhq-need-line", text = ctx })
 		end
+	end
+
+	if focusAfter then
+		pending = if focusAfter ~= "" and keyOf[focusAfter] then keyOf[focusAfter] else mainKey
 	end
 
 	-- the inspector of the selected request's issue, its decision first
