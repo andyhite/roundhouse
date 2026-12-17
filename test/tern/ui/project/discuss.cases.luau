@@ -231,6 +231,23 @@ case("no conversation: Copy reference copies the qualified id, Open Dojo opens t
 	eq(#w.asks, 0, "nothing sent")
 end)
 
+case("Cancel gives focus back to Discuss when it's drawn, and closes cleanly when the issue's sheet went meanwhile", function(w)
+	handed = 0
+	local b = scene(w, "dojo-one", { [21] = "idle" })
+	local m = b.mount
+	m.click(D .. "/actions/cancel")
+	eq(m.focused, Q .. "/head/nav/discuss", "back on the Discuss that opened it")
+	-- opened again, then the sheet behind it goes (Back): the button that opened it isn't drawn any more
+	m.click(Q .. "/head/nav/discuss")
+	m.click(Q .. "/head/nav/back")
+	eq(m.node(Q), nil, "the sheet went")
+	yes(m.node(D), "the dialog still open")
+	m.click(D .. "/actions/cancel")
+	eq(m.node(D), nil, "Cancel closed it")
+	yes(m.node("p/body/browser/body/main"), "the block still drawn")
+	eq(#w.asks, 0, "nothing asked")
+end)
+
 case("Send's link carries only an id; expired, cancelled, replayed (a window reload too) or closed-block Sends ask nothing", function(w)
 	handed = 0
 	local b = scene(w, "dojo-one", { [21] = "idle" })

@@ -17,6 +17,7 @@ local Discuss = {}
 local drafts: { [string]: any } = {} -- by dir .. "\n" .. id: { text, caret, pane (the conversation chosen) }
 local open: any = nil -- the dialog: { dir, id, ref, title, status, why, back (the key focus goes back to) }
 local at = "" -- the dialog's key, as last drawn
+local shown: string? = nil -- the Discuss button's key, as last drawn
 local sending: { [string]: any } = {} -- by dir\nid: { seq, rev } of the Send on its way, until the host half's word on it
 local seq = 0
 
@@ -78,14 +79,14 @@ local function context(o: any): string
 end
 
 function Discuss.button(parent: any, s: any)
-	kit.button(parent, "discuss", { class = "rhd-button rhq-discuss", ["aria-haspopup"] = "dialog", title = `Discuss {s.ref} with an omp conversation in Dojo`, on = {
+	shown = kit.button(parent, "discuss", { class = "rhd-button rhq-discuss", ["aria-haspopup"] = "dialog", title = `Discuss {s.ref} with an omp conversation in Dojo`, on = {
 		click = function(ui: PaneUI, ev: PaneEvent)
 			open = { dir = s.dir, id = s.id, ref = s.ref, title = s.title, status = s.status, why = s.why, back = ev.key }
 			drafts[`{s.dir}\n{s.id}`] = drafts[`{s.dir}\n{s.id}`] or { text = "" }
 			s.render(ui)
 			ui.focus(`{at}/field`)
 		end,
-	} }, "message", "Discuss")
+	} }, "message", "Discuss").key
 end
 
 -- The open dialog over the block, into box. c: { dir (project shown), project, dojo, rev, render, send }. A dialog
@@ -110,9 +111,12 @@ function Discuss.dialog(box: any, c: any)
 		if w then -- a Send still waiting for the window: withdraw it
 			c.send(ui, o.back, "discuss-cancel", `{o.dir}\n{o.id}\n{w.seq}`)
 		end
-		open = nil
+		open, shown = nil, nil
 		c.render(ui)
-		ui.focus(o.back)
+		-- back to the Discuss that opened it, only when it's still drawn: the issue's sheet may have gone meanwhile
+		if shown == o.back then
+			ui.focus(o.back)
+		end
 	end
 	-- Destination: the chosen conversation while listed, else the only one listed if none was chosen; a gone one is
 	-- never swapped for another without a new choice
