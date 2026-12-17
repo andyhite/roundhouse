@@ -16,12 +16,18 @@
 // An epic Run starts private: its file holds starting { pid (the starting process) } until every issue under it is
 // reserved and its start's checks pass (activateScope). The loop admits, publishes and shows only active Runs, so a
 // refused start launches nothing; it keeps a starting Run's members, and withdraws one whose starting process is gone.
+// Controls (controlScope: pause, resume, workers, stop) are each a new revision of the Run, scopes/<scope id>.control.<n>
+// { revision n, paused, workers, stopping, at }, made with link(2) so two controls of one revision can't both apply; the
+// highest is the Run's state, which readScopes puts on it (revision 0: none yet). Its active file is never rewritten by a
+// control, so a control racing the Run's end can't bring it back. An ended Run's history (endScope) keeps its last control
+// state, its spend and its publication state.
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, readJsonSafe } from "../runtime/files.js";
 import { waitsOnYou } from "../issues/status.js";
 import { skipReason } from "./admission.js";
+import { logRecords, tally } from "./budget.js";
 import { picks } from "./next.js";
 
 const ID = /^[a-z0-9]+$/; // a kata short id: it names a file and a worktree
@@ -30,8 +36,9 @@ const dirOf = (statusDir) => join(statusDir, "scopes");
 export const scopeFile = (statusDir, issue) => join(dirOf(statusDir), `${issue}.json`);
 const labelled = (c, l) => (c.labels ?? []).some((x) => (x?.label ?? x) === l);
 
-// The active Runs, by issue, and their members: { scopes (an epic Run's with members, its member ids), starting (the
-// epic Runs still being started, never admitted), members, unreadable (paths) }.
+// The active Runs, by issue, and their members: { scopes (an epic Run's with members, its member ids; each with its control
+// state: revision, paused, stopping, and an epic Run's workers as last set), starting (the epic Runs still being started,
+// never admitted), members, unreadable (paths) }.
 export function readScopes(statusDir) {
 	const scopes = [], starting = [], members = [], unreadable = [];
 	let names = [];
@@ -42,8 +49,47 @@ export function readScopes(statusDir) {
 		else if (s?.id && s.issue === issue && s.models && s.plan) (s.starting ? starting : scopes).push(s);
 		else unreadable.push(join(dirOf(statusDir), n));
 	}
-	for (const s of scopes) if (s.kind === "epic") s.members = members.filter((m) => m.id === s.id).map((m) => m.issue);
+	for (const s of scopes) {
+		const c = controlOf(statusDir, s.id, names);
+		Object.assign(s, { revision: c.revision, paused: Boolean(c.paused), stopping: Boolean(c.stopping) }, s.kind === "epic" && c.workers ? { workers: c.workers } : {});
+		if (s.kind === "epic") s.members = members.filter((m) => m.id === s.id).map((m) => m.issue);
+	}
 	return { scopes, starting, members, unreadable };
+}
+
+// A Run's latest control ({ revision: 0 } before any): names, the scopes folder's listing when the caller has it.
+const controlPrefix = (id) => `${id}.control.`;
+function controlOf(statusDir, id, names = null) {
+	try { names ??= readdirSync(dirOf(statusDir)); } catch { names = []; }
+	const top = Math.max(0, ...names.filter((n) => n.startsWith(controlPrefix(id))).map((n) => Number(n.slice(controlPrefix(id).length))).filter(Number.isSafeInteger));
+	return top ? readJsonSafe(join(dirOf(statusDir), `${controlPrefix(id)}${top}`), null) ?? { revision: top } : { revision: 0 };
+}
+const endedFile = (statusDir, id) => join(dirOf(statusDir), "ended", `${id}.json`);
+
+// Applies a control to the active Run id: action "pause", "resume", "workers" (with workers: an epic Run's, 1 or more) or
+// "stop". revision: the Run's revision the control was decided on (null: any). Returns { scope, control, unchanged? } (the
+// Run as it is now; unchanged: it already was so, nothing written) or { refused } (why, as the command says it).
+export function controlScope(statusDir, id, action, { revision = null, workers = null, now = Date.now() } = {}) {
+	const r = readScopes(statusDir), scope = r.scopes.find((s) => s.id === id);
+	if (!scope) {
+		if (r.starting.some((s) => s.id === id)) return { refused: `Run ${id} is still starting: control it once it has started` };
+		const ended = validIssue(id) ? readJsonSafe(endedFile(statusDir, id), null) : null;
+		return { refused: ended ? `Run ${id} of ${ended.issue} has ended (${ended.outcome?.status ?? "ended"}): nothing to control` : `No active Run ${id}` };
+	}
+	if (revision !== null && revision !== scope.revision) return { refused: `Run ${id} changed since revision ${revision} (it is at ${scope.revision}): read it again` };
+	if (scope.stopping) return { refused: `Run ${id} is stopping: it ends once its sessions are finalized` };
+	if (action === "workers" && scope.kind !== "epic") return { refused: `Run ${id} runs one issue, one session at a time: only an epic Run takes --workers` };
+	const next = { paused: scope.paused, workers: scope.kind === "epic" ? scope.workers : null, stopping: false };
+	if (action === "pause") next.paused = true;
+	else if (action === "resume") next.paused = false;
+	else if (action === "workers") next.workers = workers;
+	else next.stopping = true;
+	if (next.paused === scope.paused && next.workers === (scope.kind === "epic" ? scope.workers : null) && !next.stopping) return { scope, control: { revision: scope.revision }, unchanged: true };
+	const control = { revision: scope.revision + 1, ...next, at: new Date(now).toISOString() };
+	if (!linkNew(statusDir, join(dirOf(statusDir), `${controlPrefix(id)}${control.revision}`), control)) return { refused: `Run ${id} changed meanwhile (another control took revision ${control.revision}): read it again` };
+	// the Run may have ended between the read and the write: its control then holds nothing
+	if (scopeOf(statusDir, scope.issue) !== id) return { refused: `Run ${id} ended meanwhile: nothing to control` };
+	return { scope: { ...scope, ...control, workers: next.workers ?? scope.workers }, control };
 }
 
 // The id of the active Run issue is in (its own, or the epic Run it is a member of), or null; read on every claim, so a
@@ -120,21 +166,62 @@ export function takeScope(statusDir, scope) {
 export function dropScope(statusDir, scope) {
 	const path = decidedFile(statusDir, scope);
 	if (linkOnce(path, "withdrawn") !== "withdrawn") return false;
-	releaseMembers(statusDir, scope);
-	if (scopeOf(statusDir, scope.issue) === scope.id) rmSync(scopeFile(statusDir, scope.issue), { force: true });
-	rmSync(path, { force: true });
+	withdraw(statusDir, scope);
 	return true;
 }
+const withdraw = (statusDir, scope) => {
+	releaseMembers(statusDir, scope);
+	if (scopeOf(statusDir, scope.issue) === scope.id) rmSync(scopeFile(statusDir, scope.issue), { force: true });
+	rmSync(decidedFile(statusDir, scope), { force: true });
+};
 
-// Ends a Run: its record goes to scopes/ended with its outcome, then its members, then its active file. Ending one already ended is a no-op.
+// Ends a Run: its record goes to scopes/ended with its outcome and history (its last control state; spend: the sessions it
+// logged, { usd, unknown, sessions }; publication: { state "published", "not published" or "per issue" (a parent that
+// publishes nothing of its own: each issue by its own plan), target }), then its members, its control and its active file.
+// Returns true once it wrote that record; ending one already ended (or ended part-way: the record is there) writes nothing
+// again and only finishes the removal.
 export function endScope(statusDir, scope, outcome, now = Date.now()) {
 	if (scopeOf(statusDir, scope.issue) !== scope.id) return false;
-	mkdirSync(join(dirOf(statusDir), "ended"), { recursive: true, mode: 0o700 });
-	atomicWrite(join(dirOf(statusDir), "ended", `${scope.id}.json`), JSON.stringify({ ...scope, ended: new Date(now).toISOString(), outcome }));
+	const fresh = !existsSync(endedFile(statusDir, scope.id));
+	if (fresh) {
+		mkdirSync(join(dirOf(statusDir), "ended"), { recursive: true, mode: 0o700 });
+		const spend = tally(logRecords(join(statusDir, "log.jsonl")).filter((r) => r.scope === scope.id));
+		const done = outcome.status === "closed" && outcome.reason === "done";
+		const publication = { state: scope.kind === "epic" && !scope.plan.root ? "per issue" : done ? "published" : "not published", target: scope.plan.root ? `${scope.plan.branch} into main` : scope.plan.base ?? null };
+		atomicWrite(endedFile(statusDir, scope.id), JSON.stringify({ ...scope, ended: new Date(now).toISOString(), outcome, spend, publication }));
+	}
 	releaseMembers(statusDir, scope);
+	let names = [];
+	try { names = readdirSync(dirOf(statusDir)); } catch {}
+	for (const n of names.filter((n) => n.startsWith(controlPrefix(scope.id)))) rmSync(join(dirOf(statusDir), n), { force: true });
 	rmSync(scopeFile(statusDir, scope.issue), { force: true });
 	rmSync(decidedFile(statusDir, scope), { force: true });
-	return true;
+	return fresh;
+}
+
+// What a stopped Run ends with: nothing more of it runs and its finished work stays; an epic root's branch is not published.
+export const stoppedOutcome = (scope) => ({ status: "stopped", reason: `stopped by you: nothing more of it runs and finished work stays${scope.kind === "epic" && scope.plan.root ? `; ${scope.plan.branch} keeps what was integrated, unpublished` : ""}` });
+
+// A Run a cut-off writer left part-way: a withdrawal decided (its .decided says withdrawn) but its files still there, or
+// an end whose history is written but whose active file is still there. Finished here, once and quietly, as the writer
+// would have: only files still naming this Run go, so a newer Run of the same issue keeps its own. Returns what it
+// finished ("withdrawn", "ended") or null for a Run that is whole.
+export function settleScope(statusDir, scope) {
+	if (scopeOf(statusDir, scope.issue) !== scope.id) return null;
+	if (existsSync(endedFile(statusDir, scope.id))) { endScope(statusDir, scope, null); return "ended"; }
+	let decided = null;
+	try { decided = readFileSync(decidedFile(statusDir, scope), "utf8"); } catch {}
+	if (decided !== "withdrawn") return null;
+	withdraw(statusDir, scope);
+	return "withdrawn";
+}
+
+// The ended Runs, newest first (at most limit): their history as endScope wrote it.
+export function endedScopes(statusDir, limit = 20) {
+	let names = [];
+	try { names = readdirSync(join(dirOf(statusDir), "ended")); } catch {}
+	return names.filter((n) => n.endsWith(".json")).map((n) => readJsonSafe(join(dirOf(statusDir), "ended", n), null)).filter((s) => s?.id && s.ended)
+		.sort((a, b) => b.ended.localeCompare(a.ended)).slice(0, limit);
 }
 
 // The issues under parent id, read live: { all (id -> kata's child row, every descendant but acceptance entries), work (the

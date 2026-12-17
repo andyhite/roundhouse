@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { stepLines } from "../../../src/loop/records.js";
+import { createScope, dropScope, endScope, readScopes, reserveMember, settleScope } from "../../../src/loop/scopes.js";
 import { main as towerMain } from "../../../src/tower/tower.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, until } from "../../support/loop-helpers.js";
@@ -925,4 +926,135 @@ describe("a session across restarts", () => {
 		expect(loop.out).toContain("1 infrastructure failures in a row");
 		expect(feed(fx).some((e) => e.level === "alert" && e.text.includes("repeated infrastructure failures"))).toBe(true);
 	}, 60_000);
+});
+
+// ── Runs across restarts: a loop's death, a lost worker, a pull request in review, and a Run's own writes cut off ──
+describe("Runs across restarts", () => {
+	const issue = (id, over = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" }, comments: [], ...over });
+	const statusDir = (fx) => join(fx.repo, ".git/roundhouse");
+	const scopeNames = (fx) => readdirSync(join(statusDir(fx), "scopes")).filter((n) => n.endsWith(".json")).sort();
+	const endedOf = (fx) => { const d = join(statusDir(fx), "scopes/ended"); return existsSync(d) ? readdirSync(d).map((n) => JSON.parse(readFileSync(join(d, n), "utf8"))) : []; };
+	const claimsOf = (fx, id) => fx.count("kata.log", new RegExp(`\\bclaim ${id} --if-unowned`));
+	const models = { generator: null, evaluator: null }, plan = { integration: "issue", publish: "merge", base: "main" };
+
+	test("an owner killed mid-claim under a Run is recovered once: the loop restarted for the Runs alone blocks the interrupted claim, claims it and nothing else again, and keeps the Run", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g2 = issue("g2"); });
+		writeFileSync(fx.f("hold-claim"), "");
+		const first = startLoop(fx, ["--issue", "g1"]);
+		await waitFor(fx, "kata claim to be pending", () => existsSync(fx.f("claim-started")));
+		const name = fx.records()[0], runId = readScopes(statusDir(fx)).scopes[0].id;
+		expect(readRecord(fx, name)).toMatchObject({ state: "claiming", id: "g1", scope: runId });
+		fx.kill9(first);
+		setKata(fx, (s) => { s.issues.g1.owner = "generator"; }); // the dead loop's claim lands
+
+		const second = startLoop(fx, ["--runs"]);
+		await waitFor(fx, "the interrupted claim blocked", () => second.out.includes("is blocked"));
+		expect(readRecord(fx, name)).toMatchObject({ state: "blocked", scope: runId });
+		// the dead loop's claim (logged as it began) stays held: a killed process finishes nothing, and its command holds the
+		// fake clock still, so later admissions come from wake-ups (SIGUSR2); none claims again or launches
+		for (let i = 0; i < 3; i++) { const m = fx.mark(); second.p.kill("SIGUSR2"); await fx.rounds("admit", 1, m); }
+		expect([fx.count("kata.log", /\bclaim\b/), fx.count("tern.log", /^tern (new|run) /)]).toEqual([1, 0]);
+		expect(readRecord(fx, name)).toMatchObject({ state: "blocked", scope: runId });
+		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+		expect(claimsOf(fx, "g2")).toBe(0);
+		expect(scopeNames(fx)).toEqual(["g1.json"]); // the Run stays, held by the blocked claim
+		expect(second.handle.code).toBeUndefined(); // and keeps its loop
+		fx.kill9(second);
+	}, 60_000);
+
+	test("a Run's worker lost mid-session (its tab closed) is settled once and the Run goes on with one new session; a detached Run's running session is adopted once by the loop restarted for the Runs alone", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.g2 = issue("g2"); });
+		writeFileSync(fx.f("linger-g1"), "");
+		const first = startLoop(fx, ["--issue", "g1"]);
+		await waitFor(fx, "g1's generator", () => existsSync(fx.f("omp-g1.started")));
+		const runId = readScopes(statusDir(fx)).scopes[0].id;
+		fx.event({ event: "pane_closed", pane: Number(first.handle.state().running[0].tab), by: 9 });
+		await waitFor(fx, "a second session of the Run", () => fx.count("tern.log", /^tern new /) === 2 && first.handle.state().running.length === 1);
+		expect(fx.jsonl()).toMatchObject([{ id: "g1", role: "generator", exit: -1, scope: runId }]);
+		expect(first.handle.state().running.map((r) => [r.id, r.role, r.scope])).toEqual([["g1", "generator", runId]]);
+
+		first.p.kill("SIGUSR1"); // --stop --now: the session stays, and so does the Run
+		expect(await exited(fx, first, "the loop to detach")).toBe(0);
+		expect(first.out).toContain(`Run ${runId} of g1 stays saved: the next loop runs it (roundhouse run --session pane --runs for the Runs alone).`);
+		const second = startLoop(fx, ["--runs"]);
+		await waitFor(fx, "g1's session picked up", () => second.out.includes("picked up from the last run"));
+		writeFileSync(fx.f("evaluate-g1"), "close");
+		await waitFor(fx, "g1 closed", () => { if (!existsSync(fx.f("release-g1"))) fx.release("g1"); return JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.g1.status === "closed"; });
+		expect(await exited(fx, second, "the loop to exit once its Run is over")).toBe(0);
+		expect(fx.jsonl().map((r) => [r.role, r.exit, r.scope])).toEqual([["generator", -1, runId], ["generator", 0, runId], ["evaluator", 0, runId]]);
+		expect(fx.count("tern.log", /^tern new /)).toBe(3);
+		expect(claimsOf(fx, "g2")).toBe(0);
+		expect(endedOf(fx)).toMatchObject([{ id: runId, outcome: { status: "closed" }, spend: { sessions: 3 } }]);
+	}, 90_000);
+
+	test("a restart while a Run's pull request waits for review follows it from the records alone and closes it once merged: one landing, one end of the Run, published", async () => {
+		const fx = await fixture({ publish: "merge-request", limits: { infra: 1000 } });
+		const URL = "https://github.com/o/r/pull/7";
+		await gitIn(fx, "checkout", "-q", "-b", "roundhouse/g1");
+		writeFileSync(join(fx.repo, "work.txt"), "work\n");
+		await gitIn(fx, "commit", "-qam", "work");
+		const sha = await gitIn(fx, "rev-parse", "HEAD");
+		await gitIn(fx, "checkout", "-q", "main");
+		fx.r.remote("origin", "https://github.com/o/r.git");
+		mkdirSync(join(statusDir(fx), "published"), { recursive: true });
+		writeFileSync(join(statusDir(fx), `published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha } }));
+		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.branch": "roundhouse/g1", "work.status": "approved" }; s.issues.g2 = issue("g2"); });
+		const gh = { view: { state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", reviewRequests: [], statusCheckRollup: [], mergeCommit: null } };
+		fx.programs.set("gh", () => ({ code: 0, out: JSON.stringify(gh.view), err: "", signal: null, timedOut: false }));
+		const run = createScope(statusDir(fx), { issue: "g1", models, plan: { integration: "issue", publish: "merge-request", autoMerge: false, base: "main" } });
+
+		const first = startLoop(fx, ["--runs"]);
+		await until(fx, "g1's pull request followed", (s) => s.merging?.[0]?.id === "g1");
+		fx.kill9(first);
+		// GitHub merged it while no loop ran
+		const m = "f".repeat(40);
+		fx.r.commits.set(m, { parent: sha, message: "Merge pull request #7", files: fx.r.files(sha) });
+		fx.r.remoteBranch("origin", "main", m);
+		gh.view = { ...gh.view, state: "MERGED", mergeCommit: { oid: m } };
+
+		const second = startLoop(fx, ["--runs"]);
+		expect(await exited(fx, second, "the loop to exit once its Run is over")).toBe(0);
+		expect(fx.count("kata.log", /^close g1 /)).toBe(1);
+		expect(second.out.split("\n").filter((l) => l.includes(`Run ${run.id} ended`))).toEqual([expect.stringContaining(`Run ${run.id} ended: closed (done)`)]);
+		expect(endedOf(fx)).toMatchObject([{ id: run.id, outcome: { status: "closed", reason: "done" }, publication: { state: "published", target: "main" } }]);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+		expect(claimsOf(fx, "g2")).toBe(0);
+	}, 60_000);
+
+	test("a Run's withdrawal or end cut off part-way is finished once by the next loop: nothing of it is claimed or launched, nothing said twice, a newer Run of its issue keeps its own, and a loop for the Runs alone exits", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => { s.issues.w1 = issue("w1"); s.issues.a1 = issue("a1", { parent: "w1" }); s.issues.e1 = issue("e1"); s.issues.k1 = issue("k1"); });
+		const dir = statusDir(fx);
+		// a withdrawal decided (w1's .decided says withdrawn) and cut off before its files went; a1 meanwhile in a newer Run
+		const withdrawn = createScope(dir, { kind: "epic", issue: "w1", models, plan, workers: 1 }, Date.now(), process.pid);
+		writeFileSync(join(dir, "scopes", `${withdrawn.id}.decided`), "withdrawn");
+		const newer = createScope(dir, { issue: "a1", models, plan });
+		expect(reserveMember(dir, withdrawn, "a1")).toMatchObject({ id: newer.id }); // a1 is the newer Run's
+		// an end whose history was written and cut off before its active file went
+		const over = createScope(dir, { issue: "e1", models, plan });
+		mkdirSync(join(dir, "scopes/ended"), { recursive: true });
+		const history = JSON.stringify({ ...over, ended: "2026-01-01T00:00:00.000Z", outcome: { status: "closed", reason: "done" } });
+		writeFileSync(join(dir, "scopes/ended", `${over.id}.json`), history);
+		expect(settleScope(dir, readScopes(dir).scopes.find((s) => s.id === newer.id))).toBeNull(); // a whole Run is left alone
+		// a withdrawn Run whose loop already took it: the take wins, nothing to finish
+		const kept = createScope(dir, { issue: "k1", models, plan });
+		writeFileSync(join(dir, "scopes", `${kept.id}.decided`), "taken");
+		expect(dropScope(dir, kept)).toBe(false);
+		expect(endScope(dir, kept, { status: "closed", reason: "done" })).toBe(true);
+
+		writeFileSync(fx.f("evaluate-a1"), "close");
+		const loop = startLoop(fx, ["--runs"]);
+		await waitFor(fx, "a1 closed", () => { if (!existsSync(fx.f("release-a1"))) fx.release("a1"); return JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.a1.status === "closed"; });
+		expect(await exited(fx, loop, "the loop to exit once no Run is left")).toBe(0);
+		for (const id of ["w1", "e1", "k1"]) expect([id, claimsOf(fx, id)]).toEqual([id, 0]);
+		expect(claimsOf(fx, "a1")).toBe(2); // the newer Run's generator and evaluator
+		expect(readFileSync(join(dir, "scopes/ended", `${over.id}.json`), "utf8")).toBe(history); // written once
+		expect(loop.out).not.toContain(`Run ${over.id} ended`);
+		expect(loop.out).not.toContain(withdrawn.id);
+		expect(scopeNames(fx)).toEqual([]);
+		expect(readdirSync(join(dir, "scopes")).filter((n) => !n.endsWith(".json") && n !== "ended")).toEqual([]); // no .decided or control left
+		expect(endedOf(fx).map((r) => r.issue).sort()).toEqual(["a1", "e1", "k1"]);
+	}, 90_000);
 });

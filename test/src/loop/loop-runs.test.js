@@ -6,8 +6,8 @@ import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.js";
-import { activateScope, createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
-import { fixture, startLoop, status } from "../../support/loop-harness.js";
+import { activateScope, controlScope, createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
+import { cli, fixture, startLoop, status } from "../../support/loop-harness.js";
 import { claimRecord, cleanup, exited, concurrent as test, runsDir, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
 afterAll(() => cleanup());
@@ -527,3 +527,138 @@ test("overlapping Runs are refused as a unit, naming what overlaps, with nothing
 	expect(fx.count("kata.log", /\b(claim|unassign)\b/)).toBe(0);
 	expect(fx.lines("tern.log").filter((l) => l.startsWith("tern new"))).toEqual([]);
 }, 90_000);
+
+// ── a Run's controls (roundhouse --run <run id> …) ─────────────────────────────────────────────
+const control = (fx, ...args) => cli(fx, ["--run", ...args]);
+const runOf = async (fx, issue) => (await status(fx)).runs.find((r) => r.issue === issue);
+const has = (loop, id, role) => sessions(loop).some(([i, r]) => i === id && r === role);
+const models0 = { generator: null, evaluator: null }, plan0 = { integration: "issue", publish: "merge", base: "main" };
+
+test("two Runs on their own models beside the continuous loop: fewer workers stop nothing, a paused Run starts no session or hand-off while the other Run and the loop go on, resumed it waits for a worker, more workers start it at once; stale controls are refused", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => {
+		s.issues.w1 = issue("w1", { priority: 3 });
+		for (const id of ["a1", "a2"]) s.issues[id] = issue(id, { parent: "w1", priority: 3 });
+		s.issues.i1 = issue("i1", { priority: 3 }); // g1 (priority 1) is the loop's own pick
+	});
+	for (const id of ["g1", "a1", "a2", "i1"]) writeFileSync(fx.f(`linger-${id}`), "");
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's slot", () => existsSync(fx.f("omp-g1.started")));
+	expect((await hand(fx, loop, ["--epic", "w1", "--workers", "2", "--generator-model", "good/epic"])).code).toBe(0);
+	expect((await hand(fx, loop, ["--issue", "i1", "--model", "good/issue"])).code).toBe(0);
+	await waitFor(fx, "a1, a2 and i1 beside g1", () => ["a1", "a2", "i1"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	expect(readFileSync(fx.f("omp-a1.argv"), "utf8")).toContain("--model\ngood/epic\n");
+	expect(readFileSync(fx.f("omp-i1.argv"), "utf8")).toContain("--model\ngood/issue\n");
+	const s = await status(fx), w1 = s.runs.find((r) => r.issue === "w1"), i1 = s.runs.find((r) => r.issue === "i1");
+	expect(w1).toMatchObject({ revision: 0, paused: false, stopping: false, workers: 2, owner: s.run });
+
+	// fewer workers: both sessions run on
+	expect(await control(fx, w1.id, "--workers", "1", "--revision", "0", "--owner", String(s.run))).toMatchObject({ code: 0, out: expect.stringContaining(`Run ${w1.id} of w1 runs 1 worker from now on (revision 1)`) });
+	await waitFor(fx, "the resize applied", () => loop.out.includes(`Run ${w1.id} of w1: workers 2 → 1 (2 running sessions, none stopped`));
+	await fx.assertQuiet(2, "a session stopped by the resize", () => has(loop, "a1", "generator") && has(loop, "a2", "generator"));
+
+	// stale: a revision or a loop that changed since, and --workers of an issue Run
+	expect(await control(fx, w1.id, "--pause", "--revision", "0")).toMatchObject({ code: 1, err: expect.stringContaining(`Run ${w1.id} not changed: Run ${w1.id} changed since revision 0 (it is at 1): read it again.`) });
+	expect(await control(fx, w1.id, "--pause", "--owner", "1")).toMatchObject({ code: 1, err: expect.stringContaining("the repo's loop changed since") });
+	expect(await control(fx, w1.id, "--pause", "--owner", "none")).toMatchObject({ code: 1, err: expect.stringContaining("the repo's loop changed since") });
+	expect(await control(fx, i1.id, "--workers", "2")).toMatchObject({ code: 1, err: expect.stringContaining("only an epic Run takes --workers") });
+	expect((await runOf(fx, "w1")).revision).toBe(1);
+
+	// paused: w1 hands nothing off; i1 and the loop are untouched
+	expect(await control(fx, w1.id, "--pause", "--revision", "1")).toMatchObject({ code: 0, out: expect.stringContaining(`Paused Run ${w1.id} of w1 (revision 2)`) });
+	await waitFor(fx, "w1 paused", () => loop.out.includes(`⏸ Run ${w1.id} of w1 is paused`));
+	expect(await control(fx, w1.id, "--pause")).toMatchObject({ code: 0, out: expect.stringContaining("already is paused (revision 2): nothing changed") });
+	fx.release("a1");
+	fx.release("i1");
+	await waitFor(fx, "i1's evaluator", () => has(loop, "i1", "evaluator"));
+	await fx.assertQuiet(3, "a hand-off of the paused Run", () => !has(loop, "a1", "evaluator") && has(loop, "a2", "generator") && has(loop, "g1", "generator"));
+	const p = await status(fx);
+	expect(p.paused).toBe(false); // the loop isn't
+	expect(p.runs.map((r) => [r.issue, r.paused, r.revision])).toEqual([["i1", false, 0], ["w1", true, 2]]);
+
+	// resumed with one worker busy (a2): a1's evaluator waits; two workers start it at once
+	expect((await control(fx, w1.id, "--resume")).code).toBe(0);
+	await waitFor(fx, "w1 resumed", () => loop.out.includes(`▶ Run ${w1.id} of w1 resumed`));
+	await fx.assertQuiet(2, "a second session of a Run with one worker", () => !has(loop, "a1", "evaluator"));
+	expect((await control(fx, w1.id, "--workers", "2")).code).toBe(0);
+	await waitFor(fx, "a1's evaluator once w1 runs two", () => has(loop, "a1", "evaluator"));
+
+	loop.stop();
+	await waitFor(fx, "the drain", () => loop.out.includes("Draining"));
+	for (const id of ["a1", "a2", "i1", "g1"]) fx.release(id);
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+	expect(loop.out).toContain(`Runs ${i1.id} of i1, ${w1.id} of w1 stay saved: the next loop runs them (roundhouse run --session pane --runs for the Runs alone).`);
+	const models = Object.fromEntries(fx.jsonl().filter((r) => r.role === "generator").map((r) => [r.id, r.model]));
+	expect(models).toMatchObject({ g1: null, a1: "good/epic", a2: "good/epic", i1: "good/issue" });
+	expect(claims(fx, "w1")).toBe(0);
+}, 150_000);
+
+test("a confirmed stop drains the Run's sessions, starts nothing more of it, gives back what it reserved and ends it: finished work stays, the unfinished epic is never published, and its history keeps its models, spend and publication", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => {
+		s.issues.w1 = issue("w1", { title: "WEB-142 · Account recovery", metadata: { "intake.done": "done", "work.status": "ready", "publication.integration": "epic" } });
+		for (const id of ["a1", "a2", "b1"]) s.issues[id] = issue(id, { parent: "w1" });
+		s.issues.x1 = issue("x1", { title: "External template approval", blocks: [{ short_id: "b1" }] });
+	});
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	for (const id of ["a1", "a2"]) writeFileSync(fx.f(`linger-${id}`), "");
+	writeFileSync(fx.f("cost-a1"), "0.5");
+	writeFileSync(fx.f("cost-a2"), "0.25");
+	const merges = [];
+	fx.programs.set(process.execPath, (args) => { merges.push(args.slice(1)); return { code: 1, out: "", err: "no publication expected", signal: null, timedOut: false }; });
+	const loop = startLoop(fx, ["--epic", "w1", "--workers", "2", "--evaluator-model", "good/eval"]);
+	await waitFor(fx, "a1 and a2 side by side", () => ["a1", "a2"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	const runId = (await runOf(fx, "w1")).id;
+	await finish(fx, "a1");
+
+	expect(await control(fx, runId, "--stop")).toMatchObject({ code: 2, err: expect.stringContaining("--stop needs --confirm") });
+	expect((await runOf(fx, "w1")).revision).toBe(0);
+	expect(await control(fx, runId, "--stop", "--confirm")).toMatchObject({ code: 0, out: expect.stringContaining(`Stopping Run ${runId} of w1 (revision 1): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays and epic/w1 is not published.`) });
+	await waitFor(fx, "the stop applied", () => loop.out.includes(`■ Run ${runId} of w1 is stopping: 1 running session finish`));
+	expect(await control(fx, runId, "--pause")).toMatchObject({ code: 1, err: expect.stringContaining("is stopping") });
+	expect(scopeNames(fx)).toEqual(["a1.json", "a2.json", "b1.json", "w1.json"]); // reserved until it ends
+
+	fx.release("a2"); // its session finishes; no evaluator follows it
+	expect(await exited(fx, loop, "the loop to exit once its stopped Run ended")).toBe(0);
+	expect(loop.out).toContain(`Run ${runId} ended: stopped (stopped by you: nothing more of it runs and finished work stays; epic/w1 keeps what was integrated, unpublished)`);
+	expect(fx.jsonl().map((r) => [r.id, r.role]).sort()).toEqual([["a1", "evaluator"], ["a1", "generator"], ["a2", "generator"]]);
+	expect(merges).toEqual([]);
+	expect(scopeNames(fx)).toEqual([]);
+	expect(issues(fx).w1.status).toBe("open");
+	expect(issues(fx).a1.status).toBe("closed");
+	expect(issues(fx).a2).toMatchObject({ status: "open", owner: null, metadata: { "work.status": "review" } }); // its work kept
+	for (const id of ["b1", "x1", "w1"]) expect([id, claims(fx, id)]).toEqual([id, 0]);
+	const history = (await status(fx)).endedRuns;
+	expect(history).toMatchObject([{ id: runId, kind: "epic", issue: "w1", models: { generator: null, evaluator: "good/eval" }, workers: 2, stopping: true, revision: 1,
+		outcome: { status: "stopped" }, spend: { usd: 1.25, unknown: 0, sessions: 3 }, publication: { state: "not published", target: "epic/w1 into main" } }]);
+	expect(await control(fx, runId, "--resume")).toMatchObject({ code: 1, err: expect.stringContaining(`Run ${runId} of w1 has ended (stopped): nothing to control`) });
+}, 120_000);
+
+test("with no loop running a control is saved for the next loop: a stop of a Run with no session ends it at once under the lock, and a --runs loop adopts the saved Runs as they were, the paused one claiming nothing, and starts nothing else", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g2 = issue("g2"); s.issues.g3 = issue("g3", { metadata: {} }); s.issues.g4 = issue("g4"); });
+	const none = startLoop(fx, ["--runs"]);
+	expect(await exited(fx, none, "--runs with no Run saved")).toBe(1);
+	expect(none.err).toContain("No Run is saved: start one with run --issue <id> or --epic <id>.");
+	const a = createScope(statusDir(fx), { issue: "g1", models: models0, plan: plan0 }), b = createScope(statusDir(fx), { issue: "g2", models: models0, plan: plan0 });
+	expect(await control(fx, a.id, "--pause", "--owner", "none")).toMatchObject({ code: 0, out: expect.stringContaining("no loop runs: the next one applies it") });
+	expect(await control(fx, b.id, "--stop", "--confirm")).toMatchObject({ code: 0, out: expect.stringContaining(`Stopped Run ${b.id} of g2 (revision 1): no session of it was left, so it ended now`) });
+	expect(existsSync(fx.lockDir)).toBe(false); // the lock the stop took is given back
+	expect(scopeNames(fx)).toEqual(["g1.json"]);
+	expect(ended(fx)).toMatchObject([{ id: b.id, outcome: { status: "stopped" }, spend: { usd: 0, sessions: 0 }, publication: { state: "not published", target: "main" } }]);
+	expect(await control(fx, b.id, "--resume")).toMatchObject({ code: 1, err: expect.stringContaining(`Run ${b.id} of g2 has ended (stopped)`) });
+	expect(await control(fx, "nope1", "--resume")).toMatchObject({ code: 1, err: expect.stringContaining("No active Run nope1") });
+
+	const loop = startLoop(fx, ["--runs"]);
+	await waitFor(fx, "g1's Run adopted paused", () => loop.out.includes(`⏸ Run ${a.id} of g1 is paused`));
+	await fx.assertQuiet(3, "a claim while the only Run is paused", () => fx.count("kata.log", /\bclaim\b/) === 0);
+	expect(await status(fx)).toMatchObject({ continuous: false, slots: 0, runs: [{ id: a.id, paused: true, revision: 1 }] });
+	expect(await control(fx, a.id, "--resume", "--owner", "none")).toMatchObject({ code: 1, err: expect.stringContaining("the repo's loop changed since") });
+	expect((await control(fx, a.id, "--resume")).code).toBe(0);
+	await finish(fx, "g1");
+	expect(await exited(fx, loop, "the loop to exit once its Run is over")).toBe(0);
+	expect(ended(fx).find((r) => r.id === a.id)).toMatchObject({ outcome: { status: "closed", reason: "done" }, publication: { state: "published", target: "main" }, spend: { sessions: 2 } });
+	for (const id of ["g2", "g3", "g4"]) expect([id, claims(fx, id)]).toEqual([id, 0]);
+	expect(issues(fx).g3.metadata).toEqual({}); // no intake
+}, 120_000);

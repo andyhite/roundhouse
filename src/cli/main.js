@@ -29,7 +29,7 @@ else if (cmd === "verify" || cmd === "merge") {
 	// Anything not a flag that no branch above took is a typo, not a loop flag the loop should reject with bare usage.
 	if (cmd && cmd !== "run" && !cmd.startsWith("-")) { console.error(`roundhouse: unknown command ${JSON.stringify(cmd)}.\n${usage}`); process.exit(2); }
 	const a = parseArgs(process.argv.slice(2)); // a usage error or --help is src/loop/loop.js's to print
-	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven) { console.error(paneless); process.exit(2); }
+	if (!a.error && !a.help && !a.session && !a.stop && !a.pause && !a.resume && !a.slotsGiven && !a.runId) { console.error(paneless); process.exit(2); }
 	const child = Bun.spawn([process.execPath, join(TOOL, "src/loop/loop.js"), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] });
 	// The loop drains on SIGTERM/SIGHUP; pass them on. Ctrl-C reaches it directly (same process group). On Windows nothing is
 	// passed on: child.kill there ends the loop without its cleanup, and Ctrl-C and closing the console (SIGINT, SIGHUP)

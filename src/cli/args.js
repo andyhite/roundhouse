@@ -37,6 +37,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["--pause", "the running loop starts no new sessions or hand-offs; running ones finish and are finalized"],
 	["--resume", "a paused loop admits work again"],
 	["--slots N", "the running loop runs N slots from now on, without a restart: more start work now; fewer let running sessions finish, and nothing new starts until it is under N"],
+	["--run <run id> --pause | --resume | --workers N | --stop --confirm [--revision N] [--owner <loop run> | none]", "control one Run (its id: status --json runs), loop running or not: pause (no new session or hand-off of that Run; its running ones finish), resume, change an epic Run's workers (fewer stop nothing) or stop it (its sessions finish, nothing more starts, then it ends; finished work stays and an unfinished epic is never published); --revision and --owner refuse a control decided on a Run or loop that changed since"],
 ]);
 
 const LESS_OFTEN = helpGroup("Less often:", [
@@ -55,6 +56,7 @@ const INTERNAL = helpGroup("Used by the plugin and sessions:", [
 	["run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
 	["run --session <name> --issue <id> [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run one issue through generator, evaluator and publication, outside the loop's own scheduling and in none of its slots: handed to the running loop, or with none running, a loop that starts with its scheduling off and exits once the issue is closed; the model flags are this Run's alone (default: the project's)"],
 	["run --session <name> --epic <id> [--workers N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run the issues under parent <id> as --issue runs one, up to N sessions at once (default 1): the issues under it are read live each round (one added joins, one moved away is skipped), each is taken once it is ready (one blocked by an issue outside it waits; the outside issue is never taken), and an epic integration publishes the parent's branch once, after all of them; refused as a whole when any of them is in another Run"],
+	["run --session <name> --runs", "start the loop with its scheduling off for the saved Runs alone (after a stop, a detach or a crash left them without a loop); refused when no Run is saved or a loop runs"],
 	["tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...", "read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --names is { dir: display name } for the listed projects; --interactive is { pane: { cwd, managed } }, the window's agents, for Dojo and Discuss; --forget drops a removed project's saved snapshot; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends"],
 	["issue <id> --json | <id> comment -m <text> | <id> label add|rm <label> | --labels", "one issue of this repo's kata project as the block's issue sheet draws it (JSON, read-only): its facts, parent, children, blockers, body and comments oldest first; or post your comment on it, attach or detach a label, or list the project's labels"],
 	["project candidates|add|setup", "the block's Add project picker, adding a project (binding it to kata first) and Set up (JSON)"],
@@ -73,7 +75,7 @@ export const helpText = (version) => (version ? `${usage}\nroundhouse ${version}
 export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
 
 export function parseArgs(argv) {
-	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null };
+	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why) => ({ error: `${why}\n${usage}` });
 	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -87,6 +89,20 @@ export function parseArgs(argv) {
 			if (!v?.trim() || v.startsWith("-")) return refuse(`--session takes a session name${got(v)}.`);
 			out.session = v;
 		} else if (argv[i] === "--dry-run") out.dryRun = true;
+		else if (argv[i] === "--runs" || argv[i] === "--confirm") out[argv[i].slice(2)] = true;
+		else if (argv[i] === "--run") {
+			const v = argv[++i];
+			if (!/^[a-z0-9]+$/.test(v ?? "")) return refuse(`--run takes a Run's id${got(v)}.`);
+			out.runId = v;
+		} else if (argv[i] === "--revision") {
+			const v = argv[++i];
+			if (!/^\d+$/.test(v ?? "")) return refuse(`--revision takes a whole number${got(v)}.`);
+			out.revision = Number(v);
+		} else if (argv[i] === "--owner") {
+			const v = argv[++i];
+			if (!/^(\d+|none)$/.test(v ?? "")) return refuse(`--owner takes the loop's run (status --json loop.run) or none${got(v)}.`);
+			out.owner = v;
+		}
 		else if (argv[i] === "--json") out.json = true;
 		else if (argv[i] === "--slots") {
 			const v = argv[++i];
@@ -116,6 +132,15 @@ export function parseArgs(argv) {
 	// bare `--slots N` (no run, no --dry-run) is a control like --pause: one control at a time
 	const setSlots = !headless && out.slotsGiven && !out.dryRun;
 	if (out.now && !out.stop) return refuse("--now goes with --stop.");
+	if (out.runId) {
+		// a Run's control: one of --pause, --resume, --workers N or --stop --confirm
+		if (headless) return refuse("--run is a control: roundhouse --run <run id> --pause.");
+		if (out.stop + out.pause + out.resume + (out.workers !== null) !== 1 || setSlots || out.dryRun || out.json) return refuse("one Run control at a time: --run <run id> with --pause, --resume, --workers N or --stop --confirm.");
+		if (out.now) return refuse("--stop --now is the loop's: a Run's stop always lets its sessions finish.");
+		if (out.stop && !out.confirm) return refuse("--run <run id> --stop needs --confirm: its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays and an unfinished epic is never published.");
+		return out;
+	}
+	if (out.confirm || out.revision !== null || out.owner !== null) return refuse("--confirm, --revision and --owner go with --run <run id>.");
 	if (out.stop + out.pause + out.resume + setSlots > 1) return refuse("one control at a time: --stop, --pause, --resume or --slots N.");
 	if (out.json && !out.dryRun) return refuse("--json goes with --dry-run.");
 	if (headless && !out.help) {
@@ -123,8 +148,10 @@ export function parseArgs(argv) {
 		if (!out.session) return refuse("run needs --session <name>.");
 		// a Run takes no regular slot: the loop's slot count is the loop's own
 		if (out.issue && out.slotsGiven) return refuse(`--${out.epic ? "epic" : "issue"} takes no --slots: a Run uses none of the loop's slots.`);
+		if (out.runs && (out.issue || out.slotsGiven)) return refuse("--runs runs the saved Runs alone: no --issue, --epic or --slots.");
 	}
-	if (out.workers !== null && !out.epic) return refuse("--workers goes with --epic: an issue Run runs one session at a time.");
+	if (out.runs && !headless) return refuse("--runs goes with run: roundhouse run --session <name> --runs.");
+	if (out.workers !== null && !out.epic) return refuse("--workers goes with --epic (or with --run <run id>, an epic Run's control): an issue Run runs one session at a time.");
 	if (out.epic) out.workers ??= 1;
 	return out;
 }

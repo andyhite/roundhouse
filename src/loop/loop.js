@@ -64,7 +64,9 @@
 // issues under one parent, taken through every role to their close, outside the loop's scheduling and slots, under the same
 // checks, budgets and locks. Handed to a running loop (saved, then SIGUSR2), or with none running, this loop starts with its
 // continuous scheduling off (no intake, status migration, tasks, source sync, main check, landing follow-ups or the
-// publication of other epics) and drains once no Run is left.
+// publication of other epics) and drains once no Run is left (`run --session <name> --runs` starts such a loop for the saved
+// Runs alone). Each Run has its own controls (`roundhouse --run <id> --pause | --resume | --workers N | --stop --confirm`,
+// controlScope in src/loop/scopes.js), applied on the loop's next round; a loop's own stop or detach never ends a Run.
 import { paneless, parseArgs, usage } from "../cli/args.js";
 import { CONFIG, heldWithoutDetection, judgeTypeOf, userConfigFile, readConfig, routeRoles } from "../config/load.js";
 import { readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../config/models.js";
@@ -82,7 +84,7 @@ import { applyClears, makeCounters } from "./counters.js";
 
 import { tell } from "./inbox.js";
 import { loadRecords, makeRecords, outcomeOf } from "./records.js";
-import { activateScope, createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember } from "./scopes.js";
+import { activateScope, controlScope, createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember, settleScope, stoppedOutcome } from "./scopes.js";
 import { pidAlive } from "../runtime/process.js";
 import { freezePlan, issueChain, readPlan, resolvePlan } from "../publish/plan.js";
 import { judgeTier, makeRouter } from "./routing.js";
@@ -176,10 +178,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const args = parseArgs(argv);
 	if (args.error) { stderr(args.error); quit(2); }
 	if (args.help) { stdout(usage); quit(0); }
-	let slots = args.issue ? 0 : args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile); a Run's own loop has none
+	let slots = args.issue || args.runs ? 0 : args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile); a Run's own loop has none
 	// Continuous scheduling: the loop picks work across the project (intake, tasks, its slots, main's repair, landings, epics).
-	// Off (run --issue with no loop running), the loop runs only Runs (src/loop/scopes.js) and exits once none is left.
-	const continuous = !args.issue;
+	// Off (run --issue with no loop running, or run --runs for the saved Runs), the loop runs only Runs (src/loop/scopes.js)
+	// and exits once none is left.
+	const continuous = !args.issue && !args.runs;
 	// A Run's models are its own; the loop's (and its judge's) come from everything else.
 	const loopArgs = args.issue ? { judgeModel: args.judgeModel } : args;
 	const runModels = args.issue ? { generator: args.generatorModel ?? args.model ?? null, evaluator: args.evaluatorModel ?? args.model ?? null } : null;
@@ -301,6 +304,40 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// is paused only while it names its own run, so a later loop starts unpaused. The loop rereads it.
 	// --slots N writes { run, slots } to slotsFile the same way: a later loop doesn't take the count.
 	const pauseFile = join(statusDir, "paused"), slotsFile = join(statusDir, "slots");
+	// A Run's control (--run <id> --pause | --resume | --workers N | --stop --confirm), loop running or not: saved as the Run's
+	// next revision (controlScope in src/loop/scopes.js), which the loop applies on its next round (SIGUSR2 makes that now).
+	// --owner names the loop the control was decided under ("none": no loop): another one, or a loop since started or gone,
+	// refuses it, as --revision refuses a Run that changed since. A stop of a Run with no loop and no session of it left ends
+	// it here, under the loop's lock, so no loop can claim under it meanwhile; else the loop that holds or next adopts it does.
+	if (args.runId) {
+		const no = (text) => { stderr(text); quit(1); };
+		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
+		const live = await loopRunning(owner, run, { platform });
+		const ownerNow = live ? String(owner.run ?? "") : "none";
+		if (args.owner !== null && args.owner !== ownerNow) no(`Run ${args.runId} not changed: the repo's loop changed since (you saw ${args.owner === "none" ? "no loop" : `loop run ${args.owner}`}; ${live ? `loop run ${ownerNow} runs now` : "no loop runs now"}): read it again.`);
+		const action = args.pause ? "pause" : args.resume ? "resume" : args.stop ? "stop" : "workers";
+		const r = controlScope(statusDir, args.runId, action, { revision: args.revision, workers: args.workers, now: time.now() });
+		if (r.refused) no(`Run ${args.runId} not changed: ${r.refused}.`);
+		const s = r.scope, name = `Run ${s.id} of ${s.issue}`, rev = `revision ${s.revision}`;
+		if (r.unchanged) { stdout(`${name} already ${s.paused ? "is paused" : action === "workers" ? `runs ${s.workers} worker${s.workers === 1 ? "" : "s"}` : "runs"} (${rev}): nothing changed.`); quit(0); }
+		if (live) try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop applies it
+		const later = live ? `loop ${owner.pid} applies it now` : `no loop runs: the next one applies it (roundhouse run --session <name> --runs starts one for the saved Runs alone)`;
+		if (action === "pause") stdout(`Paused ${name} (${rev}): no new session or hand-off of it; its running sessions finish. roundhouse --run ${s.id} --resume resumes it. ${later}.`);
+		else if (action === "resume") stdout(`Resumed ${name} (${rev}): ${later}.`);
+		else if (action === "workers") stdout(`${name} runs ${s.workers} worker${s.workers === 1 ? "" : "s"} from now on (${rev}): more start work at once; with fewer, running sessions finish and nothing new starts until it is under ${s.workers}. ${later}.`);
+		else if (live) stdout(`Stopping ${name} (${rev}): its running sessions finish, nothing more of it starts, then it ends and gives back what it reserved; finished work stays${s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}. ${later}.`);
+		else {
+			let got = null;
+			try { got = acquireLock(lockDir, { pid, now: time.now, info: { control: "run stop" } }); } catch {}
+			try {
+				const { records: saved, unreadable } = got?.ok ? loadRecords(join(statusDir, "runs")) : { records: [], unreadable: [] };
+				const held = saved.some((x) => x.scope === s.id) || unreadable.length > 0;
+				if (got?.ok && !held && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}.`);
+				else stdout(`Stopping ${name} (${rev}): ${got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
+			} finally { if (got?.ok) releaseLock(lockDir, got.token); }
+		}
+		quit(0);
+	}
 	if (args.stop || args.pause || args.resume || control) {
 		const owner = readJson(join(lockDir, "owner.json"), null);
 		if (!(await loopRunning(owner, run, { platform }))) fail("No loop is running.");
@@ -389,6 +426,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const why = await runRefusal().catch((e) => e.message);
 		if (why) refuse(`No Run started: ${why}.`);
 	}
+	// run --runs: a loop for the saved Runs alone, as after a stop, detach or crash; with none saved there is nothing to run.
+	if (args.runs && !readScopes(statusDir).scopes.length) refuse("No Run is saved: start one with run --issue <id> or --epic <id>.");
 	// What this OS and PATH offer: holdWhenLocked needs screen-lock detection, so without it the loop doesn't start
 	// (it would never hold); keep-awake is said once below and otherwise skipped. Windows needs an sh (findShell) for
 	// notify and for the checks its roundhouse verify runs: without one the loop doesn't start.
@@ -540,6 +579,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
 	// run --issue with no loop running: its Run is saved now, with the lock held and startup checked, before recovery.
 	if (args.issue) say(runLine(await startRun()));
+	else if (args.runs) for (const s of readScopes(statusDir).scopes) say(runLine(s));
 
 	const records = makeRecords(join(statusDir, "runs"));
 	// Corrupt durable state is reported and left as it is, never reset to zero.
@@ -667,19 +707,34 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const runsWarned = new Set();
 	// The active Runs. A Run whose starting process is gone (it died mid-start) is withdrawn with what it reserved; a member
 	// file whose Run is gone (it ended or was dropped part-way) is removed: it holds nothing. A starting Run is never admitted.
+	// A withdrawal or an end cut off part-way (settleScope) is finished here, quietly: it was decided and said already.
 	function activeRuns() {
-		const { scopes, starting, members, unreadable } = readScopes(statusDir);
+		let { scopes, starting, members, unreadable } = readScopes(statusDir);
+		const settled = [...scopes, ...starting].filter((s) => settleScope(statusDir, s));
+		if (settled.length) ({ scopes, starting, members } = readScopes(statusDir));
 		for (const f of unreadable) if (!runsWarned.has(f)) { runsWarned.add(f); say(red(`${clock()}  Unreadable Run ${f}: left untouched; fix or delete it.`)); }
 		// shortcut: a reused pid keeps a dead start's Run until that process exits; add the start time if that ever matters
 		for (const s of starting) if (!pidAlive(s.starting.pid) && dropScope(statusDir, s)) say(`${clock()}  ${dim("−")} ${bold(s.issue)}  ${dim(`Run ${s.id}'s start was cut off: withdrawn, nothing of it ran`)}`);
 		for (const m of members) if (![...scopes, ...starting].some((s) => s.id === m.id)) releaseMember(statusDir, { id: m.id }, m.issue);
 		return scopes;
 	}
+	// A session of Run id still running or being finalized (a blocked one waits for you, not for the Run).
+	const runHolds = (id) => [...running.values(), ...pending.values()].some((r) => r.scope === id && r.state !== "blocked");
 	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own
-	// (fillScope), beside the loop's slots. With scheduling off the loop drains once no Run is left.
+	// (fillScope), beside the loop's slots, unless it is paused. A stopping Run admits nothing and ends (stopped, or closed
+	// when its issue closed meanwhile) once none of its sessions is left. With scheduling off the loop drains once no Run is
+	// left; a paused one stays.
 	async function admitRuns() {
 		let left = 0;
 		for (const scope of activeRuns()) {
+			sayControl(scope);
+			if (scope.stopping) {
+				if (runHolds(scope.id)) { left++; continue; }
+				let closed = null;
+				try { const shown = await showIssue(scope.issue); if (shown.issue.status === "closed") closed = closureOf(shown).reason; } catch {}
+				endRun(scope, closed ? { status: "closed", reason: closed } : stoppedOutcome(scope));
+				continue;
+			}
 			if (scope.kind === "epic") { if (await epicRound(scope)) left++; continue; }
 			if (!ids().includes(scope.issue)) {
 				let shown;
@@ -692,9 +747,22 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 				if (shown.issue.status === "closed") { endRun(scope, { status: "closed", reason: closureOf(shown).reason }); continue; }
 			}
 			left++;
-			await fillScope(scope);
+			if (!scope.paused) await fillScope(scope);
 		}
 		if (!continuous && !left) drain("No Run is left");
+	}
+	// What a Run's controls changed, said once per revision as the loop first applies it (a Run adopted paused says so too).
+	const controlSaid = new Map(); // scope id -> { revision, paused, workers } as last said
+	function sayControl(scope) {
+		const was = controlSaid.get(scope.id);
+		if (was?.revision === scope.revision) return;
+		controlSaid.set(scope.id, { revision: scope.revision, paused: scope.paused, workers: scope.workers });
+		const name = `Run ${scope.id} of ${scope.issue}`, n = [...running.values()].filter((r) => r.scope === scope.id).length;
+		const sessions = `${n} running session${n === 1 ? "" : "s"}`;
+		if (scope.stopping) say(yellow(`${clock()}  ■ ${name} is stopping: ${sessions} finish, nothing more of it starts, then it ends and gives back what it reserved`));
+		else if (was && was.workers !== scope.workers) say(`${clock()}  ${name}: workers ${was.workers} → ${scope.workers} (${sessions}${n > scope.workers ? `, none stopped: nothing new starts until it is under ${scope.workers}` : ""})`);
+		else if (scope.paused && !was?.paused) say(yellow(`${clock()}  ⏸ ${name} is paused: no new session or hand-off of it; ${sessions} finish. roundhouse --run ${scope.id} --resume resumes it`));
+		else if (!scope.paused && was?.paused) say(green(`${clock()}  ▶ ${name} resumed`));
 	}
 	const runSaid = new Map(); // "<scope id> <issue>" -> what the feed last said of it, so a state that repeats each round is said once
 	const runOnce = (key, text) => { if (runSaid.get(key) !== text) say(text); runSaid.set(key, text); };
@@ -738,15 +806,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			endRun(scope, { status: "done", reason: `${tree.all.size} issue${tree.all.size === 1 ? "" : "s"} closed` });
 			return false;
 		}
-		await fillScope({ ...scope, members: [...mine] }, tree.work.filter((id) => mine.has(id)));
+		if (!scope.paused) await fillScope({ ...scope, members: [...mine] }, tree.work.filter((id) => mine.has(id)));
 		return true;
 	}
 	function endRun(scope, outcome) {
 		if (!endScope(statusDir, scope, outcome, time.now())) return;
 		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  Run ${scope.id} ended: ${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`);
 	}
-	// The epic roots the Runs publish when scheduling is off (with it on, checkEpics publishes every root).
-	const runRoots = () => new Set(readScopes(statusDir).scopes.filter((s) => s.kind === "epic" && s.plan.root).map((s) => s.issue));
+	// The epic roots the Runs publish when scheduling is off (with it on, checkEpics publishes every root); a stopping Run's
+	// root publishes nothing.
+	const runRoots = () => new Set(readScopes(statusDir).scopes.filter((s) => s.kind === "epic" && s.plan.root && !s.stopping).map((s) => s.issue));
 
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
 	// block): rewritten when it changes, and gone with the lock when the loop exits.
@@ -905,7 +974,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		draining = true;
 		interrupts = 1; // whatever started the drain, the next Ctrl-C detaches
 		stopMainCheck(); // a main check has no deadline: never let it hold the exit
-		say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Roundhouse block (roundhouse --stop --now) detaches and leaves them running.`));
+		say(yellow(`${why ? `${why}. ` : ""}Draining: no new sessions; exiting once ${running.size} running session${running.size === 1 ? " is" : "s are"} finalized. Stop now in the Roundhouse block (roundhouse --stop --now) detaches and leaves them running.${runsLeft()}`));
 		finishIfDone();
 	}
 	function interrupt() {
@@ -917,9 +986,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	function detach() {
 		stopMainCheck(); // the check runs in its own process group and would outlive this exit, building in .main-check unowned
 		tasks?.stop(); // so would a task's command
-		say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.`));
+		say(yellow(`Detaching: ${running.size} session${running.size === 1 ? "" : "s"} left running; the next loop picks them up.${runsLeft()}`));
 		stopped("detached");
 		exit(0);
+	}
+	// A loop's stop or detach never ends a Run: each stays saved, as said here, for the next loop (run --runs for them alone).
+	function runsLeft() {
+		const left = readScopes(statusDir).scopes;
+		return left.length ? ` ${left.length === 1 ? "Run" : "Runs"} ${left.map((s) => `${s.id} of ${s.issue}`).join(", ")} ${left.length === 1 ? "stays" : "stay"} saved: the next loop runs ${left.length === 1 ? "it" : "them"} (roundhouse run --session ${ternSession} --runs for the Runs alone).` : "";
 	}
 	// roundhouse --stop --now (the block's Stop now), or a second Ctrl-C. A claim in flight (or startup recovery) is let
 	// finish instead of refusing: nobody may be at a keyboard to ask again.
@@ -1002,6 +1076,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		pause: () => { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); checkPause(); },
 		resume: () => { rmSync(pauseFile, { force: true }); checkPause(); },
 		tick,
+		// A Run's control from the loop's owner, validated as `roundhouse --run` validates one (owner: this loop's run, as
+		// status --json says it; undefined: any), applied on the round it starts: controlScope's answer, or { refused }.
+		controlRun: (id, action, { revision = null, workers = null, owner } = {}) => {
+			if (owner !== undefined && String(owner) !== String(runStart)) return { refused: `the repo's loop changed since (it is run ${runStart})` };
+			const r = controlScope(statusDir, id, action, { revision, workers, now: time.now() });
+			if (!r.refused && !r.unchanged) void tick();
+			return r;
+		},
 		state: () => ({ running: [...running.values()], pending: [...pending.values()], finished: [...finished], waiting: [...waitingOn()], draining, paused, idle, checking: mainCheckingSha(), admitting }),
 	});
 	detachIfAsked();
