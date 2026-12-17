@@ -56,9 +56,10 @@ export const waitsOnYou = (row) => ["needs-human", "stuck"].includes(metaOf(row)
 
 // A status's typed cause, work.status_reason: what no other field says about why an issue is where it is. rejected:
 // review (the evaluator's verdict), verification (a failed check) or conflict (its branch can't merge); blocked:
-// question, retry_limit, budget, stuck or approval. Free text stays in work.attention_msg and the comments; a cause is
+// question, retry_limit, budget, stuck, approval or publication (an epic's publication problems, src/publish/epic.js).
+// Free text stays in work.attention_msg and the comments; a cause is
 // read only where it fits the status (causeOf), so a stale or hand-written one is no cause, and an old record has none.
-export const CAUSES = { rejected: ["review", "verification", "conflict"], blocked: ["question", "retry_limit", "budget", "stuck", "approval"] };
+export const CAUSES = { rejected: ["review", "verification", "conflict"], blocked: ["question", "retry_limit", "budget", "stuck", "approval", "publication"] };
 const fits = (status, c) => CAUSES[status].includes(c);
 
 // An issue's causes: hold, why a blocked one is held; returned, why it was sent back, carried from rejected into the

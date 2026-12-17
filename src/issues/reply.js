@@ -18,21 +18,24 @@
 //   source, never built) it only posts and answers: no counters, no wake, no --budget (exit 2). On a child
 //   holding roundhouse sync's "left your tracker filter" question (src/issues/sources.js dropsChild), the reply "Drop it" closes it
 //   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
-//   --accept <key> (repeatable), on an epic root held for you: accepts that one publication problem as it is (each problem
-//   epicState reports names its key, src/publish/epic.js) by writing accepted/<id>/<key>.json ({ epic, key, by, at, reply })
-//   before the reply is posted; without -m the text is "Accepted as it is for publication: <keys>.". A person's call: refused
-//   in a loop's session (ROUNDHOUSE_MANAGED=1) and on an issue that isn't an epic root (exit 2).
-import { mkdirSync, readdirSync } from "node:fs";
+//   --accept <key> (repeatable), on an epic root held for its publication problems (work.status_reason publication): accepts
+//   those problems as they are. Each key must name a problem epicState (src/publish/epic.js) finds now, on the epic branch's
+//   current tip; one that doesn't (unknown, from an earlier tip, or the epic held for something else) refuses the whole
+//   reply (exit 2): nothing posted, nothing accepted. The reply is posted first; only then are its problems recorded in
+//   accepted/<id>.json, all in one write, and then it is answered, so a reply that failed to post accepts nothing; run again,
+//   it records them without posting twice. Without -m the text is "Accepted as it is for publication of <branch> at
+//   <tip>: <keys>.". A person's call: refused in a loop's session (ROUNDHOUSE_MANAGED=1) (exit 2).
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand, bounded, commands } from "../runtime/command.js";
 import { questionOf, storedQuestion } from "./questions.js";
-import { answerWrites, issueStatus, normalizeShow, statusUnderHold, waitsOnYou } from "./status.js";
+import { answerWrites, causeOf, issueStatus, normalizeShow, statusUnderHold, waitsOnYou } from "./status.js";
 import { loggedSpend, setBudget } from "../loop/budget.js";
 import { requestClear } from "../loop/counters.js";
 import { loopRunning, signalLoop } from "../loop/signals.js";
 import { proposalsDir } from "../publish/guarded.js";
 import { atomicWrite, readJsonSafe } from "../runtime/files.js";
-import { ACCEPT_KEY, acceptedDir } from "../publish/epic.js";
+import { ACCEPT_KEY, acceptProblems, epicState } from "../publish/epic.js";
 import { lockOwner } from "../runtime/owner-lock.js";
 import { previewPatch } from "../publish/patch.js";
 import { dropsChild } from "./sources.js";
@@ -70,7 +73,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (!id || id.startsWith("-")) fail(usage, 2);
 			if (budget !== null && !(/^\d+(\.\d+)?$/.test(budget) && Number(budget) > 0)) fail(`--budget needs a number of USD above 0, not ${JSON.stringify(budget)}: nothing posted.`, 2);
 			const bad = accept.find((k) => !ACCEPT_KEY.test(k));
-			if (bad !== undefined) fail(`--accept takes a key a publication problem names (letters and digits), not ${JSON.stringify(bad)}: nothing posted.`, 2);
+			if (bad !== undefined) fail(`--accept takes a key a publication problem names (16 hex digits), not ${JSON.stringify(bad)}: nothing posted.`, 2);
 			if (accept.length && processEnv.ROUNDHOUSE_MANAGED === "1") fail("--accept is a person's call, not a loop session's: nothing posted.", 2);
 		} else if (rest.length) fail(usage, 2);
 		if (command === "reply" && message === null && budget === null && !accept.length && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
@@ -119,22 +122,31 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			// a tracker ticket's mirror (src/issues/sources.js) is never built: a reply to it posts and answers, nothing else
 			const source = shown.labels.some((l) => l.label === "source");
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
-			const text = (message ?? (budget !== null ? `Budget for this issue raised to $${budget}.` : accept.length ? `Accepted as it is for publication: ${accept.join(", ")}.` : await stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
-			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
 			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
 				.catch((e) => fail(`${e.message}\nNothing posted: run roundhouse reply inside the project's repository.`));
 			const dir = join(common, "roundhouse");
+			// The problems accepted: each a current one of this epic's publication hold, read now, or the whole reply is refused.
+			let accepting = [], at = "";
+			if (accept.length) {
+				const plan = readJsonSafe(join(dir, "plans", `${short}.json`), null);
+				if (plan?.root !== true) fail(`${short} isn't an epic root, so there is no publication to accept anything for: nothing posted.`, 2);
+				if (issueStatus(shown) !== "blocked" || causeOf(shown).hold !== "publication") fail(`${short} isn't held for its publication problems, so there is nothing to accept: nothing posted.`, 2);
+				const head = await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${plan.branch}`], { cwd, env });
+				if (head.code) fail(`${short}'s epic branch ${plan.branch} is gone, so its problems can't be read: nothing posted.`, 2);
+				const st = await epicState({ id: short, plan, statusDir: dir, show: (ref) => kata("show", ref), git: (a) => run(["git", ...a], { cwd, env }), tip: head.out });
+				const byKey = new Map(st.found.map((p) => [p.key, p]));
+				const unknown = accept.filter((k) => !byKey.has(k));
+				if (unknown.length) fail(`${unknown.join(", ")} ${unknown.length === 1 ? "isn't a problem" : "aren't problems"} ${short} has now at ${head.out.slice(0, 12)}${st.found.length ? ` (its problems: ${st.found.map((p) => p.key).join(", ")})` : ""}: nothing posted, nothing accepted.`, 2);
+				accepting = [...new Set(accept)].map((k) => byKey.get(k));
+				at = `${plan.branch} at ${head.out.slice(0, 12)}`;
+			}
+			const text = (message ?? (budget !== null ? `Budget for this issue raised to $${budget}.` : accept.length ? `Accepted as it is for publication of ${at}: ${accept.join(", ")}.` : await stdin.text())).trimEnd(); // not /\s+$/: that's quadratic on a long run of spaces
+			if (!text.trim()) fail("Empty reply: nothing posted.", 2);
 			if (budget !== null) {
 				const spent = loggedSpend(join(dir, "log.jsonl"), { id: short });
 				if (!(Number(budget) > spent)) fail(`--budget $${budget} is not more than the $${spent.toFixed(2)} ${short}'s finished sessions already cost: nothing posted.`, 2);
 				setBudget(dir, short, Number(budget)); // before the answer, so the loop never sees the issue ready under the old limit
-			}
-			if (accept.length) {
-				if (readJsonSafe(join(dir, "plans", `${short}.json`), null)?.root !== true) fail(`${short} isn't an epic root, so there is no publication to accept anything for: nothing posted.`, 2);
-				// before the answer, so the loop never re-checks the epic without them; a rerun writes them again, the same
-				mkdirSync(acceptedDir(dir, short), { recursive: true });
-				for (const key of accept) atomicWrite(join(acceptedDir(dir, short), `${key}.json`), `${JSON.stringify({ epic: short, key, by: human, at: new Date().toISOString(), reply: text })}\n`);
 			}
 			// the retry case (reply went out, the answer failed): same author and same text. Author alone isn't
 			// enough: a question filed by the same actor must not swallow the answer.
@@ -142,6 +154,13 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const posted = !(last?.author === human && last.body.trimEnd() === text);
 			if (posted) {
 				await must(["kata", "comment", short, "-m", text]);
+			}
+			// after the post (a reply that never went out accepts nothing) and before the answer (the loop never re-checks the
+			// epic without them)
+			if (accepting.length) {
+				try { acceptProblems(dir, short, accepting, { by: human, at: new Date().toISOString(), reply: text }); } catch (e) {
+					fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but recording what it accepts failed: ${e.message}\nNothing is accepted yet. Run the same command again to retry; the reply isn't posted twice.`);
+				}
 			}
 			const drop = !source && dropsChild(shown.issue, text);
 			// kata refuses a --wontfix message under 60 characters

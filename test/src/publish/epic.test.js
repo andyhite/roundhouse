@@ -7,9 +7,12 @@ import { join } from "node:path";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { mergeWorld } from "../../support/merge-harness.js";
 import { bothPlatforms } from "../../support/verify-harness.js";
+import { problemKey } from "../../../src/publish/epic.js";
 
 const decision = bothPlatforms(test);
 const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
+// A merge's refusal as it says it: SHA the integrated commit, TIP the epic's tip, KEY the problem's key (kind, of c1's record).
+const said = (why, w, tip, kind) => why.replaceAll("SHA", w.sha.slice(0, 12)).replaceAll("TIP", tip.slice(0, 12)).replaceAll("KEY", problemKey({ epic: "E", branch: "epic/E", tip, kind, record: w.sha, issue: "c1" }));
 const stamp = (w) => new Date(w.clock.now()).toISOString().replace(/\.\d+Z$/, "Z");
 const plan = (w, id) => JSON.parse(readFileSync(join(w.common, "roundhouse/plans", `${id}.json`), "utf8"));
 
@@ -162,33 +165,33 @@ decision('epic + merge: once every issue is closed and integrated, the assembled
 });
 
 decision("the epic's membership and outcomes are read again as it publishes: a newly attached open issue, integrated work moved out of the epic, or integrated work closed as not delivered publishes nothing", async () => {
-	for (const [change, why] of [
+	for (const [change, why, kind] of [
 		[(i, w) => w.sibling("c2", "feat2", w.refs.get("epic/E")), "epic E isn't finished: c2 is still open"],
-		[(i) => { i.c1.parent = null; }, "epic E can't publish: c1 is no longer under E, but its work integrated into epic/E at SHA is still in epic/E: move c1 back under E, or take its commits out of epic/E; or, to publish epic/E as it is, accept it: roundhouse reply E --accept KEY"],
-		[(i) => { i.c1.closed_reason = "wontfix"; }, "epic E can't publish: c1 is closed as wontfix, but its work integrated into epic/E at SHA is still in epic/E: reopen c1, or take its commits out of epic/E; or, to publish epic/E as it is, accept it: roundhouse reply E --accept KEY"],
+		[(i) => { i.c1.parent = null; }, "epic E can't publish: c1 is no longer under E, but its work integrated into epic/E at SHA is still in epic/E: move c1 back under E, or take its commits out of epic/E; or, to publish epic/E at TIP as it is, accept it: roundhouse reply E --accept KEY", "detached"],
+		[(i) => { i.c1.closed_reason = "wontfix"; }, "epic E can't publish: c1 is closed as wontfix, but its work integrated into epic/E at SHA is still in epic/E: reopen c1, or take its commits out of epic/E; or, to publish epic/E at TIP as it is, accept it: roundhouse reply E --accept KEY", "undelivered"],
 		// a record whose bounds git can't check: delivered work that can't be proven in the tip holds too
-		[(i, w) => writeFileSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`), JSON.stringify({ ...w.integ(w.sha), onto: "e".repeat(40) })), `epic E can't publish: c1 is closed as done, but its work integrated into epic/E at SHA can't be proven to be in epic/E (git can't compare SHA with ${"e".repeat(12)}): fix the record or epic/E, or reopen c1; or, to publish epic/E as it is, accept it: roundhouse reply E --accept KEY`],
+		[(i, w) => writeFileSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`), JSON.stringify({ ...w.integ(w.sha), onto: "e".repeat(40) })), `epic E can't publish: c1 is closed as done, but its work integrated into epic/E at SHA can't be proven to be in epic/E (git can't compare SHA with ${"e".repeat(12)}): fix the record or epic/E, or reopen c1; or, to publish epic/E at TIP as it is, accept it: roundhouse reply E --accept KEY`, "unprovable"],
 	]) {
 		const { w, issues } = epicWorld(), main = w.refs.get("main");
 		const tip = await w.integrated();
 		change(issues, w);
 		const m = await w.publish(["epic/E", "--verified", tip]);
-		expect([m.code, m.stdout]).toEqual([1, `Stopping: ${why.replaceAll("SHA", w.sha.slice(0, 12)).replaceAll("KEY", w.sha)}; main untouched.\n`]);
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: ${said(why, w, tip, kind)}; main untouched.\n`]);
 		expect([w.refs.get("main"), w.refs.get("epic/E"), w.checks.length, w.pushes]).toEqual([main, tip, 1, []]);
 	}
 });
 
 decision("the epic's membership and outcomes are read again after its check, just before main moves: an issue attached open, integrated work detached, or kata unreadable during the check publishes nothing and keeps the branch", async () => {
-	for (const [change, why] of [
+	for (const [change, why, kind] of [
 		[(i, w) => w.sibling("c2", "feat2", w.refs.get("epic/E")), "epic E isn't finished: c2 is still open"],
-		[(i) => { i.c1.parent = null; }, "epic E can't publish: c1 is no longer under E, but its work integrated into epic/E at SHA is still in epic/E: move c1 back under E, or take its commits out of epic/E; or, to publish epic/E as it is, accept it: roundhouse reply E --accept KEY"],
+		[(i) => { i.c1.parent = null; }, "epic E can't publish: c1 is no longer under E, but its work integrated into epic/E at SHA is still in epic/E: move c1 back under E, or take its commits out of epic/E; or, to publish epic/E at TIP as it is, accept it: roundhouse reply E --accept KEY", "detached"],
 		[(i, w) => { const kata = w.kata; w.kata = (a) => (a[0] === "show" ? answer(1, "", "kata: database is locked") : kata(a)); }, "can't read epic E's issues: kata: database is locked"],
 	]) {
 		const { w, issues } = epicWorld(), main = w.refs.get("main");
 		const tip = await w.integrated();
 		w.onCheck = (c) => { change(issues, w); c.exit(0); };
 		const m = await w.publish(["epic/E", "--verified", tip]);
-		expect([m.code, m.stdout]).toEqual([1, `Stopping: ${why.replaceAll("SHA", w.sha.slice(0, 12)).replaceAll("KEY", w.sha)}; main untouched.\n`]);
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: ${said(why, w, tip, kind)}; main untouched.\n`]);
 		expect([w.refs.get("main"), w.refs.get("epic/E"), w.checks.length, w.pushes, existsSync(join(w.common, "roundhouse/published", `${tip}.json`))]).toEqual([main, tip, 2, [], false]);
 	}
 });
@@ -294,7 +297,7 @@ decision("epic + merge-request denied, then its integrated issue moved out of th
 	writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), push: "returned" }));
 	issues.c1.parent = null;
 	const again = await w.publish(["epic/E", "--verified", tip]);
-	expect([again.code, again.stdout]).toEqual([1, `Stopping: epic E can't publish: c1 is no longer under E, but its work integrated into epic/E at ${tip.slice(0, 12)} is still in epic/E: move c1 back under E, or take its commits out of epic/E; or, to publish epic/E as it is, accept it: roundhouse reply E --accept ${tip}; main untouched.\n`]);
+	expect([again.code, again.stdout]).toEqual([1, `Stopping: ${said("epic E can't publish: c1 is no longer under E, but its work integrated into epic/E at TIP is still in epic/E: move c1 back under E, or take its commits out of epic/E; or, to publish epic/E at TIP as it is, accept it: roundhouse reply E --accept KEY", w, tip, "detached")}; main untouched.\n`]);
 	expect([w.integ(tip).push, g.prs.length, w.refs.get("main"), w.refs.get("epic/E")]).toEqual(["integrated", 1, main, tip]);
 });
 

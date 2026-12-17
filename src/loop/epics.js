@@ -53,7 +53,7 @@ export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo
 			const st = await epicState({ id, plan, statusDir, show: showIssue, git, tip });
 			if (st.open.length) return once(id, `waits for ${st.open.join(", ")}`, (t) => say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`epic ${t}`)}`));
 			if (st.problems.length) {
-				await escalate(id, `roundhouse: epic ${id} can't publish ${plan.branch}: ${st.problems.join("; ")}. Nothing was published and ${plan.branch} is kept as it is; reply once that's resolved and it is tried again.`);
+				await escalate(id, `roundhouse: epic ${id} can't publish ${plan.branch}: ${st.problems.join("; ")}. Nothing was published and ${plan.branch} is kept as it is; reply once that's resolved and it is tried again.`, { cause: "publication" });
 				return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  epic can't publish safely: needs you`);
 			}
 		}

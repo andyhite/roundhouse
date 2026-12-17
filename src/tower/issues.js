@@ -93,7 +93,7 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // necessarily delivered), elapsed (how long an open one's live session has run, `4m`, from loop's since: never guessed
 // from another time), queue (an open issue's place in the loop's picks, 1 the next), held (why the loop holds an
 // open issue back, --queue's), attention (needs-human or stuck: work.attention while it waits on a person), hold (a
-// blocked one's typed cause: question, retry_limit, budget, stuck or approval), blockers (how many open issues block an
+// blocked one's typed cause: question, retry_limit, budget, stuck, approval or publication), blockers (how many open issues block an
 // open one), acceptance (true for an issue labelled acceptance: a criterion, not work), evidence and updated (updated_at:
 // the issue sheet reads it again when it changes) }; absent fields are
 // empty. orders: { queue (the loop's picks alone, in pick order: the Issues tab's flat Queue list), priority, updated,

@@ -50,7 +50,7 @@ function world() {
 	w.epics = makeEpics({
 		statusDir, root: "/repo", wtDir: "/repo/.worktrees", tool: "/tool", env: { HOME: "/h", ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: "x" },
 		run, must: async (cmd) => { const r = await run(cmd); if (r.code) throw new Error(r.err || `exit ${r.code}`); return r.out; }, kataDo, showIssue,
-		escalate: async (i, message) => { w.escalated.push([i, message]); w.issues[i].metadata = { ...w.issues[i].metadata, "work.status": "blocked", "work.attention": "needs-human" }; },
+		escalate: async (i, message, opts = {}) => { w.escalated.push([i, message, opts.cause ?? null]); w.issues[i].metadata = { ...w.issues[i].metadata, "work.status": "blocked", "work.attention": "needs-human" }; },
 		makeTree: async (wt, branch) => { w.trees.push([wt, branch]); }, submittedHead: async () => w.submitted, followPulls: () => { w.followed++; },
 		landings: { add: (i, sha) => { w.landed.push([i, sha]); return false; } }, checkLandings: () => {},
 		say: (t) => w.feed.push(t), clock: () => "00:00", green: id, yellow: id, red: id, bold: id, dim: id, draining: () => false, gone: () => false,
@@ -89,6 +89,7 @@ test("integrated work detached from the epic, or closed as not delivered, holds 
 		expect(w.merges).toEqual([]);
 		expect(w.escalated.length).toBe(1);
 		expect(w.escalated[0][1]).toStartWith("roundhouse: epic E can't publish epic/E: c1");
+		expect(w.escalated[0][2]).toBe("publication"); // what reply --accept requires of the hold
 		expect(w.issues.E.status).toBe("open");
 		await w.round(); // held: nothing more until you reply
 		expect(w.escalated.length).toBe(1);
@@ -100,7 +101,7 @@ test("a merge that fails holds the epic with its output; a submitted request is 
 	w.merge = () => ({ code: 1, out: "Stopping: the check failed", err: "", signal: null, timedOut: false });
 	await w.round();
 	expect([w.escalated.length, w.issues.E.status, w.refs.get("main")]).toEqual([1, "open", M0]);
-	expect(w.escalated[0][1]).toContain("Stopping: the check failed");
+	expect([w.escalated[0][1], w.escalated[0][2]]).toEqual([expect.stringContaining("Stopping: the check failed"), null]); // not a publication hold: nothing to accept
 
 	const s = world();
 	s.merge = (branch, tip) => ok(`Opened pull request #100 for ${branch}: u\nSUBMITTED: ${tip} as pull request #100 (u), auto-merge off; main is untouched until it merges.`);
