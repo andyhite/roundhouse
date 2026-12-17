@@ -26,9 +26,10 @@ const firstLine = (s) => (typeof s === "string" ? s.split("\n").map((l) => l.rep
 // The Project block's request types, in its filter's order, and what a blocked run's hold asks you to decide.
 const TYPES = [["all", "All requests"], ["question", "Questions"], ["proposal", "Proposals"], ["blocked", "Blocked runs"]];
 const HOLD_HEAD = { retry_limit: "Retry limit reached", budget: "Budget limit reached", stuck: "The agent stopped and asks for help", approval: "Its branch changes guarded files" };
-// What a reply is typed against: the question, its structured form and why it waits. A reply carries it back, and one
-// typed against another is refused (the target's asks; tern/host/shell.luau's needRefusal).
-const asksOf = (question, ask, why) => createHash("sha256").update(JSON.stringify([question ?? null, ask ?? null, why ?? null])).digest("hex").slice(0, 16);
+// What a reply is typed against: the question, its structured form, why it waits and the hold it answers (roundhouse
+// waiting's hold: the same words asked again are another). A reply carries it back, and one typed against another is
+// refused (the target's asks; tern/host/shell.luau's needRefusal); the reply passes the hold on (roundhouse reply --hold).
+const asksOf = (question, ask, why, hold) => createHash("sha256").update(JSON.stringify([question ?? null, ask ?? null, why ?? null, hold ?? null])).digest("hex").slice(0, 16);
 
 // Untrusted markdown (an issue's comment, what an agent said) made inert for the inbox's `md`: its emphasis, code and
 // lists stay, but no link forms. An inline link's `](`, a reference definition's `]:` and an autolink's `<scheme:` are
@@ -100,7 +101,8 @@ export function repoNeeds(f, ctx, needs) {
 			{ meta: [name, who, ago(now, at) && `${p && !question ? "proposed" : "asked"} ${ago(now, at)}`].filter(Boolean).join(" · "), author: who, body: question,
 				type, head, why, context: contextOf(i.id) });
 		targets[id] = { ...targetBase(repo, i.id, null), ...(mirror ? { plan: mirror } : {}),
-			asked: null, alert: null, reason: null, clear: null, question, ask, said, from, asks: asksOf(question, ask, i.why), ...(p ? { proposal: proposalOf(p, i.id, now, home) } : {}),
+			asked: null, alert: null, reason: null, clear: null, question, ask, said, from, asks: asksOf(question, ask, i.why, i.hold), hold: typeof i.hold === "string" ? i.hold : null,
+			...(p ? { proposal: proposalOf(p, i.id, now, home) } : {}),
 			detail: { head: [{ t: i.id, s: "code" }, { t: `  ${i.title ?? i.id}` }], meta: `${name} · waiting on you`,
 				facts: [["Project", [{ t: name }]], ...(mirror ? [["Ticket", [{ t: mirror, s: "mono" }]]] : []), ["Asked", from ? [{ t: from, s: "mono" }] : unknown], ...(i.why ? [["Why", [{ t: i.why }]]] : []),
 					...(p ? [["Proposes", [{ t: p.files.join(", "), s: "mono" }]], ...(p.branch ? [["Branch", [{ t: p.branch, s: "mono" }]]] : [])] : [])], agent: null,
@@ -189,20 +191,20 @@ export function inboxAnswer(t, item) {
 // project (its scope label), disabled (why nothing acts on an unknown row, else absent), item (its inbox entry: kind,
 // filter, icon, tone, label, detail, value, issue, meta, author, body, type, head, why, context) }) and targets (by row id,
 // what its item shows and acts on: { issue, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask,
-// asks, proposal (proposalOf's, each file's diff text with it), plan, unblock, inbox (its answer controls, inboxAnswer's),
+// asks, hold, proposal (proposalOf's, each file's diff text with it), plan, unblock, inbox (its answer controls, inboxAnswer's),
 // detail: { head, meta, facts } }).
 // Each text its first NEED_TEXT characters (ids, paths, the digest, a question's body and a proposal's diffs whole: what an
 // event names, and what's answered or approved); a view over NEED_BYTES of JSON drops rows (and their targets) from the
 // end, counted in more.
 export const NEED_BYTES = 384 * 1024;
 const NEED_TEXT = 2000;
-const NEED_WHOLE = new Set(["id", "dir", "evidence", "path", "digest", "body", "text", "run", "ask", "asks"]);
+const NEED_WHOLE = new Set(["id", "dir", "evidence", "path", "digest", "body", "text", "run", "ask", "asks", "hold"]);
 const needCap = (v, key) => (typeof v === "string" ? (NEED_WHOLE.has(key) || v.length <= NEED_TEXT ? v : `${v.slice(0, NEED_TEXT - 1)}…`)
 	: Array.isArray(v) ? v.map((x) => needCap(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, needCap(x, k)])) : v ?? null);
 export function shellNeedsOf(inbox, needList, targets, label) {
-	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask, asks, proposal, plan, unblock, inbox: answer, detail }) => ({
+	const target = ({ id, pane, hasEvidence, evidence, input, asked, alert, reason, clear, from, said, ask, asks, hold, proposal, plan, unblock, inbox: answer, detail }) => ({
 		issue: id, pane, hasEvidence, evidence, input: input ?? null, asked: asked ?? null, alert: alert ?? null, reason: reason ?? null, clear: clear ?? null, from: from ?? null, said: said ?? null,
-		ask: ask ?? null, asks: asks ?? null, proposal: proposal ?? null, plan: plan ?? null, unblock: unblock ?? null, inbox: answer ?? null, detail: detail ? { head: detail.head, meta: detail.meta, facts: detail.facts } : null });
+		ask: ask ?? null, asks: asks ?? null, hold: hold ?? null, proposal: proposal ?? null, plan: plan ?? null, unblock: unblock ?? null, inbox: answer ?? null, detail: detail ? { head: detail.head, meta: detail.meta, facts: detail.facts } : null });
 	const rows = needList.map(({ id, dir, disabled, item }) => ({ id, dir, project: label(dir), ...(disabled ? { disabled } : {}), item }));
 	const out = needCap({ inbox, rows, targets: Object.fromEntries(rows.filter((r) => targets[r.id]).map((r) => [r.id, target(targets[r.id])])), more: 0 });
 	const bytes = (x) => Buffer.byteLength(JSON.stringify(x));

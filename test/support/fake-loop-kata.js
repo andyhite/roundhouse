@@ -340,7 +340,9 @@ export async function kataCall(argv, env) {
 // - $HOME/fail-kata-init: `init` fails (exit 1) and writes nothing.
 // - $HOME/fake-kata-docbank: the daemon has a Docbank: `docbank attachments link` (doctor's probe, of a path that isn't there)
 //   answers docbank_not_found; without it, docbank_not_configured.
-// `ui <ref>` prints the web UI address it would open. Its argv, filters, output and not-found failure are kataArgs's
+// `ui <ref>` prints the web UI address it would open. An issue given a `revision` keeps it as kata does: meta set, meta
+// unset and close move it (a comment doesn't), and their --if-match <N|rev-N> refuses another (exit 6, revision_conflict).
+// Its argv, filters, output and not-found failure are kataArgs's
 // (above). Run as a program (the plugin tests put a symlink to this file on PATH), or in-process:
 // fakeKata(argv, { cwd, home }) answers one call as runCommand would ({ code, out, err }, out trimmed).
 export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
@@ -358,6 +360,10 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 	const out = (v) => { stdout += kataOut(v, json); };
 	const issue = s.issues[pos[0]], all = Object.values(s.issues);
 	if (ON_ISSUE.has(cmd) && !issue) { const nf = notFound(json); return done(nf.code, nf.err); }
+	if ((cmd === "meta set" || cmd === "meta unset" || cmd === "close") && "--if-match" in flags) {
+		if (String(issue.revision ?? 0) !== opt("--if-match").replace(/^rev-/, "")) return done(6, `kata: revision_conflict: revision conflict: issue revision is ${issue.revision ?? 0}`);
+	}
+	if ((cmd === "meta set" || cmd === "meta unset" || cmd === "close") && issue.revision !== undefined) issue.revision++; // saved by the write below; a refused one returns first
 	switch (cmd) {
 		case "whoami": out({ actor: "human" }); break;
 		case "list": out({ issues: kataFilter(all, flags, { limit: 200 }) }); break;

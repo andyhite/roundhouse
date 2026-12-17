@@ -65,7 +65,8 @@ local function replyText(state: any, t: any, key: string): string
 end
 
 -- key: "ask <repo dir>#<issue id>", the waiting row's id (its reply is replyText's): `roundhouse reply`, which answers the
--- hold. needRefusal (shell.luau) checked first that the row still asks what the reply was typed on.
+-- hold, with --hold the target's hold (roundhouse waiting's) so the command refuses a reply once the issue holds another.
+-- needRefusal (shell.luau) checked first that the row still asks what the reply was typed on.
 local function send(state: any, cx: BlockCx, key: string)
 	local dir, id = string.match(key, "^ask (.*)#([^#]+)$")
 	-- a proposal's row has no reply to send (its Approve and Reject are decide's), unless an issue also asks something
@@ -78,7 +79,14 @@ local function send(state: any, cx: BlockCx, key: string)
 		return
 	end
 	state.sending[key], state.failed[key] = true, nil
-	roundhouse({ "reply", id, "-m", text }, dir, 30000, function(r)
+	local args = { "reply", id }
+	if at and type(at.hold) == "string" then
+		table.insert(args, "--hold")
+		table.insert(args, at.hold)
+	end
+	table.insert(args, "-m")
+	table.insert(args, text)
+	roundhouse(args, dir, 30000, function(r)
 		state.sending[key] = nil
 		Watcher.pollNow()
 		if r.status == 0 then

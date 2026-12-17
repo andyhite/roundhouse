@@ -261,4 +261,8 @@ test("a project's requests: typed, with their decision, reason and context, olde
 	const asks = (x) => x.shellNeeds.targets["ask /x/kite#v91s"].asks;
 	expect(asks(view(waiting()))).toBe(asks(v));
 	expect(asks(view(waiting("Which shortcut, after all?")))).not.toBe(asks(v));
+	// the same words held again (another hold, roundhouse waiting's) read otherwise too, and the target carries the hold to send
+	const holding = (hold) => view(waiting().map((x, n) => (n === 0 ? { ...x, hold } : x)));
+	expect(asks(holding("0123456789abcdef"))).not.toBe(asks(holding("fedcba9876543210")));
+	expect(holding("0123456789abcdef").shellNeeds.targets["ask /x/kite#v91s"].hold).toBe("0123456789abcdef");
 });

@@ -1,4 +1,5 @@
 // A question left for a person: its shape, the problems a malformed one has, and the writes that store it.
+import { createHash } from "node:crypto";
 import { statusWrites } from "./status.js";
 
 // An issue waiting on you asks its newest comment that is neither yours nor roundhouse's (a session's question), with
@@ -12,6 +13,17 @@ export function questionOf(comments, human) {
 	const at = real > yours ? real : ours > yours ? ours : Math.max(real, ours);
 	if (at < 0) return null;
 	return { ...comments[at], reason: at === real && ours > real ? comments[ours] : null };
+}
+
+// Which hold a reply answers (shown: normalizeShow's): the issue, the newest comment that isn't yours (a new question or
+// escalation always posts one; a reply is yours, so posting it keeps the hold), work.question (its at: the same words
+// asked again are another hold), the attempt that held it (work.run) and the hold's status, cause and attention.
+// 16 hex digits: roundhouse waiting lists it, roundhouse reply --hold refuses a reply typed against another.
+export function holdOf(shown, human) {
+	const m = shown.issue.metadata ?? {}, c = shown.comments.findLast((x) => x.author !== human);
+	const parts = [shown.issue.uid ?? shown.issue.short_id, c ? [c.uid ?? c.id ?? null, c.author, c.created_at] : null,
+		...["work.question", "work.run", "work.status", "work.status_reason", "work.attention"].map((k) => m[k] ?? null)];
+	return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 }
 
 // The one shape of a question a session leaves for a person: the handoff tool's `question`, stored as work.question

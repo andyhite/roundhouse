@@ -2,7 +2,7 @@
 // 2 a bad invocation or refusal), what each refusal says and what a success prints and writes. kata is the world's fake: its
 // state is fake-kata.json in the repo, its log fake-kata.log beside it. What a running loop does with a reply (it wakes, launches
 // the issue again) is test/src/loop/loop-*.test.js's.
-import { expect } from "bun:test";
+import { describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../../../src/issues/reply.js";
@@ -22,6 +22,8 @@ function fixture(...issues) {
 	return {
 		w, dir: r.dir, state,
 		issues: () => JSON.parse(readFileSync(kata, "utf8")).issues,
+		// a writer other than this reply (an agent asking again) changing kata's state between calls
+		edit: (fn) => { const s = JSON.parse(readFileSync(kata, "utf8")); fn(s.issues); writeFileSync(kata, JSON.stringify(s)); },
 		log: () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean) : []),
 		// a terminal's stdin unless a test gives one: reading it would only sit there
 		cli: (args, deps = {}) => w.main(main, args, { cwd: r.dir, stdin: { isTTY: true, text: () => { throw new Error("read a terminal"); } }, ...deps }),
@@ -72,8 +74,8 @@ test("waiting lists every issue waiting on you, oldest first, with its question:
 	const r = await f.cli(["waiting"]);
 	expect(r.code).toBe(0);
 	expect(JSON.parse(r.out)).toEqual([
-		{ id: "h1", uid: null, title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" }, reason: null, ask: null },
-		{ id: "h2", uid: null, title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." }, reason: null, ask: null },
+		{ id: "h1", uid: null, title: "Issue h1", why: "pick a name", question: { author: "evaluator", at: "2026-01-03T00:00:00Z", body: "which one?" }, reason: null, ask: null, hold: expect.stringMatching(/^[0-9a-f]{16}$/) },
+		{ id: "h2", uid: null, title: "Issue h2", why: null, question: { author: "roundhouse", at: "2026-01-04T00:00:00Z", body: "roundhouse: 3 generator sessions in a row left h2 where it was. Read their comments, then reply." }, reason: null, ask: null, hold: expect.stringMatching(/^[0-9a-f]{16}$/) },
 	]);
 });
 
@@ -121,7 +123,7 @@ test("waiting looks up at most 8 issues at once, however many wait", async () =>
 
 test("a bad invocation exits 2 with the usage, before kata is asked anything", async () => {
 	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
-	const reply = "usage: roundhouse reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]";
+	const reply = "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]";
 	for (const [args, usage] of [
 		[["waiting", "h1"], "usage: roundhouse waiting"], // takes no argument
 		[["reply"], reply], // no id
@@ -275,4 +277,82 @@ test("a kata that can't be reached, an unknown issue, and a repo that isn't one 
 		r = await f.cli(args);
 		expect([args, r.code, r.err.includes("can't reach the kata daemon")]).toEqual([args, 1, true]);
 	}
+});
+
+// feen: a reply answers the hold it was typed against, never one that replaced it. The block passes the hold roundhouse
+// waiting listed (--hold); the command checks it against kata now, and again after posting before it releases anything.
+describe("a reply bound to its hold", () => {
+	const q = { decision: "Which name?", options: [{ answer: "sync", consequence: "like the others" }, { answer: "pull", consequence: "like git" }], recommended: "sync", why: "the README says sync", context: null };
+	const held = (more = {}) => asked("h1", [{ uid: "C1", ...c("generator", "Which name?", 2) }], { status: "open", revision: 7,
+		metadata: { "work.status": "blocked", "work.status_before": "building", "work.run": "run-1", "work.question": JSON.stringify({ ...q, by: "generator", at: "2026-01-02T00:00:00Z" }) }, ...more });
+	const holdOf = async (f) => JSON.parse((await f.cli(["waiting"])).out).find((e) => e.id === "h1").hold;
+	// the same question asked again by the next attempt: the same words, a new comment, work.question and work.run
+	const askedAgain = (issues) => {
+		issues.h1.comments.push({ uid: "C2", ...c("generator", "Which name?", 4) });
+		issues.h1.metadata["work.question"] = JSON.stringify({ ...q, by: "generator", at: "2026-01-04T00:00:00Z" });
+		issues.h1.metadata["work.run"] = "run-2";
+	};
+	const writes = (f) => f.log().filter((l) => /^(comment|meta|close)/.test(l));
+
+	test("one valid answer posts once and releases on the revision read after posting; the same answer sent again is refused, nothing posted twice", async () => {
+		const f = fixture(held());
+		const hold = await holdOf(f);
+		expect(hold).toMatch(/^[0-9a-f]{16}$/);
+		let r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+		expect([r.code, r.err, r.out]).toEqual([0, "", "Posted your reply on h1; back to building. It's back in the queue: no loop is running, so the next loop picks it up.\n"]);
+		expect(writes(f)[0]).toBe("comment h1 -m sync");
+		expect(writes(f)[1]).toBe("meta set h1 work.status building --if-value blocked --if-match 7"); // a comment doesn't move the revision
+		expect(f.issues().h1.metadata).toMatchObject({ "work.status": "building", "work.attention": "ok" });
+		r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+		expect([r.code, r.err.trim()]).toEqual([1, "h1 isn't waiting on you (its work.attention is ok): nothing posted."]);
+		expect(writes(f).filter((l) => l.startsWith("comment"))).toHaveLength(1);
+	});
+
+	test("a hold that changed since the block's last read (a new question, or the same words asked again) refuses the reply: exit 2, nothing posted, still held", async () => {
+		for (const change of [askedAgain, (issues) => { issues.h1.comments.push(c("evaluator", "Something else entirely?", 5)); }]) {
+			const f = fixture(held());
+			const hold = await holdOf(f);
+			f.edit(change);
+			const r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+			expect([r.code, r.err.trim()]).toEqual([2, "h1 asks something else now than what you replied to (a new question, or the same one asked again): nothing posted. Read what it asks now, then reply."]);
+			expect(writes(f)).toEqual([]);
+			// what waiting lists now is another hold, and a reply typed against it goes through
+			const now = await holdOf(f);
+			expect(now).not.toBe(hold);
+			expect((await f.cli(["reply", "h1", "--hold", now, "-m", "sync"])).code).toBe(0);
+		}
+	});
+
+	test("a hold replaced after the reply posted but before its release stays held: the reply posted, nothing answered (exit 1); without --hold too", async () => {
+		for (const flags of [["--hold", null], []]) {
+			const f = fixture(held());
+			const hold = await holdOf(f);
+			f.w.override((cmd) => { if (cmd[1] === "comment") f.edit(askedAgain); }); // the next attempt asks as the reply goes out
+			const r = await f.cli(["reply", "h1", ...flags.map((x) => x ?? hold), "-m", "sync"]);
+			expect([r.code, r.err.trim()]).toEqual([1, "Posted your reply on h1, but a new question replaced the one you replied to while it went out: nothing answered, it still waits on you. Read what it asks now, then reply to it."]);
+			expect(writes(f)).toEqual(["comment h1 -m sync"]);
+			expect(f.issues().h1.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
+		}
+	});
+
+	test("a write to the issue between that read and the release refuses the release (kata's --if-match): the reply posted, nothing answered", async () => {
+		const f = fixture(held());
+		const hold = await holdOf(f);
+		let first = true;
+		f.w.override((cmd) => {
+			if (cmd[1] === "meta" && first) { first = false; f.edit((issues) => { askedAgain(issues); issues.h1.revision++; }); }
+		});
+		const r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+		expect([r.code, r.err.trim()]).toEqual([1, "Posted your reply on h1, but its hold changed as it was answered: nothing answered, it still waits on you. Read what it asks now, then reply to it."]);
+		expect(f.issues().h1.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human", "work.run": "run-2" });
+	});
+
+	test("--hold takes waiting's 16 hex digits, else the usage (exit 2) before kata is asked", async () => {
+		const f = fixture(held());
+		for (const bad of [["--hold"], ["--hold", "nope"], ["--hold", "0123456789abcdef", "--hold", "0123456789abcdef"]]) {
+			const r = await f.cli(["reply", "h1", ...bad, "-m", "sync"]);
+			expect([r.code, r.err.trim()]).toEqual([2, "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]"]);
+		}
+		expect(f.log()).toEqual([]);
+	});
 });

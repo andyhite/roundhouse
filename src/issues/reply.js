@@ -1,14 +1,15 @@
 // What's waiting on you, and replying, from any terminal (the Roundhouse block calls them).
 // roundhouse waiting: the open issues waiting on you (work.attention needs-human or stuck, waitsOnYou in src/issues/status.js), and issues
 //   with a proposed change to approve (proposalsDir in src/publish/guarded.js), oldest first, as JSON: [{ id, title, why, question: { author,
-//   at, body } | null, reason: { at, body } | null, ask, proposal? }], why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
-//   and reason roundhouse's newer comment beside it, a loop escalation's (questionOf in src/issues/questions.js); ask, the question's structured
+//   at, body } | null, reason: { at, body } | null, ask, hold, proposal? }], why being work.attention_msg (for an issue waiting only on its proposal, what to run), question the comment that asks
+//   and reason roundhouse's newer comment beside it, a loop escalation's (questionOf in src/issues/questions.js); hold, which hold a reply answers
+//   (holdOf, there: the block passes it back as --hold); ask, the question's structured
 //   form when it has one (work.question, storedQuestion in src/issues/questions.js): { decision, options: [{ answer, consequence }],
 //   recommended, why, context }, else null; proposal, only when one is pending: { files, diff (its patch's first 1500 lines or 64 KiB, cut at a line), branch, by, at,
 //   commit (the handoff's), digest (the whole patch's sha256, null when the file holds no patch text), path (the stored file), bytes, lines (the whole
 //   patch's), truncated (diff is not all of it), stats: [{ path, from, status, binary, adds, dels }] for every file, src/publish/patch.js }; source,
 //   only on a tracker ticket's mirror (labels source, src/issues/sources.js): its source.key.
-// roundhouse reply <id> [--budget <usd>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
+// roundhouse reply <id> [--budget <usd>] [--hold <hold>] [-m <text>]: posts the reply (stdin without -m; on a terminal, -m is required; with --budget
 //   the text defaults to "Budget for this issue raised to $<usd>.") as your comment, then answers it (answerWrites in src/issues/status.js):
 //   a blocked issue goes back to work.status_before, and work.attention becomes ok. When your comment with this same text is
 //   already the newest (an earlier reply went out but the answer didn't) it posts nothing and only answers; its output says which. Before it
@@ -18,6 +19,10 @@
 //   source, never built) it only posts and answers: no counters, no wake, no --budget (exit 2). On a child
 //   holding roundhouse sync's "left your tracker filter" question (src/issues/sources.js dropsChild), the reply "Drop it" closes it
 //   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
+//   --hold <hold> (the block passes the hold its reply was typed against, roundhouse waiting's): refused (exit 2, nothing
+//   posted) when the issue holds another now. With or without it, the reply answers only the hold read before posting:
+//   one replaced while it went out (a new question, the same words asked again) is left held, the reply posted (exit 1),
+//   and the release's first write is kata's --if-match on the issue's revision read after posting, so a write since refuses it.
 //   --accept <key> (repeatable), on an epic root held for its publication problems (work.status_reason publication): accepts
 //   those problems as they are. Each key must name a problem epicState (src/publish/epic.js) finds now, on the epic branch's
 //   current tip; one that doesn't (unknown, from an earlier tip, or the epic held for something else) refuses the whole
@@ -28,7 +33,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand, bounded, commands } from "../runtime/command.js";
-import { questionOf, storedQuestion } from "./questions.js";
+import { holdOf, questionOf, storedQuestion } from "./questions.js";
 import { answerWrites, causeOf, issueStatus, normalizeShow, statusUnderHold, waitsOnYou } from "./status.js";
 import { loggedSpend, setBudget } from "../loop/budget.js";
 import { requestClear } from "../loop/counters.js";
@@ -47,7 +52,7 @@ const FAILED = Symbol("failed"); // what fail() throws, so nothing after it runs
 // platform and kill are how it wakes the running loop (signalLoop in src/loop/signals.js).
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) }) {
 	const [command, ...rest] = argv;
-	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]";
+	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
 	const env = { ...processEnv };
 	delete env.KATA_TEAMMATE;
@@ -58,7 +63,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	let code = 0;
 	const fail = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 
-	let id = null, message = null, budget = null;
+	let id = null, message = null, budget = null, held = null;
 	const accept = [];
 	try {
 		if (command === "reply") {
@@ -68,6 +73,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				if (flags[i] === "-m" && message === null && i + 1 < flags.length) message = flags[i + 1];
 				else if (flags[i] === "--budget" && budget === null && i + 1 < flags.length) budget = flags[i + 1];
 				else if (flags[i] === "--accept" && i + 1 < flags.length) accept.push(flags[i + 1]);
+				else if (flags[i] === "--hold" && held === null && i + 1 < flags.length && /^[0-9a-f]{16}$/.test(flags[i + 1])) held = flags[i + 1];
 				else fail(usage, 2);
 			}
 			if (!id || id.startsWith("-")) fail(usage, 2);
@@ -104,7 +110,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				const key = i.metadata?.["source.key"], mirror = (i.labels ?? []).includes("source") && typeof key === "string";
 				return [i.created_at, withProposal({ id: i.short_id, uid: i.uid ?? null, title: i.title, why: i.metadata?.["work.attention_msg"] ?? null,
 					question: q && { author: q.author, at: q.created_at, body: q.body }, reason: q?.reason ? { at: q.reason.created_at, body: q.reason.body } : null,
-					ask: storedQuestion(shown.issue, q), ...(mirror ? { source: key } : {}) })];
+					ask: storedQuestion(shown.issue, q), hold: holdOf(shown, human), ...(mirror ? { source: key } : {}) })];
 			});
 			// An issue waiting only on its proposal (its session handed off; it may be closed, landed): no question to answer.
 			const proposed = [...proposals.keys()].filter((id) => !issues.some((i) => i.short_id === id)).map(async (id) => {
@@ -119,6 +125,9 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const short = shown.issue.short_id ?? id;
 			// waiting on you, or held some other way (blocked whatever its work.attention says): a reply is what takes a hold off
 			if (!waitsOnYou(shown.issue) && issueStatus(shown) !== "blocked") fail(`${short} isn't waiting on you (its work.attention is ${shown.issue.metadata?.["work.attention"] ?? "unset"}): nothing posted.`);
+			// the hold this reply answers: the one it was typed against, else the one read now
+			const hold = holdOf(shown, human);
+			if (held !== null && held !== hold) fail(`${short} asks something else now than what you replied to (a new question, or the same one asked again): nothing posted. Read what it asks now, then reply.`, 2);
 			// a tracker ticket's mirror (src/issues/sources.js) is never built: a reply to it posts and answers, nothing else
 			const source = shown.labels.some((l) => l.label === "source");
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
@@ -155,23 +164,31 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			if (posted) {
 				await must(["kata", "comment", short, "-m", text]);
 			}
+			const was = posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted";
+			// read again after posting: a hold that replaced this one while the reply went out isn't answered by it
+			const now = normalizeShow(await kata("show", short));
+			if (holdOf(now, human) !== hold) fail(`${was} on ${short}, but a new question replaced the one you replied to while it went out: nothing answered, it still waits on you. Read what it asks now, then reply to it.`);
+			// the first write after that read lands only on the issue as read (kata comments don't move its revision; writes do)
+			let guard = Number.isInteger(now.issue.revision) ? ["--if-match", String(now.issue.revision)] : [];
+			const guarded = (w) => { const g = guard; guard = []; return ["kata", ...w, ...g]; };
+			const replaced = (e) => (e.status === 6 ? `${was} on ${short}, but its hold changed as it was answered: nothing answered, it still waits on you. Read what it asks now, then reply to it.` : null);
 			// after the post (a reply that never went out accepts nothing) and before the answer (the loop never re-checks the
 			// epic without them)
 			if (accepting.length) {
 				try { acceptProblems(dir, short, accepting, { by: human, at: new Date().toISOString(), reply: text }); } catch (e) {
-					fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but recording what it accepts failed: ${e.message}\nNothing is accepted yet. Run the same command again to retry; the reply isn't posted twice.`);
+					fail(`${was} on ${short}, but recording what it accepts failed: ${e.message}\nNothing is accepted yet. Run the same command again to retry; the reply isn't posted twice.`);
 				}
 			}
 			const drop = !source && dropsChild(shown.issue, text);
 			// kata refuses a --wontfix message under 60 characters
-			if (drop) await must(["kata", "close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter, so this child won't be built."])
-				.catch((e) => fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
+			if (drop) await must(guarded(["close", short, "--wontfix", "-m", "Dropped on your reply: its tracker ticket left your filter, so this child won't be built."]))
+				.catch((e) => fail(replaced(e) ?? `${was} on ${short}, but closing it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`));
 			try {
 				if (!source && !drop) requestClear(dir, short); // before the answer, so the loop never re-checks the old counters
 				// a dropped child closed above keeps the status it closed with: only answered
-				for (const w of answerWrites(short, drop ? { ...shown, issue: { ...shown.issue, status: "closed" } } : shown, human)) await must(["kata", ...w]);
+				for (const w of answerWrites(short, drop ? { ...now, issue: { ...now.issue, status: "closed" } } : now, human)) await must(guarded(w));
 			} catch (e) {
-				fail(`${posted ? "Posted your reply" : "Your reply was already posted, so nothing was posted"} on ${short}, but answering it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`);
+				fail(replaced(e) ?? `${was} on ${short}, but answering it failed: ${e.message}\nRun the same command again to retry; the reply isn't posted twice.`);
 			}
 			const done = `${posted ? `Posted your reply on ${short}` : `Your reply on ${short} was already the newest comment, so nothing was posted again`}; ${issueStatus(shown) === "blocked" ? `back to ${statusUnderHold(shown)}` : "answered"}.`;
 			if (source) { stdout(`${done} It's a tracker ticket's mirror, which is never built: it stays open${shown.children.length ? "" : `; plan it with roundhouse plan ${short}`}.`); return 0; }
