@@ -1,33 +1,27 @@
 --!strict
--- The Project block's inspector: one issue or parent, the same wherever it was selected (Tree, List, Board, Queue,
--- Needs you), drawn with tern.kit into the caller's sheet (browser.luau, queue.luau, requests.luau). Its head stays
--- while sections change: Back (narrow; names the collection it replaces), the parent's title (a press inspects it) and
--- qualified id, Discuss (discuss.luau), the title, the ticket status · what happens now or needs you · priority, and
--- the Issue, Comments and History tabs (←/→ move between them), each with a muted count once read. It reads and runs
--- nothing: it draws the caller's row and the host half's detail (`roundhouse issue <id> --json`, bounded by
--- tern/host/dashboard.luau) and sends data the host half checks:
+-- The Project block's inspector: one issue or parent, the same wherever selected (Tree, List, Board, Queue, Needs
+-- you), drawn into the caller's sheet (browser.luau, queue.luau, requests.luau). Its head stays while sections change:
+-- Back (narrow; names what it replaces), the parent's title (inspects it) and qualified id, Discuss (discuss.luau), the
+-- title, ticket status · what happens now or needs you · priority, and Issue, Comments, History tabs (←/→; a muted
+-- count once read). It runs nothing: it draws the caller's row and the host's detail (`roundhouse issue <id> --json`,
+-- bounded by tern/host/dashboard.luau) and sends data the host checks:
 -- - issue-retry "<dir>\n<id>": Retry on a failed read;
--- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵ in the field);
--- - reply "<dir>\n<id>\n<seq>\n<c:handle>\n<text>": Post reply to the comment its Reply chose (kata's threading). The
---   target is checked first: one no longer on the issue disables Post reply and says so, draft kept. One post at a time
---   per issue (the host half's too): while one is on its way its text and target can't change. A failure, or a refusal
---   before anything ran (the host half ends the post failed, saying why), gives the draft and target back with the
---   reason; nothing is resent until Post is pressed. Neither changes the issue's status: a comment never releases a
---   hold, and the field says so while the issue waits on a person;
--- - label, labels, issue-act events of the labels, attachments and actions shared with the dashboard's sheet
---   (issue-sheet.luau's Sheet.labels, Sheet.files, Sheet.foot).
--- Issue tab: what it asks of you first (decide.luau's panel), where the loop has it (queue place or why held back, with
--- the issue it shares files with a press away), description, acceptance criteria, work children (each with its status
--- as the list draws it: Inspector.state of the list's row, which knows what the loop does, else of the detail's, kata's
--- alone; Unknown when neither says), Blocked by, Blocks,
--- Publication (publication.luau), labels, attachments, actions. Comments: oldest first, Reply on each (a reply quotes
--- its comment), then the field. History: attempts newest first, newest open, rest folded: role, outcome, duration,
--- cost; opened: model, why sent back, handoff, blocker, what verified, commit, branch, worktree, run, diagnostics.
--- Unknown is never drawn as zero: an unrecorded cost or model says so, as does a checkout whose session records can't
--- be read. Kept per this pane, by project and issue: the section shown (per project), each issue's draft (text, caret,
--- reply target), open attempts; a reload restores the section and drafts (Inspector.saved).
--- Issue text (body, comments, handoffs) is kata's and the agents', untrusted: plain wrapped text, never
--- anything that runs.
+-- - comment "<dir>\n<id>\n<seq>\n<text>": Comment (or ⌘↵);
+-- - reply "<dir>\n<id>\n<seq>\n<c:handle>\n<text>": Post reply to the comment its Reply chose (kata's threading). A
+--   target no longer on the issue disables Post reply and says so, draft kept. One post at a time per issue (host's
+--   too): its text and target are fixed while on its way. A failure or refusal (the host ends the post failed, saying
+--   why) gives back draft and target with the reason; nothing resends until Post. Neither changes the issue's status: a
+--   comment never releases a hold, and the field says so while the issue waits on a person;
+-- - label, labels, issue-act from the labels, attachments and actions shared with the dashboard's issue-sheet.luau.
+-- Issue tab: what it asks of you (decide.luau's panel), where the loop has it (queue place, or why held back with the
+-- issue it shares files with a press away), description, acceptance criteria, work children (status as the list draws
+-- it: Inspector.state of the list's row, else of the detail's; Unknown when neither says), Blocked by, Blocks,
+-- Publication (publication.luau), labels, attachments, actions. Comments: oldest first, Reply on each (quoting it),
+-- then the field. History: attempts newest first, newest open: role, outcome, duration, cost; opened: model, why sent
+-- back, handoff, blocker, what verified, commit, branch, worktree, run, diagnostics. Unknown is never drawn as zero
+-- (an unrecorded cost or model, unreadable session records say so). Kept per pane: section (per project), each issue's
+-- draft (text, caret, reply target), open attempts; a reload restores section and drafts (Inspector.saved).
+-- Issue text (body, comments, handoffs) is untrusted: plain wrapped text, never anything that runs.
 local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")
@@ -164,15 +158,12 @@ local function heading(parent: any, key: string, label: string, count: string?)
 	end
 end
 
--- s: { dir, row (the issues view's, or one caller made for issue it doesn't list), ref (its qualified id), up ({ id,
--- title } of its parent in the list, or nil), state (Inspector.state's), detail (the host half's, or nil before its first
--- answer), session, listed (id -> whether list has it), rowOf (id -> the list's row, or nil), go (ui, id), back (ui),
--- from (the collection Back returns to: Issues when nil), need (decide.luau's need for this issue, or nil), queue (its
--- place: { rank, role } while it's a
--- pick, { held = { kind, why, with } } while it's held back, else nil), stopped (the loop is stopped), title (id -> a
--- listed issue's title), dialogKey (where caller draws Decide.dialog), send (ui, key, ev, value), needSend (ui, key,
--- op, id, extra), render (ui), link (ui: Graph's Link from this issue, while Graph shows it; nil elsewhere) }. Returns
--- inspector's node.
+-- s: { dir, row (the view's, or one the caller made), ref (qualified id), up ({ id, title } of its listed parent),
+-- state (Inspector.state's), detail (the host's; nil before its answer), session, listed (id -> listed?), rowOf (id ->
+-- row?), go (ui, id), back (ui), from (what Back returns to; nil: Issues), need (decide.luau's?), queue ({ rank, role }
+-- as a pick, { held = { kind, why, with } } held back, else nil), stopped, title (id -> listed title), dialogKey (where
+-- Decide.dialog draws), send (ui, key, ev, value), needSend (ui, key, op, id, extra), render (ui), link (ui: Graph's
+-- Link from it while Graph shows it) }. Returns the inspector's node.
 function Inspector.draw(parent: any, s: any): any
 	local r, d = s.row, s.detail
 	local id = r.issue

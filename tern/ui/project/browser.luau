@@ -1,28 +1,25 @@
 --!strict
--- Project block's issue browser (main.luau draws it): project issues as Tree, List, Board or Graph per this pane's View
--- options (view.luau), beside inspector.luau's. Draws the model's `issues` (tern/host/dashboard.luau issuesPart: { dir,
--- view (towerView's shellIssues entry), detail }); sends data the host checks: issue "<dir>\n<id>" as the selection
--- moves, issue-act "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
--- Kept per project in this pane (Browser.ui): search, View options, folds, closed shown, selection, sheet open, each
--- layout's scroll, Graph level and zoom. Polling never touches them; a reload restores them (Browser.saved/restore).
--- Rows: an issue labelled acceptance is its parent's criterion (in its sheet, never a row); a parent has listed
--- children that are work, or children kata counts and none listed. The title, qualified id, priority and status are a
--- row's accessible name and tooltip, matched by the search; no id or P-label is drawn. Status text per View (Adaptive:
--- below 450 px list width only what needs you keeps its text). A parent row has a fold control (its title selects it)
--- and a closed/total pill (resolved: Won't fix counts). Layouts, grouped by View's Group by (Epic, Ticket status,
--- Priority, Activity, Attention; None for List only):
--- - Tree: by Epic, each top-level parent is a section of its nested children (No epic last); otherwise each group is a
---   section holding its issues' tree with their ancestors. A search keeps the ancestors of a match; a matching parent
---   keeps its children.
+-- Project block's issue browser (main.luau draws it): issues as Tree, List, Board or Graph per this pane's View options
+-- (view.luau), beside inspector.luau's. Draws the model's `issues` (tern/host/dashboard.luau issuesPart: { dir, view
+-- (towerView's shellIssues entry), detail }); sends data the host checks: issue "<dir>\n<id>" as the selection moves,
+-- issue-act "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
+-- Kept per project in this pane (Browser.ui), untouched by polling, restored on reload (Browser.saved/restore): search,
+-- View options, folds, closed shown, selection, sheet open, each layout's scroll, Graph level and zoom.
+-- Rows: an acceptance-labelled issue is its parent's criterion (in its sheet, never a row); a parent has listed work
+-- children, or children kata counts and none listed. Title, qualified id, priority and status are a row's accessible
+-- name and tooltip, matched by search; no id or P-label is drawn. Status text per View (Adaptive: below 450 px only
+-- what needs you keeps it). A parent row: fold control (its title selects it), closed/total pill (Won't fix counts).
+-- Layouts, grouped by View's Group by (Epic, Ticket status, Priority, Activity, Attention; None for List only):
+-- - Tree: by Epic, each top-level parent a section of its nested children (No epic last); else each group a section of
+--   its issues' tree with ancestors. Search keeps a match's ancestors; a matching parent keeps its children.
 -- - List: each group's non-parent issues, flat, by the sort.
--- - Board: a lane per group (Ticket status: always Backlog, To do, In progress, Blocked, Closed), a count over its
---   non-parent cards; lanes share the width and scroll alone; below 600 px they stack as two-line rows. It
---   moves no issue.
--- - Graph (graph.luau): one dependency level at a time, drilled parent by parent; edits no link; whole width until a
---   selection opens the sheet. Closed (View): Collapsed folds closed issues of each parent and group behind a row
---   showing them (search shows them anyway), Show draws them, Hide omits them.
--- Keys: `/` focuses the search (Esc clears, ↓ to issues); ↑/↓ Home End move (Board: ←/→ across lanes); → opens parent,
--- ← folds/goes up, ↵ sheet.
+-- - Board: a lane per group (Ticket status: always Backlog, To do, In progress, Blocked, Closed), counting non-parent
+--   cards; lanes share the width, scroll alone, and below 600 px stack as two-line rows. It moves no issue.
+-- - Graph (graph.luau): one dependency level, drilled parent by parent; edits no link; whole width until a sheet opens.
+-- Closed (View): Collapsed folds each parent's and group's closed issues behind a row (search shows them), Show draws
+-- them, Hide omits them.
+-- Keys: `/` search (Esc clears, ↓ to issues); ↑/↓ Home End move (Board: ←/→ across lanes); → opens parent, ← folds/goes
+-- up, ↵ sheet.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")

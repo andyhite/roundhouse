@@ -1,16 +1,14 @@
 --!strict
 -- The Project block's Discuss: an issue's context and your question, sent to one of the project's interactive omp
--- conversations (its Dojo) only when you press Send. The inspector's head draws the button (Discuss.button); the
--- block's frame (main.luau) draws the dialog (Discuss.dialog) from the model's `dojo`: { agents (towerView's dojo
--- conversations, { pane, cwd, state }), send (the host half's word on the last Send: { seq, issue, pane, state = "busy"
--- | "sent" | "failed", error }) }. The dialog: the exact destination (one conversation, preselected; several, a choice
--- you must make; none, Open Dojo), qualified reference, title, status, the context sent (what to read with kata, not
--- the thread) and your question.
--- Send needs a question, a chosen conversation still listed and idle, and nothing on its way; one Send at a time. Sent
--- closes the dialog and drops the draft; a refusal or failure keeps both, reason under them. Copy reference works with
--- or without a conversation. Opening, choosing, Cancel (or Escape) send nothing; one while a Send waits for Tern's
--- window withdraws it. Drafts are this pane's, by project and issue, kept across a reload (Discuss.saved). Sends data
--- the host half checks (tern/host/project.luau):
+-- conversations (its Dojo) only on Send. The inspector's head draws the button (Discuss.button); main.luau the dialog
+-- (Discuss.dialog) from the model's `dojo`: { agents (towerView's dojo conversations, { pane, cwd, state }), send (the
+-- host's word on the last Send: { seq, issue, pane, state = "busy" | "sent" | "failed", error }) }. The dialog: the
+-- exact destination (one conversation, preselected; several, a choice you make; none, Open Dojo), qualified reference,
+-- title, status, the context sent (what to read with kata, not the thread) and your question.
+-- Send needs a question, a chosen conversation still listed and idle, nothing on its way; one Send at a time. Sent
+-- closes the dialog and drops the draft; a refusal or failure keeps both, reason under them. Copy reference works
+-- without a conversation. Opening, choosing, Cancel (Escape) send nothing; one while a Send waits for Tern's window
+-- withdraws it. Drafts are this pane's, by project and issue, kept across a reload (Discuss.saved). Sends:
 -- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send; discuss-cancel "<dir>\n<id>\n<seq>": withdraw that Send;
 -- - copy-ref "<dir>\n<id>": Copy reference; dojo "<dir>": Open Dojo.
 local kit = tern.kit

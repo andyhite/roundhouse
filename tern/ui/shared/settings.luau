@@ -1,26 +1,25 @@
 --!strict
--- The settings page both surfaces draw (a module of the `dashboard` entry, Roundhouse's own settings, and of the
--- `project` entry, one project's) with tern.kit's native controls on what the host hands the entry: `settings`, the
--- page it last read ({ page, busy, error, lead, disabled, sections: [{ id, title, rows }] }, each row's control,
--- warning and saving; tern/host/settings.luau). It writes nothing: each change is a `pref` request as JSON ({ op, id?,
--- value?, drafts? }) the surface's `send` hands to the host, which checks it against the page as it is now and runs
--- roundhouse's `config` write in the right repo. The surface hands S.init a ctx: st() (the host's `settings`), page()
--- ("global" or the project's dir: a read of another page isn't this page's), title() (head text), scope() (line under
--- it), send(ui, key, req), pending(target) (a dashboard request still on its way; nil in the pane), render(ui),
--- back(ui)? (the pane's: a Back button leads the head's row; the dashboard's page bar has its own). Layout: head (Back,
--- cog, title, Reload), scope line, lead (loop-restart notice, warning tone, Applying's button), filter, categories and
--- rows; a row is two columns wide, stacked narrow (container queries).
+-- The settings page both surfaces draw (a module of the `dashboard` entry, Roundhouse's settings, and of `project`, one
+-- project's) with tern.kit's native controls on the host's `settings`, the page it last read ({ page, busy, error,
+-- lead, disabled, sections: [{ id, title, rows }] }, each row's control, warning and saving; tern/host/settings.luau).
+-- It writes nothing: each change is a `pref` request as JSON ({ op, id?, value?, drafts? }) the surface's `send` hands
+-- the host, which checks it against the page now and runs roundhouse's `config` write in the right repo. S.init's ctx:
+-- st() (the host's `settings`), page() ("global" or the project's dir: another page's read isn't this page's), title(),
+-- scope() (the line under it), send(ui, key, req), pending(target) (a dashboard request on its way; nil in the pane),
+-- render(ui), back(ui)? (the pane's: a Back button leads the head; the dashboard's page bar has its own). Layout: head
+-- (Back, cog, title, Reload), scope line, lead (loop-restart notice, warning tone, Applying's button), filter,
+-- categories and rows; a row is two columns wide, stacked narrow (container queries).
 -- - Categories: sections by title, a project's `tasks` and `task.<name>` as one Tasks; Applying (what restarts the
---   loop) is no category: its button ends the lead. Rail wide, select narrow. Only the chosen category shows, but while
---   the filter has text every section's matches.
+--   loop) is none: its button ends the lead. Rail wide, select narrow. Only the chosen one shows, but while the filter
+--   has text every section's matches.
 -- - Filter: keeps rows whose label, hint, id or current value contains the text (case-insensitive; Esc clears it).
--- - Drafts: typed text is kept by the row (drafts) from the first keystroke, so a model update never takes it back;
---   submit sends it and keeps it until the host's answer shows it took (the row reads its value) or why not (draft
---   stays, to fix). Revert and Esc drop it. Checked before sending, in place under the field with focus moved to it: a
---   number not whole or out of the row's range, a value past 4096 bytes. What the host refuses shows the same way.
--- - Inheritance: a row shows the value it falls back to (towerView's defaultLabel: Default or Global), also as its
---   placeholder, a Set here badge while its scope's file sets it, then Reset (back to that). A choice whose value its
---   schema doesn't list keeps it as an option, marked current.
+-- - Drafts: the row keeps typed text from the first keystroke, so a model update never takes it back; submit sends it
+--   and keeps it until the host's answer shows it took (the row reads its value) or why not (draft stays, to fix).
+--   Revert and Esc drop it. Checked before sending, shown under the field with focus on it: a number not whole or out
+--   of range, a value past 4096 bytes. A host refusal shows the same way.
+-- - Inheritance: a row shows its fallback (towerView's defaultLabel: Default or Global), also as placeholder, a Set
+--   here badge while its scope's file sets it, then Reset (back to that). A choice its schema doesn't list stays an
+--   option, marked current.
 -- All state is this instance's: drafts, errors, filter, category, open tip (saved/restore keep what a reload keeps).
 local kit = tern.kit
 

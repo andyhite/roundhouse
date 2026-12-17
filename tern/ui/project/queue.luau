@@ -1,14 +1,13 @@
 --!strict
 -- The Project block's Queue (main.luau draws it): what the loop schedules, never a backlog a person orders, from the
--- issues view's queue (towerView: src/tower/issues.js's queueOf). Three fixed groups, each folding on its heading: Up
--- next (the loop's picks in its own order: absolute rank, title, the session's next step: Implement, Review, Revise,
--- Fix, Rebase), In flight (activity and duration) and Held back (why each waits: a temporary wait on a running
--- session's files apart from kata's blockers). A search filters rows by title, id, role or reason, keeping every rank.
--- A press inspects the issue in the one inspector (inspector.luau), beside the list or, narrow, under Back. Nothing
--- here reorders work: priorities and dependencies change in kata. With the loop stopped, Up next is its start order;
--- with nothing scheduled it says so. Kept per project in this pane (Queue.saved): search, folded groups, selection,
--- inspector open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/` search
--- (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc in the inspector (or Back) returns to its row.
+-- issues view's queue (src/tower/issues.js's queueOf). Three fixed groups, each folding on its heading: Up next (the
+-- loop's picks in its order: absolute rank, title, the session's next step: Implement, Review, Revise, Fix, Rebase), In
+-- flight (activity, duration) and Held back (why each waits: a running session's files apart from kata's blockers).
+-- Search filters by title, id, role or reason, keeping ranks. A press inspects (inspector.luau) beside the list or,
+-- narrow, under Back. Nothing here reorders work: that's kata's priorities and dependencies. Loop stopped: Up next is
+-- its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded groups,
+-- selection, inspector open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys:
+-- `/` search (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc in it (or Back) returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")

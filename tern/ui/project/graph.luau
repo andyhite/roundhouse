@@ -1,18 +1,18 @@
 --!strict
--- The Project browser's Graph layout (browser.luau draws it): one dependency level at a time, from towerView's `graph`
+-- The Project browser's Graph layout (browser.luau draws it): one dependency level at a time from towerView's `graph`
 -- (src/tower/graph.js: each level's cards with grid places, edges, concrete pairs). It moves nothing and decides no
--- relationship (card places, direct vs indirect edges are the tower's); it draws and navigates.
--- Draws: a bar (Back, breadcrumb, zoom, Inspect epic), the level, a legend. Wide: one native drawing (PaneUI.canvas) on
--- the tower's grid: a card per issue, filled by what happens now (accent: session on or under it; warning: needs you;
+-- relationship (places, direct vs indirect edges are the tower's); it draws and navigates.
+-- Draws a bar (Back, breadcrumb, zoom, Inspect epic), the level, a legend. Wide: one native drawing (PaneUI.canvas) on
+-- the tower's grid, a card per issue filled by what happens now (accent: session on or under it; warning: needs you;
 -- muted: closed); External cards dashed; arrows prerequisite -> dependent, solid when the link joins the two cards,
--- dashed through a child. A search dims cards with no match in or under them.
+-- dashed through a child. Search dims cards with no match in or under them.
 -- Cards and edges are hit regions: click inspects, double-click or Open drills into a parent, Go to shows an External
--- card where it lives, Link on the selected card (links.luau, g.links: dependency editing). Keys: arrows move by place,
--- ↵ inspects (choosing: picks), o opens a parent, l links, d removes a dependency, Esc/⌫ ends choosing, else goes back
--- a level, = / - / 0 zoom. Narrow (below 600px): a stacked list, each card with Blocks and Blocked by lines (dashed:
--- through a child; a press opens its removal), with no scope picker or pan.
--- Kept by the caller (browser.luau's per-project u): the levels drilled (u.gpath, ids from the top) and the zoom
--- (u.zoom); a refresh keeps both, a level that no longer exists is left.
+-- card where it lives, Link (links.luau, g.links). Keys: arrows move by place, ↵ inspects (choosing: picks), o opens a
+-- parent, l links, d removes a dependency, Esc/⌫ ends choosing, else goes up a level, = / - / 0 zoom. Narrow (below
+-- 600px): a stacked list, each card with Blocks and Blocked by lines (dashed: through a child; a press opens its
+-- removal), no scope picker or pan.
+-- The caller keeps (browser.luau's u) the levels drilled (u.gpath, ids from the top) and the zoom (u.zoom); a refresh
+-- keeps both and leaves a level that no longer exists.
 local kit = tern.kit
 
 local Graph = {}

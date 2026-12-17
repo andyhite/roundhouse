@@ -1,29 +1,23 @@
 --!strict
 -- The `project` UI entry: the `roundhouse.project` block's UI, one project's issues beside a conversation, drawn with
--- tern.kit from the model the host half builds (tern/host/project.luau): { v (protocol version: any other than PROTOCOL
--- below draws only a notice and sends nothing), mount, rev, state = "live" | "stale" | "missing", age (a stale one's),
--- error, dir, project (name, path, detail, tone, badge, meter, sessions; nil when not listed), issues ({ dir, view,
--- detail }), needs ({ inbox, rows, targets, work, cant }), dojo ({ agents, send }: conversations, last Discuss Send,
--- discuss.luau's), choose (listed projects, while its own isn't), keep (what this UI kept, handed back at mount), go (a
--- one-shot to follow) }. Every Project pane is an instance of its own: its collections and the inspector (browser.luau,
--- queue.luau, requests.luau, inspector.luau, decide.luau, loaded per instance) keep this pane's tab, search, View
--- options, folds, selection, scroll, inspector section, drafts, never another pane's, even on the same project. It
--- reads and runs nothing: sends data the host checks, each value prefixed "<mount>\n<dir>\n<rev>\n" so the host acts
--- only for this pane, this project and (for a write) what the pane shows now:
--- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss, publication, run, view ("settings" while
---   settings open), settings (its page's saved: drafts, filter, category) } (each module's saved), after an event that
---   changed it;
--- - choose "<dir>": a listed project chosen in place of one no longer listed;
--- - followed "<seq>": the model's go (a one-shot: { seq, tab = "issues" | "needs" | "settings", issue? | need?,
---   followed? }) was followed: tab shown with that issue selected and the inspector open (or that request, or
---   settings), once per seq at mount or update, never once the host marks it followed (told by the next event, so a
---   remount doesn't repeat it);
--- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): settings reads and writes (shared
---   tern/ui/shared/settings.luau, loaded on first use; the model's `settings` is the page the host read);
--- - issue "<dir>\n<id>" (or "<dir>\n" for none) as the destination shown inspects another issue, need (Needs you answer
---   or action: JSON { op, id, text?, digest?, ask? }) and the browser's and the inspector's own.
--- The head's cog (aria-label "Project settings", listed projects only) opens settings in place of the destinations and
--- body; its Back (Escape) returns to the destination it came from, with its tab, selection and scroll as they were.
+-- tern.kit from the host half's model (tern/host/project.luau): { v (protocol: any but PROTOCOL draws a notice, sends
+-- nothing), mount, rev, state ("live" | "stale" | "missing"), age (if stale), error, dir, project (name, path, detail,
+-- tone, badge, meter, sessions; nil unlisted), issues ({ dir, view, detail }), needs ({ inbox, rows, targets, work,
+-- cant }), dojo ({ agents, send }: discuss.luau's), choose (listed projects, while its own isn't), keep (what this UI
+-- kept, back at mount), go (a one-shot to follow) }. Each Project pane is its own instance: its modules keep this
+-- pane's tab, search, View options, folds, selection, scroll, inspector section and drafts, never another pane's. It
+-- runs nothing: it sends data the host checks, each prefixed "<mount>\n<dir>\n<rev>\n" (this pane, project and shown):
+-- - keep "<JSON>": each module's saved ({ browser, inspector, tabs, queue, needs, decide, discuss, publication, run,
+--   view ("settings" while open), settings }), after an event that changed it;
+-- - choose "<dir>": a listed project in place of one no longer listed;
+-- - followed "<seq>": the go ({ seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? }) was followed
+--   (tab shown, that issue or request selected and inspected), once per seq, never once the host marks it followed;
+-- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): settings (tern/ui/shared/settings.luau,
+--   loaded on first use; the model's `settings` is the page the host read);
+-- - issue "<dir>\n<id>" ("<dir>\n" for none) as the inspected issue changes, need (JSON { op, id, text?, digest?,
+--   ask? }) and the browser's and inspector's own.
+-- The head's cog ("Project settings", listed projects only) opens settings in place of the body; Back (Escape) returns
+-- to the destination as it was.
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/project.luau's)
 local json = require("json")

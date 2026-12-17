@@ -1,24 +1,22 @@
 --!strict
--- The Project block's decisions: what a Needs you request asks of you, drawn atop the inspector's Issue tab
--- (inspector.luau) whichever list selected the issue, and the one deliberate operation that answers it, in a dialog
--- over the block (each collection draws it: Decide.dialog). A plain comment is never one: only these release a hold. A
--- need n: { row (towerView's shellNeeds row: item's type, head, why), t (its target), work (the host half's word on its
--- answer: { busy }, { sent } or { error }), rev (the model's) }. It draws:
+-- The Project block's decisions: what a Needs you request asks of you, drawn atop the inspector's Issue tab whichever
+-- list selected it, and the one deliberate operation that answers it, in a dialog over the block (Decide.dialog, drawn
+-- by each collection). A plain comment is never one: only these release a hold. A need n: { row (towerView's
+-- shellNeeds row: type, head, why), t (its target), work (host's word on its answer: { busy }, { sent } or { error }),
+-- rev }. It draws:
 -- - a blocked run (retry/budget limit, stuck agent, guarded files on its branch): what stopped it and why, Reply and
---   unblock… (a reply the next session reads; the issue returns to the stage it was held at), Review
---   attempts (History tab);
--- - a timed-out question: its decision, the recommendation, Answer… (options with their consequences, the recommended
---   one marked, Something else for a written answer: Answer and unblock);
+--   unblock… (a reply the next session reads; the issue returns to the stage it was held at), Review attempts;
+-- - a timed-out question: its decision, the recommendation, Answer… (options with consequences, recommended marked,
+--   Something else for a written answer: Answer and unblock);
 -- - a proposal of restricted edits: the files, what the preview leaves out (Open stored proposal for a cut one), each
 --   diff, then Approve… (the whole patch, its digest named) and Reject… (reason required);
 -- - a row a session holds (stuck session, a run the loop couldn't settle): why, and the steps that clear it. No reply:
 --   a live question is its session's, answered in its tab.
--- Every send names what it was typed on and the host half refuses another: a reply carries the question it was typed
--- against (the target's asks, bound when the draft began), Approve and Reject the digest shown. A question or patch
--- that changes under an open dialog disables its send and says so, draft kept: Use this draft for the new question
--- rebinds it; a changed patch closes Approve or Reject, saying why. One answer at a time per request; a failure shows
--- under it, the draft kept. Drafts are this pane's, by request (its row id names its project), kept across a reload
--- until answered (Decide.saved).
+-- Each send names what it was typed on and the host refuses another: a reply the question's asks (bound when the draft
+-- began), Approve and Reject the digest shown. A question or patch changing under an open dialog disables its send and
+-- says so, draft kept: Use this draft for the new question rebinds; a changed patch closes Approve or Reject, saying
+-- why. One answer at a time per request; a failure shows under it, draft kept. Drafts are this pane's, by request,
+-- kept across a reload until answered (Decide.saved).
 local kit = tern.kit
 
 local Decide = {}

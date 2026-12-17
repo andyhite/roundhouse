@@ -29,12 +29,14 @@ test("a tern.ui member in neither the window mounts nor the view builders fails,
 });
 
 // Tern refuses to install a package whose UI entry with its modules passes 256 KiB of source ("UI source limit exceeded"),
-// which no fake shows: each entry is measured here, so the precheck finds it before the native smoke test does.
-test("each UI entry with its modules stays within Tern's 256 KiB of source", () => {
+// and at mount counts more than the files ("UI source budget exceeded": Tern 0.9.59 mounted a 260804-byte [ui.project],
+// not a 262102-byte one), which no fake shows: each entry is measured here against 254 KiB, so the precheck finds it
+// before the native smoke test does.
+test("each UI entry with its modules stays within 254 KiB of source, under Tern's 256 KiB budget", () => {
 	const root = new URL("../../", import.meta.url).pathname;
 	const ui = Bun.TOML.parse(readFileSync(join(root, "plugin.toml"), "utf8")).ui;
 	for (const [name, e] of Object.entries(ui)) {
 		const bytes = [e.entry, ...(e.modules ?? [])].reduce((n, f) => n + statSync(join(root, f)).size, 0);
-		expect(bytes, `[ui.${name}]`).toBeLessThanOrEqual(256 * 1024);
+		expect(bytes, `[ui.${name}]`).toBeLessThanOrEqual(254 * 1024);
 	}
 });

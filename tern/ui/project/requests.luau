@@ -1,14 +1,13 @@
 --!strict
 -- The Project block's Needs you (main.luau draws it): this project's durable requests, oldest first, from the model's
--- needs (tern/host/dashboard.luau's needsPart: towerView's shellNeeds rows, their targets, inbox's order and types,
--- host half's word on each answer). Durable only: a live ask is its session's, answered in its tab; a dependency wait
--- is the Queue's. Row: type (Blocked run, Proposal, Question), age, decision, reason, where it sits, urgent flag. A
--- search (decision, reason, context, title, id) and a type filter narrow it; none found says so and offers Reset. A
--- press inspects its issue in the one inspector (inspector.luau), decision first (decide.luau), beside the list or,
--- narrow, under Back. Once a decision went its row leaves, the selection moves to the next one and the counts follow.
--- Kept per project in this pane (Requests.saved): search, type, selection, inspector open. Sends issue "<dir>\n<id>" as
--- the inspected issue changes, and the inspector's own. Keys: `/` search (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵
--- inspector; Esc in the inspector (or Back) returns to its row.
+-- needs (tern/host/dashboard.luau's needsPart: shellNeeds rows, targets, inbox's order and types, the host's word on
+-- each answer). A live ask is its session's (its tab); a dependency wait the Queue's. Row: type (Blocked run, Proposal,
+-- Question), age, decision, reason, where it sits, urgent flag. Search (decision, reason, context, title, id) and a
+-- type filter narrow it; none found says so, with Reset. A press inspects (inspector.luau), decision first
+-- (decide.luau), beside the list or, narrow, under Back. A sent decision's row leaves; selection moves to the next and
+-- counts follow. Kept per project in this pane (Requests.saved): search, type, selection, inspector open. Sends issue
+-- "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/` search (Esc clears, ↓ to rows);
+-- ↑/↓ Home End move, ↵ inspector; Esc in it (or Back) returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")

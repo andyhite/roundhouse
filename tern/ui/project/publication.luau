@@ -1,12 +1,12 @@
 --!strict
--- The inspector's Publication: the summary (Publication.summary) and the editor its Edit opens (Publication.open, drawn by
--- Publication.dialog), from the detail's publication (src/publish/publication.js words it and picks whose choices Edit
--- changes). The editor shows Integration only for a parent, Auto-merge only for a merge request, Epic branch only for an
--- epic; Save sends what differs from the issue's own choices (every shown one while editor.unfinished says a save stopped
--- partway, so saving again finishes it): publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each
--- value or "inherit", checked again by tern/host/project.luau and `roundhouse issue <id> publication`. The host's word
--- (model issues.publication { seq, state, error }) closes it on done, else keeps the draft with the reason. open's done
--- (ui, saved) hands back to a caller (a Run dialog) without touching its own draft; a reload keeps the open editor.
+-- The inspector's Publication: the summary (Publication.summary) and the editor its Edit opens (Publication.open,
+-- drawn by Publication.dialog), from the detail's publication (src/publish/publication.js words it, picks whose
+-- choices Edit changes). Integration shows only for a parent, Auto-merge only for a merge request, Epic branch only for
+-- an epic; Save sends what differs from the issue's own choices (every shown one while editor.unfinished says a save
+-- stopped partway): publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or "inherit", checked again by
+-- tern/host/project.luau and `roundhouse issue <id> publication`. The word (issues.publication { seq, state, error })
+-- closes it on done, else keeps the draft with the reason. open's done (ui, saved) hands back to a caller (a Run
+-- dialog) without touching its own draft; a reload keeps the open editor.
 local kit = tern.kit
 local json = require("json")
 

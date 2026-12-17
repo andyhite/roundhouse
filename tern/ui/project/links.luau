@@ -1,18 +1,17 @@
 --!strict
--- The Graph's dependency editing (graph.luau draws the level; browser.luau wires this in as g.links): Link starts on a
--- card, the first endpoint is kept through Open, Back, the breadcrumb and Go to, a second card chosen opens Add
--- dependency; an edge (or a narrow relation, or d on a card) opens Remove dependency. It decides no relationship: it
--- sends `link "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`, which the host checks against what it lists and
--- `roundhouse issue <dependent> blocked-by add|rm <blocker>` checks against kata again before the one edit; the host's
--- word returns as the model's issues.link { seq, state, error }.
--- Kept in the caller's per-project state u: link (first endpoint while choosing the second), lnote (why a choice was
--- refused, under the prompt) and edit (the dialog: { kind = "add", a, b, dir = "blocks" | "blocked-by" } or { kind =
--- "rm", from, to (an edge's cards), curve ("direct": its solid arrow, "indirect": its dashed one, nil: both, a narrow
--- relation) | card (every pair of one card's edges), pick ("<blocker>>dependent>") }, each with sent (the seq on its
--- way) and error (the host's refusal)). Nothing writes on Cancel, Escape, a refused choice, a stale pair or a second
--- click while one is on its way. g: graph.luau's (view, P, u, rowsByIssue, state, project, render, level, drawKey) and
--- browser.luau's (dir, send (ui, key, ev, value), linkState (the model's issues.link), dialogKey (where the dialog is
--- drawn), after (fn: run once drawn)).
+-- The Graph's dependency editing (graph.luau draws the level; browser.luau wires it as g.links): Link starts on a card,
+-- the first endpoint kept through Open, Back, the breadcrumb and Go to; a second card opens Add dependency; an edge (a
+-- narrow relation, or d on a card) opens Remove dependency. It decides no relationship: it sends `link
+-- "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`, which the host checks against what it lists and `roundhouse issue
+-- <dependent> blocked-by add|rm <blocker>` against kata before the one edit; the word returns as issues.link { seq,
+-- state, error }.
+-- Kept in the caller's u: link (first endpoint while choosing), lnote (why a choice was refused) and edit (the dialog:
+-- { kind = "add", a, b, dir = "blocks" | "blocked-by" } or { kind = "rm", from, to (an edge's cards), curve ("direct":
+-- solid, "indirect": dashed, nil: both, a narrow relation) | card (every pair of a card's edges), pick
+-- ("<blocker>>dependent>") }, with sent (seq on its way) and error (the host's refusal)). Nothing writes on Cancel,
+-- Escape, a refused choice, a stale pair or a second click while one is on its way. g: graph.luau's (view, P, u,
+-- rowsByIssue, state, project, render, level, drawKey) and browser.luau's (dir, send (ui, key, ev, value), linkState
+-- (issues.link), dialogKey (where the dialog draws), after (fn run once drawn)).
 local kit = tern.kit
 local Graph = require("graph")
 
