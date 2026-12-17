@@ -11,6 +11,7 @@ import { ompSteps, runUsage } from "../integrations/omp-usage.js";
 import { ompSessionsDir } from "../integrations/omp.js";
 import { budgetSummary, readBudgets } from "../loop/budget.js";
 import { clearSteps, landedOf, loadRecords, outcomeOf, stepLines } from "../loop/records.js";
+import { readScopes } from "../loop/scopes.js";
 import { checkTimes, readTimes, SLOWER, timesFile } from "../publish/check-times.js";
 import { inLine, repoName, verifyDir, verifyHeld, verifyHolder, verifyState, verifyTime } from "../publish/checks.js";
 import { PUSH_RETRY } from "../publish/published.js";
@@ -167,6 +168,10 @@ async function status(exec, json, env, alive) {
 		running, pid: owner?.pid ?? null, slots: live(owner?.slots), session: live(owner?.session),
 		// the hash of the code the running loop started with (toolHash): roundhouse tower compares it with its own install's
 		hash: live(owner?.hash),
+		// whether the running loop schedules work across the project (false: it runs only Runs, run --issue); an owner from before says nothing
+		continuous: live(owner?.continuous ?? true),
+		// the active Runs (src/loop/scopes.js), loop or not: { id, kind, issue, models, plan, at }, with sessions (role, state) while a loop runs
+		runs: readScopes(dir).scopes.map((s) => ({ ...s, sessions: board?.runs?.find((r) => r.id === s.id)?.sessions ?? null })),
 		draining: live(board?.draining), paused: live(board?.paused), idle: live(board?.idle), waitingForWindow: live(board?.waitingForWindow), held: live(board?.held), waits: live(board?.waits), queue: live(board?.queue), checking: live(board?.checking), waitingOnYou: live(board?.waitingOnYou),
 		lock: live(board?.lock), infra: live(board?.infra), done: live(board?.done),
 		// issues whose submitted pull request (publish "merge-request") the loop follows: [{ id, title, pr: { number, url }, state, wait ("approval", "merge" or null), approvers, since }]
@@ -204,7 +209,8 @@ async function status(exec, json, env, alive) {
 	const now = Date.now(), v = state.verify, here = v.common;
 	const held = verifyHeld(v, (h) => `${verifyHolder(h, here)} (${verifyTime(h, now)})`);
 	const lines = [
-		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
+		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner.pid}${state.continuous === false ? ", scheduling off: Runs only" : state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
+		...state.runs.map((r) => `Run: ${r.issue}  ${r.id}  generator ${r.models.generator ?? "project model"}, evaluator ${r.models.evaluator ?? "project model"}  ${r.plan.integration}/${r.plan.publish} into ${r.plan.base}${r.sessions?.length ? `  ${r.sessions.map((s) => `${s.role} ${s.state}`).join(", ")}` : running ? "  waiting" : ""}`),
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		...(state.held ? [`Held: ${state.held}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,

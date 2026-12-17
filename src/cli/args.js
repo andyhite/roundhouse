@@ -53,6 +53,7 @@ const LESS_OFTEN = helpGroup("Less often:", [
 
 const INTERNAL = helpGroup("Used by the plugin and sessions:", [
 	["run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
+	["run --session <name> --issue <id> [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run one issue through generator, evaluator and publication, outside the loop's own scheduling and in none of its slots: handed to the running loop, or with none running, a loop that starts with its scheduling off and exits once the issue is closed; the model flags are this Run's alone (default: the project's)"],
 	["tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...", "read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --names is { dir: display name } for the listed projects; --forget drops a removed project's saved snapshot; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends"],
 	["issue <id> --json | <id> comment -m <text> | <id> label add|rm <label> | --labels", "one issue of this repo's kata project as the block's issue sheet draws it (JSON, read-only): its facts, parent, children, blockers, body and comments oldest first; or post your comment on it, attach or detach a label, or list the project's labels"],
 	["project candidates|add|setup", "the block's Add project picker, adding a project (binding it to kata first) and Set up (JSON)"],
@@ -71,7 +72,7 @@ export const helpText = (version) => (version ? `${usage}\nroundhouse ${version}
 export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
 
 export function parseArgs(argv) {
-	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null };
+	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why) => ({ error: `${why}\n${usage}` });
 	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -96,6 +97,12 @@ export function parseArgs(argv) {
 			if (!v?.trim() || v.startsWith("-")) return refuse(`${flag} takes a model selector${got(v)}.`);
 			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
 		} else if (argv[i] === "run") return refuse("run comes first: roundhouse run --session <name> [--slots N].");
+		else if (argv[i] === "--issue") {
+			if (!headless) return refuse("--issue goes with run: roundhouse run --session <name> --issue <id>.");
+			const v = argv[++i];
+			if (!/^[a-z0-9]+$/.test(v ?? "")) return refuse(`--issue takes an issue id${got(v)}.`);
+			out.issue = v;
+		}
 		else return refuse(`unknown option ${JSON.stringify(argv[i])}.`);
 	}
 	// bare `--slots N` (no run, no --dry-run) is a control like --pause: one control at a time
@@ -106,6 +113,8 @@ export function parseArgs(argv) {
 	if (headless && !out.help) {
 		if (out.stop || out.pause || out.resume || out.dryRun) return refuse("run takes no --stop, --pause, --resume or --dry-run.");
 		if (!out.session) return refuse("run needs --session <name>.");
+		// a Run takes no regular slot: the loop's slot count is the loop's own
+		if (out.issue && out.slotsGiven) return refuse("--issue takes no --slots: a Run uses none of the loop's slots.");
 	}
 	return out;
 }

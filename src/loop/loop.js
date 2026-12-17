@@ -60,6 +60,10 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in src/loop/inbox.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
+// Runs (`roundhouse run --session <name> --issue <id>`, src/loop/scopes.js): one issue taken through every role to its close,
+// outside the loop's scheduling and slots, under the same checks, budgets and locks. Handed to a running loop (saved, then
+// SIGUSR2), or with none running, this loop starts with its continuous scheduling off (no intake, status migration, tasks,
+// source sync, main check, landing follow-ups or epic publication) and drains once no Run is left.
 import { paneless, parseArgs, usage } from "../cli/args.js";
 import { CONFIG, heldWithoutDetection, judgeTypeOf, userConfigFile, readConfig, routeRoles } from "../config/load.js";
 import { readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../config/models.js";
@@ -68,7 +72,7 @@ import { runUsage } from "../integrations/omp-usage.js";
 import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.js";
 import { makeTernView } from "../integrations/tern-view.js";
 
-import { moveStatus, normalizeShow, holdReason, migrateStatuses } from "../issues/status.js";
+import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf } from "../issues/status.js";
 import { makeAdmission } from "./admission.js";
 import { makeRuns } from "./runs.js";
 import { makeTabs } from "./tabs.js";
@@ -76,14 +80,16 @@ import { loggedSpend, readBudgets, usd } from "./budget.js";
 import { applyClears, makeCounters } from "./counters.js";
 
 import { tell } from "./inbox.js";
-import { makeRecords, outcomeOf } from "./records.js";
+import { loadRecords, makeRecords, outcomeOf } from "./records.js";
+import { createScope, dropScope, endScope, issueRefusal, readScopes } from "./scopes.js";
+import { freezePlan, issueChain, readPlan, resolvePlan } from "../publish/plan.js";
 import { judgeTier, makeRouter } from "./routing.js";
 
 import { loopRunning, signalLoop, takeSignals } from "./signals.js";
 import { trunkRefusal } from "../projects/setup.js";
 import { precheckDir, verifyDir, verifyState } from "../publish/checks.js";
 
-import { atomicWrite, readJson } from "../runtime/files.js";
+import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.js";
 import { acquireLock, releaseLock } from "../runtime/owner-lock.js";
 import { bunProblem, featureLine, lockTool, inhibitorCommand, platformFeatures, stateDir } from "../runtime/platform.js";
 
@@ -168,7 +174,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const args = parseArgs(argv);
 	if (args.error) { stderr(args.error); quit(2); }
 	if (args.help) { stdout(usage); quit(0); }
-	let slots = args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile)
+	let slots = args.issue ? 0 : args.slots; // --slots, until `roundhouse --slots N` names this run (slotsFile); a Run's own loop has none
+	// Continuous scheduling: the loop picks work across the project (intake, tasks, its slots, main's repair, landings, epics).
+	// Off (run --issue with no loop running), the loop runs only Runs (src/loop/scopes.js) and exits once none is left.
+	const continuous = !args.issue;
+	// A Run's models are its own; the loop's (and its judge's) come from everything else.
+	const loopArgs = args.issue ? { judgeModel: args.judgeModel } : args;
+	const runModels = args.issue ? { generator: args.generatorModel ?? args.model ?? null, evaluator: args.evaluatorModel ?? args.model ?? null } : null;
 	// bare `roundhouse --slots N`: a control, like --pause
 	const control = args.slotsGiven && !args.session && !args.dryRun;
 	const tool = TOOL;
@@ -313,6 +325,47 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(e.message); } })();
 	// Before anything is claimed: main must hold the config its checks and merges read (trunkRefusal in src/projects/setup.js).
 	{ const why = await trunkRefusal((cmd) => run(cmd)); if (why) fail(why); }
+	// ── a Run (run --issue) ─────────────────────────────────────────────────────────────────────
+	// A Run is started only on what the loop itself would pick now, and before anything is claimed: it never takes
+	// work another session or Run holds (src/loop/scopes.js). Refused, it exits 1 having changed nothing.
+	const refuse = (text) => { stderr(text); quit(1); };
+	const runPlan = async () => { // the issue's publication plan, read-only: { plan } or { problem }
+		const id = args.issue, kept = readPlan(statusDir, id);
+		const r = kept ? { plan: kept } : resolvePlan(config, await issueChain(showIssue, id), (ref) => readPlan(statusDir, ref));
+		return r.plan?.root ? { problem: `${id} is an epic: its children are the work, and a Run takes one issue` } : r;
+	};
+	const runRefusal = async () => {
+		const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
+		return issueRefusal(args.issue, { open, ready, records: loadRecords(join(statusDir, "runs")).records }) ?? (await runPlan()).problem ?? null;
+	};
+	// Saves the Run (its models and frozen plan) once the issue can run, then checks again: a claim the loop made meanwhile
+	// (it saves its run record before it reads the scope file, src/loop/runs.js reserve) refuses it. Returns the scope.
+	async function startRun() {
+		const why = await runRefusal().catch((e) => e.message);
+		if (why) refuse(`No Run started: ${why}.`);
+		const frozen = await freezePlan(statusDir, args.issue, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
+		if (frozen.problem) refuse(`No Run started: ${args.issue}'s publication can't be planned: ${frozen.problem}.`);
+		const scope = createScope(statusDir, { issue: args.issue, models: runModels, plan: frozen.plan }, time.now());
+		if (!scope) refuse(`No Run started: a Run of ${args.issue} is already active.`);
+		const again = await runRefusal().catch((e) => e.message);
+		if (again) { dropScope(statusDir, scope); refuse(`No Run started: ${again}.`); }
+		return scope;
+	}
+	const runLine = (scope) => `Run ${scope.id} of ${scope.issue}: generator on ${scope.models.generator ?? "the project's model"}, evaluator on ${scope.models.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.publish} into ${scope.plan.base}`;
+	if (args.issue) {
+		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now).
+		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
+		if (await loopRunning(owner, run, { platform })) {
+			if (readJsonSafe(join(lockDir, "board.json"), null)?.draining) refuse(`No Run started: loop ${owner.pid} is draining. Start the Run once it has exited.`);
+			const scope = await startRun();
+			try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop adopts the Run
+			stdout(`${runLine(scope)}. Handed to loop ${owner.pid}: it runs in none of its slots.`);
+			quit(0);
+		}
+		// None: this process becomes the repo's loop, its scheduling off. Refused now, it starts nothing.
+		const why = await runRefusal().catch((e) => e.message);
+		if (why) refuse(`No Run started: ${why}.`);
+	}
 	// What this OS and PATH offer: holdWhenLocked needs screen-lock detection, so without it the loop doesn't start
 	// (it would never hold); keep-awake is said once below and otherwise skipped. Windows needs an sh (findShell) for
 	// notify and for the checks its roundhouse verify runs: without one the loop doesn't start.
@@ -327,13 +380,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const why = ompMcpProblem(r?.code === 0 ? r.out : null);
 		if (why) fail(`${why} Nothing was claimed.`);
 	}
-	const models = resolveModels(args, config.model); // read once: a running loop never switches models
+	const models = resolveModels(loopArgs, config.model); // read once: a running loop never switches models
 	const presets = resolvePresets(config.model); // the omp preset each role's sessions start on (null: omp's default preset)
 	// With judgeType llm (the default), the startup probe and every judge call run omp -p through ompPrint (src/integrations/omp.js) on this loop's run.
 	const routeFor = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
 	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/extensions/one-shot.js)
-	const pinned = config.route ? routableRoles(args).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
-	const routed = config.route ? routableRoles(args).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
+	const pinned = config.route ? routableRoles(loopArgs).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
+	const routed = config.route ? routableRoles(loopArgs).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
 	let router = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
 	let judge = null; // askModel's calls (clashes, agents' questions): model.judge through the gateway with judgeType systemone, else omp -p
 	let gateway = null; // judgeType systemone's `omp auth-gateway stdio` child: routing's judgments and intake's
@@ -355,7 +408,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
 	let lockToken = null;
 	{
-		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash } }); // roundhouse status --json reads slots, session and hash; --pause names run
+		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash, continuous } }); // roundhouse status --json reads slots, session, hash and continuous; --pause names run
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 		lockToken = got.token;
 	}
@@ -441,9 +494,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			await gatewayProbe(s1.gateway, model, { timeoutMs: 60_000 });
 		} : (model) => ompProbe(model, 60_000, run);
 		// A role the route launches (judged or pinned) never runs its own model: only the others are probed.
-		const toProbe = Object.fromEntries([...["generator", "evaluator"].map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : onPreset(role, models[role])]), ["judge", s1 ? null : models.judge], ...Object.entries(tiers)]);
+		// a Run's own models (run --issue): probed as the roles' are, under "run <role>"
+		const runProbes = runModels ? ["generator", "evaluator"].filter((role) => runModels[role]).map((role) => [`run ${role}`, onPreset(role, runModels[role])]) : [];
+		const toProbe = Object.fromEntries([...["generator", "evaluator"].map((role) => [role, routed.includes(role) || pinned.includes(role) ? null : onPreset(role, models[role])]), ["judge", s1 ? null : models.judge], ...Object.entries(tiers), ...runProbes]);
 		const [failed, judgeWhy] = await Promise.all([probeModels(toProbe, { exec: probe }), judged]);
-		const from = (role) => role.startsWith("tier ") ? fileOf(sources.route) : args[`${role}Model`] ?? args.model ? "the command line" : fileOf(sources.model);
+		const from = (role) => role.startsWith("tier ") ? fileOf(sources.route) : role.startsWith("run ") || (loopArgs[`${role}Model`] ?? loopArgs.model) ? "the command line" : fileOf(sources.model);
 		// omp itself missing (clone: false skips the worktree check above) is one cause, whatever each probe said; every probe failing, or one saying
 		// there are no credentials, points at omp login.
 		const whys = [...failed.map((f) => f.why), judgeWhy];
@@ -460,6 +515,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	startupDone();
 	const human = JSON.parse(await must(["kata", "whoami", "--json"], as())).actor; // whose comments are the human's
+	// run --issue with no loop running: its Run is saved now, with the lock held and startup checked, before recovery.
+	if (args.issue) say(runLine(await startRun()));
 
 	const records = makeRecords(join(statusDir, "runs"));
 	// Corrupt durable state is reported and left as it is, never reset to zero.
@@ -471,8 +528,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	applyClears(statusDir, counters); // replies made while no loop ran
 	// Issues from before work.status: each open one with none gets the status its lane labels map to, and the labels come
 	// off (statusMigration in src/issues/status.js), before recovery releases claims by status. A second start finds nothing to write.
-	try { const open = await kata("list", "--status", "open", "--limit", "0"); await migrateStatuses(kataDo, open.issues ?? open); }
-	catch (e) { fail(`Couldn't give the open issues their work.status: ${e.message}. Nothing was claimed.`); }
+	// A loop running only Runs writes no other issue: the Run's own issue already has its status (it had to be ready).
+	if (continuous) {
+		try { const open = await kata("list", "--status", "open", "--limit", "0"); await migrateStatuses(kataDo, open.issues ?? open); }
+		catch (e) { fail(`Couldn't give the open issues their work.status: ${e.message}. Nothing was claimed.`); }
+	}
 	if (counters.state.infra >= config.limits.infra) { say(yellow(`The last loop stopped after ${counters.state.infra} infrastructure failures; starting again counts as acknowledging them.`)); counters.resetInfra(); }
 
 	const running = new Map(); // runId -> record: launching, running or finalizing: holds a slot
@@ -495,12 +555,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			try {
 				// seen: the open issues intake read this round, null when it didn't. With what runs after the fill (a claim
 				// that list predates), refreshQueue skips its kata calls while it's what the last read saw.
-				const seen = !draining && !detachAsked && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
+				// Intake is continuous scheduling's: a loop running only Runs files and admits nothing else.
+				const seen = continuous && !draining && !detachAsked && !checkPause() ? await intake().catch((e) => { say(red(`${clock()}  intake: ${e.message}`)); return null; }) : null;
 				checkSlots();
 				clashes.clear(); // this fill says again what still waits
 				releaseHolds();
 				await checkLock();
-				await fill();
+				await admitRuns();
+				if (continuous) await fill();
 				if (!draining) await refreshQueue(seen && `${seen} ${ids().join(" ")}`);
 			} finally { admitting--; saveBoard(); detachIfAsked(); finishIfDone(); } // the board follows what this admission settled, not its last say()
 		} finally { round("admit done"); }
@@ -513,16 +575,21 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const isDraining = () => draining, isInitializing = () => initializing;
 	const mainCheck = join(wtDir, ".main-check");
 	const { worktree, add, linkShared, pristine, drift } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
-	const { checkMain, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
+	const { checkMain: mainPass, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
 		config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
 		after, ms, round, tick, finishIfDone, draining: isDraining, pristine, drift,
 	});
+	// main's check and its repair issue, and the open issues tied to a landing, are continuous scheduling's: a loop running
+	// only Runs leaves them to the next loop that schedules (it checks main's tip, and the landings stay recorded).
+	const checkMain = () => (continuous ? mainPass() : Promise.resolve());
 	// What a landed issue's handoffs cite of .evidence/ becomes its attachments before its worktree goes (src/loop/evidence.js).
 	const { keep: keepEvidence } = makeEvidence({ logFile, show: showIssue, kata: (args, opts) => must(["kata", ...args], { ...as("roundhouse"), ...opts }), say, clock, yellow });
-	const { checkLandings, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
+	const { checkLandings: landingPass, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
+	const checkLandings = () => (continuous ? landingPass() : Promise.resolve());
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
 		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
+		only: () => (continuous ? null : new Set(readScopes(statusDir).scopes.map((s) => s.issue))), // scheduling off: only the Runs' pull requests
 	});
 	// Epics: each epic root's branch is published once, after its issues (src/loop/epics.js); made as a session's worktree.
 	const makeTree = async (wt, branch) => { await add(wt, branch); await linkShared(wt, true); await must(["git", "switch", "-q", branch], { cwd: wt }); };
@@ -542,11 +609,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 	const { checkWaiting, listWaiting, waiting: waitingOn } = makeWaiting({ human, judge, kata, must, as, showIssue, say, notify, announceMirror, clock, bold, dim, red, yellow, blue, round });
 	// With source configured: a reconcile of its tickets at startup and every source.every seconds (src/issues/sources.js).
-	const sourcePass = config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
+	const sourcePass = continuous && config.source && makeSourcePass({ source: config.source, root, env, statusDir, run, kata: (a) => kataDo(a, "roundhouse"), flock, now: time.now, cleanups: handle.cleanups,
 		announceMirror, say, clock, yellow, red, draining: isDraining, gone, round }).pass;
 	// With tasks configured: each runs when due, the ones missed while no loop ran once at startup (src/loop/tasks.js). A
-	// worktree task's landing is a landing for the main check.
-	const tasks = config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a) => kataDo(a, "roundhouse"), pristine, add, linkShared, tool, flock, time, cleanups: handle.cleanups,
+	// worktree task's landing is a landing for the main check. Scheduled tasks are continuous scheduling's too.
+	const tasks = continuous && config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a) => kataDo(a, "roundhouse"), pristine, add, linkShared, tool, flock, time, cleanups: handle.cleanups,
 		say, alert, clock, dim, green, landed: () => void checkMain(), draining: isDraining, gone, finishIfDone }) : null;
 
 	// ── tabs, runs and admission ────────────────────────────────────────────────────────────────
@@ -556,7 +623,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// `tern events` child ends, kept current by that child's lines in between. Made just before recovery.
 	let tern = null;
 	const view = () => tern;
-	const occupied = () => running.size;
+	const occupied = () => [...running.values()].filter((r) => !r.scope).length; // the loop's slots: a Run's sessions hold none
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
 	// The tabs sessions run in (src/loop/tabs.js), the runs: claim, launch, finalization and recovery (src/loop/runs.js), and
 	// what each fill may claim (src/loop/admission.js) are parts of their own too.
@@ -566,18 +633,53 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
 		say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining: isDraining, checkPause, drain, onReserve: () => { idle = false; }, launched: (id) => clashes.delete(id),
 	});
-	const { fill, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld, queue, clashes } = makeAdmission({
+	const { fill, fillScope, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld, queue, clashes } = makeAdmission({
 		config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
-		slots: () => slots, occupied, ids, time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
+		slots: () => slots, occupied, ids, runIssues: () => readScopes(statusDir).scopes.map((s) => s.issue), time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
 		say, clock, red, yellow, green, blue, dim, bold, draining: isDraining, checkPause, windowWait, stopping: () => Boolean(detachAsked),
 	});
+
+	// ── Runs (src/loop/scopes.js) ───────────────────────────────────────────────────────────────
+	const runsWarned = new Set();
+	function activeRuns() {
+		const { scopes, unreadable } = readScopes(statusDir);
+		for (const f of unreadable) if (!runsWarned.has(f)) { runsWarned.add(f); say(red(`${clock()}  Unreadable Run ${f}: left untouched; fix or delete it.`)); }
+		return scopes;
+	}
+	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own
+	// (fillScope), beside the loop's slots. With scheduling off the loop drains once no Run is left.
+	async function admitRuns() {
+		let left = 0;
+		for (const scope of activeRuns()) {
+			if (!ids().includes(scope.issue)) {
+				let shown;
+				try { shown = await showIssue(scope.issue); } catch (e) {
+					if ([2, 3, 4].includes(e.status)) { endRun(scope, { status: "gone", why: e.message }); continue; }
+					say(red(`${clock()}  Run of ${scope.issue}: ${e.message}; tried again next round`));
+					left++;
+					continue;
+				}
+				if (shown.issue.status === "closed") { endRun(scope, { status: "closed", reason: closureOf(shown).reason }); continue; }
+			}
+			left++;
+			await fillScope(scope);
+		}
+		if (!continuous && !left) drain("No Run is left");
+	}
+	function endRun(scope, outcome) {
+		if (!endScope(statusDir, scope, outcome, time.now())) return;
+		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  Run ${scope.id} ended: ${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`);
+	}
 
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
 	// block): rewritten when it changes, and gone with the lock when the loop exits.
 	let savedBoard = "";
 	function saveBoard() {
-		const free = Math.max(0, slots - running.size); // over the count after `--slots N` lowered it: none free
+		const free = Math.max(0, slots - occupied()); // over the count after `--slots N` lowered it: none free
 		const text = JSON.stringify({
+			continuous,
+			// the active Runs, each with its sessions now (role, state)
+			runs: readScopes(statusDir).scopes.map((s) => ({ ...s, sessions: [...running.values()].filter((r) => r.scope === s.id).map((r) => ({ id: r.id, role: r.role, state: r.state })) })),
 			draining,
 			paused,
 			idle: free && !draining ? { slots: free, reason: paused ? "paused" : windowWait() ? "waiting for a Tern window" : lockHeld() ? "screen locked" : idle && !clashes.size ? "nothing is ready" : null } : null, // a hold is why slots are empty: the block says which, so never "nothing is ready"
@@ -640,12 +742,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			const main = checkMain();
 			void checkLandings();
 			void followPulls();
-			void checkEpics();
+			if (continuous) void checkEpics(); // a Run never publishes an epic: its root is published by a loop that schedules
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 			if (config.publish === "merge-request") await main; // CI is a quick read, not a build: admission below sees a red main
 			await admit();
-			if (!running.size && !idle && !draining && !paused && !windowWait() && !lockHeld()) {
+			if (continuous && !running.size && !idle && !draining && !paused && !windowWait() && !lockHeld()) {
 				idle = true;
 				say(`${clock()}  ${dim("Nothing is ready.")}${waitingOn().length ? ` ${yellow(`${waitingOn().length} waiting on you`)}` : ""}`);
 				notify("Nothing is ready: waiting on you.");
@@ -767,7 +869,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (want === null || want === slots) return;
 		const was = slots;
 		slots = want;
-		say(`${clock()}  slots ${was} → ${slots} (${running.size} running, draining ${Math.max(0, running.size - slots)} to fit)`);
+		say(`${clock()}  slots ${was} → ${slots} (${occupied()} running, draining ${Math.max(0, occupied() - slots)} to fit)`);
 		try {
 			const owner = readJson(join(lockDir, "owner.json"), null);
 			if (owner?.token === lockToken) atomicWrite(join(lockDir, "owner.json"), JSON.stringify({ ...owner, slots }));
@@ -782,7 +884,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	else if (inhibitor) try { const p = spawn(inhibitor, { stdio: ["ignore", "ignore", "ignore"] }); handle.cleanups.push(() => p.kill()); }
 	catch (e) { say(yellow(`${inhibitor[0]} couldn't start (${e.message}): the machine may sleep while sessions run.`)); }
 	started = true;
-	say(`${bold(`${name} loop`)}  ${dim(`${slots} slot${slots === 1 ? "" : "s"} · tabs in Tern session ${ternSession}`)}`);
+	say(`${bold(`${name} loop`)}  ${dim(`${continuous ? `${slots} slot${slots === 1 ? "" : "s"}` : "scheduling off: Runs only"} · tabs in Tern session ${ternSession}`)}`);
 
 	// ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 	{

@@ -2,7 +2,8 @@
 // called once by the loop, which passes the state and effects it uses: env, statusDir, wtDir, running and pending (its
 // run records' maps), counters, landings (landings.json), the commands (run, must, kata, kataDo, showIssue), keepEvidence (src/loop/evidence.js),
 // the feed (say, notify, clock, clip and its colours), round, saveBoard, finishIfDone, checkLandings (src/loop/landings.js),
-// fetchMain and fastForward (src/loop/main-check.js), and draining() and gone() as getters. It returns followPulls,
+// fetchMain and fastForward (src/loop/main-check.js), draining() and gone() as getters, and only() (null, or the issues it
+// follows alone: a loop running only Runs follows theirs). It returns followPulls,
 // submittedHead and adoptMerging (an issue for review whose head was submitted goes to approved), merging() (board.json's
 // merging) and following() (a pass in flight, which the drain waits for).
 import { existsSync } from "node:fs";
@@ -12,7 +13,7 @@ import { PR_FIELDS, prState } from "./github.js";
 import { submittedWork } from "./published.js";
 import { atomicWrite } from "../runtime/files.js";
 
-export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone }) {
+export function makePulls({ env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green, round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining, gone, only = () => null }) {
 	// ── pull requests (publish "merge-request") ─────────────────────────────────────────────────
 	// An evaluator's roundhouse merge under a "merge-request" plan submits a pull request (its record's push "submitted",
 	// src/publish/merge.js) and leaves the issue open, approved (the evaluator's pass). It waits there, which roundhouse next never picks:
@@ -53,8 +54,9 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		try {
 			const open = await kata("list", "--status", "open", "--limit", "0");
 			prWarned.delete("");
-			const seen = new Set();
+			const seen = new Set(), mine = only();
 			for (let i of open.issues ?? open) {
+				if (mine && !mine.has(i.short_id)) continue;
 				const id = i.short_id, branch = i.metadata?.["work.branch"];
 				// owned: its evaluator is still in roundhouse merge (it hands off approved first, in every publish mode)
 				const tracked = issueStatus(i) === "approved" && !i.owner;

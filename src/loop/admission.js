@@ -133,8 +133,11 @@ export function claimState(shown, role, token) {
 // launches held for a failing provider and the screen's lock state are its own. It returns fill, refreshQueue(seen),
 // releaseHolds, checkLock, lockNow, lockHeld(), queue(), clashes (the latest fill's waits, read-only to the loop but
 // cleared by it before each fill) and held() (the issues held for a failing provider).
+// The Runs (src/loop/scopes.js): runIssues() is their issues, which the loop's own fill never picks, and fillScope(scope)
+// admits one Run's issue on its own (one session at a time, in none of the loop's slots) through the same checks,
+// claim and launch, on the Run's models (a role with none: the loop's, routed as usual).
 export function makeAdmission({ config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
-	slots, occupied, ids, time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
+	slots, occupied, ids, runIssues = () => [], time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
 	say, clock, red, yellow, green, blue, dim, bold, draining, checkPause, windowWait, stopping }) {
 	let lockHeld = false;
 	const toldClash = new Set(), clashCache = new Map(), clashes = new Map(); // clashes: id -> {with, why, title, withTitle} from the latest fill
@@ -236,7 +239,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
 		return false;
 	}
-	async function allowed(role, id) {
+	async function allowed(role, id, scope = null) {
 		if (role === "evaluator" && (await settlePublished(id))) return false;
 		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
 		const over = budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id]);
@@ -257,13 +260,15 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 			counters.clearIssue(id);
 			say(`${clock()}  ${blue("↩")} ${bold(id)}  ${dim("its hold came off: its retry counters start again")}`);
 		}
-		return plan(role, id);
+		return plan(role, id, scope);
 	}
 	// The model a launch runs, known before the claim, so a launch onto a failing provider waits unclaimed (hold) and
-	// opens nothing. Returns the record's starting fields ({ model, tier, tierP }), or false while it's held.
-	async function plan(role, id) {
+	// opens nothing. Returns the record's starting fields ({ model, tier, tierP, scope? }), or false while it's held. A Run's
+	// model for the role, when it names one, is the model: no route.
+	async function plan(role, id, scope = null) {
 		let p = { model: models[role] }; // unrouted; null: omp's own default
-		if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no raise
+		if (scope?.models?.[role]) p = { model: scope.models[role] };
+		else if (pinned.includes(role)) p = { tier: routeFor[role], model: config.route.tiers[routeFor[role]] }; // no judgment, no raise
 		else if (router && routed.includes(role)) {
 			const shown = await showIssue(id);
 			if (draining() || checkPause()) return false; // a judgment for a launch that won't happen is spend for nothing
@@ -274,7 +279,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		}
 		const by = failingOn(p.model);
 		if (by) { hold({ id, model: p.model }, by); return false; }
-		return { ...p, preset: presets[role] }; // a route picks the model, never the preset
+		return { ...p, preset: presets[role], ...(scope && { scope: scope.id }) }; // a route picks the model, never the preset
 	}
 	// A running session omp reports retrying (omp/extensions/one-shot.js: its provider rate-limits it or is down) or stopped at its
 	// provider's usage limit (waiting for the reset) holds every launch that would run the same selector (null: omp's
@@ -334,15 +339,12 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		lockHeld = locked;
 		say(locked ? yellow(`${clock()}  ⏸ Held: screen locked. No new sessions until it's unlocked (holdWhenLocked).`) : green(`${clock()}  ▶ Screen unlocked: launching again`));
 	}
-	const fill = makeFill({
-		slots,
-		occupied,
+	// What every fill shares, the loop's and each Run's: what's held, the drain, the checks before a claim, the claim and the launch.
+	const shared = {
 		// a tied issue waits for its landing's check, not to build on the old plan; an epic root is never built (its issues are)
 		busy: () => [...ids(), ...[...holds.values()].flatMap((h) => [...h.ids]), ...landings.pending().flatMap((l) => l.tied ?? []), ...rootPlans(statusDir).map((r) => r.id)],
 		draining: () => draining() || checkPause() || windowWait() || lockHeld, // paused, waiting for a Tern window or a locked screen (holdWhenLocked) admits nothing either
 		stopping, // --stop --now: no new pick; a claim in flight still launches
-		gate: () => checks.gate(),
-		nextIssue: ({ exclude, only }) => next(...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])),
 		reserve,
 		unreserve,
 		clash,
@@ -352,12 +354,40 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 			if (!toldClash.has(key)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`waits for ${c.with}: ${c.why}`)}`);
 			toldClash.add(key);
 		},
-		allowed,
 		onSkip(id, e) {
 			if (toldSkip.get(id) !== e.message) say(red(`${clock()}  ✗ ${bold(id)}  admission failed, skipped for now: ${e.message}`));
 			toldSkip.set(id, e.message);
 		},
 		launch,
+	};
+	const fill = makeFill({
+		...shared,
+		slots,
+		occupied,
+		busy: () => [...shared.busy(), ...runIssues()], // a Run's issue is that Run's alone
+		gate: () => checks.gate(),
+		nextIssue: ({ exclude, only }) => next(...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])),
+		allowed,
 	});
-	return { fill, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld: () => lockHeld, queue: () => queue, clashes, held: () => [...holds.values()].flatMap((h) => [...h.ids]) };
+	// One fill per Run, made once (each is single-flight): one session at a time, counted apart from the loop's slots. A
+	// failing main admits only its repair issue, a Run's too: the Run waits, said once.
+	const scoped = new Map(), toldGate = new Set();
+	function fillScope(scope) {
+		if (!scoped.has(scope.id)) scoped.set(scope.id, makeFill({
+			...shared,
+			slots: () => 1,
+			occupied: () => [...running.values()].filter((r) => r.scope === scope.id).length,
+			gate: () => {
+				const g = checks.gate();
+				if (!g || g.only === scope.issue) return null;
+				if (!toldGate.has(scope.id)) say(`${clock()}  ${dim("⏸")} ${bold(scope.issue)}  ${dim(`its Run waits: main fails the check${g.only ? ` and only its repair issue ${g.only} is admitted` : ""}`)}`);
+				toldGate.add(scope.id);
+				return { block: true };
+			},
+			nextIssue: ({ exclude }) => next(...exclude.flatMap((id) => ["--exclude", id]), "--only", scope.issue),
+			allowed: (role, id) => allowed(role, id, scope),
+		}));
+		return scoped.get(scope.id)();
+	}
+	return { fill, fillScope, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld: () => lockHeld, queue: () => queue, clashes, held: () => [...holds.values()].flatMap((h) => [...h.ids]) };
 }
