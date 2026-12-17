@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, press, project, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -548,17 +548,25 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 	settle();
 	ctl("type", `"cd ${a.dir}"`);
 	ctl("key", "Enter");
-	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	// the terminal itself in the project, focused: the pane the command reads, and the one that must keep focus
+	await until("the focused terminal in the project", () => ctl("state").focused?.cwd === a.dir, 10_000);
 	// the command matches the directory to kv `tower`'s places, which the host writes once its watcher answers
 	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
 	const before = ctl("state");
+	const terminal = before.focused;
 	const panesIn = (s) => s.tabs.find((t) => t.active).panes;
+	const tree = () => under(".rhp-row").some((n) => n.text.includes("Reopen each window"));
 	ctl("plugins", "run", "plugin.roundhouse.project-beside");
-	await until("a Project pane with the project's tree", () => under(".rhp-row").some((n) => n.text.includes("Reopen each window")), 30_000, { why: pwhy });
+	// The split and the Project's first mount leave the terminal focused (the conversation stays there). Checked by pane,
+	// before the wait below can press a paused mount's Reload: that click focuses the Project pane, as anyone's would.
+	await until("the Project pane mounted, or paused for a Reload", () => tree() || pausedCard(), 30_000, { revive: false, why: pwhy });
+	expect(ctl("state").focused.id).toBe(terminal.id);
+	const reloads = revivals();
+	await until("a Project pane with the project's tree", tree, 30_000, { why: pwhy });
 	const after = ctl("state");
 	expect(after.tabs.length).toBe(before.tabs.length); // beside the terminal, not a tab of its own
 	expect(panesIn(after)).toBe(panesIn(before) + 1);
-	expect(after.focused.label.startsWith("Roundhouse")).toBe(false); // the terminal kept focus
+	if (revivals() === reloads) expect(after.focused.id).toBe(terminal.id); // the terminal kept focus through the mount
 	expect(under(".rhp-name")[0].text).toBe("kiteproj");
 	expect(under(".rhp-loop")[0].text).toContain("Stopped");
 	for (const [width, size] of Object.entries(WIDTHS)) {

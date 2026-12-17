@@ -130,19 +130,24 @@ const failures = () => {
 // its load overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before
 // each poll rather than time out on a card the next mount would replace. A fault that is really there trips it again and
 // the wait times out as before, naming each card it reloaded: serve logs an update's overrun, but not an event's.
+// Reload is a click in the paused entry's pane, so it focuses that pane, as a person's press would (roundhouse#xp8w): a
+// test asserting where focus is reads revivals() around its wait, or waits with `revive: false` (pausedCard() then says
+// when Tern paused the entry).
 let revived = 0; // Reloads pressed so far
 const paused = []; // what each Reload's card said, and when
+const pausedCard = () => ctl("tree", ".plugin-ui p").nodes.find((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text));
+const revivals = () => revived;
 const revive = () => {
-	const hit = ctl("tree", ".plugin-ui p").nodes.find((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text));
+	const hit = pausedCard();
 	if (hit) {
 		ctl("click", "button.btn.sm:not(.quiet)");
 		revived++;
 		paused.push(`${new Date().toISOString()} ${hit.text}`);
 	}
 };
-const until = async (what, ok, ms = 30_000, o = {}) => {
+const until = async (what, ok, ms = 30_000, { revive: reload = true, ...o } = {}) => {
 	try {
-		return await fixtureUntil(what, () => { revive(); return ok(); }, ms, { every: 50, ...o });
+		return await fixtureUntil(what, () => { if (reload) revive(); return ok(); }, ms, { every: 50, ...o });
 	} catch (e) {
 		if (e.message.startsWith("timed out")) e.message += `${failures()}${paused.length ? `\nReloads pressed on a paused entry:\n${paused.slice(-5).join("\n")}` : ""}`;
 		throw e;
@@ -292,5 +297,5 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	board, classed, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, press, project, repo, run, running, setNav, setProjects, shot, start, stop, test, until, within,
+	board, classed, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, setNav, setProjects, shot, start, stop, test, until, within,
 };
