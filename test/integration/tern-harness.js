@@ -129,35 +129,57 @@ const failures = () => {
 // runs its groups side by side) and draws a card with a Reload button in its place: "UI event exceeded 50ms", or, when
 // its load overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before
 // each poll rather than time out on a card the next mount would replace. A fault that is really there trips it again and
-// the wait times out as before.
+// the wait times out as before, naming each card it reloaded: serve logs an update's overrun, but not an event's.
 let revived = 0; // Reloads pressed so far
+const paused = []; // what each Reload's card said, and when
 const revive = () => {
-	if (ctl("tree", ".plugin-ui p").nodes.some((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text))) {
+	const hit = ctl("tree", ".plugin-ui p").nodes.find((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text));
+	if (hit) {
 		ctl("click", "button.btn.sm:not(.quiet)");
 		revived++;
+		paused.push(`${new Date().toISOString()} ${hit.text}`);
 	}
 };
 const until = async (what, ok, ms = 30_000, o = {}) => {
 	try {
 		return await fixtureUntil(what, () => { revive(); return ok(); }, ms, { every: 50, ...o });
 	} catch (e) {
-		if (e.message.startsWith("timed out")) e.message += failures();
+		if (e.message.startsWith("timed out")) e.message += `${failures()}${paused.length ? `\nReloads pressed on a paused entry:\n${paused.slice(-5).join("\n")}` : ""}`;
 		throw e;
 	}
 };
-// A click (act: a selector, or a function that clicks), then until(what, ok). An event that overran is lost with the
-// pause, and Reload mounts the entry again as it was before it: so after each Reload the wait clicks again, as a person
-// would, once the click finds its target in the new mount.
-const clickUntil = async (act, what, ok, ms, o) => {
-	const click = typeof act === "function" ? act : () => ctl("click", act);
-	click();
-	let seen = revived, owed = false;
-	return until(what, () => {
-		if (revived !== seen) [seen, owed] = [revived, true];
-		if (ok()) return true;
-		if (owed) try { click(); owed = false; } catch {} // not drawn again yet: the next poll tries
-		return false;
-	}, ms, o);
+// A press on n, a node of `tern ctl tree` (at its centre). With no n (the entry hasn't drawn it, or sits paused on its
+// Reload card) it throws Missing, naming what it pressed for, rather than click nowhere.
+class Missing extends Error {}
+const press = (n, what = "its target") => {
+	if (!n?.rect) throw new Missing(`no ${what} to press`);
+	ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
+};
+// Acts (act: a selector to click, or a function that acts, maybe async: a few presses, keys and waits), then
+// until(what, ok). An act whose target isn't there (Missing) acts again at the next poll, once the entry draws it. A
+// paused entry loses the event that overran, and Reload mounts it again as it was before it: so after a Reload, unless
+// ok already holds, the act runs again from its start, as a person would redo it. Anything else an act throws fails
+// the wait at once.
+const clickUntil = async (act, what, ok, ms, o = {}) => {
+	const run = typeof act === "function" ? act : () => {
+		if (!ctl("tree", act).nodes.some((n) => n.rect[2] > 0 && n.rect[3] > 0)) throw new Missing(`no ${act} to press`);
+		ctl("click", act);
+	};
+	let seen = revived, owed = true, acted = false, missing = "";
+	return until(what, async () => {
+		if (revived !== seen) [seen, owed] = [revived, !(acted && (await ok()))];
+		if (owed) {
+			try {
+				await run();
+			} catch (e) {
+				if (!(e instanceof Missing)) throw e;
+				missing = e.message;
+				return false;
+			}
+			[owed, acted, missing] = [false, true, ""];
+		}
+		return ok();
+	}, ms, { ...o, why: () => `${missing ? `; the last try found ${missing}` : ""}${o.why?.() ?? ""}` });
 };
 // A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
 // whose block then opens beside it at half the width: so a failure closes the focused block (the failing test's, while
@@ -270,5 +292,5 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	board, classed, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, repo, run, running, setNav, setProjects, shot, start, stop, test, until, within,
+	board, classed, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, press, project, repo, run, running, setNav, setProjects, shot, start, stop, test, until, within,
 };

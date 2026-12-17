@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, project, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, plugin, press, project, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -23,7 +23,6 @@ const DASH_MID = { ordinary: DASH.ordinary, mid: ["900", "800"], narrow: DASH.na
 const inside = (r, box) => r[0] >= box[0] - 0.5 && r[1] >= box[1] - 0.5 && r[0] + r[2] <= box[0] + box[2] + 0.5 && r[1] + r[3] <= box[1] + box[3] + 0.5;
 // A failure (or a test's end) closes the focused block only when it is a Roundhouse one: never a terminal's pane.
 const closeBlock = () => { try { if (ctl("state").focused.label.startsWith("Roundhouse")) ctl("close"); } catch {} };
-const press = (n) => ctl("click", String(n.rect[0] + n.rect[2] / 2), String(n.rect[1] + n.rect[3] / 2));
 const why = () => `; the dashboard: ${JSON.stringify(mount())?.slice(0, 3000)}`;
 const text = (sel, i = 0) => nodes(sel)[i]?.text ?? "";
 // where the dashboard is: the rail's current entry, or the narrow jump menu's label
@@ -432,8 +431,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		settle();
 		whole(".rhd-confirm .rhd-button", "Stop all");
 		shot(`routes-${width}-stop-all`);
-		ctl("click", "[data-ui='dashboard'] .rhd-confirm .rhd-button");
-		await until("Cancel closed it", () => nodes(".rhd-confirm").length === 0, 10_000);
+		await clickUntil("[data-ui='dashboard'] .rhd-confirm .rhd-button", "Cancel closed it", () => nodes(".rhd-confirm").length === 0, 10_000);
 		expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // nothing stopped
 		command("settings");
 		await until(`Settings at the ${width} width`, () => where().startsWith("Settings"), 10_000, { why });
@@ -450,24 +448,20 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		command("loops");
 		await until("the Overview", () => where().startsWith("Overview"), 10_000, { why });
 		// the keys help: the dock's ?, then the key; Escape closes it, the block stays
-		ctl("click", "[data-ui='dashboard'] .rhd-dock [aria-label='Keys']");
-		await until(`the keys help at the ${width} width`, () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
+		await clickUntil("[data-ui='dashboard'] .rhd-dock [aria-label='Keys']", `the keys help at the ${width} width`, () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
 		settle();
 		whole(".rhd-help :is(.rhd-help-row, .rhd-button)", "help");
 		shot(`routes-${width}-help`);
-		ctl("key", "Escape");
-		await until("Escape closed the help", () => nodes(".rhd-help").length === 0 && mount(), 10_000, { why });
-		ctl("key", "?");
-		await until("the ? key drew the help", () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
-		ctl("key", "Escape");
-		await until("closed again", () => nodes(".rhd-help").length === 0, 10_000);
+		await clickUntil(() => ctl("key", "Escape"), "Escape closed the help", () => nodes(".rhd-help").length === 0 && mount(), 10_000, { why });
+		await clickUntil(() => ctl("key", "?"), "the ? key drew the help", () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
+		await clickUntil(() => ctl("key", "Escape"), "closed again", () => nodes(".rhd-help").length === 0, 10_000);
 		closeBlock();
 		await closed();
 		// the sidebar's press on the running session: the block on its Sessions tab with it selected
 		ctl("plugins", "run", "plugin.roundhouse.toggle");
 		await until("the sidebar", () => ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.some((n) => n.text.includes("Route the entry points")), 20_000);
-		press(ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.find((n) => n.text.includes("Route the entry points")));
-		await until(`the session selected in the block at the ${width} width`, () => mount() && (width === "ordinary" ? nodes(".rhx-card[aria-selected='true']").some((n) => n.text.includes("Route the entry points"))
+		await clickUntil(() => press(ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.find((n) => n.text.includes("Route the entry points")), "the sidebar's row"),
+			`the session selected in the block at the ${width} width`, () => mount() && (width === "ordinary" ? nodes(".rhx-card[aria-selected='true']").some((n) => n.text.includes("Route the entry points"))
 			: nodes(".rhi-back").length === 1 && text(".rhi-sheet").includes("Route the entry points")), 30_000, { why: () => `; the tab: ${text(".rhd-tab[aria-selected='true']")}${why()}` });
 		settle();
 		shot(`routes-${width}-session`);
@@ -484,27 +478,22 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 	command("open-project");
 	await until("Go to project opened its page", () => mount() && text(".rhd-page-name") === "routealpha", 20_000, { why });
 	// a draft typed in Needs you, back when the pane closes and the block opens again; then the help in the dark theme
-	ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
-	await until("Needs you", () => nodes(".rhn-row").some((n) => n.text.includes("Pick a route")), 20_000, { why });
-	press(nodes(".rhn-row").find((n) => n.text.includes("Pick a route")));
-	await until("rq's reply field", () => nodes(".rhn-item textarea").length === 1, 10_000, { why });
-	ctl("click", "[data-ui='dashboard'] .rhn-item textarea");
-	ctl("type", "Left-then-right");
+	await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(2)", "Needs you", () => nodes(".rhn-row").some((n) => n.text.includes("Pick a route")), 20_000, { why });
+	await clickUntil(() => press(nodes(".rhn-row").find((n) => n.text.includes("Pick a route")), "rq's row"), "rq's reply field", () => nodes(".rhn-item textarea").length === 1, 10_000, { why });
+	const draft = () => nodes(".rhn-item textarea")[0]?.value ?? nodes(".rhn-item textarea")[0]?.text ?? "";
+	await clickUntil(() => { press(nodes(".rhn-item textarea")[0], "rq's reply field"); ctl("type", "Left-then-right"); }, "the draft typed", () => draft().includes("Left-then-right"), 10_000, { why });
 	settle();
 	closeBlock();
 	await closed();
 	command("loops");
 	// Open overview shows the Overview; the draft is kept with its item on the project's Needs you page
 	await until("the Overview", () => where().startsWith("Overview") && nodes(".rhd-card-top").length === 1, 20_000, { why });
-	ctl("click", "[data-ui='dashboard'] .rhd-card-top");
-	await until("the project's page", () => nodes(".rhd-tab").length === 5, 10_000, { why });
-	ctl("click", "[data-ui='dashboard'] .rhd-tab:nth-child(2)");
-	await until("the draft back in its field", () => (nodes(".rhn-item textarea")[0]?.value ?? nodes(".rhn-item textarea")[0]?.text ?? "").includes("Left-then-right"), 30_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item textarea")[0])}${why()}` });
+	await clickUntil("[data-ui='dashboard'] .rhd-card-top", "the project's page", () => nodes(".rhd-tab").length === 5, 10_000, { why });
+	await clickUntil("[data-ui='dashboard'] .rhd-tab:nth-child(2)", "the draft back in its field", () => draft().includes("Left-then-right"), 30_000, { why: () => `; the field: ${JSON.stringify(nodes(".rhn-item textarea")[0])}${why()}` });
 	const dark = ctl("state").theme_dark;
 	command("loops");
 	await until("the Overview", () => where().startsWith("Overview"), 10_000, { why });
-	ctl("click", "[data-ui='dashboard'] .rhd-dock [aria-label='Keys']");
-	await until("the keys help", () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
+	await clickUntil("[data-ui='dashboard'] .rhd-dock [aria-label='Keys']", "the keys help", () => nodes(".rhd-help .rhd-help-row").length > 3, 10_000, { why });
 	if (dark) {
 		ctl("prefs", "preview", String(dark));
 		ctl("wait", "400");
@@ -733,17 +722,29 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
 	ctl("plugins", "run", "plugin.roundhouse.project-beside");
 	await until("the browser's tree", () => under(".rhp-row").some((n) => n.text.includes("Preserve split positions")), 30_000, { why: pwhy });
-	// the View dialog: open it, act in it (a tile, a segmented choice, a select stepped by keys), Apply or Cancel
+	// the View dialog: open it, choose in it (a tile, a segmented choice, a select stepped by keys), Apply. A Reload has the
+	// whole of it redone (clickUntil), and a key's step redone on the dialog's draft would step twice: so a redo cancels the
+	// open dialog and starts again from the view applied.
 	const dialog = () => under(".rhp-dialog");
-	const openView = async () => clickUntil(() => press(under(".rhp-view-b")[0]), "the View dialog", () => dialog().length === 1, 10_000, { why: pwhy });
-	const tile = (layout) => press(under(`.rhp-tile[data-layout='${layout}']`)[0]);
-	const step = (label, key) => { press(under(`.rhp-select[aria-label='${label}']`)[0]); settle(); ctl("key", key); ctl("key", "Enter"); settle(); };
-	const apply = async (what, ok) => clickUntil(() => press(under(".rhp-actions .rhd-button")[1]), what, () => dialog().length === 0 && ok(), 10_000, { why: pwhy });
+	const openView = async () => clickUntil(() => press(under(".rhp-view-b")[0], "the View button"), "the View dialog", () => dialog().length === 1, 10_000, { why: pwhy });
+	const tile = (layout) => press(under(`.rhp-tile[data-layout='${layout}']`)[0], `the ${layout} tile`);
+	const seg = (label) => press(under(".rhp-seg-b").find((n) => n.text === label), label);
+	const step = (label, key) => { press(under(`.rhp-select[aria-label='${label}']`)[0], `the ${label} select`); settle(); ctl("key", key); ctl("key", "Enter"); settle(); };
+	const apply = async (what, choose, ok) => {
+		let redo = false;
+		return clickUntil(async () => {
+			if (redo && dialog().length) await clickUntil(() => press(under(".rhp-actions .rhd-button")[0], "the View dialog's Cancel"), "the View dialog cancelled", () => dialog().length === 0, 10_000, { why: pwhy });
+			redo = true;
+			if (!dialog().length) await openView();
+			choose();
+			settle();
+			press(under(".rhp-actions .rhd-button")[1], "the View dialog's Apply");
+		}, what, () => dialog().length === 0 && ok(), 10_000, { why: pwhy });
+	};
 	const closeSheet = async () => {
 		if (!under(".rhp-sheet").length) return;
-		press(under(".rhq-title")[0] ?? under(".rhp-sheet")[0]); // its title: no control of its own takes the Escape
-		ctl("key", "Escape");
-		await until("the sheet closed", () => under(".rhp-sheet").length === 0, 10_000, { why: pwhy });
+		// its title: no control of its own takes the Escape
+		await clickUntil(() => { press(under(".rhq-title")[0] ?? under(".rhp-sheet")[0], "the sheet"); ctl("key", "Escape"); }, "the sheet closed", () => under(".rhp-sheet").length === 0, 10_000, { why: pwhy });
 	};
 	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
 	// each theme previewed by its appearance's look: an earlier test's dark preview outlasts `prefs close`, and a preview
@@ -765,25 +766,15 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			// the dialog stays inside its pane, whatever the pane's width
 			for (const d of dialog()) if (!inside(d.rect, panes()[0].rect)) seen.push(`${name("view")}: the dialog at ${d.rect} leaves its pane ${panes()[0].rect}`);
 			shot(name("view"));
-			tile("list");
-			settle();
-			await apply(`List at the ${width} width`, () => under(".rhp-group").some((n) => n.text.includes("In progress")));
+			await apply(`List at the ${width} width`, () => tile("list"), () => under(".rhp-group").some((n) => n.text.includes("In progress")));
 			whole(name("list"));
 			shot(name("list"));
 			// the Tree with two-line titles and priority bars
-			await openView();
-			tile("tree");
-			press(under(".rhp-seg-b").find((n) => n.text === "Two lines"));
-			step("Priority", "Down");
-			await apply(`two lines at the ${width} width`, () => under(".rhp-bars").length > 0);
+			await apply(`two lines at the ${width} width`, () => { tile("tree"); seg("Two lines"); step("Priority", "Down"); }, () => under(".rhp-bars").length > 0);
 			whole(name("two-lines"));
 			shot(name("two-lines"));
-			await openView();
-			press(under(".rhp-seg-b").find((n) => n.text === "One line"));
-			step("Priority", "Up");
-			tile("board");
-			settle();
-			await apply(`the Board at the ${width} width`, () => under(".rhp-lane").length === 5 && under(".rhp-flag").length > 0);
+			await apply(`the Board at the ${width} width`, () => { seg("One line"); step("Priority", "Up"); tile("board"); },
+				() => under(".rhp-lane").length === 5 && under(".rhp-flag").length > 0);
 			whole(name("board"));
 			// wide, each card a live session holds says how long it has run (the harness's runs started 12 minutes ago)
 			const times = under(".rhp-card .rhp-info").filter((n) => /^\d+m$/.test(n.text ?? "")).length;
@@ -802,9 +793,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			if (width === "narrow" && (under(".rhp-lane").length || under(".rhp-tools").length || !under(".rhp-back").length)) seen.push(`${name("board-inspect")}: lanes or toolbar beside a narrow sheet, or no Back`);
 			shot(name("board-inspect"));
 			await closeSheet();
-			await openView();
-			tile("tree");
-			await apply(`the tree again at the ${width} width`, () => under(".rhp-section").length > 0);
+			await apply(`the tree again at the ${width} width`, () => tile("tree"), () => under(".rhp-section").length > 0);
 			await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("WEB-142"))), `an epic's sheet at the ${width} width`,
 				() => under(".rhp-sheet").length === 1, 10_000, { why: pwhy });
 			settle();
@@ -823,7 +812,8 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			settle();
 			whole(name("comments"));
 			shot(name("comments"));
-			press(under(".rhq-replying .rhq-link")[0]); // Cancel: the next width starts with no target
+			// Cancel: the next width starts with no target
+			await clickUntil(() => press(under(".rhq-replying .rhq-link")[0], "the reply's Cancel"), `the reply cancelled at the ${width} width`, () => under(".rhq-replying").length === 0, 10_000, { why: pwhy });
 			await clickUntil(() => press(tab("History")), `n601's history at the ${width} width`, () => under(".rhq-attempt").length === 6, 10_000, { why: pwhy });
 			settle();
 			if (!under(".rhq-sum").some((n) => n.text.includes("+ 1 unknown"))) seen.push(`${name("history")}: the unknown cost isn't said apart`);
@@ -838,13 +828,11 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	ctl("resize", ...SIZES.narrow);
 	settle();
 	await closeSheet();
-	press(under(".rhp-search")[0]);
-	ctl("type", '"nothing like this"');
-	await until("no match", () => under(".rhp-empty").some((n) => n.text.includes("No issues match")), 10_000, { why: pwhy });
+	await clickUntil(() => { press(under(".rhp-search")[0], "the search field"); ctl("type", '"nothing like this"'); }, "no match",
+		() => under(".rhp-empty").some((n) => n.text.includes("No issues match")), 10_000, { why: pwhy });
 	expect(under(".rhp-empty .rhd-button").length).toBe(1); // Clear search
 	shot("browser-no-match");
-	press(under(".rhp-empty .rhd-button")[0]);
-	await until("the search cleared", () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
+	await clickUntil(() => press(under(".rhp-empty .rhd-button")[0], "Clear search"), "the search cleared", () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
 	await until("no issues", () => under(".rhp-empty").some((n) => n.text.includes("No issues yet")), 60_000, { why: pwhy });
 	expect(under(".rhp-empty .rhd-button").length).toBe(0);
