@@ -20,8 +20,10 @@
 // of its own; the signals that end this process are passed on to that group. On Windows the slot is a byte-range lock
 // on lock.<k> held by a powershell process (fileLock), which is the guard too: it stops the command's whole process
 // tree, orphans included, and holds the slot until it is gone (windowsLock).
-// ponytail: a SIGKILL in the instant between spawning the command and telling the guard its pid leaves
-// that command running outside the lock; spawn the command from the guard if that ever matters.
+// The guard is spawned just after the command, with its pid as an argument: a pid written to the guard's stdin
+// may still sit in this process's buffer when a SIGKILL lands, and the guard would see only the close.
+// shortcut: a SIGKILL between the two spawns leaves the command running outside the lock; spawn the command
+// from the guard if that ever matters.
 //
 // Every check queues: it takes a ticket, wait-<arrival ms>-<pid>.json beside the slots, and asks for a slot only
 // while fewer live tickets are ahead of it than its slots have no live holder, so checks get them in the order
@@ -102,8 +104,8 @@ const usage = "usage: roundhouse verify [--fresh] [--main] [--pre] [--for <label
 const exitFor = (sig) => 128 + (constants.signals[sig] ?? 0);
 const STOPPED = Symbol("stopped"); // what an exit throws, so nothing after it runs (process.exit doesn't return)
 const KEEP = 200; // recorded results kept, newest by mtime
-// The guard: fd 3 is the slot's lock; its stdin closes when this process is gone, however it went.
-const GUARD = `read c || exit 0
+// The guard: $1 is the command's pid, fd 3 the slot's lock; its stdin closes when this process is gone, however it went.
+const GUARD = `c=$1
 read x
 kill -0 -"$c" 2>/dev/null || exit 0
 kill -TERM -"$c" 2>/dev/null; n=0
@@ -373,13 +375,12 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	// From here its end comes from the check's exit (or a signal once that has gone), never from this function returning.
 	const fail = (text, code) => { if (gone()) return; stderr(text); handle.end(code); };
 	// On Windows the lock's own holder is the guard (hold.guard: windowsLock); elsewhere a sh sharing its descriptor.
-	const guard = hold.guard ? null : spawn("sh", ["-c", GUARD], { stdio: ["pipe", "ignore", "ignore", hold.fd], detached: true });
+	child = spawn(sh, cmd.slice(1), { cwd, env, stdio: "inherit", detached: platform !== "win32" });
+	const guard = hold.guard ? null : spawn("sh", ["-c", GUARD, "guard", String(child.pid)], { stdio: ["pipe", "ignore", "ignore", hold.fd], detached: true });
 	guard?.on("error", (e) => fail(`roundhouse verify: can't run its guard: ${e.message}`, 1));
 	handle.cleanups.push(() => { try { guard?.kill("SIGKILL"); } catch {} }); // a normal exit: the command is done
-	child = spawn(sh, cmd.slice(1), { cwd, env, stdio: "inherit", detached: platform !== "win32" });
 	const started = clock.now();
-	if (guard) guard.stdin.write(`${child.pid}\n`);
-	else hold.guard(child.pid);
+	if (!guard) hold.guard(child.pid);
 	atomicWrite(holderFile, me(heldSince, { slot, guard: guard?.pid ?? hold.pid }));
 	// checks.timeout: a check still running after it is TERMed, KILLed 10 s on, as its group, and counts as exit 124.
 	let timedOut = false;
