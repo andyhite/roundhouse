@@ -8,7 +8,7 @@
 -- merge) running `roundhouse --run <id> … --revision --owner`; the issue's line beside it (in progress, the Run's state once);
 -- approval, merge and child-request waits apart, and what a Run with no worker waits on; an ended Run in History; the
 -- head's regular and manual marks. FIXTURES: `run-*` (run.fixtures.js, real towerView output on proj-rich's kite) and
--- `pub-win`, `pub-w142` (publication.fixtures.js). Every name starts with "run:".
+-- `pub-win`, `pub-win-frozen`, `pub-w142` (publication.fixtures.js). Every name starts with "run:".
 local fake, FIXTURES = ...
 local eq, same, yes, has = fake.eq, fake.same, fake.yes, fake.has
 local function case(name: string, run: (any) -> ())
@@ -24,13 +24,18 @@ local NAV = Q .. "/head/nav"
 local D = "p/runveil/run"
 local PD = "p/pubveil/publication"
 
--- The host with kite listed and `fixture` answered; `issue <id> --json` answered by pub-<id> when there is one; a Run
+-- The host with kite listed and `fixture` answered; `issue <id> --json` answered by pub-<id> when there is one (o.pub: the
+-- fixture win's read answers instead; o.hold, a table: each such read held there for the case to answer); a Run
 -- control answered as o.ctl says ("ok", a stderr line, or "hold").
 local function scene(w: any, fixture: string, o: any?): any
 	local opts = o or {}
 	w.respond(function(call)
 		if call.argv[3] == "issue" and call.argv[5] == "--json" then
-			local f = FIXTURES[`pub-{call.argv[4]}`]
+			if opts.hold then
+				table.insert(opts.hold, call)
+				return nil
+			end
+			local f = FIXTURES[if call.argv[4] == "win" and opts.pub then opts.pub else `pub-{call.argv[4]}`]
 			return if f then { stdout = f } else { status = 1, stderr = "no detail" }
 		elseif call.argv[3] == "--run" then
 			if opts.ctl == "hold" then
@@ -89,8 +94,8 @@ local function inspect(w: any, m: any, id: string)
 	w.flush()
 end
 
-local function project(w: any): any
-	local b = w.open(11, { "open", KITE }, nil, "project")
+local function project(w: any, saved: any?): any
+	local b = w.open(11, { "open", KITE }, saved, "project")
 	w.flush()
 	return b
 end
@@ -231,6 +236,81 @@ case("Run epic across a reload: the dialog and its choices come back, the editor
 	w.flush()
 	eq(b.mount.node(D), nil, "no dialog to send it again from")
 	eq(#starts(w), 1, "still one start")
+end)
+
+-- A plugin reload under the open editor: the host starts again from what the block kept and reads the detail again, so
+-- the remounted dialog may have no detail yet, or one whose plan froze meanwhile (a Run started elsewhere). Cancel and
+-- Save still return to the dialog with its choices, sending no start, and focus lands only on a control it draws.
+case("Run epic across a plugin reload: back to the dialog, focus on Edit only when the detail now draws one", function(w)
+	local o = scene(w, "run-offer")
+	local b = project(w)
+	inspect(w, b.mount, "win")
+	b.mount.click(NAV .. "/run")
+	w.flush()
+	b.mount.click(D .. "/workers/step/more")
+	b.mount.click(D .. "/models/gen/pick")
+	b.mount.pick(D .. "/models/gen/pick", "@slow")
+	w.flush()
+	local function reload(): any
+		b.mount.click(D .. "/publication/h/edit")
+		w.flush()
+		local saved = b.saved
+		w.close(11)
+		b = project(w, saved)
+		yes(b.mount.node(PD), "the editor is back after the reload")
+		eq(b.mount.node(D), nil, "the Run dialog behind it")
+		return b.mount
+	end
+	local function kept(m: any, what: string)
+		yes(m.node(D), `{what}: back to the Run dialog`)
+		eq(m.node(D .. "/workers/step/n").text, "2", `{what}: its workers kept`)
+		eq(textOf(m, D .. "/models/gen/pick"), "@slow", `{what}: its model kept`)
+		eq(#starts(w), 0, `{what}: nothing started`)
+	end
+	-- the detail not read yet: Cancel focuses the dialog itself
+	o.hold = {}
+	local m = reload()
+	m.click(PD .. "/actions/cancel")
+	w.flush()
+	kept(m, "Cancel before the detail")
+	eq(m.node(D .. "/publication"), nil, "no Publication before its detail")
+	eq(m.focused, D, "focus on the dialog, not an Edit it doesn't draw")
+	-- the detail arrives: Edit shows where it was, focus stays put; Escape closes as ever
+	local held = o.hold
+	o.hold = nil
+	for _, c in held do
+		w.reply(c, { stdout = FIXTURES[`pub-{c.argv[4]}`] or "" })
+	end
+	w.flush()
+	yes(m.node(D .. "/publication/h/edit"), "Edit once the detail is read")
+	eq(m.focused, D, "focus left on the dialog")
+	-- ordinary Cancel with no reload: focus back on Edit
+	m.click(D .. "/publication/h/edit")
+	w.flush()
+	m.click(PD .. "/actions/cancel")
+	w.flush()
+	kept(m, "an ordinary Cancel")
+	eq(m.focused, D .. "/publication/h/edit", "focus back on Edit")
+	-- the plan froze meanwhile: Save returns to the dialog, its frozen plan shown, no Edit, focus on the dialog
+	o.pub = "pub-win-frozen"
+	m = reload()
+	w.flush()
+	m.click(PD .. "/fields/publish/pick")
+	m.pick(PD .. "/fields/publish/pick", "merge")
+	m.click(PD .. "/actions/save")
+	w.flush()
+	w.flush()
+	eq(m.node(PD), nil, "saved: the editor closes")
+	kept(m, "Save on a frozen plan")
+	eq(m.node(D .. "/publication/h/source").text, "Fixed at start", "the frozen plan")
+	eq(m.node(D .. "/publication/h/edit"), nil, "no Edit on a frozen plan")
+	eq(m.focused, D, "focus on the dialog")
+	-- the keyboard still works from there: Escape closes it, focus back on Run epic…
+	yes(m.press("escape"), "Escape reaches the dialog")
+	w.flush()
+	eq(m.node(D), nil, "closed")
+	eq(m.focused, NAV .. "/run", "focus back where it opened")
+	eq(#starts(w), 0, "nothing started")
 end)
 
 case("Run issue: no worker stepper; a refusal keeps the dialog and says why", function(w)

@@ -8,6 +8,7 @@
 //   pub-k10:        k10, no parent and no choice: the project's defaults
 //   pub-k9:         k9, whose plan the loop already kept: fixed at start, no Edit
 //   pub-w142:       w142, an epic a Run works on: its plan frozen when the Run started (fixed at start, no Edit)
+//   pub-win-frozen: win once a Run started on it elsewhere: its plan frozen (fixed at start, no Edit)
 //   pub-long:       long under win, choosing publish merge: can't be planned, Edit opens its own choices
 //   pub-win-unfinished: win after a save turning auto-merge on stopped before its per-key writes: the saved decision applies
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -65,5 +66,7 @@ export async function fixtures() {
 		"pub-win-unfinished": await read("win", { win: { ...EPIC, "publication.save": JSON.stringify({ integration: "epic", publish: "merge-request", autoMerge: true, branch: "feature/WEB-142-account-recovery" }) } }),
 		"pub-w142": await read("w142", { plans: { w142: { integration: "epic", publish: "merge-request", autoMerge: false, base: "main", epic: "w142", root: true,
 			branch: "feature/WEB-142-account-recovery", at: "2026-12-12T08:00:00Z", from: { integration: "w142", publish: "w142", autoMerge: "w142" } } } }),
+		"pub-win-frozen": await read("win", { plans: { win: { integration: "epic", publish: "merge-request", autoMerge: false, base: "main", epic: "win", root: true,
+			branch: "feature/WEB-142-account-recovery", at: "2026-12-12T08:00:00Z", from: { integration: "win", publish: "win", autoMerge: "win" } } } }),
 	};
 }

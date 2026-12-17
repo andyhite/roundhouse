@@ -4,13 +4,13 @@
 -- for a parent, Auto-merge for a merge request, Epic branch for an epic; Save sends what differs from the issue's own
 -- choices (all shown while editor.unfinished says a save stopped partway): publication
 -- "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or "inherit", rechecked by tern/host/project.luau. The word
--- (issues.publication { seq, state, error }) closes it on done, else keeps the draft with the reason. open's done (ui,
--- saved) returns control to a caller (a Run dialog) without touching its draft; a reload keeps the open editor.
+-- (issues.publication { seq, state, error }) closes it on done, else keeps the draft with the reason. Opened without a
+-- back (a Run dialog's), closing it leaves focus to the caller; a reload keeps the open editor.
 local kit = tern.kit
 local json = require("json")
 
 local P = {}
-local open: any, saving: any, failed: string?, returned: any, at, focusOpen, seq = nil, nil, nil, nil, "", false, 0
+local open: any, saving: any, failed: string?, returned: string?, at, focusOpen, seq = nil, nil, nil, nil, "", false, 0
 local NAMES = { integration = "Integration", publish = "Publish", autoMerge = "Auto-merge" }
 local CHOICES = { integration = { "issue", "epic" }, publish = { "merge", "merge-request" }, autoMerge = { "off", "on" } }
 
@@ -70,9 +70,9 @@ function P.restore(t: any)
 	end
 end
 
--- spec: { dir, editor, back (focus returns there), done ((ui, saved): optional) }
+-- spec: { dir, editor, back (focus returns there: optional) }
 function P.open(_ui: PaneUI, spec: any)
-	open = { dir = spec.dir, editor = spec.editor, draft = {}, back = spec.back, done = spec.done }
+	open = { dir = spec.dir, editor = spec.editor, draft = {}, back = spec.back }
 	for _, k in { "integration", "publish", "autoMerge" } do
 		open.draft[k] = idOf(k, own(open)[k])
 	end
@@ -86,7 +86,7 @@ function P.settle(rev: number, st: any)
 		return
 	elseif type(st) == "table" and st.seq == saving.seq then
 		if st.state == "done" then
-			returned = open and { back = open.back, done = open.done, saved = true }
+			returned = open and open.back
 			open, saving = nil, nil
 		elseif st.state ~= "busy" then
 			saving, failed = nil, if type(st.error) == "string" then st.error else "Not saved"
@@ -96,27 +96,25 @@ function P.settle(rev: number, st: any)
 	end
 end
 
--- After a render: a new editor's fields take focus; a closed one returns focus and control.
+-- After a render: a new editor's fields take focus; a closed one returns focus to its back.
 function P.after(ui: PaneUI)
 	if focusOpen and open then
 		ui.focus(`{at}/fields`)
 	end
 	focusOpen = false
-	local r = returned
+	local back = returned
 	returned = nil
-	if r and r.back then
-		ui.focus(r.back)
-	end
-	if r and r.done then
-		r.done(ui, r.saved)
+	if back then
+		ui.focus(back)
 	end
 end
 
--- s: { dir, issue, pub (the detail's publication), render, edit ((ui, key): optional, else this editor) }
-function P.summary(parent: any, s: any)
+-- s: { dir, issue, pub (the detail's publication), render, edit ((ui, key): optional, else this editor) }. Returns its
+-- Edit's key, nil when it draws none.
+function P.summary(parent: any, s: any): string?
 	local p = s.pub
 	if type(p) ~= "table" then
-		return
+		return nil
 	end
 	local box = kit.el(parent, "publication", "section", { class = "rhq-pub", ["aria-label"] = "Publication" })
 	local h = kit.el(box, "h", "div", { class = "rhq-pub-h" })
@@ -124,8 +122,9 @@ function P.summary(parent: any, s: any)
 	if type(p.source) == "string" then
 		kit.el(h, "source", "span", { class = "rhq-quiet rhq-pub-source", text = p.source })
 	end
+	local edit: string? = nil
 	if type(p.editor) == "table" then
-		kit.button(h, "edit", { class = "rhq-link rhq-pub-edit", ["aria-haspopup"] = "dialog", title = `Edit {p.editor.title}'s publication`, on = {
+		edit = kit.button(h, "edit", { class = "rhq-link rhq-pub-edit", ["aria-haspopup"] = "dialog", title = `Edit {p.editor.title}'s publication`, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)
 				if s.edit then
 					s.edit(ui, ev.key)
@@ -134,7 +133,7 @@ function P.summary(parent: any, s: any)
 				end
 				s.render(ui)
 			end,
-		} }, nil, "Edit")
+		} }, nil, "Edit").key
 	end
 	if type(p.editor) == "table" and type(p.editor.unfinished) == "string" then
 		kit.el(box, "unfinished", "div", { class = "rhq-pub-problem", text = p.editor.unfinished })
@@ -144,6 +143,7 @@ function P.summary(parent: any, s: any)
 			kit.el(box, f[1], "div", { class = f[2], text = if f[1] == "error" then `Can't read the publication: {p.error}` else p[f[1]] })
 		end
 	end
+	return edit
 end
 
 -- c: { dir (project shown: an editor for another closes), rev, render, send }
@@ -162,7 +162,7 @@ function P.dialog(box: any, c: any)
 		keys = { escape = "cancel" }, on = {
 			shortcut = function(ui: PaneUI, _ev: PaneEvent)
 				if not busy then
-					returned, open, failed = { back = o.back, done = o.done, saved = false }, nil, nil
+					returned, open, failed = o.back, nil, nil
 					c.render(ui)
 				end
 			end,
@@ -205,7 +205,7 @@ function P.dialog(box: any, c: any)
 	local acts = kit.el(dlg, "actions", "div", { class = "rhp-actions" })
 	kit.button(acts, "cancel", { class = "rhd-button", disabled = busy, on = {
 		click = function(ui: PaneUI, _ev: PaneEvent)
-			returned, open, failed = { back = o.back, done = o.done, saved = false }, nil, nil
+			returned, open, failed = o.back, nil, nil
 			c.render(ui)
 		end,
 	} }, nil, "Cancel")

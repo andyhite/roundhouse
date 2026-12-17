@@ -6,8 +6,9 @@
 -- "<dir>\n<id>\n<seq>\n<JSON>" and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word
 -- (issues.runStart, runCtl) closes the dialog on done, else keeps it with the reason. The dialog and Stop's
 -- confirmation stay bound to the Run id, revision, owner and workers they opened on: replaced or changed, they act on
--- nothing. A reload keeps the open dialog (R.saved) unless its word is on its way; one behind an editor that no
--- longer hands back returns once it's gone.
+-- nothing. A reload keeps the open dialog (R.saved) unless its word is on its way. One behind the Publication editor
+-- comes back once the editor closes (Cancel, Save, or a reload's editor), focus on its Edit when the detail it has now
+-- draws one, else on the dialog: the detail may not be read yet, or the plan froze meanwhile.
 local kit = tern.kit
 local json = require("json")
 local Publication = require("publication")
@@ -167,7 +168,7 @@ end
 function R.dialog(box: any, c: any)
 	local d = dlg
 	if d and d.hidden and not Publication.isOpen() then
-		d.hidden, d.heal = false, true -- its editor went without handing back (a reload): back to the dialog, nothing sent
+		d.hidden, d.heal = false, true -- its editor closed: back to the dialog, nothing sent
 	end
 	if not d or d.hidden then
 		return
@@ -205,9 +206,8 @@ function R.dialog(box: any, c: any)
 			end,
 		} })
 	at = dl.key
-	if d.heal then
-		d.heal, refocus = nil, `{at}/publication/h/edit`
-	end
+	local heal, edit: string? = d.heal, nil
+	d.heal = nil
 	kit.el(dl, "title", "h2", { class = "rhp-dialog-title", text = name })
 	local go, label, why = nil, "", stale
 	if stale then
@@ -271,13 +271,9 @@ function R.dialog(box: any, c: any)
 			end)
 		end
 		local pub = pubs[d.id]
-		Publication.summary(dl, { dir = d.dir, issue = d.id, pub = pub, render = m.render, edit = function(ui: PaneUI, key: string)
+		edit = Publication.summary(dl, { dir = d.dir, issue = d.id, pub = pub, render = m.render, edit = function(ui: PaneUI, _key: string)
 			d.hidden = true
-			Publication.open(ui, { dir = d.dir, editor = pub.editor, done = function(u: PaneUI)
-				d.hidden = false
-				m.render(u)
-				u.focus(key)
-			end })
+			Publication.open(ui, { dir = d.dir, editor = pub.editor })
 		end })
 		if o and #o.external > 0 then
 			local t = {}
@@ -308,6 +304,9 @@ function R.dialog(box: any, c: any)
 			end
 		end,
 	} }, nil, label)
+	if heal then
+		refocus = edit or at
+	end
 end
 
 return R
