@@ -302,6 +302,8 @@ case("a reply passes on the hold it was typed against as --hold", function(w)
 	m.type(dlg .. "/field", "Keep it.")
 	m.click(dlg .. "/actions/go")
 	same(decisions(w), { "/r/kite: reply n601 --hold 0123456789abcdef -m Keep it." }, "the hold it was typed against, passed on")
+	w.reply(call(w, "reply"), { status = 0, stdout = "Posted your reply on n601; back to ready." })
+	w.flush()
 end)
 
 case("a timed-out question: its options with consequences, the recommendation, Something else; the answer goes by roundhouse reply", function(w)
