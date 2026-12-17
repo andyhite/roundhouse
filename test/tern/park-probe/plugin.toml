@@ -1,0 +1,11 @@
+# A probe-only package for test/integration/park-probe.js, never installed in a user's Tern: its window half carries out
+# the parked-pane primitives (cx.layout park, unpark, focus and the session reads) that Tern offers only to a window,
+# for a script driving an isolated daemon and window. It reads one request at a time from $PARK_PROBE_DIR/request.json
+# and answers in $PARK_PROBE_DIR/answer-<n>.json. Its host half writes the host's pane list to <data>/host-panes.json.
+schema = 1
+id = "park-probe"
+name = "Park probe"
+version = "0.0.0"
+description = "Roundhouse's probe of parked-pane lifecycle in a real Tern window."
+window = "window.luau"
+host = "host.luau"

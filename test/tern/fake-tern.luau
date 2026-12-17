@@ -18,7 +18,7 @@
 --   w.os is what tern.runtime.os reports (default "macos"); bun is found in every folder `w.paths` lists (tern.fs.exists of
 --   <folder>/bun, or <folder>\bun.exe) unless w.noBun.
 --   Window cx also has the agents' transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
---   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx:new_block (w.newBlocks), cx:prompt
+--   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx.layout:move_to_new_tab (w.moved), cx:new_block (w.newBlocks), cx:prompt
 --   (w.prompts, like w.picks), cx:copy (w.copies, w.copyFails as a block's) and session:surface of an open block
 --   (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
@@ -952,6 +952,7 @@ function M.world(sources: any)
 		blocks = {}, -- the open blocks by pane
 		tabOf = {} :: { [number]: number }, -- cx.session:tab_of: pane -> tab
 		focused = nil :: number?, -- cx.session:focused; cx.layout:focus sets it
+		moved = {} :: { any }, -- every cx.layout:move_to_new_tab, { pane, session }
 		sessionList = { { id = 1, name = "Default", current = true, tabs = {} } } :: { any }, -- cx.session:sessions; cx.sessions:switch moves current
 		files = {} :: { [string]: string }, -- tern.fs.read / write: path -> its text
 		fileReads = {} :: { string }, -- every tern.fs.read's path
@@ -1646,6 +1647,13 @@ function M.world(sources: any)
 		layout = strict({
 			focus = function(_self: any, pane: number)
 				w.focused = pane
+			end,
+			-- a new last tab holding pane, shown (as the default reveal does): w.moved records each, w.tabOf gives its tab
+			move_to_new_tab = function(_self: any, pane: number, session: number?, _reveal: any?): (number?, string?)
+				table.insert(w.moved, { pane = pane, session = session })
+				local tab = 900 + #w.moved
+				w.tabOf[pane], w.focused = tab, pane
+				return tab, nil
 			end,
 		}, "cx.layout"),
 		browser = strict({

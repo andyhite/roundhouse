@@ -252,13 +252,15 @@ function tern(fx, argv) {
 				for (const b of ls("tabs").sort((x, y) => x - y)) {
 					let w = existsSync(f(`where/${b}`)) ? readFileSync(f(`where/${b}`), "utf8") : "7";
 					if (w === "pane") w = "7";
-					if (w !== s || existsSync(f(`closed-${b}`))) continue;
+					if (w !== s || existsSync(f(`closed-${b}`)) || existsSync(f(`parked-${b}`))) continue;
 					const exited = existsSync(f(`exited-${b}`)) ? Number(readFileSync(f(`exited-${b}`), "utf8")) : null;
 					blocks.push({ id: Number(b), exited, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh" });
 				}
 				return { id: s, name: s === "7" ? "pane" : s, tabs: [{ blocks }] };
 			});
-			return result(0, JSON.stringify({ sessions, clients: [{ kind: "cli", conn: 1 }, ...(existsSync(f("no-window")) ? [] : [{ kind: "window", conn: 2 }])] }));
+			// parked-<block>: parked in Tern's deck, in no tab, listed under detached with no session (as tern inspect does)
+			const detached = ls("tabs").filter((b) => existsSync(f(`parked-${b}`)) && !existsSync(f(`closed-${b}`))).map((b) => ({ id: Number(b), exited: null, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh" }));
+			return result(0, JSON.stringify({ sessions, detached, clients: [{ kind: "cli", conn: 1 }, ...(existsSync(f("no-window")) ? [] : [{ kind: "window", conn: 2 }])] }));
 		}
 		case "new": {
 			if (existsSync(f("refuse-new"))) return result(1, "", "no window to open a tab in");

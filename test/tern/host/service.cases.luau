@@ -493,7 +493,7 @@ end)
 
 -- ---- links the window claims
 
-case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show tab and a double-click: it shows the session's tab, in the Tern session it lives in; a tab that's gone says so", function(w)
+case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show tab and a double-click: it shows the session's tab, in the Tern session it lives in; a parked tab is dealt into a new tab of its own session; a tab that's gone says so", function(w)
 	local b = zeta(w)
 	w.load("window")
 	w.tabOf = { [12] = 3 }
@@ -508,6 +508,9 @@ case("the window claims roundhouse://focus/<pane> the block opens for ↵, Show 
 	w.tabOf = {}
 	w.link({ url = link, pane = 5 }, w.cx)
 	same(toastTexts(w), { "error: That session's tab is gone" }, "a tab that's gone")
+	w.paneInfo[14] = { pane = 14, parked = true } -- z1's tab, parked in Tern's deck: in no tab
+	w.link({ url = "roundhouse://focus/14", pane = 5 }, w.cx)
+	same({ w.moved, w.focused, #toastTexts(w) }, { { { pane = 14 } }, 14, 1 }, "dealt into a new tab of its own session and shown, not into the shown tab")
 	eq(w.link({ url = "https://example.com", pane = 5 }, w.cx), nil, "any other link is left alone")
 end)
 

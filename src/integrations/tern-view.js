@@ -1,6 +1,7 @@
 // What the loop sees of Tern: one long-lived `tern events` child and an inspect after each event it names.
 
-// What the loop knows of Tern: its blocks (id → tern inspect's block, with its session's name), the names of its
+// What the loop knows of Tern: its blocks (id → tern inspect's block, with its session's name; a parked block, in no tab,
+// is one too, with no session: inspect lists it under `detached` without naming its deck's session), the names of its
 // sessions and its window clients. One `tern events` child keeps it current from its JSON lines (TERN_EVENTS: a block
 // spawned, exited or closed, a client connecting or leaving); inspect() (tern inspect's parsed JSON) is read once as
 // each child starts, and the lines that came meanwhile are applied over it. The stream is a hint, never the only
@@ -54,6 +55,8 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 				sessions.add(s.name);
 				for (const tab of s.tabs ?? []) for (const b of tab.blocks ?? []) blocks.set(String(b.id), { ...b, session: s.name });
 			}
+			// A parked block has no tab, yet it's alive: a worker the user parked must never read as gone.
+			for (const b of t.detached ?? []) blocks.set(String(b.id), { ...b, session: null });
 			for (const c of t.clients ?? []) if (c.kind === "window") windows.add(c.conn);
 			known = true;
 			for (const e of early.splice(0)) apply(e);

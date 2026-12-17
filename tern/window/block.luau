@@ -28,11 +28,14 @@ function M.toPane(pane: number, ev: any): boolean
 	end))
 end
 
--- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone.
+-- Shows pane's tab, switching to the Tern session it lives in first; false when its tab is gone. A parked pane (no
+-- tab: Tern's Park pane) is dealt into a new tab of its own session and shown there, so the shown session's
+-- arrangement (the user's Dojo) stays as it was; unpark would deal it into the shown tab instead.
 function M.focus(cx: WindowCx, pane: number): boolean
 	local tab = cx.session:tab_of(pane)
 	if not tab then
-		return false
+		local info = cx.session:pane(pane)
+		return info ~= nil and info.parked == true and cx.layout:move_to_new_tab(pane) ~= nil
 	end
 	for _, s in cx.session:sessions() do
 		if table.find(s.tabs, tab) then
@@ -46,8 +49,8 @@ function M.focus(cx: WindowCx, pane: number): boolean
 	return true
 end
 
--- One Roundhouse block per window: everything that shows it goes to the first one with a tab (a parked one can't be
--- shown), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which its init
+-- One Roundhouse block per window: everything that shows it goes to the first one M.focus can show (a parked one is
+-- dealt into a tab of its own), sends it ev and shows it, switching Tern session if needed; with none, it opens one with args, which its init
 -- acts on once its first answer is in. The block is `fullscreen` (plugin.toml), so Tern opens it in a tab of its own
 -- whatever `where` says. Loops don't depend on it: they run in the host whatever blocks are open.
 function M.toBlock(cx: WindowCx, ev: any?, args: { string }?)

@@ -794,6 +794,19 @@ describe("claiming", () => {
 		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.status": "building", "work.run": "t1" } });
 		expect(fx.count("kata.log", /\bunassign\b|\bmeta set g1 work\.status\b/)).toBe(0);
 	}, 30_000);
+	test("a launching record whose tab you parked is adopted, not blocked: a parked tab is in no tab list, yet alive", async () => {
+		const fx = await fixture();
+		setKata(fx, (s) => Object.assign(s.issues.g1, owned("t1")));
+		mkdirSync(fx.f("tabs"), { recursive: true });
+		writeFileSync(fx.f("tabs/101"), join(fx.repo, ".worktrees/g1"));
+		writeFileSync(fx.f("parked-101"), ""); // Tern's Park pane: inspect lists it under detached
+		mkdirSync(runsDir(fx), { recursive: true });
+		writeFileSync(join(runsDir(fx), "t1.json"), JSON.stringify(claimRecord(fx, { state: "launching", launch: { started: true }, tab: "101" })));
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 picked up", () => loop.out.includes("picked up from the last run"));
+		expect(readRecord(fx, "t1.json")).toMatchObject({ state: "running", tab: "101", notes: ["launch was interrupted: adopted its running tab"] });
+		expect(loop.out).not.toContain("is blocked");
+	}, 30_000);
 });
 
 

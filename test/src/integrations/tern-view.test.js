@@ -88,6 +88,18 @@ describe("makeTernView", () => {
 			expect([view.block("7"), view.hasSession("t")]).toEqual([{ id: 7, exited: null, session: "t" }, true]);
 		} finally { view.close(); }
 	});
+	test("a parked block (in no tab: inspect's detached) is known, never gone, until it closes", async () => {
+		const { kids, spawn } = fakeTern();
+		const view = makeTernView({ spawn, inspect: async () => ({ sessions: [{ name: "s", tabs: [] }], detached: [{ id: 4, exited: null, keep_open: true }] }), after: () => {} });
+		try {
+			await view.ready;
+			expect(view.block(4)).toEqual({ id: 4, exited: null, keep_open: true, session: null });
+			kids[0].say({ event: "pane_exited", pane: 4, status: 7 });
+			await seen(() => view.block(4).exited === 7);
+			kids[0].say({ event: "pane_closed", pane: 4 });
+			await seen(() => view.block(4) === undefined);
+		} finally { view.close(); }
+	});
 	test("an ended child is reported with its first stderr line, nothing is known, and it restarts after a doubling backoff capped at 60 s", async () => {
 		const { kids, spawn } = fakeTern(), timers = [], broke = [];
 		const view = makeTernView({ spawn, inspect: () => new Promise(() => {}), after: (fn, ms) => timers.push({ fn, ms }), broke: (w) => broke.push(w) });
