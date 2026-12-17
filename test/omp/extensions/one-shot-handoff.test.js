@@ -6,6 +6,7 @@ import { parseHandoff } from "../../../src/issues/handoff.ts";
 import { GUARDED } from "../../../src/publish/guarded.ts";
 import { git } from "../../support/git.js";
 import { exitOf, isolatedEnv } from "../../support/loop-fixture.js";
+import { identify } from "../../support/identity.js";
 
 // The handoff tool (omp/extensions/one-shot.ts) end to end: the real extension, a real git repo, a fake `kata` on PATH that
 // serves `show` from show.json, records every other call, and applies work.status writes to show.json as kata would.
@@ -48,9 +49,12 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	chmodSync(join(dir, "bin/kata"), 0o755);
 	await git(repo, "init", "-q", "-b", "feat");
 	writeFileSync(join(repo, "AGENTS.md"), "main\n");
-	writeFileSync(join(repo, ".roundhouse.json"), config);
+	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(repo, ".roundhouse/config.json"), config);
 	writeFileSync(join(repo, ".kata.toml"), 'version = 1\n\n[project]\nname = "alpha"\n');
-	await git(repo, "add", "AGENTS.md", ".roundhouse.json", ".kata.toml");
+	const stateHome = join(dir, "state");
+	const state = identify(repo, { XDG_STATE_HOME: stateHome }); // writes .roundhouse/.gitignore, so state.json is never staged
+	await git(repo, "add", "AGENTS.md", ".roundhouse/config.json", ".roundhouse/.gitignore", ".kata.toml");
 	await git(repo, "commit", "-q", "-m", "one");
 	const head = await git(repo, "rev-parse", "HEAD");
 	await git(repo, "branch", "main", head);
@@ -77,7 +81,7 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	const handlers = {};
 	oneShot({ zod: chain, on: (name, fn) => (handlers[name] ??= []).push(fn), exec, registerTool: (t) => tools.push(t) });
 	for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
-	Object.assign(process.env, saved);
+	Object.assign(process.env, saved, { XDG_STATE_HOME: stateHome }); // the extension finds the project state dir through it
 
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
 	const statusNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).issue.metadata["work.status"];
@@ -86,7 +90,7 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
 	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });
-	return { run, calls, statusNow, head, tip, repo, fire, failShow, store, bash, git: (...args) => git(repo, ...args) };
+	return { run, calls, statusNow, head, tip, repo, state, fire, failShow, store, bash, git: (...args) => git(repo, ...args) };
 }
 
 describe("the handoff tool", () => {
@@ -233,7 +237,7 @@ describe("the handoff tool", () => {
 	test("a generator whose branch changes a file the evaluator loads or trusts is refused, naming it; the issue is left as it was", async () => {
 		const cases = [
 			{ change: { "AGENTS.md": "mine\n" } },
-			{ change: { ".roundhouse.json": "{}\n" } },
+			{ change: { ".roundhouse/config.json": "{}\n" } },
 			{ change: { ".omp/extensions/x.js": "x" } },
 			{ loose: { ".omp/commands/y.md": "y" } },
 			{ ignored: { ".omp/extensions/z.js": "z" } },
@@ -272,13 +276,13 @@ describe("the handoff tool", () => {
 		await git(fx.repo, "add", "-N", "--", ...Object.keys(files));
 		const patch = await git(fx.repo, "diff", "--", ...Object.keys(files));
 		await git(fx.repo, "reset", "-q", "--", ...Object.keys(files));
-		await git(fx.repo, "checkout", "--", ...Object.keys(files).filter((f) => f === "AGENTS.md" || f === ".roundhouse.json"));
-		for (const f of Object.keys(files)) if (f !== "AGENTS.md" && f !== ".roundhouse.json") rmSync(join(fx.repo, f));
+		await git(fx.repo, "checkout", "--", ...Object.keys(files).filter((f) => f === "AGENTS.md" || f === ".roundhouse/config.json"));
+		for (const f of Object.keys(files)) if (f !== "AGENTS.md" && f !== ".roundhouse/config.json") rmSync(join(fx.repo, f));
 		const path = join(fx.repo, ".evidence/h1", name);
 		writeFileSync(path, `${patch}\n`);
 		return path;
 	};
-	const saved = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/proposals/h1.json"), "utf8")); } catch { return null; } };
+	const saved = (fx) => { try { return JSON.parse(readFileSync(join(fx.state, "proposals/h1.json"), "utf8")); } catch { return null; } };
 
 	test("a generator's handoff carries a proposed change to the guarded files, saved under .git/roundhouse for the issue; the branch changes none of them", async () => {
 		const fx = await fixture({ role: "generator", change: { "src/a.js": "a\n" } });
@@ -304,6 +308,16 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 		expect(saved(fx)).toBeNull();
 		expect(fx.statusNow()).toBe("building");
+	});
+
+	test("a proposal that changes the ignored identity .roundhouse/state.json is refused, though a worktree that only carries it hands off fine", async () => {
+		const fx = await fixture({ role: "generator" });
+		const id = readFileSync(join(fx.repo, ".roundhouse/state.json"), "utf8").trimEnd();
+		writeFileSync(join(fx.repo, ".evidence/h1/id.patch"), `diff --git a/.roundhouse/state.json b/.roundhouse/state.json\n--- a/.roundhouse/state.json\n+++ b/.roundhouse/state.json\n@@ -1 +1 @@\n-${id}\n\\ No newline at end of file\n+{}\n\\ No newline at end of file\n`);
+		await expect(fx.run({ commit: fx.tip, proposal: ".evidence/h1/id.patch" })).rejects.toThrow(/\.roundhouse\/state\.json, the checkout's identity/);
+		expect(saved(fx)).toBeNull();
+		await fx.run({ commit: fx.tip });
+		expect(fx.statusNow()).toBe("review");
 	});
 
 	// fqzn: every commit a generator hands off is a Conventional Commit with its issue in a Refs trailer
@@ -356,7 +370,7 @@ describe("the handoff tool", () => {
 describe("the bash guard's check", () => {
 	const check = "bun test/check.js --all";
 	test("main's committed check is refused as typed from the root or a subdirectory, whatever the branch's copy says; the branch's own command is not", async () => {
-		const fx = await fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": `${JSON.stringify({ check: "make ci" })}\n`, "src/deep/a.js": "a\n" } });
+		const fx = await fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse/config.json": `${JSON.stringify({ check: "make ci" })}\n`, "src/deep/a.js": "a\n" } });
 		for (const cwd of [fx.repo, join(fx.repo, "src/deep")]) {
 			expect((await fx.bash(check, cwd))?.block).toBe(true);
 			expect((await fx.bash(check, cwd)).reason).toContain(`the full check (\`${check}\`)`);
@@ -367,19 +381,19 @@ describe("the bash guard's check", () => {
 	// 4wkj: main's copy unreadable falls back to the last one read, then to HEAD's, then to no check
 	const unreadable = async (fx) => { await fx.git("branch", "-m", "main", "gone"); };
 	test("after one successful read, with git then failing, the check is still refused", async () => {
-		const fx = await fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse.json": "{}\n" } }); // HEAD's copy names no check: only the earlier read can refuse
+		const fx = await fixture({ role: "generator", config: `${JSON.stringify({ check })}\n`, change: { ".roundhouse/config.json": "{}\n" } }); // HEAD's copy names no check: only the earlier read can refuse
 		expect((await fx.bash(check))?.block).toBe(true);
 		await unreadable(fx);
 		expect((await fx.bash(check)).reason).toContain(`the full check (\`${check}\`)`);
 	});
 
 	test("with main's copy unreadable from the first call, the copy at HEAD is used", async () => {
-		const fx = await fixture({ role: "generator", config: "{torn", change: { ".roundhouse.json": `${JSON.stringify({ check })}\n` } });
+		const fx = await fixture({ role: "generator", config: "{torn", change: { ".roundhouse/config.json": `${JSON.stringify({ check })}\n` } });
 		expect((await fx.bash(check))?.block).toBe(true);
 	});
 
 	test("with both unreadable, the typed check runs and a generator's roundhouse merge is still refused", async () => {
-		const fx = await fixture({ role: "generator", config: "{torn", change: { ".roundhouse.json": "{torn" } });
+		const fx = await fixture({ role: "generator", config: "{torn", change: { ".roundhouse/config.json": "{torn" } });
 		expect(await fx.bash(check)).toBeUndefined();
 		expect((await fx.bash("roundhouse merge feat --verified abc"))?.block).toBe(true);
 	});

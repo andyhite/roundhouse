@@ -35,6 +35,7 @@ import type { CommandResult } from "../runtime/command.ts";
 import { isObject } from "../config/load.ts";
 import { homePath, pathWithin } from "../runtime/platform.ts";
 import { bindKata, main as init, NAME_TAKEN } from "./init.ts";
+import { LEGACY_CONFIG, checkoutOf, legacyStateDir, projectState } from "../runtime/project-state.ts";
 import type { InitSteps } from "./init.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
@@ -162,6 +163,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				else kata = `created kata project ${name}`;
 			} else if (shown?.code) warning = `kata projects show ${name} failed: ${shown.err || shown.out}`;
 		}
+		// A checkout still in the layout before .roundhouse/ can't be set up or started until roundhouse upgrade moves it.
+		const old = [LEGACY_CONFIG, ".git/roundhouse"].filter((f) => existsSync(join(path, f)));
+		if (old.length && !warning) warning = `${path} still has ${old.join(" and ")} from before .roundhouse/: stop its loop and sessions, then run roundhouse upgrade there (docs/files.md#upgrading).`;
 		return out({ path, name: basename(path), kata, warning });
 	}
 	if (sub === "relocate") {
@@ -180,16 +184,21 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		// can't act; a recovery one still holds its claim, worktree and lock), and its saved Runs (src/loop/scopes.ts), which
 		// outlive their owner (a paused Run, one handed to a stopped loop). A record or Run file it can't read counts too:
 		// repointing the entry past either would strand its recovery, or attach supervision to work that isn't the project's.
-		const busyAt = (dir: string) => {
-			const st = join(dir, ".git/roundhouse");
-			if (ownerAlive(lockOwner(join(st, "loop.lock")), pidAlive)) return true;
-			try {
-				const runs = loadRecords(join(st, "runs")), s = readScopes(st);
-				return runs.unreadable.length > 0 || runs.records.some((r) => r.state !== "blocked") || [s.scopes, s.starting, s.members, s.unreadable].some((l) => l.length > 0);
-			} catch { return true; }
+		// Both stores count: an old loop still holds its lock in <git dir>/roundhouse until roundhouse upgrade moves it.
+		const busyAt = async (dir: string) => {
+			const c = await checkoutOf(run, dir, env);
+			if (!c) return false;
+			const s = await projectState(c, { env, ignoreLegacy: true });
+			return [legacyStateDir(c.common), ...(s.ok ? [s.dir] : [])].some((st) => {
+				if (ownerAlive(lockOwner(join(st, "loop.lock")), pidAlive)) return true;
+				try {
+					const runs = loadRecords(join(st, "runs")), sc = readScopes(st);
+					return runs.unreadable.length > 0 || runs.records.some((r) => r.state !== "blocked") || [sc.scopes, sc.starting, sc.members, sc.unreadable].some((l) => l.length > 0);
+				} catch { return true; }
+			});
 		};
-		if (busyAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions, unreadable session records or saved Runs: stop its loop and finish them first.`);
-		if (!same && busyAt(path)) return refuse(`A loop is running at ${path}, or it has live or recovering sessions, unreadable session records or saved Runs: stop it and finish them first.`);
+		if (await busyAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions, unreadable session records or saved Runs: stop its loop and finish them first.`);
+		if (!same && await busyAt(path)) return refuse(`A loop is running at ${path}, or it has live or recovering sessions, unreadable session records or saved Runs: stop it and finish them first.`);
 		const nameOf = (dir: string) => { try { return tomlProjectName(readFileSync(join(dir, ".kata.toml"), "utf8")); } catch { return null; } };
 		const kata = nameOf(path);
 		if (!kata) return refuse(`${path} has no .kata.toml binding. Add the project from the Add project picker first, or bind it with kata init.`);
@@ -228,7 +237,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map<string, string>();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();
-		// The defaults init chose for a new .roundhouse.json (its budget, push off), which the block's Set up notes show.
+		// The defaults init chose for a new config.json (its budget, push off), which the block's Set up notes show.
 		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
 		return out({ ok: !code, wrote, notes, ...(code ? { warnings: [], next: [] } : steps), output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
 	}

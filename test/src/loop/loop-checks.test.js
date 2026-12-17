@@ -48,7 +48,7 @@ describe("main check", () => {
 	test("main is judged by the check committed at that SHA, not the checkout's current config", async () => {
 		const fx = await fixture({ check: "exit 1" });
 		const sha = await gitIn(fx, "rev-parse", "main");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" })); // uncommitted edit of the root config
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" })); // uncommitted edit of the root config
 		startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("fail");
@@ -57,9 +57,9 @@ describe("main check", () => {
 
 	test("a committed config with no valid check is unknown, never a pass", async () => {
 		const fx = await fixture();
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "" }));
 		const sha = await commit(fx, "invalid committed policy");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" })); // the checkout itself is valid
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" })); // the checkout itself is valid
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("unknown");
@@ -73,7 +73,7 @@ describe("main check", () => {
 		const line = (l) => appendFileSync(fx.f("order.log"), `${l}\n`);
 		const check = "a check that logs main-check";
 		fx.checks.set(check, () => { line("main-check"); return 0; });
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "check that logs");
 		let go;
 		const gate = new Promise((r) => { go = r; });
@@ -102,7 +102,7 @@ describe("main check", () => {
 		let go;
 		const gate = new Promise((r) => { go = r; });
 		fx.verify(["--fresh", "--for", "someone"], { effect: async () => { await gate; return 0; } });
-		await fx.settled("the holder", () => existsSync(join(fx.repo, ".git/roundhouse/verify/holder.0.json")));
+		await fx.settled("the holder", () => existsSync(join(fx.state, "verify/holder.0.json")));
 		const loop = startLoop(fx);
 		const state = await verdict(fx, sha);
 		expect(state.results[sha].status).toBe("unknown");
@@ -114,7 +114,7 @@ describe("main check", () => {
 
 	// A killed loop's verify, as its holder file names it: this test process's pid, alive, so only its command line says what it is.
 	const leftover = (fx) => {
-		const vdir = join(fx.repo, ".git/roundhouse/verify"), mc = join(fx.repo, ".worktrees/.main-check");
+		const vdir = join(fx.state, "verify"), mc = join(fx.repo, ".worktrees/.main-check");
 		mkdirSync(vdir, { recursive: true });
 		writeFileSync(join(vdir, "holder.0.json"), JSON.stringify({ pid: process.pid, for: "main check", cwd: mc, slot: 0, since: Date.now() }));
 		return { holder: join(vdir, "holder.0.json"), mc };
@@ -172,7 +172,7 @@ describe("main check", () => {
 		rmSync(fx.f("hold-claim"));
 		await waitFor(fx, "the agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(existsSync(wt)).toBe(true);
-		const counters = join(fx.repo, ".git/roundhouse/counters.json");
+		const counters = join(fx.state, "counters.json");
 		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
 		expect(loop.out).not.toContain("missing but already registered");
 		fx.release();
@@ -190,8 +190,8 @@ describe("main check", () => {
 	test("a deleted repair issue is replaced once, and admission narrows to the new one", async () => {
 		const fx = await fixture({ check: "exit 1" });
 		const sha = await gitIn(fx, "rev-parse", "main");
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "gone" } }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "gone" } }));
 		// kata create as kata answers it: a key it has seen returns that key's issue, deleted or not (the first repair
 		// issue, gone, was filed under main-fail-<sha>); a new key files a new issue.
 		const keys = new Map([[`main-fail-${sha}`, "gone"]]);
@@ -220,7 +220,7 @@ describe("main check", () => {
 		const sha = await gitIn(fx, "rev-parse", "main");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the repair issue", () => checksFile(fx)?.repair?.issue === "fix1");
-		const log = join(fx.repo, `.git/roundhouse/main-fail-${sha}.log`);
+		const log = join(fx.state, `main-fail-${sha}.log`);
 		const full = readFileSync(log, "utf8");
 		for (const n of [1, 250, 500]) expect(full).toContain(`line ${n} DB_URL=secret\n`);
 		const body = fx.lines("kata.log").join("\n").match(/\bcreate .* --body ([\s\S]*?) --idempotency-key /)[1];
@@ -300,8 +300,8 @@ describe("main check", () => {
 		const kata = join(fx.dir, "fake/kata.json"), s = JSON.parse(readFileSync(kata, "utf8"));
 		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "closed", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: {} };
 		writeFileSync(kata, JSON.stringify(s));
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check }, repair: { sha, issue: "fix0" } }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check }, repair: { sha, issue: "fix0" } }));
 		return { fx, sha, kata };
 	};
 
@@ -318,7 +318,7 @@ describe("main check", () => {
 	// 7tz6: a main check after a landing goes last, but while main is recorded failing its wait is idle slots, so it asks for the front.
 	test("with main recorded failing, the loop's main check waits ahead of a session check that arrived before it", async () => {
 		const { fx } = await closedRepair("exit 0");
-		const vdir = join(fx.repo, ".git/roundhouse/verify"), line = () => verifyState(vdir, { alive: fx.alive }).waiting;
+		const vdir = join(fx.state, "verify"), line = () => verifyState(vdir, { alive: fx.alive }).waiting;
 		let go;
 		const gate = new Promise((r) => { go = r; });
 		fx.verify(["--fresh", "--for", "holder"], { effect: async () => { await gate; return 0; } });
@@ -361,13 +361,13 @@ describe("main check", () => {
 		const log = (l) => appendFileSync(fx.f("checks.log"), `${l}\n`);
 		const xCheck = "log x, then run until stopped";
 		fx.checks.set(xCheck, () => { log("x"); }); // never ends on its own
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: xCheck }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: xCheck }));
 		const x = await commit(fx, "a check that never ends");
 		const loop = startLoop(fx);
 		await waitFor(fx, "the check at X", () => fx.lines("checks.log").includes("x"));
 		const yCheck = "log y";
 		fx.checks.set(yCheck, () => { log("y"); return 0; });
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: yCheck }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: yCheck }));
 		const y = await commit(fx, "move main");
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick
 		const state = await verdict(fx, y);
@@ -390,7 +390,7 @@ describe("main check", () => {
 		const log = fx.f("where.log");
 		const check = "log the folder it runs in";
 		fx.checks.set(check, ({ cwd }) => { appendFileSync(log, `${basename(cwd)}\n`); return 0; });
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that logs where it ran");
 		expect((await cli(fx, ["verify", "--main", "--for", "merge feat"])).code).toBe(0);
 		expect(fx.lines("where.log")).toEqual([basename(fx.repo)]);
@@ -405,7 +405,7 @@ describe("main check", () => {
 		const fx = await fixture();
 		const check = "test -e node_modules";
 		writeFileSync(join(fx.repo, ".gitignore"), "node_modules\n");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check }));
 		const sha = await commit(fx, "a check that needs ignored state");
 		const wt = join(fx.repo, ".worktrees/feat"); // a session's worktree, inside the folder the main check's clone leaves out
 		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
@@ -425,9 +425,9 @@ describe("main check", () => {
 		const ySha = fx.f("y.sha");
 		const check = "move main to y.sha, then exit 1";
 		fx.checks.set(check, ({ cwd }) => { fx.model.git(["update-ref", "refs/heads/main", readFileSync(ySha, "utf8")], cwd); return 1; });
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check }));
 		const x = await commit(fx, "a check that moves main, then fails");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" }));
 		const y = await commit(fx, "the next commit");
 		writeFileSync(ySha, y);
 		await gitIn(fx, "reset", "-q", "--hard", x);
@@ -452,8 +452,8 @@ describe("main check", () => {
 		// blocked keeps admission from launching it before the check ends
 		s.issues.fix0 = { short_id: "fix0", title: "Fix main", status: "open", labels: ["harness"], owner: null, priority: 0, created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }, ...fix0 };
 		writeFileSync(kata, JSON.stringify(s));
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [x]: { status: "fail", at: 1 } }, broken: { sha: x, at: 1, check: "exit 1" }, repair: { sha: x, issue: "fix0" } }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "checks.json"), JSON.stringify({ results: { [x]: { status: "fail", at: 1 } }, broken: { sha: x, at: 1, check: "exit 1" }, repair: { sha: x, issue: "fix0" } }));
 		const loop = startLoop(fx);
 		await verdict(fx, y);
 		return { fx, loop, y, fix0: () => JSON.parse(readFileSync(kata, "utf8")).issues.fix0 };
@@ -633,8 +633,8 @@ describe("published", () => {
 	const published = async (fx, children) => {
 		const sha = await gitIn(fx, "rev-parse", "main");
 		await gitIn(fx, "branch", "roundhouse/g1", sha); // all of it in main, as after a publish (or a fast-forward to main)
-		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
-		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
+		mkdirSync(join(fx.state, "published"), { recursive: true });
+		writeFileSync(join(fx.state, `published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
 		setKata(fx, (s) => Object.assign(s.issues.g1, { labels: [], metadata: { "work.status": "review", "work.branch": "roundhouse/g1" }, children }));
 		return sha;
 	};
@@ -682,8 +682,8 @@ describe("pull requests", () => {
 		const sha = await gitIn(fx, "rev-parse", "HEAD");
 		await gitIn(fx, "checkout", "-q", "main");
 		fx.r.remote("origin", "https://github.com/o/r.git");
-		mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
-		writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha }, ...(autoMerge === undefined ? {} : { autoMerge }), ...(epic ? { epic } : {}) }));
+		mkdirSync(join(fx.state, "published"), { recursive: true });
+		writeFileSync(join(fx.state, `published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/g1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: URL, head: sha }, ...(autoMerge === undefined ? {} : { autoMerge }), ...(epic ? { epic } : {}) }));
 		setKata(fx, (s) => {
 			Object.assign(s.issues.g1, { labels: [], metadata: { "intake.done": "done", "work.branch": "roundhouse/g1", "work.status": status } });
 			for (const id of children) s.issues[id] = { short_id: id, title: `Entry ${id}`, status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
@@ -692,7 +692,7 @@ describe("pull requests", () => {
 		fx.programs.set("gh", (args) => { appendFileSync(fx.f("gh.log"), `${args.join(" ")}\n`); return gh.down ? { code: 1, out: "", err: "HTTP 502", signal: null, timedOut: false } : { code: 0, out: JSON.stringify(gh.view), err: "", signal: null, timedOut: false }; });
 		return { sha, gh };
 	};
-	const record = (fx, sha) => JSON.parse(readFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), "utf8"));
+	const record = (fx, sha) => JSON.parse(readFileSync(join(fx.state, `published/${sha}.json`), "utf8"));
 	// GitHub merged it: a merge commit on the branch's head, which a fetch of origin's main brings
 	const merged = (fx, sha, gh) => {
 		const m = "f".repeat(40);
@@ -702,7 +702,7 @@ describe("pull requests", () => {
 		return m;
 	};
 	const writes = (fx) => fx.lines("kata.log").filter((l) => /^(label|close|comment|meta|claim|reopen|unassign|edit|create) /.test(l));
-	const countersOf = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")); } catch { return {}; } };
+	const countersOf = (fx) => { try { return JSON.parse(readFileSync(join(fx.state, "counters.json"), "utf8")); } catch { return {}; } };
 	const statusMoves = (fx) => fx.lines("kata.log").filter((l) => l.startsWith("meta set g1 work.status "));
 
 	test("a restarted loop follows a merging issue from kata and the records alone, and closes it once merged: main fast-forwarded, acceptance and issue closed with the pull request, worktree and branch removed", async () => {
@@ -900,7 +900,7 @@ describe("pull requests", () => {
 		expect(countersOf(fx).rounds?.g1).toBeUndefined();
 		// the cause rides into the attempt that takes it again: the issue reads Rebasing, the run record and its log line say conflict
 		expect(fx.issue().metadata).toMatchObject({ "work.status": "building", "work.status_before": "rejected", "work.status_reason": "conflict" });
-		expect(fx.records().map((f) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/runs", f), "utf8"))).map((r) => [r.id, r.cause])).toEqual([["g1", "conflict"]]);
+		expect(fx.records().map((f) => JSON.parse(readFileSync(join(fx.state, "runs", f), "utf8"))).map((r) => [r.id, r.cause])).toEqual([["g1", "conflict"]]);
 		expect(record(fx, sha)).toMatchObject({ push: "returned", outcome: "conflict" });
 		loop.stop();
 		fx.release();
@@ -1066,7 +1066,7 @@ describe("after a landing", () => {
 		expect(await exited(fx, again, "the restarted loop to exit")).toBe(0);
 		expect(asked(fx)).toHaveLength(1);
 		expect(fed(again, sha)).toEqual([]);
-		expect(Object.values(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/landings.json"), "utf8")).landings)).toEqual([expect.objectContaining({ id: "g1", sha, state: "checked", tied })]);
+		expect(Object.values(JSON.parse(readFileSync(join(fx.state, "landings.json"), "utf8")).landings)).toEqual([expect.objectContaining({ id: "g1", sha, state: "checked", tied })]);
 	}, 60_000);
 
 	test("an issue its commit names only in the Refs trailer, not the subject, has that commit given to the model", async () => {

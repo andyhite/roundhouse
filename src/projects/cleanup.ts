@@ -8,9 +8,10 @@
 // It is the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything.
 // main(deps) as src/projects/doctor.ts's: argv as after `roundhouse`, commands through run; returns the exit code (0 done, 1 a
 // refusal or a failed action, 2 usage).
-import { dirname } from "node:path";
+import { join } from "node:path";
+import { CONFIG, loadConfig } from "../config/load.ts";
+import { checkoutOf } from "../runtime/project-state.ts";
 import { runCommand } from "../runtime/command.ts";
-import { loadConfig } from "../config/load.ts";
 import { listLeftovers } from "./leftovers.ts";
 import { messageOf } from "./setup.ts";
 import type { CliDeps } from "./setup.ts";
@@ -30,12 +31,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const refuse = (why: string) => { stderr(`${why} Nothing changed.`); return 1; };
 
 	const git = (dir: string, ...a: string[]) => run(["git", ...a], { cwd: dir, env, timeout: 30_000 });
-	const top = await git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
-	if (top.code) return refuse(`not inside a git repository (${top.err || top.code}).`);
-	const root = dirname(top.out);
+	const checkout = await checkoutOf(run, cwd, env);
+	if (!checkout) return refuse("not inside a git repository.");
+	const { root } = checkout;
 	if ((await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main")).code) return refuse("there's no main branch.");
 	let config;
-	try { config = loadConfig(root, env); } catch (e) { return refuse(`${root}/.roundhouse.json: ${messageOf(e)}`); }
+	try { config = loadConfig(root, env); } catch (e) { return refuse(`${join(root, CONFIG)}: ${messageOf(e)}`); }
 	const which = (name: string) => Bun.which(name, { PATH: env.PATH ?? "" });
 	const found = await listLeftovers({ root, worktrees: config.worktrees, git, run, env, which });
 	if (!found.items) return refuse(found.unknown);

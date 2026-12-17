@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../runtime/files.ts";
 
-// <git common dir>/roundhouse/times.jsonl: one line per roundhouse verify that took a ticket or reused a signed pass
+// <project state dir>/times.jsonl: one line per roundhouse verify that took a ticket or reused a signed pass
 // (src/publish/verify.ts), { kind, at, wait, run, outcome }. kind: precheck, check (a full check a session asked for), main (the
 // loop's main check) or merge (roundhouse merge's). at: when it asked (ISO). wait: ms in line, null for a pass reused
 // before it queued. run: ms the check ran, null when none ran. outcome: pass, fail, timeout (checks.timeout ended it),
@@ -12,7 +12,7 @@ import { isRecord } from "../runtime/files.ts";
 // to about two thousand entries.
 export const TIMES_CAP = 1 << 18;
 
-export const timesFile = (common: string) => join(common, "roundhouse/times.jsonl");
+export const timesFile = (state: string) => join(state, "times.jsonl");
 
 // One line of times.jsonl, as readTimes keeps it: a field of another type reads as absent (at "", wait and run null).
 export interface TimesEntry { kind: string; at: string; wait: number | null; run: number | null; outcome: string }

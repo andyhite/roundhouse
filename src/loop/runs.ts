@@ -134,8 +134,8 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// claim, where a failure blocks the claim for you as any failed read of a claimed issue does.
 		const freeze = () => freezePlan(statusDir, id, config, showIssue, time.now(), (a) => run(["git", ...a]));
 		const held = async (why: string) => {
-			// The loop reads .roundhouse.json once, at its start: a reply alone retries with the defaults it already holds.
-			await escalate(id, `roundhouse: its publication can't be planned: ${why}. Nothing ran or was published. Change that choice on the issue (kata meta set), then reply and it runs again; a fix in the project's .roundhouse.json instead reaches this loop only once it restarts: commit it to main, stop and start the loop, then reply.`);
+			// The loop reads .roundhouse/config.json once, at its start: a reply alone retries with the defaults it already holds.
+			await escalate(id, `roundhouse: its publication can't be planned: ${why}. Nothing ran or was published. Change that choice on the issue (kata meta set), then reply and it runs again; a fix in the project's .roundhouse/config.json instead reaches this loop only once it restarts: commit it to main, stop and start the loop, then reply.`);
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  its publication can't be planned: needs you`);
 			return null;
 		};

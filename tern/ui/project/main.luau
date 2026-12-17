@@ -181,7 +181,7 @@ local function settings(): any
 				return `{if p then p.name else model.dir} · Project settings`
 			end,
 			scope = function(): string
-				return "This project's .roundhouse.json on main: each change is a commit there. An empty field falls back to what it shows."
+				return "This project's .roundhouse/config.json on main: each change is a commit there. An empty field falls back to what it shows."
 			end,
 			back = function(ui: PaneUI)
 				leaveSettings(ui)

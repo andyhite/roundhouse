@@ -178,7 +178,7 @@ end
 -- One `roundhouse tower --watch` (src/tower/tower.ts) per host, a tern.process.spawn child. It answers at once for the inputs it
 -- started with, then on each line pollNow writes to its stdin (the inputs as they are now: what Tern reports, the window's
 -- agents, an action, Start, and every BACKSTOP_MS the backstop for what no file shows, such as kata's labels, a dead pid or
--- kv projects another VM wrote) and whenever a listed repo's .git/roundhouse/ changes (a feed line, a claim, main's
+-- kv projects another VM wrote) and whenever a listed repo's project state dir (`roundhouse state-dir`) changes (a feed line, a claim, main's
 -- check). Each answer line is drawn as it comes (answer); no process starts for any of it. A watcher that exits, or
 -- can't start, has the kept snapshot drawn stale (failed: `tower --outage`) and starts again after a backoff; Retry (`r`
 -- on the error card) starts it at once. Unload stops it: a child outliving its VM would watch on for nobody.

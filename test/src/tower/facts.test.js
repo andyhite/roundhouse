@@ -24,7 +24,7 @@ test("a repo whose state can't be read names the file or the error; the others s
 	expect(v.title).toBe("Roundhouse · 0/2 busy");
 	expect(v.sections.map((s) => s.name)).toEqual(["ok", "torn", "broken"]);
 	const [o, t, b] = v.sections;
-	expect(cant(v)).toEqual([expect.stringMatching(/^torn · Unreadable state: .*\.git\/roundhouse\/runs\/bad\.json$/), expect.stringMatching(/^broken · .*not a directory.*\.git\/roundhouse\/runs/)]);
+	expect(cant(v)).toEqual([expect.stringMatching(/^torn · Unreadable state: .*\/projects\/[0-9a-f-]+\/runs\/bad\.json$/), expect.stringMatching(/^broken · .*not a directory.*\/projects\/[0-9a-f-]+\/runs/)]);
 	expect(JSON.stringify(o.card.main)).toContain("checking");
 });
 
@@ -37,7 +37,7 @@ test("a kept repo whose state tears names the torn file", async () => {
 	a.put("runs/bad.json", "{");
 	const v = await kept(a.dir);
 	expect(v.head.stale).toBe(true);
-	expect(cant(v)).toEqual([expect.stringMatching(/^alpha · Unreadable state: .*\.git\/roundhouse\/runs\/bad\.json$/)]);
+	expect(cant(v)).toEqual([expect.stringMatching(/^alpha · Unreadable state: .*\/projects\/[0-9a-f-]+\/runs\/bad\.json$/)]);
 });
 
 test("a stale or unreadable project adds nothing to the title, the summary or the loop totals", async () => {

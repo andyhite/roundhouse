@@ -34,13 +34,13 @@ export const verifyWait = (checks: { timeout: number }) => Math.max(1800, Math.c
 
 export const mergeWait = (checks: { timeout: number }) => verifyWait(checks) + checks.timeout;
 
-// Where the slots' lock files, holders and tickets live for a repo whose git common dir is common.
-export const verifyDir = (common: string, checks: { scope?: string }, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform) => checks.scope === "machine"
+// Where the slots' lock files, holders and tickets live for a repo whose project state dir is state (machine scope: the user's).
+export const verifyDir = (state: string, checks: { scope?: string }, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform) => checks.scope === "machine"
 	? pathsOf(platform).join(stateDir(env, platform), "verify")
-	: join(common, "roundhouse/verify");
+	: join(state, "verify");
 
 // The precheck's line (`roundhouse verify --pre`): its own slot, tickets and holder, always the repo's own.
-export const precheckDir = (common: string) => join(common, "roundhouse/verify/pre");
+export const precheckDir = (state: string) => join(state, "verify/pre");
 
 // A repo's name in the slots' records, for display only: its main checkout's folder (two clones can share it). A record
 // says whose it is by its common field, the repo's git common dir.

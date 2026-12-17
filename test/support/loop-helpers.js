@@ -24,7 +24,7 @@ export const until = async (fx, what, pred) => {
 	return s;
 };
 // feed.jsonl's entries: what a loop feeds the Tern block (and prints, for a headless loop, in place of stdout).
-export const feed = (fx) => { const f = join(fx.repo, ".git/roundhouse/feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
+export const feed = (fx) => { const f = join(fx.state, "feed.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
 // An issue that comes to wait on you while the loop runs (change: a setKata edit), after the waiting check's first list,
 // which only learns what already waits. Returns the rounds mark from just after it came.
 export const arrives = async (fx, change) => { await fx.rounds("waiting", 1, 0); setKata(fx, change); return fx.mark(); };

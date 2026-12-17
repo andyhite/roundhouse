@@ -10,6 +10,7 @@ import { runCommand } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { isObject } from "../config/load.ts";
 import { tellAnswer } from "../loop/inbox.ts";
+import { requireState } from "../runtime/project-state.ts";
 import { loadRecords } from "../loop/records.ts";
 import { readReported } from "../status/reported.ts";
 
@@ -36,8 +37,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	text ??= await stdin.text();
 	if (!/\S/.test(text)) { stderr(`${usage}\nThe answer is empty.`); return 2; }
 	const gone = "That session has ended; nothing was sent.";
-	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-	const rec = common.code ? null : loadRecords(join(common.out, "roundhouse/runs")).records.find((r) => r.runId === runId);
+	let dir: string;
+	try { dir = (await requireState(run, cwd, { env })).dir; } catch (e) { stderr(e instanceof Error ? e.message : String(e)); return 1; }
+	const rec = loadRecords(join(dir, "runs")).records.find((r) => r.runId === runId);
 	if (!rec) { stderr(gone); return 1; }
 	const who = `${rec.id}'s agent`, reported = readReported(rec.stateFile), asking = isObject(reported?.ask) ? reported.ask.id : undefined;
 	const refusal = reported?.state === "waiting_input" && asking === ask ? null

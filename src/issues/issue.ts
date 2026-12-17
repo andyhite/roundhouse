@@ -2,7 +2,7 @@
 // and the Project block's inspector (tern/ui/project/inspector.luau).
 //   issue <id> --json            read-only: `kata show <id>`, then `kata show` of its parent and of the issues it is blocked by or
 //     blocks, for their titles, `kata docbank attachments ls` for its files and the loop's own records (log.jsonl and the
-//     running sessions' records under the git common dir's roundhouse/) for its attempts. Prints { id, title, status
+//     running sessions' records under the project's state dir) for its attempts. Prints { id, title, status
 //     (work.status), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created,
 //     updated, closed ({ at, reason } once closed, else null), branch (work.branch or null), parent ({ id, title } or null),
 //     children (childOf's: [{ id, title, and the fields the Issues list draws a status from }]), criteria (the children
@@ -11,8 +11,8 @@
 //     order; [] where kata has no Docbank), body, comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
 //     author, at, body, reply ({ id, ref, kind, author, body (its first QUOTE characters) } when it answers another comment,
 //     in one line), history (attemptsOf: null when the loop's records can't be found), publication (publicationOf in
-//     src/publish/publication.ts, from main's .roundhouse.json, `kata list --status all` and the plans the loop kept under the
-//     git common dir: null outside a git repo; { error } when the config can't be read) }.
+//     src/publish/publication.ts, from main's .roundhouse/config.json, `kata list --status all` and the plans the loop kept under the
+//     project's state dir: null outside a git repo; { error } when the config can't be read) }.
 //   issue <id> comment -m <text> [--reply c:<handle>] posts the text as a kata comment, a reply to that comment of the issue
 //     when --reply names one: one no longer on the issue is refused, nothing posted. Only `kata comment` runs: a comment,
 //     reply or not, never changes the issue's status or releases a hold (`roundhouse reply` is that, apart).
@@ -38,7 +38,8 @@
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
 // may run in a session's pane, and a comment must never be signed with a loop role.
 import { readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
+import { checkoutOf, projectState, readStateDir } from "../runtime/project-state.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { modelShown } from "../config/models.ts";
@@ -137,11 +138,11 @@ export function attemptsOf(logged: LogRecord[], running: RunRecord[]) {
 interface IssueRecords { logged: LogRecord[]; running: RunRecord[] }
 
 // The issue's log.jsonl records, oldest first (only lines naming it are parsed; a torn one is skipped), and its sessions'
-// run records; null when there's no git common dir to read them from.
+// run records; null when there's no project state dir to read them from.
 async function recordsOf(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv, id: string): Promise<IssueRecords | null> {
-	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-	if (common.code) return null;
-	const dir = join(common.out.trim(), "roundhouse"), needle = JSON.stringify(id);
+	const dir = await readStateDir(run, cwd, { env });
+	if (!dir) return null;
+	const needle = JSON.stringify(id);
 	let text = "";
 	try { text = readFileSync(join(dir, "log.jsonl"), "utf8"); } catch (e) { if (errCode(e) !== "ENOENT") throw e; }
 	// every field of a LogRecord is optional, so an object naming this issue is one
@@ -151,17 +152,14 @@ async function recordsOf(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv, i
 }
 
 // What publication reads besides kata: { defaults (main's config), kept (readPlan's), branchTaken (name) }, { error } when
-// the config can't be read, or null outside a git repo. Main's config is the main checkout's (the common dir's parent; a
-// separate git dir: this checkout's top), as the loop reads it.
+// the config can't be read, or null outside a git repo. Main's config is the main checkout's, as the loop reads it.
 interface Planning { defaults: Config; kept: (id: string) => Plan | null; branchTaken: (name: string) => Promise<boolean> }
 async function planning(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv): Promise<Planning | { error: string } | null> {
-	const g = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { cwd, env });
-	if (g.code) return null;
-	const [common, top] = g.out.trim().split("\n");
-	const statusDir = join(common, "roundhouse");
-	const root = basename(common) === ".git" ? dirname(common) : top;
+	const checkout = await checkoutOf(run, cwd, env);
+	if (!checkout) return null;
+	const state = await projectState(checkout, { env }); // no state: no kept plans yet
 	try {
-		return { defaults: readConfig(root, env).config, kept: (id) => readPlan(statusDir, id),
+		return { defaults: readConfig(checkout.root, env).config, kept: (id) => (state.ok ? readPlan(state.dir, id) : null),
 			branchTaken: async (name) => (await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${name}`], { cwd, env })).code === 0 };
 	} catch (e) { return { error: messageOf(e).split("\n")[0] }; }
 }

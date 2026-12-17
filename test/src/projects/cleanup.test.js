@@ -16,7 +16,8 @@ async function world(closed = ["aaaa", "bbbb", "cccc", "dddd"]) {
 	const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 	delete env.ROUNDHOUSE_MANAGED;
 	await git(repo, "init", "-q", "-b", "main");
-	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	mkdirSync(join(repo, ".roundhouse"));
+	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 	writeFileSync(join(repo, ".kata.toml"), `[project]\nname = "proj"\n`);
 	writeFileSync(join(repo, "f.txt"), "one\n");
 	await git(repo, "add", "."); await git(repo, "commit", "-q", "-m", "one");

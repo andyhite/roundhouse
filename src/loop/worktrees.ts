@@ -1,7 +1,7 @@
 // The loop's worktrees (src/loop/loop.ts): how each session's worktree, the main check's folder and a task's (src/loop/tasks.ts)
 // are made and the shared paths linked into them. makeWorktrees(deps) is called once by the loop (and by roundhouse task
 // run), which passes the state and effects it uses:
-// config, root (the main checkout), common (its git dir), wtDir, tool (this checkout of roundhouse), run and must
+// config, root (the main checkout), common (its git dir), statusDir (the project state dir), wtDir, tool (this checkout of roundhouse), run and must
 // (src/loop/loop.ts's commands), syncMain() (src/loop/main-check.ts), warn(text) (a feed warning), and platform, env and symlink,
 // with which links are placed (src/integrations/links.ts: on Windows a junction, or a copy where the system refuses a symlink). It
 // returns worktree(id), add(wt, commit), linkShared(wt, fresh), pristine(wt, sha) and drift(wt, sha).
@@ -18,7 +18,7 @@ import type { Must, Run } from "./types.ts";
 // The config keys worktrees read: shared paths (globs allowed) and whether omp clones the checkout.
 export interface WorktreesConfig { shared: readonly string[]; clone: boolean }
 export interface WorktreesDeps {
-	config: WorktreesConfig; root: string; common: string; wtDir: string; tool: string;
+	config: WorktreesConfig; root: string; common: string; statusDir: string; wtDir: string; tool: string;
 	run: Run; must: Must; syncMain: () => Promise<unknown>; warn: (text: string) => void;
 	platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; symlink?: typeof symlinkSync;
 }
@@ -30,7 +30,7 @@ export interface Worktrees {
 	drift(wt: string, sha: string): Promise<string | null>;
 }
 
-export function makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }: WorktreesDeps): Worktrees {
+export function makeWorktrees({ config, root, common, statusDir, wtDir, tool, run, must, syncMain, warn, platform = process.platform, env = process.env, symlink = symlinkSync }: WorktreesDeps): Worktrees {
 	const put = (src: string, dest: string, kind: string) => place(src, dest, { platform, env, symlink, kind });
 	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
 	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
@@ -83,7 +83,7 @@ export function makeWorktrees({ config, root, common, wtDir, tool, run, must, sy
 		const wt = join(wtDir, id);
 		const fresh = !existsSync(wt);
 		if (fresh) {
-			const plan = readPlan(join(common, "roundhouse"), id);
+			const plan = readPlan(statusDir, id);
 			const base = isObject(plan) && plan.integration === "epic" && !plan.root && typeof plan.base === "string" ? plan.base : "main";
 			if (base === "main") await syncMain(); // publish "merge-request": new work starts from what the remote's main has
 			await add(wt, base);

@@ -2,7 +2,7 @@
 // running, by supervision() in src/projects/supervise.ts, which says why, and bookkeeping(), which says how. JSON: [{ dir (the main
 // checkout), slots, name, own, exit, since, restart, and what the plugin keeps from the last answer's keep: backoff,
 // quick, due, retrying }] (see supervision(); name: the project's name in the block, else none). Reads each repo's loop lock, stopped.json and
-// start-error.json; a failure it finds on stderr is saved as start-error.json, so `status --json` (and the
+// start-error.json from its state dir (src/runtime/project-state.ts; a project with none usable is "failed" with the step, e.g. roundhouse upgrade); a failure it finds on stderr is saved as start-error.json, so `status --json` (and the
 // block) show it like the loop's own. Prints { now (epoch ms), projects: [{ dir, act, delay?, error?, args?, keep, set?,
 // wake?, launch?, warn? }] }: keep, set, wake, launch and warn are bookkeeping()'s, what the plugin applies; args are what
 // follows bin/roundhouse for every start and restart: run --session <project name, else checkout folder name> --slots N.
@@ -17,6 +17,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 import { runCommand } from "../runtime/command.ts";
 import { atomicWrite, readJson } from "../runtime/files.ts";
+import { checkoutOf, projectState } from "../runtime/project-state.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { isObject } from "../config/load.ts";
@@ -94,7 +95,12 @@ export async function main({ argv, env = process.env, run = runCommand, now: clo
 			const error = `git rev-parse in ${p.dir} failed: ${why}`;
 			return !r.timedOut && now - (p.retrying ?? now) >= RETRY_MS ? { dir: p.dir, act: "failed", error } : { dir: p.dir, act: "retry", error };
 		}
-		const state = join(r.out, "roundhouse");
+		const checkout = await checkoutOf(run, p.dir, { ...env, LC_ALL: "C" });
+		if (!checkout) return { dir: p.dir, act: "retry", error: `git printed no common dir in ${p.dir}` };
+		// Read-only (no run: the tracked check is skipped): a loop that can't start for want of state is failed with the step, as any start error.
+		const s = await projectState(checkout, { env });
+		if (!s.ok) return { dir: p.dir, act: "failed", error: `${s.why}. ${s.next}` };
+		const state = s.dir;
 		const owner = lockOwner(join(state, "loop.lock"));
 		const d = supervision(p, { alive: ownerAlive(owner, alive), pid: typeof owner?.pid === "number" ? owner.pid : null, stopped: safe(join(state, "stopped.json")), startError: safe(join(state, "start-error.json")) });
 		if (d.save) { mkdirSync(state, { recursive: true, mode: 0o700 }); atomicWrite(join(state, "start-error.json"), JSON.stringify({ at: now, error: d.error })); }

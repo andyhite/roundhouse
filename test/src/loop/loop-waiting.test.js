@@ -114,7 +114,7 @@ describe("a session's tab", () => {
 		const fx = await fixture({ limits: { infra: 2 } });
 		writeFileSync(fx.f("linger-g1"), "");
 		const loop = startLoop(fx);
-		const counted = () => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")).infra;
+		const counted = () => JSON.parse(readFileSync(join(fx.state, "counters.json"), "utf8")).infra;
 		fx.event({ event: "pane_closed", pane: await tabOfRun(fx, loop, 1), by: 9 });
 		await waitFor(fx, "the first failure", () => fx.jsonl().length === 1);
 		expect(counted()).toBe(1);
@@ -137,8 +137,8 @@ describe("a session's tab", () => {
 
 	test("a restart clears the infra failures the last loop stopped at, saying it counts as acknowledging them", async () => {
 		const fx = await fixture({ limits: { infra: 2 } });
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		const file = join(fx.repo, ".git/roundhouse/counters.json");
+		mkdirSync(fx.state, { recursive: true });
+		const file = join(fx.state, "counters.json");
 		writeFileSync(file, JSON.stringify({ infra: 2, noProgress: {}, rounds: {}, counted: [], escalated: {} }));
 		writeFileSync(fx.f("linger-g1"), "");
 		const loop = startLoop(fx);
@@ -315,7 +315,7 @@ describe("waiting and reply from another terminal", () => {
 		expect(fx.issue().comments.at(-1)).toMatchObject({ author: "human", body: "carry on" });
 		expect(fx.issue().metadata).toMatchObject({ "work.attention": "ok" });
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000); // well inside the loop's 60 s tick: the reply woke it
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")).noProgress).toEqual({});
+		expect(JSON.parse(readFileSync(join(fx.state, "counters.json"), "utf8")).noProgress).toEqual({});
 		fx.release();
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -337,7 +337,7 @@ describe("waiting and reply from another terminal", () => {
 		const from = fx.clock.now();
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2);
 		expect(fx.clock.now() - from).toBeLessThanOrEqual(2000);
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8")).noProgress).toEqual({});
+		expect(JSON.parse(readFileSync(join(fx.state, "counters.json"), "utf8")).noProgress).toEqual({});
 		expect(kills).toEqual([]);
 		fx.release();
 		loop.stop();
@@ -348,8 +348,8 @@ describe("waiting and reply from another terminal", () => {
 	test("a reply made while no loop runs: the next loop clears the issue's counters before admitting it", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { delete s.issues.g1; s.issues.h1 = asked("h1", [c("generator", "which one?", 2)]); });
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator h1": 3 }, rounds: {}, counted: [] }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator h1": 3 }, rounds: {}, counted: [] }));
 		expect((await cli(fx, ["reply", "h1", "-m", "an answer"])).code).toBe(0);
 		const loop = startLoop(fx);
 		await waitFor(fx, "h1 launched", () => existsSync(fx.f("omp-h1.started")));
@@ -368,7 +368,7 @@ describe("waiting and reply from another terminal", () => {
 		const m1 = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.m1;
 		expect(m1().comments.filter((x) => x.author === "human")).toMatchObject([{ body: "Not now." }]);
 		expect([m1().labels, m1().status, m1().metadata["work.attention"]]).toEqual([["source"], "open", "ok"]);
-		expect(existsSync(join(fx.repo, ".git/roundhouse"))).toBe(false); // no request to clear counters: the mirror has none
+		expect(existsSync(join(fx.state, "replied"))).toBe(false); // no request to clear counters: the mirror has none
 		const loop = startLoop(fx);
 		await fx.rounds("admit", 2, fx.mark());
 		expect(fx.count("kata.log", /\bclaim m1\b/)).toBe(0);
@@ -386,7 +386,7 @@ describe("waiting and reply from another terminal", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
 		rmSync(fx.f("exit-g1")); // the next session waits for release
-		const counters = () => readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8");
+		const counters = () => readFileSync(join(fx.state, "counters.json"), "utf8");
 		const seen = (s) => ({ slots: s.slots, active: s.active, pending: s.pending, waitingOnYou: s.waitingOnYou });
 		await fx.rounds("admit", 2, fx.mark()); // the loop has seen g1 wait on you
 		const [before, countersBefore, tabs] = [seen(await status(fx)), counters(), fx.count("tern.log", /^tern new /)];
@@ -456,7 +456,7 @@ describe("asking you", () => {
 		return { waiting: JSON.parse((await cli(fx, ["waiting"])).out).length, status: (await status(fx)).waitingOnYou?.length ?? null, needs: v.shellNeeds.rows.length,
 			sidebar: v.sidebar.totals.needs, carly, line: v.status[0]?.segments[2].text ?? null };
 	};
-	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
+	const alerts = (fx) => readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert");
 	const untouched = (fx) => {
 		expect(fx.issue().metadata).not.toMatchObject({ "work.attention": "needs-human" });
 		expect(fx.issue().metadata["work.status"]).not.toBe("blocked");
@@ -587,7 +587,7 @@ describe("reply from outside a checkout and into an unwritable state dir", () =>
 		const away = scratchDir("rh-away-");
 		const r = await cli(fx, ["reply", "g1", "-m", "hi"], undefined, away);
 		expect(r.code).toBe(1);
-		expect(r.err).toContain("not a git repository");
+		expect(r.err).toContain("isn't in a git repo");
 		expect(r.err).toContain("Nothing posted");
 		expect(fx.count("kata.log", /^comment g1\b/)).toBe(0);
 		expect(fx.issue().metadata["work.attention"]).toBe("needs-human");
@@ -596,7 +596,7 @@ describe("reply from outside a checkout and into an unwritable state dir", () =>
 	test("with an unwritable replied/ it says the reply was posted, and the same command again posts nothing more", async () => {
 		const fx = await fixture();
 		waiting(fx);
-		const state = join(fx.repo, ".git/roundhouse");
+		const state = fx.state;
 		mkdirSync(state, { recursive: true });
 		chmodSync(state, 0o555);
 		let r = await cli(fx, ["reply", "g1", "-m", "hi"]);

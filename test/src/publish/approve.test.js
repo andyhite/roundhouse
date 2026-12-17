@@ -31,11 +31,11 @@ async function proposed() {
 	writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS.replace("two\n", "two\n- roundhouse approve <id>\n"));
 	const patch = `${await git("diff", "--", "AGENTS.md")}\n`;
 	await git("checkout", "--", "AGENTS.md");
-	const file = join(fx.repo, ".git/roundhouse/proposals/g1.json");
+	const file = join(fx.state, "proposals/g1.json");
 	mkdirSync(join(file, ".."), { recursive: true });
 	writeFileSync(file, JSON.stringify({ id: "g1", branch: "g1-work", commit: tip, by: "generator", at: "2026-01-02T00:00:00.000Z", files: ["AGENTS.md"], patch }));
 	const main = () => git("rev-parse", "main");
-	const records = () => (existsSync(join(fx.repo, ".git/roundhouse/approvals.jsonl")) ? readFileSync(join(fx.repo, ".git/roundhouse/approvals.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+	const records = () => (existsSync(join(fx.state, "approvals.jsonl")) ? readFileSync(join(fx.state, "approvals.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 	return { fx, git, file, patch, tip, main, records, before: await main() };
 }
 
@@ -223,20 +223,20 @@ describe("roundhouse approve", () => {
 		expect(s.err).toContain("g1's proposal changes a.txt, not a guarded path");
 	});
 
-	test("a patch touching only AGENTS.md, .roundhouse.json and .omp applies, and the commit and summary list those paths, not the proposal's files field", async () => {
+	test("a patch touching only AGENTS.md, .roundhouse/config.json and .omp applies, and the commit and summary list those paths, not the proposal's files field", async () => {
 		const p = await proposed();
 		await repatch(p, ({ fx }) => {
 			writeFileSync(join(fx.repo, "AGENTS.md"), AGENTS.replace("two\n", "2\n"));
-			writeFileSync(join(fx.repo, ".roundhouse.json"), "{}\n");
+			writeFileSync(join(fx.repo, ".roundhouse/config.json"), "{}\n");
 			mkdirSync(join(fx.repo, ".omp"), { recursive: true });
 			writeFileSync(join(fx.repo, ".omp/x.md"), "x\n");
 		});
 		const r = await cli(p.fx, ["approve", "g1", "--now"]);
 		expect(r.code).toBe(0);
 		const after = await p.main();
-		expect(r.out).toContain("(.omp/x.md, .roundhouse.json, AGENTS.md)");
-		expect(await p.git("log", "-1", "--format=%s", after)).toBe("chore: apply the approved change to .omp/x.md, .roundhouse.json, AGENTS.md");
-		expect(p.records()).toMatchObject([{ decision: "approved", files: [".omp/x.md", ".roundhouse.json", "AGENTS.md"] }]);
+		expect(r.out).toContain("(.omp/x.md, .roundhouse/config.json, AGENTS.md)");
+		expect(await p.git("log", "-1", "--format=%s", after)).toBe("chore: apply the approved change to .omp/x.md, .roundhouse/config.json, AGENTS.md");
+		expect(p.records()).toMatchObject([{ decision: "approved", files: [".omp/x.md", ".roundhouse/config.json", "AGENTS.md"] }]);
 	});
 
 	test("--patch applies or rejects only the patch it names: after the session proposed again it refuses, changing nothing and keeping the proposal; --show prints the stored patch and changes nothing", async () => {

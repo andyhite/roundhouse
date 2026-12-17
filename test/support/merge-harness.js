@@ -1,10 +1,10 @@
 // roundhouse merge in-process: src/publish/merge.ts's startMerge on fakes, for the tests of what merge decides
 // (test/src/publish/merge.test.js). A world is one repo with no git in it: git is answered from its model (commits with their
-// parents and .roundhouse.json, branches, worktrees, branch.main.remote), the publish lock is a map, roundhouse verify
+// parents and .roundhouse/config.json, branches, worktrees, branch.main.remote), the publish lock is a map, roundhouse verify
 // is a check the world's onCheck(c) ends (c.exit(code); by default it passes at once), and the push goes to a remote
 // the test made (w.remote: it takes the push, rejects it, or hangs until killed); gh is GitHub as w.github() models it
 // (publish "pr"). The lock's holder line,
-// published/<sha>.json and the remotes' tracking refs (status reads them) are real files in the world's .git. A
+// published/<sha>.json (in the world's project state dir, w.state) and the remotes' tracking refs (status reads them) are real files in the world's .git. A
 // merge's pid is a number no process has. No real time passes: until() and ended() let what is due settle, then move
 // the clock to its next timer, until what they wait for is true; with no timer left they fail at once.
 //
@@ -14,17 +14,19 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
+import { CONFIG } from "../../src/config/load.ts";
 import { startMerge } from "../../src/publish/merge.ts";
 import { main as pushMain } from "../../src/publish/push.ts";
 import { main as statusMain } from "../../src/status/status.ts";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
+import { identify } from "./identity.js";
 import { testPlatform } from "./verify-harness.js";
 
 const answer = (code = 0, out = "", err = "") => ({ code, out, err, signal: null, timedOut: false });
 const text = (config) => (config === null ? null : typeof config === "string" ? config : JSON.stringify(config));
 
-// One repo: main at a commit whose .roundhouse.json is config (an object, a string for a file that isn't JSON, null
+// One repo: main at a commit whose .roundhouse/config.json is config (an object, a string for a file that isn't JSON, null
 // for none), checked out at w.root; branch feat one commit ahead (w.sha), checked out at w.wt.path. platform: the OS its
 // merges are told they run on (testPlatform(): POSIX's, or Windows' for bothPlatforms' second run).
 export function mergeWorld({ config = { check: "scripts/check" }, platform = testPlatform() } = {}) {
@@ -32,9 +34,10 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	const root = join(base, "repo"), common = join(root, ".git");
 	mkdirSync(common, { recursive: true });
 	const env = { HOME: base, XDG_CONFIG_HOME: join(base, ".config"), XDG_STATE_HOME: join(base, ".state") };
+	const state = identify(root, env); // the project state dir: where merge keeps its records (the publish lock stays in .git)
 	const commits = new Map(), refs = new Map(); // sha -> { parents, config (its text), from (the sha a rebase replayed) }; branch -> sha
 	const w = {
-		clock, root, common, env, refs, locks: new Map(), remotes: new Map(), worktrees: [], checks: [], pushes: [],
+		clock, root, common, state, env, refs, locks: new Map(), remotes: new Map(), worktrees: [], checks: [], pushes: [],
 		added: [], // each command that made a worktree (omp worktree add, or git worktree add with clone false)
 		remote: null, // branch.main.remote, unset by default (git then pushes to origin)
 		refLocked: false, // git can't take main's ref lock: the fast-forward fails
@@ -126,11 +129,11 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		}
 		if (s === "symbolic-ref -q HEAD") return t.ref ? answer(0, t.ref) : answer(1);
 		if (a[0] === "status") return t.broken ? answer(128, "", "fatal: index file smaller than expected") : answer(0, a.includes("--untracked-files=no") ? t.dirty.split("\n").filter((l) => l && !l.startsWith("??")).join("\n") : t.dirty);
-		// diff --name-only <x> <y> -- <pathspec>…: the paths y's commits x lacks change (.roundhouse.json when its text
+		// diff --name-only <x> <y> -- <pathspec>…: the paths y's commits x lacks change (.roundhouse/config.json when its text
 		// differs), within a pathspec (:(icase) ignores case).
 		if (a[0] === "diff" && a[1] === "--name-only" && a[4] === "--") {
 			const x = resolve(a[2], t), y = resolve(a[3], t), paths = new Set();
-			if (commits.get(x).config !== commits.get(y).config) paths.add(".roundhouse.json");
+			if (commits.get(x).config !== commits.get(y).config) paths.add(CONFIG);
 			for (const seen = new Set(), todo = [y]; todo.length;) {
 				const c = todo.pop();
 				if (seen.has(c) || isAncestor(c, x)) continue;
@@ -141,9 +144,10 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			const within = (p, q) => { if (q.startsWith(":(icase)")) { p = p.toLowerCase(); q = q.slice(8).toLowerCase(); } return p === q || p.startsWith(`${q}/`); };
 			return answer(0, [...paths].filter((p) => a.slice(5).some((q) => within(p, q))).sort().join("\n"));
 		}
-		if (a[0] === "show" && a[1].endsWith(":.roundhouse.json")) {
-			const c = commits.get(resolve(a[1].slice(0, -":.roundhouse.json".length), t))?.config;
-			return c == null ? answer(128, "", `fatal: path '.roundhouse.json' does not exist in '${a[1]}'`) : answer(0, c);
+		if (a[0] === "ls-files") return answer(0); // identity untracked
+		if (a[0] === "show" && a[1].endsWith(`:${CONFIG}`)) {
+			const c = commits.get(resolve(a[1].slice(0, -`:${CONFIG}`.length), t))?.config;
+			return c == null ? answer(128, "", `fatal: path '${CONFIG}' does not exist in '${a[1]}'`) : answer(0, c);
 		}
 		if (a[0] === "merge" && a[1] === "--ff-only") {
 			const name = t.ref.slice("refs/heads/".length), from = refs.get(name);
@@ -316,12 +320,12 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		return { code, out };
 	};
 	w.json = async (...args) => JSON.parse((await w.cli(...args, "--json")).out);
-	w.pub = (sha) => JSON.parse(readFileSync(join(common, "roundhouse/published", `${sha}.json`), "utf8"));
-	w.integ = (sha) => JSON.parse(readFileSync(join(common, "roundhouse/integrated", `${sha}.json`), "utf8"));
+	w.pub = (sha) => JSON.parse(readFileSync(join(state, "published", `${sha}.json`), "utf8"));
+	w.integ = (sha) => JSON.parse(readFileSync(join(state, "integrated", `${sha}.json`), "utf8"));
 	// log.jsonl lines as the loop's finalize writes them for sessions whose work landed at these SHAs
 	w.landed = (shas) => {
-		mkdirSync(join(common, "roundhouse"), { recursive: true });
-		writeFileSync(join(common, "roundhouse/log.jsonl"), shas.map((sha, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "evaluator", status: "closed", exit: 0, end: `2026-01-0${i + 1}T00:00:00Z`, landed: true, handoff: { commit: sha } })).join("\n") + "\n");
+		mkdirSync(state, { recursive: true });
+		writeFileSync(join(state, "log.jsonl"), shas.map((sha, i) => JSON.stringify({ runId: `r${i}`, id: `i${i}`, role: "evaluator", status: "closed", exit: 0, end: `2026-01-0${i + 1}T00:00:00Z`, landed: true, handoff: { commit: sha } })).join("\n") + "\n");
 	};
 
 	w.commit("main", { config });

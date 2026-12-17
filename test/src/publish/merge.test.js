@@ -8,6 +8,7 @@ import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { fakeClock } from "../../support/loop-harness.js";
 import { git } from "../../support/git.js";
 import { concurrent as test, exitOf, fakeOmpBin, isolatedEnv, needs, onCleanup, scratchDir, until } from "../../support/loop-fixture.js";
+import { identify } from "../../support/identity.js";
 import { mergeWorld } from "../../support/merge-harness.js";
 import { bothPlatforms } from "../../support/verify-harness.js";
 
@@ -57,8 +58,8 @@ const managed = (w, author, issues, { record = { role: "evaluator", id: "x" }, s
 	const shown = (id) => (Array.isArray(issues) ? issues : issues?.issues ?? []).find((i) => i.short_id === id);
 	w.kata = (args) => (args.join(" ") === "list --limit 0 --json" ? (typeof issues === "function" ? issues() : answer(0, JSON.stringify(issues)))
 		: args[0] === "show" && shown(args[1]) ? answer(0, JSON.stringify({ issue: shown(args[1]), links: [] })) : answer(2, "", "unexpected"));
-	mkdirSync(join(w.common, "roundhouse/runs"), { recursive: true });
-	const file = join(w.common, "roundhouse/runs", `${RUN}.json`);
+	mkdirSync(join(w.state, "runs"), { recursive: true });
+	const file = join(w.state, "runs", `${RUN}.json`);
 	if (record === null) rmSync(file, { force: true });
 	else writeFileSync(file, typeof record === "string" ? record : JSON.stringify({ runId: RUN, session: `x-${RUN}`, state: "running", ...record }));
 	return w.publish(mergeOf(w), { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: author, ...(session === null ? {} : { ROUNDHOUSE_SESSION: session }), ...env } });
@@ -74,7 +75,7 @@ decision("managed: a caller that isn't the evaluator is refused, main unchanged,
 	const w = mergeWorld();
 	const m = await managed(w, "generator", owns("approved"));
 	refused(w, m, "Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is 'generator'); main untouched. Finish instead: commit, then call the handoff tool, which hands the issue over for review.\n");
-	expect(existsSync(join(w.common, "roundhouse/published"))).toBe(false);
+	expect(existsSync(join(w.state, "published"))).toBe(false);
 });
 
 decision("managed: a generator's run record is refused even with KATA_AUTHOR=evaluator and its issue approved", async () => {
@@ -91,7 +92,7 @@ decision("managed: an evaluator's run record for issue A can't publish issue B's
 
 decision("managed: no ROUNDHOUSE_SESSION, no run record, an unreadable one or one of another session is refused", async () => {
 	const w = mergeWorld();
-	const where = join(w.common, "roundhouse/runs");
+	const where = join(w.state, "runs");
 	refused(w, await managed(w, "evaluator", owns("approved"), { session: null }), "Stopping: ROUNDHOUSE_MANAGED=1 but ROUNDHOUSE_SESSION is not set, so there is no run record to check; main untouched.\n");
 	const none = `Stopping: no readable run record for ROUNDHOUSE_SESSION x-${RUN} in ${where}; main untouched.\n`;
 	refused(w, await managed(w, "evaluator", owns("approved"), { record: null }), none);
@@ -146,14 +147,14 @@ decision("main checked out on another branch: main's ref moves by compare-and-sw
 	expect([w.main.ref, w.refs.get("dev")]).toEqual(["refs/heads/dev", dev]);
 });
 
-decision("a branch that changes .roundhouse.json is refused before the lock and any check, main untouched", async () => {
+decision("a branch that changes .roundhouse/config.json is refused before the lock and any check, main untouched", async () => {
 	const w = mergeWorld();
 	const sha = w.commit("feat", { config: { check: "true" } });
 	w.locks.set(lockOf(w), "another merge"); // asking for the lock would wait
 	const before = w.refs.get("main");
 	const m = await w.publish(mergeOf(w, sha));
 	expect(m.code).toBe(1);
-	expect(m.stdout).toBe("Stopping: feat changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
+	expect(m.stdout).toBe("Stopping: feat changes .roundhouse/config.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
 	expect(w.checks).toEqual([]);
 	expect(w.refs.get("main")).toBe(before);
 });
@@ -170,8 +171,8 @@ decision("managed: a branch that changes a guarded path, in any case, is refused
 		expect(w.refs.get("main")).toBe(w.sha);
 	}
 	const w = mergeWorld();
-	w.sha = w.commit("feat", { config: { check: "true" }, files: ["AGENTS.md"] }); // .roundhouse.json too: its own reason
-	expect((await managed(w, "evaluator", owns("approved"))).stdout).toBe("Stopping: feat changes .roundhouse.json, AGENTS.md; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
+	w.sha = w.commit("feat", { config: { check: "true" }, files: ["AGENTS.md"] }); // .roundhouse/config.json too: its own reason
+	expect((await managed(w, "evaluator", owns("approved"))).stdout).toBe("Stopping: feat changes .roundhouse/config.json, AGENTS.md; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
 });
 
 decision("a check that fails or gave up waiting for verification leaves main untouched, nothing pushed or recorded", async () => {
@@ -184,7 +185,7 @@ decision("a check that fails or gave up waiting for verification leaves main unt
 		expect(m.code).toBe(1);
 		expect(m.stdout).toBe(`Stopping: the check failed or didn't run for ${w.sha} (exit ${code}; roundhouse verify exits 75 when it gave up waiting, see above); main untouched.\n`);
 		expect(w.refs.get("main")).toBe(before);
-		expect([w.locks.size, w.pushes.length, existsSync(join(w.common, "roundhouse/published"))]).toEqual([0, 0, false]);
+		expect([w.locks.size, w.pushes.length, existsSync(join(w.state, "published"))]).toEqual([0, 0, false]);
 	}
 });
 
@@ -332,12 +333,12 @@ decision("timeouts that aren't whole seconds are refused before anything is publ
 
 // Main's config is read from main's commit; the branch carries the same bytes, or the config-diff guard refuses first.
 for (const [name, config, text] of [
-	["missing", null, "Stopping: main has no .roundhouse.json; merge the branch that adds it by hand."],
-	["unparseable", "{ not json", "Stopping: can't parse main's .roundhouse.json."],
-	["not an object", "[]", "Stopping: can't parse main's .roundhouse.json."],
-	["without a check", {}, "Stopping: main's .roundhouse.json has no check."],
+	["missing", null, "Stopping: main has no .roundhouse/config.json; merge the branch that adds it by hand."],
+	["unparseable", "{ not json", "Stopping: can't parse main's .roundhouse/config.json."],
+	["not an object", "[]", "Stopping: can't parse main's .roundhouse/config.json."],
+	["without a check", {}, "Stopping: main's .roundhouse/config.json has no check."],
 ]) {
-	test(`main's .roundhouse.json ${name}: refused naming the problem, no check, main untouched`, async () => {
+	test(`main's .roundhouse/config.json ${name}: refused naming the problem, no check, main untouched`, async () => {
 		const w = mergeWorld({ config });
 		const m = await w.publish(mergeOf(w));
 		expect([m.code, m.stdout]).toEqual([1, `${text}\n`]);
@@ -392,7 +393,7 @@ const branchOff = (w, name, from = w.refs.get("main")) => {
 	w.worktree(join(w.root, `../${name}`), name);
 	return w.commit(name);
 };
-const train = (w, m) => join(w.common, `roundhouse/train-${m.pid}`);
+const train = (w, m) => join(w.state, `train-${m.pid}`);
 
 decision("a merge main moved past while it waited is rebased onto main, checked once on the result in a worktree of its own, and its branch follows what landed", async () => {
 	const w = quiet();
@@ -490,7 +491,7 @@ decision("three verified branches waiting behind a merge land together on one fu
 	}
 	const label = w.checks.at(-1).argv.at(-1);
 	expect(label.startsWith("merge ") && names.every((n) => label.includes(n))).toBe(true);
-	expect(readdirSync(join(w.common, "roundhouse/merge-queue"))).toEqual([]); // every waiter cleaned up after itself
+	expect(readdirSync(join(w.state, "merge-queue"))).toEqual([]); // every waiter cleaned up after itself
 });
 
 decision("a bad branch in the train doesn't land and doesn't keep the good ones off main; main only ever moves to a checked tree", async () => {
@@ -670,7 +671,7 @@ decision("a signal during the check is passed to verify as SIGTERM; the merge en
 	await w.ended(m);
 	expect([m.code, w.locks.size, w.pushes.length]).toEqual([130, 0, 0]);
 	expect(w.refs.get("main")).toBe(before);
-	expect(existsSync(join(w.common, "roundhouse/published"))).toBe(false);
+	expect(existsSync(join(w.state, "published"))).toBe(false);
 });
 
 // ── publication outcomes: .git/roundhouse/published/<sha>.json, shown by status and history ──
@@ -701,7 +702,7 @@ decision("pushed, push failed and push disabled each keep main published and are
 	// push: false
 	const off = quiet(), offRemote = off.addRemote("origin");
 	const r3 = await off.publish(mergeOf(off));
-	expect([r3.code, r3.stdout.split("\n").slice(-2)]).toEqual([0, ['Not pushed: .roundhouse.json says "push": false.', ""]]);
+	expect([r3.code, r3.stdout.split("\n").slice(-2)]).toEqual([0, ['Not pushed: .roundhouse/config.json says "push": false.', ""]]);
 	expect([off.pushes.length, offRemote.main]).toEqual([0, null]);
 	expect(off.pub(off.sha)).toEqual({ sha: off.sha, branch: "feat", at: stamp(off), remote: "origin", push: "disabled" });
 
@@ -723,7 +724,7 @@ decision("a publication keeps the newest 200 records by mtime and every failed o
 	const ok = mergeWorld();
 	ok.addRemote("origin");
 	for (const w of [ok, quiet()]) {
-		const dir = join(w.common, "roundhouse/published");
+		const dir = join(w.state, "published");
 		mkdirSync(dir, { recursive: true });
 		// 206 older records, oldest first: a failed and a pending push (to a remote no push here resolves), an unreadable
 		// one, then pushed, disabled and already ones. The new record makes 207: of the 7 oldest only the 3 unresolved stay.
@@ -768,17 +769,16 @@ decision("a hanging push is stopped at exactly ROUNDHOUSE_PUSH_TIMEOUT (SIGTERM,
 		expect(origin.main).toBe(null);
 		expect(w.pub(w.sha)).toMatchObject({ push: "failed", error: "stopped after 1s (ROUNDHOUSE_PUSH_TIMEOUT)", retry: "roundhouse push" });
 		expect(w.locks.size).toBe(0);
-		expect(readdirSync(join(w.common, "roundhouse/published"))).toEqual([`${w.sha}.json`]);
+		expect(readdirSync(join(w.state, "published"))).toEqual([`${w.sha}.json`]);
 	}
 });
 
 decision("a record that can't be saved only warns: main stays published and the merge exits 0", async () => {
 	const w = quiet();
-	mkdirSync(join(w.common, "roundhouse"));
-	writeFileSync(join(w.common, "roundhouse/published"), ""); // a file where the folder goes
+	writeFileSync(join(w.state, "published"), ""); // a file where the folder goes
 	const m = await w.publish(mergeOf(w));
 	expect(m.code).toBe(0);
-	expect(m.stdout).toContain(`Warning: couldn't record the push outcome for ${w.sha} in ${join(w.common, "roundhouse/published")}.`);
+	expect(m.stdout).toContain(`Warning: couldn't record the push outcome for ${w.sha} in ${join(w.state, "published")}.`);
 	expect(w.refs.get("main")).toBe(w.sha);
 });
 
@@ -823,7 +823,7 @@ decision("a later successful push resolves the earlier failures it carries, and 
 	// a failed origin record for a commit main doesn't contain
 	w.refs.set("side", w.sha);
 	const side = w.commit("side");
-	writeFileSync(join(w.common, "roundhouse/published", `${side}.json`), JSON.stringify({ sha: side, branch: "side", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x", retry: "git push origin main" }));
+	writeFileSync(join(w.state, "published", `${side}.json`), JSON.stringify({ sha: side, branch: "side", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x", retry: "git push origin main" }));
 	// a descendant pushes to origin
 	origin.reject = null;
 	const sha3 = w.commit("feat");
@@ -867,8 +867,8 @@ const prWorld = (config = {}, github = {}) => {
 };
 // ab12's kept publication plan, as the loop leaves it before the first claim (src/publish/plan.ts).
 const freeze = (w, plan) => {
-	mkdirSync(join(w.common, "roundhouse/plans"), { recursive: true });
-	writeFileSync(join(w.common, "roundhouse/plans/ab12.json"), JSON.stringify({ integration: "issue", base: "main", from: {}, ...plan }));
+	mkdirSync(join(w.state, "plans"), { recursive: true });
+	writeFileSync(join(w.state, "plans/ab12.json"), JSON.stringify({ integration: "issue", base: "main", from: {}, ...plan }));
 };
 
 const mirror = { labels: ["source"], metadata: { "source.key": "PROJ-12", "source.url": "https://x/PROJ-12" } };
@@ -961,7 +961,7 @@ decision('publish "merge-request": the branch is pushed and a pull request from 
 	expect(g.calls.some((a) => a.includes("--approve") || a[1] === "review")).toBe(false); // it never approves
 	expect(g.envs.every((e) => e.GH_PROMPT_DISABLED === "1")).toBe(true);
 	expect(w.pub(w.sha)).toEqual({ sha: w.sha, branch: "feat", at: stamp(w), remote: "origin", base: "main", issue: "ab12", autoMerge: true, push: "submitted", pr: { number: 100, url, head: w.sha } });
-	expect(JSON.parse(readFileSync(join(w.common, "roundhouse/plans/ab12.json"), "utf8"))).toMatchObject({ integration: "issue", publish: "merge-request", autoMerge: true, base: "main", from: { integration: "project", publish: "project", autoMerge: "project" } });
+	expect(JSON.parse(readFileSync(join(w.state, "plans/ab12.json"), "utf8"))).toMatchObject({ integration: "issue", publish: "merge-request", autoMerge: true, base: "main", from: { integration: "project", publish: "project", autoMerge: "project" } });
 	expect(kata.comments).toEqual([["ab12", "-m", `Submitted feat at ${w.sha} as pull request #100 (${url}), auto-merge on with a merge commit: it merges once its checks pass. main is untouched until then.`]]);
 	expect(m.stdout).toBe(`Opened pull request #100 for feat: ${url}\nSUBMITTED: ${w.sha} as pull request #100 (${url}), auto-merge on with a merge commit; main is untouched until it merges.\n`);
 	expect(m.stdout).not.toContain("Published");
@@ -1011,11 +1011,11 @@ decision('publish "merge-request": a commit pushed to the branch between the rea
 	expect([origin.branches.get("feat"), g.calls.map((a) => a[1])]).toEqual([theirs, ["list"]]);
 });
 
-decision('publish "merge-request" keeps merge\'s refusals: a branch changing .roundhouse.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
+decision('publish "merge-request" keeps merge\'s refusals: a branch changing .roundhouse/config.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
 	const { w, g } = prWorld();
 	w.commit("feat", { config: { check: "true", publish: "merge-request" } });
 	w.sha = w.refs.get("feat");
-	expect((await w.publish(mergeOf(w))).stdout).toBe("Stopping: feat changes .roundhouse.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
+	expect((await w.publish(mergeOf(w))).stdout).toBe("Stopping: feat changes .roundhouse/config.json; a human merges that (it sets the gate, notify and lock the loop runs); main untouched.\n");
 	const { w: s, g: gs } = prWorld();
 	s.commit("main");
 	expect((await s.publish(mergeOf(s))).stdout).toBe(`Stopping: main moved past feat (not an ancestor of ${s.sha}). ${rebase("feat")}\n`);
@@ -1024,7 +1024,7 @@ decision('publish "merge-request" keeps merge\'s refusals: a branch changing .ro
 	expect((await d.publish(mergeOf(d))).code).toBe(1);
 	const { w: n, g: gn } = prWorld();
 	expect((await n.publish(mergeOf(n), { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: "generator" } })).code).toBe(1);
-	for (const [x, gx] of [[w, g], [s, gs], [d, gd], [n, gn]]) expect([gx.calls, x.pushes, x.checks, existsSync(join(x.common, "roundhouse/published"))]).toEqual([[], [], [], false]);
+	for (const [x, gx] of [[w, g], [s, gs], [d, gd], [n, gn]]) expect([gx.calls, x.pushes, x.checks, existsSync(join(x.state, "published"))]).toEqual([[], [], [], false]);
 });
 
 decision('publish "merge-request": a rejected push opens nothing, and auto-merge GitHub refuses leaves the pull request open; both exit 1, their intent recorded, nothing submitted', async () => {
@@ -1047,12 +1047,12 @@ decision('publish "merge-request": a rejected push opens nothing, and auto-merge
 	expect(out.pushes).toEqual([]);
 });
 
-decision("main's .roundhouse.json with a retired publish value, publishMethod, an unknown integration or merge-request without push is refused before anything is pushed, recorded or planned", async () => {
+decision("main's .roundhouse/config.json with a retired publish value, publishMethod, an unknown integration or merge-request without push is refused before anything is pushed, recorded or planned", async () => {
 	for (const [config, why] of [
-		[{ publish: "pr", autoMerge: undefined }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (change "publish": "pr" to "merge-request", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
-		[{ publish: "local" }, 'publish "local" is no longer a value: use "merge". roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (change "publish": "local" to "merge", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
-		[{ publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it). roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete \"publishMethod\", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep"],
-		[{ publish: "pr", publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it); publish \"pr\" is no longer a value: use \"merge-request\" (a merge request now waits for a person to merge it; add \"autoMerge\": true to have it merge once its checks pass). roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete \"publishMethod\" and change \"publish\": \"pr\" to \"merge-request\", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep"],
+		[{ publish: "pr", autoMerge: undefined }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (change "publish": "pr" to "merge-request", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
+		[{ publish: "local" }, 'publish "local" is no longer a value: use "merge". roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (change "publish": "local" to "merge", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
+		[{ publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it). roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (delete \"publishMethod\", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep"],
+		[{ publish: "pr", publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it); publish \"pr\" is no longer a value: use \"merge-request\" (a merge request now waits for a person to merge it; add \"autoMerge\": true to have it merge once its checks pass). roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (delete \"publishMethod\" and change \"publish\": \"pr\" to \"merge-request\", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep"],
 		[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],
 		[{ integration: "individual" }, 'integration must be "issue" or "epic", got "individual"'],
 		[{ autoMerge: "yes" }, 'autoMerge must be true or false, got "yes"'],
@@ -1060,8 +1060,8 @@ decision("main's .roundhouse.json with a retired publish value, publishMethod, a
 	]) {
 		const { w, g } = prWorld(config);
 		const m = await w.publish(mergeOf(w));
-		expect([m.code, m.stdout]).toEqual([1, `Stopping: main's .roundhouse.json: ${why}; main untouched.\n`]);
-		expect([g.calls, w.pushes, w.checks, existsSync(join(w.common, "roundhouse/published")), existsSync(join(w.common, "roundhouse/plans"))]).toEqual([[], [], [], false, false]);
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: main's .roundhouse/config.json: ${why}; main untouched.\n`]);
+		expect([g.calls, w.pushes, w.checks, existsSync(join(w.state, "published")), existsSync(join(w.state, "plans"))]).toEqual([[], [], [], false, false]);
 	}
 });
 
@@ -1217,7 +1217,7 @@ decision("an issue's own choice wins over the project's default, and its kept pl
 	const m = await w.publish(mergeOf(w));
 	expect(m.code).toBe(0);
 	expect([w.checks, g.calls.map((a) => a[1])]).toEqual([[], ["list", "create", "view"]]);
-	expect(JSON.parse(readFileSync(join(w.common, "roundhouse/plans/ab12.json"), "utf8"))).toMatchObject({ publish: "merge-request", autoMerge: false, from: { integration: "project", publish: "mir1", autoMerge: "mir1" } });
+	expect(JSON.parse(readFileSync(join(w.state, "plans/ab12.json"), "utf8"))).toMatchObject({ publish: "merge-request", autoMerge: false, from: { integration: "project", publish: "mir1", autoMerge: "mir1" } });
 
 	// a plan kept before the defaults changed: main now says merge request with auto-merge, the issue chooses nothing
 	const { w: k, g: gk, kata: kk } = prWorld({ autoMerge: true });
@@ -1260,7 +1260,7 @@ decision("a plan that can't be made is refused before anything is pushed: an uns
 	kata.meta = { "publication.integration": "individual" };
 	const epic = await w.publish(mergeOf(w));
 	expect([epic.code, epic.stdout]).toEqual([1, 'Stopping: ab12\'s publication plan: integration must be "issue" or "epic", got "individual" (with ab12\'s publication.integration); main untouched.\n']);
-	expect([w.checks, w.pushes, g.calls, w.refs.get("main") === w.sha, existsSync(join(w.common, "roundhouse/plans"))]).toEqual([[], [], [], false, false]);
+	expect([w.checks, w.pushes, g.calls, w.refs.get("main") === w.sha, existsSync(join(w.state, "plans"))]).toEqual([[], [], [], false, false]);
 
 	kata.meta = {};
 	kata.showFails = true;
@@ -1320,15 +1320,15 @@ const runWorld = ({ config = {}, outerMeta = {}, github = null } = {}) => {
 		}
 		return answer(2, "", `unexpected kata ${args.join(" ")}`);
 	};
-	const scopes = join(w.common, "roundhouse/scopes");
+	const scopes = join(w.state, "scopes");
 	mkdirSync(scopes, { recursive: true });
 	w.scopes = scopes;
 	w.reserve = (id) => writeFileSync(join(scopes, `${id}.json`), JSON.stringify({ id: "r1", kind: "member", issue: id, of: "P1" }));
 	writeFileSync(join(scopes, "P1.json"), JSON.stringify({ id: "r1", kind: "epic", issue: "P1", models: { generator: null, evaluator: null }, plan: {}, workers: 2, at: 0 }));
 	w.reserve("c1");
 	w.evaluator = (id, n = 1, scope = "r1") => {
-		mkdirSync(join(w.common, "roundhouse/runs"), { recursive: true });
-		writeFileSync(join(w.common, "roundhouse/runs", `${UUID(n)}.json`), JSON.stringify({ runId: UUID(n), session: `${id}-${UUID(n)}`, state: "running", role: "evaluator", id, ...(scope ? { scope } : {}) }));
+		mkdirSync(join(w.state, "runs"), { recursive: true });
+		writeFileSync(join(w.state, "runs", `${UUID(n)}.json`), JSON.stringify({ runId: UUID(n), session: `${id}-${UUID(n)}`, state: "running", role: "evaluator", id, ...(scope ? { scope } : {}) }));
 		return { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: "evaluator", ROUNDHOUSE_SESSION: `${id}-${UUID(n)}` } };
 	};
 	// another issue under parent, its branch one commit past main in a worktree of its own
@@ -1348,7 +1348,7 @@ decision("issue integration + merge: a Run's issue still under its parent publis
 	w.onCheck = (c) => { issues.c1.parent = "E"; c.exit(0); }; // still under the outer E, no longer under P1
 	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
 	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${left(w)}\n`]);
-	expect([w.refs.get("main"), w.refs.get("feat"), w.pushes, w.checks.length, existsSync(join(w.common, "roundhouse/published", `${w.sha}.json`))]).toEqual([main, w.sha, [], 1, false]);
+	expect([w.refs.get("main"), w.refs.get("feat"), w.pushes, w.checks.length, existsSync(join(w.state, "published", `${w.sha}.json`))]).toEqual([main, w.sha, [], 1, false]);
 	// moved out before the merge: refused before it waits for the lock, nothing checked
 	const early = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
 	expect([early.code, early.stdout, w.checks.length]).toEqual([1, `Stopping: ${left(w)}\n`, 1]);
@@ -1383,7 +1383,7 @@ decision("epic integration, a Run of a nested parent: moved to a sibling subtree
 	w.onCheck = (c) => { issues.c1.parent = "P2"; c.exit(0); };
 	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
 	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${left(w, "c1", "feat", w.sha, "epic/E")}\n`]);
-	expect([w.refs.get("epic/E"), w.refs.get("main"), w.refs.get("feat"), existsSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`))]).toEqual([main, main, w.sha, false]);
+	expect([w.refs.get("epic/E"), w.refs.get("main"), w.refs.get("feat"), existsSync(join(w.state, "integrated", `${w.sha}.json`))]).toEqual([main, main, w.sha, false]);
 	// back under P1: it integrates into the outer epic's branch
 	issues.c1.parent = "P1";
 	w.onCheck = (c) => c.exit(0);
@@ -1468,7 +1468,9 @@ async function fixture(checkBody = "exit 0", config = {}) {
 	const base = scratchDir("gate-"), root = join(base, "repo"), wt = join(base, "wt");
 	mkdirSync(join(root, "scripts"), { recursive: true });
 	await git(root, "init", "-q", "-b", "main");
-	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "scripts/check", ...config }));
+	mkdirSync(join(root, ".roundhouse"), { recursive: true });
+	writeFileSync(join(root, ".roundhouse/config.json"), JSON.stringify({ check: "scripts/check", ...config }));
+	const state = identify(root, isolatedEnv()); // the project state dir the merge process finds through the same XDG_STATE_HOME
 	const setCheck = (dir, body) => { writeFileSync(join(dir, "scripts/check"), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, "scripts/check"), 0o755); };
 	setCheck(root, checkBody);
 	await git(root, "add", "-A"); await git(root, "commit", "-qm", "init");
@@ -1476,7 +1478,7 @@ async function fixture(checkBody = "exit 0", config = {}) {
 	writeFileSync(join(wt, "f.txt"), "x");
 	await git(wt, "add", "-A"); await git(wt, "commit", "-qm", "feat");
 	const merge = (sha, env = {}) => run(root, [toolBin, "merge", "feat", "--verified", sha], { ROUNDHOUSE_MERGE_LOCK_TIMEOUT: "2", ...env });
-	return { base, root, wt, merge, setCheck, sha: await git(wt, "rev-parse", "HEAD") };
+	return { base, root, wt, state, merge, setCheck, sha: await git(wt, "rev-parse", "HEAD") };
 }
 // feat's check writes its pid and holds until ../go exists.
 async function holdingFixture() {
@@ -1507,8 +1509,8 @@ test("end to end (a process): roundhouse merge runs main's check through roundho
 	expect(await git(f.root, "rev-parse", "main")).toBe(sha);
 	expect(await git(f.root, "rev-list", "--merges", "main")).toBe("");
 	expect(await git(origin, "rev-parse", "main")).toBe(sha);
-	expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${sha}.json`), "utf8"))).toMatchObject({ sha, branch: "feat", remote: "origin", push: "pushed" });
-	expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${sha}.json`]);
+	expect(JSON.parse(readFileSync(join(f.state, "published", `${sha}.json`), "utf8"))).toMatchObject({ sha, branch: "feat", remote: "origin", push: "pushed" });
+	expect(readdirSync(join(f.state, "published"))).toEqual([`${sha}.json`]);
 	expect(await lockFree(f)).toBe(true);
 }, 20_000);
 
@@ -1580,7 +1582,7 @@ test("a merge the train rebases (processes, real git) is checked in a clone of t
 	await y.drained;
 	const main = await git(f.root, "rev-parse", "main");
 	expect(y.log).toContain(`Published feat at ${main} to main (rebased from ${f.sha}).`);
-	expect(lines()[1]).toContain(join(".git", "roundhouse", "train-"));
+	expect(lines()[1]).toContain("train-");
 	expect((await git(f.root, "ls-tree", "--name-only", "main")).split("\n")).toEqual(expect.arrayContaining(["a.txt", "f.txt"]));
 	expect(await git(f.root, "worktree", "list")).not.toContain("train-");
 }, 30_000);
@@ -1615,7 +1617,7 @@ test("SIGTERM to roundhouse merge (a process) during its check stops the check, 
 	expect(await lockFree(h)).toBe(true);
 	writeFileSync(h.go, "");
 	expect(await git(h.root, "rev-parse", "main")).toBe(before);
-	expect(existsSync(join(h.root, ".git/roundhouse/published"))).toBe(false);
+	expect(existsSync(join(h.state, "published"))).toBe(false);
 }, 30_000);
 
 test("a merge killed with SIGKILL during its check (a process): the kernel frees the publish lock and the next merge proceeds", async () => {
@@ -1663,8 +1665,8 @@ test("a push stopped at its timeout (a process) takes the remote hook it started
 		expect(out).toContain(`UNPUSHED: ${f.sha} (main is published locally; the push to origin failed: stopped after 120s (ROUNDHOUSE_PUSH_TIMEOUT)`);
 		await until("the hook's sleep to be gone", () => !alive(sleepPids(pid)[0]));
 		expect(await git(f.root, "rev-parse", "main")).toBe(f.sha);
-		expect(JSON.parse(readFileSync(join(f.root, ".git/roundhouse/published", `${f.sha}.json`), "utf8"))).toMatchObject({ push: "failed", retry: "roundhouse push" });
-		expect(readdirSync(join(f.root, ".git/roundhouse/published"))).toEqual([`${f.sha}.json`]);
+		expect(JSON.parse(readFileSync(join(f.state, "published", `${f.sha}.json`), "utf8"))).toMatchObject({ push: "failed", retry: "roundhouse push" });
+		expect(readdirSync(join(f.state, "published"))).toEqual([`${f.sha}.json`]);
 		expect(await lockFree(f)).toBe(true);
 	} finally { m.cleanup(); for (const p of sleepPids(pid)) try { process.kill(p); } catch {} }
 }, 20_000);

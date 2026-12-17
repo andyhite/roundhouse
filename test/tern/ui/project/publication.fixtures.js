@@ -1,6 +1,6 @@
 // What `roundhouse issue <id> --json` answers for the Publication cases (test/tern/ui/project/publication.cases.luau), each
 // the real command's output (src/issues/issue.ts's main, publicationOf in src/publish/publication.ts) on a fake kata and a
-// temp checkout with main's .roundhouse.json (publish merge, the defaults) and the plans the loop kept, for proj-rich's
+// temp checkout with main's .roundhouse/config.json (publish merge, the defaults) and the plans the loop kept, for proj-rich's
 // kite issues (project.fixtures.js):
 //   pub-win:        win, an epic root: epic integration, one merge request, team review, branch feature/WEB-142-account-recovery
 //   pub-win-auto:   the same after auto-merge was turned on (what a read after Save shows)
@@ -11,10 +11,11 @@
 //   pub-win-frozen: win once a Run started on it elsewhere: its plan frozen (fixed at start, no Edit)
 //   pub-long:       long under win, choosing publish merge: can't be planned, Edit opens its own choices
 //   pub-win-unfinished: win after a save turning auto-merge on stopped before its per-key writes: the saved decision applies
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../../../src/issues/issue.ts";
+import { identify } from "../../../support/identity.js";
 
 const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
 const item = (id, title, parent = null, metadata = {}, status = "open") => ({ short_id: id, title, status, labels: [], parent: parent ? { short_id: parent } : null, metadata });
@@ -33,10 +34,13 @@ const ISSUES = (win = EPIC, long = {}) => [
 ];
 
 async function read(id, { win = EPIC, long = {}, plans = {} } = {}) {
-	const root = mkdtempSync(join(tmpdir(), "rh-publication-"));
-	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "true" }));
-	mkdirSync(join(root, ".git", "roundhouse", "plans"), { recursive: true });
-	for (const [k, p] of Object.entries(plans)) writeFileSync(join(root, ".git", "roundhouse", "plans", `${k}.json`), JSON.stringify(p));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "rh-publication-"))), env = { HOME: root, XDG_STATE_HOME: join(root, "state") };
+	mkdirSync(join(root, ".git"));
+	mkdirSync(join(root, ".roundhouse"), { recursive: true });
+	writeFileSync(join(root, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
+	const state = identify(root, env); // the project's state dir, as roundhouse init leaves it
+	mkdirSync(join(state, "plans"), { recursive: true });
+	for (const [k, p] of Object.entries(plans)) writeFileSync(join(state, "plans", `${k}.json`), JSON.stringify(p));
 	const issues = ISSUES(win, long);
 	const run = (cmd) => {
 		if (cmd.includes("--show-toplevel")) return { code: 0, out: `${join(root, ".git")}\n${root}`, err: "" };
@@ -50,7 +54,7 @@ async function read(id, { win = EPIC, long = {}, plans = {} } = {}) {
 		return { code: 0, out: JSON.stringify({ issue: { ...i, body: "", created_at: "2026-12-10T09:00:00Z", updated_at: "2026-12-10T09:00:00Z" }, labels: [], children, links: [], comments: [] }), err: "" };
 	};
 	const out = [];
-	const code = await main({ argv: ["issue", id, "--json"], env: { HOME: root }, run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => out.push(s) });
+	const code = await main({ argv: ["issue", id, "--json"], env, run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => out.push(s) });
 	if (code !== 0) throw new Error(`issue ${id}: ${out.join("\n")}`);
 	return out.join("");
 }

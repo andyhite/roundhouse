@@ -64,7 +64,7 @@ export function shellCommands(line: string): string[][] {
 }
 
 // Why a managed session's bash command must not run, or null. role is KATA_AUTHOR, check (and precheck) the
-// .roundhouse.json commands: each is refused only as typed (its own simple commands, in order, word for word, wherever
+// .roundhouse/config.json commands: each is refused only as typed (its own simple commands, in order, word for word, wherever
 // they appear), so the same command with test files appended still runs. The precheck only for a generator: it runs
 // through `roundhouse verify --pre`, its own line; an evaluator may run it among the tests it exercises.
 export function bashRefusal(command: string, { role, check, precheck, id }: { role?: string | null; check?: unknown; precheck?: unknown; id?: string | null }): string | null {
@@ -76,7 +76,7 @@ export function bashRefusal(command: string, { role, check, precheck, id }: { ro
 		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
 		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, then call the handoff tool, which hands the issue over for review.";
 		if (sub === "approve") return "roundhouse: a session never runs `roundhouse approve`: applying or rejecting a proposed change is the human's. It did not run. Propose the change with the handoff tool's `proposal` instead.";
-		if (sub === "config" && (rest[0] === "set" || rest[0] === "unset")) return "roundhouse: a session never runs `roundhouse config set` or `unset`: the settings are the human's. It did not run. Propose a change to .roundhouse.json with the handoff tool's `proposal` instead.";
+		if (sub === "config" && (rest[0] === "set" || rest[0] === "unset")) return "roundhouse: a session never runs `roundhouse config set` or `unset`: the settings are the human's. It did not run. Propose a change to .roundhouse/config.json with the handoff tool's `proposal` instead.";
 		if (sub === "verify" && role === "evaluator") return "roundhouse: an evaluator never runs `roundhouse verify` (the full check): `roundhouse merge <branch> --verified <full-sha>` runs it. It did not run. Verify the acceptance criteria by exercising them, running only the tests that cover them.";
 	}
 	const same = (a: string[], b: string[]) => a.length === b.length && a.every((w, k) => w === b[k]);

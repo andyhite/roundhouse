@@ -192,7 +192,7 @@ function F.init(c: any)
 			return "Roundhouse settings"
 		end,
 		scope = function(): string
-			return "Your user config: every project reads it, unless its own .roundhouse.json sets the key."
+			return "Your user config: every project reads it, unless its own .roundhouse/config.json sets the key."
 		end,
 		send = function(ui: PaneUI, key: string, req: any)
 			send(ui, key, "pref", req)
@@ -527,7 +527,7 @@ function F.setupBody(box: any, p: any, close: (ui: PaneUI, key: string) -> ())
 	local busy = (run and run.busy) or pending("proj:setup:" .. dir)
 	local err = noticed("setup " .. dir, if run and not run.busy then run.error else nil, if run and run.field == "project" then pk else ck)
 	if su then
-		kit.el(box, "about", "p", { class = "rhd-what", text = `Set up writes {p.name}'s .roundhouse.json with the check every change must pass (roundhouse init).` })
+		kit.el(box, "about", "p", { class = "rhd-what", text = `Set up writes {p.name}'s .roundhouse/config.json with the check every change must pass (roundhouse init).` })
 		field(box, "check", ck, "Check command", su.check or "", { placeholder = "bun test", disabled = busy, hint = "Exits 0 when the project builds and its tests pass.",
 			err = if err and run and run.field ~= "project" then err else nil, submit = function(ui, ev)
 				submitSetup(ui, ev.key, p)

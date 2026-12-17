@@ -2,7 +2,7 @@
 // invocation), what it answers for each project and why (start, running, stopped, failed, retry), and that a loop that keeps exiting
 // within seconds with no output is restarted four times on the doubling delay, then answered `failed` with the text status --json shows.
 import { describe, expect } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main, supervision } from "../../../src/projects/supervise.ts";
 import { answer, repoWorld } from "../../support/repo-world.js";
@@ -10,7 +10,7 @@ import { concurrent as test } from "../../support/loop-fixture.js";
 
 test("the fifth fast silent exit in a row is failed and saved as the start error; a Start or a 60 s run begins the count again", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const dir = w.repo(join(w.base, "alpha")).dir;
+	const r0 = w.identified(join(w.base, "alpha")), dir = r0.dir;
 	const NOW = 1_800_000_000_000;
 	const ask = async (p) => {
 		const r = await w.main(main, ["supervise", "--projects", JSON.stringify([{ dir, slots: 2, own: false, since: NOW - 5_000, ...p }])], { now: () => NOW });
@@ -32,7 +32,7 @@ test("the fifth fast silent exit in a row is failed and saved as the start error
 	expect(delays).toEqual([1_000, 2_000, 4_000, 8_000]);
 	const failed = await ask({ exit: exit(200, { status: 137 }), backoff, quick });
 	expect(failed).toEqual({ dir, ...gaveUp("exited 137 after 0.2 s with no output, 5 times in a row") });
-	expect(JSON.parse(await Bun.file(join(dir, ".git/roundhouse/start-error.json")).text())).toEqual({ at: NOW, error: failed.error });
+	expect(JSON.parse(await Bun.file(join(r0.state, "start-error.json")).text())).toEqual({ at: NOW, error: failed.error });
 
 	// a healthy run between them (or the Start that clears the plugin's count) starts it again, from a launch after the saved error
 	const later = { since: NOW + 1_000 };
@@ -54,7 +54,7 @@ const gaveUp = (error) => ({ act: "failed", error, set: { run: false }, keep: {}
 
 test("what the plugin applies, round after round: a crash waits its delay, then launches and sets since; a retry keeps the launch time; a clean stop clears run", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const dir = w.repo(join(w.base, "alpha")).dir;
+	const r0 = w.identified(join(w.base, "alpha")), dir = r0.dir;
 	// one round at clock t, the plugin's ask carrying the last answer's keep, as tern/host/main.luau sends it
 	const round = async (t, p, keep = {}) => (await answers(w, [{ dir, slots: 2, name: "s", own: false, since: NOW - 5_000, ...p, ...keep }], { now: () => t, alive: () => false })).projects[0];
 	const crash = { status: 137, ms: 5_000, stderr: "", timedOut: false };
@@ -92,7 +92,7 @@ test("a bad invocation exits 2 with the usage and prints no answer", async () =>
 test("no projects is an empty answer stamped with the clock; an entry with no dir is a retry that leaves the others answered", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
 	expect(await answers(w, [])).toEqual({ now: NOW, projects: [] });
-	const dir = w.repo(join(w.base, "alpha")).dir;
+	const r0 = w.identified(join(w.base, "alpha")), dir = r0.dir;
 	const out = await answers(w, [{ slots: 2 }, null, { dir, slots: 2, name: "S", own: false, since: null }]);
 	expect(out.projects).toEqual([
 		{ dir: null, act: "retry", error: `a project entry without a dir: ${JSON.stringify({ slots: 2 })}`, keep: retried() },
@@ -120,7 +120,7 @@ test("a git that can't say where the state is: a missing folder or a non-reposit
 
 test("starts and restarts use the project name or folder, not a shared session with panes in both repos", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const a = w.repo(join(w.base, "alpha")).dir, b = w.repo(join(w.base, "beta")).dir;
+	const a = w.identified(join(w.base, "alpha")).dir, b = w.identified(join(w.base, "beta")).dir;
 	w.tern = { sessions: [{ name: "Mission Control", tabs: [{ blocks: [{ cwd: `${a}/src` }, { cwd: b }] }] }] };
 	const out = await answers(w, [
 		{ dir: a, name: " Alpha Team " }, { dir: b },
@@ -138,7 +138,7 @@ test("starts and restarts use the project name or folder, not a shared session w
 
 test("a Windows checkout uses its folder name without needing a running Tern daemon", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const common = join(w.repo(join(w.base, "alpha")).dir, ".git"), dir = "C:\\Users\\me\\Code\\x";
+	const common = join(w.identified(join(w.base, "alpha")).dir, ".git"), dir = "C:\\Users\\me\\Code\\x";
 	w.override((cmd, opts) => (cmd[0] === "git" && opts.cwd === dir ? answer(0, common) : undefined));
 	w.tern = null;
 	const out = await answers(w, [{ dir }], { platform: "win32" });
@@ -147,7 +147,7 @@ test("a Windows checkout uses its folder name without needing a running Tern dae
 
 test("a loop holding the lock is running (or restarting, when it's the one a Restart detached); one that stopped since the launch is stopped, never started again", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const r = w.repo(join(w.base, "alpha")), state = join(r.common, "roundhouse");
+	const r = w.identified(join(w.base, "alpha")), state = r.state;
 	const ask = async (p = {}, deps = {}) => (await answers(w, [{ dir: r.dir, slots: 2, own: false, since: NOW - 5_000, ...p }], { alive: (pid) => pid === 4242, ...deps })).projects[0];
 	expect(await ask()).toMatchObject({ act: "start", delay: 1_000 }); // nothing runs, none stopped: it died; start it again
 	w.calls.length = 0; // that start asked Tern for its session
@@ -165,7 +165,7 @@ test("a loop holding the lock is running (or restarting, when it's the one a Res
 
 test("a retryable start error (a probe's timeout, connection error or 5xx) is started again after the backoff; a config error is failed", async () => {
 	const w = repoWorld({ prefix: "roundhouse-supervise-" });
-	const r = w.repo(join(w.base, "alpha")), state = join(r.common, "roundhouse");
+	const r = w.identified(join(w.base, "alpha")), state = r.state;
 	mkdirSync(state, { recursive: true });
 	// the loop said why on stderr and exited 1 within seconds, as a failed start does
 	const exit = (error) => ({ status: 1, ms: 3_000, stderr: error, timedOut: false });
@@ -177,8 +177,17 @@ test("a retryable start error (a probe's timeout, connection error or 5xx) is st
 	expect(await ask(probe, true, 0)).toEqual({ dir: r.dir, act: "start", delay: 1_000, args: ["run", "--session", "s", "--slots", "2"], keep: { ...KEPT, due: NOW + 1_000 }, wake: 1_000 });
 	expect(await ask(probe, true, 2_000)).toMatchObject({ act: "start", delay: 4_000 });
 	expect(await ask(probe, true, 60_000)).toMatchObject({ act: "start", delay: 60_000 });
-	const config = ".roundhouse.json: check must be a command";
+	const config = ".roundhouse/config.json: check must be a command";
 	expect(await ask(config, false, 2_000)).toEqual({ dir: r.dir, ...gaveUp(config) });
+});
+
+test("a project still in the old layout is failed with the roundhouse upgrade step, and nothing is written for it", async () => {
+	const w = repoWorld({ prefix: "roundhouse-supervise-" });
+	const r = w.repo(join(w.base, "alpha"));
+	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
+	const out = await answers(w, [{ dir: r.dir, slots: 2, own: false, since: NOW - 5_000 }], { alive: () => false });
+	expect(out.projects[0]).toMatchObject({ act: "failed", error: expect.stringContaining("roundhouse upgrade") });
+	expect(readdirSync(join(r.common, "roundhouse"))).toEqual([]);
 });
 
 describe("supervision", () => {

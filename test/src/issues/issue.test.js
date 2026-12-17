@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.ts";
+import { identify } from "../../support/identity.js";
 import { choicesOf, issueChain, resolvePlan } from "../../../src/publish/plan.ts";
 
 const ref = (id, status = "open") => ({ short_id: id, status });
@@ -167,13 +168,15 @@ test("history: attempts newest first with outcome, duration, cost (unknown apart
 });
 
 test("issue --json reads its attempts from the loop's log and run records under the git common dir", async () => {
-	const common = mkdtempSync(join(tmpdir(), "rh-issue-")), dir = join(common, "roundhouse");
+	const common = mkdtempSync(join(tmpdir(), "rh-issue-")), env = { HOME: common, XDG_STATE_HOME: join(common, "xdg") };
+	mkdirSync(join(common, ".git"));
+	const dir = identify(common, env);
 	mkdirSync(join(dir, "runs"), { recursive: true });
 	writeFileSync(join(dir, "log.jsonl"), [JSON.stringify({ runId: "r1", id: "kid", role: "generator", start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:05:00Z", exit: 0, work: "review" }),
 		JSON.stringify({ runId: "o1", id: "other", role: "generator", note: "kid" }), "{torn \"kid\""].join("\n"));
 	writeFileSync(join(dir, "runs", "r2.json"), JSON.stringify({ runId: "r2", id: "kid", role: "evaluator", state: "running", start: Date.parse("2026-01-01T01:00:00Z") }));
-	const run = (cmd) => (cmd[0] === "git" ? { code: 0, out: `${common}\n`, err: "" } : kata(cmd));
-	const r = await issue(["kid", "--json"], run);
+	const run = (cmd) => (cmd[0] === "git" ? { code: 0, out: cmd[1] === "ls-files" ? "" : `${join(common, ".git")}\n`, err: "" } : kata(cmd));
+	const r = await issue(["kid", "--json"], run, env);
 	const { history } = JSON.parse(r.out.join(""));
 	expect(history.attempts.map((a) => a.run)).toEqual(["r2", "r1"]);
 	expect([history.ran, history.cost, history.unknownCost]).toEqual([5 * 60_000, null, 2]);
@@ -301,9 +304,13 @@ test("issue blocked-by tells a local issue from another project's with the same 
 // another (exit 6). hook(cmd, issues) runs before each meta write: what returns { code, err } answers it instead.
 const publishing = (plans = {}, hook = () => null) => {
 	const root = mkdtempSync(join(tmpdir(), "rh-pub-"));
-	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "true", publish: "merge-request" }));
-	mkdirSync(join(root, ".git", "roundhouse", "plans"), { recursive: true });
-	for (const [id, p] of Object.entries(plans)) writeFileSync(join(root, ".git", "roundhouse", "plans", `${id}.json`), JSON.stringify(p));
+	mkdirSync(join(root, ".git"));
+	mkdirSync(join(root, ".roundhouse"));
+	writeFileSync(join(root, ".roundhouse/config.json"), JSON.stringify({ check: "true", publish: "merge-request" }));
+	const env = { HOME: root, XDG_STATE_HOME: join(root, "xdg") };
+	const state = identify(root, env);
+	mkdirSync(join(state, "plans"), { recursive: true });
+	for (const [id, p] of Object.entries(plans)) writeFileSync(join(state, "plans", `${id}.json`), JSON.stringify(p));
 	const issues = [
 		{ short_id: "ep1", title: "Account recovery", status: "open", labels: [], parent: null, metadata: { "publication.integration": "epic" }, revision: 7 },
 		{ short_id: "kid", title: "Split the lexer", status: "open", labels: [], parent: { short_id: "ep1" }, metadata: {}, revision: 3 },
@@ -311,14 +318,15 @@ const publishing = (plans = {}, hook = () => null) => {
 	const runs = [];
 	const run = (cmd) => {
 		runs.push(cmd);
-		if (cmd[0] === "git" && cmd.includes("--git-common-dir")) return { code: 0, out: `${join(root, ".git")}\n${root}\n`, err: "" };
+		if (cmd[0] === "git" && cmd.includes("--git-common-dir")) return { code: 0, out: `${join(root, ".git")}\n`, err: "" };
+		if (cmd[0] === "git" && cmd[1] === "ls-files") return { code: 0, out: "", err: "" };
 		if (cmd[0] === "git" && cmd[1] === "rev-parse") return { code: cmd.at(-1) === "refs/heads/taken" ? 0 : 1, out: "", err: "" };
 		if (cmd[0] === "git") return { code: 1, out: "", err: "no worktrees here" };
 		if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues }), err: "" };
 		if (cmd[1] === "meta") return metaWrite(issues, cmd, hook);
 		return kata(cmd);
 	};
-	return { root, runs, run, issues, env: { HOME: root } };
+	return { root, runs, run, issues, env };
 };
 function metaWrite(issues, cmd, hook) {
 	const forced = hook(cmd, issues);
@@ -343,7 +351,7 @@ test("issue --json carries the publication as the loop would plan it, and a kept
 	const kept = publishing({ kid: { integration: "issue", publish: "merge", autoMerge: false, base: "main", at: "2026-12-01T00:00:00Z", from: {} } });
 	expect(JSON.parse((await issue(["kid", "--json"], kept.run, kept.env)).out.join("")).publication).toMatchObject({ source: "Fixed at start", line: "Merge this issue into main", editor: null });
 	// a config that can't be read is said, not an empty publication
-	writeFileSync(join(fx.root, ".roundhouse.json"), JSON.stringify({ check: "true", publish: "pr" }));
+	writeFileSync(join(fx.root, ".roundhouse/config.json"), JSON.stringify({ check: "true", publish: "pr" }));
 	expect(JSON.parse((await issue(["kid", "--json"], fx.run, fx.env)).out.join("")).publication.error).toContain('publish "pr" is no longer a value');
 });
 
@@ -371,7 +379,7 @@ test("issue publication writes the changed choices as you, only on the editor's 
 	expect([taken.code, taken.err[0]]).toEqual([1, "a branch named taken already exists: roundhouse won't take over a branch it didn't make. Choose another name: nothing changed."]);
 	expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([]);
 	for (const argv of [["ep1", "publication", "--publish", "merge"], ["ep1", "publication", "--rev", rev], ["ep1", "publication", "--rev", rev, "--colour", "red"]]) expect((await issue(argv, () => { throw new Error("ran"); })).code).toBe(2);
-	expect(readFileSync(join(fx.root, ".roundhouse.json"), "utf8")).toBe(JSON.stringify({ check: "true", publish: "merge-request" })); // never the config
+	expect(readFileSync(join(fx.root, ".roundhouse/config.json"), "utf8")).toBe(JSON.stringify({ check: "true", publish: "merge-request" })); // never the config
 });
 
 // ep1 is an epic on the project's defaults (merge-request); the save makes it merge directly on its own branch.

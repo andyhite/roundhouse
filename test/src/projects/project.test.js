@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { dirname, join } from "node:path";
 import { main, tempFolders } from "../../../src/projects/project.ts";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
+import { identify } from "../../support/identity.js";
 import { concurrent as test, exitOf } from "../../support/loop-fixture.js";
 
 function fixture() {
@@ -126,7 +127,7 @@ test("add: binds a repo with no .kata.toml to its folder's name in its main chec
 	expect(await project("add", clone)).toEqual({ code: 0, json: { path: clone, name: "clone", kata: "created kata project upstream", warning: null } });
 	expect(projects().upstream).toEqual([]);
 	expect(Bun.TOML.parse(readFileSync(join(clone, ".kata.toml"), "utf8")).project.name).toBe("upstream"); // its binding kept
-	expect(existsSync(join(clone, ".roundhouse.json"))).toBe(false); // kata only: the check is Set up's
+	expect(existsSync(join(clone, ".roundhouse/config.json"))).toBe(false); // kata only: the check is Set up's
 });
 
 test("add: a name another checkout uses, or kata init failing, still adds the repo, with a warning and nothing written", async () => {
@@ -145,15 +146,40 @@ test("add: a name another checkout uses, or kata init failing, still adds the re
 	expect(existsSync(join(zeta, ".kata.toml"))).toBe(false);
 });
 
+test("add: a checkout still in the old layout is added with a warning naming roundhouse upgrade", async () => {
+	const { code, repo, project } = fixture();
+	const old = repo(join(code, "old")).dir;
+	writeFileSync(join(old, ".kata.toml"), `[project]\nname = "old"\n`);
+	writeFileSync(join(old, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	const r = await project("add", old);
+	expect(r.code).toBe(0);
+	expect(r.json.warning).toContain("roundhouse upgrade");
+	expect(r.json.warning).toContain(".roundhouse.json");
+});
+
+test("relocate: a loop alive in the project's state dir refuses the move, as one in the old store does", async () => {
+	const { w, home, code, repo, project } = fixture();
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ rho: [] }));
+	const old = repo(join(code, "old")).dir, dest = repo(join(home, "dest")).dir;
+	for (const d of [old, dest]) writeFileSync(join(d, ".kata.toml"), `[project]\nname = "rho"\n`);
+	const state = identify(old, w.env);
+	mkdirSync(join(state, "loop.lock"));
+	writeFileSync(join(state, "loop.lock/owner.json"), JSON.stringify({ protocol: 2, pid: process.pid }));
+	const r = await project("relocate", old, dest);
+	expect([r.code, r.json.field, r.json.error]).toEqual([1, "path", expect.stringContaining("stop its loop")]);
+	rmSync(join(state, "loop.lock"), { recursive: true });
+	expect((await project("relocate", old, dest)).code).toBe(0);
+});
+
 test("setup: runs roundhouse init with the check in the checkout and lists the files it wrote; init's failure is the error", async () => {
 	const { home, code, repo, project } = fixture();
 	const eps = repo(join(code, "epsilon")).dir;
 	let r = await project("setup", eps, "--check", "bun test");
 	expect(r.code).toBe(0);
 	expect(r.json.ok).toBe(true);
-	expect(r.json.wrote).toEqual([".kata.toml", ".roundhouse.json"]);
-	expect(r.json.output).toContain("wrote .roundhouse.json (check: bun test)");
-	expect(r.json.notes).toEqual(["budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)", "push: off (this repo has no remote)"]);
+	expect(r.json.wrote).toEqual([".kata.toml", ".roundhouse/.gitignore", ".roundhouse/config.json"]);
+	expect(r.json.output).toContain("wrote .roundhouse/config.json (check: bun test)");
+	expect(r.json.notes).toEqual(["budget: $10 per issue, $50 per run (change it in .roundhouse/config.json or the block's settings)", "push: off (this repo has no remote)"]);
 	expect(r.json.error).toBe(null);
 	expect(r.json.warnings).toEqual([]); // a clean setup: nothing wrong
 	expect(r.json.next).toEqual([expect.stringMatching(/^Commit \.kata\.toml/), expect.stringMatching(/^Make sure AGENTS\.md/), expect.stringMatching(/^File work as kata issues/), expect.stringContaining(`Add project (${eps})`)]);
@@ -167,7 +193,7 @@ test("setup: runs roundhouse init with the check in the checkout and lists the f
 	expect(r.json.error).toContain("kata init failed: kata: init refused: no daemon");
 	expect(r.json.field).toBe(null); // not the name's fault: the block shows it in the section
 	expect(r.json.wrote).toEqual([]);
-	expect(existsSync(join(zeta, ".roundhouse.json"))).toBe(false);
+	expect(existsSync(join(zeta, ".roundhouse/config.json"))).toBe(false);
 });
 
 test("setup: --project names the kata project; init's refusal of a name another checkout uses comes back with field project", async () => {
@@ -179,7 +205,7 @@ test("setup: --project names the kata project; init's refusal of a name another 
 	expect(r.json).toMatchObject({ ok: false, field: "project", wrote: [] });
 	expect(r.json.error).toStartWith("kata already has a project named api, used by /elsewhere/api. Sharing a name shares one issue queue.");
 	r = await project("setup", api, "--check", "true", "--project", "api-two");
-	expect(r.json).toMatchObject({ ok: true, field: null, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
+	expect(r.json).toMatchObject({ ok: true, field: null, error: null, wrote: [".kata.toml", ".roundhouse/.gitignore", ".roundhouse/config.json"] });
 	expect(Bun.TOML.parse(readFileSync(join(api, ".kata.toml"), "utf8")).project.name).toBe("api-two");
 });
 
@@ -205,7 +231,7 @@ test("setup: lists a tracked .gitignore init changes by its exact path, already 
 	const E = repo(join(code, "eta")), eta = E.dir;
 	writeFileSync(join(eta, ".gitignore"), "node_modules/\n");
 	E.commit();
-	expect((await project("setup", eta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+	expect((await project("setup", eta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse/.gitignore", ".roundhouse/config.json"]);
 
 	const T = repo(join(code, "theta")), theta = T.dir;
 	writeFileSync(join(theta, ".gitignore"), "node_modules/\n");
@@ -213,7 +239,7 @@ test("setup: lists a tracked .gitignore init changes by its exact path, already 
 	T.commit();
 	writeFileSync(join(theta, ".gitignore"), "node_modules/\ndist/\n"); // uncommitted edits before Set up
 	writeFileSync(join(theta, "notes.md"), "b\n");
-	expect((await project("setup", theta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse.json"]);
+	expect((await project("setup", theta, "--check", "bun test")).json.wrote).toEqual([".gitignore", ".kata.toml", ".roundhouse/.gitignore", ".roundhouse/config.json"]);
 });
 
 test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, so a slow git isn't read as no checkout", async () => {
@@ -224,7 +250,7 @@ test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, s
 	let r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "0.02" }, "setup", iota, "--check", "bun test");
 	expect(r.json.error).toBe(`${iota} isn't a git checkout.`);
 	r = await project({ ROUNDHOUSE_DEADLINE_SCALE: "3" }, "setup", iota, "--check", "bun test");
-	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse.json"] });
+	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse/.gitignore", ".roundhouse/config.json"] });
 });
 
 test("relocate: a checkout bound to the same kata project, by alias (~, symlink, trailing slash) or itself, answers its main checkout", async () => {

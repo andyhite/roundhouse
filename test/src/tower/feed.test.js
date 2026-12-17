@@ -56,7 +56,7 @@ test("the feed lists the loop's entries newest first; an alert in it is an error
 	expect(t.clear.steps).toHaveLength(5);
 	const code = (step) => step.filter((p) => p.s === "code").map((p) => p.t);
 	expect(t.clear.steps.map(code)).toEqual([["roundhouse --stop --now"], ["ps"], ["kata show a3"],
-		["kata meta set a3 work.status <status> --if-value reviewing", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.dir, ".git/roundhouse/runs/r3.json")}'`]]);
+		["kata meta set a3 work.status <status> --if-value reviewing", "kata --as evaluator unassign a3 --expect-owner evaluator"], [`rm '${join(a.state, "runs/r3.json")}'`]]);
 	expect(t.clear.steps[2][1]).toContain("work.run is tok3");
 });
 

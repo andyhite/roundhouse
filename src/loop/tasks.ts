@@ -1,4 +1,4 @@
-// A project's tasks (docs/tasks.md): .roundhouse.json's tasks, each a command a running loop runs on a schedule (every N
+// A project's tasks (docs/tasks.md): .roundhouse/config.json's tasks, each a command a running loop runs on a schedule (every N
 // seconds, or at HH:MM local time once a day), beside admission and in no session slot, or an issue it files for an agent.
 // A command run is headless by default: `if` (when set) and the command run with sh -c in the task's own pristine
 // worktree detached at main's sha (<worktrees>/.task-<name>, made and reset as .main-check is: src/loop/worktrees.ts pristine),
@@ -14,7 +14,7 @@
 // A landing is appended to log.jsonl (role task, id task:<name>). A failed run keeps its worktree and branch until the
 // task's next run starts, which removes them.
 // One run at a time per task, loop or `roundhouse task run`: each takes tasks/<name>.lock (fileLock (src/runtime/file-lock.ts)) first.
-// Each task's record is tasks/<name>.json in .git/roundhouse: { seen (when a loop first saw it), started, ended, ok,
+// Each task's record is tasks/<name>.json in the state dir: { seen (when a loop first saw it), started, ended, ok,
 // skipped, code, reason, tail }, and while a run holds its lock running: { pid, since }. A task is due at the first
 // occurrence after its last run's start that isn't inside that
 // run (an occurrence while it ran is skipped); never run, at the first after `seen`. So a loop started after missed
@@ -28,7 +28,8 @@
 // The loop never closes it. A closed one is gone: the next failure files a new one.
 // makeTasks is the loop's part (src/loop/loop.ts); main is `roundhouse task run <name> [--force]`; taskRows is status's.
 import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { requireState } from "../runtime/project-state.ts";
 import { TOOL } from "../runtime/tool-root.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import { CONFIG, isObject, readConfig } from "../config/load.ts";
@@ -234,7 +235,7 @@ export async function runTask(name: string, task: TaskConfig, { force = false, s
 		else {
 			const wt = join(wtDir, `.task-${name}`);
 			const where = task.worktree ? `in a worktree on branch \`${taskBranch(name)}\`, kept at \`${wt}\` until the task's next run` : `headless, in \`${wt}\`, a checkout of main (nothing it changes is kept)`;
-			await kata(["create", `--body=Task \`${name}\` failed: ${reason}\n\nFind the cause. When it is in the repo (a script that broke, a check the task's commit fails), fix it. When it isn't (a credential, a remote, the task's own \`command\`, which lives in the guarded \`.roundhouse.json\`), hand this issue to a person with what you found and the exact change or action you propose.\n\n## The run\n\n- Task config (\`.roundhouse.json\`, a missing timeout filled in with its default):\n\n${fenced(JSON.stringify({ [name]: task }, null, 2))}\n\n- Ran ${where}.\n- main: \`${mainSha ?? "unknown"}\`\n- Started: ${when}, took ${took}.\n- ${code == null ? "Exit: none (it never ran to an exit)" : `Exit code: ${code}`}\n- Reason: ${reason}\n\n## Output, last 100 lines\n\n${fenced(lines || "(none)")}`,
+			await kata(["create", `--body=Task \`${name}\` failed: ${reason}\n\nFind the cause. When it is in the repo (a script that broke, a check the task's commit fails), fix it. When it isn't (a credential, a remote, the task's own \`command\`, which lives in the guarded \`.roundhouse/config.json\`), hand this issue to a person with what you found and the exact change or action you propose.\n\n## The run\n\n- Task config (\`.roundhouse/config.json\`, a missing timeout filled in with its default):\n\n${fenced(JSON.stringify({ [name]: task }, null, 2))}\n\n- Ran ${where}.\n- main: \`${mainSha ?? "unknown"}\`\n- Started: ${when}, took ${took}.\n- ${code == null ? "Exit: none (it never ran to an exit)" : `Exit code: ${code}`}\n- Reason: ${reason}\n\n## Output, last 100 lines\n\n${fenced(lines || "(none)")}`,
 				"--label", "bug", "--priority", "none", "--meta", `task.failure=${name}`, "--force-new", "--json", "--", `Task ${name} failed: ${brief ?? (reason ?? "").split("\n")[0]?.slice(0, 60)}`]);
 		}
 		return true;
@@ -336,16 +337,13 @@ export interface TaskMainDeps { argv: string[]; cwd?: string; env?: NodeJS.Proce
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, flock = fileLock, clock = { now: Date.now, setTimeout, clearTimeout } }: TaskMainDeps): Promise<number> {
 	const [, verb, name, ...rest] = argv;
 	if (verb !== "run" || !name || name.startsWith("-") || rest.some((a) => a !== "--force")) { stderr(usage); return 2; }
-	let root: string, common: string, config: Config;
+	let root: string, common: string, statusDir: string, config: Config;
 	try {
-		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-		if (r.code) throw new Error("not in a git repository: run it inside the project's repository");
-		common = r.out.trim();
-		root = dirname(common);
+		({ root, common, dir: statusDir } = await requireState(run, cwd, { env }));
 		({ config } = readConfig(root, env));
 	} catch (e) { stderr(`roundhouse task: ${messageOf(e)}`); return 1; }
 	const task = config.tasks?.[name];
-	if (!task) { stderr(`roundhouse task: no task ${JSON.stringify(name)} in ${join(root, ".roundhouse.json")}${config.tasks ? `: it has ${Object.keys(config.tasks).join(", ")}` : ""}.`); return 2; }
+	if (!task) { stderr(`roundhouse task: no task ${JSON.stringify(name)} in ${join(root, ".roundhouse/config.json")}${config.tasks ? `: it has ${Object.keys(config.tasks).join(", ")}` : ""}.`); return 2; }
 	const bound: Run = (cmd, opts = {}) => run(cmd, { cwd: root, env, ...opts });
 	const { must } = commands(bound);
 	const author: NodeJS.ProcessEnv = { ...env, KATA_AUTHOR: "roundhouse" };
@@ -353,8 +351,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const kata = (a: string[]) => must(["kata", ...a], { env: author });
 	const wtDir = resolve(root, config.worktrees);
 	const tool = TOOL;
-	const { pristine, add, linkShared } = makeWorktrees({ config, root, common, wtDir, tool, run: bound, must, syncMain: async () => {}, warn: stderr, env });
-	const r = await runTask(name, task, { force: argv.includes("--force"), statusDir: join(common, "roundhouse"), wtDir, env, run: bound, must, kata, pristine, add, linkShared, tool, flock, clock });
+	const { pristine, add, linkShared } = makeWorktrees({ config, root, common, statusDir, wtDir, tool, run: bound, must, syncMain: async () => {}, warn: stderr, env });
+	const r = await runTask(name, task, { force: argv.includes("--force"), statusDir, wtDir, env, run: bound, must, kata, pristine, add, linkShared, tool, flock, clock });
 	if (r.outcome === "busy") { stderr(`roundhouse task: ${name} is running now (the loop's run, or another roundhouse task run); nothing ran.`); return 1; }
 	if (r.output) stdout(r.output);
 	if (r.outcome === "fail") { stderr(`task ${name} failed: ${r.reason}`); return 1; }

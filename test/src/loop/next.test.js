@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, nextRun, picks, queue as listing } from "../../../src/loop/next.ts";
+import { identify } from "../../support/identity.js";
 import { main as replyMain } from "../../../src/issues/reply.ts";
 
 // roundhouse next (src/loop/next.ts) in this process against an in-memory fake kata answered through run: no process
@@ -555,9 +556,11 @@ const live = (f, id) => { const i = (Array.isArray(f.ready) ? f.ready : f.ready.
 // roundhouse reply <id> -m <text> (src/issues/reply.ts), as andy, on f's fake kata: whoami, show, comment and git answered here;
 // afterWrite(args) runs after each of its kata meta writes.
 async function reply(f, id, text, afterWrite = async () => {}) {
-  const dir = mkdtempSync(join(tmpdir(), "rh-next-reply-")), err = [];
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rh-next-reply-"))), err = [], env = { HOME: dir, XDG_STATE_HOME: join(dir, "xdg") };
+  mkdirSync(join(dir, ".git"));
+  identify(dir, env);
   const run = async (cmd) => {
-    if (cmd[0] === "git") return result(0, dir);
+    if (cmd[0] === "git") return result(0, cmd[1] === "ls-files" ? "" : join(dir, ".git"));
     const a = cmd.slice(1);
     if (a[0] === "whoami") return result(0, JSON.stringify({ actor: "andy" }));
     if (a[0] === "show") return result(0, JSON.stringify({ issue: { ...live(f, a[1]), status: "open" }, labels: [], comments: [], children: [] }));
@@ -566,7 +569,7 @@ async function reply(f, id, text, afterWrite = async () => {}) {
     if (a[0] === "meta") await afterWrite(a);
     return r;
   };
-  const code = await replyMain({ argv: ["reply", id, "-m", text], cwd: dir, env: {}, run, stdout: () => {}, stderr: (t) => err.push(t), kill: () => {} });
+  const code = await replyMain({ argv: ["reply", id, "-m", text], cwd: dir, env, run, stdout: () => {}, stderr: (t) => err.push(t), kill: () => {} });
   return { code, err: err.join("\n") };
 }
 

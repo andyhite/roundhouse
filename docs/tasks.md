@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-A task is a command the running loop runs for a project on a schedule, or an issue it files for an agent: a nightly report, a cleanup, a version bump, a release tag, a release's notes. You set it in `.roundhouse.json`'s [`tasks`](configuration.md#tasks):
+A task is a command the running loop runs for a project on a schedule, or an issue it files for an agent: a nightly report, a cleanup, a version bump, a release tag, a release's notes. You set it in `.roundhouse/config.json`'s [`tasks`](configuration.md#tasks):
 
 ```json
 {
@@ -65,7 +65,7 @@ With `"worktree": true`, `if` and `command` run in a fresh worktree of their own
 
 - **No new commits and a clean tree:** the run passes and nothing is published. The worktree and branch are removed, and no check runs.
 - **Uncommitted changes or untracked files:** the run fails, naming the task and the files: a task must commit what it means to keep. Nothing is published.
-- **Commits that change `AGENTS.md`, `.roundhouse.json` or `.omp`:** refused, as a session's branch is: the run fails saying so, and nothing is published. A human changes those on `main`.
+- **Commits that change `AGENTS.md`, `.roundhouse/config.json` or `.omp`:** refused, as a session's branch is: the run fails saying so, and nothing is published. A human changes those on `main`.
 - **Other new commits:** published as [`roundhouse merge`](cli.md#roundhouse-merge) publishes, with no evaluator session. Under `publish` `"merge"` the full check runs on the branch's head under the publish lock, then `main` fast-forwards and is pushed as [`push`](configuration.md#roundhousejson) says. Under `"merge-request"` a pull request titled `Task <name>` is opened, as for a session's branch (with auto-merge only when `autoMerge` is true, else it waits for a person to merge it), and CI is the check. A worktree task uses the project's defaults.
 
 A failed check, or a `main` that moved so the branch can't fast-forward, fails the run saying which; `main` is untouched. A failed run's worktree and branch are kept so you can read them, until the task's next run starts: that run removes them and starts again from the new `main`. [`roundhouse cleanup`](cli.md#roundhouse-cleanup) and `doctor` treat a task's worktree and branch as they treat a closed issue's.
@@ -121,7 +121,7 @@ The tag is a second task because the bump isn't on `main` until its check passes
 
 A failed run of a command task files an issue for an agent to find the cause: a non-zero exit, a timeout, a headless command that changed its tree, a `worktree` task that left uncommitted changes, committed a guarded file, failed its check or couldn't be fast-forwarded onto `main`. It is filed as `roundhouse`, titled `Task <name> failed: <reason in a few words>`, labelled `bug`, with the metadata `task.failure` set to the task's name, whether the loop or `roundhouse task run` ran it.
 
-- **The body** holds what a session needs without the loop's state: the task's config as written (a missing `timeout` shown at its default), where it ran (headless, or on its branch and worktree, kept until the task's next run), `main`'s sha, when it started and how long it took, the exit code or reason, and the output's last 100 lines. It asks for the cause to be found and, when it is in the repo, fixed; when it isn't (a credential, a remote, the task's own `command`, which lives in the guarded `.roundhouse.json`), for the issue to be handed to a person with what was found and the exact change or action proposed.
+- **The body** holds what a session needs without the loop's state: the task's config as written (a missing `timeout` shown at its default), where it ran (headless, or on its branch and worktree, kept until the task's next run), `main`'s sha, when it started and how long it took, the exit code or reason, and the output's last 100 lines. It asks for the cause to be found and, when it is in the repo, fixed; when it isn't (a credential, a remote, the task's own `command`, which lives in the guarded `.roundhouse/config.json`), for the issue to be handed to a person with what was found and the exact change or action proposed.
 - **While it is open**, a further failure of the task comments on it with that run's reason, exit and output tail instead of filing another, and the next run that passes comments once that the task passed again, with when. The loop doesn't close it: that is for the session or you. Once it is closed, the next failure files a new one.
 - **Nothing is filed** for a skipped run (`if` exiting non-zero), for a failed `issue` task (its failed `kata create` is the failed run), or for a run the loop's own stop cut off.
 - Where kata can't be reached the run is still recorded as failed and says so in its output; the next failure tries again.
@@ -130,7 +130,7 @@ A failed run of a command task files an issue for an agent to find the cause: a 
 
 - The feed: `task <name>: started`, then `✓ task <name> passed`, `task <name>: skipped (its if exited 1)`, or `task <name> failed: <reason>`. A failure is also an alert and goes to [`notify`](configuration.md#roundhousejson), and files or comments on its [issue](#when-a-task-fails).
 - `roundhouse status`: one `Tasks:` line per task, with its last run and when it's next due. `--json` has them as `tasks` ([CLI](cli.md#roundhouse-status)).
-- Each task's last run is kept in `.git/roundhouse/tasks/<name>.json`: when it started and ended, `ok`, the exit code or reason, and the output's last lines ([Files](files.md)).
+- Each task's last run is kept in `<state dir>/tasks/<name>.json` (`<state dir>` is the project's state dir, `$XDG_STATE_HOME/roundhouse/projects/<uuid>/`; `roundhouse state-dir` prints it): when it started and ended, `ok`, the exit code or reason, and the output's last lines ([Files](files.md)).
 - The block's [settings](block.md#settings), on the project's page: a Tasks section with a group per task, each with its last run, next due and **Run now**, and **Add task**. `roundhouse config` edits a task a leaf at a time (`tasks.<name>.at`), a new one kept as a draft until it has a trigger and an action ([CLI](cli.md#roundhouse-config)).
 
 ## Running one now

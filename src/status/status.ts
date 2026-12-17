@@ -1,11 +1,11 @@
 // roundhouse status [--json | --watch [--interval SECONDS]], roundhouse history and roundhouse checks: read-only views of a
-// project's loop state under <git common dir>/roundhouse, never writing it. status reports the loop (owner, paused, slots),
+// project's loop state under the project's state dir (roundhouse state-dir), never writing it. status reports the loop (owner, paused, slots),
 // its runs, budget, verification slots, main check and check times; history prints the log's newest records (history()
 // below); checks prints the check times (times.jsonl, src/publish/check-times.ts checkTimes) per kind. The Tern block's polls reuse status and
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { CHECKS, committedChecks, isObject, loadConfig, readConfig } from "../config/load.ts";
+import { join } from "node:path";
+import { CONFIG, CHECKS, committedChecks, isObject, loadConfig, readConfig } from "../config/load.ts";
 import type { ChecksConfig } from "../config/load.ts";
 import { modelShown } from "../config/models.ts";
 import type { ModelRecord } from "../config/models.ts";
@@ -23,6 +23,7 @@ import { PUSH_RETRY } from "../publish/published.ts";
 import { readJson } from "../runtime/files.ts";
 import { ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
+import { checkoutOf, projectState, projectsDir } from "../runtime/project-state.ts";
 import { dur } from "../runtime/time.ts";
 import { readReported, retryLabel, usageLimitOf, usageLimitText } from "./reported.ts";
 import type { Reported } from "./reported.ts";
@@ -143,8 +144,7 @@ const landedAt = (p: Publish) => LANDED_PUSH.has(p.push ?? "") && typeof p.at ==
 // A failed or pending push counts as pushed once that remote's tracking ref contains the SHA: a
 // `git push` by hand updates it (roundhouse push records it itself), and a ref without the SHA never clears it.
 // git runs only for a remote that has the ref, all at once: the block polls status on a short deadline.
-async function publications(dir: string, unreadable: string[], exec: Exec): Promise<Map<string, Publish>> {
-	const common = dirname(dir);
+async function publications(dir: string, common: string, unreadable: string[], exec: Exec): Promise<Map<string, Publish>> {
 	const names: string[] = [];
 	// Sorted: the file system's listing order varies (sorted on APFS, hashed on ext4), and records whose `at` ties keep it.
 	for (const sub of ["integrated", "published"]) {
@@ -186,11 +186,18 @@ function timesText(times: Record<string, KindTimes>) {
 			...(k.last20.runs && (k.before20.median ?? 0) > 0 ? [`  last 20 vs 20 before: median ${(k.last20.median ?? 0) >= (k.before20.median ?? 0) ? "+" : ""}${Math.round(((k.last20.median ?? 0) / (k.before20.median ?? 0) - 1) * 100)}%${k.slower ? "  slower" : ""}`] : [])])].join("\n");
 }
 
+// The checkout's state dir, for a read. With no usable state, dir names a path no state dir has (it reads as nothing recorded,
+// and nothing is made there) and problem says why and the next step.
+async function located(exec: Exec, cwd: string, env: NodeJS.ProcessEnv) {
+	const checkout = await checkoutOf(exec, cwd, env);
+	if (!checkout) throw new Error("Run roundhouse inside a git repository.");
+	const s = await projectState(checkout, { env, run: exec });
+	return { common: checkout.common, root: checkout.root, dir: s.ok ? s.dir : join(projectsDir(env), "-"), problem: s.ok ? null : { why: s.why, next: s.next } };
+}
+
 // Reads saved state only; returns the text report (or JSON) and whether every state file was readable.
-async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: (pid: unknown) => boolean): Promise<{ text: string; ok: boolean }> {
-	const common = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
-	const dir = join(common.out, "roundhouse");
+async function status(exec: Exec, cwd: string, json: boolean, env: NodeJS.ProcessEnv, alive: (pid: unknown) => boolean): Promise<{ text: string; ok: boolean }> {
+	const { common, root, dir, problem } = await located(exec, cwd, env);
 	const { records, unreadable } = loadRecords(join(dir, "runs"));
 	const stateJson = (file: string, fallback: unknown = null): unknown => {
 		try { return readJson(file, fallback); } catch { unreadable.push(file); return fallback; }
@@ -207,15 +214,15 @@ async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: 
 	// the block's Recent section keeps up to 100 finished sessions (towerView's DOCK); the text report lists 5
 	const recent = history(dir, 100, records.map((r) => r.id));
 	unreadable.push(...recent.unreadable);
-	const pubs = await publications(dir, unreadable, exec);
+	const pubs = await publications(dir, common, unreadable, exec);
 	// What the running loop saved (owner.json, board.json); null unless it's running, never a stopped loop's leftovers.
 	const boardRaw = running ? stateJson(join(dir, "loop.lock/board.json")) : null, board = isBoard(boardRaw) ? boardRaw : null;
 	const live = <T>(v: T) => (running ? v ?? null : null);
 	// a bad checks reads as the default here: the loop refuses to start on it and roundhouse verify runs nothing on it
 	let checkConfig: ChecksConfig = CHECKS;
-	try { const committed = readJson(join(dirname(common.out), ".roundhouse.json"), {}), found = committedChecks(isObject(committed) ? committed.checks : undefined, env); if ("checks" in found) checkConfig = found.checks; } catch {}
+	try { const committed = readJson(join(root, CONFIG), {}), found = committedChecks(isObject(committed) ? committed.checks : undefined, env); if ("checks" in found) checkConfig = found.checks; } catch {}
 	const own = readBudgets(dir); // limits set with roundhouse reply --budget
-	const config = (() => { try { const { config, sources } = readConfig(dirname(common.out), env); return { effective: config, sources, error: undefined }; } catch (e) { return { effective: undefined, sources: undefined, error: messageOf(e) }; } })();
+	const config = (() => { try { const { config, sources } = readConfig(root, env); return { effective: config, sources, error: undefined }; } catch (e) { return { effective: undefined, sources: undefined, error: messageOf(e) }; } })();
 	const logged = logRecords(join(dir, "log.jsonl")); // each Run's spend
 	const startRaw = running === false ? stateJson(join(dir, "start-error.json")) : null, startError = isObject(startRaw) ? startRaw : null;
 	const state = {
@@ -242,10 +249,10 @@ async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: 
 		// issues whose submitted pull request (publish "merge-request") the loop follows: [{ id, title, pr: { number, url }, state, wait ("approval", "merge" or null), approvers, since }]
 		merging: live(board?.merging),
 		// the verification slots (roundhouse verify): who runs a check and who waits for one, loop or not, in the scope
-		// the main checkout's .roundhouse.json gives (another repo's too, in machine scope)
-		verify: verifyState(verifyDir(common.out, checkConfig, env), { ...checkConfig, repo: repoName(common.out), common: common.out, alive }),
+		// the main checkout's .roundhouse/config.json gives (another repo's too, in machine scope)
+		verify: verifyState(verifyDir(dir, checkConfig, env), { ...checkConfig, repo: repoName(common), common: common, alive }),
 		// the precheck's own line (roundhouse verify --pre: this repo's, one at a time): a session that runs it is verifying too
-		precheck: verifyState(precheckDir(common.out), { concurrent: 1, scope: "repo", repo: repoName(common.out), common: common.out, alive }),
+		precheck: verifyState(precheckDir(dir), { concurrent: 1, scope: "repo", repo: repoName(common), common: common, alive }),
 		// why the last start failed ({at, error}), saved by the loop until one gets through startup; null while one runs
 		startError: running === false ? startError : null,
 		main,
@@ -253,6 +260,8 @@ async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: 
 		active: sessions.filter((r) => !["blocked", "recovery"].includes(r.state)).map(({ alerted, ...r }) => ({ ...r, alert: live(board?.alerts?.[r.runId]) })),
 		// a blocked run carries the steps that clear it, as the loop's feed gives them
 		pending: sessions.filter((r) => ["blocked", "recovery"].includes(r.state)).map((r) => (r.state === "blocked" ? { ...r, clear: clearSteps(r, join(dir, "runs", `${r.runId}.json`)) } : r)),
+		// why there is no state to read (and the next step), else null: roundhouse init or upgrade
+		stateProblem: problem,
 		unreadable, recent: withPublish(recent.records, pubs),
 		// when each issue the publish records say reached main did (their `at`); towerView counts them per day
 		landings: [...pubs.values()].filter(landedAt).map((p) => p.at),
@@ -261,8 +270,8 @@ async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: 
 		// publications on main whose push failed or never finished, oldest first, until a push carries them
 		unpushed: unpushedOf(pubs),
 		// completed (logged) vs active (saved records) spend, limits and headroom; run while a loop runs. Limits as the config says now.
-		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(dirname(common.out), env), { run: running && typeof owner?.run === "number" ? owner.run : null, records: sessions, ids: [...sessions, ...recent.records].flatMap((r) => r.id ?? []).concat(Object.keys(own)), own }),
-		// the effective config (the user config under .roundhouse.json) and each top-level key's source, or why it can't be read
+		budget: budgetSummary(join(dir, "log.jsonl"), configBudget(root, env), { run: running && typeof owner?.run === "number" ? owner.run : null, records: sessions, ids: [...sessions, ...recent.records].flatMap((r) => r.id ?? []).concat(Object.keys(own)), own }),
+		// the effective config (the user config under .roundhouse/config.json) and each top-level key's source, or why it can't be read
 		config,
 		// the source's last sync pass, the loop's or a hand-run roundhouse sync's (src/issues/sources.ts): { at, ok, error, mirrors,
 		// since }; null without a configured source
@@ -270,7 +279,7 @@ async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: 
 		// each configured task (src/loop/tasks.ts): { name, every, at, last (its last run's record, null if none), next (ms) }
 		tasks: taskRows(config.effective?.tasks, dir, Number(env.ROUNDHOUSE_NOW) || Date.now()),
 		// roundhouse verify's recorded check times, per kind (src/publish/check-times.ts checkTimes): the block's Check column reads `full`
-		times: checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
+		times: checkTimes(readTimes(timesFile(dir)), Number(env.ROUNDHOUSE_NOW) || Date.now()),
 	};
 	if (json) return { text: JSON.stringify(state, null, 2), ok: !unreadable.length };
 	const now = Date.now(), v = state.verify, here = v.common ?? "";
@@ -278,6 +287,7 @@ async function status(exec: Exec, json: boolean, env: NodeJS.ProcessEnv, alive: 
 	const lines = [
 		`Loop: ${running === null ? "unknown (unreadable lock)" : running ? `running (pid ${owner?.pid}${state.continuous === false ? ", scheduling off: Runs only" : state.slots ? `, ${state.slots} slots` : ""}${state.session ? `, tabs in Tern session ${state.session}` : ""}${state.draining ? ", draining" : ""}${state.paused ? ", paused" : ""}${state.waitingForWindow ? ", waiting for a Tern window" : ""}${state.lock ? `, lock ${state.lock.holder ?? "free"}` : ""}${state.infra ? `, ${state.infra} infra failures` : ""})` : "stopped; saved sessions may still be running"}`,
 		...state.runs.map((r) => `Run: ${r.kind === "epic" ? `epic ${r.issue} (${r.members?.length ?? 0} issues, ${r.workers} worker${r.workers === 1 ? "" : "s"})` : r.issue}  ${r.id}${r.stopping ? "  stopping" : r.paused ? "  paused" : ""}  generator ${r.models?.generator ?? "project model"}, evaluator ${r.models?.evaluator ?? "project model"}  ${r.plan.integration}/${r.plan.publish} into ${r.plan.root ? `main as ${r.plan.branch}` : r.plan.base}${r.sessions?.length ? `  ${r.sessions.map((s: { id: string; role: string; state: string }) => `${s.id} ${s.role} ${s.state}`).join(", ")}` : running ? "  waiting" : ""}`),
+		...(problem ? [`No state: ${problem.why}. ${problem.next}`] : []),
 		...(state.startError ? [`Last start failed: ${state.startError.error}`] : []),
 		...(state.held ? [`Held: ${state.held}`] : []),
 		`Main: ${main.sha?.slice(0, 12) ?? "missing"}  ${main.status}${main.repair ? `  repair ${main.repair.issue}` : ""}`,
@@ -337,14 +347,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	} catch (e) { stderr(messageOf(e)); return 2; }
 	try {
 		if (command === "history" || command === "checks") {
-			const common = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-			if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
+			const { common, dir } = await located(exec, cwd, env);
 			if (command === "checks") {
-				const times = checkTimes(readTimes(timesFile(common.out)), Number(env.ROUNDHOUSE_NOW) || Date.now());
+				const times = checkTimes(readTimes(timesFile(dir)), Number(env.ROUNDHOUSE_NOW) || Date.now());
 				stdout(json ? JSON.stringify(times, null, 2) : timesText(times));
 				return 0;
 			}
-			const dir = join(common.out, "roundhouse");
 			if (back) {
 				// the rate is over every evaluation in the log; --limit only caps the listed sessions
 				const { records, unreadable } = history(dir, Infinity);
@@ -355,7 +363,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				return unreadable.length ? 1 : 0;
 			}
 			const { records, unreadable } = history(dir, limit);
-			const recent = withPublish(records, await publications(dir, unreadable, exec));
+			const recent = withPublish(records, await publications(dir, common, unreadable, exec));
 			stdout(json ? JSON.stringify(recent, null, 2) : recent.length ? recent.map(recentLine).join("\n") : "No finished sessions recorded.");
 			for (const file of unreadable) stderr(`Unreadable history: ${file}`);
 			return unreadable.length ? 1 : 0;
@@ -363,12 +371,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			// Redraws until Ctrl-C (default SIGINT exit). A failed read is shown in place and retried next tick.
 			for (;;) {
 				let text: string;
-				try { text = (await status(exec, json, env, alive)).text; } catch (e) { text = messageOf(e); }
+				try { text = (await status(exec, cwd, json, env, alive)).text; } catch (e) { text = messageOf(e); }
 				stdout(`\x1b[H\x1b[2J${text}\n\nEvery ${interval ?? 2}s, ${new Date().toLocaleTimeString()}. Ctrl-C to stop.`);
 				await sleep((interval ?? 2) * 1000);
 			}
 		} else {
-			const { text, ok } = await status(exec, json, env, alive);
+			const { text, ok } = await status(exec, cwd, json, env, alive);
 			stdout(text);
 			return ok ? 0 : 1;
 		}

@@ -280,7 +280,7 @@ test("closing the block's pane leaves no mount and the host keeps running", asyn
 	closeBlock();
 	await until("no mount left", () => mount() === null, 10_000);
 	await until("the summary set again", () => wrote() > before, 20_000);
-	expect(existsSync(join(alpha.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true);
+	expect(existsSync(alpha.state("loop.lock/owner.json"))).toBe(true);
 	// The status line's segment for a pane inside the running loop's repo is off while this window's indicator is mounted
 	// (the loops would show twice), on after Toggle status bar indicator, and off again with the indicator back.
 	ctl("widgets", "classic");
@@ -566,7 +566,7 @@ test("the status bar indicator shows the loops, opens an overview that draws who
 	shot("statusbar-stop");
 	ctl("click", "[data-ui='dashboard'] .rhb-dialog .rhb-actions .rhd-button"); // Cancel: nothing stops
 	await until("the dialog gone", () => nodes(".rhb-dialog").length === 0, 5_000);
-	expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // the loop's still there
+	expect(existsSync(a.state("loop.lock/owner.json"))).toBe(true); // the loop's still there
 }, 120_000);
 
 // The block taking the entry points (tern/host/dashboard.luau's window actions; test/tern/ui/dashboard/entry-points.cases.luau and
@@ -598,7 +598,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		whole(".rhb-dialog .rhd-button, .rhb-dialog .rhb-choice", "Stop all");
 		shot(`routes-${width}-stop-all`);
 		await clickUntil("[data-ui='dashboard'] .rhb-dialog .rhb-actions .rhd-button", "Cancel closed it", () => nodes(".rhb-dialog").length === 0, 10_000);
-		expect(existsSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"))).toBe(true); // nothing stopped
+		expect(existsSync(a.state("loop.lock/owner.json"))).toBe(true); // nothing stopped
 		command("settings");
 		await until(`Settings at the ${width} width`, () => where().includes("Roundhouse settings"), 10_000, { why });
 		command("add");

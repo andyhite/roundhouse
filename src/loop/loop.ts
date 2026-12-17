@@ -1,17 +1,17 @@
 // Works through kata unattended, up to --slots N issues at once (default 2). Each session gets a
-// git worktree (<worktrees>/<id>, see .roundhouse.json) and a Tern tab named "<title> · <role>" whose program
+// git worktree (<worktrees>/<id>, see .roundhouse/config.json) and a Tern tab named "<title> · <role>" whose program
 // is omp running `/roundhouse-next <role> <id>`; `tern wait` reports its exit status. Every start goes through
 // one admission (fill): roundhouse next picks (read-only); the loop checks it won't collide with work in flight, is
 // within its budget and limits and its model's provider isn't failing; only then is the run's token saved and next
 // --claim claims it, and it launches. A finished session is finalized step by step (stash, check the
-// branch reached main, handoff, tab, worktree, claim) and each step is saved in .git/roundhouse/runs/,
+// branch reached main, handoff, tab, worktree, claim) and each step is saved in the state dir's runs/,
 // so a crash or a flaky kata/tern call resumes instead of guessing. A project lock (config lock) that
 // a finished session still holds is recovered, never deleted.
 //
 // The Tern plugin runs it (Start in the Roundhouse block) from the project's main checkout as
 // `roundhouse run --session <name> [--slots N]`, with no TTY, stdin or pane, and keeps it running (see
 // src/projects/supervise.ts); anyone can run that command the same way. Tabs open in Tern session <name>, created
-// by the first launch when missing. What it reports is appended to .git/roundhouse/feed.jsonl (one JSON
+// by the first launch when missing. What it reports is appended to the state dir's feed.jsonl (one JSON
 // object per line: time, level, issue, text), which the block shows; stdout stays empty. What it shows
 // now is saved in loop.lock/board.json for `roundhouse status --json` and the block. The block toasts alerts (feed level
 // alert) and issues waiting on you; the notify hook gets every notification as it happens. If Tern can't open a tab while no Tern window is open, it launches
@@ -31,7 +31,7 @@
 // until it is stopped: the hash of its own files at start goes into its lock's owner.json, where `roundhouse tower`
 // tells an installed update from it (a restart runs it: the block's Restart, or Stop then Start). The lock is its own only while owner.json carries its
 // token: removed by hand or taken over by another loop, it drains with an alert and writes nothing more into loop.lock.
-// Each start first refuses a repo whose main branch is missing or holds no .roundhouse.json (start-error.json, no retry), then probes every distinct omp model selector it will use (with a route, every tier's
+// Each start first refuses a repo whose main branch is missing or holds no .roundhouse/config.json (start-error.json, no retry), then probes every distinct omp model selector it will use (with a route, every tier's
 // too) and, with model.judgeType systemone, starts omp's gateway and asks its judge one tiny judgment; it exits 1, claiming nothing,
 // if one fails. With a route, each launch of a role no flag pins asks the judge, through that gateway, how hard the
 // issue is and runs that tier's selector (makeRouter in src/loop/routing.ts); a failed judgment launches on the standard tier. A role route.roles pins
@@ -55,7 +55,7 @@
 // until a later SHA passes. With publish "merge-request" the loop's local main follows the remote's (syncMain: fetched and
 // fast-forwarded each round and before a worktree is made, never forced), and CI is main's check: nothing runs in
 // .main-check; the CI status of the remote main head is read with gh (readMainCI): failed files the same repair
-// issue, pending waits, no status at all is unknown. Finished sessions are logged to .git/roundhouse/log.jsonl with their
+// issue, pending waits, no status at all is unknown. Finished sessions are logged to the state dir's log.jsonl with their
 // handoff, the model they ran with, and the omp session's id and cost. budget.issue (USD) stops an
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in src/loop/inbox.ts); budget.run drains
@@ -103,6 +103,7 @@ import { appendFeed } from "../status/feed.ts";
 import { readReported, sessionAlert, usageLimitOf } from "../status/reported.ts";
 import { linkTool } from "../integrations/links.ts";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { requireState } from "../runtime/project-state.ts";
 import { createHash } from "node:crypto";
 import type { Config } from "../config/load.ts";
 import type { Router } from "./routing.ts";
@@ -124,7 +125,7 @@ import type { Role } from "./types.ts";
 import { isObject } from "../config/load.ts";
 
 import { constants, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { PROMPTS, TOOL, toolHash } from "../runtime/tool-root.ts";
 import { runCommand, commandOut, commands } from "../runtime/command.ts";
 import { makeEvidence } from "./evidence.ts";
@@ -271,13 +272,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// starts and "<name> done" as it ends (fx.rounds in test/support/loop-fixture.js).
 	const round = (name: string) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
 	const startHash = toolHash(tool); // before anything awaits: the code this loop runs, for the tower's update notice
-	// Not Bun.spawnSync: under load it can return git's exit 0 with no output, and an empty path would put the
-	// lock, records and feed under ./roundhouse, where no reader (status, --stop, the block) looks.
-	const gitDir = await exec(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-	if (gitDir.code) { stderr("Run roundhouse inside the project's git repository."); quit(1); }
-	if (!isAbsolute(gitDir.out)) { stderr(`git rev-parse --git-common-dir printed ${JSON.stringify(gitDir.out)}, not a path; start the loop again.`); quit(1); }
-	const common = gitDir.out;
-	const root = dirname(common); // the main checkout, wherever in the repo this was started: every command runs there
+	// requireState: no state dir means no feed, lock or start-error.json to write, so the refusal goes to stderr with the exit code.
+	const st = await requireState(exec, cwd, { env }).catch((e: unknown) => { stderr(messageOf(e)); return quit(1); });
+	const { common, root } = st; // root: the main checkout, wherever in the repo this was started: every command runs there
+	const statusDir = st.dir;
 	const name = basename(root);
 
 	// ── output ──────────────────────────────────────────────────────────────────────────────────
@@ -292,7 +290,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// One say() is one feed entry. Its level is its first colour (red error, yellow warn, green ok, else info) unless
 	// given; its issue is the first word naming an issue the loop knows (running, pending, finished, waiting
 	// on you, or waiting on another session).
-	const feedFile = join(common, "roundhouse", "feed.jsonl");
+	const feedFile = join(statusDir, "feed.jsonl");
 	function feed(lines: string[], level?: string, kind?: string) {
 		if (gone()) return;
 		const text = lines.join("\n"), plain = text.replace(/\x1b\[\d+m/g, "");
@@ -408,9 +406,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	};
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
-	const statusDir = join(common, "roundhouse");
 	const lockDir = join(statusDir, "loop.lock");
-	mkdirSync(statusDir, { recursive: true, mode: 0o700 }); // 0700: session inboxes, cost sidecars and locks are this user's alone
 	const startErrorFile = join(statusDir, "start-error.json");
 	let initializing = true; // startup (recovery) not done: signals wait, exit leaves start-error.json
 
@@ -695,7 +691,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		// A configured preset omp doesn't have (or an omp too old to start sessions on one) refuses the start before any
 		// claim or probe: every session of that role would fail. omp's config is read once here, at the main checkout.
 		const omp = Object.values(presets).some(Boolean) ? await readOmpModels(run, root) : null;
-		{ const why = presetRefusal(omp, presets, () => fileOf(sources.model)); if (why) fail(`${why}\nNothing was claimed. Fix model.generatorPreset or model.evaluatorPreset in .roundhouse.json or the user config, or omp's modelPresets, then start again.`); }
+		{ const why = presetRefusal(omp, presets, () => fileOf(sources.model)); if (why) fail(`${why}\nNothing was claimed. Fix model.generatorPreset or model.evaluatorPreset in .roundhouse/config.json or the user config, or omp's modelPresets, then start again.`); }
 		// A role on a preset is probed on the model that preset maps its selector to (a concrete selector stays itself), as its
 		// sessions will run: an omp -p or gateway probe takes no preset.
 		const onPreset = (role: Role, sel: string | null | undefined) => presets[role] ? resolveModel(sel, presetRoles(omp, presets[role])).resolved ?? sel : sel;
@@ -743,7 +739,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (failed.length || judgeWhy) fail([...(judgeWhy ? [`SystemOne judge ${models.judge} failed its startup judgment: ${judgeWhy}`] : []),
 			...failed.map((f) => f.notListed ? `Model ${f.selector} (${f.roles.map((r) => `${r}, from ${from(r)}`).join("; ")}) ${f.why}`
 				: `Model ${f.selector} (${f.roles.join(", ")}) failed its startup probe: ${f.why}`)].join("\n")
-			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`,
+			+ `\nNothing was claimed. Fix the model flags, or model or route in .roundhouse/config.json or the user config, then start again.${signedOut ? ` ${OMP_LOGIN}` : ""}`,
 			// A model not listed, or no login, is no passing trouble: only a start whose every probe failed on one is retried.
 			{ retryable: !failed.some((f) => f.notListed) && !whys.some(ompSignedOut) && whys.filter(Boolean).every(probeTransient) });
 		judge = makeJudge(models.judge, warn, (prompt, timeoutMs, model, schema) => ompPrint(prompt, timeoutMs, model, run, schema), s1 ?? undefined);
@@ -813,9 +809,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// each gets the state and effects it uses (the loop's changing state as getters) and keeps its own.
 	const isDraining = () => draining, isInitializing = () => initializing;
 	const mainCheck = join(wtDir, ".main-check");
-	const { worktree, add, linkShared, pristine, drift } = makeWorktrees({ config, root, common, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
+	const { worktree, add, linkShared, pristine, drift } = makeWorktrees({ config, root, common, statusDir, wtDir, tool, run, must, syncMain: () => syncMain(), warn: (text) => say(yellow(`${clock()}  ${text}`)), platform, env, symlink });
 	const { checkMain: mainPass, syncMain, fetchMain, fastForward, checking: mainChecking, checkingSha: mainCheckingSha, stop: stopMainCheck } = makeMainCheck({
-		config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
+		config, env, platform, root, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red,
 		after, ms, round, tick, finishIfDone, draining: isDraining, pristine, drift,
 	});
 	// main's check and its repair issue, and the open issues tied to a landing, are continuous scheduling's: a loop running

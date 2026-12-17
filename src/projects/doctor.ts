@@ -15,7 +15,8 @@
 // roundhouse folder it reports (this checkout's by default), so tests run it in-process.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
+import { checkoutOf, projectState } from "../runtime/project-state.ts";
 import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT, toolVersion } from "../runtime/tool-root.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { CommandOptions } from "../runtime/command.ts";
@@ -71,8 +72,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	await check("repo", async () => {
 		const r = await git(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
 		if (r.code) return add("repo", "fail", `not inside a git repository (${r.err || r.code}).`, "cd into the project's checkout and run roundhouse doctor again.");
-		const [here, common] = r.out.split("\n");
-		const root = dirname(common);
+		const [here] = r.out.split("\n");
+		const checkout = await checkoutOf(run, cwd, genv);
+		if (!checkout) return add("repo", "fail", `git printed no common dir for ${here}.`, "Run roundhouse doctor again.");
+		const { common, root } = checkout;
 		ctx.repo = { here, root, common };
 		const branch = (await git(here, "symbolic-ref", "--short", "-q", "HEAD")).out || null;
 		const hasCommits = !(await git(here, "rev-parse", "--verify", "--quiet", "HEAD")).code;
@@ -288,9 +291,18 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else add("lock", "ok", `lock ${path} exists; its holder isn't asked (that runs project code).`, null, { path });
 		});
 
-		const dir = join(common, "roundhouse");
+		// Identity and state dir: read only (projectState makes, moves and repairs nothing); every problem names its next step.
+		const state: { dir: string | null } = { dir: null };
+		await check("identity", async () => {
+			const s = await projectState({ common, root }, { env, run: (cmd, o) => run(cmd, { ...o, env: genv }) });
+			if (s.ok) { state.dir = s.dir; return add("identity", "ok", `identity ${s.id}, state in ${s.dir}${s.moved ? ` (this checkout moved from ${s.moved}; the next roundhouse command that writes state records it)` : ""}`, null, { id: s.id, dir: s.dir, moved: s.moved }); }
+			const data = { kind: s.kind, id: s.id, candidates: s.candidates };
+			if (s.kind === "absent") return add("identity", "note", `${s.why}: roundhouse init sets it up.`, s.next, data);
+			add("identity", "fail", `${s.why}.`, s.next, data);
+		});
+		const { dir } = state; // null without usable state: the checks that read it are skipped (the identity finding says why)
 		// The tracker source in one line, from the last pass's record (src/issues/sources.ts): never runs the command.
-		if (config) await check("source", () => {
+		if (config && dir) await check("source", () => {
 			if (!config.source) return add("source", "note", "not configured: no tracker decides which tickets are yours (docs/sources.md)", null, { configured: false });
 			const s = sourceState(dir), text = `configured (${config.source.command}, every ${config.source.every} s); last sync: ${sourceLine(s, Date.now())}`;
 			if (s.ok === false) return add("source", "fail", text, `Run the command in ${root} to see its error, fix it or source.command in ${CONFIG}, then roundhouse sync.`, { configured: true, ...s });
@@ -302,7 +314,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (!config.mcpServers) return add("mcp", "note", "not limited: sessions load every MCP server omp discovers (mcpServers in docs/configuration.md limits them)", null, { servers: null });
 			add("mcp", "ok", `sessions and their subagents load only MCP servers ${config.mcpServers.join(", ")} (needs omp ${MIN_OMP_MCP} or newer; the loop's start refuses an older one). This limits MCP discovery, not what a session's shell can reach.`, null, { servers: config.mcpServers });
 		});
-		await check("loop", () => {
+		if (dir) await check("loop", () => {
 			const ownerFile = join(dir, "loop.lock/owner.json");
 			let owner: Record<string, unknown> | null = null;
 			try { const parsed: unknown = readJson(ownerFile, null); owner = isObject(parsed) ? parsed : null; } catch (e) { return add("loop", "unknown", `${ownerFile} is unreadable (${messageOf(e)}): can't tell whether a loop runs.`, null, { running: null }); }
@@ -314,7 +326,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (isObject(err) && err.error) add("loop", "fail", `its last start failed: ${err.error}`, "Fix that, then Start the loop in the Roundhouse block.", { startError: err });
 		});
 
-		await check("state", () => {
+		if (dir) await check("state", () => {
 			// Corrupt durable state stops the loop at startup; its own wording says what to do.
 			const parts: [string, (file: string) => unknown][] = [["counters.json", makeCounters], ["checks.json", makeChecks]];
 			for (const [file, make] of parts) {
@@ -322,7 +334,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			}
 		});
 
-		await check("main check", async () => {
+		if (dir) await check("main check", async () => {
 			const sha = (await git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main")).out;
 			if (!sha) return;
 			let checks: Record<string, unknown> = {};
@@ -335,7 +347,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			else add("main check", "unknown", `main ${sha.slice(0, 12)} hasn't been checked by a loop yet (the doctor never runs it).`, null, { sha, status });
 		});
 
-		await check("runs", () => {
+		if (dir) await check("runs", () => {
 			const runs = join(dir, "runs");
 			const { records, unreadable } = loadRecords(runs);
 			for (const file of unreadable) add("runs", "fail", `unreadable run record ${file}: the loop refuses to start (it can't tell which issue or process is live).`, "Left untouched: check it, then fix or delete it and start again.", { file });

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { issueTree } from "../../../src/tower/issues.ts";
 import { towerView } from "../../../src/tower/tower-view.ts";
 import { FIND_ROWS, findOf, toastOf } from "../../../src/tower/window.ts";
-import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
+import { config, NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you
 
@@ -35,11 +35,11 @@ test("carly: counts and lists exactly the Needs you rows the block, sidebar and 
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), k = await repo(r, "kept");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r2: "approval", r3: "stuck" } });
-	const run = (id, tab, state = "running") => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state, start: now, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`),
+	const run = (id, tab, state = "running") => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state, start: now, tab, stateFile: join(a.state, `runs/${id}.state.json`),
 		...(state === "blocked" ? { reason: "claim intent left by a crashed loop" } : {}) });
 	run("r1", "7"); run("r2", "8"); run("r3", "9"); run("r4", undefined, "blocked");
 	a.put("runs/r1.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-1", since: new Date(now).toISOString() } });
-	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
+	config(b.dir, "{}");
 	b.put("checks.json", {});
 	k.put("checks.json", {}); // a stopped loop the block isn't listing: not Carly's
 	const issue = (id, uid, body, metadata = HELD, extra = {}) => ({ short_id: id, uid, title: `Issue ${id}`, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata,

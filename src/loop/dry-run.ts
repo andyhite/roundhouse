@@ -1,7 +1,7 @@
 // roundhouse --dry-run [--slots N] [--json]: what the loop would launch now and why every other open issue
 // is skipped, with N slots (default: the running loop's own count, from its lock's owner.json; with no loop, 2). It runs the loop's own admission (makeFill over roundhouse next, never --claim) against the
 // saved state, with launches kept in memory. Read-only: no claims, no kata writes, nothing created or
-// changed in .git/roundhouse, no lock, no model calls (with judgeType systemone it starts the route's omp gateway to read its model list, never a chat call), no Tern. Pending replies (replied/) are applied to
+// changed in the state dir, no lock, no model calls (with judgeType systemone it starts the route's omp gateway to read its model list, never a chat call), no Tern. Pending replies (replied/) are applied to
 // the counters in memory only, as a loop applies them before admitting; a running loop that --pause paused
 // admits nothing. Clash detection, which needs the judge model, isn't shown: a generator listed here may
 // still wait for a running one. With a route, neither is each launch's model tier: that needs its judge; with judgeType systemone, each tier's selector is looked up in the gateway's model list. An issue for
@@ -16,7 +16,7 @@
 // source (with one configured): the last sync pass (src/issues/sources.ts sourceState) },
 // or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { parseArgs, usage } from "../cli/args.ts";
 import { loadConfig, judgeTypeOf, TIERS } from "../config/load.ts";
 import { presetRefusal, readOmpModels, resolvePresets } from "../config/models.ts";
@@ -32,6 +32,7 @@ import { publishedWork, submittedWork } from "../publish/published.ts";
 import { readJson } from "../runtime/files.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { homeText } from "../runtime/platform.ts";
+import { checkoutOf, projectState } from "../runtime/project-state.ts";
 import { runCommand, commandOut, commands } from "../runtime/command.ts";
 import { nextRun } from "./next.ts";
 import { sourceState } from "../issues/sources.ts";
@@ -86,9 +87,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 }
 
 async function report({ args, cwd, env, run, spawn, stdout }: { args: LoopArgs; cwd: string; env: NodeJS.ProcessEnv; run: Run; spawn: LoopSpawn; stdout: (text: string) => void }) {
-	const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-	if (common.code) throw new Error("Run roundhouse inside the project's git repository.");
-	const root = resolve(common.out, ".."), dir = join(common.out, "roundhouse");
+	const checkout = await checkoutOf(run, cwd, env);
+	if (!checkout) throw new Error("Run roundhouse inside the project's git repository.");
+	// Read only: a repo with no usable state is one the loop refuses to start in, so say that instead of previewing a launch.
+	const state = await projectState(checkout, { env, run });
+	if (!state.ok) throw new Error(`The loop would refuse to start: ${state.why}. ${state.next}`);
+	const { root, dir } = state;
 	const { kata } = commands(run, { cwd: root, env });
 
 	const config = loadConfig(root, env);

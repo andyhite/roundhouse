@@ -394,7 +394,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 	}
 
 	// The generator and the evaluator share a worktree, and what the evaluator loads from it (omp extensions and
-	// commands, context files, skills, MCP servers) and what its merge trusts (.roundhouse.json) must not be the
+	// commands, context files, skills, MCP servers) and what its merge trusts (.roundhouse/config.json) must not be the
 	// generator's to write: a branch that changes them (GUARDED, any case), or leaves untracked or ignored files under
 	// them, gets no evaluator, only a human who reads them.
 	async function guardEvaluator(id: string) {

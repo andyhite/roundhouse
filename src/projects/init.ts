@@ -1,11 +1,15 @@
 // roundhouse init: sets up the working tree it runs in for the loop. Binds kata (kata init, which writes .kata.toml and
-// .gitignore; init itself writes neither) and writes .roundhouse.json where missing (its check, a $10 per issue and $50 per
+// .gitignore; init itself writes neither, and never touches the root .gitignore for identity) and writes .roundhouse/config.json
+// where missing (its check, a $10 per issue and $50 per
 // run budget, and push false in a repo with no remote; each said in its report, which src/projects/project.ts picks for the block). Links
 // .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
 // links it into each worktree) and, user-level, every prompt in omp/prompts/: /roundhouse-next, which every session starts
 // with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
 // repo runs the current version.
 // Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked.
+// The main checkout also gets its identity (src/runtime/project-state.ts: .roundhouse/.gitignore, the ignored .roundhouse/state.json and
+// the user's state dir): kept on a rerun, --reconnect <uuid> restores a lost one, --new gives a copy its own. A repo still
+// laid out as before (.roundhouse.json, .git/roundhouse) is refused with the roundhouse upgrade step, nothing written.
 // On Windows a link is placed as src/integrations/links.ts does (a copy where the system refuses a symlink), and a copy of its own
 // whose source changed is refreshed. For a publish "merge-request" project it also
 // reports gh's setup (prFindings), each problem as a step. Run it on a branch, then commit
@@ -16,10 +20,11 @@
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
 // (symlink: fs.symlinkSync or a stand-in, as src/integrations/links.ts takes it).
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT } from "../runtime/tool-root.ts";
 import { CONFIG, DEFAULTS, isObject, loadConfig, userConfigFile } from "../config/load.ts";
+import { IDENTITY_FILE, IGNORE_FILE, LEGACY_CONFIG, PROJECT_DIR, checkoutOf, legacyStateDir, projectState, setUpIdentity } from "../runtime/project-state.ts";
 import { ompAgentDir } from "../integrations/omp.ts";
 import { kataNotFound, messageOf, missingProject, noMain, remoteId, tomlProjectName } from "./setup.ts";
 import type { CliDeps } from "./setup.ts";
@@ -30,15 +35,15 @@ import { lockLocation, lockTool, noLockTool, ternVersion, toolFindings } from ".
 import { runCommand } from "../runtime/command.ts";
 import { linkTool, ownCopy } from "../integrations/links.ts";
 
-const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>]";
+const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>] [--reconnect <uuid> | --new]";
 const tool = TOOL;
 const FAILED = Symbol("failed");
-// The budget a .roundhouse.json init creates starts with (the built-in default stays no limit).
+// The budget a config.json init creates starts with (the built-in default stays no limit).
 const NEW_BUDGET = { issue: 10, run: 50 };
 // How init's refusal of a name another checkout uses starts: src/projects/project.ts tells the block by it which field to ask again.
 export const NAME_TAKEN = "kata already has a project named";
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
-const FLAGS: Record<string, "check" | "project" | "worktrees" | undefined> = { "--check": "check", "--project": "project", "--worktrees": "worktrees" };
+const FLAGS: Record<string, "check" | "project" | "worktrees" | "reconnect" | undefined> = { "--check": "check", "--project": "project", "--worktrees": "worktrees", "--reconnect": "reconnect" };
 
 // The warnings (each with its fix) and next steps a run reports, apart, for src/projects/project.ts to hand the Tern block.
 export interface InitSteps { warnings: string[]; next: string[] }
@@ -50,22 +55,28 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	let code = 0;
 	const fail: (text: string, c?: number) => never = (text, c = 1) => { stderr(c === 1 ? `${text} ${wrote.length ? `Left on disk: ${wrote.join(", ")}.` : "Nothing changed."}` : text); code = c; throw FAILED; };
 	try {
-		const opts: { check?: string; project?: string; worktrees?: string } = {};
+		const opts: { check?: string; project?: string; worktrees?: string; reconnect?: string } = {};
+		let fresh = false;
 		const args = argv.slice(1);
 		for (let i = 0; i < args.length; i++) {
 			const key = FLAGS[args[i]];
 			if (args[i] === "--help" || args[i] === "-h") { stdout(usage); return 0; }
+			if (args[i] === "--new") { fresh = true; continue; }
 			if (key === "check" && args[i + 1] !== undefined && !args[i + 1].trim()) fail("--check must be a command, not blank.");
 			if (!key || !args[i + 1] || args[i + 1].startsWith("--")) fail(usage, 2); // `--check --project x` is a mistake, not a check
 			opts[key] = args[++i];
 		}
+		if (fresh && opts.reconnect !== undefined) fail("--reconnect and --new can't be used together.", 2);
 
 		const top = await run(["git", "rev-parse", "--show-toplevel"], { cwd, env });
 		if (top.code) fail("Run roundhouse init inside a git repository.");
 		const here = top.out;
-		const common = (await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env })).out;
-		if (!isAbsolute(here) || !isAbsolute(common)) fail(`git rev-parse printed no path (${JSON.stringify(here)}, ${JSON.stringify(common)}); run roundhouse init again.`);
-		const main = dirname(common);
+		const checkout = await checkoutOf(run, cwd, env);
+		if (!checkout || !isAbsolute(here)) fail(`git rev-parse printed no path (${JSON.stringify(here)}); run roundhouse init again.`);
+		const { common, root: main } = checkout;
+		// The old layout is moved by roundhouse upgrade, never half-read here.
+		const oldFiles = [existsSync(join(here, LEGACY_CONFIG)) && join(here, LEGACY_CONFIG), existsSync(legacyStateDir(common)) && legacyStateDir(common)].filter(Boolean);
+		if (oldFiles.length) fail(`${oldFiles.join(" and ")} ${oldFiles.length > 1 ? "are" : "is"} the layout before ${PROJECT_DIR}/. Stop the loop and its sessions, then run roundhouse upgrade in ${main} (docs/files.md#upgrading).`);
 		// warnings: what's wrong with this machine or repo (each with its fix); next: the steps every setup ends with.
 		// Printed as one numbered "Next:" list; `report` gets them apart, for the Tern block's Set up.
 		const done: string[] = [], warnings: string[] = [], next: string[] = [];
@@ -103,6 +114,20 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const check = hasConfig ? null : opts.check ?? (existsSync(join(here, "scripts/check")) ? "scripts/check" : null);
 		if (!hasConfig && !check) fail(`Pass --check '<command>': the command that passes (exit 0) when the project builds and its tests pass. ${usage}`, 2);
 
+		// The identity: --reconnect and --new are recoveries and go first (their refusals leave the repo as it was). Otherwise it is
+		// made after kata's checks pass, so a refusal there leaves nothing behind; a state it would refuse (a copy, a tracked state.json,
+		// a symlink ...) is refused now.
+		const identity = async () => {
+			try {
+				const { did } = await setUpIdentity(run, checkout, { env, reconnect: opts.reconnect, fresh });
+				for (const d of did) { done.push(d); if (d.startsWith("wrote ")) wrote.push(IGNORE_FILE); else if (!d.startsWith("kept")) wrote.push(IDENTITY_FILE); }
+			} catch (e) { fail(messageOf(e)); }
+		};
+		if (opts.reconnect !== undefined || fresh) await identity();
+		else {
+			const s = await projectState(checkout, { env, run });
+			if (!s.ok && s.kind !== "absent") fail(`${s.why}. ${s.next}`);
+		}
 		// kata: the project this repo's issues live in.
 		const show = (name: string) => run(["kata", "projects", "show", name, "--json"], { cwd: here, env });
 		if (existsSync(join(here, ".kata.toml"))) done.push("kept .kata.toml");
@@ -120,10 +145,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (shown.code && kataNotFound(shown)) { const m = missingProject(proj); fail(`${m.text} ${m.next}`); }
 		if (shown.code) fail(`kata projects show ${proj} failed: ${shown.err || shown.out}`);
 
+		// The identity is made once the config is known good (a refusal above leaves only what kata init wrote).
 		if (hasConfig) done.push(`kept ${CONFIG}`);
 		else {
 			// A new project starts with a spend limit, and with no push where there's nowhere to push (every landing would record a failed one).
 			const noRemote = !(await run(["git", "remote"], { cwd: here, env })).out.trim();
+			mkdirSync(join(here, PROJECT_DIR), { recursive: true });
 			writeFileSync(join(here, CONFIG), JSON.stringify({ check, ...(opts.worktrees && opts.worktrees !== globalWorktrees && { worktrees: opts.worktrees }), ...(!userBudget && { budget: NEW_BUDGET }), ...(noRemote && { push: false }) }, null, "\t") + "\n");
 			wrote.push(CONFIG);
 			done.push(`wrote ${CONFIG} (check: ${check})`, userBudget ? "budget: from your user config" : `budget: $${NEW_BUDGET.issue} per issue, $${NEW_BUDGET.run} per run (change it in ${CONFIG} or the block's settings)`);
@@ -131,6 +158,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		let config: ReturnType<typeof loadConfig>;
 		try { config = loadConfig(here, env); } catch (e) { fail(messageOf(e)); }
+		if (opts.reconnect === undefined && !fresh) await identity();
 		// publish "merge-request": gh's setup, each problem a step (and the approvals note a line of what's there).
 		if (config.publish === "merge-request")
 			for (const f of await prFindings({ run, cwd: here, env, which, autoMerge: config.autoMerge }))
@@ -153,7 +181,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (onPath && !path) warnings.push(`${CONFIG} names lock ${lock}, which isn't on PATH (a lock with no / is looked up there).`);
 			else if (!onPath && !(path && existsSync(path))) warnings.push(`${CONFIG} names lock ${lock}, which doesn't exist yet.`);
 		}
-		next.push("Commit .kata.toml, .gitignore and .roundhouse.json on a branch and merge it to main.",
+		next.push(`Commit .kata.toml, .gitignore, ${CONFIG} and ${IGNORE_FILE} (never ${IDENTITY_FILE}) on a branch and merge it to main.`,
 			"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 			"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",
 			`Start the loop from Tern's Roundhouse block: Add project (${main}), then Start.`);

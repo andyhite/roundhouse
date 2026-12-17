@@ -14,7 +14,7 @@ import { cleanup, exited, concurrent as test, readRecord, setKata, waitFor, with
 afterAll(() => cleanup());
 
 const issue = (id, over = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 2, created_at: `2026-01-01T00:00:0${"abcdefg".indexOf(id) + 1}Z`, metadata: { "intake.done": "done", "work.status": "ready" }, comments: [], ...over });
-const statusDir = (fx) => join(fx.repo, ".git/roundhouse");
+const statusDir = (fx) => fx.state;
 const ended = (fx) => { const d = join(statusDir(fx), "scopes/ended"); return existsSync(d) ? readdirSync(d).map((n) => JSON.parse(readFileSync(join(d, n), "utf8"))) : []; };
 const claims = (fx, id) => fx.count("kata.log", new RegExp(`\\bclaim ${id} --if-unowned`));
 const lanes = (fx) => readScopes(statusDir(fx)).scopes.filter((s) => s.batch).map((s) => s.issue).sort();

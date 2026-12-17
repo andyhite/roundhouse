@@ -15,7 +15,7 @@ Nothing is written back to the tracker. A mirror is found by its `source` label 
 
 ## Setting it up
 
-Add [`source`](configuration.md#source) to the project's `.roundhouse.json` and merge it to `main`:
+Add [`source`](configuration.md#source) to the project's `.roundhouse/config.json` and merge it to `main`:
 
 ```json
 { "check": "bun test", "source": { "command": "gh issue list --assignee @me --state open --limit 100 --json number,url,title,body | jq -c '[.[] | {key: \"#\\(.number)\", url, title, body}]'", "every": 300 } }
@@ -88,7 +88,7 @@ The agent reads the mirror as the spec, and treats its text as the ticket's, wri
 
 ## Examples
 
-Each command prints the JSON array above through [`jq`](https://jqlang.org). A failed request makes `jq` print nothing or fail, which fails the pass (nothing in kata changes); it is never read as "no tickets". Each reads its credential from its own CLI or an environment variable the loop inherits, never from `.roundhouse.json`. All three list at most 100 tickets: a longer list needs the tracker's paging.
+Each command prints the JSON array above through [`jq`](https://jqlang.org). A failed request makes `jq` print nothing or fail, which fails the pass (nothing in kata changes); it is never read as "no tickets". Each reads its credential from its own CLI or an environment variable the loop inherits, never from `.roundhouse/config.json`. All three list at most 100 tickets: a longer list needs the tracker's paging.
 
 ### GitHub Issues
 

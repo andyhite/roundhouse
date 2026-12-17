@@ -68,7 +68,7 @@ describe("dry run", () => {
 	const issue = (short_id, more = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done" }, ...more });
 	// Every file under .git/roundhouse with its bytes (null when the folder doesn't exist).
 	const stateOf = (fx) => {
-		const d = join(fx.repo, ".git/roundhouse");
+		const d = fx.state;
 		return existsSync(d) ? readdirSync(d, { recursive: true }).sort().map((f) => [f, existsSync(join(d, f)) && !statSync(join(d, f)).isDirectory() ? readFileSync(join(d, f), "utf8") : "dir"]) : null;
 	};
 	const dryRun = (fx, args) => cli(fx, ["--dry-run", ...args], 30_000);
@@ -95,7 +95,7 @@ describe("dry run", () => {
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		expect((await cli(fx, ["reply", "g1", "-m", "ok"])).code).toBe(0);
-		const dir = join(fx.repo, ".git/roundhouse"), before = stateOf(fx);
+		const dir = fx.state, before = stateOf(fx);
 		expect(before.map(([f]) => f)).toContain("replied/g1");
 		expect(JSON.parse(readFileSync(join(dir, "counters.json"), "utf8")).noProgress).toEqual({ "generator g1": 1 });
 		const r = await dryRun(fx, ["--json"]);
@@ -132,8 +132,8 @@ describe("dry run", () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("hold-show-g1"), ""); // the loop stops right after claiming g1, its record claimed
 		// its publication plan already kept, so the plan needs no show of g1 before the claim (src/loop/runs.ts reserve)
-		mkdirSync(join(fx.repo, ".git/roundhouse/plans"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/plans/g1.json"), JSON.stringify({ integration: "issue", publish: "merge", autoMerge: false, base: "main", from: {}, at: "2026-01-01T00:00:00.000Z" }));
+		mkdirSync(join(fx.state, "plans"), { recursive: true });
+		writeFileSync(join(fx.state, "plans/g1.json"), JSON.stringify({ integration: "issue", publish: "merge", autoMerge: false, base: "main", from: {}, at: "2026-01-01T00:00:00.000Z" }));
 		const loop = startLoop(fx, ["--slots", "1"]);
 		await waitFor(fx, "the claimed record", () => fx.records().some((n) => readRecord(fx, n).state === "claimed"));
 		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 1 }); });

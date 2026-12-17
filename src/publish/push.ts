@@ -1,7 +1,7 @@
 // roundhouse push: pushes main again for publications whose push failed or never finished. A publication record
-// (.git/roundhouse/published/<sha>.json, written by roundhouse merge) says "failed" or "pending" until a push carries its
+// (<project state dir>/published/<sha>.json, written by roundhouse merge) says "failed" or "pending" until a push carries its
 // commit; "submitted" ones (a pull request still to follow) are never touched.
-// With no such record it prints "Nothing to push" and exits 0. With "push": false in main's committed .roundhouse.json it
+// With no such record it prints "Nothing to push" and exits 0. With "push": false in main's committed .roundhouse/config.json it
 // says pushing is disabled and exits 0, changing nothing. Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses
 // (exit 1, nothing pushed): publishing is the evaluator's, through roundhouse merge.
 // Otherwise it pushes main to main's upstream remote (origin without one) once, as merge's own push runs (runPush: no
@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import type { RunCommand } from "../runtime/command.ts";
 import { runCommand } from "../runtime/command.ts";
 import { isRecord } from "../runtime/files.ts";
+import { requireState } from "../runtime/project-state.ts";
 import { PUSH_RETRY } from "./published.ts";
 import { clean, pushCommand, runPush, type PushOutcome, type PushProc, type PushStart } from "./merge.ts";
 import type { Clock } from "./verify.ts";
@@ -49,7 +50,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const git = (...args: string[]) => run(["git", "-C", cwd, ...args], { cwd, env });
 	const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
 	if (common.code) return end(common.code, common.err || "Run roundhouse inside a git repository.");
-	const root = dirname(common.out), pubs = join(common.out, "roundhouse/published");
+	const root = dirname(common.out);
+	let pubs: string;
+	try { pubs = join((await requireState(run, cwd, { env })).dir, "published"); } catch (e) { return end(1, `Stopping:  Nothing pushed.`); }
 
 	// The failed or pending records, as written.
 	const owed: Owed[] = [];
@@ -62,11 +65,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	}
 	if (!owed.length) return end(0, "Nothing to push");
 
-	const config = await git("show", "refs/heads/main:.roundhouse.json");
+	const config = await git("show", "refs/heads/main:.roundhouse/config.json");
 	let policy: unknown;
 	try { policy = JSON.parse(config.out); } catch {}
-	if (config.code || !isRecord(policy)) return end(1, "Stopping: can't read main's .roundhouse.json; nothing pushed.");
-	if (policy.push === false) return end(0, 'Pushing is disabled: .roundhouse.json says "push": false. Nothing pushed.');
+	if (config.code || !isRecord(policy)) return end(1, "Stopping: can't read main's .roundhouse/config.json; nothing pushed.");
+	if (policy.push === false) return end(0, 'Pushing is disabled: .roundhouse/config.json says "push": false. Nothing pushed.');
 	const seconds = env.ROUNDHOUSE_PUSH_TIMEOUT || "120";
 	if (!/^\d+$/.test(seconds) || seconds === "0") return end(1, `Stopping: ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '${seconds}'.`);
 

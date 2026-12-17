@@ -1,7 +1,7 @@
 // The CI workflow (.github/workflows/test.yml) is what the issue's acceptance says it is: three OS jobs, three triggers,
 // read-only permissions, no secrets, macOS and Linux required to pass, Windows informational, and the precheck's own command.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIN_BUN } from "../../src/runtime/platform.ts";
 
@@ -31,7 +31,9 @@ test("macOS and Linux may not fail; the Windows job is named experimental and ca
 });
 
 test("every job runs a Bun at or above the minimum and the precheck's command; macOS and Linux add the Luau cases", () => {
-	const precheck = JSON.parse(text(".roundhouse.json")).precheck;
+	// shortcut: this repo's own config moves to .roundhouse/config.json only at its human cutover (roundhouse upgrade on
+	// main); read the old .roundhouse.json until then, and drop that once main has the new file.
+	const precheck = JSON.parse(existsSync(join(root, ".roundhouse/config.json")) ? text(".roundhouse/config.json") : text(".roundhouse.json")).precheck;
 	for (const job of Object.keys(wf.jobs)) {
 		const bun = wf.jobs[job].steps.find((s) => s.uses?.startsWith("oven-sh/setup-bun"))?.with["bun-version"];
 		expect(Bun.semver.order(String(bun), MIN_BUN)).toBeGreaterThanOrEqual(0);

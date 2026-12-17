@@ -6,7 +6,7 @@ import { homePath } from "../../../src/runtime/platform.ts";
 import { toolHash } from "../../../src/runtime/tool-root.ts";
 import { issuesKey } from "../../../src/tower/issues.ts";
 import { towerView } from "../../../src/tower/tower-view.ts";
-import { alive, DEAD_PID, NOW, repo, root, test, tower, world } from "../../support/tower-world.js";
+import { config, alive, DEAD_PID, NOW, repo, root, test, tower, world } from "../../support/tower-world.js";
 import { main as towerMain } from "../../../src/tower/tower.ts";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you
@@ -20,7 +20,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), quiet = await repo(r, "quiet"), bare = await repo(r, "bare");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	a.put("loop.lock/board.json", { draining: false, idle: { slots: 2, reason: null }, waits: [{ id: "a4", title: "Fourth", with: "a1", withTitle: "First", why: "same files" }], checking: null, waitingOnYou: [], alerts: { r2: "stuck" } });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, ompFile: join(a.state, "runs/r1.omp.json") });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "t.jsonl") });
 	writeFileSync(join(a.dir, "t.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 1.5 } } } }) + "\n");
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now - 2 * 60_000 });
@@ -30,7 +30,7 @@ test("one section per repo with a loop or saved sessions; sessions needing you l
 	b.put("runs/r9.json", { runId: "r9", id: "b1", role: "generator", title: "Left over", state: "running", start: now });
 	quiet.put("checks.json", {}); // state, but no loop and no sessions: unlisted, so no section
 	mkdirSync(join(a.dir, "sub"));
-	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
+	config(b.dir, "{}");
 
 	const v = await tower(a.dir, join(a.dir, "sub"), b.dir);
 	expect(v.title).toBe("Roundhouse · 2/4 busy · 2 need you"); // the stuck session and the recovery run: Needs you's two rows
@@ -47,7 +47,7 @@ test("the head meta counts listed projects and running loops; the summary sums b
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2 });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7", stateFile: join(a.dir, ".git/roundhouse/runs/r1.state.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Working", state: "running", start: now, tab: "7", stateFile: join(a.state, "runs/r1.state.json") });
 	a.put("runs/r1.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-1", since: new Date(now).toISOString() } });
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "generator", title: "Stuck claim", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	a.put("checks.json", { results: { [a.sha]: { status: "fail", at: 1 } } });
@@ -61,7 +61,7 @@ test("the head meta counts listed projects and running loops; the summary sums b
 	// mains passing, nothing waiting or blocked: no tones but Main's all ok
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
-	rmSync(join(a.dir, ".git/roundhouse/runs/r2.json"));
+	rmSync(join(a.state, "runs/r2.json"));
 	expect((await tower(a.dir, b.dir)).shell.summary).toMatchObject({ projects: 2, running: 2, busy: 1, slots: 4, extra: 0 });
 	// no project listed: a head, no projects
 	const none = await tower();
@@ -117,17 +117,17 @@ test("each project's rail has busy/slots, state and tone; its page has its state
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4, run: now - 60 * 60_000 });
 	a.put("loop.lock/board.json", { draining: false, idle: { slots: 1, reason: null }, waits: [], checking: null, waitingOnYou: [], alerts: {} });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, tab: "7", model: "anthropic/opus", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"),
-		stateFile: join(a.dir, ".git/roundhouse/runs/r1.state.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "First", state: "running", start: now - 5 * 60_000, tab: "7", model: "anthropic/opus", ompFile: join(a.state, "runs/r1.omp.json"),
+		stateFile: join(a.state, "runs/r1.state.json") });
 	a.put("runs/r1.state.json", { state: "working", since: new Date(now - 60_000).toISOString(), activity: new Date(now).toISOString(), tool: { name: "edit", command: "src/menubar.rs", since: new Date(now - 3000).toISOString() } });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "t.jsonl") });
 	writeFileSync(join(a.dir, "t.jsonl"), JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 1.5 } } } }) + "\n");
 	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Second", state: "running", start: now - 2 * 60_000, tab: "8" });
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Third", state: "blocked", reason: "tab vanished", start: now });
 	a.put("checks.json", { results: { [a.sha]: { status: "fail", at: 1 } }, repair: { sha: a.sha, issue: "fix1" } });
-	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { run: 20 } }));
+	config(a.dir, JSON.stringify({ check: "true", budget: { run: 20 } }));
 	b.put("checks.json", {});
-	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
+	config(b.dir, "{}");
 
 	const v = await tower(a.dir, b.dir, "--agents", JSON.stringify({ 7: "working", 8: "waiting_input" }));
 	const [alpha, beta] = v.sections;
@@ -138,7 +138,7 @@ test("each project's rail has busy/slots, state and tone; its page has its state
 test("each running loop's section shows its run budget, and a selected session's card its issue's, per project: a shared issue id never mixes", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
-	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { issue: 5, run: 10 } }));
+	config(a.dir, JSON.stringify({ check: "true", budget: { issue: 5, run: 10 } }));
 	for (const [x, cost] of [[a, 1], [b, 2]]) {
 		x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1, run: now - 60 * 60_000 });
 		x.put("log.jsonl", [logged("old", "x1", 120, { omp: { session: "o", cost: 4 } }), logged("f", "x1", 30, { omp: { session: "f", cost } })].map((e) => JSON.stringify(e)).join("\n") + "\n");
@@ -165,7 +165,7 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 	b.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	board(b, { paused: true, idle: { slots: 1, reason: "paused" } });
 	gone.put("runs/g1.json", { runId: "g1", id: "g1", role: "generator", title: "g1", state: "running", start: now }); // no loop
-	writeFileSync(join(gone.dir, ".roundhouse.json"), "{}");
+	config(gone.dir, "{}");
 	const v0 = await tower(a.dir, b.dir, gone.dir);
 	let [sa, sb, sg] = v0.sections;
 	const shape = (s) => s.controls.map((c) => [c.act, c.label, c.args?.join(" ") ?? null, c.confirm ? [c.confirm.head, ...c.confirm.choices.map((x) => `${x.act} ${x.label} ${x.args.join(" ")}${x.danger ? " danger" : ""}`)] : null]);
@@ -202,7 +202,7 @@ test("Restart carries the pid and slots; Start all, Stop all and Restart all lis
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha"), b = await repo(r, "beta"), c = await repo(r, "gamma"), d = await repo(r, "delta");
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
-	for (const x of [a, b, c, d]) writeFileSync(join(x.dir, ".roundhouse.json"), "{}");
+	for (const x of [a, b, c, d]) config(x.dir, "{}");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, session: "work" });
 	board(a, {});
 	a.put("runs/a1.json", { runId: "a1", id: "a1", role: "generator", title: "a1", state: "running", start: now });
@@ -240,8 +240,8 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 	const fresh = await repo(r, "fresh"), ready = await repo(r, "ready"), ran = await repo(r, "ran"), loose = await repo(r, "loose"), idle = await repo(r, "idle");
 	mkdirSync(join(fresh.dir, "scripts"));
 	writeFileSync(join(fresh.dir, "scripts/check"), "#!/bin/sh\n");
-	writeFileSync(join(ready.dir, ".roundhouse.json"), "{}");
-	writeFileSync(join(ran.dir, ".roundhouse.json"), "{}");
+	config(ready.dir, "{}");
+	config(ran.dir, "{}");
 	ran.put("checks.json", {}); // ran once, stopped
 	loose.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	idle.put("checks.json", {}); // unlisted, not kept: no section
@@ -275,7 +275,7 @@ test("listed projects show stopped, not set up or lost, with Start, Set up and R
 test("a running loop's card head has its controls and it has no pane; a failed start shows its error, when, a toast and Retry on the failed project", async () => {
 	const r = root();
 	const up = await repo(r, "up"), down = await repo(r, "down");
-	for (const x of [up, down]) writeFileSync(join(x.dir, ".roundhouse.json"), "{}");
+	for (const x of [up, down]) config(x.dir, "{}");
 	up.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 2, pane: 17 });
 	down.put("start-error.json", { at: NOW - 3 * 60_000, error: "Model bad/x (generator) failed its startup probe: not found\nsecond line" });
 	const v = await tower("--project", up.dir, "--project", down.dir);

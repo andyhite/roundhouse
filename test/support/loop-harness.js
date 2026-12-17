@@ -398,7 +398,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 	fx.vw.effect = fx.runCheck;
 	// roundhouse verify <args> as a test's own process would run it, in cwd: its v (verifyWorld's), at once.
 	fx.verify = (args, { cwd = fx.repo, env = fx.env, effect = null } = {}) =>
-		fx.vw.verify(fx.r, args.includes("--for") ? args[args.indexOf("--for") + 1] : basename(cwd), { args, cwd, env, effect });
+		fx.vw.verify(fx.r, args.includes("--for") ? args[args.indexOf("--for") + 1] : basename(cwd), { args, cwd, env: { XDG_STATE_HOME: undefined, ...env }, effect }); // the world's own state home must not stand in for the fixture's
 	fx.programs = new Map(); // a program's path -> fn(args, opts) -> result
 	fx.hooks = new Map([[NOTIFY_LOG, (text) => { appendFileSync(fx.f("hook.log"), `${text}\n`); return 0; }]]);
 	const unknown = (what) => { const e = new Error(`the loop harness runs no ${what}`); fx.errors.push(e); return e; };
@@ -522,7 +522,7 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 // platform: the OS the loop is told it runs on; macOS by default, whose keep-awake and screen-lock tools the fixture fakes.
 // symlink: the loop's fs.symlinkSync, or a stand-in (refuseFileLinks: Windows without symlink rights).
 export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform = "darwin", symlink, bun } = {}) {
-	const file = join(fx.repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
+	const file = join(fx.state, "feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
 	const loop = { printed: "", err: "" };
 	// The machine's startup lock (fileLock on a file) as the kernel keeps it: fx.locks, file → its holder; a test holds
 	// one by setting it, or passes its own flock (lock).
@@ -600,7 +600,7 @@ export const gitIn = async (fx, ...args) => {
 const live = new Set();
 process.on("SIGUSR2", () => {
 	for (const fx of live) {
-		const replied = join(fx.repo, ".git/roundhouse/replied");
+		const replied = join(fx.state, "replied");
 		if (existsSync(replied) && readdirSync(replied).length && fx.loopPid() === process.pid) for (const l of fx.inproc) l.handle.signal("SIGUSR2");
 	}
 });

@@ -1,5 +1,5 @@
 // roundhouse approve <id> [--now]: applies the change a session proposed to the guarded files (AGENTS.md,
-//   .roundhouse.json, .omp; the handoff tool's proposal, saved in .git/roundhouse/proposals/<id>.json) to main, as one
+//   .roundhouse/config.json, .omp; the handoff tool's proposal, saved in <project state dir>/proposals/<id>.json) to main, as one
 //   commit naming the issue, then records the approval and drops the proposal. Only once the issue's branch is in main,
 //   so main's AGENTS.md never describes code main lacks: its branch is an ancestor of main, or, the branch gone (the
 //   loop deletes it once it landed), the issue is closed. --now applies it before that (a config line the code needs to
@@ -17,7 +17,7 @@
 // roundhouse approve <id> --show: prints the stored patch whole, as the block's truncated preview offers; changes nothing.
 // Both are the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything (the bash
 // guard, bashRefusal in src/integrations/session-guard.ts, refuses it typed). Not a sandbox: it catches honest mistakes.
-// Each decision is appended to .git/roundhouse/approvals.jsonl: { at, id, decision: approved | rejected, by (kata
+// Each decision is appended to <project state dir>/approvals.jsonl: { at, id, decision: approved | rejected, by (kata
 // whoami), files, branch, commit (approved: main's new commit), now (approved), reason (rejected) }.
 // main(deps) as src/issues/reply.ts's: argv as after `roundhouse`, commands through run, platform the OS (process.platform's
 // names: on Windows a patch's path may use either separator), returns the exit code (0 done, 1 refused or failed, 2 usage).
@@ -29,7 +29,8 @@ import { messageOf } from "../issues/failure.ts";
 import { normalizeShow } from "../issues/status.ts";
 import type { Must } from "../loop/types.ts";
 import { kataProject } from "../projects/setup.ts";
-import { GUARDED, guardedPath, proposalsDir } from "./guarded.ts";
+import { GUARDED, guardedPath, identityPath, proposalsDir } from "./guarded.ts";
+import { requireState } from "../runtime/project-state.ts";
 import { isRecord, readJson } from "../runtime/files.ts";
 import { patchDigest } from "./patch.ts";
 
@@ -141,7 +142,9 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		// git apply reads a patch's paths from where it runs: from a subfolder it would skip the root's files and exit 0.
 		cwd = await must(["git", "rev-parse", "--show-toplevel"]);
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-		const file = join(proposalsDir(common), `${id}.json`);
+		let state: string;
+		try { state = (await requireState(run, cwd, { env })).dir; } catch (e) { fail(` Nothing changed.`); }
+		const file = join(proposalsDir(state), `${id}.json`);
 		let stored: unknown;
 		try { stored = readJson(file); } catch { fail(`${file} is not readable JSON. Nothing changed.`); }
 		const p = isRecord(stored) ? stored : {};
@@ -156,7 +159,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const by = isRecord(who) && typeof who.actor === "string" ? who.actor : undefined;
 		const proposed = Array.isArray(p.files) ? p.files.filter((f): f is string => typeof f === "string") : [];
 		const proposedBranch = typeof p.branch === "string" ? p.branch : undefined, proposedCommit = typeof p.commit === "string" ? p.commit : undefined;
-		const record = (r: Record<string, unknown>) => appendFileSync(join(common, "roundhouse", "approvals.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), id, by, files: proposed, branch: proposedBranch, ...r })}\n`);
+		const approvals = join(state, "approvals.jsonl");
+		const record = (r: Record<string, unknown>) => appendFileSync(approvals, `${JSON.stringify({ at: new Date().toISOString(), id, by, files: proposed, branch: proposedBranch, ...r })}\n`);
 
 		if (reject) {
 			const reason = (why ?? "").trim();
@@ -174,7 +178,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const patchFile = join(tmp, "proposal.patch");
 		writeFileSync(patchFile, patch);
 		const files = patchPaths(await must(["git", "apply", "--numstat", "-z", patchFile]), patch);
-		const outside = files.filter((f) => !guardedPath(f, platform));
+		const outside = files.filter((f) => !guardedPath(f, platform) || identityPath(f));
 		if (!files.length || outside.length) fail(`${id}'s proposal changes ${outside.length ? `${outside.join(", ")}, not a guarded path (${GUARDED.join(", ")})` : "no file"}: approve applies only changes to guarded files. Nothing changed and the proposal is kept: reject it (--reject -m <why>) and ask for a new one.`);
 		if (!now) {
 			const branch = proposedBranch, git = (...args: string[]) => run(["git", ...args], { cwd, env });
@@ -200,7 +204,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		if (moved.code) fail(`couldn't move main to the approved commit (${moved.err || moved.out}). Main and the proposal are untouched; run it again.`);
 		record({ decision: "approved", files, commit, now });
 		rmSync(file, { force: true });
-		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${files.join(", ")}); recorded in ${join(common, "roundhouse", "approvals.jsonl")}. Not pushed: the next roundhouse merge pushes main.`);
+		stdout(`Applied ${id}'s proposal to main as ${commit.slice(0, 12)} (${files.join(", ")}); recorded in ${approvals}. Not pushed: the next roundhouse merge pushes main.`);
 		return 0;
 	} catch (e) {
 		if (e !== FAILED) { stderr(messageOf(e)); return 1; }

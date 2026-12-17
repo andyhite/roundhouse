@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main as towerMain } from "../../src/tower/tower.ts";
 import { concurrent } from "./loop-fixture.js";
+import { identify } from "./identity.js";
 import { repoWorld } from "./repo-world.js";
 
 const current = new AsyncLocalStorage();
@@ -20,10 +21,16 @@ export const alive = (pid) => pid === process.pid || current.getStore().live.has
 export const spawnLive = (n) => Array.from({ length: n }, () => { const pid = nextPid++; current.getStore().live.add(pid); return { pid }; });
 export const endLive = (procs) => { for (const p of procs) current.getStore().live.delete(p.pid); };
 export const root = () => { const r = join(world().base, "r"); mkdirSync(r); return r; };
+// A project's committed settings, as roundhouse init writes them.
+export const config = (dir, text) => { mkdirSync(join(dir, ".roundhouse"), { recursive: true }); writeFileSync(join(dir, ".roundhouse/config.json"), text); };
+// put(file, data) writes into the repo's state dir (XDG, as roundhouse init leaves it); the first put gives the repo its identity,
+// as the old .git/roundhouse existing did: a repo that never put is one whose loop never ran.
 export async function repo(parent, name) {
-	const r = world().repo(join(parent, name)), dir = r.dir;
-	const put = (file, data) => { mkdirSync(join(dir, ".git/roundhouse", file, ".."), { recursive: true }); writeFileSync(join(dir, ".git/roundhouse", file), typeof data === "string" ? data : JSON.stringify(data)); };
-	return { dir, sha: r.refs.get("main"), put, r };
+	const r = world().repo(join(parent, name)), dir = r.dir, env = world().env;
+	let state = null;
+	const ensure = () => (state ??= identify(dir, env));
+	const put = (file, data) => { const at = join(ensure(), file); mkdirSync(join(at, ".."), { recursive: true }); writeFileSync(at, typeof data === "string" ? data : JSON.stringify(data)); };
+	return { dir, sha: r.refs.get("main"), put, r, get state() { return ensure(); } };
 }
 // Bare dirs are listed projects; flags (--keep DIR, --wanted DIR, ...) pass through with their value.
 // ROUNDHOUSE_DEADLINE_SCALE: these tests read what the tower shows, not how fast.

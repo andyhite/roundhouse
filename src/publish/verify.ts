@@ -3,12 +3,12 @@
 // `checks.concurrent` at a time, per repo or across every repo on the machine (`checks.scope`). Every check
 // roundhouse runs or asks for goes through here: a managed generator's check (it calls the `verify` tool, omp/extensions/verify.ts,
 // which runs this with --pre), roundhouse merge's main-owned check (--main: the check committed on main, not HEAD's) and the loop's main check.
-// It runs that committed .roundhouse.json check (`sh -c`, at the checkout's root) and nothing else: it takes no
+// It runs that committed .roundhouse/config.json check (`sh -c`, at the checkout's root) and nothing else: it takes no
 // command, so a hold is exactly one run of the check. Another run (a retry, a benchmark's next sample) is another
-// call, which queues again. The slots are read from main's committed .roundhouse.json (HEAD's when main has none),
+// call, which queues again. The slots are read from main's committed .roundhouse/config.json (HEAD's when main has none),
 // so a branch can't widen its own gate; a bad `checks` runs nothing.
 //
-// The slots live in verifyDir (src/publish/checks.ts): <git common dir>/roundhouse/verify in repo scope, $XDG_STATE_HOME
+// The slots live in verifyDir (src/publish/checks.ts): <project state dir>/verify in repo scope, $XDG_STATE_HOME
 // (else ~/.local/state)/roundhouse/verify in machine scope, shared by every repo that says machine; a repo uses
 // slots 0..concurrent-1 there. Slot k is flock(2) on lock.<k>, taken by lockf(1) or flock(1) (fileLock) on a descriptor this
 // process keeps open and its command never inherits. A guard (a small sh, in a process group of its own)
@@ -48,14 +48,14 @@
 // up runs nothing and exits 75 naming the holders. SIGINT, SIGTERM or SIGHUP cancel: a wait ends at once; a
 // running command is sent the signal and the slot is kept until it exits. Every exit removes this process's own
 // ticket and holder files. Exit: the check's status (128+n for a signal), 75 on timeout, 2 on a usage error or a command.
-// checks.timeout (seconds, default 1200; .roundhouse.json replaces it) bounds the run itself: the command's process group
+// checks.timeout (seconds, default 1200; .roundhouse/config.json replaces it) bounds the run itself: the command's process group
 // is TERMed when it passes (KILL 10 s later) and verify exits 124, recording that exit, so no pass stands for the commit.
 // A check that ends after that TERM, or after a signal verify passed on, has its group KILLed before the slot is released,
 // so a member that ignored the signal never runs beside the next check.
 // Clean, successful checks equal to HEAD's are signed and shared by SHA across this repo's worktrees (in
-// <git common dir>/roundhouse/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
+// <project state dir>/verify whatever the scope). --fresh skips reuse. The signing key is initialized only
 // under a slot; lookup is repeated after waiting. Each recorded result prunes results/ to the newest KEEP (200) by mtime.
-// Every verify that took a ticket or reused a pass leaves one line in <git common dir>/roundhouse/times.jsonl (src/publish/check-times.ts
+// Every verify that took a ticket or reused a pass leaves one line in <project state dir>/times.jsonl (src/publish/check-times.ts
 // timesFile: its kind, when it asked, its wait in line, its check's run time and outcome), which `roundhouse checks` reads.
 //
 // --pre (the generator's verify tool always passes it) runs HEAD's committed `precheck` instead, when it has one: the
@@ -90,7 +90,8 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { killTree, onExit, runCommand, type RunCommand } from "../runtime/command.ts";
-import { committedChecks, type ChecksConfig } from "../config/load.ts";
+import { CONFIG, committedChecks, type ChecksConfig } from "../config/load.ts";
+import { requireState } from "../runtime/project-state.ts";
 import { sessionIssue } from "../integrations/session-guard.ts";
 import { TIMES_CAP, timesFile } from "./check-times.ts";
 import { inLine, MAIN_CHECK, precheckDir, repoName, staleTicket, TICKET_BEAT, verifyDir, verifyHeld, verifyHolder, verifyState, verifyWait, type VerifyState } from "./checks.ts";
@@ -215,13 +216,13 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	};
 	// The check committed at rev (a SHA, or main), with the whole config, or why there is none.
 	const committed = async (rev: string | null, name: string | undefined) => {
-		if (!rev) return { check: null, config: null, problem: "HEAD has no committed .roundhouse.json check" };
-		const file = up(await run(["git", "show", `${rev}:.roundhouse.json`], here));
-		if (file.code) return { check: null, config: null, problem: `can't read .roundhouse.json at ${name}: ${file.err}` };
+		if (!rev) return { check: null, config: null, problem: `HEAD has no committed ${CONFIG} check` };
+		const file = up(await run(["git", "show", `${rev}:${CONFIG}`], here));
+		if (file.code) return { check: null, config: null, problem: `can't read ${CONFIG} at ${name}: ${file.err}` };
 		let parsed: unknown;
-		try { parsed = JSON.parse(file.out); } catch { return { check: null, config: null, problem: `.roundhouse.json at ${name} isn't valid JSON` }; }
+		try { parsed = JSON.parse(file.out); } catch { return { check: null, config: null, problem: `${CONFIG} at ${name} isn't valid JSON` }; }
 		const config = isRecord(parsed) ? parsed : null, check = config?.check;
-		return typeof check === "string" && check.trim() ? { check, config, problem: null } : { check: null, config, problem: `.roundhouse.json at ${name} has no check` };
+		return typeof check === "string" && check.trim() ? { check, config, problem: null } : { check: null, config, problem: `${CONFIG} at ${name} has no check` };
 	};
 	let cmd: string[] = [], pre: boolean | null = null; // pre: whether this verify runs the precheck, settled by the first prepare (it picks the line)
 	const prepare = async () => {
@@ -229,22 +230,25 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 		const head = await committed(state.sha, state.sha?.slice(0, 8));
 		const own = fromMain ? await committed("refs/heads/main", "main") : head;
 		const precheck = wantPre ? head.config?.precheck : undefined;
-		if (precheck !== undefined && (typeof precheck !== "string" || !precheck.trim())) die(`roundhouse verify: .roundhouse.json at ${state.sha?.slice(0, 8)} has a precheck that isn't a command; nothing ran.`);
+		if (precheck !== undefined && (typeof precheck !== "string" || !precheck.trim())) die(`roundhouse verify: ${CONFIG} at ${state.sha?.slice(0, 8)} has a precheck that isn't a command; nothing ran.`);
 		pre ??= precheck !== undefined;
 		const text = pre ? precheck : own.check;
-		if (!text) die(pre ? `roundhouse verify: .roundhouse.json at ${state.sha?.slice(0, 8)} no longer has a precheck; nothing ran.` : `roundhouse verify: ${own.problem}; nothing ran.`);
+		if (!text) die(pre ? `roundhouse verify: ${CONFIG} at ${state.sha?.slice(0, 8)} no longer has a precheck; nothing ran.` : `roundhouse verify: ${own.problem}; nothing ran.`);
 		cmd = ["sh", "-c", text];
 		return { ...state, check: own.check, configured: own.check === head.check };
 	};
 	if (command) {
 		const own = fromMain ? await committed("refs/heads/main", "main") : await committed((await snapshot()).sha, "HEAD");
-		die(`roundhouse verify runs only the configured check, ${own.check ? `\`${own.check}\`` : "`check`"} in .roundhouse.json${fromMain ? " on main" : ""}, and takes no command; nothing ran. Run other commands outside it; another run of the check is another roundhouse verify call.`, 2);
+		die(`roundhouse verify runs only the configured check, ${own.check ? `\`${own.check}\`` : "`check`"} in ${CONFIG}${fromMain ? " on main" : ""}, and takes no command; nothing ran. Run other commands outside it; another run of the check is another roundhouse verify call.`, 2);
 	}
+	// The repo-scope slots, results, key and times are the project's state, shared by every worktree: with none, nothing runs.
+	let stateDir: string;
+	try { stateDir = (await requireState(run, start, { env })).dir; } catch (e) { return die(`roundhouse verify: ${messageOf(e)} Nothing ran.`); }
 	const session = env.ROUNDHOUSE_SESSION || null;
 	const issue = sessionIssue(session);
 	const label = labelArg ?? issue ?? basename(cwd);
 
-	const dir = join(common, "roundhouse/verify"), keyFile = join(dir, "key"), results = join(dir, "results");
+	const dir = join(stateDir, "verify"), keyFile = join(dir, "key"), results = join(dir, "results");
 	const readKey = () => {
 		try { const key = readFileSync(keyFile); return key.length === 32 ? key : null; } catch { return null; }
 	};
@@ -271,17 +275,17 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	if (pre) stderr(`roundhouse verify: precheck \`${cmd[2]}\`, not the check; the full check runs at merge.`);
 	// Its entry in times.jsonl (src/publish/check-times.ts timesFile), best effort: a lost line costs a figure, never the check.
 	const kind = pre ? "precheck" : fromMain || /^merge /.test(label) ? "merge" : label === MAIN_CHECK ? "main" : "check";
-	const time = (at: number, wait: number | null, run: number | null, outcome: string) => { try { appendFeed(timesFile(common), { kind, at: new Date(at).toISOString(), wait, run, outcome }, TIMES_CAP); } catch {} };
+	const time = (at: number, wait: number | null, run: number | null, outcome: string) => { try { appendFeed(timesFile(stateDir), { kind, at: new Date(at).toISOString(), wait, run, outcome }, TIMES_CAP); } catch {} };
 	if (reuse(before, readKey())) { time(clock.now(), null, null, "reused"); quit(0); }
 	const sh = findShell(platform, (n) => Bun.which(n, { PATH: env.PATH ?? "" })).path;
 	if (!sh) die(`roundhouse verify: can't run sh: ${NO_SHELL}. ${SHELL_NEXT} Nothing ran.`);
-	// The slots: main's committed checks (HEAD's when main has no .roundhouse.json) over the user config's, read once, before the wait.
+	// The slots: main's committed checks (HEAD's when main has no .roundhouse/config.json) over the user config's, read once, before the wait.
 	const policy = (await committed("refs/heads/main", "main")).config ?? (await committed(before.sha, "HEAD")).config;
 	const merged = committedChecks(policy?.checks, env);
 	if ("problem" in merged) die(`roundhouse verify: ${merged.problem}; nothing ran.`);
 	// A precheck's line is the repo's own, one at a time: it never waits behind a full check.
 	const checks: ChecksConfig = { ...merged.checks, ...(pre ? { concurrent: 1, scope: "repo" as const } : {}) }, repo = repoName(common);
-	const slotDir = pre ? precheckDir(common) : verifyDir(common, checks, env), what = pre ? "the precheck" : "verification";
+	const slotDir = pre ? precheckDir(stateDir) : verifyDir(stateDir, checks, env), what = pre ? "the precheck" : "verification";
 	timeout ??= String(verifyWait(checks)); // no --timeout or env var: it follows checks.timeout
 	mkdirSync(dir, { recursive: true, mode: 0o700 }); // 0700: its key, holders and tickets are this user's alone
 	mkdirSync(slotDir, { recursive: true, mode: 0o700 });
@@ -298,10 +302,10 @@ async function verify({ argv, cwd: start, env, run, spawn, flock, clock, pid, al
 	let holderFile: string | null = null;
 	const merge = fromMain || /^merge /.test(label);
 	// While main is recorded failing (checks.json has a repair issue) the loop's main check is what reopens admission: its ticket says so, read once.
-	const checksRecord: unknown = readJsonSafe(join(common, "roundhouse/checks.json"), null);
+	const checksRecord: unknown = readJsonSafe(join(stateDir, "checks.json"), null);
 	const repair = label === MAIN_CHECK && isRecord(checksRecord) && isRecord(checksRecord.repair) && !!checksRecord.repair.issue;
 	const me = (since: number, extra: Record<string, unknown>) => JSON.stringify({ pid, for: label, session, issue, repo, common, since, cwd, ...(merge ? { merge } : {}), ...(repair ? { repair } : {}), ...extra });
-	const feed = (level: string, text: string) => { try { appendFeed(join(common, "roundhouse/feed.jsonl"), { time: new Date(clock.now()).toISOString(), level, issue, text }); } catch {} };
+	const feed = (level: string, text: string) => { try { appendFeed(join(stateDir, "feed.jsonl"), { time: new Date(clock.now()).toISOString(), level, issue, text }); } catch {} };
 	const dropHolder = () => { try { if (!holderFile) return; const h: unknown = readJson(holderFile); if (isRecord(h) && h.pid === pid) rmSync(holderFile, { force: true }); } catch {} };
 	// What the process's exit releases: its ticket, its holder file, and (the kernel's part) a slot it still holds.
 	handle.cleanups.push(() => {

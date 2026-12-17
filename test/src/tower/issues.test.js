@@ -14,7 +14,7 @@ import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.ts";
 import { towerView } from "../../../src/tower/tower-view.ts";
 import { main as nextMain } from "../../../src/loop/next.ts";
 import { main as towerMain } from "../../../src/tower/tower.ts";
-import { alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
+import { config, alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
 
 const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } = {}) => ({
 	short_id: id, qualified_id: `p#${id}`, title: `Issue ${id}`, status: closedAgo === undefined ? "open" : "closed", labels: [], body: `body of ${id}`, comments: [],
@@ -27,18 +27,18 @@ const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } 
 });
 const setUp = async (r, name, issues) => {
 	const p = await repo(r, name);
-	writeFileSync(join(p.dir, ".roundhouse.json"), "{}");
+	config(p.dir, "{}");
 	writeFileSync(join(p.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	return p;
 };
 
-test("a project's board comes from its .roundhouse.json: its columns, the Done window and the hidden count; an unreadable config draws the default board", async () => {
+test("a project's board comes from its .roundhouse/config.json: its columns, the Done window and the hidden count; an unreadable config draws the default board", async () => {
 	const r = root();
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	const issue = (id, work) => ({ short_id: id, title: id, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": work, "intake.done": "done" }, comments: [] });
 	for (const x of [a, b]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { w1: issue("w1", "building"), k1: issue("k1", "blocked") } }));
-	writeFileSync(join(a.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { columns: [{ title: "Work", statuses: ["building", "review"] }], doneDays: 0 } }));
-	writeFileSync(join(b.dir, ".roundhouse.json"), JSON.stringify({ check: "true", board: { doneDays: 99 } }));
+	config(a.dir, JSON.stringify({ check: "true", board: { columns: [{ title: "Work", statuses: ["building", "review"] }], doneDays: 0 } }));
+	config(b.dir, JSON.stringify({ check: "true", board: { doneDays: 99 } }));
 	const v = await tower(a.dir, b.dir);
 	const mine = v.shellIssues[issuesKey(a.dir)], plain = v.shellIssues[issuesKey(b.dir)];
 	expect(mine.board.map((c) => [c.label, c.cards.length])).toEqual([["Work", 1]]);
@@ -136,7 +136,7 @@ test("a project whose kata fails has an issues error; the others keep their issu
 	expect([beta.issues.map((i) => i.id), beta.issuesError]).toEqual([["b1"], null]);
 });
 
-const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
+const at = (config) => { const dir = tmp(); if (config !== undefined) config(dir, JSON.stringify(config)); return dir; };
 test("issueTree keeps the closed issues of the last doneDays days, none at 0; issueView builds its board from the config and counts the open issues no column holds", () => {
 	const NOW = 1_800_000_000_000, DAY = 86_400_000, iso = (ago) => new Date(NOW - ago).toISOString();
 	const issue = (id, work, extra = {}) => ({ short_id: id, title: id, status: "open", priority: 2, labels: [], created_at: iso(DAY), child_counts: { open: 0, total: 0 }, metadata: work ? { "work.status": work } : {}, ...extra });
@@ -286,7 +286,7 @@ test("issue activity follows each attempt's own check and pull request, per kata
 		endLive([live[0]]);
 		expect(words(await tower(a.dir), a)).toMatchObject({ w1: "Verifying", m1: "Merging" });
 		// a stopped loop: the checks are still read, what its pull requests wait for is not
-		rmSync(join(a.dir, ".git/roundhouse/loop.lock/owner.json"));
+		rmSync(join(a.state, "loop.lock/owner.json"));
 		expect(words(await tower(a.dir), a)).toMatchObject({ w1: "Verifying", c1: "Verifying", pa: "Unknown", pm: "Unknown", pc: "Unknown" });
 		// a partial read (an unreadable run record) knows none of it: kata alone, and still no wait on a person
 		a.put("runs/bad.json", "{");

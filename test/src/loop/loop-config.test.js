@@ -1,9 +1,9 @@
-// What the loop decides, run in-process: Config and models: the worker model's choice, user config, routing and `.roundhouse.json`, and what status --json says of them.
+// What the loop decides, run in-process: Config and models: the worker model's choice, user config, routing and `.roundhouse/config.json`, and what status --json says of them.
 // Run on test/support/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts); the shared
 // helpers are test/support/loop-helpers.js's. What only a process shows is test/integration/cli.test.js's.
 import { afterAll, describe, expect } from "bun:test";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { NO_SHELL, SHELL_NEXT } from "../../../src/runtime/platform.ts";
 import { main as doctorMain } from "../../../src/projects/doctor.ts";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
@@ -44,7 +44,7 @@ describe("user config", () => {
 		expect(await launchedModel(fx, startLoop(fx, ["--slots", "1"]))).toBe("proj/model");
 		const xdg = join(fx.dir, "xdg");
 		userConfig(fx, { model: "xdg/model" }, xdg);
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" }));
 		fx.env.XDG_CONFIG_HOME = xdg;
 		rmSync(fx.f("omp-g1.argv"));
 		setKata(fx, (s) => Object.assign(s.issues.g1, { owner: null, metadata: { ...s.issues.g1.metadata, "work.status": "ready" } })); // back to a generator's turn, not review's
@@ -151,7 +151,7 @@ describe("keepAwake", () => {
 		expect(inhibitors[0].killed).toBe(true);
 		expect(loop.out).not.toContain("keep-awake");
 		expect(overlay.power).toEqual({ sleepPrevention: "system" });
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", keepAwake: "idle" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", keepAwake: "idle" }));
 		rmSync(fx.f("omp-g1.overlay"));
 		setKata(fx, (s) => Object.assign(s.issues.g1, { owner: null, metadata: { ...s.issues.g1.metadata, "work.status": "ready" } }));
 		const idle = await run(fx, "linux");
@@ -162,7 +162,7 @@ describe("keepAwake", () => {
 		const fx = await fixture({ keepAwake: "sometimes" });
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-		expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got "sometimes"`);
+		expect(loop.err).toContain(`${join(fx.repo, ".roundhouse/config.json")}: keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got "sometimes"`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 
@@ -174,7 +174,7 @@ describe("keepAwake", () => {
 		expect(user.inhibitors.map((i) => i.cmd)).toEqual([["caffeinate", "-i", "-w", pid]]);
 		expect(user.overlay.power).toEqual({ sleepPrevention: "idle" });
 		expect(user.config.sources.keepAwake).toBe("user");
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", keepAwake: "display" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", keepAwake: "display" }));
 		rmSync(fx.f("omp-g1.overlay"));
 		setKata(fx, (s) => Object.assign(s.issues.g1, { owner: null, metadata: { ...s.issues.g1.metadata, "work.status": "ready" } }));
 		const own = await run(fx);
@@ -234,7 +234,7 @@ describe("mcpServers", () => {
 			const fx = await fixture({ mcpServers: value });
 			const loop = startLoop(fx, ["--slots", "1"]);
 			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: ${why}`);
+			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse/config.json")}: ${why}`);
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 			expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
 		}, 30_000);
@@ -359,7 +359,7 @@ describe("routing", () => {
 		try {
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
-			expect(loop.err).toContain(`Model p/hevy (tier heavy, from ${join(fx.repo, ".roundhouse.json")}) is not in the gateway's model list`);
+			expect(loop.err).toContain(`Model p/hevy (tier heavy, from ${join(fx.repo, ".roundhouse/config.json")}) is not in the gateway's model list`);
 			expect(requests(fx, "/v1/chat/completions").map((r) => r.body.model)).not.toContain("p/hevy");
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		} finally { fx.stopServer(); }
@@ -452,8 +452,8 @@ describe("routing", () => {
 
 	test("rounds the evaluator sent the issue back raise the judged tier", async () => {
 		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 1 }, counted: [], escalated: {} }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 1 }, counted: [], escalated: {} }));
 		const seen = judgeServer(fx, () => ({ choice: "light", p: 1 }));
 		try {
 			const loop = startLoop(fx);
@@ -469,8 +469,8 @@ describe("routing", () => {
 
 	// Seed the counters, start the loop, and return the first launch's model (or null when g1 is held for you).
 	const firstLaunch = async (fx, noProgress, escalated = {}) => {
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress, rounds: {}, counted: [], escalated }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "counters.json"), JSON.stringify({ infra: 0, noProgress, rounds: {}, counted: [], escalated }));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the session", () => existsSync(fx.f("omp-g1.argv")));
 		const model = modelOf(fx, "g1");
@@ -502,8 +502,8 @@ describe("routing", () => {
 	test("the third no-progress session is not launched: the issue is blocked for you", async () => {
 		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } });
 		judgeServer(fx, () => ({ choice: "light", p: 1 }));
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator g1": 3 }, rounds: {}, counted: [], escalated: {} }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator g1": 3 }, rounds: {}, counted: [], escalated: {} }));
 		try {
 			const loop = startLoop(fx);
 			await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
@@ -696,7 +696,7 @@ describe("routing", () => {
 	for (const [name, [setup, why]] of Object.entries(refused)) {
 		test(`${name} stops the loop at startup before it claims anything`, async () => {
 			const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers: { ...tiers, heavy: "bad/typo" } } });
-			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } }));
+			if (name !== "a bad tier selector") writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers } }));
 			setup(fx);
 			try {
 				const loop = startLoop(fx);
@@ -720,8 +720,8 @@ describe("routing", () => {
 	test("route.roles pins the evaluator to heavy: no judgment, no send-back raise; generators still judged", async () => {
 		const fx = await fixture({ model: { judge: "typesafe/j", judgeType: "systemone" }, route: { tiers, roles: { evaluator: "heavy" } } });
 		twoIssues(fx);
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g2: 1 }, counted: [], escalated: {} }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g2: 1 }, counted: [], escalated: {} }));
 		const seen = judgeServer(fx, byTitle);
 		try {
 			const loop = startLoop(fx, ["--slots", "2"]);
@@ -739,8 +739,8 @@ describe("routing", () => {
 	test("route.roles \"light\" with no judge: the loop starts with no judge probe, both roles on light, sent-back rounds not raised", async () => {
 		const fx = await fixture({ route: { tiers, roles: "light" } });
 		twoIssues(fx);
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 2, g2: 1 }, counted: [], escalated: {} }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "counters.json"), JSON.stringify({ infra: 0, noProgress: {}, rounds: { g1: 2, g2: 1 }, counted: [], escalated: {} }));
 		const seen = judgeServer(fx, byTitle);
 		try {
 			const loop = startLoop(fx, ["--slots", "2"]);
@@ -809,7 +809,7 @@ describe("routing", () => {
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).not.toBe(0);
 		expect(loop.err + loop.out).toContain('route.subagents "medium" must be light, standard, heavy');
-		expect(loop.err + loop.out).toContain(".roundhouse.json");
+		expect(loop.err + loop.out).toContain(".roundhouse/config.json");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 });
@@ -860,10 +860,11 @@ describe("model presets", () => {
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 		// the next start reads the config again: the evaluator launches on the preset now set
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", model: { evaluatorPreset: "fast" } }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", model: { evaluatorPreset: "fast" } }));
 		loop = startLoop(fx, ["--slots", "1"]);
 		await waitFor(fx, "the evaluator", () => fx.lines("omp-g1.argv").includes("--preset"));
-		expect((await status(fx)).active[0]).toMatchObject({ role: "evaluator", preset: "fast", resolved: "fast/sonnet:low" });
+		await waitFor(fx, "the evaluator's log record", () => fx.jsonl().some((r) => r.id === "g1" && r.role === "evaluator"));
+		expect(fx.jsonl().find((r) => r.id === "g1" && r.role === "evaluator")).toMatchObject({ preset: "fast", resolved: "fast/sonnet:low" });
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -872,8 +873,8 @@ describe("model presets", () => {
 
 	// [omp's config, the refusal]
 	const refusals = {
-		"a preset omp doesn't have": [{}, "Model preset nope (generator, from REPO/.roundhouse.json) is not one of omp's presets (deep, fast)."],
-		"an omp before 19.6.1": [{ old: true }, "The installed omp has no modelPreset setting: model presets need omp 19.6.1 or newer (generator preset nope, from REPO/.roundhouse.json)."],
+		"a preset omp doesn't have": [{}, "Model preset nope (generator, from REPO/.roundhouse/config.json) is not one of omp's presets (deep, fast)."],
+		"an omp before 19.6.1": [{ old: true }, "The installed omp has no modelPreset setting: model presets need omp 19.6.1 or newer (generator preset nope, from REPO/.roundhouse/config.json)."],
 		"omp's config unreadable": [null, "omp's model presets can't be read (omp config list --json failed)"],
 	};
 	for (const [name, [omp, why]] of Object.entries(refusals)) {
@@ -889,10 +890,10 @@ describe("model presets", () => {
 			expect(existsSync(fx.f("probe.log"))).toBe(false);
 			const dry = await cli(fx, ["--dry-run", "--json"]);
 			expect(dry.code).toBe(1);
-			expect(JSON.parse(dry.out).error).toContain(`The loop would refuse to start: ${why.replace(/REPO\/\.roundhouse\.json/, "the config")}`);
+			expect(JSON.parse(dry.out).error).toContain(`The loop would refuse to start: ${why.replace(/REPO\/\.roundhouse\/config\.json/, "the config")}`);
 			let report = "";
 			await doctorMain({ argv: ["doctor", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => { report += t; }, stderr: () => {} });
-			expect(JSON.parse(report).findings.find((f) => f.area === "models" && f.status === "fail")?.text).toContain(why.replace("REPO/.roundhouse.json", ".roundhouse.json").split(" (generator preset")[0]);
+			expect(JSON.parse(report).findings.find((f) => f.area === "models" && f.status === "fail")?.text).toContain(why.replace("REPO/.roundhouse/config.json", ".roundhouse/config.json").split(" (generator preset")[0]);
 		}, 30_000);
 	}
 
@@ -906,7 +907,7 @@ describe("model presets", () => {
 		await doctorMain({ argv: ["doctor", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => { report += t; }, stderr: () => {} });
 		const models = JSON.parse(report).findings.filter((f) => f.area === "models" && f.data?.role);
 		expect(models.map((f) => f.text)).toEqual([
-			"generator: @default → fast/sonnet:low on preset fast (model.generatorPreset in .roundhouse.json)",
+			"generator: @default → fast/sonnet:low on preset fast (model.generatorPreset in .roundhouse/config.json)",
 			"evaluator: @default → deep/opus:max on omp's default preset deep",
 			"judge: @smol → base/haiku:low, asked through omp -p (roundhouse's default; judge type llm, default)",
 		]);
@@ -925,7 +926,7 @@ describe("status --json", () => {
 		fx.checks.set(check, async () => { while (existsSync(fx.f("hold-check"))) await fx.clock.sleep(100); return 0; });
 		const lock = fx.f("lock");
 		fx.programs.set(lock, ([verb]) => ({ code: 0, out: verb === "holder" && existsSync(fx.f("holder")) ? readFileSync(fx.f("holder"), "utf8") : "", err: "", signal: null, timedOut: false }));
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check, lock }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check, lock }));
 		await gitIn(fx, "commit", "-qam", "lock");
 		writeFileSync(fx.f("holder"), "g1-run");
 		writeFileSync(fx.f("hold-check"), "");
@@ -1021,7 +1022,7 @@ describe("status --json", () => {
 		const fx = await fixture({ holdWhenLocked: true });
 		const loop = startLoop(fx, undefined, { platform: "win32" });
 		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: nothing implements it on Windows`);
+		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse/config.json")}, but screen-lock detection is unavailable: nothing implements it on Windows`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		expect(fx.lines("ioreg.log")).toEqual([]);
 	}, 30_000);
@@ -1040,7 +1041,7 @@ describe("status --json", () => {
 		const fx = await fixture({ holdWhenLocked: true });
 		const loop = startLoop(fx, undefined, { platform: "linux" });
 		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is unavailable: this loop has no login session`);
+		expect(loop.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse/config.json")}, but screen-lock detection is unavailable: this loop has no login session`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 
@@ -1051,9 +1052,9 @@ describe("status --json", () => {
 		fx.env.XDG_SESSION_ID = "1";
 		const refused = startLoop(fx, undefined, { platform: "linux" });
 		expect(await exited(fx, refused, "the loop to refuse")).toBe(1);
-		expect(refused.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse.json")}, but screen-lock detection is off: loginctl isn't on PATH`);
+		expect(refused.err).toContain(`holdWhenLocked is true in ${join(fx.repo, ".roundhouse/config.json")}, but screen-lock detection is off: loginctl isn't on PATH`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", holdWhenLocked: false }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", holdWhenLocked: false }));
 		writeFileSync(fx.f("linger-g1"), "");
 		const loop = startLoop(fx);
 		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
@@ -1090,7 +1091,7 @@ describe("status --json", () => {
 		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
 		const probes = () => fx.lines("ioreg.log").length, from = probes();
 		await waitFor(fx, "three more probes", () => probes() >= from + 3); // admissions and the minute's watches read it
-		const feed = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const feed = () => readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 		const said = (re) => feed().filter((e) => re.test(e.text));
 		expect(said(/Can't read the screen's lock state \(ioreg exited 1\)/)).toHaveLength(1);
 		expect(feed().filter((e) => e.level === "alert")).toEqual([]);
@@ -1193,7 +1194,7 @@ describe("config", () => {
 		const link = join(fx.repo, ".worktrees/g1/.env");
 		expect(readlinkSync(link)).toBe(join(fx.repo, ".env"));
 		expect(readFileSync(link, "utf8")).toBe("KEY=1\n");
-		expect(existsSync(join(fx.repo, ".git/roundhouse/start-error.json"))).toBe(false);
+		expect(existsSync(join(fx.state, "start-error.json"))).toBe(false);
 		loop.stop();
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -1376,7 +1377,7 @@ describe("config", () => {
 			const fx = await fixture({ [key]: value });
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: ${key} is no longer a setting`);
+			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse/config.json")}: ${key} is no longer a setting`);
 			expect(loop.err).toContain('"clone" replaces it');
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		}, 30_000);
@@ -1392,7 +1393,7 @@ describe("config", () => {
 			const fx = await fixture({ source });
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
-			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse.json")}: ${why}`);
+			expect(loop.err).toContain(`${join(fx.repo, ".roundhouse/config.json")}: ${why}`);
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 		}, 30_000);
 	}
@@ -1409,27 +1410,57 @@ describe("config", () => {
 
 	test("a missing config refuses to start and points at init", async () => {
 		const fx = await fixture();
-		rmSync(join(fx.repo, ".roundhouse.json"));
+		rmSync(join(fx.repo, ".roundhouse/config.json"));
 		const loop = startLoop(fx);
 		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
 		expect(loop.err).toContain("run roundhouse init");
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
 
+	// The state dir is the loop's whole record (docs/files.md): with no identity there is nowhere to write a feed, a lock or
+	// start-error.json, so the refusal is stderr and the exit code alone.
+	test("a repo with no identity refuses to start naming roundhouse init, claims nothing and creates no state dir", async () => {
+		const fx = await fixture();
+		rmSync(join(fx.repo, ".roundhouse/state.json"));
+		rmSync(fx.state, { recursive: true });
+		const home = dirname(fx.state);
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain("no roundhouse identity");
+		expect(loop.err).toContain("roundhouse init");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		expect(existsSync(fx.state)).toBe(false);
+		expect(readdirSync(home)).toEqual([]); // the projects dir holds no other entry either
+	}, 30_000);
+
+	test("state still in .git/roundhouse refuses to start, naming roundhouse upgrade, and moves nothing", async () => {
+		const fx = await fixture();
+		const legacy = join(fx.repo, ".git/roundhouse");
+		mkdirSync(join(legacy, "runs"), { recursive: true });
+		writeFileSync(join(legacy, "counters.json"), "{}");
+		const before = readdirSync(fx.state).sort();
+		const loop = startLoop(fx);
+		expect(await exited(fx, loop, "the loop to refuse")).toBe(1);
+		expect(loop.err).toContain("roundhouse upgrade");
+		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
+		expect(readdirSync(fx.state).sort()).toEqual(before);
+		expect(readdirSync(legacy).sort()).toEqual(["counters.json", "runs"]);
+	}, 30_000);
+
 	// The loop builds from main and lands on it: roundhouse verify and merge read the config committed there.
 	describe("the trunk", () => {
-		const NOT_COMMITTED = ".roundhouse.json isn't committed on main: commit the setup files (.roundhouse.json, .kata.toml, .gitignore) and merge them to main, then Start.";
+		const NOT_COMMITTED = ".roundhouse/config.json isn't committed on main: commit the setup files (.roundhouse/config.json, .roundhouse/.gitignore, .kata.toml, .gitignore) and merge them to main, then Start.";
 		const NO_MAIN = "there's no main branch: the loop builds from main and lands on it. Rename the trunk to main (git branch -m <current> main).";
 		// Main as it is after `roundhouse init` with nothing committed: its tree has no config, the working copy does.
 		const uncommitted = async () => {
 			const fx = await fixture();
-			const config = readFileSync(join(fx.repo, ".roundhouse.json"), "utf8");
-			rmSync(join(fx.repo, ".roundhouse.json"));
+			const config = readFileSync(join(fx.repo, ".roundhouse/config.json"), "utf8");
+			rmSync(join(fx.repo, ".roundhouse/config.json"));
 			fx.r.commit(fx.repo, "before init");
-			writeFileSync(join(fx.repo, ".roundhouse.json"), config);
+			writeFileSync(join(fx.repo, ".roundhouse/config.json"), config);
 			return fx;
 		};
-		const startError = (fx) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/start-error.json"), "utf8")).error;
+		const startError = (fx) => JSON.parse(readFileSync(join(fx.state, "start-error.json"), "utf8")).error;
 
 		test("a config not committed on main refuses the start, claiming nothing, and saves the message for the block; committing it lets the next start launch", async () => {
 			const fx = await uncommitted();
@@ -1450,7 +1481,7 @@ describe("config", () => {
 
 		test("a config committed on main that differs from the working copy starts as before", async () => {
 			const fx = await fixture();
-			writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+			writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 			const loop = startLoop(fx);
 			await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 			loop.stop();

@@ -1,11 +1,12 @@
 // roundhouse costs [--since <N>d | <YYYY-MM-DD>] [--by day|role|tier|model|issue] [--json | --csv]: read-only; adds up the
-// sessions in .git/roundhouse/log.jsonl (omp.cost) per day, role, tier, model or issue. A session whose cost omp never
+// sessions in the state dir's log.jsonl (omp.cost) per day, role, tier, model or issue. A session whose cost omp never
 // reported counts in `unknown`, never as $0, and the average is over the sessions whose cost is known. main(deps) (argv as
 // after `roundhouse`, so argv[0] is "costs") returns the exit code, so tests run it in-process.
 import { join } from "node:path";
 import { modelShown } from "../config/models.ts";
 import { landedOf } from "../loop/records.ts";
 import type { LogRecord } from "../loop/records.ts";
+import { readStateDir } from "../runtime/project-state.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { history } from "./status.ts";
@@ -94,9 +95,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const since = parseSince(sinceArg, now);
 	if (since === null || (json && csv)) { stderr(usage); return 2; }
 	try {
-		const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-		if (common.code) throw new Error(common.err || "Run roundhouse inside a git repository.");
-		const { records, unreadable } = history(join(common.out, "roundhouse"), Infinity);
+		const dir = await readStateDir(run, cwd, { env }); // none: nothing recorded yet
+		const { records, unreadable } = dir ? history(dir, Infinity) : { records: [], unreadable: [] };
 		const { rows, total } = summarize(records, by, since);
 		const sinceText = new Date(since).toISOString();
 		if (json) stdout(JSON.stringify({ since: sinceText, by, rows, total }, null, 2));

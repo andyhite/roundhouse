@@ -46,11 +46,11 @@ export function kataNotFound(r: Pick<CommandResult, "out" | "err">): boolean {
 export const missingProject = (name: string): { text: string; next: string } => ({ text: `.kata.toml names the kata project ${name}, which this machine's kata doesn't have.`, next: `Create it: kata projects create ${name}, then Set up again.` });
 
 // Why the loop can't start from this repo, or null: it builds from main and lands on it, and roundhouse verify and merge read the
-// check committed on main, so a main without .roundhouse.json would give paid sessions whose work can't land. git(argv) is the
+// check committed on main, so a main without .roundhouse/config.json would give paid sessions whose work can't land. git(argv) is the
 // caller's command runner ({ code }); the loop's startup and --dry-run (so the block's Start preview) say it in these words.
 export async function trunkRefusal(git: (argv: string[]) => Promise<{ code: number }>): Promise<string | null> {
 	if ((await git(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"])).code) return "there's no main branch: the loop builds from main and lands on it. Rename the trunk to main (git branch -m <current> main).";
-	if ((await git(["git", "cat-file", "-e", `refs/heads/main:${CONFIG}`])).code) return `${CONFIG} isn't committed on main: commit the setup files (${CONFIG}, .kata.toml, .gitignore) and merge them to main, then Start.`;
+	if ((await git(["git", "cat-file", "-e", `refs/heads/main:${CONFIG}`])).code) return `${CONFIG} isn't committed on main: commit the setup files (${CONFIG}, .roundhouse/.gitignore, .kata.toml, .gitignore) and merge them to main, then Start.`;
 	return null;
 }
 

@@ -73,7 +73,7 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	// a held issue that asked nothing: Reply alone, and the line saying nothing was asked; one that asks: Reply under its question
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: { q2: issue("q2", HELD, []),
 		q3: issue("q3", HELD, [{ author: "generator", body: "Ship it?", created_at: new Date(now - 60_000).toISOString() }]) } }));
-	rmSync(join(a.dir, ".git/roundhouse/proposals"), { recursive: true });
+	rmSync(join(a.state, "proposals"), { recursive: true });
 	const held = await tower(a.dir);
 	expect(held.targets[`ask ${a.dir}#q2`]).not.toHaveProperty("proposal");
 	expect(held.targets[`ask ${a.dir}#q2`].inbox).toEqual({ buttons: [reply], placeholder: "Reply to q2", empty: "No question asked", keys: "field" });
@@ -102,7 +102,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 	// alpha and its clone share a kata project: the same question twice
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: asked } }));
 	b.put("runs/r1.json", { runId: "r1", id: "b1", role: "generator", title: "Claimed", state: "blocked", reason: "claim intent left by a crashed loop", start: ago(9) });
-	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: ago(20), tab: "5", stateFile: join(c.dir, ".git/roundhouse/runs/r2.state.json") });
+	c.put("runs/r2.json", { runId: "r2", id: "c1", role: "evaluator", title: "Checking", state: "running", start: ago(20), tab: "5", stateFile: join(c.state, "runs/r2.state.json") });
 	c.put("loop.lock/board.json", board({ r2: "approval" }));
 
 	// grouped by project in the order they're listed, not by kind
@@ -129,7 +129,7 @@ test("Needs you lists a question, a blocked run and an alert from three projects
 
 	// resolved: the question answered (attention ok), the blocked run cleared, the agent back at work
 	for (const x of [a, clone]) writeFileSync(join(x.dir, "fake-kata.json"), JSON.stringify({ issues: { q1: { ...asked, metadata: { "work.status": "ready", "work.attention": "ok" } } } }));
-	rmSync(join(b.dir, ".git/roundhouse/runs/r1.json"));
+	rmSync(join(b.state, "runs/r1.json"));
 	v = await tower(a.dir, b.dir, c.dir, clone.dir, "--agents", JSON.stringify({ 5: "working" }));
 
 	// the same question in both clones only: one row, and every count says 1, the Projects row its first clone's
@@ -201,9 +201,9 @@ test("a tracker ticket's mirror offers plan, a question unblock; open-issue's ta
 	const board = (x, over) => x.put("loop.lock/board.json", { draining: false, paused: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {}, ...over });
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	board(a, { alerts: { r2: "approval" } });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Tabbed", state: "running", start: now, tab: "42", ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json") });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Tabbed", state: "running", start: now, tab: "42", ompFile: join(a.state, "runs/r1.omp.json") });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
-	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Alerting", state: "running", start: now, tab: "43", stateFile: join(a.dir, ".git/roundhouse/runs/r2.state.json") });
+	a.put("runs/r2.json", { runId: "r2", id: "a2", role: "evaluator", title: "Alerting", state: "running", start: now, tab: "43", stateFile: join(a.state, "runs/r2.state.json") });
 	a.put("runs/r3.json", { runId: "r3", id: "a3", role: "generator", title: "Old", state: "blocked", reason: "claim intent left by a crashed loop", start: now });
 	mkdirSync(join(a.dir, ".worktrees/a1/.evidence/a1"), { recursive: true });
 	b.put("log.jsonl", JSON.stringify(logged("f1", "b1", 5)) + "\n"); // beta's loop is stopped

@@ -13,7 +13,7 @@ import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.ts";
 import { issueHistory } from "../../../src/tower/sessions.ts";
 import { towerView } from "../../../src/tower/tower-view.ts";
 import { main as nextMain } from "../../../src/loop/next.ts";
-import { alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
+import { config, alive, DEAD_PID, endLive, NOW, repo, root, spawnLive, test, tower, towerIn, towerRaw, world } from "../../support/tower-world.js";
 
 // A project's running sessions with a tab as the dashboard draws them (project i's).
 const sessionsOf = (v, i = 0) => v.shell.projects[i].sessions;
@@ -29,7 +29,7 @@ test("agents' live states show on their sessions' rows, never as Needs you reque
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 4 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r4: "approval" } });
-	const run = (id, tab, start) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now - start * 60_000, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
+	const run = (id, tab, start) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now - start * 60_000, tab, stateFile: join(a.state, `runs/${id}.state.json`) });
 	run("r1", "11", 4); run("r2", "12", 3); run("r3", "13", 2); run("r4", "14", 1);
 	a.put("runs/r3.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-7", since: new Date(now).toISOString() } }); // a live omp ask
 	a.put("checks.json", { results: { [a.sha]: { status: "ok", at: 1 } } });
@@ -103,7 +103,7 @@ test("the dock lists finished sessions across loops, newest first, with outcome,
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	for (const x of [a, b]) x.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 1 });
 	a.put("loop.lock/board.json", { waitingOnYou: [{ id: "a9", title: "Pick a name", why: "which name?" }] });
-	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now - 3 * 60_000, tab: "42", wt: join(a.dir, ".worktrees/a1"), ompFile: join(a.dir, ".git/roundhouse/runs/r1.omp.json"), model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 });
+	a.put("runs/r1.json", { runId: "r1", id: "a1", role: "generator", title: "Running", state: "running", start: now - 3 * 60_000, tab: "42", wt: join(a.dir, ".worktrees/a1"), ompFile: join(a.state, "runs/r1.omp.json"), model: "anthropic/claude-opus-5-5:high", tier: "heavy", tierP: 0.99 });
 	b.put("runs/r2.json", { runId: "r2", id: "b9", role: "evaluator", title: "Unrouted", state: "running", start: now, model: null });
 	b.put("runs/r3.json", { runId: "r3", id: "b8", role: "generator", title: "Pinned", state: "running", start: now, model: "cli/model" });
 	a.put("runs/r1.omp.json", { id: "s1", file: join(a.dir, "missing.jsonl") });
@@ -297,7 +297,7 @@ test("an active row shows its session's reported state and tool; one without a r
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: {} });
 	const at = (ago) => new Date(now - ago * 60_000).toISOString();
 	const run = (n, title, reported) => {
-		const stateFile = join(a.dir, `.git/roundhouse/runs/r${n}.state.json`);
+		const stateFile = join(a.state, `runs/r${n}.state.json`);
 		a.put(`runs/r${n}.json`, { runId: `r${n}`, id: `a${n}`, role: "generator", title, state: "running", start: now - (20 - n) * 60_000, stateFile, tab: String(n) });
 		if (reported !== undefined) a.put(`runs/r${n}.state.json`, reported);
 	};
@@ -352,7 +352,7 @@ test("sessions report their current tool, recent steps and lifecycle stage; no r
 	const result = (id, name, s, extra = {}) => JSON.stringify({ type: "message", timestamp: at(s), message: { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "out" }], ...extra } });
 	const transcript = (name, lines) => { const f = join(r, `${name}.jsonl`); writeFileSync(f, `${lines.join("\n")}\n`); return f; };
 	const run = (id, role, state, file, extra = {}) => {
-		a.put(`runs/${id}.json`, { runId: id, id: `i-${id}`, role, title: id, state, session: `i-${id}-${id}`, start: now - 60_000, ...(file ? { ompFile: join(a.dir, `.git/roundhouse/runs/${id}.omp.json`) } : {}), ...extra });
+		a.put(`runs/${id}.json`, { runId: id, id: `i-${id}`, role, title: id, state, session: `i-${id}-${id}`, start: now - 60_000, ...(file ? { ompFile: join(a.state, `runs/${id}.omp.json`) } : {}), ...extra });
 		if (file) a.put(`runs/${id}.omp.json`, { id: `s-${id}`, file });
 	};
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 6 });
@@ -418,11 +418,11 @@ test("a session's latest is its intent, else an action from the tool's name; nev
 		const file = join(r, `${id}.jsonl`);
 		writeFileSync(file, `${line}\n`);
 		a.put(`runs/${id}.omp.json`, { id: `s-${id}`, file });
-		run(id, { ompFile: join(a.dir, `.git/roundhouse/runs/${id}.omp.json`) });
+		run(id, { ompFile: join(a.state, `runs/${id}.omp.json`) });
 	};
 	const reported = (id, tool) => {
 		a.put(`runs/${id}.state.json`, { state: "working", since: at(9), activity: at(4), tool });
-		run(id, { stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
+		run(id, { stateFile: join(a.state, `runs/${id}.state.json`) });
 	};
 	withTranscript("r1", call("c1", "wait", {}));
 	withTranscript("r2", call("c2", "bash", { command: "bun test\nmore" }));
@@ -450,7 +450,7 @@ const kataIssue = (id, { parent, closedAgo, blockedBy, kids = [0, 0], ...rest } 
 });
 const setUp = async (r, name, issues) => {
 	const p = await repo(r, name);
-	writeFileSync(join(p.dir, ".roundhouse.json"), "{}");
+	config(p.dir, "{}");
 	writeFileSync(join(p.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	return p;
 };

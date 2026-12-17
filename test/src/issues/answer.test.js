@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../../src/issues/answer.ts";
 import { runCommand } from "../../../src/runtime/command.ts";
+import { identify } from "../../support/identity.js";
 
-// The run records live in the repo's git common dir; `run` answers the one git call answer makes (rev-parse
-// --git-common-dir) with the fixture's .git, so these decision tests start no git: one test below keeps the real lookup.
+// The run records live in the project's state dir; `run` answers the git calls answer makes (rev-parse --git-common-dir,
+// the tracked-identity check) for the fixture's .git, so these decision tests start no git: one test below keeps the real lookup.
 // One run with a state file and an inbox, a fake clock whose sleep advances it and runs `onSleep`, standing in for omp's poller.
 function world(reported, { record = true } = {}) {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-answer-cmd-")));
-	const runs = join(dir, ".git/roundhouse/runs");
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "roundhouse-answer-cmd-"))), env = { HOME: dir, XDG_STATE_HOME: join(dir, "xdg") };
+	const runs = join(identify(dir, env), "runs");
 	mkdirSync(runs, { recursive: true });
 	const stateFile = join(runs, "r1.state.json"), inboxFile = join(runs, "r1.inbox.jsonl");
 	if (record) writeFileSync(join(runs, "r1.json"), JSON.stringify({ runId: "r1", id: "a1", role: "generator", state: "running", start: 1, stateFile, inboxFile }));
@@ -20,10 +21,11 @@ function world(reported, { record = true } = {}) {
 	let t = 1_000_000;
 	const out = [], err = [], w = { dir, inboxFile, out, err, slept: 0, onSleep: () => {} };
 	const run = async (cmd, { cwd }) => {
+		if (cmd[1] === "ls-files") return { code: 0, out: "", err: "" };
 		expect({ cmd, cwd }).toEqual({ cmd: ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd: dir });
 		return { code: 0, out: join(dir, ".git"), err: "" };
 	};
-	w.run = (argv, over = {}) => main({ argv, cwd: dir, run, stdout: (s) => out.push(s), stderr: (s) => err.push(s), now: () => t, sleep: async (ms) => { t += ms; w.slept += ms; w.onSleep(); }, stdin: { isTTY: false, text: async () => "from stdin" }, ...over });
+	w.run = (argv, over = {}) => main({ argv, cwd: dir, env, run, stdout: (s) => out.push(s), stderr: (s) => err.push(s), now: () => t, sleep: async (ms) => { t += ms; w.slept += ms; w.onSleep(); }, stdin: { isTTY: false, text: async () => "from stdin" }, ...over });
 	// The exit code with what was printed, so a wrong code shows the reason answer gave.
 	w.result = async (argv, over) => ({ code: await w.run(argv, over), out, err });
 	w.lines = () => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -112,7 +114,7 @@ test("usage errors exit 2: no run id, no --ask, an empty answer", async () => {
 test("a run from inside a real git repo finds its run records through git's common dir", async () => {
 	const w = world(asking);
 	try {
-		const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+		const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), HOME: w.dir, XDG_STATE_HOME: join(w.dir, "xdg") };
 		const init = Bun.spawnSync(["git", "init", "-q", w.dir], { env });
 		expect({ code: init.exitCode, err: init.stderr.toString() }).toEqual({ code: 0, err: "" });
 		const sub = join(w.dir, "src");

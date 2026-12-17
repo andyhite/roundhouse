@@ -2,14 +2,14 @@
 //   its schema (type, enum or range, default, a doc line, whether the user config takes it), the user file's value, the
 //   project file's value, the effective value and where it came from (user, project or default, as status --json's
 //   config.sources but per leaf: a leaf a replacing file leaves out reads default). The project scope (the default)
-//   needs a repo and reads its main checkout's .roundhouse.json, as status does; --user reads the user config alone.
+//   needs a repo and reads its main checkout's .roundhouse/config.json, as status does; --user reads the user config alone.
 // roundhouse config set (--user | --project) <key> <json-value> and unset (--user | --project) <key>: dotted keys reach
 //   leaves. The candidate files are merged and validated as the loop does at startup (mergeConfig in src/config/load.ts) before
 //   anything is written; a refusal prints the loop's own message and changes nothing (exit 1).
 //   --user writes the user config through a temp file and a rename, key order kept, 2-space JSON.
-//   --project changes main's committed .roundhouse.json (verify, merge and the main check read that copy): one commit
+//   --project changes main's committed .roundhouse/config.json (verify, merge and the main check read that copy): one commit
 //   built on main's tree (approve.ts commitToMain), main fast-forwarded where it is checked out or the ref moved by
-//   compare-and-swap; a main checkout with local changes to .roundhouse.json is refused. Not pushed: the next
+//   compare-and-swap; a main checkout with local changes to .roundhouse/config.json is refused. Not pushed: the next
 //   roundhouse merge pushes main. Unset of a project key falls back to the user value or the default; a project null
 //   is the built-in default, whatever the user config sets.
 //   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (bashRefusal in src/integrations/session-guard.ts refuses
@@ -25,7 +25,7 @@
 // Tasks (project-only): every task main's file holds, and every draft, has a row per leaf (TASK_SCHEMA:
 //   tasks.<name>.every … .issue.labels), and the project report's `tasks` says of each { name, task (as the file or draft
 //   holds it), draft, line (its last run and next due, as status words them), running (a run holds it now), wait (ms a
-//   Run now may take) }. A write to a task main lacks is a draft (.git/roundhouse/task-drafts.json, this clone's) while
+//   Run now may take) }. A write to a task main lacks is a draft (the state dir's task-drafts.json, this clone's) while
 //   the task lacks a trigger or an action, so it can be built a leaf at a time; any other problem is refused, as two
 //   triggers or two actions are. The write that completes it commits it to main and drops the draft. unset tasks.<name>
 //   removes the task, or its draft. A write to a task main holds must leave it valid.
@@ -41,6 +41,7 @@ import { BOARD, BOUNDS, CHECKS, CONFIG, DEFAULTS, errorMessage, isObject, LIMITS
 import type { Config, ConfigSources } from "./load.ts";
 import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
+import { checkoutOf, projectState, requireState } from "../runtime/project-state.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { settingsView } from "./settings.ts";
 import type { ProjectPage } from "./settings.ts";
@@ -62,7 +63,7 @@ export type ConfigDeps = { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv
 type WhereDeps = { cwd: string; env: NodeJS.ProcessEnv; run: RunCommand; alive?: Alive };
 
 const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key>";
-// A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse.json).
+// A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse/config.json).
 function fail(text: string, code = 1, why: string | null = null): never { throw Object.assign(new Error(text), { code, why }); }
 const ROUTE_TIERS = ["auto", ...TIERS];
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -129,8 +130,8 @@ export function schemaOf(key: string): (Leaf & { key: string; task?: string }) |
 	const m = /^tasks\.([^.]+)\.(.+)$/.exec(key), t = m && TASK_SCHEMA.find((s) => s.leaf === m[2]);
 	return m && t ? { ...t, key, task: m[1] } : SCHEMA.find((s) => s.key === key);
 }
-const draftsFile = (common: string) => join(common, "roundhouse", "task-drafts.json");
-const readDrafts = (common: string): Obj => { const d = readJsonSafe(draftsFile(common), {}); return isObject(d) ? d : {}; };
+const draftsFile = (state: string) => join(state, "task-drafts.json");
+const readDrafts = (state: string | null): Obj => { const d = state ? readJsonSafe(draftsFile(state), {}) : {}; return isObject(d) ? d : {}; };
 
 // A string where an object is expected stands for one: model "x" is { default: "x" }, route.roles "heavy" both roles'.
 const expand = (prefix: string, v: unknown) => typeof v !== "string" ? v : prefix === "model" ? { default: v } : prefix === "route.roles" ? { generator: v, evaluator: v } : v;
@@ -193,12 +194,13 @@ async function where({ cwd, env, run, alive }: WhereDeps) {
 	const userFile = userConfigFile(env);
 	const readFile = (file: string, fallback: unknown): unknown => { try { return readJson(file, fallback); } catch (e) { return fail(`${file} isn't valid JSON: ${errorMessage(e)}. Nothing changed.`); } };
 	const user = readFile(userFile, {});
-	const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-	const common = r.code ? null : r.out.trim();
-	const root = common ? dirname(common) : null, projectFile = root ? join(root, CONFIG) : null;
-	const running = common !== null && ownerAlive(lockOwner(join(common, "roundhouse/loop.lock")), alive);
+	const checkout = await checkoutOf(run, cwd, env);
+	const common = checkout?.common ?? null, root = checkout?.root ?? null, projectFile = root ? join(root, CONFIG) : null;
+	// A read: with no usable state there are no drafts, task records or loop (nothing is made); a draft write asks requireState.
+	const found = checkout ? await projectState(checkout, { env }) : null, state = found?.ok ? found.dir : null;
+	const running = state !== null && ownerAlive(lockOwner(join(state, "loop.lock")), alive);
 	const merge = (raw: unknown, u: unknown) => { try { return mergeConfig(raw, u, { projectFile: projectFile ?? CONFIG, userFile }); } catch (e) { return fail(`${errorMessage(e)}. Nothing changed.`); } };
-	return { userFile, readFile, user, common, root, projectFile, running, merge };
+	return { userFile, readFile, user, common, state, root, projectFile, running, merge };
 }
 
 // A report's keys: each SCHEMA key (only the user's for the user scope) with what each file sets and the merged value;
@@ -220,10 +222,10 @@ const tasksOf = (project: unknown, drafts: Obj): { name: string; task: unknown; 
 	const main = isObject(project) && isObject(project.tasks) ? project.tasks : {};
 	return [...Object.entries(main).map(([name, task]) => ({ name, task, draft: false })), ...Object.entries(drafts).filter(([n]) => !(n in main)).map(([name, task]) => ({ name, task, draft: true }))];
 };
-// The project report's tasks (see the header): records from statusDir (.git/roundhouse), now in ms, alive(pid).
-export function reportTasks(project: unknown, drafts: Obj, config: Config, statusDir: string, now: number, alive: Alive = pidAlive): TaskReport[] {
+// The project report's tasks (see the header): records from statusDir (the state dir; null: none yet), now in ms, alive(pid).
+export function reportTasks(project: unknown, drafts: Obj, config: Config, statusDir: string | null, now: number, alive: Alive = pidAlive): TaskReport[] {
 	return tasksOf(project, drafts).map(({ name, task, draft }) => {
-		const t = (!draft && config.tasks?.[name]) || task, rec = taskRecord(statusDir, name);
+		const t = (!draft && config.tasks?.[name]) || task, rec = statusDir ? taskRecord(statusDir, name) : null;
 		const tt = isObject(t) ? t : {}, started = isObject(rec) ? rec.started : undefined, holder = isObject(rec) && isObject(rec.running) ? rec.running : null;
 		const timing = { every: typeof tt.every === "number" ? tt.every : undefined, at: typeof tt.at === "string" ? tt.at : undefined };
 		const line = draft ? null : taskWhen({ last: started == null ? null : rec, next: nextDue(timing, rec, now) }, now);
@@ -233,14 +235,14 @@ export function reportTasks(project: unknown, drafts: Obj, config: Config, statu
 
 // What `config --json` prints for cwd: the user scope alone, or cwd's project over it.
 async function report(deps: WhereDeps, userScope: boolean): Promise<ConfigReport> {
-	const { userFile, readFile, user, common, root, projectFile, running, merge } = await where(deps);
+	const { userFile, readFile, user, common, state, root, projectFile, running, merge } = await where(deps);
 	if (!userScope && !common) fail("roundhouse config: not in a git repository; roundhouse config --user reads the user config alone.");
 	const project = userScope || !projectFile ? null : readFile(projectFile, null);
 	if (!userScope && project === null) fail(`${CONFIG} is missing in ${root}: run roundhouse init, or roundhouse config --user for the user config alone.`, 1, "unset");
 	const { config, sources } = merge(project, user);
-	const drafts = userScope || !common ? {} : readDrafts(common);
+	const drafts = userScope ? {} : readDrafts(state);
 	const keys = reportKeys(user, project, config, userScope, drafts);
-	const tasks = userScope || !common ? undefined : reportTasks(project, drafts, config, join(common, "roundhouse"), Number(deps.env.ROUNDHOUSE_NOW) || Date.now(), deps.alive);
+	const tasks = userScope || !common ? undefined : reportTasks(project, drafts, config, state, Number(deps.env.ROUNDHOUSE_NOW) || Date.now(), deps.alive);
 	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys, tasks };
 }
 
@@ -294,7 +296,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			return 0;
 		}
 
-		const { userFile, readFile, user, common, projectFile, running, merge: validate } = await where({ cwd, env, run, alive });
+		const { userFile, readFile, user, common, state, projectFile, running, merge: validate } = await where({ cwd, env, run, alive });
 		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
 		const [scope, key, raw] = rest, path = key.split(".");
 		const merge = (p: unknown, u: unknown) => {
@@ -335,15 +337,19 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		// a task main lacks: built in its draft until it has a trigger and an action (see the header)
 		const name = path[0] === "tasks" && path.length > 1 ? path[1] : null;
 		const baseTasks = isObject(base) ? base.tasks : undefined;
-		const drafts = name ? readDrafts(common) : {}, inMain = name !== null && isObject(baseTasks) && name in baseTasks;
+		const drafts = name ? readDrafts(state) : {}, inMain = name !== null && isObject(baseTasks) && name in baseTasks;
 		if (fresh && (name ? inMain || name in drafts : leaf(base, path) !== undefined)) fail(`${name ? `tasks.${name}: a task named ${name} exists already` : `${key} is set already`}. Nothing changed.`);
-		const keepDrafts = (d: Obj) => { mkdirSync(dirname(draftsFile(common)), { recursive: true, mode: 0o700 }); atomicWrite(draftsFile(common), `${JSON.stringify(d, null, 2)}\n`); };
+		const keepDrafts = async (d: Obj) => {
+			const file = draftsFile((await requireState(run, cwd, { env }).catch((e: unknown) => fail(`${errorMessage(e)}. Nothing changed.`))).dir);
+			atomicWrite(file, `${JSON.stringify(d, null, 2)}\n`);
+			return file;
+		};
 		let task: unknown;
 		if (name && !inMain && (name in drafts || verb === "set")) {
 			task = path.length === 2 ? value : edited(isObject(drafts[name]) ? drafts[name] : {}, path.slice(2), value);
 			if (task === undefined || (isObject(task) && !Object.keys(task).length)) {
 				const { [name]: _, ...left } = drafts;
-				keepDrafts(left);
+				await keepDrafts(left);
 				stdout(`${key}: the draft task ${name} is removed. Main is unchanged.`);
 				return 0;
 			}
@@ -354,8 +360,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				merge(edited(base, ["tasks", name], { ...(!("every" in taskObj || "at" in taskObj) && { every: 60 }), ...(!("command" in taskObj || "issue" in taskObj) && { command: "true" }), ...taskObj }), user);
 				let why = "";
 				try { mergeConfig(edited(base, ["tasks", name], task), user, { projectFile: CONFIG, userFile }); } catch (e) { why = ` (${errorMessage(e)})`; }
-				keepDrafts({ ...drafts, [name]: task });
-				stdout(`${key}: ${said}, kept as a draft in ${draftsFile(common)}${why}. Main gets tasks.${name} once it has ${needs.join(" and ")}.`);
+				const file = await keepDrafts({ ...drafts, [name]: task });
+				stdout(`${key}: ${said}, kept as a draft in ${file}${why}. Main gets tasks.${name} once it has ${needs.join(" and ")}.`);
 				return 0;
 			}
 		}
@@ -367,6 +373,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			fail(`${join(mainWt, CONFIG)} has local changes: commit or discard them first, so main's committed copy is the one changed. Nothing changed.`);
 		tmp = mkdtempSync(join(tmpdir(), "roundhouse-config-"));
 		const file = join(tmp, CONFIG), indent = /^\t/m.test(shown.out) ? "\t" : 2;
+		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(file, `${JSON.stringify(next, null, indent)}\n`);
 		const message = `roundhouse config: ${verb} ${key}`;
 		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: message, stage: async (index: CommandOptions) => {
@@ -374,7 +381,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			await must(["git", "update-index", "--add", "--cacheinfo", `100644,${blob},${CONFIG}`], index);
 		} });
 		if (moved.code) fail(`couldn't move main to the new commit (${moved.err || moved.out}). Main is untouched; run it again.`);
-		if (name && name in drafts) { const { [name]: _, ...left } = drafts; keepDrafts(left); }
+		if (name && name in drafts) { const { [name]: _, ...left } = drafts; await keepDrafts(left); }
 		stdout(`${CONFIG}: ${said}, committed to main as ${commit.slice(0, 12)}. Not pushed: the next roundhouse merge pushes main. It applies at the next loop start.${restart}`);
 		return 0;
 	} catch (e) {

@@ -46,7 +46,7 @@ const target = (proposal, id = "a1") => {
 };
 const listed = (patch, over = {}, limit) => {
 	const v = previewPatch(patch, limit);
-	return { diff: v.diff, digest: v.digest, path: "/r/x/.git/roundhouse/proposals/a1.json", bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats, commit: "0123456789abcdef", ...over };
+	return { diff: v.diff, digest: v.digest, path: "/r/x/<state dir>/proposals/a1.json", bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats, commit: "0123456789abcdef", ...over };
 };
 
 test("a proposal of several files draws one part each: statuses, counts, a binary file with no text, and its facts", () => {
@@ -74,7 +74,7 @@ test("a cut preview says how much of the patch it shows, marks the file it ends 
 });
 
 test("a proposal with no patch text says so and turns Approve off, while Reject keeps its reason rule", () => {
-	const t = target({ diff: "", digest: null, path: "/r/x/.git/roundhouse/proposals/a1.json", bytes: 0, lines: 0, truncated: false, stats: [] });
+	const t = target({ diff: "", digest: null, path: "/r/x/<state dir>/proposals/a1.json", bytes: 0, lines: 0, truncated: false, stats: [] });
 	expect(t.proposal).toMatchObject({ digest: null, parts: [], notice: { tone: "error" }, full: false });
 	expect(t.proposal.notice.text).toContain("holds no patch text");
 	expect(t.inbox.buttons.find((b) => b.key === "approve")).toMatchObject({ off: "There is no patch to apply" });

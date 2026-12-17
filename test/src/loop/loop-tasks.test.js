@@ -33,8 +33,8 @@ async function world(tasks, { realGit = false, ...config } = {}) {
 	fx.wt = (name) => join(fx.repo, ".worktrees", `.task-${name}`);
 	// a record as a loop leaves it: the last run started and ended at `at`
 	fx.ran = (name, at) => {
-		mkdirSync(join(fx.repo, ".git/roundhouse/tasks"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/tasks", `${name}.json`), JSON.stringify({ seen: at - DAY, started: at, ended: at, ok: true, skipped: false, code: 0, reason: null, tail: "" }));
+		mkdirSync(join(fx.state, "tasks"), { recursive: true });
+		writeFileSync(join(fx.state, "tasks", `${name}.json`), JSON.stringify({ seen: at - DAY, started: at, ended: at, ok: true, skipped: false, code: 0, reason: null, tail: "" }));
 	};
 	return fx;
 }
@@ -86,7 +86,7 @@ describe("tasks", () => {
 	test("a daily task whose record can't be saved runs once, not again until its next time", async () => {
 		const fx = await world({ daily: { at: new Date(Date.now() + 12 * HOUR).toTimeString().slice(0, 5), command: "nightly" } }); // its next time half a day off
 		fx.ran("daily", fx.clock.now() - 2 * DAY);
-		const dir = join(fx.repo, ".git/roundhouse/tasks");
+		const dir = join(fx.state, "tasks");
 		fx.answers.nightly = () => { chmodSync(dir, 0o555); return ok("ran nightly"); }; // a full disk from here on: the run's record isn't saved
 		const loop = startLoop(fx);
 		try {
@@ -176,14 +176,14 @@ describe("tasks", () => {
 			const loop = startLoop(fx);
 			expect(await exited(fx, loop, `the loop to refuse ${what}`)).toBe(1);
 			expect(loop.err).toContain(said);
-			expect(loop.err).toContain(join(fx.repo, ".roundhouse.json"));
-			writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+			expect(loop.err).toContain(join(fx.repo, ".roundhouse/config.json"));
+			writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" }));
 			fx.model.git(["commit", "-q", "-a", "-m", "no tasks"], fx.repo);
 			const r = await cli(fx, ["config", "set", "--project", "tasks", JSON.stringify(tasks)]);
 			expect(r.code, what).toBe(1);
 			expect(r.err).toContain(said);
-			expect(r.err).toContain(".roundhouse.json");
-			expect(fx.model.git(["show", "main:.roundhouse.json"], fx.repo).out).not.toContain("tasks");
+			expect(r.err).toContain(".roundhouse/config.json");
+			expect(fx.model.git(["show", "main:.roundhouse/config.json"], fx.repo).out).not.toContain("tasks");
 		}
 	}, 120_000);
 
@@ -214,11 +214,11 @@ describe("tasks", () => {
 		expect((await cli(fx, ["status"])).out).toMatch(/^Tasks: tag-release \(every 86400 s\)  passed (\d+s ago|just now); next /m);
 		// while it runs its record names the run (the settings' Run now is disabled meanwhile); its end drops that
 		let during = null;
-		fx.answers.tag = () => { during = JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8")); return { code: 3, out: "", err: "", signal: null, timedOut: false }; };
+		fx.answers.tag = () => { during = JSON.parse(readFileSync(join(fx.state, "tasks/tag-release.json"), "utf8")); return { code: 3, out: "", err: "", signal: null, timedOut: false }; };
 		expect(await cli(fx, ["task", "run", "tag-release", "--force"])).toMatchObject({ code: 1, err: "task tag-release failed: it exited 3\n" });
 		expect(during).toMatchObject({ running: { pid: process.pid }, ok: true });
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8"))).toMatchObject({ ok: false, code: 3 });
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/tasks/tag-release.json"), "utf8")).running).toBeUndefined();
+		expect(JSON.parse(readFileSync(join(fx.state, "tasks/tag-release.json"), "utf8"))).toMatchObject({ ok: false, code: 3 });
+		expect(JSON.parse(readFileSync(join(fx.state, "tasks/tag-release.json"), "utf8")).running).toBeUndefined();
 	}, 60_000);
 
 	// A task that files an issue: its issues (task.name meta) and the generator the loop launches on them.
@@ -447,17 +447,17 @@ describe("worktree tasks", () => {
 		expect(await branch(fx)).toBe("");
 	}, 90_000);
 
-	test("a command that commits a change to .roundhouse.json is refused and publishes nothing", async () => {
+	test("a command that commits a change to .roundhouse/config.json is refused and publishes nothing", async () => {
 		const fx = await real();
 		const before = await fx.main();
 		fx.answers.bump = async (opts) => {
-			writeFileSync(join(opts.cwd, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+			writeFileSync(join(opts.cwd, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 			await fx.git(opts.cwd, "commit", "-qam", "weaker check");
 			return ok();
 		};
 		const r = await cli(fx, ["task", "run", "bump"], 60_000);
 		expect(r.code).toBe(1);
-		expect(r.err).toContain("task bump failed: its commits change .roundhouse.json, which a task's branch may not");
+		expect(r.err).toContain("task bump failed: its commits change .roundhouse/config.json, which a task's branch may not");
 		expect(await fx.main()).toBe(before);
 		expect(checked(fx)).toEqual([]);
 	}, 90_000);
@@ -481,7 +481,7 @@ describe("worktree tasks", () => {
 		fx.programs.set(process.execPath, (args, opts) => {
 			merges.push({ args, task: opts.env.ROUNDHOUSE_TASK });
 			fx.model.git(["update-ref", "refs/heads/main", args[4]], fx.repo);
-			return ok(`Published ${args[2]} at ${args[4]} to main.\nNot pushed: .roundhouse.json says "push": false.`);
+			return ok(`Published ${args[2]} at ${args[4]} to main.\nNot pushed: .roundhouse/config.json says "push": false.`);
 		});
 		const loop = startLoop(fx);
 		await waitFor(fx, "the landing", () => loop.out.includes("task bump passed: landed"));
@@ -489,7 +489,7 @@ describe("worktree tasks", () => {
 		expect(merges).toEqual([{ args: [expect.stringMatching(/bin[/\\]roundhouse$/), "merge", "roundhouse/task-bump", "--verified", sha], task: "bump" }]);
 		expect(loop.out).toContain(`✓ task bump passed: landed ${sha.slice(0, 8)} on main`);
 		await waitFor(fx, "main checked at the landing", () => loop.out.includes(`main passes the check at ${sha.slice(0, 8)}`));
-		const log = readFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		const log = readFileSync(join(fx.state, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 		expect(log).toMatchObject([{ role: "task", id: "task:bump", title: "Task bump", landed: true, handoff: { commit: sha } }]);
 		expect((await cli(fx, ["history"])).out).toContain("task task:bump  closed");
 		expect(existsSync(fx.wt("bump"))).toBe(false);

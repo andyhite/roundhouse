@@ -12,17 +12,16 @@
 // --watch (first) prints that answer for its inputs, then another whenever its inputs or a read repo's state change, until
 // stdin ends. Each stdin line is new inputs, { at, args } (args: the flags above after `tower`), answered at once; each
 // answer carries `at`, that of the last line read before it started (0: the argv's), so the host can tell an answer that
-// started after something it sent. A read repo's `.git/roundhouse/` (its common dir, until that exists) is watched
+// started after something it sent. A read repo's project state dir (`roundhouse state-dir`) is watched
 // (fs.watch, recursive): a change answers again 100 ms later, changes meanwhile folded into that one. What no file there
 // shows (kata's labels, a dead pid, the listed projects) comes with the host's next line: it sends its inputs every 10 s.
 // --seen is the answer before's `seen` (towerView's toast is what's new since; without it, as at the host's first watcher,
 // the first answer only learns); a watcher carries each answer's seen to its next, whatever its lines' args say. An outage
 // answer raises no toast: what it draws is old.
-import { existsSync, watch as fsWatch } from "node:fs";
+import { watch as fsWatch } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { join } from "node:path";
 import { isObject } from "../config/load.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
@@ -38,7 +37,7 @@ export interface TowerDeps {
 	argv: string[]; stdin?: NodeJS.ReadableStream; watch?: typeof fsWatch; env?: NodeJS.ProcessEnv; run?: RunCommand; alive?: (pid: unknown) => boolean; now?: () => number;
 	stdout?: (text: string) => void; stderr?: (text: string) => void; platform?: NodeJS.Platform;
 }
-// One answer's outcome: the exit code, the git common dirs it read, and its view's seen (none for an outage's).
+// One answer's outcome: the exit code, the state dirs it read, and its view's seen (none for an outage's).
 interface Answered { code: number; watch: string[]; seen?: Record<string, boolean> }
 
 // argv as after `roundhouse` (tower …); returns the exit code, printing through stdout/stderr. Every command runs through
@@ -52,13 +51,13 @@ export async function main(deps: TowerDeps): Promise<number> {
 	const parents = new Map<string, Map<string, KataIssue | null>>(); // dir -> Map(parent key -> kata show's issue, or null: unreadable): the context rows' parents, kept between answers
 	const { promise: stopped, resolve: stop } = Promise.withResolvers<number>(); // an exit code: stdin ended (0), or an input was refused
 	const watchers = new Map<string, FSWatcher>(); // watched path -> its FSWatcher
-	const rewatch = (commons: string[]) => {
-		const want = new Map(commons.map((c): [string, boolean] => (existsSync(join(c, "roundhouse")) ? [join(c, "roundhouse"), true] : [c, false])));
+	const rewatch = (dirs: string[]) => {
+		const want = new Set(dirs);
 		for (const [p, w] of watchers) if (!want.has(p)) { w.close(); watchers.delete(p); }
-		for (const [p, recursive] of want) {
+		for (const p of want) {
 			if (watchers.has(p)) continue;
 			try {
-				const w = watch(p, { recursive }, () => { timer ??= setTimeout(() => { timer = null; recompute(); }, 100); });
+				const w = watch(p, { recursive: true }, () => { timer ??= setTimeout(() => { timer = null; recompute(); }, 100); });
 				w.on?.("error", () => { w.close(); watchers.delete(p); }); // gone: the next answer watches it again if it's back
 				watchers.set(p, w);
 			} catch {} // not there now: the next answer tries again
@@ -101,7 +100,7 @@ export async function main(deps: TowerDeps): Promise<number> {
 
 const USAGE = "usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...";
 
-// One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the git common
+// One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the state
 // dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass. parents: the
 // context rows' parents read before ({ [dir]: Map }); this answer leaves in it only those it still wants.
 async function answer(deps: TowerDeps, args: string[], at?: number, carried?: Record<string, boolean> | null, parents: Map<string, Map<string, KataIssue | null>> = new Map()): Promise<Answered> {

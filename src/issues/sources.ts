@@ -1,4 +1,4 @@
-// roundhouse sync [--json]: one reconcile of kata's mirrors with the tickets .roundhouse.json's source command lists
+// roundhouse sync [--json]: one reconcile of kata's mirrors with the tickets .roundhouse/config.json's source command lists
 // (docs/sources.md). The tracker owns a ticket's text and whether it is yours; kata owns the breakdown and the build state,
 // so a mirror (label source, meta source.key, source.url, source.hash) is rewritten from the ticket and never written
 // back. The command runs with sh -c at the main checkout root (runCommand, 60 s) and must print one JSON array of
@@ -10,11 +10,12 @@
 // building it; a mirror whose children are all closed is closed done. Issues without the source label are never touched.
 // main(deps) returns the exit code (0 done, 1 failed, 2 usage or no source configured); fetchTickets and reconcile are
 // what a running loop calls too (src/loop/loop.ts). A loop and `roundhouse sync` never reconcile at once: each takes sync.lock
-// (in .git/roundhouse) first; sync waits for a loop's pass, a loop skips its pass while sync runs. Both record the pass's
+// (in the state dir) first; sync waits for a loop's pass, a loop skips its pass while sync runs. Both record the pass's
 // outcome in source.json there (recordPass), which `status`, `tower` and `--dry-run` read (sourceState).
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { requireState } from "../runtime/project-state.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { CONFIG, isObject, readConfig } from "../config/load.ts";
@@ -54,7 +55,7 @@ export function dropsChild(issue: KataIssue | undefined, text: string): boolean 
 	return isObject(q) && q.by === "roundhouse" && typeof q.decision === "string" && q.decision.endsWith(goneQuestion("").decision) && /^drop it\.?$/i.test(text.trim());
 }
 
-// The last pass, in the loop's state dir (.git/roundhouse): { at (ms, when it ended), ok, error (null when ok), mirrors
+// The last pass, in the project's state dir: { at (ms, when it ended), ok, error (null when ok), mirrors
 // (open mirrors after the last pass that succeeded), since (ms: when the run of failures began; null when ok) }.
 export const sourceFile = (dir: string) => join(dir, "source.json");
 export const lockFile = (dir: string) => join(dir, "sync.lock");
@@ -208,7 +209,7 @@ function askedAlready(c: KataIssue, q: Question): boolean {
 // sync holds sync.lock. Each change is one feed line; a new mirror goes to announceMirror (shared with waiting on you, so
 // it is announced once). A failed pass is recorded and warned once, not again until a pass succeeds; it writes nothing
 // to kata (fetchTickets fails before the first write) and never stops the loop.
-//   source: config.source; root: the main checkout; env: the loop's; statusDir: .git/roundhouse; run: the loop's run;
+//   source: config.source; root: the main checkout; env: the loop's; statusDir: the project state dir; run: the loop's run;
 //   kata(args): one kata call as roundhouse, its stdout; flock: fileLock (src/runtime/file-lock.ts); now(): ms; cleanups: the loop's exit
 //   cleanups (a held lock is released there); say, clock, yellow, red: the feed; draining(), gone(); round(name).
 const CHANGED: Readonly<Record<string, string>> = { updated: "updated", held: "left the filter", closed: "closed", reopened: "reopened" };
@@ -266,17 +267,13 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (args.some((a) => a !== "--json")) { stderr(usage); return 2; }
 	let root: string, dir: string, source: SourceConfig | null | undefined;
 	try {
-		const r = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env });
-		if (r.code) throw new Error("not in a git repository: run it inside the project's repository");
-		root = dirname(r.out.trim());
-		dir = join(r.out.trim(), "roundhouse");
+		({ root, dir } = await requireState(run, cwd, { env }));
 		({ source } = readConfig(root, env).config);
 	} catch (e) {
 		stderr(`roundhouse sync: ${messageOf(e)}. Nothing in kata changed.`);
 		return 1;
 	}
 	if (!source) { stderr(`roundhouse sync: no source is configured in ${join(root, CONFIG)}: set source to { "command": "<sh>" } (docs/sources.md).`); return 2; }
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	let lock = await flock(lockFile(dir));
 	if (lock.code === 75) stderr("roundhouse sync: the running loop's sync pass holds the lock; waiting for it to end.");
 	while (lock.code === 75) { await sleep(200); lock = await flock(lockFile(dir)); }

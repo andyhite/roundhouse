@@ -24,7 +24,7 @@
 // finalize already handles a missing handoff and a session must never be trapped. The
 // same guard registers the `handoff` tool, how a managed session records its outcome (handoffPlan decides what's written),
 // and how it proposes a change to the guarded files its branch may not make: the patch is saved under
-// .git/roundhouse/proposals/ (proposalsDir in src/publish/guarded.ts), outside every branch, for the human to approve (src/publish/approve.ts).
+// <project state dir>/proposals/ (proposalsDir in src/publish/guarded.ts), outside every branch, for the human to approve (src/publish/approve.ts).
 // Adds the issue, role, branch, acceptance criteria (read fresh from kata) and the handoff rule to every compaction summary
 // of a managed main session (ROUNDHOUSE_ISSUE, ROUNDHOUSE_MANAGED), so a long session keeps its contract.
 // Delivers what the loop writes to ROUNDHOUSE_INBOX (src/loop/inbox.ts tell/readInbox) to the main agent, each line once, polled
@@ -48,11 +48,13 @@ import { handoffPlan, handoffRefusal, snapshot, validBranch } from "../../src/is
 import { readInbox } from "../../src/loop/inbox.ts";
 import { runEnvFile } from "../../src/loop/sessions.ts";
 import { kataProject } from "../../src/projects/setup.ts";
-import { guardedFiles, guardedSpecs, proposalsDir } from "../../src/publish/guarded.ts";
+import { identityPath, guardedFiles, guardedSpecs, proposalsDir } from "../../src/publish/guarded.ts";
+import { runCommand } from "../../src/runtime/command.ts";
 import { atomicWrite } from "../../src/runtime/files.ts";
+import { IDENTITY_FILE, requireState } from "../../src/runtime/project-state.ts";
 import { usageResetAt } from "../../src/status/reported.ts";
 import { makeSessionDetails } from "../../src/integrations/session-details.ts";
-import { isObject } from "../../src/config/load.ts";
+import { CONFIG, isObject } from "../../src/config/load.ts";
 import type { OmpApi, OmpContext, OmpEvent } from "../../src/integrations/omp-api.ts";
 import type { HandoffInput } from "../../src/issues/handoff.ts";
 import { normalizeShow } from "../../src/issues/status.ts";
@@ -87,7 +89,7 @@ function guard(pi: OmpApi) {
 	let lastMain: Record<string, unknown> | undefined;
 	const read = async (ref: string, cwd: string): Promise<Record<string, unknown> | undefined> => {
 		try {
-			const r = await pi.exec("git", ["show", `${ref}:.roundhouse.json`], { cwd, timeout: 10_000 });
+			const r = await pi.exec("git", ["show", `${ref}:${CONFIG}`], { cwd, timeout: 10_000 });
 			if (r.code === 0) { const parsed: unknown = JSON.parse(r.stdout); return isObject(parsed) ? parsed : {}; }
 		} catch {}
 	};
@@ -110,7 +112,7 @@ function guard(pi: OmpApi) {
 	pi.registerTool<HandoffInput>({
 		name: "handoff",
 		label: "Handoff",
-		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the issue's work.status for your role (generator: review; evaluator: approved on a pass, which roundhouse merge needs before it publishes, rejected on a fail); with a question, also work.question, the question as a comment and work.status blocked, returning there once answered. Call it after committing (an evaluator whose merge then fails calls it again, with verdict fail). Refused, with nothing written, if the issue's work.status isn't this session's (building for a generator, reviewing or approved for an evaluator), the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes a guarded path (AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex, any case), the proposal is not a patch to those files alone that applies to this branch's copies, (generator) a commit on the branch that main lacks is outside the commit shape (a Conventional Commits subject, the trailer Refs: <project>#${id}), attention is needs-human without a question, or the question does not fit its shape.`,
+		description: `Record this session's outcome on ${id}: work.handoff, work.attention and work.attention_msg, and the issue's work.status for your role (generator: review; evaluator: approved on a pass, which roundhouse merge needs before it publishes, rejected on a fail); with a question, also work.question, the question as a comment and work.status blocked, returning there once answered. Call it after committing (an evaluator whose merge then fails calls it again, with verdict fail). Refused, with nothing written, if the issue's work.status isn't this session's (building for a generator, reviewing or approved for an evaluator), the commit is not the head of work.branch, an evidence path under .evidence/ does not exist, an acceptance id is not a child of the issue, message is blank, evidence is empty while acceptance ids or a pass are claimed, an evaluator pass does not list every child labelled acceptance, (generator) the branch changes a guarded path (AGENTS.md, .roundhouse/ (the whole folder), CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex, any case), the proposal is not a patch to those files alone that applies to this branch's copies, (generator) a commit on the branch that main lacks is outside the commit shape (a Conventional Commits subject, the trailer Refs: <project>#${id}), attention is needs-human without a question, or the question does not fit its shape.`,
 		parameters: z.object({
 			commit: z.string().describe("The commit handed off (a sha); it must be the head of work.branch"),
 			acceptance: z.array(z.string()).describe("Ids of the acceptance children this session covered"),
@@ -120,7 +122,7 @@ function guard(pi: OmpApi) {
 			attention: z.enum(["ok", "stuck", "needs-human"]).optional().describe("work.attention; default ok, stuck when blocker is set, needs-human when question is set (needs-human needs a question; stuck needs a blocker)"),
 			verdict: z.enum(["pass", "fail"]).optional().describe("Evaluator only: whether every acceptance criterion passed"),
 			cause: z.enum(["review", "verification", "conflict"]).optional().describe("Evaluator's fail only: why it goes back. review (default): the work doesn't meet its criteria; verification: the check failed on it; conflict: its branch can't merge onto main. The next generator revises, fixes or rebases accordingly"),
-			proposal: z.string().optional().describe("A change to a guarded path (AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or paths under .omp, .claude, .agents, .agent or .codex), which no branch may make: the path to a patch (what `git diff -- <files>` prints after editing them in place; restore them with `git checkout -- <files>` before committing). It is saved outside the branch for the human to apply to main with `roundhouse approve`, once the branch is in main; it replaces this issue's earlier proposal"),
+			proposal: z.string().optional().describe("A change to a guarded path (AGENTS.md, .roundhouse/ (the whole folder), CLAUDE.md, mcp.json, .mcp.json, opencode.json or paths under .omp, .claude, .agents, .agent or .codex), which no branch may make: the path to a patch (what `git diff -- <files>` prints after editing them in place; restore them with `git checkout -- <files>` before committing). It is saved outside the branch for the human to apply to main with `roundhouse approve`, once the branch is in main; it replaces this issue's earlier proposal"),
 			question: z.object({
 				decision: z.string().describe("The decision, in one sentence a person who has not read the issue understands"),
 				options: z.array(z.object({
@@ -160,9 +162,12 @@ function guard(pi: OmpApi) {
 				try { patch = readFileSync(file, "utf8"); } catch (e) { proposal = { files: [], error: `can't read it (${typeof e === "object" && e !== null && "code" in e ? e.code : e instanceof Error ? e.message : String(e)})` }; }
 				if (patch !== null) {
 					const r = await pi.exec("git", ["apply", "--check", "--numstat", file], { cwd: ctx.cwd, timeout: 10_000 });
-					proposal = r.code === 0
-						? { files: r.stdout.split("\n").filter(Boolean).map((l) => l.split("\t").slice(2).join("\t")), error: null }
-						: { files: [], error: `git apply can't apply it to this branch's copies: ${r.stderr.trim()}` };
+					const files = r.stdout.split("\n").filter(Boolean).map((l) => l.split("\t").slice(2).join("\t"));
+					proposal = r.code !== 0
+						? { files: [], error: `git apply can't apply it to this branch's copies: ${r.stderr.trim()}` }
+						: files.some(identityPath)
+							? { files: [], error: `it changes ${IDENTITY_FILE}, the checkout's identity, which is never part of a change` }
+							: { files, error: null };
 				}
 			}
 			const plan = handoffPlan(role ?? "", id, input, {
@@ -178,10 +183,10 @@ function guard(pi: OmpApi) {
 			if ("error" in plan) throw new Error(plan.error);
 			// Saved before the kata writes, so no handoff is recorded without its proposal; a retry saves it again.
 			if (patch !== null && proposal) {
-				const common = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
-				if (!common) throw new Error("can't find this repository's git directory to save the proposal; nothing was written");
-				mkdirSync(proposalsDir(common), { recursive: true, mode: 0o700 });
-				atomicWrite(join(proposalsDir(common), `${id}.json`), `${JSON.stringify({ id, branch, commit: head, by: role, at: new Date().toISOString(), files: proposal.files, patch })}\n`);
+				let state: string;
+				try { state = (await requireState(runCommand, ctx.cwd, { env: process.env })).dir; } catch (e) { throw new Error(`can't save the proposal:  Nothing was written.`); }
+				mkdirSync(proposalsDir(state), { recursive: true, mode: 0o700 });
+				atomicWrite(join(proposalsDir(state), `${id}.json`), `${JSON.stringify({ id, branch, commit: head, by: role, at: new Date().toISOString(), files: proposal.files, patch })}\n`);
 			}
 			for (const [i, args] of plan.writes.entries()) {
 				const r = await pi.exec("kata", args, { cwd: ctx.cwd, timeout: 10_000 });

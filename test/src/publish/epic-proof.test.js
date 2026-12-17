@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { acceptedFile, epicState, problemKey } from "../../../src/publish/epic.ts";
 import { main as replyMain } from "../../../src/issues/reply.ts";
 import { scratchDir } from "../../support/loop-fixture.js";
+import { identify } from "../../support/identity.js";
 
 const sh = (cwd, ...args) => {
 	const r = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
@@ -18,7 +19,7 @@ const sh = (cwd, ...args) => {
 // main at m0; epic/E made there; c1 and c2 each integrated (a commit on epic/E, its record), closed done, their branches
 // deleted, as after the loop cleaned up.
 function world() {
-	const root = scratchDir("roundhouse-epic-proof-"), statusDir = join(root, ".git", "roundhouse");
+	const root = scratchDir("roundhouse-epic-proof-"), env = { XDG_STATE_HOME: scratchDir("roundhouse-epic-proof-state-") }, statusDir = identify(root, env);
 	const git = (...a) => { const r = sh(root, ...a); if (r.code) throw new Error(`git ${a.join(" ")}: ${r.err}`); return r.out; };
 	git("init", "-q", "-b", "main");
 	const commit = (file, text = file) => { writeFileSync(join(root, file), `${text}\n`); git("add", file); git("commit", "-q", "-m", file); return git("rev-parse", "HEAD"); };
@@ -37,7 +38,7 @@ function world() {
 	const state = (tip = git("rev-parse", "epic/E"), gitAt = (a) => sh(root, ...a)) => epicState({ id: "E", plan, statusDir, show, git: async (a) => gitAt(a), tip });
 	// the key a problem of kind with record (and issue) has at tip (the epic branch's head by default)
 	const key = (kind, record, issue, tip = git("rev-parse", "epic/E")) => problemKey({ epic: "E", branch: "epic/E", tip, kind, record, issue });
-	return { root, statusDir, git, commit, issues, record, plan, row, m0, s1, s2, state, key };
+	return { root, env, statusDir, git, commit, issues, record, plan, row, m0, s1, s2, state, key };
 }
 
 test("a completed epic whose children's branches are gone publishes: every record's commit is in the tip", async () => {
@@ -220,7 +221,7 @@ async function reply(w, keys, { cause = "publication", comments = [], post = nul
 	};
 	const out = [];
 	const argv = ["reply", "E", ...keys.flatMap((k) => ["--accept", k]), ...(message === null ? [] : ["-m", message])];
-	const code = await replyMain({ argv, cwd: w.root, env: { PATH: process.env.PATH }, run, stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
+	const code = await replyMain({ argv, cwd: w.root, env: { PATH: process.env.PATH, ...w.env }, run, stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
 	return { code, out: out.join("\n"), kata };
 }
 const accepted = (w) => (existsSync(acceptedFile(w.statusDir, "E")) ? JSON.parse(readFileSync(acceptedFile(w.statusDir, "E"), "utf8")).decisions : []);
@@ -313,8 +314,8 @@ test("a hand-written or damaged decision accepts nothing: only one whose binding
 test("--accept is a person's call: refused in a loop session, and a key that isn't a problem's digest is refused, nothing posted", async () => {
 	const w = world();
 	const out = [];
-	const managed = await replyMain({ argv: ["reply", "E", "--accept", w.key("detached", w.s2, "c2")], cwd: w.root, env: { ROUNDHOUSE_MANAGED: "1" }, run: async () => { throw new Error("nothing runs"); }, stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
-	const bad = await replyMain({ argv: ["reply", "E", "--accept", w.s2], cwd: w.root, env: {}, run: async () => { throw new Error("nothing runs"); }, stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
+	const managed = await replyMain({ argv: ["reply", "E", "--accept", w.key("detached", w.s2, "c2")], cwd: w.root, env: { ...w.env, ROUNDHOUSE_MANAGED: "1" }, run: async () => { throw new Error("nothing runs"); }, stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
+	const bad = await replyMain({ argv: ["reply", "E", "--accept", w.s2], cwd: w.root, env: w.env, run: async () => { throw new Error("nothing runs"); }, stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
 	expect([managed, bad, out]).toEqual([2, 2, ["--accept is a person's call, not a loop session's: nothing posted.", `--accept takes a key a publication problem names (16 hex digits), not ${JSON.stringify(w.s2)}: nothing posted.`]]);
 });
 

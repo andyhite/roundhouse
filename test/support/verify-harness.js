@@ -3,7 +3,7 @@
 // test/support/loop-harness.js.
 //
 // verifyWorld({ clock, model }): a world's repos are scratch folders with no git in them: git is answered from the
-// world's git model (test/support/git-model.js; w.repo(config) commits a .roundhouse.json, r.commit(config) another, w.model.git
+// world's git model (test/support/git-model.js; w.repo(config) commits a .roundhouse/config.json, r.commit(config) another, w.model.git
 // runs anything else a test does to a repo), the slots' locks are a map (with the lock files lockf leaves), a verify's pid
 // is a number no process has (the world's `alive` says which live), its guard is nothing and its check is a child that
 // ends in one of two ways. Given an effect (the verify's `effect`, else its repo's r.effect, else the world's w.effect),
@@ -19,12 +19,13 @@
 // group) stays with the real `roundhouse verify` processes in test/src/publish/verify.test.js.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { verifyState } from "../../src/publish/checks.ts";
 import { main as statusMain } from "../../src/status/status.ts";
 import { startVerify } from "../../src/publish/verify.ts";
 import { gitModel } from "./git-model.js";
+import { identify } from "./identity.js";
 import { fakeClock } from "./loop-harness.js";
 import { scratchDir } from "./loop-fixture.js";
 
@@ -63,19 +64,20 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel(), platform 
 	// A new live pid, for a holder or ticket a test writes by hand.
 	world.pid = () => { const pid = ++pids; live.add(pid); return pid; };
 
-	// A repo whose .roundhouse.json is config (an object, or a string for a file that isn't JSON; null: none), committed
+	// A repo whose .roundhouse/config.json is config (an object, or a string for a file that isn't JSON; null: none), committed
 	// on main unless unborn. Its checkout is dirty unless clean (a file the commits never match): a pass
 	// there is never reused, so each verify of a queue test runs its own check.
 	world.repo = (config = { check: "the check" }, { clean = false, unborn = false } = {}) => {
 		const dir = scratchDir("roundhouse-verify-");
-		const put = (next) => { if (next !== null) writeFileSync(join(dir, ".roundhouse.json"), typeof next === "string" ? next : JSON.stringify(next)); };
+		const put = (next) => { if (next !== null) { mkdirSync(join(dir, ".roundhouse"), { recursive: true }); writeFileSync(join(dir, ".roundhouse/config.json"), typeof next === "string" ? next : JSON.stringify(next)); } };
 		const dirty = () => { if (!clean) writeFileSync(join(dir, "untracked.txt"), `${clock.now()} ${Math.random()}\n`); };
 		put(config);
-		const r = Object.assign(model.repo(dir, { commit: !unborn }), { name: basename(dir), order: [], effect: null });
-		r.vdir = join(r.common, "roundhouse/verify");
+		const stateDir = identify(dir, env); // before the first commit: .roundhouse/.gitignore keeps state.json out of it
+		const r = Object.assign(model.repo(dir, { commit: !unborn }), { name: basename(dir), order: [], effect: null, state: stateDir });
+		r.vdir = join(stateDir, "verify");
 		Object.defineProperty(r, "head", { get: () => r.headOf() });
 		dirty();
-		// A new commit on main with that .roundhouse.json, its checkout dirty again unless clean.
+		// A new commit on main with that .roundhouse/config.json, its checkout dirty again unless clean.
 		r.commitConfig = (next) => {
 			put(next);
 			const sha = r.commit();
@@ -84,7 +86,7 @@ export function verifyWorld({ clock = fakeClock(), model = gitModel(), platform 
 		};
 		r.line = (slots = r.vdir) => verifyState(slots, { alive }, clock.now());
 		r.waiting = (slots) => r.line(slots).waiting;
-		r.feed = () => (existsSync(join(r.common, "roundhouse/feed.jsonl")) ? readFileSync(join(r.common, "roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+		r.feed = () => (existsSync(join(stateDir, "feed.jsonl")) ? readFileSync(join(stateDir, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 		r.result = (sha = r.head) => JSON.parse(readFileSync(join(r.vdir, "results", `${sha}.json`), "utf8"));
 		return r;
 	};

@@ -3,7 +3,10 @@
 Part of the [Roundhouse README](../README.md).
 
 - [What `init` links](#what-init-links): prompts, the kata contract, the evaluator guard
-- [Loop state](#loop-state): every file in `.git/roundhouse/`, and what to do with it after a crash
+- [Project files](#project-files): `.roundhouse/config.json`, `.roundhouse/.gitignore`, `.roundhouse/state.json`, `project.json`
+- [Identity and recovery](#identity-and-recovery): a moved or copied checkout, `git clean -fdx`, another user
+- [Loop state](#loop-state): every file in the project's state dir (`$XDG_STATE_HOME/roundhouse/projects/<uuid>/`, `roundhouse state-dir`), and what to do with it after a crash
+- [Upgrading](#upgrading): from `.roundhouse.json` and `.git/roundhouse`, interruption and rollback
 
 ## What `init` links
 
@@ -14,14 +17,39 @@ Part of the [Roundhouse README](../README.md).
 - **Windows.** Where Windows refuses a symlink (no Developer Mode, not an administrator), each of these links is a copy of the tool's file that roundhouse records as its own (under `%LOCALAPPDATA%\roundhouse\copies\`, or an absolute Windows `$XDG_STATE_HOME`'s). `init` refreshes a copy of its own whose source changed, and a launch refreshes a worktree's; `doctor` accepts an up-to-date copy and fails a stale one with `run roundhouse init` as the step. A copy edited since is yours and is never overwritten. A folder (a `shared` one) is a junction, which needs no rights.
 - **Background processes.** A session's omp runs interactively (its tab's program, never `omp -p`), and what it leaves running is omp's (19.4.10 and later) to decide, not roundhouse's: roundhouse stops nothing a session started. When the session ends, at its normal end, when its tab closes or on SIGTERM, omp stops the `&` jobs its bash tool started (`npm run dev &`, a file watcher), their children and `nohup`'d ones too. Two kinds are left running: a service the bash tool registered (its `name`), which omp's own background process keeps, and a process that detaches itself into a session of its own (a daemon's double fork and `setsid`). Stop those yourself. A non-interactive omp (`omp -p`, which the loop doesn't run) leaves every one of them running. The generator's `verify` tool isn't a bash job: a session interrupted mid-check aborts the call, which sends `roundhouse verify` SIGTERM, ending its check and freeing its slot.
 - **Evaluator guard.** The generator and evaluator of an issue share a worktree, so a worktree's kata link is relinked to the tool's file if it isn't already (a copy main tracks stays; roundhouse's own copy, on Windows, is put back if it was edited).
-  - No evaluator is launched for a branch that changes a [guarded path](trust.md#guarded-paths) (`.omp`, `AGENTS.md`, `.roundhouse.json`, the context files, skills and MCP servers omp loads, in any case), or leaves untracked or ignored files under one. The issue is `blocked` with `work.attention` `needs-human`, its comment naming the files.
+  - No evaluator is launched for a branch that changes a [guarded path](trust.md#guarded-paths) (`.omp`, `AGENTS.md`, `.roundhouse/config.json`, the context files, skills and MCP servers omp loads, in any case), or leaves untracked or ignored files under one. The issue is `blocked` with `work.attention` `needs-human`, its comment naming the files.
   - The generator's `handoff` is refused for the same files (one list, `GUARDED` in `src/publish/guarded.ts`), so it can restore them while it still can; the session prompt says so up front.
   - A change the work needs in one of them is proposed instead: the `handoff` tool's `proposal` (a patch to those files alone) is saved outside the branch, `roundhouse waiting` lists it and `roundhouse approve` applies it to main. A session's bash refuses a typed `roundhouse approve`.
   - In the block, a pending proposal is a Needs you item (under Proposals) shown beside the list with its files, branch, author and diff, and Approve (⌘↵, `roundhouse approve <id>`) and Reject (`--reject -m`, the reason typed in its field); a failed approve shows its message under it and keeps the item.
 
+## Project files
+
+A project keeps its settings in the repo and everything private in the user's state home:
+
+| Path | What it is |
+|---|---|
+| `.roundhouse/config.json` | The project's [settings](configuration.md), committed. Verify, merge and the main check read the copy committed on `main`. |
+| `.roundhouse/.gitignore` | Committed; holds `/state.json`, so the identity below is never committed. |
+| `.roundhouse/state.json` | `{"id": "<uuid>"}`, ignored, in the main checkout only: this checkout's identity. A worktree's copy (`omp worktree add` clones ignored files) is never read; the identity is always the main checkout's. |
+| `$XDG_STATE_HOME/roundhouse/projects/<uuid>/` | The project's state dir ([Loop state](#loop-state)); `~/.local/state/roundhouse` without `XDG_STATE_HOME`, `%LOCALAPPDATA%\roundhouse` on Windows. `roundhouse state-dir` prints it. Created `0700`. |
+| `project.json` (in the state dir) | `{ id, checkout, at }`: the checkout that owns the state dir, which tells a moved checkout from a copy. |
+
+The whole `.roundhouse/` tree is a [guarded path](trust.md#guarded-paths) (a session's branch can't change it; changes are proposed and approved), except the ignored `state.json`.
+
+## Identity and recovery
+
+Every command that writes state finds the state dir from the main checkout's `.roundhouse/state.json`; `roundhouse init` makes it, and read-only commands (`status`, `doctor`, `tower`, `--dry-run`, `state-dir`) never make, move or repair anything: with no usable state they report it.
+
+- **Moved checkout.** The folder moved (or was renamed) and `state.json` came with it: the record names a checkout that is gone, so the next command that writes state adopts the move and rewrites `project.json`. Nothing to do.
+- **Copied checkout.** A copy of the folder carries the same id while the original still holds it. Every command refuses in the copy: run `roundhouse init --new` there for an identity of its own. The original and its state are untouched, and the copy starts with no history.
+- **`git clean -fdx`, or a new clone at a reused path.** `state.json` is gone but a record still names this path. `doctor` and `init` list the candidate ids: `roundhouse init --reconnect <id>` takes the old state back; `roundhouse init --new` starts a fresh identity for a new clone.
+- **Another user or state home.** An id with no state dir under this user's `$XDG_STATE_HOME` (another account's, another `XDG_STATE_HOME`, or it was deleted) is refused: run roundhouse with the state home that holds it, or `roundhouse init --new`.
+- **Committed `state.json`.** Every clone would carry the identity: `git rm --cached .roundhouse/state.json`, commit, and keep `/state.json` in `.roundhouse/.gitignore`.
+- **Symlinks and strangers.** `.roundhouse`, `state.json` or the state dir as a symlink (or not what it should be), or a malformed `state.json`, are refused: roundhouse never follows them. Replace them with a real directory and file, then `roundhouse init` (a lost or malformed `state.json` has `--reconnect <id>` and `--new` as above).
+
 ## Loop state
 
-The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status` and `roundhouse doctor` say what needs you; nothing here needs deleting for a loop to start again except where noted.
+The loop's state lives in the project's state dir, `$XDG_STATE_HOME/roundhouse/projects/<uuid>/` (`roundhouse state-dir` prints it). After a crash, `roundhouse status` and `roundhouse doctor` say what needs you; nothing here needs deleting for a loop to start again except where noted.
 
 | Path | What it is | After a crash |
 |---|---|---|
@@ -34,7 +62,7 @@ The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status`
 | `times.jsonl` | One line per check `roundhouse verify` ran or reused: how long it waited and ran ([Check times](loop.md#check-times)). | Safe to delete; `roundhouse checks` and the block's Check time start over. |
 | `source.json`, `sync.lock` | With a [`source`](configuration.md#source): the last sync's outcome, and the lock a loop's sync and `roundhouse sync` share. | Safe to delete when no sync is running. |
 | `tasks/<name>.json`, `tasks/<name>.lock` | With [`tasks`](configuration.md#tasks): when a loop first saw the task and its last run (`started`, `ended`, `ok`, `skipped`, `code`, `reason`, the output's `tail`, for an `issue` task the `issue` it filed, and `failing` while its failure issue is owed a "passed again" comment), `running` (`pid`, `since`) while a run holds it, and the lock one run of it holds, the loop's or `roundhouse task run`'s. | Safe to delete when no task runs; a task without a record is first due one `every` (or its next `at`) after a loop next sees it. |
-| `task-drafts.json` | Tasks `roundhouse config set` (or the settings' Add task) is building that lack a trigger or an action, by name, until the write that completes one commits it to `main`'s `.roundhouse.json`. | Safe to delete: the drafts are lost, nothing else. |
+| `task-drafts.json` | Tasks `roundhouse config set` (or the settings' Add task) is building that lack a trigger or an action, by name, until the write that completes one commits it to `main`'s `.roundhouse/config.json`. | Safe to delete: the drafts are lost, nothing else. |
 | `landings.json` | Each landed issue's check of the open issues tied to it (see [After a landing](loop.md#after-a-landing)): the tied issues, the model's answer and what was done to each, by issue and commit. | Safe to delete; a landing still pending then goes unchecked, and none checked already is checked again. |
 | `stopped.json` | Written when the loop drains or detaches, so a supervisor can tell a stop you asked for from a crash. | Safe to delete. |
 | `start-error.json` | Why the last start failed (`retryable` when only a model probe's timeout, connection error or provider 5xx failed it: the plugin starts it again); the next loop that runs removes it. | Safe to delete once you've read it. |
@@ -51,7 +79,24 @@ The loop's state lives in `.git/roundhouse/`. After a crash, `roundhouse status`
 | `accepted/<epic>.json` | The publication problems of an epic you accepted as they are with `roundhouse reply <epic> --accept <key>`: `decisions`, each the problem's `epic`, `branch`, `tip`, `kind`, `record`, `issue` and `key`, with `by`, `at` and your `reply`. A decision counts only for that problem at that tip. | **Keep** while the epic is unpublished: without it the problem holds the epic again. |
 | `verify/results/<sha>.json` | Signed observed check outcomes shared by worktrees, the newest 200 by mtime; `verify/key` signs them. | Results are safe to delete (the check runs again); leave `key`. |
 | `verify/lock.<k>`, `verify/holder.<k>.json`, `verify/wait-*.json` | The verification slots in repo scope (machine scope keeps them under `XDG_STATE_HOME`): slot `k`'s flock file, who holds it, and each waiting check's ticket (rewritten every 10 s while it waits, with how many merges started ahead of it: after 3, a session check goes before later merges). `verify/pre/` holds the same for the precheck's line. | Safe to delete when no `roundhouse verify` is running; a dead holder's lock is dropped by the kernel and a dead waiter's ticket skipped (so is one not rewritten for 60 s, whatever its reused pid), so nothing needs deleting. |
-| `proposals/<id>.json` | A session's proposed change to `AGENTS.md`, `.roundhouse.json` or `.omp`, waiting for `roundhouse approve`. | **Keep** until you approve or reject it: deleting one drops that proposal. |
+| `proposals/<id>.json` | A session's proposed change to `AGENTS.md`, `.roundhouse/config.json` or `.omp`, waiting for `roundhouse approve`. | **Keep** until you approve or reject it: deleting one drops that proposal. |
 | `approvals.jsonl` | One line per `roundhouse approve` decision. | Safe to delete; it is a record only. |
 
 If a loop stops partway through claiming an issue, it blocks that run instead of guessing what happened. To clear it, follow the steps the block shows when you select the run (`roundhouse status` and `roundhouse doctor` print them too).
+
+## Upgrading
+
+A project set up before `.roundhouse/` keeps its settings in `.roundhouse.json` and its state in `<git dir>/roundhouse` (`.git/roundhouse`). Commands that read the state refuse it with `run roundhouse upgrade` until it is moved:
+
+1. Stop the project's loops (**Stop** in the block, or `roundhouse --stop`) and let its sessions finish: `roundhouse upgrade` refuses while a loop, a `roundhouse verify`, a `roundhouse merge` or a run that may still run is active, naming each.
+2. Run `roundhouse upgrade` in the main checkout. It sets up the identity, moves the old store into the state dir (rewriting its own absolute path inside the moved files), removes the empty old dir, and moves `.roundhouse.json` to `.roundhouse/config.json` byte for byte. When `.roundhouse.json` is committed on `main` and `main` is checked out there with no local changes to it, it commits the move as `chore: move .roundhouse.json to .roundhouse/config.json`.
+3. If it didn't commit (it printed why and the commands), run them: `git add -- .roundhouse.json .roundhouse/config.json .roundhouse/.gitignore`, then `git commit -m 'chore: move .roundhouse.json to .roundhouse/config.json' -- .roundhouse.json .roundhouse/config.json .roundhouse/.gitignore`. Never stage `.roundhouse/state.json`. Other clones and worktrees get the move when they merge `main`.
+4. Start the loops again.
+
+**Interruption and retry.** The move is restartable, one top-level entry at a time: an entry is renamed into the state dir when it isn't there yet (across file systems it is copied to `<name>.upgrade-partial` there, renamed into place, then the source removed); a stale `*.upgrade-partial` from an interrupted run is removed and redone; an entry the state dir already holds with identical content is dropped from the old store; one with different content is refused naming both paths, and nothing is overwritten (keep the one you want, remove or rename the other, rerun). The path rewrite and the config move repeat harmlessly. After any interruption, run `roundhouse upgrade` again.
+
+**Rollback** (to use the older roundhouse again, with its loops stopped):
+
+1. Move each entry of the state dir back into `<git dir>/roundhouse` (`mkdir -p .git/roundhouse && mv "$(roundhouse state-dir)"/* .git/roundhouse/ && rm .git/roundhouse/project.json`). Files that name the state dir by absolute path (run records, the feed) name the new path: delete the records of finished runs first, or rewrite the path with `sed`.
+2. `git mv .roundhouse/config.json .roundhouse.json` (or move the file back if the upgrade didn't commit), and commit it on `main`.
+3. Run the older roundhouse (`tern plugin install` of its version). The state dir and `.roundhouse/state.json` are no longer used; delete them when you are sure.

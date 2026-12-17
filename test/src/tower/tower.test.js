@@ -1,6 +1,6 @@
 // roundhouse tower as a command: its flags, --watch (refresh, folding, stdin's lines, seen), the snapshot in tower.json (merge, --forget, outage, corrupt files, concurrent reads) and what src/tower/collect.ts reads per repo.
 import { expect } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { issuesKey } from "../../../src/tower/issues.ts";
@@ -67,18 +67,18 @@ test("--watch answers at once, again on a change in a read repo's state and on e
 	await answers(1);
 	expect(lines[0].at).toBe(0);
 	expect(lines[0].sections.map((s) => s.name)).toEqual(["alpha"]);
-	expect([...watched].map(([p, w]) => [p, w.recursive])).toEqual([[join(a.dir, ".git/roundhouse"), true]]);
+	expect([...watched].map(([p, w]) => [p, w.recursive])).toEqual([[a.state, true]]);
 	a.put("feed.jsonl", `${JSON.stringify({ time: new Date(NOW).toISOString(), level: "info", text: "a fresh line" })}\n`);
-	const changed = watched.get(join(a.dir, ".git/roundhouse")).cb;
+	const changed = watched.get(a.state).cb;
 	changed();
 	changed();
 	await answers(2);
-	// beta has no loop state yet: its git common dir is watched, not recursively, for the folder to appear
+	// beta has no identity yet: nothing of it is watched (the host's next input finds its state once init made it)
 	stdin.write(`${JSON.stringify({ at: 7, args: ["--project", b.dir] })}\n`);
 	await answers(3);
 	expect(lines[2].at).toBe(7);
 	expect(lines[2].sections.map((s) => s.name)).toEqual(["beta"]);
-	expect([...watched].map(([p, w]) => [p, w.recursive])).toEqual([[join(b.dir, ".git"), false]]);
+	expect([...watched]).toEqual([]);
 	stdin.end();
 	expect((await done).code).toBe(0);
 	expect(lines.length).toBe(3); // the burst of two changes was one answer
@@ -217,3 +217,39 @@ test("on Windows a section built from git's C:/a/b is the C:\\a\\b project resol
 	expect(JSON.parse(out.join("")).sections.map((s) => [s.dir, s.name])).toEqual([["C:\\a\\b", "b"]]);
 });
 
+
+const line = (text) => `${JSON.stringify({ time: new Date(NOW - 60_000).toISOString(), level: "info", issue: null, text })}\n`;
+const activity = (v) => JSON.stringify(v.shell.activity);
+
+test("a listed repo's feed is read from its state dir under the XDG state home, and that dir is what --watch watches", async () => {
+	const r = root(), a = await repo(r, "alpha");
+	a.put("feed.jsonl", line("from the state dir"));
+	expect(a.state.startsWith(join(world().env.XDG_STATE_HOME, "roundhouse/projects"))).toBe(true);
+	expect(activity(await tower(a.dir))).toContain("from the state dir");
+	const stdin = new PassThrough(), watched = [];
+	const done = world().main(towerMain, ["tower", "--watch", "--project", a.dir], { env: { ROUNDHOUSE_DEADLINE_SCALE: "10", ROUNDHOUSE_NOW: String(NOW) }, alive, stdin, watch: (p) => { watched.push(p); return { close: () => {}, on: () => {} }; }, stdout: () => { setImmediate(() => stdin.end()); } });
+	expect((await done).code).toBe(0);
+	expect(watched).toEqual([a.state]);
+});
+
+test("a listed repo with no identity is read without making anything: its folder and the state home are as they were", async () => {
+	const r = root(), a = await repo(r, "alpha"), home = world().env.XDG_STATE_HOME;
+	const listing = () => [a.dir, home].map((d) => { try { return readdirSync(d, { recursive: true }).sort(); } catch { return []; } });
+	const before = listing();
+	const v = await tower(a.dir);
+	expect(v.sections.map((s) => s.name)).toEqual(["alpha"]);
+	expect(listing()).toEqual(before);
+});
+
+test("an outage read of a kept repo reads its feed from the state dir the snapshot stored; an entry kept without one draws no feed", async () => {
+	const r = root(), a = await repo(r, "alpha"), data = join(r, "data"), file = join(data, "tower.json"), dir = realpathSync(a.dir);
+	a.put("runs/ok.json", { runId: "ok", id: "a1", role: "generator", title: "First", state: "recovery", start: NOW });
+	a.put("feed.jsonl", line("kept feed line"));
+	await withData(data, a.dir);
+	const kept = JSON.parse(readFileSync(file, "utf8"));
+	expect(kept.repos[dir].state).toBe(a.state);
+	expect(activity(await withData(data, "--outage", "down", a.dir))).toContain("kept feed line");
+	delete kept.repos[dir].state;
+	writeFileSync(file, JSON.stringify(kept));
+	expect(activity(await withData(data, "--outage", "down", a.dir))).not.toContain("kept feed line");
+});

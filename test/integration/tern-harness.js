@@ -25,6 +25,7 @@ import { test as bunTest } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { pidAlive } from "../../src/runtime/process.ts";
 import { git } from "../support/git.js";
+import { identify, ignoreFile } from "../support/identity.js";
 import { backstop, exitOf, patient, until as fixtureUntil } from "../support/loop-fixture.js";
 import { join, resolve } from "node:path";
 
@@ -258,24 +259,28 @@ const stop = async () => {
 	rmSync(tmp, { recursive: true, force: true });
 };
 
-// Fake loop state in temp repos: each repo's .git/roundhouse/ written as the loop writes it.
+// Fake loop state in temp repos: each repo's state dir (its XDG identity) written as the loop writes it.
 const repo = async (name) => {
 	const dir = join(tmp, "repos", name);
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
 	await git(dir, "init", "-q", "-b", "main");
-	await git(dir, "commit", "--allow-empty", "-qm", "init");
-	const state = (f) => join(dir, ".git/roundhouse", f);
+	ignoreFile(dir);
+	await git(dir, "add", ".roundhouse/.gitignore");
+	await git(dir, "commit", "-qm", "init");
+	const stateDir = identify(dir, env);
+	const state = (f) => join(stateDir, f);
 	const put = (f, data) => { mkdirSync(join(state(f), ".."), { recursive: true }); writeFileSync(state(f), typeof data === "string" ? data : JSON.stringify(data)); };
 	return { dir, state, put };
 };
-// A set-up project: .roundhouse.json committed, its fake issues (none) beside it.
+// A set-up project: .roundhouse/config.json committed, its fake issues (none) beside it.
 const project = async (name) => {
 	const r = await repo(name);
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	mkdirSync(join(r.dir, ".roundhouse"), { recursive: true });
+	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 	writeFileSync(join(r.dir, ".git/info/exclude"), "fake-kata.*\n");
 	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
-	await git(r.dir, "add", ".roundhouse.json");
+	await git(r.dir, "add", ".roundhouse/config.json");
 	await git(r.dir, "commit", "-qm", "set up");
 	return r;
 };

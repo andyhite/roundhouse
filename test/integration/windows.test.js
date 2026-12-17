@@ -35,7 +35,8 @@ test.skipIf(process.platform !== "win32")("bin\\roundhouse.cmd --version prints 
 test.skipIf(process.platform !== "win32")("roundhouse doctor in a repo whose config names a lock file has no \"isn't executable\" finding (Windows only, skipped elsewhere: needs a file system with no execute bits)", async () => {
 	const repo = join(dir, "repo");
 	expect((await run(["git", "init", "-q", "-b", "main", repo])).code).toBe(0);
-	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "true", lock: "lock.cmd" }));
+	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "true", lock: "lock.cmd" }));
 	writeFileSync(join(repo, "lock.cmd"), "@echo off\r\n");
 	const r = await run(["cmd", "/d", "/c", join(bin, "roundhouse.cmd"), "doctor", "--json"], { env: withBin(), cwd: repo });
 	const findings = JSON.parse(r.out).findings;

@@ -57,12 +57,12 @@ The project's trunk must be a branch named `main`, and a loop works on a whole r
 
 1. In Tern, run **Roundhouse: Open overview** from the command palette (⌃⌥⇧R, Ctrl+Alt+Shift+R) and choose **Add project**.
 2. Pick the project's checkout, then **Set up**: enter its check command (exits 0 when it builds and its tests pass).
-3. Commit the files it wrote (`.kata.toml`, `.gitignore`, `.roundhouse.json`) and merge them to `main`. Do this before you start: sessions build from `main`, and nothing can land without those files on it.
+3. Commit the files it wrote (`.kata.toml`, `.gitignore`, `.roundhouse/config.json`, `.roundhouse/.gitignore`; never the ignored `.roundhouse/state.json`) and merge them to `main`. Do this before you start: sessions build from `main`, and nothing can land without those files on it.
 4. File kata issues, each complete in one `kata create`, with an `## Acceptance` list of what the evaluator checks. `/roundhouse-issue` in omp writes one for you.
 5. Pick the number of sessions, then **Start loop**.
 
 > [!IMPORTANT]
-> Set up starts a project with a spend limit (`"budget": { "issue": 10, "run": 50 }`, in USD) and, in a repo with no git remote, `"push": false`; with a remote, every landing is pushed to `main`'s remote. A loop runs 2 sessions at once unless you pick more, and keeps the machine from idle sleep only (`keepAwake: "idle"`). Change any of them in `.roundhouse.json` or the block's settings. While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes, or verified work can't land.
+> Set up starts a project with a spend limit (`"budget": { "issue": 10, "run": 50 }`, in USD) and, in a repo with no git remote, `"push": false`; with a remote, every landing is pushed to `main`'s remote. A loop runs 2 sessions at once unless you pick more, and keeps the machine from idle sleep only (`keepAwake: "idle"`). Change any of them in `.roundhouse/config.json` or the block's settings. While a loop runs, keep the checkout that has `main` checked out free of uncommitted changes, or verified work can't land.
 
 Each step in full: [docs/setup.md](docs/setup.md). Stuck? Run `roundhouse doctor` in the checkout, or see [docs/troubleshooting.md](docs/troubleshooting.md).
 
@@ -105,7 +105,7 @@ The full picture, including what leaves your machine: [docs/trust.md](docs/trust
 
 ## Configuration
 
-A project's settings live in `.roundhouse.json` at its root. Only `check` is required; Set up also writes a starting budget:
+A project's settings live in `.roundhouse/config.json`. Only `check` is required; Set up also writes a starting budget:
 
 ```json
 {
@@ -140,13 +140,13 @@ Setup also adds slash commands to your own omp sessions, among them `/roundhouse
 | [setup.md](docs/setup.md) | Setting up a project, step by step |
 | [loop.md](docs/loop.md) | How a loop works, part by part |
 | [block.md](docs/block.md) | The block's views, keys and palette commands |
-| [configuration.md](docs/configuration.md) | Every `.roundhouse.json` key, models and budget |
+| [configuration.md](docs/configuration.md) | Every `.roundhouse/config.json` key, models and budget |
 | [cli.md](docs/cli.md) | Every command, the omp commands, environment variables |
 | [trust.md](docs/trust.md) | What sessions can reach, and what gates them |
 | [sources.md](docs/sources.md) | Mirroring an outside tracker's tickets into kata with `roundhouse sync` |
 | [tasks.md](docs/tasks.md) | Commands the loop runs on a schedule, headless at `main` |
 | [troubleshooting.md](docs/troubleshooting.md) | A loop that won't start, launches nothing or is stuck |
-| [files.md](docs/files.md) | What setup links, and the loop's state in `.git/roundhouse/` |
+| [files.md](docs/files.md) | What setup links, and the project's identity and state dir, and upgrading from `.git/roundhouse/` |
 | [development.md](docs/development.md) | Working on Roundhouse itself |
 
 ## License

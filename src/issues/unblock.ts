@@ -5,7 +5,7 @@
 // `/roundhouse-unblock <id>…` (omp/prompts/roundhouse-unblock.md, the same command you can type in any omp session) with only
 // read-only tools; the agent reads each question from `roundhouse waiting`, explains the decision and, once you decide, posts
 // your answer with `roundhouse reply` (this tool's, first on its PATH), which unblocks the issue as a reply from the block does.
-// The tab is not a loop session: no claim, no record, no slot, nothing under .git/roundhouse, no ROUNDHOUSE_* env.
+// The tab is not a loop session: no claim, no record, no slot, nothing in the state dir, no ROUNDHOUSE_* env.
 // Prints { block, issues } as JSON: the tab's block id and the issue ids, in order.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

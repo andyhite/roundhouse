@@ -7,11 +7,11 @@
 // and re-walk affected slices).
 // Then takes the publish lock (one merge at a time per repo) and holds it through the check, the fast-forward and the
 // push, so no landing can throw away a check in flight.
-// The train: a merge waiting for the lock lists itself in <git common dir>/roundhouse/merge-queue/<pid>.json. The
+// The train: a merge waiting for the lock lists itself in <project state dir>/merge-queue/<pid>.json. The
 // merge that takes the lock claims every live waiter (renamed <pid>.claimed.json; a claimed one no longer times out,
 // it waits for its outcome) and stacks them after its own candidate in arrival order: a member the stack's tip is an
 // ancestor of stays as it is, any other (main moved past it while it waited) is rebased onto the tip, its own commits
-// only, in a detached worktree of this merge's own (roundhouse/train-<pid>), made as the loop makes a session's
+// only, in a detached worktree of this merge's own (<project state dir>/train-<pid>), made as the loop makes a session's
 // (src/loop/worktrees.ts: omp worktree add as a clone of the main checkout unless main's config sets clone false, then its
 // shared paths linked), so a check that needs ignored files or shared paths runs there as it does in a session; one
 // that doesn't rebase cleanly is left out. The check runs once on the tip; on a pass main fast-forwards to exactly that tip, and each rebased branch is
@@ -22,7 +22,7 @@
 // landed members' publish records (push "pending", or "disabled") and their waiters' results before the next check
 // starts, so a signal during a later member's check leaves what landed recorded, for roundhouse push and its waiter.
 // The check is the command named in main's
-// .roundhouse.json (never the branch's: a candidate can't weaken its own gate), run through roundhouse verify --main
+// .roundhouse/config.json (never the branch's: a candidate can't weaken its own gate), run through roundhouse verify --main
 // (src/publish/verify.ts, in this process) in the tip member's worktree when nothing was rebased, else in the train's
 // worktree. Verify may reuse a signed, clean pass at this exact SHA
 // only when main's check matches the branch HEAD's configured check; otherwise it runs under the repo's verification
@@ -31,7 +31,7 @@
 // "push": false, it then pushes, bounded by ROUNDHOUSE_PUSH_TIMEOUT and never prompting for credentials
 // (GIT_TERMINAL_PROMPT=0); a failed or timed-out push only warns (main stays published, the lock is released) and the
 // output says "UNPUSHED: <sha>" with the retry, `roundhouse push` (src/publish/push.ts); the next publication pushes again.
-// Each publication's outcome is saved in .git/roundhouse/published/<sha>.json (one file per SHA, written under the
+// Each publication's outcome is saved in <project state dir>/published/<sha>.json (one file per SHA, written under the
 // lock, so no publication overwrites another's): {sha, branch, at, remote, push} with push "pending" until the push
 // returns (an interrupted push stays pending, never success), then "pushed", "failed" (plus error and retry) or
 // "disabled". A successful push also marks pushed every earlier failed or pending record for the same remote whose
@@ -47,11 +47,11 @@
 // and publish nothing of their own: exit 130. A waiter a holder has already claimed stays in that holder's train, so
 // its branch may still land after it ended.
 // A merge publishes by the publication plan of the issue that owns the branch (src/publish/plan.ts: kept since the issue's
-// first claim, else resolved now from main's committed .roundhouse.json and the issue's choices, and kept before anything
+// first claim, else resolved now from main's committed .roundhouse/config.json and the issue's choices, and kept before anything
 // is pushed; a worktree task's branch, ROUNDHOUSE_TASK, takes the project's defaults). A plan it can't make (kata
 // unreadable, an unsupported or conflicting choice, an epic branch someone else owns) is refused, main untouched: nothing falls through to main.
 // publish "merge-request": after the same refusals (snapshot, stale, the managed-session rule, a branch that changes
-// .roundhouse.json) it takes no publish lock and runs no check. It first records what it means to do (push "requesting":
+// .roundhouse/config.json) it takes no publish lock and runs no check. It first records what it means to do (push "requesting":
 // branch, sha, base, issue, autoMerge), then reads the branch's head on the remote (a head this repository lacks is
 // refused, exit 1) and lists every open pull request from the branch, whatever its base (a push changes each one's head).
 // With autoMerge false, any of this repository's requests among them whose auto-merge is on, or whose auto-merge state
@@ -91,10 +91,10 @@
 // merge-request push. A Run that is gone, unreadable or no longer holds the issue refuses: nothing published, the branch
 // kept, and the refusal names how to reconcile it.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
-// run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
+// run record (<project state dir>/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
 // with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (GUARDED in src/publish/guarded.ts, any
-// case); a human's run has none of these checks and refuses only a change to .roundhouse.json (any case).
+// case); a human's run has none of these checks and refuses only a change to .roundhouse/config.json (any case).
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
 // checks.timeout, 3000 with the default 1200: the holder's whole check, including its own wait for the verification slot). ROUNDHOUSE_PUSH_TIMEOUT seconds the push may run (default
 // 120): then its process group is stopped and the push recorded failed.
@@ -127,6 +127,7 @@ import { epicState, type EpicState } from "./epic.ts";
 import { sessionRunId } from "../integrations/session-guard.ts";
 import { issueOf, issueStatus, normalizeShow, type KataIssue, type KataShow } from "../issues/status.ts";
 import { messageOf } from "../issues/failure.ts";
+import { PROJECT_DIR, requireState } from "../runtime/project-state.ts";
 import { mergeWait } from "./checks.ts";
 import { guardedSpecs } from "./guarded.ts";
 import { PUSH_RETRY, type PublishedRecord } from "./published.ts";
@@ -336,6 +337,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const found = up(await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: start, env }));
 	if (found.code) { stderr(found.err); quit(found.code); }
 	const common = found.out, root = dirname(common);
+	// Records live in the project's state dir (shared by every worktree); the publish lock alone stays in the git dir.
+	let stateDir: string;
+	try { stateDir = (await requireState(run, start, { env })).dir; } catch (e) { stderr(`Stopping:  Main untouched.`); quit(1); }
 	let listed: string | null = null; // kata list --json's output, once read
 	let bound: { issue: string; scope: string } | null = null; // the Run this publication belongs to: a managed session's run record names it
 	if (env.ROUNDHOUSE_MANAGED === "1") {
@@ -344,9 +348,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const session = env.ROUNDHOUSE_SESSION ?? "";
 		if (!session) { stderr("Stopping: ROUNDHOUSE_MANAGED=1 but ROUNDHOUSE_SESSION is not set, so there is no run record to check; main untouched."); quit(1); }
 		const runId = sessionRunId(session);
-		const runRec: unknown = runId ? readJsonSafe(join(common, "roundhouse/runs", `${runId}.json`), null) : null;
+		const runRec: unknown = runId ? readJsonSafe(join(stateDir, "runs", `${runId}.json`), null) : null;
 		const rec = isRecord(runRec) ? runRec : null;
-		if (!rec || rec.session !== session) { stderr(`Stopping: no readable run record for ROUNDHOUSE_SESSION ${session} in ${join(common, "roundhouse/runs")}; main untouched.`); quit(1); }
+		if (!rec || rec.session !== session) { stderr(`Stopping: no readable run record for ROUNDHOUSE_SESSION ${session} in ${join(stateDir, "runs")}; main untouched.`); quit(1); }
 		if (rec.role !== "evaluator") { stderr(`Stopping: the run record for ${session} says role '${rec.role}', not evaluator; main untouched.`); quit(1); }
 		const issues = up(await run(["kata", "list", "--limit", "0", "--json"], { cwd: start, env }));
 		if (issues.code) { if (issues.err) stderr(issues.err); stderr(`Stopping: can't read kata to check that an approved issue owns ${branch}; main untouched.`); quit(1); }
@@ -364,7 +368,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// A commit already on main was published (by an earlier merge, or carried by a later one): checking it again would
 	// only spend the verification lock on code main has. Its record says so (push "already") unless it has one, so
 	// status shows it on main rather than as a push nobody recorded; a real publication's record is never replaced.
-	const pubs = join(common, "roundhouse/published"), integ = join(common, "roundhouse/integrated");
+	const pubs = join(stateDir, "published"), integ = join(stateDir, "integrated");
 	// Atomic per-SHA write. Main is already published, so a failed save only warns.
 	const save = (s: string, record: PublishedRecord | IntegratedRecord, dir = pubs) => {
 		try {
@@ -417,16 +421,16 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const wt = await checkoutOf(branch);
 	if (!wt) fail(`${branch} is not checked out in any worktree, so its check cannot run.`);
 
-	// main's committed .roundhouse.json at rev, refused where it can't say how to publish.
+	// main's committed .roundhouse/config.json at rev, refused where it can't say how to publish.
 	const policyAt = async (rev: string): Promise<Record<string, unknown>> => {
-		const config = await git(root, "show", `${rev}:.roundhouse.json`);
-		if (config.code) fail("main has no .roundhouse.json; merge the branch that adds it by hand.");
+		const config = await git(root, "show", `${rev}:${CONFIG}`);
+		if (config.code) fail(`main has no ${CONFIG}; merge the branch that adds it by hand.`);
 		let policy: unknown;
-		try { policy = JSON.parse(config.out); } catch { fail("can't parse main's .roundhouse.json."); }
-		if (!isRecord(policy)) fail("can't parse main's .roundhouse.json.");
-		if (typeof policy.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
+		try { policy = JSON.parse(config.out); } catch { fail(`can't parse main's ${CONFIG}.`); }
+		if (!isRecord(policy)) fail(`can't parse main's ${CONFIG}.`);
+		if (typeof policy.check !== "string" || !policy.check) fail(`main's ${CONFIG} has no check.`);
 		const why = retiredProblem(policy) ?? publishProblem(policy);
-		if (why) fail(`main's .roundhouse.json: ${why}; main untouched.`);
+		if (why) fail(`main's ${CONFIG}: ${why}; main untouched.`);
 		return policy;
 	};
 	const first = await policyAt("refs/heads/main");
@@ -446,7 +450,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (r.code) throw new Error(said(r));
 		return normalizeShow(JSON.parse(r.out));
 	};
-	const statusDir = join(common, "roundhouse");
+	const statusDir = stateDir;
 	let planned: PlanResult;
 	try { planned = issue ? await freezePlan(statusDir, issue.short_id, first, show, clock.now(), (a) => git(root, ...a)) : resolvePlan(first); } catch (e) {
 		if (e === STOPPED) throw e;
@@ -548,9 +552,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (stale && !behind && !epicRoot) fail(`${target} moved past ${branch} (not an ancestor of ${sha}). ${rebase(branch, target)}`);
 		// Stale, the candidate's own change to them was checked before it waited; the diff from main would show main's.
 		// A loop's session may change no guarded path (a guardEvaluator after the evaluator launched can't see its own
-		// commits); a human's merge refuses only .roundhouse.json. Both ignore case, as a case-insensitive disk does.
+		// commits); a human's merge refuses only a change to .roundhouse/. Both ignore case, as a case-insensitive disk does.
 		if (stale) return;
-		const d = await git(root, "diff", "--name-only", base, sha, "--", ...(env.ROUNDHOUSE_MANAGED === "1" ? guardedSpecs() : [`:(icase)${CONFIG}`]));
+		const d = await git(root, "diff", "--name-only", base, sha, "--", ...(env.ROUNDHOUSE_MANAGED === "1" ? guardedSpecs() : [`:(icase)${PROJECT_DIR}`]));
 		if (d.code) fail(`cannot diff ${branch} from main.`);
 		const files = d.out.split("\n").filter(Boolean);
 		const sets = files.some((f) => f.toLowerCase() === CONFIG) ? "it sets the gate, notify and lock the loop runs" : "it sets what a loop's sessions load and follow";
@@ -701,7 +705,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// The merge queue: a merge waiting for the lock is a file here, <pid>.json ({pid, branch, sha, wt, at}). The lock's
 	// next holder claims every live one (renamed <pid>.claimed.json, which a dead holder's claim leaves for the next) and
 	// leaves each its outcome in <pid>.result.json, which the waiter reads once the lock is its own.
-	const queue = join(common, "roundhouse/merge-queue");
+	const queue = join(stateDir, "merge-queue");
 	const qfile = (p: number, kind = "") => join(queue, `${p}${kind}.json`);
 	handle.cleanups.push(() => { for (const k of ["", ".claimed", ".result"]) rmSync(qfile(pid, k), { force: true }); });
 	let hold = await ask();
@@ -778,7 +782,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 
 	// Stacks list on main (base): a member main already is an ancestor of stays as it is; any other is rebased onto
 	// the stack's tip in a detached worktree of this merge's own. One that doesn't rebase cleanly is left out (m.conflict).
-	const train = join(common, `roundhouse/train-${pid}`);
+	const train = join(stateDir, `train-${pid}`);
 	let trainMade = false, made: Worktrees | null = null;
 	// The loop's worktree maker on main's committed config (a key it sets to null is the default; one it leaves out, the
 	// user config's, as readConfig merges them), its commands bound to the main checkout.
@@ -791,7 +795,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		handle.cleanups.push(() => rmSync(train, { recursive: true, force: true }));
 		const folder = pick("worktrees"), shared = policy.shared;
 		return (made = makeWorktrees({
-			config: { shared: Array.isArray(shared) ? shared.filter((s): s is string => typeof s === "string") : [], clone: pick("clone") !== false }, root, common, wtDir: join(root, typeof folder === "string" ? folder : DEFAULTS.worktrees),
+			config: { shared: Array.isArray(shared) ? shared.filter((s): s is string => typeof s === "string") : [], clone: pick("clone") !== false }, root, common, statusDir: stateDir, wtDir: join(root, typeof folder === "string" ? folder : DEFAULTS.worktrees),
 			tool: TOOL, syncMain: async () => undefined, // the train only add()s and links: worktree(), which needs both, is the loop's
 			run: wrun, must: commands(wrun).must, warn: (text) => stdout(`Warning: ${text}`), platform, env,
 		}));
@@ -940,7 +944,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const finish = () => { prune(); tell(); handle.end(me.code ?? 1); };
 	if (child) { tell(); return handle.end(me.code ?? 1); } // nothing of an epic's issue is pushed or saved in published/: its epic publishes it
 	if (policy.push === false) {
-		for (const m of landed) say(m, 'Not pushed: .roundhouse.json says "push": false.');
+		for (const m of landed) say(m, `Not pushed: ${CONFIG} says "push": false.`);
 		return finish();
 	}
 	// The lock is held through this push, so a hung remote or a credential prompt would stall every other merge: bounded.

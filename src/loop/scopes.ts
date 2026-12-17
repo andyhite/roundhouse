@@ -1,5 +1,5 @@
 // Runs: one issue, or the work under one parent, delegated to the repo's loop owner (src/loop/loop.ts) outside continuous
-// scheduling. A Run is a scope, kept in <git common dir>/roundhouse/scopes/<issue>.json from before its first claim until
+// scheduling. A Run is a scope, kept in the state dir's scopes/<issue>.json from before its first claim until
 // it ends: { id (the scope's own id, on each of its run records and log lines as scope), kind "issue" or "epic", issue (an
 // epic Run's: its parent), models ({ generator, evaluator }: a selector each, null for the project's model or route), plan
 // (the issue's frozen publication plan, src/publish/plan.ts), workers (an epic Run's: how many sessions it runs at once),

@@ -9,7 +9,7 @@ const tmp = () => scratchDir("roundhouse-core-");
 
 describe("loadConfig", () => {
 	const SYS = { judge: "typesafe/j", judgeType: "systemone" };
-	const at = (config) => { const dir = tmp(); if (config !== undefined) writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config)); return dir; };
+	const at = (config) => { const dir = tmp(); if (config !== undefined) { mkdirSync(join(dir, ".roundhouse"), { recursive: true }); } if (config !== undefined) writeFileSync(join(dir, ".roundhouse/config.json"), JSON.stringify(config)); return dir; };
 	// No user config unless a test writes one: the developer's own ~/.config/roundhouse never leaks in. The env is passed, not patched
 	// into process.env, which concurrent tests share. A HOME of its own with no config file, for every call that names no env.
 	const noUser = { HOME: scratchDir("roundhouse-core-home-") };
@@ -26,7 +26,7 @@ describe("loadConfig", () => {
 	});
 	test("an unknown top-level key is refused, naming it and the file; every known key still loads", () => {
 		const root = at({ check: "x", budjet: { run: 1 } });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: budjet is not a setting: it takes only worktrees, shared, clone, lock, push, integration, publish, autoMerge, holdWhenLocked, keepAwake, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse/config.json")}: budjet is not a setting: it takes only worktrees, shared, clone, lock, push, integration, publish, autoMerge, holdWhenLocked, keepAwake, budget, notify, route, authors, check, precheck, model, limits, intake, ask, checks`);
 		expect(() => loadConfig(at({ check: "x", chek: 1, worktree: "y" }))).toThrow(/chek, worktree are not settings/);
 		expect(loadConfig(at({ check: "x", worktrees: "w", shared: ["a"], clone: false, lock: "l", push: false, holdWhenLocked: true, budget: { run: 1 }, notify: "n", route: null, model: "a/b", limits: { rounds: 2 }, intake: {}, ask: {}, checks: {} })).worktrees).toBe("w");
 		expect(() => loadConfig(at({ check: "x", holdWhenLocked: "yes" }))).toThrow(/holdWhenLocked must be true or false/);
@@ -38,11 +38,11 @@ describe("loadConfig", () => {
 		expect(loadConfig(at({ check: "x", keepAwake: true })).keepAwake).toBe("system");
 		expect(loadConfig(at({ check: "x" }), withUser({ keepAwake: "idle" })).keepAwake).toBe("idle");
 		const root = at({ check: "x", keepAwake: "sometimes" });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got "sometimes"`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse/config.json")}: keepAwake must be "off", "idle", "display" or "system" (false is "off", true "system"), got "sometimes"`);
 	});
 	test("caches and busy are gone: either stops the load, naming the key, the file and clone", () => {
 		const root = at({ check: "x", caches: ["node_modules"], busy: "xcodebuild" });
-		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse.json")}: caches is no longer a setting (worktrees are cloned by omp worktree add, which carries ignored files such as build folders); busy is no longer a setting (worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for): remove them; "clone" replaces them`);
+		expect(() => loadConfig(root)).toThrow(`${join(root, ".roundhouse/config.json")}: caches is no longer a setting (worktrees are cloned by omp worktree add, which carries ignored files such as build folders); busy is no longer a setting (worktrees are cloned from the main checkout by omp worktree add, with nothing to wait for): remove them; "clone" replaces them`);
 		expect(() => loadConfig(at({ check: "x", busy: null }))).toThrow(/busy is no longer a setting.*: remove it; "clone" replaces it/);
 	});
 	test("precheck is optional; a blank or non-string one is refused, naming the key; it is project-only", () => {
@@ -60,15 +60,15 @@ describe("loadConfig", () => {
 		for (const [config, why] of [
 			[{ publish: "pr" }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)'],
 			[{ publish: "local" }, 'publish "local" is no longer a value: use "merge"'],
-			[{ publish: "merge-request", publishMethod: "merge" }, 'publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete "publishMethod", in one edit)'],
-			[{ publish: "pr", publishMethod: "merge" }, 'publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it); publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete "publishMethod" and change "publish": "pr" to "merge-request", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
+			[{ publish: "merge-request", publishMethod: "merge" }, 'publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (delete "publishMethod", in one edit)'],
+			[{ publish: "pr", publishMethod: "merge" }, 'publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it); publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (delete "publishMethod" and change "publish": "pr" to "merge-request", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
 			[{ integration: "individual" }, 'integration must be "issue" or "epic", got "individual"'],
 			[{ autoMerge: "on" }, 'autoMerge must be true or false, got "on"'],
 			[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],
 			[{ publish: true }, 'publish must be "merge" or "merge-request", got true'],
 			[{ publish: "merge-request", push: false }, 'publish "merge-request" pushes the branch: it needs push true'],
 		]) {
-			const root = at({ check: "x", ...config }), file = join(root, ".roundhouse.json"), bytes = readFileSync(file);
+			const root = at({ check: "x", ...config }), file = join(root, ".roundhouse/config.json"), bytes = readFileSync(file);
 			expect(() => loadConfig(root)).toThrow(`${file}: ${why}`);
 			expect(readFileSync(file).equals(bytes)).toBe(true); // refused, never rewritten
 		}
@@ -180,7 +180,7 @@ describe("loadConfig", () => {
 		const tiers = { light: "a/l", standard: "a/s", heavy: "a/h" };
 		const refusal = (file) => `${file}: route.judge moved to model.judge with model.judgeType "systemone"`;
 		const dir = at({ check: "x", route: { judge: "typesafe/j", tiers, roles: "light" } });
-		expect(() => loadConfig(dir)).toThrow(refusal(join(dir, ".roundhouse.json")));
+		expect(() => loadConfig(dir)).toThrow(refusal(join(dir, ".roundhouse/config.json")));
 		const env = withUser({ route: { judge: "u/j", tiers } });
 		expect(() => loadConfig(at({ check: "x" }), env)).toThrow(refusal(join(env.HOME, ".config/roundhouse/config.json")));
 	});
@@ -255,8 +255,8 @@ describe("loadConfig", () => {
 			expect(committedChecks(undefined, env)).toEqual({ checks: { concurrent: 3, scope: "repo", timeout: 90 } });
 			expect(committedChecks({ timeout: 30 }, env)).toEqual({ checks: { concurrent: 3, scope: "repo", timeout: 30 } });
 			expect(committedChecks(null, env)).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 1200 } });
-			expect(committedChecks({ scope: "x" }, env).problem).toBe(`.roundhouse.json merged over ${join(env.HOME, ".config/roundhouse/config.json")}: checks.scope "x" must be repo or machine`);
-			expect(committedChecks({ scope: "x" }, { HOME: tmp() }).problem).toBe('.roundhouse.json: checks.scope "x" must be repo or machine');
+			expect(committedChecks({ scope: "x" }, env).problem).toBe(`.roundhouse/config.json merged over ${join(env.HOME, ".config/roundhouse/config.json")}: checks.scope "x" must be repo or machine`);
+			expect(committedChecks({ scope: "x" }, { HOME: tmp() }).problem).toBe('.roundhouse/config.json: checks.scope "x" must be repo or machine');
 			// a user value the project's hides is no problem: what's validated is what applies
 			expect(committedChecks({ timeout: 600 }, withUser({ checks: { timeout: -1 } }))).toEqual({ checks: { concurrent: 1, scope: "repo", timeout: 600 } });
 			expect(committedChecks(undefined, withUser({ checks: { concurrent: 0 } })).problem).toMatch(/config\.json: checks\.concurrent 0 must be a positive integer$/);
@@ -271,8 +271,8 @@ describe("loadConfig", () => {
 		test("a bad merged value names the file it came from", () => {
 			const env = withUser({ notify: " ", limits: { rounds: 0 } }), user = join(env.HOME, ".config/roundhouse/config.json");
 			const root = at({ check: "x", push: "yes", limits: { infra: 2 } });
-			expect(() => loadConfig(root, env)).toThrow(`${join(root, ".roundhouse.json")}: push must be true or false; ${join(root, ".roundhouse.json")} merged over ${user}: limits.rounds 0 must be a positive integer; ${user}: notify must be a command or null`);
-			try { loadConfig(root, env); } catch (e) { expect(e.files).toEqual([join(root, ".roundhouse.json"), user]); }
+			expect(() => loadConfig(root, env)).toThrow(`${join(root, ".roundhouse/config.json")}: push must be true or false; ${join(root, ".roundhouse/config.json")} merged over ${user}: limits.rounds 0 must be a positive integer; ${user}: notify must be a command or null`);
+			try { loadConfig(root, env); } catch (e) { expect(e.files).toEqual([join(root, ".roundhouse/config.json"), user]); }
 		});
 		test("readConfig says where each top-level key came from", () => {
 			const env = withUser({ model: "u/m", limits: { rounds: 5 }, notify: "say hi" });
@@ -287,7 +287,8 @@ describe("user and project config merge", () => {
 		const home = tmp(), root = tmp();
 		mkdirSync(join(home, ".config/roundhouse"), { recursive: true });
 		writeFileSync(join(home, ".config/roundhouse/config.json"), JSON.stringify({ model: "u/m", limits: { rounds: 5 }, budget: { run: 9 }, notify: "say", push: false, route: { tiers: { light: "l", standard: "s", heavy: "h" }, roles: "light" } }));
-		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
+		mkdirSync(join(root, ".roundhouse"));
+		writeFileSync(join(root, ".roundhouse/config.json"), JSON.stringify({ check: "x", model: "p/m", limits: null, budget: { issue: 1 }, notify: null, push: null }));
 		const { config, sources } = readConfig(root, { HOME: home });
 		expect(config).toMatchObject({ model: "p/m", limits: { noProgress: 3, rounds: 3, infra: 3 }, budget: { run: 9, issue: 1 }, notify: null, push: true, route: { roles: "light" } });
 		expect(sources).toEqual({ worktrees: "default", shared: "default", clone: "default", lock: "default", push: "project", integration: "default", publish: "default", autoMerge: "default", budget: "project", notify: "project", route: "user", check: "project", precheck: "default", model: "project", limits: "project", intake: "default", ask: "default", checks: "default", board: "default", authors: "default", holdWhenLocked: "default", keepAwake: "default", source: "default", tasks: "default", mcpServers: "default" });
@@ -303,7 +304,8 @@ describe("checks and config values", () => {
 	});
 	test("bad checks, ask and intake values in one project config are all named, in that file", () => {
 		const root = tmp();
-		writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "x", intake: { defaultPriority: 9 }, ask: { timeoutSeconds: -1 }, checks: { scope: "x" } }));
-		expect(() => readConfig(root, { HOME: tmp() })).toThrow(`${join(root, ".roundhouse.json")}: intake.defaultPriority 9 must be an integer from 0 to 4; ask.timeoutSeconds -1 must be a whole number of seconds, 0 or more; checks.scope "x" must be repo or machine`);
+		mkdirSync(join(root, ".roundhouse"));
+		writeFileSync(join(root, ".roundhouse/config.json"), JSON.stringify({ check: "x", intake: { defaultPriority: 9 }, ask: { timeoutSeconds: -1 }, checks: { scope: "x" } }));
+		expect(() => readConfig(root, { HOME: tmp() })).toThrow(`${join(root, ".roundhouse/config.json")}: intake.defaultPriority 9 must be an integer from 0 to 4; ask.timeoutSeconds -1 must be a whole number of seconds, 0 or more; checks.scope "x" must be repo or machine`);
 	});
 });

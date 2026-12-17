@@ -1,9 +1,11 @@
-// .roundhouse.json and the user config: the defaults, how the two merge, and what each key may hold (every problem a
+// .roundhouse/config.json and the user config: the defaults, how the two merge, and what each key may hold (every problem a
 // config can have is found here, before anything runs on it).
+import { existsSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { STATUSES } from "../issues/status.ts";
 import { readJson } from "../runtime/files.ts";
 import { KEEP_AWAKE, pathsOf, userConfigDir } from "../runtime/platform.ts";
+import { CONFIG_FILE, LEGACY_CONFIG } from "../runtime/project-state.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -56,7 +58,7 @@ export type Config = {
 export type ConfigSources = Record<string, "user" | "project" | "default">;
 
 // Default limits: no-progress sessions per role and issue, failed evaluation rounds per issue, and
-// infrastructure failures in a row before the loop drains. .roundhouse.json `limits` overrides them.
+// infrastructure failures in a row before the loop drains. .roundhouse/config.json `limits` overrides them.
 export const LIMITS: Limits = { noProgress: 3, rounds: 3, infra: 3 };
 
 // Why the loop refuses to start on holdWhenLocked, or null: it is on and screen-lock detection isn't. file: the config that
@@ -67,7 +69,7 @@ export function heldWithoutDetection(config: { holdWhenLocked?: unknown }, sourc
 	return { file, text: `holdWhenLocked is true in ${file}, but screen-lock detection is ${screenLock.state}: ${screenLock.why}.` };
 }
 
-// .roundhouse.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
+// .roundhouse/config.json `checks`: how many checks `roundhouse verify` runs at once, and over what. scope "repo" shares
 // the slots among this repo's checks; "machine" among every repo on this machine whose checks say machine.
 // timeout (seconds, default 1200) ends a check that runs longer: verify TERMs then KILLs its process group. A project with a
 // longer check raises it (the longest full check recorded here ran 676 s). There is no way to switch it off.
@@ -105,7 +107,7 @@ export function checksProblem(v: unknown) {
 	].filter(Boolean).join("; ") || null;
 }
 
-// .roundhouse.json at the repo root, committed. check (required): the command, run with sh -c in a
+// .roundhouse/config.json, committed. check (required): the command, run with sh -c in a
 // worktree, that passes with exit 0. precheck (optional): the check's fast part, which a generator's verify tool runs
 // instead (src/publish/verify.ts --pre); the full check still runs at merge.
 // worktrees: where sessions' worktrees go, relative to the root.
@@ -149,7 +151,7 @@ export function checksProblem(v: unknown) {
 // (0 to 4), labels? }, an issue filed for an agent (no timeout of its own: the default bounds if). Project-only.
 // mcpServers: null (every MCP server omp discovers) or the names of the only MCP servers generator and evaluator sessions
 // load (mcpProblem). Project-only. It limits MCP discovery, not what a session's shell can run.
-export const CONFIG = ".roundhouse.json";
+export const CONFIG = CONFIG_FILE;
 
 export const USER_KEYS = ["model", "route", "budget", "limits", "notify", "push", "authors", "ask", "intake", "checks", "board", "holdWhenLocked", "keepAwake", "worktrees", "clone"];
 
@@ -173,7 +175,7 @@ const RENAMED: Record<string, string> = { local: "merge", pr: "merge-request" };
 const renamedKey = (v: unknown): v is string => typeof v === "string" && Object.hasOwn(RENAMED, v);
 const renamed = (publish: string) => `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
 
-// Every retired key and value a .roundhouse.json's contents hold, as one refusal with the hand edit that fixes them all, or
+// Every retired key and value a .roundhouse/config.json's contents hold, as one refusal with the hand edit that fixes them all, or
 // null. All at once: roundhouse config validates the whole candidate file, so it refuses each change while another remains.
 export function retiredProblem(raw: Obj) {
 	const why = [], fix = [];
@@ -216,13 +218,13 @@ export function readConfig(root: string, env: NodeJS.ProcessEnv = process.env) {
 	const projectFile = join(root, CONFIG), userFile = userConfigFile(env);
 	let raw: unknown;
 	try { raw = readJson(projectFile, null); } catch (e) { throw configError(`${projectFile} isn't valid JSON: ${errorMessage(e)}`, projectFile); }
-	if (raw === null) throw configError(`${CONFIG} is missing in ${root}: run roundhouse init`);
+	if (raw === null) throw configError(existsSync(join(root, LEGACY_CONFIG)) ? `${root} still has ${LEGACY_CONFIG}, which ${CONFIG} replaces: stop its loop and sessions, then run roundhouse upgrade (docs/files.md#upgrading)` : `${CONFIG} is missing in ${root}: run roundhouse init`);
 	let user: unknown;
 	try { user = readJson(userFile, {}); } catch (e) { throw configError(`${userFile} isn't valid JSON: ${errorMessage(e)}`, userFile); }
 	return mergeConfig(raw, user, { projectFile, userFile });
 }
 
-// The checks for a reader of a .roundhouse.json read raw (roundhouse verify reads main's committed copy, status the main
+// The checks for a reader of a .roundhouse/config.json read raw (roundhouse verify reads main's committed copy, status the main
 // checkout's): its checks overlaid on the user config's as mergeConfig does, a project null being the built-in default.
 // { checks } or { problem }; the merged checks are what's validated, so a user value the project's hides is no problem,
 // and the problem names the files as mergeConfig does (file: the project copy's name in it).

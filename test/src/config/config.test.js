@@ -92,7 +92,7 @@ describe("roundhouse config", () => {
 	test("an invalid value is refused with the loop's own message, and leaves both files and main unchanged", async () => {
 		const fx = await fixture();
 		putUser(fx, { notify: "echo" });
-		const before = { user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse.json")), main: await fakeGit(fx, "rev-parse", "main") };
+		const before = { user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse/config.json")), main: await fakeGit(fx, "rev-parse", "main") };
 		const cases = [
 			[["--project", "limits.rounds", "-1"], "limits.rounds -1 must be a positive integer"],
 			[["--user", "limits.rounds", "-1"], `${userFile(fx)}: limits.rounds -1 must be a positive integer`],
@@ -109,18 +109,18 @@ describe("roundhouse config", () => {
 			expect(r.err).toContain("Nothing changed.");
 		}
 		expect((await cli(fx, ["config", "set", "--project", "limits.rounds", "five"])).code).toBe(2); // not JSON
-		expect({ user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse.json")), main: await fakeGit(fx, "rev-parse", "main") }).toEqual(before);
+		expect({ user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse/config.json")), main: await fakeGit(fx, "rev-parse", "main") }).toEqual(before);
 	});
 
 	test("a file holding both publish \"pr\" and publishMethod can't be repaired one key at a time: each change is refused with the whole hand edit, and the file and main stay as they were", async () => {
 		const fx = await fixture({ publish: "pr", publishMethod: "merge" });
-		const file = join(fx.repo, ".roundhouse.json"), before = { project: read(file), main: await fakeGit(fx, "rev-parse", "main") };
+		const file = join(fx.repo, ".roundhouse/config.json"), before = { project: read(file), main: await fakeGit(fx, "rev-parse", "main") };
 		// Fixing publish leaves publishMethod, and any other change leaves both: each candidate is refused with its hand edit.
 		for (const [args, edit] of [[["--project", "publish", "\"merge-request\""], 'delete "publishMethod", in one edit'], [["--project", "autoMerge", "true"], 'delete "publishMethod" and change "publish": "pr" to "merge-request", in one edit']]) {
 			const r = await cli(fx, ["config", "set", ...args]);
 			expect([args, r.code]).toEqual([args, 1]);
 			expect(r.err).toContain("publishMethod is no longer a setting");
-			expect(r.err).toContain(`roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (${edit}), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep. Nothing changed.`);
+			expect(r.err).toContain(`roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse/config.json by hand (${edit}), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep. Nothing changed.`);
 		}
 		expect({ project: read(file), main: await fakeGit(fx, "rev-parse", "main") }).toEqual(before);
 	});
@@ -281,7 +281,7 @@ describe("roundhouse config", () => {
 
 	test("settingsView: each row's write is the whole config argv: a leaf's set and unset, Turn on routing's route, a task's add, swap and remove", () => {
 		const project = { check: "exit 0", tasks: { nightly: { at: "02:00", command: "make" } } };
-		const keys = reportKeys({}, project, mergeConfig(project, {}, { projectFile: ".roundhouse.json", userFile: "config.json" }).config, false);
+		const keys = reportKeys({}, project, mergeConfig(project, {}, { projectFile: ".roundhouse/config.json", userFile: "config.json" }).config, false);
 		const tasks = [{ name: "nightly", task: project.tasks.nightly, line: "never run" }];
 		const v = settingsView({ keys: keys.filter((s) => s.user) }, [{ dir: "/r/a", name: "a", report: { running: false, keys, tasks } }]);
 		const row = Object.fromEntries(v.sections.flatMap((s) => s.rows).map((r) => [r.id, r]));
@@ -329,13 +329,13 @@ describe("roundhouse config", () => {
 
 	test("route: a leaf that leaves no complete route is refused with the one-step write; the whole route in one step is taken, then leaves edit it", async () => {
 		const fx = await fixture({}, { realGit: true });
-		const before = read(join(fx.repo, ".roundhouse.json"));
+		const before = read(join(fx.repo, ".roundhouse/config.json"));
 		for (const [scope, key, value] of [["--project", "route.tiers.light", "x"], ["--project", "route.tiers.light", '"x"'], ["--user", "route.tiers.light", '"x"']]) {
 			const r = await cli(fx, ["config", "set", scope, key, value]);
 			expect([key, r.code]).toEqual([key, 1]);
 			expect(r.err).toContain(`set route in one step: roundhouse config set ${scope} route '{"tiers":{"light":"<selector>","standard":"<selector>","heavy":"<selector>"}}'. Nothing changed.`);
 		}
-		expect(read(join(fx.repo, ".roundhouse.json"))).toBe(before);
+		expect(read(join(fx.repo, ".roundhouse/config.json"))).toBe(before);
 		for (const key of ["route.judge"]) {
 			const r = await cli(fx, ["config", "set", "--project", key, '"x"']);
 			expect([r.code, r.err]).toEqual([1, expect.stringContaining('route.judge moved to model.judge with model.judgeType "systemone"')]);
@@ -354,17 +354,17 @@ describe("roundhouse config", () => {
 		expect(r.err).toContain("set route in one step");
 		r = await cli(fx, ["config", "set", "--project", "route", '{"tiers":{"light":"b","standard":"c","heavy":"d"},"roles":"light"}']);
 		expect(r.code).toBe(0);
-		expect(JSON.parse(read(join(fx.repo, ".roundhouse.json"))).route).toEqual({ tiers: { light: "b", standard: "c", heavy: "d" }, roles: "light" });
+		expect(JSON.parse(read(join(fx.repo, ".roundhouse/config.json"))).route).toEqual({ tiers: { light: "b", standard: "c", heavy: "d" }, roles: "light" });
 	});
 
 	test("shared: an entry absolute on either platform or with a .. segment under either separator is refused, on Windows too", async () => {
 		const fx = await fixture({}, { realGit: true });
-		const before = read(join(fx.repo, ".roundhouse.json"));
+		const before = read(join(fx.repo, ".roundhouse/config.json"));
 		for (const [entry, why] of [["..\\x", 'shared entry "..\\\\x" must not contain a .. segment'], ["a\\..\\..\\x", "must not contain a .. segment"], ["C:\\x", "shared must be a list of relative paths"], ["C:/x", "shared must be a list of relative paths"], ["\\x", "shared must be a list of relative paths"], ["/x", "shared must be a list of relative paths"]]) {
 			const r = await cli(fx, ["config", "set", "--project", "shared", JSON.stringify([entry])], undefined, undefined, "win32");
 			expect([entry, r.code, r.err]).toEqual([entry, 1, expect.stringContaining(why)]);
 		}
-		expect(read(join(fx.repo, ".roundhouse.json"))).toBe(before);
+		expect(read(join(fx.repo, ".roundhouse/config.json"))).toBe(before);
 		const ok = await cli(fx, ["config", "set", "--project", "shared", JSON.stringify([".env", "a\\b..c"])], undefined, undefined, "win32");
 		expect([ok.code, ok.err]).toEqual([0, ""]);
 	});
@@ -391,10 +391,10 @@ describe("roundhouse config", () => {
 });
 
 describe("roundhouse config --project: one commit on main", () => {
-	const project = (fx) => JSON.parse(readFileSync(join(fx.repo, ".roundhouse.json"), "utf8"));
+	const project = (fx) => JSON.parse(readFileSync(join(fx.repo, ".roundhouse/config.json"), "utf8"));
 	const git = (fx, ...a) => gitIn(fx, ...a);
 
-	test("set leaves main's checkout clean and main one commit ahead touching only .roundhouse.json; local changes to it are refused", async () => {
+	test("set leaves main's checkout clean and main one commit ahead touching only .roundhouse/config.json; local changes to it are refused", async () => {
 		const fx = await fixture({}, { realGit: true });
 		const before = await git(fx, "rev-parse", "main");
 		const r = await cli(fx, ["config", "set", "--project", "budget.issue", "25"]);
@@ -402,18 +402,18 @@ describe("roundhouse config --project: one commit on main", () => {
 		const after = await git(fx, "rev-parse", "main");
 		expect(r.out).toContain(`committed to main as ${after.slice(0, 12)}`);
 		expect(await git(fx, "rev-parse", `${after}^`)).toBe(before);
-		expect(await git(fx, "diff", "--name-only", before, after)).toBe(".roundhouse.json");
+		expect(await git(fx, "diff", "--name-only", before, after)).toBe(".roundhouse/config.json");
 		expect(await git(fx, "log", "-1", "--format=%s", after)).toBe("roundhouse config: set budget.issue");
 		expect(await git(fx, "status", "--porcelain")).toBe("");
 		expect(project(fx)).toEqual({ check: "exit 0", budget: { issue: 25 } });
 
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", budget: { issue: 25 }, push: false }));
-		const dirty = read(join(fx.repo, ".roundhouse.json"));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", budget: { issue: 25 }, push: false }));
+		const dirty = read(join(fx.repo, ".roundhouse/config.json"));
 		const refused = await cli(fx, ["config", "set", "--project", "limits.rounds", "4"]);
 		expect(refused.code).toBe(1);
 		expect(refused.err).toContain("has local changes: commit or discard them first");
 		expect(await git(fx, "rev-parse", "main")).toBe(after);
-		expect(read(join(fx.repo, ".roundhouse.json"))).toBe(dirty);
+		expect(read(join(fx.repo, ".roundhouse/config.json"))).toBe(dirty);
 	});
 
 	test("unset falls back to the user value; set route null turns the user's routing off for the project", async () => {

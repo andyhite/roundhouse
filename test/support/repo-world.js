@@ -4,7 +4,7 @@
 // so a test that would start a process fails instead. Nothing waits on real time: ages come from ROUNDHOUSE_NOW or a
 // test's clock.
 //
-// Files are real: a repo is a scratch folder with a .git folder, its state (.git/roundhouse), config, links and
+// Files are real: a repo is a scratch folder with a .git folder, its state (the project's state dir under w.env's XDG state home), config, links and
 // working tree are what the commands read and write; w.repo(dir) is the model's repo (r.commit(), r.worktree(),
 // r.refs, r.config ...). w.run(cmd, opts) is runCommand-shaped ({ code, out, err, signal, timedOut }, out trimmed unless
 // trim: false) and logs each call in w.calls ({ cmd, cwd }). w.override(fn): fn(cmd, opts) answers first (an answer, or
@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { MIN_TERN, TOOLS } from "../../src/runtime/platform.ts";
 import { fakeKata } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
+import { identify } from "./identity.js";
 import { scratchDir } from "./loop-fixture.js";
 
 export { answer };
@@ -45,6 +46,8 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 	// A repo at dir (made if missing) with branch main checked out there; a first commit of its working tree unless
 	// commit: false (an empty repo: no main).
 	w.repo = model.repo;
+	// A repo that roundhouse init has set up: its identity (.roundhouse/state.json, ignored) and state dir, which r.state names.
+	w.identified = (dir, opts) => { const r = model.repo(dir, opts); r.state = identify(r.dir, w.env); return r; };
 
 	w.override = (fn) => overrides.push(fn);
 	w.run = async (cmd, opts = {}) => {

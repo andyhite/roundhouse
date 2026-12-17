@@ -9,6 +9,7 @@ import { stepLines } from "../../../src/loop/records.ts";
 import { createScope, dropScope, endScope, readScopes, reserveMember, settleScope } from "../../../src/loop/scopes.ts";
 import { main as towerMain } from "../../../src/tower/tower.ts";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
+import { identify } from "../../support/identity.js";
 import { feed, until } from "../../support/loop-helpers.js";
 import { checksFile, claimRecord, cleanup, exited, concurrent as test, owned, readRecord, runsDir, setKata, waitFor } from "../../support/loop-fixture.js";
 
@@ -38,7 +39,7 @@ describe("signals and controls", () => {
 
 	test("an owner that can't be written (a full disk) ends the start with no loop.lock left, so the next start runs", async () => {
 		const fx = await fixture();
-		const lock = join(fx.repo, ".git/roundhouse/loop.lock"), real = fs.openSync;
+		const lock = join(fx.state, "loop.lock"), real = fs.openSync;
 		const full = spyOn(fs, "openSync").mockImplementation((p, ...rest) => {
 			if (typeof p === "string" && p.startsWith(join(lock, "owner.json"))) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
 			return real(p, ...rest);
@@ -100,7 +101,7 @@ describe("signals and controls", () => {
 		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing to launch
 		const loop = startLoop(fx);
 		await waitFor(fx, "startup to finish", () => loop.handle.state); // a SIGUSR2 before it is left to startup's own applyClears
-		const replied = join(fx.repo, ".git/roundhouse/replied");
+		const replied = join(fx.state, "replied");
 		mkdirSync(replied, { recursive: true });
 		writeFileSync(join(replied, "g1"), "");
 		chmodSync(replied, 0o555); // the clear's rmSync fails
@@ -118,8 +119,8 @@ describe("signals and controls", () => {
 		const fx = await fixture();
 		const pid = 4_000_003; // the lock's owner: alive at pidAlive, a loop by its command line, gone by the signal
 		fx.loopPids.add(pid);
-		mkdirSync(join(fx.repo, ".git/roundhouse/loop.lock"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/loop.lock/owner.json"), JSON.stringify({ protocol: 2, pid }));
+		mkdirSync(join(fx.state, "loop.lock"), { recursive: true });
+		writeFileSync(join(fx.state, "loop.lock/owner.json"), JSON.stringify({ protocol: 2, pid }));
 		const real = process.kill;
 		process.kill = (target, sig) => {
 			if (target !== pid) return real.call(process, target, sig);
@@ -291,7 +292,7 @@ describe("drain and detach", () => {
 		expect(loop.out).toContain("Detaching: 1 session left running");
 		tabGoesOn(fx);
 		expect(fx.count("tern.log", /^tern close /)).toBe(0);
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
+		expect(JSON.parse(readFileSync(join(fx.state, "stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
 		expect(fx.records().map((n) => readRecord(fx, n))).toMatchObject([{ id: "g1", state: "running" }]);
 		expect(fx.kills).toEqual([]);
 	}, 60_000);
@@ -310,14 +311,14 @@ describe("drain and detach", () => {
 		fx.release();
 		expect(await exited(fx, loop, "the loop to exit after the session ended")).toBe(0);
 		expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: 0 }]);
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "drained" });
+		expect(JSON.parse(readFileSync(join(fx.state, "stopped.json"), "utf8"))).toMatchObject({ how: "drained" });
 		expect(fx.kills).toEqual([]);
 	}, 60_000);
 
 	// a --stop --now left for a loop that exited before reading it names that loop's run: the next loop drops it
 	test("on Windows a signal file naming another run is dropped, not acted on", async () => {
 		const fx = await fixture();
-		const dir = join(fx.repo, ".git/roundhouse/signals");
+		const dir = join(fx.state, "signals");
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, "SIGUSR1"), JSON.stringify({ run: 1 }));
 		const loop = startLoop(fx, undefined, { platform: "win32" });
@@ -441,7 +442,7 @@ describe("roundhouse run (no terminal)", () => {
 		const beta = join(fx.dir, "beta");
 		mkdirSync(beta);
 		fx.model.repo(beta);
-		for (const r of [fx.repo, beta]) mkdirSync(join(r, ".git/roundhouse"), { recursive: true }); // state present: a read, not "never run"
+		identify(beta, fx.env); // an identity and its state dir: a read, not "never run"
 		const tower = (...args) => run(args);
 		const snapshot = () => JSON.parse(readFileSync(snapshotFile, "utf8")).repos;
 		const project = (dir) => ["--project", dir];
@@ -519,7 +520,7 @@ describe("roundhouse run (no terminal)", () => {
 		await fx.rounds("window", 3); // a few window checks: still nothing launched or claimed again
 		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
-		const counters = join(fx.repo, ".git/roundhouse/counters.json");
+		const counters = join(fx.state, "counters.json");
 		expect(existsSync(counters) ? JSON.parse(readFileSync(counters, "utf8")).infra : 0).toBe(0);
 		rmSync(fx.f("refuse-new"));
 		rmSync(fx.f("no-window"));
@@ -538,7 +539,7 @@ describe("roundhouse run (no terminal)", () => {
 // ── control from another terminal: --pause, --resume, --slots N ─────────────────────────────
 describe("controls of a running loop", () => {
 	const runs = (fx) => fx.lines("tern.log").filter((l) => /^tern new /.test(l));
-	const pauseFile = (fx) => join(fx.repo, ".git/roundhouse/paused");
+	const pauseFile = (fx) => join(fx.state, "paused");
 	// A loop's run is its start time on the clock, and what --pause and --slots write names it: the next loop starts
 	// later, as one started by hand or by the plugin after the last one's exit does.
 	const later = async (fx) => { const t = fx.clock.now(); fx.clock.setTimeout(() => {}, 1_000); await waitFor(fx, "the clock to move on", () => fx.clock.now() > t); };
@@ -561,7 +562,7 @@ describe("controls of a running loop", () => {
 			expect(r.err).toContain(`--slots takes a whole number, 1 or more, not "${v}".`);
 		}
 		expect((await cli(fx, ["--slots", "2", "--pause"])).code).toBe(2);
-		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
+		expect(existsSync(join(fx.state, "slots"))).toBe(false);
 	}, 30_000);
 
 	test("a live pid in owner.json whose command line isn't a loop's (reused after a reboot) gets no signal: --stop and --stop --now say no loop is running", async () => {
@@ -579,7 +580,7 @@ describe("controls of a running loop", () => {
 
 	test("--slots and --pause refuse a running loop whose lock names no run: it predates them", async () => {
 		const fx = await fixture();
-		const lock = join(fx.repo, ".git/roundhouse/loop.lock");
+		const lock = join(fx.state, "loop.lock");
 		mkdirSync(lock, { recursive: true });
 		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, protocol: 2, token: "t", slots: 1 })); // a live pid, no run
 		fx.loopPids.add(process.pid); // a loop's, by its command line
@@ -588,8 +589,8 @@ describe("controls of a running loop", () => {
 			expect(r).toMatchObject({ code: 1, out: "" });
 			expect(r.err.trim()).toBe(`Loop ${process.pid} predates --${word}; Stop and Start it to use it.`);
 		}
-		expect(existsSync(join(fx.repo, ".git/roundhouse/slots"))).toBe(false);
-		expect(existsSync(join(fx.repo, ".git/roundhouse/paused"))).toBe(false);
+		expect(existsSync(join(fx.state, "slots"))).toBe(false);
+		expect(existsSync(join(fx.state, "paused"))).toBe(false);
 	}, 30_000);
 
 	test("a paused loop finalizes its running generator but launches neither its evaluator nor another ready issue until --resume", async () => {
@@ -647,7 +648,7 @@ describe("controls of a running loop", () => {
 	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing to launch
-		const slotsFile = join(fx.repo, ".git/roundhouse/slots");
+		const slotsFile = join(fx.state, "slots");
 		const loop = startLoop(fx, ["--slots", "1"]);
 		await until(fx, "the loop at 1 slot", (s) => s.running && s.slots === 1);
 		const pid = fx.loopPid();
@@ -678,7 +679,7 @@ describe("restart", () => {
 		first.p.kill("SIGUSR1"); // --stop --now: detach, leaving the agent running
 		expect(await exited(fx, first, "the first loop to detach", 15_000)).toBe(0);
 		expect(fx.records()).toHaveLength(1);
-		const rec = JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/runs", fx.records()[0]), "utf8"));
+		const rec = JSON.parse(readFileSync(join(fx.state, "runs", fx.records()[0]), "utf8"));
 		expect(rec.state).toBe("running");
 		expect(fx.jsonl()).toEqual([]);
 
@@ -930,7 +931,7 @@ describe("a session across restarts", () => {
 // ── Runs across restarts: a loop's death, a lost worker, a pull request in review, and a Run's own writes cut off ──
 describe("Runs across restarts", () => {
 	const issue = (id, over = {}) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" }, comments: [], ...over });
-	const statusDir = (fx) => join(fx.repo, ".git/roundhouse");
+	const statusDir = (fx) => fx.state;
 	const scopeNames = (fx) => readdirSync(join(statusDir(fx), "scopes")).filter((n) => n.endsWith(".json")).sort();
 	const endedOf = (fx) => { const d = join(statusDir(fx), "scopes/ended"); return existsSync(d) ? readdirSync(d).map((n) => JSON.parse(readFileSync(join(d, n), "utf8"))) : []; };
 	const claimsOf = (fx, id) => fx.count("kata.log", new RegExp(`\\bclaim ${id} --if-unowned`));

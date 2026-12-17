@@ -11,10 +11,10 @@ const rec = (o) => ({ role: "generator", id: "a1", title: "A", exit: 0, status: 
 
 function fixture(records) {
 	const w = repoWorld({ prefix: "costs-" });
-	const r = w.repo(join(w.base, "repo"));
+	const r = w.identified(join(w.base, "repo"));
 	if (records) {
-		mkdirSync(join(r.common, "roundhouse"), { recursive: true });
-		writeFileSync(join(r.common, "roundhouse/log.jsonl"), records.map((x) => JSON.stringify(x)).join("\n") + "\n");
+		mkdirSync(r.state, { recursive: true });
+		writeFileSync(join(r.state, "log.jsonl"), records.map((x) => JSON.stringify(x)).join("\n") + "\n");
 	}
 	return (...args) => w.main(main, ["costs", ...args], { cwd: r.dir, env: { ROUNDHOUSE_NOW: String(NOW) } });
 }

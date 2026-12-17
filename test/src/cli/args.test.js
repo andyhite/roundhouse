@@ -108,7 +108,7 @@ describe("help text and the command-line docs", () => {
 		expect(line("status")).toContain("--watch [--interval SECONDS]");
 		for (const flag of ["--watch", "--outage WHY", "--forget DIR"]) expect(line("tower")).toContain(flag);
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"]) expect(line("run")).toContain(flag);
-		expect(line("run")).toMatch(/only run takes them/);
+		expect(line("run")).toMatch(/only run takes\s+them/);
 		expect(line("history")).toContain("--sent-back");
 		expect(line("config view")).toContain("config view [<dir>...]");
 		expect(line("config set")).toContain("--text");

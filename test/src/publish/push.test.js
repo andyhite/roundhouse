@@ -69,7 +69,7 @@ test("with no failed or pending record it prints Nothing to push and pushes noth
 test("a submitted record is never changed, alone or beside one that is pushed", async () => {
 	const { w, origin } = await unpushed();
 	const submitted = { sha: "5".repeat(40), branch: "pr", at: "2026-01-01T00:00:00Z", remote: "origin", push: "submitted", pr: { number: 7, url: "https://github.com/o/r/pull/7", head: "5".repeat(40) } };
-	writeFileSync(join(w.common, "roundhouse/published", `${submitted.sha}.json`), JSON.stringify(submitted));
+	writeFileSync(join(w.state, "published", `${submitted.sha}.json`), JSON.stringify(submitted));
 	origin.reject = null;
 	expect((await w.pushRetry()).code).toBe(0);
 	expect(w.pub(w.sha).push).toBe("pushed");
@@ -84,8 +84,8 @@ test('with "push": false it says so, exits 0 and changes nothing', async () => {
 	const w = mergeWorld({ config: { check: "scripts/check", push: false } });
 	w.addRemote("origin");
 	// a record from before push was switched off
-	mkdirSync(join(w.common, "roundhouse/published"), { recursive: true });
-	writeFileSync(join(w.common, "roundhouse/published", `${w.sha}.json`), JSON.stringify({ sha: w.sha, branch: "feat", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x" }));
+	mkdirSync(join(w.state, "published"), { recursive: true });
+	writeFileSync(join(w.state, "published", `${w.sha}.json`), JSON.stringify({ sha: w.sha, branch: "feat", at: "2026-01-01T00:00:00Z", remote: "origin", push: "failed", error: "x" }));
 	const before = w.pub(w.sha), pushes = w.pushes.length;
 	const r = await w.pushRetry();
 	expect(r.code).toBe(0);
@@ -109,7 +109,7 @@ test("only records the pushed main contains, for the pushed remote, are marked p
 	const { w, origin } = await unpushed();
 	const other = { sha: "6".repeat(40), branch: "x", at: "2026-01-01T00:00:00Z", remote: "elsewhere", push: "failed", error: "x", retry: "roundhouse push" };
 	const outside = { ...other, sha: "7".repeat(40), remote: "origin", push: "pending" }; // not a commit of this repo
-	for (const p of [other, outside]) writeFileSync(join(w.common, "roundhouse/published", `${p.sha}.json`), JSON.stringify(p));
+	for (const p of [other, outside]) writeFileSync(join(w.state, "published", `${p.sha}.json`), JSON.stringify(p));
 	origin.reject = null;
 	expect((await w.pushRetry()).code).toBe(0);
 	expect(w.pub(w.sha).push).toBe("pushed");

@@ -15,8 +15,8 @@ const c = (author, body, at) => ({ author, body, created_at: `2026-01-0${at}T00:
 
 function fixture(...issues) {
 	const w = repoWorld({ prefix: "reply-" });
-	const r = w.repo(join(w.base, "repo"));
-	const kata = join(r.dir, "fake-kata.json"), state = join(r.common, "roundhouse");
+	const r = w.identified(join(w.base, "repo"));
+	const kata = join(r.dir, "fake-kata.json"), state = r.state;
 	writeFileSync(kata, JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	const logFile = join(r.dir, "fake-kata.log");
 	return {
@@ -35,7 +35,7 @@ test("on a source mirror, --budget is refused with exit 2 and nothing posted: a 
 	const r = await f.cli(["reply", "m1", "--budget", "5"]);
 	expect([r.code, r.err.trim()]).toEqual([2, "m1 is a tracker ticket's mirror, which is never built: no budget to set, nothing posted."]);
 	expect(f.issues().m1).toMatchObject({ labels: ["source"], comments: [] });
-	expect(existsSync(f.state)).toBe(false);
+	expect(existsSync(join(f.state, "replied"))).toBe(false);
 });
 
 test("Drop it on a child holding sync's left-the-filter question closes it as wontfix, with no clear asked; another answer or another question's Drop it queues it as usual", async () => {
@@ -268,8 +268,8 @@ test("a kata that can't be reached, an unknown issue, and a repo that isn't one 
 	f.w.override((cmd) => (cmd[0] === "git" && cmd.includes("--git-common-dir") ? answer(128, "", "fatal: not a git repository") : undefined));
 	r = await f.cli(["reply", "h1", "-m", "hi"]);
 	expect(r.code).toBe(1);
-	expect(r.err).toContain("fatal: not a git repository");
-	expect(r.err).toContain("Nothing posted: run roundhouse reply inside the project's repository.");
+	expect(r.err).toContain("isn't in a git repo");
+	expect(r.err).toContain("Nothing posted.");
 	expect(f.log().filter((l) => /^(comment|meta)/.test(l))).toEqual([]);
 
 	writeFileSync(join(f.dir, "fail-kata"), "");

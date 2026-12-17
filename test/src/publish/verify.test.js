@@ -24,6 +24,7 @@ import { main as statusMain } from "../../../src/status/status.ts";
 import { git as realGit } from "../../support/git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "../../support/loop-fixture.js";
 import { bothPlatforms, verifyWorld } from "../../support/verify-harness.js";
+import { identify, stateDirOf } from "../../support/identity.js";
 
 const bin = join(import.meta.dir, "../../../bin/roundhouse");
 const base = isolatedEnv();
@@ -188,8 +189,8 @@ decision("a main check that asked first runs after session checks that asked lat
 
 decision("while main is recorded failing, a main check runs before session checks that asked earlier, beside the merges", async () => {
 	const w = verifyWorld(), r = w.repo(), h = await holding(w, r);
-	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
-	writeFileSync(join(r.common, "roundhouse/checks.json"), JSON.stringify({ results: {}, broken: { sha: r.head, at: 1 }, repair: { sha: r.head, issue: "fix0" } }));
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(join(r.state, "checks.json"), JSON.stringify({ results: {}, broken: { sha: r.head, at: 1 }, repair: { sha: r.head, issue: "fix0" } }));
 	const ws = await w.queue(r, ["s1"]);
 	const m = mergeCheck(w, r, "feat");
 	await w.until("the merge to queue", () => r.waiting().length === 2);
@@ -200,7 +201,7 @@ decision("while main is recorded failing, a main check runs before session check
 	await drain(w, r, [h, m, mc, ws.s1]);
 	expect(r.order).toEqual(bothWays(["h", "merge-feat", "mc", "s1"]));
 	// main ok (the repair gone): the same arrival order puts it last
-	rmSync(join(r.common, "roundhouse/checks.json"));
+	rmSync(join(r.state, "checks.json"));
 	const h2 = await holding(w, r, "h2"), s2 = await w.queue(r, ["s2"]), mc2 = w.verify(r, "mc2", { args: ["--for", "main check"] });
 	await w.until("the second main check to queue", () => r.waiting().length === 2);
 	expect((await w.status(r)).verify.waiting.map((x) => [x.for, x.position])).toEqual([["s2", 1], ["main check", 2]]);
@@ -389,7 +390,7 @@ decision("checks.concurrent 2 runs two checks at once and queues the third until
 	expect(r.feed().map((e) => e.text)).toContain(`c: waiting for verification: 1st in line, 2 of 2 slots held: a (pid ${a.pid}), b (pid ${b.pid})`);
 });
 
-decision("the user config's checks apply where main's .roundhouse.json leaves them out; a project leaf keeps the others and a project value wins", async () => {
+decision("the user config's checks apply where main's .roundhouse/config.json leaves them out; a project leaf keeps the others and a project value wins", async () => {
 	const w = verifyWorld(), userFile = join(w.env.HOME, ".config/roundhouse/config.json");
 	mkdirSync(join(w.env.HOME, ".config/roundhouse"), { recursive: true });
 	writeFileSync(userFile, JSON.stringify({ checks: { concurrent: 2 } }));
@@ -438,20 +439,20 @@ decision("machine scope shares the slots across repos, and a wait names the othe
 	await drain(w, r4, [d]);
 });
 
-decision("a first check in a fresh repo creates .git/roundhouse and the machine-scope verify directory with mode 0700", async () => {
+decision("a first check in a fresh repo creates the project's verify directory and the machine-scope one with mode 0700", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { scope: "machine", concurrent: 1 } });
 	const mode = (dir) => statSync(dir).mode & 0o777;
-	expect(existsSync(join(r.common, "roundhouse"))).toBe(false);
+	expect(existsSync(r.vdir)).toBe(false);
 	expect(existsSync(w.slots)).toBe(false);
 	await drain(w, r, [await holding(w, r, "a")]);
-	expect([mode(join(r.common, "roundhouse")), mode(r.vdir), mode(w.slots), mode(join(w.slots, ".."))]).toEqual([0o700, 0o700, 0o700, 0o700]);
+	expect([mode(r.state), mode(r.vdir), mode(w.slots), mode(join(w.slots, ".."))]).toEqual([0o700, 0o700, 0o700, 0o700]);
 });
 
 decision("a bad committed checks runs nothing, naming each bad part", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check", checks: { concurrent: 0, scope: "galaxy" } });
 	const p = w.verify(r, "p");
 	expect(await w.ended(p)).toBe(1);
-	expect(p.err).toContain('roundhouse verify: .roundhouse.json: checks.concurrent 0 must be a positive integer; checks.scope "galaxy" must be repo or machine; nothing ran.');
+	expect(p.err).toContain('roundhouse verify: .roundhouse/config.json: checks.concurrent 0 must be a positive integer; checks.scope "galaxy" must be repo or machine; nothing ran.');
 	expect(r.order).toEqual([]);
 });
 
@@ -495,7 +496,7 @@ decision("a check that outlives checks.timeout is terminated and exits 124; the 
 	expect(r.result().exit).toBe(0);
 });
 
-decision("with no checks.timeout in .roundhouse.json a check is terminated at the 1200 s default and verify exits 124", async () => {
+decision("with no checks.timeout in .roundhouse/config.json a check is terminated at the 1200 s default and verify exits 124", async () => {
 	const w = verifyWorld(), r = w.repo({ check: "the check" });
 	const a = await holding(w, r, "a"), started = w.clock.now();
 	expect(await w.ended(a)).toBe(124);
@@ -588,7 +589,7 @@ test("on Windows the slot's lock holder is the check's guard: told the check's p
 });
 
 // ── the check-times record: <git common dir>/roundhouse/times.jsonl ──────────────────────────
-const times = (r) => readTimes(timesFile(r.common));
+const times = (r) => readTimes(timesFile(r.state));
 const iso = (t) => new Date(t).toISOString();
 
 decision("a pass, a fail and a timed-out run each leave one times.jsonl entry: its kind, when it asked, its wait in line, its run time and outcome", async () => {
@@ -637,10 +638,10 @@ decision("a reused pass and a check a signal ended are recorded without a run ti
 decision("times.jsonl never grows past TIMES_CAP: a verify that would pass it cuts it to its newest whole entries", async () => {
 	const w = verifyWorld(), r = w.repo();
 	const line = `${JSON.stringify({ kind: "check", at: iso(0), wait: 0, run: 1, outcome: "pass" })}\n`;
-	mkdirSync(join(r.common, "roundhouse"), { recursive: true });
-	writeFileSync(timesFile(r.common), line.repeat(Math.floor(TIMES_CAP / line.length)));
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(timesFile(r.state), line.repeat(Math.floor(TIMES_CAP / line.length)));
 	expect((await w.invoke(r, ["--for", "next"], { effect: () => 0 })).code).toBe(0);
-	const size = statSync(timesFile(r.common)).size, text = readFileSync(timesFile(r.common), "utf8");
+	const size = statSync(timesFile(r.state)).size, text = readFileSync(timesFile(r.state), "utf8");
 	expect(size).toBeLessThanOrEqual(TIMES_CAP);
 	expect(text.split("\n").filter(Boolean).length).toBe(times(r).length); // every line whole
 	expect(times(r).at(-1)).toMatchObject({ kind: "check", outcome: "pass", at: iso(w.clock.now()) });
@@ -650,7 +651,7 @@ decision("times.jsonl never grows past TIMES_CAP: a verify that would pass it cu
 // Each check is an effect on the real files and the git model: log() writes its line (run, pre, ...) to
 // .evidence/runs.log in the checkout it ran in, which .gitignore leaves out of git status.
 const log = (cwd, line = "run") => { mkdirSync(join(cwd, ".evidence"), { recursive: true }); appendFileSync(join(cwd, ".evidence/runs.log"), `${line}\n`); };
-// A clean repo whose committed .roundhouse.json has check (plus extra), with a tracked file and that .gitignore; its
+// A clean repo whose committed .roundhouse/config.json has check (plus extra), with a tracked file and that .gitignore; its
 // check runs effect (by default: logs a run and passes).
 function committedRepo(w, effect = ({ cwd }) => { log(cwd); return 0; }, extra = {}, check = "the logging check") {
 	const r = w.repo({ check, ...extra }, { clean: true, unborn: true });
@@ -707,7 +708,7 @@ decision("the check's status comes through; it runs HEAD's check at the checkout
 	const none = w.repo({}, { clean: true });
 	const q = await w.invoke(none);
 	expect(q.code).toBe(1);
-	expect(q.err).toMatch(/\.roundhouse\.json at [0-9a-f]{8} has no check; nothing ran\.$/m);
+	expect(q.err).toMatch(/\.roundhouse\/config\.json at [0-9a-f]{8} has no check; nothing ran\.$/m);
 });
 
 decision("a signed clean pass reuses across worktrees without touching the second checkout's marker; --fresh runs again", async () => {
@@ -800,11 +801,11 @@ decision("a check that changes only HEAD cannot sign a clean pass for its origin
 
 decision("default verification reads the committed check, not an edited working-copy policy", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "exit 29" }));
+	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: "exit 29" }));
 	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toEqual(["run"]);
 	expect(result(r)).toMatchObject({ check: r.check, configured: true, clean: false });
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: r.check }));
+	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: r.check }));
 	expect((await w.invoke(r)).code).toBe(0);
 	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toHaveLength(2);
@@ -819,7 +820,7 @@ decision("another SHA and a changed committed check both require their own obser
 	writeFileSync(resultFile(r), JSON.stringify(old)); // an intact signature is not evidence for a different SHA
 	expect((await w.invoke(r)).code).toBe(0);
 	expect(runs(r)).toHaveLength(2);
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: changed }));
+	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: changed }));
 	git(w, r, "commit", "-qam", "different check");
 	expect((await w.invoke(r)).code).toBe(0);
 	expect(result(r).check).toBe(changed);
@@ -831,11 +832,11 @@ decision("a command is refused: verify exits 2 naming the configured check and r
 	for (const args of [["--", "sh", "-c", "touch .evidence/ran"], ["--for", "bench", "--fresh", "--", "bun", "bench.mjs"], ["--"]]) {
 		const p = await w.invoke(r, args);
 		expect(p.code).toBe(2);
-		expect(p.err).toContain(`roundhouse verify runs only the configured check, \`${r.check}\` in .roundhouse.json, and takes no command; nothing ran.`);
+		expect(p.err).toContain(`roundhouse verify runs only the configured check, \`${r.check}\` in .roundhouse/config.json, and takes no command; nothing ran.`);
 	}
 	const main = await w.invoke(r, ["--main", "--", "true"]);
 	expect(main.code).toBe(2);
-	expect(main.err).toContain(`\`${r.check}\` in .roundhouse.json on main`);
+	expect(main.err).toContain(`\`${r.check}\` in .roundhouse/config.json on main`);
 	expect(existsSync(join(r.dir, ".evidence"))).toBe(false);
 	expect(existsSync(r.vdir)).toBe(false); // no lock taken, no wait, no record
 });
@@ -843,7 +844,7 @@ decision("a command is refused: verify exits 2 naming the configured check and r
 decision("--main runs the check committed on main, reusable only when it equals HEAD's", async () => {
 	const w = verifyWorld(), r = committedRepo(w, ({ cwd, command }) => { if (command === "the weaker check") return 9; log(cwd); return 0; });
 	git(w, r, "switch", "-qc", "feat");
-	writeFileSync(join(r.dir, ".roundhouse.json"), JSON.stringify({ check: "the weaker check" }));
+	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: "the weaker check" }));
 	git(w, r, "commit", "-qam", "weaker check");
 	expect((await w.invoke(r)).code).toBe(9);
 	expect((await w.invoke(r, ["--main"])).code).toBe(0);
@@ -854,10 +855,10 @@ decision("--main runs the check committed on main, reusable only when it equals 
 
 decision("missing or malformed committed checks fail usefully and run nothing", async () => {
 	const w = verifyWorld(), r = committedRepo(w);
-	git(w, r, "rm", "-q", ".roundhouse.json");
+	git(w, r, "rm", "-q", ".roundhouse/config.json");
 	git(w, r, "commit", "-qm", "no check");
-	expect((await w.invoke(r)).err).toContain("can't read .roundhouse.json at");
-	writeFileSync(join(r.dir, ".roundhouse.json"), "{broken");
+	expect((await w.invoke(r)).err).toContain("can't read .roundhouse/config.json at");
+	writeFileSync(join(r.dir, ".roundhouse/config.json"), "{broken");
 	git(w, r, "commit", "-qam", "invalid policy");
 	const invalid = await w.invoke(r);
 	expect(invalid.code).toBe(1);
@@ -866,7 +867,7 @@ decision("missing or malformed committed checks fail usefully and run nothing", 
 	const unborn = w.repo({ check: "exit 99" }, { clean: true, unborn: true });
 	const u = await w.invoke(unborn);
 	expect(u.code).toBe(1);
-	expect(u.err).toContain("HEAD has no committed .roundhouse.json check; nothing ran.");
+	expect(u.err).toContain("HEAD has no committed .roundhouse/config.json check; nothing ran.");
 	expect(existsSync(unborn.vdir)).toBe(false);
 });
 
@@ -918,8 +919,10 @@ async function repo(config = { check: bodyCheck }) {
 	const procs = [];
 	onCleanup(() => { for (const p of procs) try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} } }); // before the dir goes
 	await realGit(dir, "init", "-q", "-b", "main");
-	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
-	await realGit(dir, "add", ".roundhouse.json");
+	mkdirSync(join(dir, ".roundhouse"), { recursive: true });
+	writeFileSync(join(dir, ".roundhouse/config.json"), JSON.stringify(config));
+	const state = identify(dir, base); // before the commit: .roundhouse/.gitignore keeps state.json out of it
+	await realGit(dir, "add", ".roundhouse/config.json", ".roundhouse/.gitignore");
 	await realGit(dir, "-c", "user.name=Verify Test", "-c", "user.email=verify@example.invalid", "commit", "-qm", "check");
 	const order = () => (existsSync(join(dir, "order.log")) ? readFileSync(join(dir, "order.log"), "utf8").split("\n").filter(Boolean) : []);
 	// status in-process (its git through runCommand, liveness pidAlive): a status process per read could sit out its whole
@@ -931,12 +934,12 @@ async function repo(config = { check: bodyCheck }) {
 		return out;
 	};
 	const status = async () => JSON.parse(await statusText(["--json"]));
-	const vdir = join(dir, ".git/roundhouse/verify");
+	const vdir = join(state, "verify");
 	// The queue as status reports it (status --json's verify.waiting), read in-process: a wait polls it every 25 ms, and a
 	// status process per poll would starve the very verify processes it waits on under the check's load.
 	const waiting = () => verifyState(vdir).waiting;
-	const feed = () => (existsSync(join(dir, ".git/roundhouse/feed.jsonl")) ? readFileSync(join(dir, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-	return { dir, procs, order, status, statusText, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
+	const feed = () => (existsSync(join(state, "feed.jsonl")) ? readFileSync(join(state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+	return { dir, state, procs, order, status, statusText, waiting, vdir, feed, go: (name) => writeFileSync(join(dir, `go-${name}`), "") };
 }
 
 // ok may be async and may throw: both just retry until the deadline.
@@ -1273,7 +1276,9 @@ test("recording a result keeps only the newest 200 in results/ by mtime", async 
 const onWindows = test.skipIf(process.platform !== "win32");
 const windowsRepo = async (config) => {
 	const dir = scratchDir("roundhouse-win-verify-");
-	writeFileSync(join(dir, ".roundhouse.json"), JSON.stringify(config));
+	mkdirSync(join(dir, ".roundhouse"), { recursive: true });
+	writeFileSync(join(dir, ".roundhouse/config.json"), JSON.stringify(config));
+	identify(dir, base);
 	await realGit(dir, "init", "-q", "-b", "main");
 	await realGit(dir, "add", "-A");
 	await realGit(dir, "commit", "-q", "-m", "the check");
@@ -1328,7 +1333,7 @@ onWindows("on Windows, for real: a roundhouse verify killed outright mid-check l
 	v.kill("SIGKILL");
 	await within(exitOf(v), 10_000, "the verify process to die");
 	await poll("every process of the check to be gone", () => pids.every((p) => !pidAlive(p)), 20_000, realTime);
-	const slot = join(dir, ".git/roundhouse/verify/lock.0");
+	const slot = join(stateDirOf(dir, base), "verify/lock.0");
 	let free;
 	await poll("its slot to be free", async () => (free = await fileLock(slot)).code === 0, 10_000, realTime);
 	free.release();

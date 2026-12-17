@@ -1,7 +1,7 @@
 // loop/counters.js: the counters file and reply clears.
 import { describe, expect } from "bun:test";
 import * as fs from "node:fs";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../../../src/config/load.ts";
 import { makeCounters, applyClears, pendingClears, requestClear } from "../../../src/loop/counters.ts";
@@ -10,13 +10,14 @@ import { concurrent as test, scratchDir } from "../../support/loop-fixture.js";
 const tmp = () => scratchDir("roundhouse-core-");
 
 describe("counters", () => {
-	test("a corrupt or non-object counters.json and .roundhouse.json fail naming the file", () => {
+	test("a corrupt or non-object counters.json and .roundhouse/config.json fail naming the file", () => {
 		const d = tmp(), f = join(d, "c.json");
 		writeFileSync(f, "{bad");
 		expect(() => makeCounters(f)).toThrow(`${f} isn't valid JSON`);
 		writeFileSync(f, "5");
 		expect(() => makeCounters(f)).toThrow(`${f} must be a JSON object`);
-		const p = join(d, ".roundhouse.json");
+		const p = join(d, ".roundhouse/config.json");
+		mkdirSync(join(d, ".roundhouse"));
 		writeFileSync(p, "{bad");
 		expect(() => loadConfig(d, { HOME: d })).toThrow(`${p} isn't valid JSON`);
 		writeFileSync(p, "[]");

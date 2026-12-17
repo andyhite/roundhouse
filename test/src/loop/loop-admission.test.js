@@ -11,6 +11,7 @@ import { LOCK_TOOL_NEXT, NO_LOCK_TOOL } from "../../../src/runtime/platform.ts";
 import { localTime } from "../../../src/runtime/time.ts";
 import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { kataCall } from "../../support/fake-loop-kata.js";
+import { identify } from "../../support/identity.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, JUDGE, probedOnce, until } from "../../support/loop-helpers.js";
 import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, refuseFileLinks, runsDir, scratchDir, setKata, until as poll, waitFor } from "../../support/loop-fixture.js";
@@ -29,20 +30,23 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 	{
 		const repo = join(dir, "repo"), common = join(repo, ".git"), fake = join(dir, "fake");
 		for (const d of [common, fake, join(fake, "tabs")]) mkdirSync(d, { recursive: true });
-		writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		mkdirSync(join(repo, ".roundhouse"), { recursive: true });
+		writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" }));
 		writeFileSync(join(repo, ".kata.toml"), 'version = 1\n\n[project]\nname = "alpha"\n');
 		writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" } } } }));
-		const env = { FAKE_DIR: fake, PATH: "/nonexistent", HOME: dir }; // HOME: the person's user config must not route this loop
+		const env = { FAKE_DIR: fake, PATH: "/nonexistent", HOME: dir, XDG_STATE_HOME: join(dir, "xdg") }; // HOME: the person's user config must not route this loop
+		const state = identify(repo, env);
 		const sha = "a".repeat(40), calls = [], unknown = [];
 		let tab = null, command = null, finish = null;
 		const ok = (out = "", code = 0) => ({ code, out, err: "", signal: null, timedOut: false });
 		const git = (a, cwd) => {
 			const k = a.join(" ");
 			if (k === "rev-parse --path-format=absolute --git-common-dir") return ok(common);
+			if (a[0] === "ls-files") return ok();
 			if (k === "rev-parse main" || k === "rev-parse HEAD" || k === "rev-parse --verify --quiet HEAD") return ok(sha);
 			if (k === "rev-parse --verify --quiet refs/heads/main") return ok(sha);
-			if (k === "cat-file -e refs/heads/main:.roundhouse.json") return ok();
-			if (k === `show ${sha}:.roundhouse.json`) return ok(JSON.stringify({ check: "exit 0" }));
+			if (k === "cat-file -e refs/heads/main:.roundhouse/config.json") return ok();
+			if (k === `show ${sha}:.roundhouse/config.json`) return ok(JSON.stringify({ check: "exit 0" }));
 			if (a[0] === "worktree" && a[1] === "add") { mkdirSync(a.at(-2), { recursive: true }); return ok(); }
 			if (a[0] === "worktree" && a[1] === "remove") { rmSync(a[2], { recursive: true, force: true }); return ok(); }
 			if (k === "symbolic-ref -q HEAD") return ok("", 1);
@@ -106,7 +110,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		expect(command.at(-1)).toBe("/roundhouse-next generator g1 alpha"); // omp's last argument, as the tab's program; alpha: .kata.toml's project
 		expect(command[0]).toBe("env");
 		expect(handle.state().running).toMatchObject([{ id: "g1", role: "generator", state: "running", tab: "101" }]);
-		expect(statSync(join(common, "roundhouse")).mode & 0o777).toBe(0o700); // a fresh start: its state is this user's alone
+		expect(statSync(state).mode & 0o777).toBe(0o700); // a fresh start: its state is this user's alone
 
 		handle.stop(); // drain: the running session finishes and is finalized, nothing new starts
 		await advance("the drain", () => handle.state().draining);
@@ -117,7 +121,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		await advance("the loop to exit", () => code !== undefined);
 		expect(code).toBe(0);
 		expect(issue()).toMatchObject({ owner: null, labels: [], metadata: { "work.status": "review" } }); // finalized: claim released, the status the session left stays
-		const log = readFileSync(join(common, "roundhouse/log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		const log = readFileSync(join(state, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", work: "review", labels: [], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
 		expect(calls.filter((c) => c.startsWith("tern new"))).toHaveLength(1); // drained: no evaluator after it
 		expect(calls).toContain("tern close 101");
@@ -190,10 +194,10 @@ describe("worker model", () => {
 		}, 30_000);
 	}
 
-	const startError = (fx) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/start-error.json"), "utf8")).error;
+	const startError = (fx) => JSON.parse(readFileSync(join(fx.state, "start-error.json"), "utf8")).error;
 	const fx_claims = (fx) => fx.count("kata.log", /\bclaim\b/);
 	test("every probe failing ends the start error with omp login; one failing of two keeps today's advice alone", async () => {
-		const advice = "Fix the model flags, or model or route in .roundhouse.json or the user config, then start again.";
+		const advice = "Fix the model flags, or model or route in .roundhouse/config.json or the user config, then start again.";
 		const all = await fixture({});
 		const loop = startLoop(all, ["--slots", "1", "--model", "bad/typo", "--judge-model", "bad/other"]);
 		expect(await exited(all, loop, "the loop to refuse")).not.toBe(0);
@@ -212,7 +216,7 @@ describe("worker model", () => {
 
 	test("a start whose every probe failed on a timeout or a provider 5xx is saved retryable; a model not listed or signed out is not", async () => {
 		const probeAnswer = (fx, r) => { const real = fx.loopRun; fx.loopRun = (cmd, opts) => (cmd[0] === "omp" && opts?.input === "Reply with OK." ? fx.track(Promise.resolve({ signal: null, timedOut: false, out: "", err: "", ...r })) : real(cmd, opts)); };
-		const saved = (fx) => JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/start-error.json"), "utf8"));
+		const saved = (fx) => JSON.parse(readFileSync(join(fx.state, "start-error.json"), "utf8"));
 		for (const [r, retryable] of [
 			[{ code: 124, timedOut: true }, true],
 			[{ code: 1, err: "Error: 503 Service Unavailable" }, true],
@@ -285,7 +289,7 @@ describe("worker model", () => {
 			loop.p.kill(signal);
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 			rmSync(fx.f("probe-hold"));
-			expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8")).how).toBe("drained");
+			expect(JSON.parse(readFileSync(join(fx.state, "stopped.json"), "utf8")).how).toBe("drained");
 			expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 			expect(existsSync(fx.lockDir)).toBe(false);
 		}, 30_000);
@@ -324,10 +328,10 @@ describe("worker model", () => {
 		expect(failed.startError.error).toContain("Model bad/typo (generator, evaluator) failed its startup probe");
 		expect((await cli(fx, ["status"])).out).toContain("Last start failed: Model bad/typo (generator, evaluator) failed its startup probe");
 
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0" }));
 		const loop = startLoop(fx);
 		await waitFor(fx, "the loop to launch", () => existsSync(fx.f("omp-g1.argv")));
-		expect(existsSync(join(fx.repo, ".git/roundhouse/start-error.json"))).toBe(false);
+		expect(existsSync(join(fx.state, "start-error.json"))).toBe(false);
 		expect((await status(fx)).startError).toBe(null);
 		const second = startLoop(fx);
 		expect(await exited(fx, second, "the second loop to refuse")).toBe(1);
@@ -519,8 +523,8 @@ describe("intake", () => {
 			fresh("fix0", { labels: ["harness"], priority: 0 }),
 		];
 		seed(fx, list);
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		writeFileSync(join(fx.repo, ".git/roundhouse/checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "fix0" } }));
+		mkdirSync(fx.state, { recursive: true });
+		writeFileSync(join(fx.state, "checks.json"), JSON.stringify({ results: { [sha]: { status: "fail", at: 1 } }, broken: { sha, at: 1, check: "exit 1" }, repair: { sha, issue: "fix0" } }));
 		try {
 			const before = issues(fx);
 			const loop = startLoop(fx, ["--slots", "3"]);
@@ -627,7 +631,7 @@ describe("intake", () => {
 			expect([s1.metadata["work.status"], s1.metadata["work.attention"]]).toEqual(["blocked", "needs-human"]);
 			expect(s1.comments.map((c) => c.author)).toEqual(["roundhouse"]);
 			expect(s1.comments[0].body).toContain("Not admitted: filed by stranger");
-			expect(s1.comments[0].body).toContain("add stranger to authors in .roundhouse.json");
+			expect(s1.comments[0].body).toContain("add stranger to authors in .roundhouse/config.json");
 			expect(loop.out).toContain("intake s1: priority 1 (kept) · held: filed by stranger, not a trusted author");
 			await fx.rounds("admit", 2, fx.mark());
 			expect(fx.count("kata.log", /\bclaim s1\b/)).toBe(0);
@@ -999,7 +1003,7 @@ describe("evaluator guard", () => {
 		expect(readFileSync(ext, "utf8")).toBe("// the project's own\n");
 	}, 60_000);
 
-	for (const path of ["AGENTS.md", ".omp/commands/roundhouse-next.md", ".roundhouse.json", ".OMP/extensions/x.js", ".claude/skills/x/SKILL.md"]) {
+	for (const path of ["AGENTS.md", ".omp/commands/roundhouse-next.md", ".roundhouse/config.json", ".OMP/extensions/x.js", ".claude/skills/x/SKILL.md"]) {
 		test(`a branch that changes ${path} gets no evaluator and needs you, naming it`, async () => {
 			const fx = await fixture();
 			await review(fx, { [path]: "changed\n", "src/ok.txt": "fine\n" });
@@ -1124,7 +1128,7 @@ test("an issue whose admission throws is skipped within the pass and reported on
 	writeFileSync(fx.f("fail-show-g1"), ""); // the claim of g1 can't be confirmed: reserve throws for the first-ranked issue only
 	const loop = startLoop(fx, ["--slots", "2"]);
 	await waitFor(fx, "g2 to launch past g1", () => existsSync(fx.f("omp-g2.started")));
-	const texts = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "error" && e.text.includes("g1"));
+	const texts = () => readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "error" && e.text.includes("g1"));
 	expect(texts()).toHaveLength(1);
 	expect(texts()[0].text).toContain("admission failed");
 	expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
@@ -1139,7 +1143,7 @@ test("a command's huge error is cut before the feed, the run record and the noti
 	writeFileSync(fx.f("fail-show-g1"), `${"x".repeat(200_000)} show failed`); // read after the claim: g1 is blocked with it
 	const loop = startLoop(fx);
 	await waitFor(fx, "g1's blocked alert", () => fx.lines("hook.log").some((l) => l.startsWith("g1 (generator) is blocked")));
-	const lines = readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean);
+	const lines = readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean);
 	for (const l of lines) expect(Buffer.byteLength(l)).toBeLessThan(64 * 1024);
 	const blocked = lines.map((l) => JSON.parse(l)).filter((e) => e.text.includes("x".repeat(100)));
 	expect(blocked.length).toBeGreaterThan(0);
@@ -1159,7 +1163,7 @@ test("the first claim keeps the issue's publication plan, and a plan already kep
 	const run = async (meta, kept) => {
 		const fx = await fixture(); // the project's defaults: issue, merge, no auto-merge
 		setKata(fx, (s) => { Object.assign(s.issues.g1.metadata, meta); });
-		const plans = join(fx.repo, ".git/roundhouse/plans");
+		const plans = join(fx.state, "plans");
 		if (kept) { mkdirSync(plans, { recursive: true }); writeFileSync(join(plans, "g1.json"), JSON.stringify(kept)); }
 		const loop = startLoop(fx);
 		await waitFor(fx, "g1 launched", () => existsSync(fx.f("omp-g1.started")));
@@ -1181,10 +1185,10 @@ test("an issue whose publication can't be planned (an unsupported integration) i
 	const loop = startLoop(fx);
 	await waitFor(fx, "g1 held", () => fx.issue().metadata["work.status"] === "blocked");
 	expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.attention": "needs-human" } });
-	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration must be "issue" or "epic", got "individual"') && l.includes("g1's publication.integration") && l.includes("Change that choice on the issue (kata meta set), then reply and it runs again; a fix in the project's .roundhouse.json instead reaches this loop only once it restarts: commit it to main, stop and start the loop, then reply."))).toBe(true);
+	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration must be "issue" or "epic", got "individual"') && l.includes("g1's publication.integration") && l.includes("Change that choice on the issue (kata meta set), then reply and it runs again; a fix in the project's .roundhouse/config.json instead reaches this loop only once it restarts: commit it to main, stop and start the loop, then reply."))).toBe(true);
 	expect(fx.lines("kata.log").some((l) => /^claim g1\b/.test(l))).toBe(false);
 	expect(loop.out).toContain("its publication can't be planned: needs you");
-	expect([existsSync(fx.f("omp-g1.started")), existsSync(join(fx.repo, ".git/roundhouse/plans/g1.json")), fx.count("tern.log", /^tern new /)]).toEqual([false, false, 0]);
+	expect([existsSync(fx.f("omp-g1.started")), existsSync(join(fx.state, "plans/g1.json")), fx.count("tern.log", /^tern new /)]).toEqual([false, false, 0]);
 	loop.stop();
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 }, 60_000);
@@ -1197,7 +1201,7 @@ test("an issue under an epic is planned into the epic before any claim: the epic
 	});
 	const loop = startLoop(fx, ["--slots", "2"]);
 	await waitFor(fx, "g1 launched", () => existsSync(fx.f("omp-g1.started")));
-	const plans = join(fx.repo, ".git/roundhouse/plans"), main = (await gitIn(fx, "rev-parse", "main"));
+	const plans = join(fx.state, "plans"), main = (await gitIn(fx, "rev-parse", "main"));
 	expect(JSON.parse(readFileSync(join(plans, "e1.json"), "utf8"))).toMatchObject({ integration: "epic", root: true, branch: "epic/e1", epicBase: main, created: true });
 	expect(JSON.parse(readFileSync(join(plans, "g1.json"), "utf8"))).toMatchObject({ integration: "epic", epic: "e1", base: "epic/e1" });
 	expect(await gitIn(fx, "rev-parse", "epic/e1")).toBe(main);
@@ -1216,8 +1220,8 @@ test("a clashing generator and an over-budget evaluator get no claim, assign, wo
 		s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", created_at: "2026-01-02T00:00:00Z" }; // a second generator: no judge answers, so it waits for g1
 		s.issues.g3 = { ...s.issues.g1, short_id: "g3", title: "Issue three", metadata: { ...s.issues.g1.metadata, "work.status": "review" }, created_at: "2026-01-03T00:00:00Z" };
 	});
-	mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-	writeFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), `${JSON.stringify({ runId: "old", id: "g3", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 5 } })}\n`);
+	mkdirSync(fx.state, { recursive: true });
+	writeFileSync(join(fx.state, "log.jsonl"), `${JSON.stringify({ runId: "old", id: "g3", role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: "s0", cost: 5 } })}\n`);
 	writeFileSync(fx.f("linger-g1"), "");
 	const loop = startLoop(fx, ["--slots", "3"]);
 	await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
@@ -1248,7 +1252,7 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	const fx = await fixture();
 	const loop = startLoop(fx);
 	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
-	const feed = () => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	const feed = () => readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 	const errors = () => feed().filter((e) => e.text.includes("finalizing g1:"));
 	const [first] = fx.records(); // this run's record: a later session gets its own
 	writeFileSync(fx.f("fail-meta-g1"), ""); // exit 1, which asking again may settle (a not-found exit blocks the run at once)
@@ -1290,7 +1294,7 @@ describe("watch", () => {
 		writeFileSync(file, JSON.stringify({ state, since: ago(fx, min), activity: ago(fx, min), tool: tool && { ...tool, since: ago(fx, min) } }));
 	// n more of the loop's watches, each of which reads ioreg once
 	const watches = (fx, n = 1) => { const from = fx.lines("ioreg.log").length; return waitFor(fx, `${n} watch(es)`, () => fx.lines("ioreg.log").length >= from + n); };
-	const alerts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert").map((e) => e.text);
+	const alerts = (fx) => readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.level === "alert").map((e) => e.text);
 	const guessFree = (fx) => {
 		expect(fx.lines("judge.models")).toEqual([]); // no omp -p judge call
 		expect(fx.count("tern.log", /^tern capture/)).toBe(0);
@@ -1308,7 +1312,7 @@ describe("watch", () => {
 		await watches(fx);
 		expect(alerts(fx)).toEqual(["g1 (Issue one) is waiting for you to approve bash in its tab."]);
 		// tagged, so the block can leave the approval Tern announces natively to Tern
-		expect(readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.level === "alert").kind).toBe("approval");
+		expect(readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.level === "alert").kind).toBe("approval");
 		await until(fx, "the approval on the board", (s) => s.active[0]?.alert === "approval");
 		await watches(fx, 2);
 		expect(alerts(fx)).toHaveLength(1);
@@ -1354,7 +1358,7 @@ describe("watch", () => {
 		await watches(fx);
 		expect(alerts(fx)).toEqual([expect.stringMatching(/^g1 \(Issue one\) has run bash for 4[67] min: it looks stuck\.$/)]);
 		await waitFor(fx, "the alert's notify", () => fx.lines("hook.log").some((l) => l.includes("has run bash")));
-		expect(readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8")).not.toContain("abc123");
+		expect(readFileSync(join(fx.state, "feed.jsonl"), "utf8")).not.toContain("abc123");
 		expect(fx.lines("hook.log").join("\n")).not.toContain("abc123");
 		await watches(fx, 2);
 		expect(alerts(fx)).toHaveLength(1);
@@ -1385,7 +1389,7 @@ describe("watch", () => {
 	// event `activity` minutes ago
 	const retrying = (fx, file, { min, activity = min }) => writeFileSync(file, JSON.stringify({ state: "retrying", since: ago(fx, min), activity: ago(fx, activity), tool: null,
 		retry: { attempt: 3, maxAttempts: 10, error: "429 Rate limit exceeded: too many requests", model: "anthropic/claude-x" } }));
-	const feedTexts = (fx) => readFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
+	const feedTexts = (fx) => readFileSync(join(fx.state, "feed.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
 	// g2, added once g1 runs (not a copy of g1, which is claimed by then): an evaluator, so no clash check keeps it out
 	const addReview = (fx) => setKata(fx, (s) => { s.issues.g2 = { short_id: "g2", title: "Issue two", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done", "work.status": "review" } }; });
 
@@ -1459,7 +1463,7 @@ describe("watch", () => {
 
 	// what omp/extensions/one-shot.ts reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
 	const limited = (fx, file, usageLimit) => writeFileSync(file, JSON.stringify({ state: "usage_limit", since: ago(fx, 0), activity: ago(fx, 0), tool: null, usageLimit: { model: "anthropic/claude-x", error: "usage limit reached", ...usageLimit } }));
-	const counted = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).infra : 0; };
+	const counted = (fx) => { const f = join(fx.state, "counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).infra : 0; };
 	const told = (inboxFile) => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);
 
 	test("a session stopped at its provider's usage limit stays open, holds its selector, shows when it resumes and alerts nothing; the clock passing the reset tells it to carry on; nothing counts toward limits.infra", async () => {

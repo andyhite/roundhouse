@@ -57,7 +57,7 @@ test("a ticket is mirrored, planned into two children that land, and closed done
 	expect(await plan("s1", "Quoted fields for T-1")).toBe("s3");
 	await run(["reply", "s1", "-m", "Planned as s2, s3."]);
 	// A reply to a mirror doesn't wake the loop. Trigger its next admission without waiting for the minute tick.
-	signalLoop(join(fx.repo, ".git/roundhouse"), lockOwner(fx.lockDir), "SIGUSR2");
+	signalLoop(fx.state, lockOwner(fx.lockDir), "SIGUSR2");
 	await waitFor(fx, "both children landed and closed", () => issues().s2.status === "closed" && issues().s3.status === "closed", 90_000);
 	await waitFor(fx, "both evaluators finalized", () => fx.jsonl().filter((r) => r.role === "evaluator").length === 2);
 	expect(fx.jsonl().map((r) => [r.id, r.role, r.exit]).sort()).toEqual([["s2", "evaluator", 0], ["s2", "generator", 0], ["s3", "evaluator", 0], ["s3", "generator", 0]]);
@@ -97,7 +97,7 @@ test("a ticket is mirrored, planned into two children that land, and closed done
 	const keep = process.env.SOURCE_FLOW_EVIDENCE;
 	if (keep) {
 		mkdirSync(keep, { recursive: true });
-		copyFileSync(join(fx.repo, ".git/roundhouse/feed.jsonl"), join(keep, "feed.jsonl"));
+		copyFileSync(join(fx.state, "feed.jsonl"), join(keep, "feed.jsonl"));
 		writeFileSync(join(keep, "status.json"), `${JSON.stringify(final, null, 2)}\n`);
 		writeFileSync(join(keep, "transcript.txt"), `${log.join("\n\n")}\n`);
 	}

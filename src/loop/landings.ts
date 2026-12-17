@@ -234,7 +234,7 @@ For each dependent, give one verdict:
 - "update": what landed changes what it should do (a command, file, API, flag or assumption it names is now different, or part of its plan is now moot). Give its whole new "body" if the body changes, and in "acceptance" each acceptance entry that changes, by its id, with its whole new "title" and/or "body". Keep everything that still holds word for word, and change only what the landed work changed.
 - "done": what landed already delivered all of its work, so nothing is left to build.
 "why" says in one or two sentences what in the landed work makes the verdict.
-Never write an instruction to change AGENTS.md, .roundhouse.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex.
+Never write an instruction to change AGENTS.md, .roundhouse/config.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex.
 
 Answer with JSON only, exactly one entry per dependent:
 {"dependents":[{"id":"<id>","verdict":"holds|update|done","why":"…","body":"…","acceptance":[{"id":"<entry id>","title":"…","body":"…"}]}]}`;

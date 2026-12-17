@@ -3,7 +3,7 @@ import { expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SIDEBAR_ROWS } from "../../../src/tower/sidebar.ts";
-import { NOW, repo, root, test, tower } from "../../support/tower-world.js";
+import { config, NOW, repo, root, test, tower } from "../../support/tower-world.js";
 
 const HELD = { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; // an issue waiting on you
 
@@ -12,10 +12,10 @@ test("sidebar: each project's state, the running sessions with their tabs and th
 	const a = await repo(r, "alpha"), b = await repo(r, "beta");
 	a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, slots: 3 });
 	a.put("loop.lock/board.json", { draining: false, idle: null, waits: [], checking: null, waitingOnYou: [], alerts: { r3: "stuck" } });
-	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab, stateFile: join(a.dir, `.git/roundhouse/runs/${id}.state.json`) });
+	const run = (id, tab) => a.put(`runs/${id}.json`, { runId: id, id: `a${id}`, role: "generator", title: `T${id}`, state: "running", start: now, tab, stateFile: join(a.state, `runs/${id}.state.json`) });
 	run("r1", "7"); run("r2", "8"); run("r3", "9");
 	a.put("runs/r1.state.json", { state: "waiting_input", since: new Date(now).toISOString(), activity: new Date(now).toISOString(), ask: { id: "call-1", since: new Date(now).toISOString() } });
-	writeFileSync(join(b.dir, ".roundhouse.json"), "{}");
+	config(b.dir, "{}");
 	b.put("checks.json", {});
 	const issue = (id, title = `Issue ${id}`) => ({ short_id: id, title, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: HELD, comments: [] });
 	writeFileSync(join(b.dir, "fake-kata.json"), JSON.stringify({ issues: { h1: issue("h1") } }));
@@ -69,7 +69,7 @@ test("sidebar: each project's state, the running sessions with their tabs and th
 	expect(both.more.groups).toBe(0);
 	// a third project whose rows all fall past the bound has no group of its own: more.groups counts them
 	const c = await repo(r, "gamma");
-	writeFileSync(join(c.dir, ".roundhouse.json"), "{}");
+	config(c.dir, "{}");
 	c.put("checks.json", {});
 	writeFileSync(join(c.dir, "fake-kata.json"), JSON.stringify({ issues: { g1: issue("g1"), g2: issue("g2") } }));
 	const three = (await tower(a.dir, b.dir, c.dir)).sidebar;

@@ -18,7 +18,7 @@ export async function loopRunning(owner: LoopOwner | null | undefined, run: Run,
 	return /\bsrc[\\/]loop[\\/]loop\.[jt]s\b/.test((await commandOf(owner.pid, run, platform)) ?? "");
 }
 
-// A signal for the loop holding loop.lock (statusDir: .git/roundhouse; owner: the lock's owner.json): SIGTERM drains, SIGUSR1
+// A signal for the loop holding loop.lock (statusDir: the project state dir; owner: the lock's owner.json): SIGTERM drains, SIGUSR1
 // detaches (--stop --now), SIGUSR2 wakes it for a reply. Windows has no SIGUSR1 or SIGUSR2 and its SIGTERM ends a process
 // without running its handlers, so there the signal is a file, statusDir/signals/<name>, naming the owner's run, which that
 // loop reads every second (takeSignals) and nothing is sent; elsewhere it is kill(owner.pid, name), which throws as kill does.

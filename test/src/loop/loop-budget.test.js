@@ -14,7 +14,7 @@ afterAll(() => cleanup());
 
 // ── budget: spend comes from the omp costs the log recorded ─────────────────────────────────
 describe("budget", () => {
-	const logged = (fx, entries) => { mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true }); writeFileSync(join(fx.repo, ".git/roundhouse/log.jsonl"), entries.map((e) => JSON.stringify(e)).join("\n") + "\n"); };
+	const logged = (fx, entries) => { mkdirSync(fx.state, { recursive: true }); writeFileSync(join(fx.state, "log.jsonl"), entries.map((e) => JSON.stringify(e)).join("\n") + "\n"); };
 
 	test("an issue whose logged sessions reach budget.issue isn't launched again and asks you, stating its spend", async () => {
 		const fx = await fixture({ budget: { issue: 2 } });
@@ -43,7 +43,7 @@ describe("budget", () => {
 		const loop = startLoop(fx, ["--slots", "2"]);
 		const issues = () => JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues;
 		await waitFor(fx, "both held", () => ["g2", "g3"].every((id) => issues()[id].metadata["work.status"] === "blocked"));
-		const budgets = join(fx.repo, ".git/roundhouse/budgets.json");
+		const budgets = join(fx.state, "budgets.json");
 
 		const refused = await cli(fx, ["reply", "g2", "--budget", "4"]);
 		expect([refused.code, refused.err]).toEqual([2, expect.stringContaining("$6.00")]);
@@ -76,7 +76,7 @@ describe("budget", () => {
 			for (const id of ["g2", "g3"]) s.issues[id] = { short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-02T00:00:00Z", metadata: { "intake.done": "done", "work.status": "review" }, comments: [] };
 		});
 		logged(fx, ["g2", "g3"].map((id) => ({ runId: `old-${id}`, id, role: "generator", end: "2026-01-01T00:00:00Z", omp: { session: `s-${id}`, cost: 6 } })));
-		writeFileSync(join(fx.repo, ".git/roundhouse/budgets.json"), JSON.stringify({ g2: 6 }));
+		writeFileSync(join(fx.state, "budgets.json"), JSON.stringify({ g2: 6 }));
 		const dry = await cli(fx, ["--dry-run"], 30_000);
 		expect(dry.out).toContain("g3  g3's sessions spent $6.00 of its $5.00 budget (budget.issue)");
 		expect(dry.out).toContain("g2  g2's sessions spent $6.00 of its $6.00 budget (its own limit, set with roundhouse reply --budget)");
@@ -84,8 +84,8 @@ describe("budget", () => {
 
 	test("an issue's own limit is dropped from budgets.json once the issue is no longer open, and kept while it is", async () => {
 		const fx = await fixture({ budget: { issue: 5 } });
-		mkdirSync(join(fx.repo, ".git/roundhouse"), { recursive: true });
-		const file = join(fx.repo, ".git/roundhouse/budgets.json");
+		mkdirSync(fx.state, { recursive: true });
+		const file = join(fx.state, "budgets.json");
 		writeFileSync(file, JSON.stringify({ g1: 9, gone: 3 }));
 		writeFileSync(fx.f("linger-g1"), "");
 		const loop = startLoop(fx);
@@ -156,7 +156,7 @@ describe("budget", () => {
 });
 
 
-// ── limits: the retry thresholds come from .roundhouse.json ─────────────────────────────────
+// ── limits: the retry thresholds come from .roundhouse/config.json ─────────────────────────────────
 describe("limits", () => {
 	test("limits.noProgress 1: one session that leaves the issue where it was asks you", async () => {
 		const fx = await fixture({ limits: { noProgress: 1 } });
@@ -180,7 +180,7 @@ describe("limits", () => {
 		loop.p.kill("SIGUSR2"); // stands in for the 60 s tick, which would find it the same way
 		await waitFor(fx, "the issue launched again", () => fx.count("tern.log", /^tern new /) === 2, 15_000);
 		expect(fx.count("kata.log", /^meta set g1 work.status blocked/)).toBe(1);
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/counters.json"), "utf8"))).toMatchObject({ noProgress: {}, escalated: {} });
+		expect(JSON.parse(readFileSync(join(fx.state, "counters.json"), "utf8"))).toMatchObject({ noProgress: {}, escalated: {} });
 		fx.release();
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
@@ -243,7 +243,7 @@ describe("the send-back path", () => {
 		await waitFor(fx, `a ${role} on g1`, () => new RegExp(`/roundhouse-next ${role} g1( |$)`).test(fx.lines("omp-g1.argv").at(-1) ?? ""));
 		fx.release("g1");
 	};
-	const counters = (fx) => { const f = join(fx.repo, ".git/roundhouse/counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { rounds: {} }; };
+	const counters = (fx) => { const f = join(fx.state, "counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { rounds: {} }; };
 	const launches = (fx) => fx.jsonl().map((r) => r.role);
 
 	test("an evaluator that sends the issue back makes the loop count one round and leaves it rejected", async () => {

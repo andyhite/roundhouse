@@ -1,7 +1,7 @@
 // An issue's publication plan: what it integrates into, how it publishes and whether its merge request merges itself,
-// resolved once from the project's defaults (.roundhouse.json integration, publish, autoMerge) and the choices set on the
+// resolved once from the project's defaults (.roundhouse/config.json integration, publish, autoMerge) and the choices set on the
 // issue or its ancestors (kata metadata publication.integration, publication.publish, publication.autoMerge; the
-// nearest that sets one wins), then kept in <git common dir>/roundhouse/plans/<id>.json. The loop fixes it before the
+// nearest that sets one wins), then kept in <project state dir>/plans/<id>.json. The loop fixes it before the
 // issue's first claim and roundhouse merge publishes by it, so changing a default or a choice later never redirects work
 // already started. A plan is { integration, publish, autoMerge, base, from, at }: base the branch it lands on, from where
 // each choice came ("project" or the issue id that set it).

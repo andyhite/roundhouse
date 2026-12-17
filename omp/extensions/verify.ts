@@ -1,7 +1,7 @@
 // Loaded by roundhouse (src/loop/loop.ts) through `omp -e`, beside one-shot.ts. Gives the session a `verify` tool that runs
 // this checkout's `roundhouse verify --pre [--fresh]` (src/publish/verify.ts keeps the queue, the slot and the signed result) in the
 // session's cwd with its env, so its ticket names ROUNDHOUSE_SESSION and the loop's watch treats a wait here as
-// waiting in line. --pre: HEAD's committed `precheck` when .roundhouse.json has one (the full check then runs at merge),
+// waiting in line. --pre: HEAD's committed `precheck` when .roundhouse/config.json has one (the full check then runs at merge),
 // else the full check; the result says which ran, from verify's `roundhouse verify: precheck …` line. A bash call has a
 // deadline and may be moved to the background; this tool has none beyond
 // roundhouse verify's own wait bound, and its call ends only with the check. Each `roundhouse verify:` line (its place
@@ -36,7 +36,7 @@ export function tool(pi: OmpApi, { bin = BIN, grace = 10_000 }: { bin?: string; 
 	pi.registerTool<{ fresh?: boolean }>({
 		name: "verify",
 		label: "Verify",
-		description: "Run this project's configured check once through `roundhouse verify --pre`: it waits its turn behind the repo's other checks (progress says its place in line and who holds the turn), then runs the check and returns its exit status and the output's tail. When .roundhouse.json sets `precheck`, it runs that precheck instead (its own line, never behind a full check) and the result says so; the full check then runs at merge. A failing check is an error with the failing output. No timeout to set: the call ends when the check does. `fresh` skips reusing a recorded pass of this clean commit.",
+		description: "Run this project's configured check once through `roundhouse verify --pre`: it waits its turn behind the repo's other checks (progress says its place in line and who holds the turn), then runs the check and returns its exit status and the output's tail. When .roundhouse/config.json sets `precheck`, it runs that precheck instead (its own line, never behind a full check) and the result says so; the full check then runs at merge. A failing check is an error with the failing output. No timeout to set: the call ends when the check does. `fresh` skips reusing a recorded pass of this clean commit.",
 		parameters: z.object({ fresh: z.boolean().optional().describe("run the check even if this clean commit already has a recorded pass") }),
 		loadMode: "essential",
 		async execute(_id, params, signal, onUpdate, ctx) {

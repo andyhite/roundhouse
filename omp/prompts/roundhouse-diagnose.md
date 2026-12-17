@@ -19,7 +19,7 @@ Run these in the project's checkout, and read each before the next:
 3. `roundhouse --dry-run`: what would launch now and why every other open issue is skipped (blocked by, waiting for intake, blocked: waiting on you, a limit reached, budget).
 4. `roundhouse waiting`: what waits on the human.
 5. `roundhouse history --limit 20`: how recent sessions ended. Look for one issue going round (sent back again and again), sessions that end unchanged, or exits that aren't 0.
-6. The feed's tail, for what the loop itself said: `tail -n 50 "$(git rev-parse --git-common-dir)/roundhouse/feed.jsonl"`.
+6. The feed's tail, for what the loop itself said: `tail -n 50 "$(roundhouse state-dir)/feed.jsonl"`.
 
 Then follow the evidence where it points: a long-running session's tab, `kata show <id>` and its last comments for an issue that keeps coming back, the check's output for a red main, the issue's worktree's `.evidence/<id>/` for what a session recorded (there until the issue lands, then only what its handoffs cite, as the issue's attachments: `kata docbank attachments ls <id>`; `roundhouse doctor` says whether kata has a Docbank).
 
@@ -28,7 +28,7 @@ Then follow the evidence where it points: a long-running session's tab, `kata sh
 - **Everything waits on the human**: `roundhouse waiting` lists every open issue (each `work.status` blocked, or `work.attention` needs-human or stuck). Fix: `/roundhouse-unblock`.
 - **Main fails its check**: the loop holds new work until its repair issue lands. Say whether the repair is running, and what fails.
 - **Nothing is ready**: every open issue is blocked by another, scheduled, or still waiting for intake. Name the issue at the head of the chain.
-- **Checks queue**: sessions sit in `verify` behind each other. Give the check's recent run times; a `precheck` or `checks.concurrent` in `.roundhouse.json` is the lever.
+- **Checks queue**: sessions sit in `verify` behind each other. Give the check's recent run times; a `precheck` or `checks.concurrent` in `.roundhouse/config.json` is the lever.
 - **One issue burns rounds**: sent back repeatedly or left unchanged. Its acceptance is usually ambiguous or wrong: quote it and say what to change (`/roundhouse-issue <id>`).
 - **A limit or the budget drained the loop**: `status` says which.
 - **The loop isn't running**, or failed at startup: `doctor` and the feed say why.

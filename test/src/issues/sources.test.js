@@ -2,12 +2,13 @@
 // kataCall, answered in this process on a temp kata.json) and a fake source command answered here; no process starts
 // and nothing waits on real time. A kata write is any logged call but list and show.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main as replyMain } from "../../../src/issues/reply.ts";
 import { main as syncMain, ticketHash } from "../../../src/issues/sources.ts";
 import { kataCall } from "../../support/fake-loop-kata.js";
+import { identify } from "../../support/identity.js";
 
 const dirs = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -21,19 +22,21 @@ const mirror = (id, t, o = {}) => issue(id, { title: `${t.key}: ${t.title}`, lab
 function world(issues = [], { source = { command: "list-tickets" } } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "roundhouse-sync-"));
 	dirs.push(dir);
-	const root = join(dir, "repo");
-	mkdirSync(root);
-	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...(source !== undefined && { source }) }));
+	const root = join(realpathSync(dir), "repo");
+	mkdirSync(join(root, ".git"), { recursive: true });
+	mkdirSync(join(root, ".roundhouse"));
+	writeFileSync(join(root, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", ...(source !== undefined && { source }) }));
 	writeFileSync(join(dir, "kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	writeFileSync(join(dir, "kata.log"), "");
-	const env = { HOME: dir, PATH: process.env.PATH, KATA_AUTHOR: "human" };
+	const env = { HOME: dir, XDG_STATE_HOME: join(dir, "xdg"), PATH: process.env.PATH, KATA_AUTHOR: "human" };
+	const state = identify(root, env);
 	let answer = { code: 0, out: "[]", err: "", timedOut: false };
 	const w = {
-		dir, root, commands: [],
+		dir, root, state, commands: [],
 		tickets: (list) => { answer = { code: 0, out: JSON.stringify(list), err: "", timedOut: false }; },
 		answer: (r) => { answer = { code: 0, out: "", err: "", timedOut: false, ...r }; },
 		run: async (cmd, opts = {}) => {
-			if (cmd[0] === "git") return { code: 0, out: join(root, ".git"), err: "", timedOut: false };
+			if (cmd[0] === "git") return { code: 0, out: cmd[1] === "ls-files" ? "" : join(root, ".git"), err: "", timedOut: false };
 			if (cmd[0] === "sh") { w.commands.push({ cmd, cwd: opts.cwd, timeout: opts.timeout }); return { signal: null, ...answer }; }
 			if (cmd[0] === "kata") { const r = await kataCall(cmd.slice(1), { ...opts.env, FAKE_DIR: dir }); return { ...r, out: r.out.trim(), timedOut: false }; }
 			throw new Error(`unexpected command ${cmd.join(" ")}`);

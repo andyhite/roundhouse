@@ -157,7 +157,7 @@ function taskSections(dir: string, keys: ReportKey[], tasks: TaskReport[] | unde
 				field("issue.priority", { k: "number", value: issue.priority ?? priority, min: 0, max: 4 }),
 				field("issue.labels", { k: "text", value: text(issue.labels), placeholder: "None (comma-separated)" }),
 			]),
-			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse.json.`, run: ["config", "unset", "--project", key],
+			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse/config.json.`, run: ["config", "unset", "--project", key],
 				confirm: { label: `Remove ${n}?`, hint: "Press Remove again to remove it; Esc keeps it.", button: "Remove" },
 				control: { k: "action", act: "task-remove", label: "Remove…" } },
 		];

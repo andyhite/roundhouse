@@ -1,10 +1,11 @@
 import { expect } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { LOCK_TOOL_NEXT, MIN_TERN, NO_LOCK_TOOL } from "../../../src/runtime/platform.ts";
 import { main as doctorMain } from "../../../src/projects/doctor.ts";
 import { main as initMain } from "../../../src/projects/init.ts";
 import { writeCopy } from "../../../src/integrations/links.ts";
+import { projectsDir } from "../../../src/runtime/project-state.ts";
 import { answer, repoWorld } from "../../support/repo-world.js";
 import { concurrent as test, refuseFileLinks, scratchDir } from "../../support/loop-fixture.js";
 
@@ -43,7 +44,7 @@ test("without a check it changes nothing and asks for one", async () => {
 	expect(r.code).toBe(2);
 	expect(r.out).toContain("--check");
 	expect(f.kataLog()).toBe("");
-	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
+	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(false);
 });
 
 test("on a PATH with neither lockf nor flock it refuses naming both and the next step, and changes nothing", async () => {
@@ -53,7 +54,7 @@ test("on a PATH with neither lockf nor flock it refuses naming both and the next
 	expect(r.code).toBe(1);
 	expect(r.out).toContain(`${NO_LOCK_TOOL}. ${LOCK_TOOL_NEXT} Nothing changed.`);
 	expect(f.kataLog()).toBe("");
-	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
+	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(false);
 });
 
 test("a blank --check exits 1 naming the check and writes nothing, and a rerun with a real check works", async () => {
@@ -66,7 +67,7 @@ test("a blank --check exits 1 naming the check and writes nothing, and a rerun w
 	expect(readdirSync(f.repo)).toEqual([".git"]);
 	expect(f.kataLog()).toBe("");
 	expect((await f.init("--check", "true")).code).toBe(0);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).check).toBe("true");
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8")).check).toBe("true");
 });
 
 test("with PI_CODING_AGENT_DIR set init links the prompts there, nothing under HOME/.omp, and doctor checks and names that folder", async () => {
@@ -102,7 +103,7 @@ test("on a master trunk it prints the rename warning, still writes its files and
 	expect(o.code).toBe(0);
 	expect(o.out).toContain("there's no main branch: the loop publishes to main. Rename the trunk: git branch -m master main, then make main the default branch on the remote.");
 	expect(o.out).not.toContain("git branch main");
-	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(true);
+	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(true);
 	const empty = await fixture();
 	const e = await empty.init("--check", "true");
 	expect(e.code).toBe(0);
@@ -124,7 +125,7 @@ test("a Tern older than the floor is a warning with its update step; init still 
 	const o = await f.init("--check", "true");
 	expect(o.code).toBe(0);
 	expect(o.out).toContain(`Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`);
-	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(true);
+	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(true);
 });
 
 test("an unreadable .kata.toml exits 1 before anything is written, with or without --project, and a fixed one reruns", async () => {
@@ -141,19 +142,21 @@ test("an unreadable .kata.toml exits 1 before anything is written, with or witho
 	writeFileSync(join(f.repo, ".kata.toml"), `[project]\nname = "repo"\n`);
 	const again = (await f.init("--check", "true"));
 	expect(again.code).toBe(0);
-	expect(again.out).toContain("wrote .roundhouse.json");
+	expect(again.out).toContain("wrote .roundhouse/config.json");
 });
 
 test("an invalid check in the kept config exits 1 after kata init, saying it left .kata.toml", async () => {
 	const f = (await fixture());
-	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "" }));
+	mkdirSync(join(f.repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(f.repo, ".roundhouse/config.json"), JSON.stringify({ check: "" }));
 	const r = (await f.init());
 	expect(r.code).toBe(1);
 	expect(r.out).toContain("check must be a command");
 	expect(r.out).toEndWith(" Left on disk: .kata.toml (kata init).\n");
-	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml", ".roundhouse.json"]);
-	expect(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).toBe(JSON.stringify({ check: "" }));
-	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	expect(readdirSync(f.repo).sort()).toEqual([".git", ".kata.toml", ".roundhouse"]);
+	expect(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8")).toBe(JSON.stringify({ check: "" }));
+	mkdirSync(join(f.repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(f.repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 	expect((await f.init()).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
 });
@@ -162,7 +165,7 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 	const f = (await fixture({ commit: true }));
 	expect((await f.init("--check", "make test", "--worktrees", "../repo-loop")).code).toBe(0);
 	expect(f.kataInits()).toEqual(["init --project repo"]);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", budget: { issue: 10, run: 50 }, push: false });
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8"))).toEqual({ check: "make test", worktrees: "../repo-loop", budget: { issue: 10, run: 50 }, push: false });
 	expect(readlinkSync(f.projectKata)).toBe(join(import.meta.dir, "../../../omp/extensions/kata.ts"));
 	expect(existsSync(f.userKata)).toBe(false);
 	expect(`\n${readFileSync(join(f.repo, ".git/info/exclude"), "utf8")}`).toContain("\n/.omp/extensions/kata.js\n"); // the world has no git template header
@@ -171,64 +174,67 @@ test("binds kata, writes the config and links kata.js into the project and /roun
 
 	const again = (await f.init("--check", "make test", "--project", "repo", "--worktrees", "../repo-loop"));
 	expect(again.code).toBe(0);
-	expect(again.out).toContain("kept .roundhouse.json");
+	expect(again.out).toContain("kept .roundhouse/config.json");
 	expect(f.kataInits()).toEqual(["init --project repo"]);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).check).toBe("make test");
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8")).check).toBe("make test");
 	expect(readFileSync(join(f.repo, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.omp/extensions/kata.js")).toHaveLength(1);
 });
 
-test("a new .roundhouse.json starts with a $10/$50 budget, and push off only in a repo with no remote, each said; a kept one is left byte for byte", async () => {
-	const budget = "✓ budget: $10 per issue, $50 per run (change it in .roundhouse.json or the block's settings)\n", push = "✓ push: off (this repo has no remote)\n";
+test("a new .roundhouse/config.json starts with a $10/$50 budget, and push off only in a repo with no remote, each said; a kept one is left byte for byte", async () => {
+	const budget = "✓ budget: $10 per issue, $50 per run (change it in .roundhouse/config.json or the block's settings)\n", push = "✓ push: off (this repo has no remote)\n";
 	const bare = await fixture({ commit: true });
 	const r = await bare.init("--check", "true");
 	expect(r.code).toBe(0);
-	expect(JSON.parse(readFileSync(join(bare.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "true", budget: { issue: 10, run: 50 }, push: false });
+	expect(JSON.parse(readFileSync(join(bare.repo, ".roundhouse/config.json"), "utf8"))).toEqual({ check: "true", budget: { issue: 10, run: 50 }, push: false });
 	expect(r.out).toContain(budget);
 	expect(r.out).toContain(push);
 
 	const origin = await fixture({ commit: true });
 	origin.r.config.set("remote.origin.url", "git@github.com:o/r.git");
 	const o = await origin.init("--check", "true");
-	expect(JSON.parse(readFileSync(join(origin.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "true", budget: { issue: 10, run: 50 } });
+	expect(JSON.parse(readFileSync(join(origin.repo, ".roundhouse/config.json"), "utf8"))).toEqual({ check: "true", budget: { issue: 10, run: 50 } });
 	expect(o.out).toContain(budget);
 	expect(o.out).not.toContain("push:");
 
 	const kept = await fixture({ commit: true });
 	const mine = '{ "check": "true",\n  "push": true }';
-	writeFileSync(join(kept.repo, ".roundhouse.json"), mine);
+	mkdirSync(join(kept.repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(kept.repo, ".roundhouse/config.json"), mine);
 	const k = await kept.init();
 	expect(k.code).toBe(0);
-	expect(readFileSync(join(kept.repo, ".roundhouse.json"), "utf8")).toBe(mine);
+	expect(readFileSync(join(kept.repo, ".roundhouse/config.json"), "utf8")).toBe(mine);
 	expect(k.out).not.toContain("budget:");
 });
 
-test("an invalid .roundhouse.json is refused naming the file and the parse error, exit 1, nothing changed, no stack", async () => {
+test("an invalid .roundhouse/config.json is refused naming the file and the parse error, exit 1, nothing changed, no stack", async () => {
 	const f = await fixture({ commit: true });
-	writeFileSync(join(f.repo, ".roundhouse.json"), "{ \"check\": ");
+	mkdirSync(join(f.repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(f.repo, ".roundhouse/config.json"), "{ \"check\": ");
 	const r = await f.init();
 	expect(r.code).toBe(1);
-	expect(r.out).toMatch(new RegExp(`^${join(f.repo, ".roundhouse.json").replace(/[.\\/]/g, "\\$&")} isn't valid JSON: [^\\n]+\\. Nothing changed\\.\\n$`));
+	expect(r.out).toMatch(new RegExp(`^${join(f.repo, ".roundhouse/config.json").replace(/[.\\/]/g, "\\$&")} isn't valid JSON: [^\\n]+\\. Nothing changed\\.\\n$`));
 	expect(f.kataLog()).toBe("");
-	expect(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).toBe("{ \"check\": ");
+	expect(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8")).toBe("{ \"check\": ");
 });
 
-test("a user config with a budget key keeps budget out of a new .roundhouse.json and says the user config's applies", async () => {
+test("a user config with a budget key keeps budget out of a new .roundhouse/config.json and says the user config's applies", async () => {
 	const f = await fixture({ commit: true });
 	mkdirSync(join(f.w.home, ".config/roundhouse"), { recursive: true });
 	writeFileSync(join(f.w.home, ".config/roundhouse/config.json"), JSON.stringify({ budget: { issue: 3 } }));
 	const r = await f.init("--check", "true");
 	expect(r.code).toBe(0);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "true", push: false });
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8"))).toEqual({ check: "true", push: false });
 	expect(r.out).toContain("✓ budget: from your user config\n");
 	expect(r.out).not.toContain("$10 per issue");
 });
 
 test("a lock with no path separator is looked up on PATH: no warning when it's there, one naming PATH when it isn't", async () => {
 	const f = await fixture({ commit: true });
-	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "true", lock: "simlock" }));
+	mkdirSync(join(f.repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(f.repo, ".roundhouse/config.json"), JSON.stringify({ check: "true", lock: "simlock" }));
 	const missing = await f.init();
 	expect(missing.code).toBe(0);
-	expect(missing.out).toContain(". .roundhouse.json names lock simlock, which isn't on PATH (a lock with no / is looked up there).\n");
+	expect(missing.out).toContain(". .roundhouse/config.json names lock simlock, which isn't on PATH (a lock with no / is looked up there).\n");
 	f.w.onPath("simlock");
 	const found = await f.init();
 	expect(found.code).toBe(0);
@@ -240,16 +246,17 @@ test("a --worktrees that only repeats the user config's worktrees isn't written,
 	mkdirSync(join(f.w.home, ".config/roundhouse"), { recursive: true });
 	writeFileSync(join(f.w.home, ".config/roundhouse/config.json"), JSON.stringify({ worktrees: "../all-loops", clone: false, checks: { concurrent: 2 } }));
 	expect((await f.init("--check", "make test", "--worktrees", "../all-loops")).code).toBe(0);
-	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse.json"), "utf8"))).toEqual({ check: "make test", budget: { issue: 10, run: 50 }, push: false });
+	expect(JSON.parse(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8"))).toEqual({ check: "make test", budget: { issue: 10, run: 50 }, push: false });
 	expect((await f.init("--worktrees", "../all-loops")).code).toBe(0);
 	const other = (await f.init("--worktrees", "../mine"));
 	expect(other.code).toBe(1);
-	expect(other.out).toContain('--worktrees (.roundhouse.json has "../all-loops")');
+	expect(other.out).toContain('--worktrees (.roundhouse/config.json has "../all-loops")');
 });
 
 test('a publish "merge-request" project: init lists each GitHub setup problem as a step and notes required approvals', async () => {
 	const f = (await fixture({ commit: true }));
-	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "make test", publish: "merge-request", autoMerge: true }));
+	mkdirSync(join(f.repo, ".roundhouse"), { recursive: true });
+	writeFileSync(join(f.repo, ".roundhouse/config.json"), JSON.stringify({ check: "make test", publish: "merge-request", autoMerge: true }));
 	f.w.github({ mergeCommitAllowed: false, rules: [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }] });
 	const r = (await f.init());
 	expect(r.code).toBe(0);
@@ -262,11 +269,11 @@ test('a publish "merge-request" project: init lists each GitHub setup problem as
 test("a rerun with flags that differ from the kept files fails naming each and changes nothing", async () => {
 	const f = (await fixture());
 	expect((await f.init("--check", "make test")).code).toBe(0);
-	const before = readFileSync(join(f.repo, ".roundhouse.json"), "utf8"), log = f.kataLog();
+	const before = readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8"), log = f.kataLog();
 	const r = (await f.init("--check", "other", "--project", "elsewhere", "--worktrees", "../wt"));
 	expect(r.code).toBe(1);
 	for (const flag of ["--check", "--project", "--worktrees"]) expect(r.out).toContain(flag);
-	expect(readFileSync(join(f.repo, ".roundhouse.json"), "utf8")).toBe(before);
+	expect(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8")).toBe(before);
 	expect(f.kataLog()).toBe(log);
 	expect((await f.init("--worktrees", ".worktrees")).code).toBe(0); // the default counts as matching
 });
@@ -441,5 +448,78 @@ test("a .kata.toml naming a project kata lacks is refused before anything is wri
 	const r = await f.init("--check", "true");
 	expect(r.code).toBe(1);
 	expect(r.out).toBe(".kata.toml names the kata project gone, which this machine's kata doesn't have. Create it: kata projects create gone, then Set up again. Nothing changed.\n");
-	expect(existsSync(join(f.repo, ".roundhouse.json"))).toBe(false);
+	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(false);
+});
+
+const idOf = (repo) => JSON.parse(readFileSync(join(repo, ".roundhouse/state.json"), "utf8")).id;
+const recordOf = (f, id) => JSON.parse(readFileSync(join(projectsDir(f.w.env), id, "project.json"), "utf8"));
+
+test("a fresh init writes config.json, .roundhouse/.gitignore (/state.json), the identity and its record; a rerun keeps the id and the settings; the root .gitignore is untouched", async () => {
+	const f = fixture({ commit: true });
+	writeFileSync(join(f.repo, ".gitignore"), "node_modules/\n");
+	const r = await f.init("--check", "true");
+	expect(r.code).toBe(0);
+	expect(readFileSync(join(f.repo, ".roundhouse/.gitignore"), "utf8")).toBe("/state.json\n");
+	const id = idOf(f.repo), config = readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8");
+	expect(JSON.parse(config).check).toBe("true");
+	expect(recordOf(f, id)).toMatchObject({ id, checkout: realpathSync(f.repo) });
+	expect(readFileSync(join(f.repo, ".gitignore"), "utf8")).toBe("node_modules/\n");
+	expect(r.out).toContain("Commit .kata.toml, .gitignore, .roundhouse/config.json and .roundhouse/.gitignore (never .roundhouse/state.json)");
+	const again = await f.init();
+	expect(again.code).toBe(0);
+	expect(idOf(f.repo)).toBe(id);
+	expect(readFileSync(join(f.repo, ".roundhouse/config.json"), "utf8")).toBe(config);
+	expect(readdirSync(projectsDir(f.w.env))).toEqual([id]);
+});
+
+test("init --reconnect restores a lost state.json's state dir; plain init names the id to reconnect", async () => {
+	const f = fixture({ commit: true });
+	await f.init("--check", "true");
+	const id = idOf(f.repo);
+	rmSync(join(f.repo, ".roundhouse/state.json")); // git clean -fdx
+	const lost = await f.init();
+	expect(lost.code).toBe(1);
+	expect(lost.out).toContain(`roundhouse init --reconnect ${id}`);
+	expect(existsSync(join(f.repo, ".roundhouse/state.json"))).toBe(false);
+	const back = await f.init("--reconnect", id);
+	expect(back.code).toBe(0);
+	expect(idOf(f.repo)).toBe(id);
+	expect(readdirSync(projectsDir(f.w.env))).toEqual([id]);
+	expect((await f.init("--reconnect", "not-a-uuid")).code).toBe(1);
+});
+
+test("init on a copy refuses; --new gives the copy its own identity and leaves the original's state alone", async () => {
+	const f = fixture({ commit: true });
+	await f.init("--check", "true");
+	const id = idOf(f.repo), record = readFileSync(join(projectsDir(f.w.env), id, "project.json"), "utf8");
+	const copy = f.w.repo(join(f.w.base, "Copy"), { commit: false }).dir;
+	cpSync(join(f.repo, ".roundhouse"), join(copy, ".roundhouse"), { recursive: true });
+	cpSync(join(f.repo, ".kata.toml"), join(copy, ".kata.toml"));
+	const run = (...a) => f.w.main(initMain, ["init", ...a], { cwd: copy });
+	const refused = await run();
+	expect(refused.code).toBe(1);
+	expect(refused.err).toContain("--new");
+	expect(idOf(copy)).toBe(id);
+	const fresh = await run("--new");
+	expect(fresh.code).toBe(0);
+	expect(idOf(copy)).not.toBe(id);
+	expect(idOf(f.repo)).toBe(id);
+	expect(readFileSync(join(projectsDir(f.w.env), id, "project.json"), "utf8")).toBe(record);
+	expect(recordOf(f, idOf(copy)).checkout).toBe(realpathSync(copy));
+});
+
+test("a repo still in the old layout is refused with the roundhouse upgrade step and nothing written", async () => {
+	const f = fixture({ commit: true });
+	writeFileSync(join(f.repo, ".roundhouse.json"), JSON.stringify({ check: "true" }));
+	const r = await f.init();
+	expect(r.code).toBe(1);
+	expect(r.out).toContain("roundhouse upgrade");
+	expect(existsSync(join(f.repo, ".roundhouse"))).toBe(false);
+	expect(f.kataLog()).toBe("");
+	rmSync(join(f.repo, ".roundhouse.json"));
+	mkdirSync(join(f.r.common, "roundhouse"));
+	const state = await f.init("--check", "true");
+	expect(state.code).toBe(1);
+	expect(state.out).toContain("roundhouse upgrade");
+	expect(existsSync(join(f.repo, ".roundhouse"))).toBe(false);
 });

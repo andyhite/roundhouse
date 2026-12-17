@@ -6,10 +6,10 @@ import { concurrent as test } from "../../support/loop-fixture.js";
 import { repoWorld } from "../../support/repo-world.js";
 
 // Each command runs in-process on a repo world: no process, no real git, no real time.
-function fixture() {
+function fixture({ identified = true } = {}) {
 	const w = repoWorld({ prefix: "status-" });
-	const r = w.repo(join(w.base, "repo"));
-	const state = join(r.common, "roundhouse");
+	const r = identified ? w.identified(join(w.base, "repo")) : w.repo(join(w.base, "repo"));
+	const state = identified ? r.state : join(w.env.XDG_STATE_HOME, "roundhouse/projects/none");
 	const put = (file, data) => { mkdirSync(join(state, file, ".."), { recursive: true }); writeFileSync(join(state, file), JSON.stringify(data)); };
 	return { w, dir: r.dir, state, sha: r.refs.get("main"), put, cli: (...args) => w.main(main, args, { cwd: r.dir }) };
 }
@@ -18,9 +18,23 @@ test("status and history need neither initialization nor Tern and create no stat
 	const f = fixture();
 	const r = (await f.cli("status", "--json"));
 	expect(r.code).toBe(0);
-	expect(JSON.parse(r.out)).toMatchObject({ running: false, pid: null, main: { sha: f.sha, status: "unknown" }, active: [], pending: [], unreadable: [], recent: [] });
+	expect(JSON.parse(r.out)).toMatchObject({ running: false, pid: null, main: { sha: f.sha, status: "unknown" }, active: [], pending: [], unreadable: [], recent: [], stateProblem: null });
 	expect(JSON.parse((await f.cli("history", "--json")).out)).toEqual([]);
-	expect(existsSync(f.state)).toBe(false);
+	expect(readdirSync(f.state)).toEqual(["project.json"]); // the identity's record, nothing the commands added
+});
+
+// A repo roundhouse init never set up has no state dir to read: status says why and the next step, and makes nothing, in
+// the repo or in the user's state home.
+test("status --json in a repo with no identity reports the problem and creates nothing", async () => {
+	const f = fixture({ identified: false });
+	const tree = (d) => (existsSync(d) ? readdirSync(d, { recursive: true }).sort() : null);
+	const before = [tree(f.dir), tree(f.w.env.XDG_STATE_HOME)];
+	const r = await f.cli("status", "--json");
+	expect(r.code).toBe(0);
+	expect(JSON.parse(r.out)).toMatchObject({ running: false, active: [], pending: [], recent: [], stateProblem: { why: expect.stringContaining("no roundhouse identity"), next: expect.stringContaining("roundhouse init") } });
+	expect((await f.cli("status")).out).toContain("No state: ");
+	expect(JSON.parse((await f.cli("history", "--json")).out)).toEqual([]);
+	expect([tree(f.dir), tree(f.w.env.XDG_STATE_HOME)]).toEqual(before);
 });
 
 test("status separates saved active and blocked runs, ignores sidecars and reports main and costs", async () => {
@@ -55,7 +69,7 @@ test("status separates saved active and blocked runs, ignores sidecars and repor
 
 test("status reports the run's and each issue's budget: completed apart from active, unknown never zero, limits gate and drain", async () => {
 	const f = fixture(), run = Date.parse("2026-01-02T00:00:00Z");
-	writeFileSync(join(f.dir, ".roundhouse.json"), JSON.stringify({ check: "true", budget: { issue: 3, run: 10 } }));
+	writeFileSync(join(f.dir, ".roundhouse/config.json"), JSON.stringify({ check: "true", budget: { issue: 3, run: 10 } }));
 	f.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "owner", run });
 	const transcript = join(f.dir, "t.jsonl");
 	writeFileSync(transcript, JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 0.4 } } } }) + "\n");
@@ -98,7 +112,7 @@ test("status --json carries a running session's context and subagents as its omp
 
 test("history returns newest outcomes first and validates its limit", async () => {
 	const f = fixture();
-	mkdirSync(f.state);
+	mkdirSync(f.state, { recursive: true });
 	writeFileSync(join(f.state, "log.jsonl"), [1, 2, 3].map((n) => JSON.stringify({ runId: `r${n}`, id: `g${n}`, exit: n, handoff: { blocker: `reason-${n}` } })).join("\n") + "\n");
 	const r = (await f.cli("history", "--limit", "2", "--json"));
 	expect(r.code).toBe(0);
@@ -109,7 +123,7 @@ test("history returns newest outcomes first and validates its limit", async () =
 
 test("history --sent-back gives the rate over every evaluation and lists only the ones sent back, newest first", async () => {
 	const f = fixture();
-	mkdirSync(f.state);
+	mkdirSync(f.state, { recursive: true });
 	const rec = (runId, id, role, work, extra = {}) => JSON.stringify({ runId, id, role, title: `T ${id}`, end: `2026-01-0${runId.slice(1)}T00:00:00Z`, exit: 0, status: "open", work, ...extra });
 	writeFileSync(join(f.state, "log.jsonl"), [
 		rec("r1", "a", "evaluator", "rejected", { handoff: { message: "old one" } }),
@@ -130,7 +144,7 @@ test("history --sent-back gives the rate over every evaluation and lists only th
 
 test("history --sent-back with one of four sent back, and with no evaluation", async () => {
 	const f = fixture();
-	mkdirSync(f.state);
+	mkdirSync(f.state, { recursive: true });
 	const rec = (n, work) => JSON.stringify({ runId: `r${n}`, id: `g${n}`, role: "evaluator", exit: 0, status: "open", work });
 	writeFileSync(join(f.state, "log.jsonl"), [rec(1, "review"), rec(2, "rejected"), rec(3, null), rec(4, "blocked")].join("\n") + "\n");
 	expect((await f.cli("history", "--sent-back")).out.split("\n")[0]).toBe("1 of 4 evaluations sent back (25%)");
@@ -148,7 +162,7 @@ test("status --watch redraws until interrupted, picks up new state and writes no
 	const sleep = async (ms) => {
 		waits.push(ms);
 		if (waits.length === 1) {
-			expect(existsSync(f.state)).toBe(false);
+			expect(existsSync(join(f.state, "runs"))).toBe(false);
 			f.put("runs/a.json", { runId: "a", id: "g1", role: "generator", state: "running", title: "Appeared", start: 1 });
 		}
 		if (waits.length === 3) throw stop;
@@ -163,7 +177,7 @@ test("status --watch redraws until interrupted, picks up new state and writes no
 	expect(draws[0]).not.toContain("Appeared");
 	expect(draws[1]).toContain("Appeared");
 	expect(draws[2]).toContain("Appeared");
-	expect(readdirSync(f.state, { recursive: true })).toEqual(["runs", "runs/a.json"]);
+	expect(readdirSync(f.state, { recursive: true }).sort()).toEqual(["project.json", "runs", "runs/a.json"]);
 });
 
 test("status --watch refuses --json, and --interval needs --watch and at least 0.5 seconds", async () => {

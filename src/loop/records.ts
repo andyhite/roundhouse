@@ -60,7 +60,7 @@ export interface LogRecord {
 	interrupted?: boolean;
 }
 
-// One file per session run, <runId>.json under .git/roundhouse/runs/. Its fields are set as the run advances, so all
+// One file per session run, <runId>.json under the state dir's runs/. Its fields are set as the run advances, so all
 // after state are optional.
 export interface RunRecord {
 	runId: string;

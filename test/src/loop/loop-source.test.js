@@ -59,10 +59,10 @@ describe("source sync", () => {
 
 	test("a hand-run roundhouse sync holding the lock makes the loop skip its pass", async () => {
 		const fx = await world();
-		fx.locks = new Map([[join(fx.repo, ".git/roundhouse/sync.lock"), "a hand-run sync"]]);
+		fx.locks = new Map([[join(fx.state, "sync.lock"), "a hand-run sync"]]);
 		const loop = startLoop(fx);
 		await fx.assertQuiet(6, "a sync pass beside the hand-run one", () => fx.calls.length === 0);
-		fx.locks.delete(join(fx.repo, ".git/roundhouse/sync.lock"));
+		fx.locks.delete(join(fx.state, "sync.lock"));
 		await waitFor(fx, "the pass once the lock is free", () => fx.calls.length === 1);
 		await stopped(fx, loop);
 	}, 60_000);

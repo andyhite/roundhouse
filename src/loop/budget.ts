@@ -7,7 +7,7 @@ import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import type { LogRecord, RunRecord } from "./records.ts";
 import { isEnoent } from "./types.ts";
 
-// budget in .roundhouse.json: USD per run and per issue, null (or absent) for none.
+// budget in .roundhouse/config.json: USD per run and per issue, null (or absent) for none.
 export interface BudgetLimits { run?: number | null; issue?: number | null }
 // Spend a set of sessions added up: usd is null while every cost is unknown.
 export interface Tally { usd: number | null; unknown: number; sessions: number }

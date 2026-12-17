@@ -1,6 +1,6 @@
 // An issue's publication as the Project block's inspector shows it, and the checks an edit of it passes before anything is
 // written (roundhouse issue <id> publication, src/issues/issue.ts). Both read the plan exactly as the loop would make it
-// (resolvePlan in src/publish/plan.ts) from the project's defaults (.roundhouse.json integration, publish, autoMerge,
+// (resolvePlan in src/publish/plan.ts) from the project's defaults (.roundhouse/config.json integration, publish, autoMerge,
 // push), the issues as `kata list --status all` lists them, and the plans the loop already kept (kept(id): readPlan's).
 //
 // publicationOf(defaults, issues, kept, id): { rev, integration, publish, autoMerge, role, branch, frozen, source, path,

@@ -12,10 +12,11 @@
 //                  open issue, a question that needs you, an implementation whose session runs the check (Verifying:
 //                  only the loop knows), publishing no session holds, a source mirror (nothing says), an acceptance
 //                  criterion and closed ones by each reason (Done, Won't fix, Duplicate, Superseded, none given)
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../../../src/issues/issue.ts";
+import { identify } from "../../../support/identity.js";
 import { issueTree } from "../../../../src/tower/issues.ts";
 import { towerView } from "../../../../src/tower/tower-view.ts";
 import { kite2, NOW } from "./project.fixtures.js";
@@ -89,14 +90,15 @@ const LOG = [
 ];
 
 async function read(project, id, logged) {
-	const common = mkdtempSync(join(tmpdir(), "rh-inspector-"));
-	mkdirSync(join(common, "roundhouse"), { recursive: true });
-	writeFileSync(join(common, "roundhouse", "log.jsonl"), logged.map((r) => JSON.stringify(r)).join("\n"));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "rh-inspector-"))), common = join(root, ".git"), env = { HOME: root, XDG_STATE_HOME: join(root, "state") };
+	mkdirSync(common);
+	const state = identify(root, env); // the project's state dir, as roundhouse init leaves it
+	writeFileSync(join(state, "log.jsonl"), logged.map((r) => JSON.stringify(r)).join("\n"));
 	const shown = SHOWN[project];
 	const run = (cmd) => {
-		// main's config sits at the checkout's top (here the common dir itself); kata lists none of these issues, so no
+		// main's config sits at the checkout's top; kata lists none of these issues, so no
 		// publication is drawn: publication.fixtures.js covers it
-		if (cmd.includes("--show-toplevel")) { writeFileSync(join(common, ".roundhouse.json"), '{"check":"true"}'); return { code: 0, out: `${common}\n${common}`, err: "" }; }
+		if (cmd.includes("--show-toplevel")) { writeFileSync(join(root, ".roundhouse/config.json"), '{"check":"true"}'); return { code: 0, out: `${common}\n${root}`, err: "" }; }
 		if (cmd[0] === "git") return { code: 0, out: common, err: "" };
 		if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues: [] }), err: "" };
 		if (cmd[1] === "docbank") return { code: 0, out: JSON.stringify({ attachments: id === "n601" ? { "01F": { name: "restore.png", size: 48_213 } } : {} }), err: "" };
@@ -104,7 +106,7 @@ async function read(project, id, logged) {
 		return s ? { code: 0, out: JSON.stringify(s), err: "" } : { code: 4, out: "", err: "not found" };
 	};
 	const out = [];
-	const code = await main({ argv: ["issue", id, "--json"], env: { HOME: common }, run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => out.push(s) });
+	const code = await main({ argv: ["issue", id, "--json"], env, run: async (cmd) => run(cmd), stdout: (s) => out.push(s), stderr: (s) => out.push(s) });
 	if (code !== 0) throw new Error(`issue ${id}: ${out.join("\n")}`);
 	return out.join("");
 }

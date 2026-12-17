@@ -394,9 +394,11 @@ function stat(counts) {
 const sameTree = (x, y) => x.size === y.size && [...x].every(([p, t]) => y.get(p) === t);
 
 // ── the working tree ───────────────────────────────────────────────────────────────────────
-// Ignore patterns as these tests write them: a path, a folder (trailing /, or any prefix), * within a name.
+// Ignore patterns as these tests write them: a path, a folder (trailing /, or any prefix), * within a name. .roundhouse/.gitignore's
+// lines are anchored in .roundhouse/, as git reads a nested .gitignore (what roundhouse init writes there: /state.json).
 function ignored(dir, common) {
-	const lines = [join(dir, ".gitignore"), join(common, "info/exclude")].flatMap((f) => { try { return readFileSync(f, "utf8").split("\n"); } catch { return []; } });
+	const read = (f) => { try { return readFileSync(f, "utf8").split("\n"); } catch { return []; } };
+	const lines = [...read(join(dir, ".gitignore")), ...read(join(common, "info/exclude")), ...read(join(dir, ".roundhouse/.gitignore")).map((l) => l.trim() && !l.startsWith("#") ? `.roundhouse/${l.trim().replace(/^\//, "")}` : l)];
 	const pats = lines.map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => l.replace(/^\//, "").replace(/\/$/, ""));
 	const res = pats.map((p) => new RegExp(`^${(p.includes("/") ? "" : "(?:.*/)?")}${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]")}(?:/.*)?$`));
 	return (path) => res.some((re) => re.test(path));

@@ -14,9 +14,9 @@ afterAll(() => cleanup());
 // work: the issue's work.status (none: ready, as an admitted issue with no status reads); metadata replaces the default whole.
 const issue = (short_id, { work, ...more } = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, priority: 2, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", ...(work && { "work.status": work }) }, ...more });
 const seed = (fx, list) => writeFileSync(fx.f("kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
-// Every file under .git/roundhouse with its bytes (null when the folder doesn't exist).
+// Every file under the state dir with its bytes (null when the folder doesn't exist).
 const stateOf = (fx) => {
-	const d = join(fx.repo, ".git/roundhouse");
+	const d = fx.state;
 	return existsSync(d) ? readdirSync(d, { recursive: true }).sort().map((f) => [f, existsSync(join(d, f)) && !statSync(join(d, f)).isDirectory() ? readFileSync(join(d, f), "utf8") : "dir"]) : null;
 };
 const dryRun = (fx, args) => cli(fx, ["--dry-run", ...args], 30_000);
@@ -55,13 +55,13 @@ test("lists what would launch and why each other open issue is skipped, creating
 		"i0  waiting for intake",
 	]) expect(r.out).toContain(`  ${line}\n`);
 	readOnly(fx);
-	expect(stateOf(fx)).toBeNull(); // .git/roundhouse isn't created
+	expect(stateOf(fx).map(([f]) => f)).toEqual(["project.json"]); // nothing is added to the state dir
 }, 60_000);
 
 test("counts saved sessions' slots and shows the main-check gate and retry limits, changing nothing", async () => {
 	const fx = await fixture();
 	seed(fx, [issue("g1", { priority: 1 }), issue("n1", { priority: 1 }), issue("fix1"), issue("o1", { owner: "generator", work: "building" })]);
-	const dir = join(fx.repo, ".git/roundhouse");
+	const dir = fx.state;
 	mkdirSync(join(dir, "runs"), { recursive: true });
 	writeFileSync(join(dir, "runs/x.json"), JSON.stringify({ runId: "x", id: "o1", role: "generator", state: "running" }));
 	writeFileSync(join(dir, "counters.json"), JSON.stringify({ infra: 0, noProgress: { "generator n1": 3 }, rounds: {}, counted: [], escalated: {} }));
@@ -99,10 +99,10 @@ test("--json gives the same as one object, and an error as { error }", async () 
 	r = await dryRun(fx, ["--slots", "3", "--json"]);
 	expect(JSON.parse(r.out).launch.map((l) => l.id)).toEqual(["g1", "r1", "g2"]);
 	readOnly(fx);
-	writeFileSync(join(fx.repo, ".roundhouse.json"), "{ not json");
+	writeFileSync(join(fx.repo, ".roundhouse/config.json"), "{ not json");
 	r = await dryRun(fx, ["--json"]);
 	expect(r.code).toBe(1);
-	expect(JSON.parse(r.out).error).toContain(".roundhouse.json isn't valid JSON");
+	expect(JSON.parse(r.out).error).toContain(".roundhouse/config.json isn't valid JSON");
 }, 60_000);
 
 // g0xz: what the loop's settlePublished would close (or ask you about) instead of launching an evaluator.
@@ -110,8 +110,8 @@ test("an issue for review whose branch main has, published, is skipped as the lo
 	const fx = await fixture();
 	const sha = await gitIn(fx, "rev-parse", "main");
 	await gitIn(fx, "branch", "roundhouse/r1", sha); // all of it in main, as after a publish
-	mkdirSync(join(fx.repo, ".git/roundhouse/published"), { recursive: true });
-	writeFileSync(join(fx.repo, `.git/roundhouse/published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/r1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
+	mkdirSync(join(fx.state, "published"), { recursive: true });
+	writeFileSync(join(fx.state, `published/${sha}.json`), JSON.stringify({ sha, branch: "roundhouse/r1", at: "2026-01-02T00:00:00Z", remote: "origin", push: "disabled" }));
 	seed(fx, [issue("r1", { work: "review", metadata: { "intake.done": "done", "work.status": "review", "work.branch": "roundhouse/r1" } }), issue("r2", { work: "review" })]);
 	const before = stateOf(fx);
 	const r = await dryRun(fx, ["--slots", "2", "--json"]);
@@ -217,9 +217,9 @@ test("run records the loop would refuse to start on make it exit 1, naming them 
 	expect(r.err).toContain(`Unreadable run records (the loop would refuse to start):\n  ${join(runsDir(fx), "bad.json")}`);
 
 	const out = [];
-	const code = await main({ argv: ["--dry-run", "--json"], cwd: fx.repo, env: { ...fx.env, HOME: fx.repo }, run: fx.loopRun, stdout: (t) => out.push(t), stderr: () => {} });
+	const code = await main({ argv: ["--dry-run", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, stdout: (t) => out.push(t), stderr: () => {} });
 	expect(code).toBe(1);
-	expect(JSON.parse(out[0]).error).toContain("\n  ~/.git/roundhouse/runs/bad.json");
+	expect(JSON.parse(out[0]).error).toContain(`\n  ${join(runsDir(fx), "bad.json").replace(fx.env.HOME, "~")}`);
 	expect(stateOf(fx)).toEqual(before);
 	readOnly(fx);
 });

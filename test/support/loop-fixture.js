@@ -14,6 +14,7 @@ import { withKata } from "./fake-loop-kata.js";
 import { backstop, patient, slack } from "./patience.js";
 export { backstop, patient, slack };
 import { gitIn, noFsmonitor } from "./git.js";
+import { identify, ignoreFile } from "./identity.js";
 import { runCommand, zombieWatch } from "../../src/runtime/command.ts";
 
 const bun = process.execPath;
@@ -352,7 +353,9 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["caffeinate", "loginctl"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
 	put(join(bin, "ioreg"), `#!/bin/sh\necho '  "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})'\n`); // unlocked, as macOS reads it
-	writeFileSync(join(repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", ...config }));
+	mkdirSync(join(repo, ".roundhouse"));
+	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", ...config }));
+	ignoreFile(repo);
 	// g1 has passed intake (intake.done, work.status ready): the tests that predate intake admit it at once, as before; intake's own tests clear it.
 	const issue = { short_id: "g1", title: "Issue one", status: "open", labels: [], owner: null, priority: 1, created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "done", "work.status": "ready" } };
 	writeFileSync(join(fake, "kata.json"), JSON.stringify({ issues: { g1: issue } }));
@@ -383,19 +386,20 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 			if (!(await gitIn(at, "rev-parse", "HEAD"))) throw new Error("fixture: initial commit left the repo without a HEAD (git rev-parse HEAD printed nothing)");
 		}
 	} catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
+	const state = identify(repo, env); // the repo's private state dir, as roundhouse init leaves it: what .git/roundhouse was
 
 	const fx = {
-		dir, repo, env, tool, procs: [], loops: [],
+		dir, repo, env, tool, state, procs: [], loops: [],
 		f: (name) => join(fake, name),
 		lines: (name) => (existsSync(join(fake, name)) ? readFileSync(join(fake, name), "utf8").split("\n").filter(Boolean) : []),
 		issue: () => JSON.parse(readFileSync(join(fake, "kata.json"), "utf8")).issues.g1,
 		count: (name, re) => fx.lines(name).filter((l) => re.test(l)).length,
-		records: () => { const d = join(repo, ".git/roundhouse/runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json") && !n.endsWith(".state.json")) : []; },
-		lockDir: join(repo, ".git/roundhouse/loop.lock"),
-		loopPid: () => { try { return JSON.parse(readFileSync(join(repo, ".git/roundhouse/loop.lock/owner.json"), "utf8")).pid; } catch { return null; } },
+		records: () => { const d = join(state, "runs"); return existsSync(d) ? readdirSync(d).filter((n) => n.endsWith(".json") && !n.endsWith(".omp.json") && !n.endsWith(".state.json")) : []; },
+		lockDir: join(state, "loop.lock"),
+		loopPid: () => { try { return JSON.parse(readFileSync(join(state, "loop.lock/owner.json"), "utf8")).pid; } catch { return null; } },
 		// bin/roundhouse is a wrapper: a hard kill has to reach the loop it runs, which holds the lock.
 		kill9(loop) { try { process.kill(fx.loopPid(), "SIGKILL"); } catch {} loop.p.kill("SIGKILL"); },
-		jsonl: () => { const f = join(repo, ".git/roundhouse/log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
+		jsonl: () => { const f = join(state, "log.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; },
 		// What shows something didn't happen, without a fixed sleep: n of the loop's rounds of `name` (src/loop/loop.ts
 		// round(): admit, status, pause, window, main) that started after `from` (a fx.mark()) have finished.
 		mark: () => fx.lines("rounds.log").length,
@@ -420,14 +424,14 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		// A loop as the plugin runs it, its tabs in session "pane". Its `out` is what it printed and then what it
 		// fed to feed.jsonl from its start on, one entry's text per line; stop() drains it, as --stop does.
 		loop(args = ["--slots", "1"]) {
-			const file = join(repo, ".git/roundhouse/feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
+			const file = join(state, "feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
 			const run = fx.spawn(["run", "--session", "pane", ...args]);
 			let printed = run.out;
 			const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");
 			Object.defineProperty(run, "out", { get: () => printed + fed(), set: (v) => { printed = v; } });
 			// Windows' SIGTERM ends a process without its handlers: there a drain is the file --stop leaves (signalLoop).
 			run.stop = () => (windows
-				? signalLoop(join(repo, ".git/roundhouse"), JSON.parse(readFileSync(join(fx.lockDir, "owner.json"), "utf8")), "SIGTERM")
+				? signalLoop(state, JSON.parse(readFileSync(join(fx.lockDir, "owner.json"), "utf8")), "SIGTERM")
 				: run.p.kill("SIGTERM"));
 			return run;
 		},
@@ -507,10 +511,10 @@ export async function exited(fx, loop, what, ms = 25_000) {
 
 // ── what the loop tests read and set (test/integration/cli.test.js, test/src/loop/loop-*.test.js) ──────────────────
 export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };
-export const runsDir = (fx) => join(fx.repo, ".git/roundhouse/runs");
+export const runsDir = (fx) => join(fx.state, "runs");
 export const setKata = (fx, change) => withKata(fx.f(""), change);
 export const readRecord = (fx, name) => JSON.parse(readFileSync(join(runsDir(fx), name), "utf8"));
-export const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/checks.json"), "utf8")); } catch { return null; } };
+export const checksFile = (fx) => { try { return JSON.parse(readFileSync(join(fx.state, "checks.json"), "utf8")); } catch { return null; } };
 // a generator's claim held under token, the issue in status (building; null: none, as read before a claim's status moved)
 export const owned = (token, status = "building") => ({ owner: "generator", labels: [], metadata: { "work.run": token, ...(status ? { "work.status": status } : {}) } });
 export const claimRecord = (fx, over) => ({ runId: "t1", id: "g1", title: "Issue one", role: "generator", token: "t1", session: "g1-t1", state: "claiming", start: Date.now(), wt: join(fx.repo, ".worktrees/g1"), tab: null, done: {}, notes: [], launch: {}, ...over });

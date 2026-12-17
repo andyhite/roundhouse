@@ -1,7 +1,8 @@
 // What `roundhouse tower` reads for towerView (src/tower/tower-view.ts): every file, process and environment fact the model
 // needs, gathered here so the model reads none. Dirs are grouped by repo (git common dir); each repo with roundhouse state
-// runs `status --json` on its own deadline, so a slow or broken repo costs only its own section. A listed project always
-// gets a section, stopped or not set up (no .roundhouse.json) included, and so does a listed folder that isn't a repo any
+// (a usable project state dir: src/runtime/project-state.ts, read only and made by nothing here) runs `status --json` on its
+// own deadline, so a slow or broken repo costs only its own section. A listed project always
+// gets a section, stopped or not set up (no .roundhouse/config.json) included, and so does a listed folder that isn't a repo any
 // more (its error says so). The project list is what finds loops: an unlisted repo shows only while it is the repo of a
 // --keep DIR (a loop the block stopped, shown as stopped). Each repo's `waiting` list (what's waiting on you) comes with
 // it, and so does the tail of its loop's feed.jsonl (readFeed), a set-up project's issues (issueTree: the queue's kata
@@ -18,8 +19,9 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { TOOL, toolHash } from "../runtime/tool-root.ts";
-import { BOARD, isObject, loadConfig } from "../config/load.ts";
+import { BOARD, CONFIG, isObject, loadConfig } from "../config/load.ts";
 import { atomicWrite } from "../runtime/files.ts";
+import { projectState } from "../runtime/project-state.ts";
 import { pathWithin } from "../runtime/platform.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { readFeed } from "../status/feed.ts";
@@ -34,9 +36,10 @@ import { issueTree, missingParents } from "./issues.ts";
 import type { IssueRow } from "./issues.ts";
 
 // What a tower run keeps of a repo whose status read was clean ($TERN_PLUGIN_DATA/tower.json): its folder, name and git common dir,
-// the dirs (cwds) it was read from, that status and the dirs its status line covers; at is the time the read started.
+// the dirs (cwds) it was read from, that status and the dirs its status line covers; at is the time the read started. state is the
+// project state dir it was read from, so an outage (which runs nothing) still finds the feed; an entry kept without it draws no feed.
 export interface SnapshotEntry {
-	at: number; common: string; dir: string; name: string; listed?: boolean; setup?: Setup | null; cwds: string[]; status: unknown; dirs?: string[]; waiting?: unknown; waitingError?: string | null;
+	at: number; common: string; dir: string; name: string; state?: string; listed?: boolean; setup?: Setup | null; cwds: string[]; status: unknown; dirs?: string[]; waiting?: unknown; waitingError?: string | null;
 }
 // The effects a read of the repos goes through (tower.ts passes the real ones): every command through run, `alive` for the loops' pids.
 export interface CollectDeps { env?: NodeJS.ProcessEnv; run: RunCommand; alive: (pid: unknown) => boolean; now?: () => number; platform?: NodeJS.Platform }
@@ -148,7 +151,7 @@ const mainOf = (p: string, c: string | null) => (c && basename(c) === ".git" ? d
 // A kept entry as a repo whose read failed: its last clean status, stale, with the error.
 const fromSnapshot = (e: SnapshotEntry, error: string, wanted: Set<string>): Repo => ({
 	dir: e.dir, name: e.name, listed: e.listed, setup: e.setup, wanted: e.listed && e.cwds.some((c) => wanted.has(c)),
-	feed: readFeed(join(e.common, "roundhouse/feed.jsonl"), 200), status: null, last: { at: e.at, status: e.status }, dirs: e.dirs,
+	feed: e.state ? readFeed(join(e.state, "feed.jsonl"), 200) : [], status: null, last: { at: e.at, status: e.status }, dirs: e.dirs,
 	error, waiting: e.waiting, waitingError: e.waitingError,
 });
 
@@ -211,7 +214,7 @@ export async function readRepos({ env = process.env, run, alive, now = Date.now,
 		const known = repos.get(r.out);
 		if (listed.has(cwd)) repos.set(r.out, { cwds: [cwd, ...(known?.cwds ?? [])], listed: true });
 		else if (known) known.cwds.push(cwd);
-		else if (keep.has(cwd) && existsSync(join(r.out, "roundhouse"))) repos.set(r.out, { cwds: [cwd], listed: false });
+		else if (keep.has(cwd)) repos.set(r.out, { cwds: [cwd], listed: false }); // dropped below unless it has a usable state dir
 	}));
 	// git names paths resolved, but a pane reports the path it was given (an agent: /var for /private/var)
 	const unresolved = (p: string) => { try { return p.startsWith("/private/") && realpathSync(p.slice(8)) === p ? [p.slice(8)] : []; } catch { return []; } };
@@ -220,10 +223,15 @@ export async function readRepos({ env = process.env, run, alive, now = Date.now,
 		try { if (!r.code) return { waiting: JSON.parse(r.out), waitingError: null }; } catch {}
 		return { waiting: null, waitingError: r.err || `roundhouse waiting exited ${r.code}` };
 	};
-	const shown = await Promise.all([...repos].map(async ([common, { cwds, listed }]) => {
+	const entries = [...repos];
+	const shown = await Promise.all(entries.map(async ([common, { cwds, listed }]): Promise<{ row: Repo; state: string | null } | null> => {
 		const cwd = cwds[0];
 		// a bare or separate-git-dir repo's common dir isn't `<checkout>/.git`: its main worktree is the first one git lists
 		const dir = norm(basename(common) === ".git" ? dirname(common) : ((await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) })).out.match(/^worktree (.+)$/m)?.[1] ?? dirname(common))), name = paths.basename(dir);
+		// No `run`: the tower's refresh skips the committed-identity check (one git call per repo). Nothing is made or repaired here.
+		const ps = await projectState({ common, root: dir }, { env, platform });
+		if (!listed && !ps.ok) return null; // a stopped loop's repo is shown only while it has state to show
+		const state = ps.ok ? ps.dir : null;
 		// Set up's suggestions: the check (scripts/check when there is one) and the kata project, .kata.toml's when it binds
 		// one (bound: Set up keeps it), else the name roundhouse init would give it.
 		const kataName = (): string | null => {
@@ -233,12 +241,13 @@ export async function readRepos({ env = process.env, run, alive, now = Date.now,
 				return typeof named === "string" ? named : null;
 			} catch { return null; }
 		};
-		const bound = !listed || existsSync(join(dir, ".roundhouse.json")) ? undefined : kataName();
+		const legacy = !ps.ok && ps.kind === "legacy";
+		const bound = !listed || legacy || existsSync(join(dir, CONFIG)) ? undefined : kataName();
 		const setup: Setup | null = bound === undefined ? null
 			: { check: existsSync(join(dir, "scripts/check")) ? "scripts/check" : "", project: bound ?? name.toLowerCase(), bound: bound !== null };
 		// The feed is read after the status, never before: a notice in the feed that a status change goes with (a caller writing the
 		// feed, then the board) then shows no later than the status does, and not an answer apart from it.
-		const feedOf = () => readFeed(join(common, "roundhouse/feed.jsonl"), 200);
+		const feedOf = () => (state ? readFeed(join(state, "feed.jsonl"), 200) : []);
 		// The project's board config; one that can't be read (status says why) draws the default board.
 		const board = (() => { try { return loadConfig(dir, env).board; } catch { return BOARD; } })();
 		const base: Repo = { dir, name, listed, setup, board, wanted: listed && cwds.some((c) => wanted.has(c)) };
@@ -277,7 +286,7 @@ export async function readRepos({ env = process.env, run, alive, now = Date.now,
 				return { issues: issueTree(openIssues, closed, queue, t, board.doneDays, context()), issuesError: null };
 			} catch (e) { return { issues: null, issuesError: e instanceof Error ? e.message : String(e) }; }
 		})();
-		if (!existsSync(join(common, "roundhouse"))) return { ...base, ...(await issuesRead), feed: feedOf(), status: null, error: null, waiting: [] }; // listed, never run
+		if (!ps.ok) return { row: { ...base, ...(await issuesRead), feed: [], status: null, error: setup || ps.kind === "absent" ? null : `${ps.why}. ${ps.next}`, waiting: [] }, state }; // listed, no usable state
 		// The reads are independent; don't add the waiting-list or issues latency to every status refresh.
 		const [r, w, iss] = await Promise.all([
 			script(status, ["status", "--json"], cwd, deadline(3_000)),
@@ -295,21 +304,22 @@ export async function readRepos({ env = process.env, run, alive, now = Date.now,
 		const shape = s && !o.error ? statusShapeError(s) : null;
 		if (!s || o.error || shape || partial) {
 			const error = unreadable.length ? unreadable.map((f) => `Unreadable state: ${f}`).join("\n") : (typeof o.error === "string" && o.error) || shape || r.err || `roundhouse status --json exited ${r.code}`;
-			if (old) { next[dir] = old; return { ...fromSnapshot(old, error, wanted), ...base, feed: feedOf(), ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }; }
-			if (!partial) return { ...base, feed: feedOf(), status: null, error, ...w };
+			if (old) { next[dir] = old; return { row: { ...fromSnapshot(old, error, wanted), ...base, feed: feedOf(), ...w, status: null, last: { at: old.at, status: old.status }, dirs: old.dirs, error }, state }; }
+			if (!partial) return { row: { ...base, feed: feedOf(), status: null, error, ...w }, state };
 		}
 		// a repo's dirs (its checkout and every worktree, in the spellings panes report): a running loop's status line shows in
 		// them, and the palette's Open this pane's project finds the project from them, running or not
 		const wt = await run(["git", "worktree", "list", "--porcelain"], { cwd, env, timeout: deadline(2_000) });
 		const resolved = [dir, ...wt.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))];
 		const dirs = [...new Set([...resolved, ...resolved.flatMap(unresolved), ...cwds])];
-		if (!partial) next[dir] = { at: started, common, dir, name, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
+		if (!partial) next[dir] = { at: started, common, dir, name, state: state ?? undefined, listed, setup, cwds, status: s, dirs, waiting: w.waiting, waitingError: w.waitingError };
 		const update = Boolean(o.running && o.hash && installed && o.hash !== installed);
-		return { ...base, feed: feedOf(), dirs, status: s, update, error: partial && !unreadable.length ? (typeof o.error === "string" ? o.error : r.err || `roundhouse status --json exited ${r.code}`) : null, ...w };
+		return { row: { ...base, feed: feedOf(), dirs, status: s, update, error: partial && !unreadable.length ? (typeof o.error === "string" ? o.error : r.err || `roundhouse status --json exited ${r.code}`) : null, ...w }, state };
 	}));
 	save(next);
 	// a repo's place among the listed: its first listed dir's
-	[...repos.values()].forEach(({ cwds }, i) => rank.set(shown[i], Math.min(Infinity, ...cwds.map((c) => order.indexOf(c)).filter((i) => i >= 0))));
-	const files = new Map([...shown, ...lost].map((row): [Repo, Repo] => [row, filesOf(row, env)]));
-	return { rows: [...files.values()], rank: new Map([...rank].flatMap(([row, n]): [Repo, number][] => { const f = files.get(row); return f ? [[f, n]] : []; })), watch: [...repos.keys()] };
+	const read = entries.flatMap(([, { cwds }], i) => (shown[i] ? [{ ...shown[i], cwds }] : []));
+	for (const { row, cwds } of read) rank.set(row, Math.min(Infinity, ...cwds.map((c) => order.indexOf(c)).filter((i) => i >= 0)));
+	const files = new Map([...read.map((x) => x.row), ...lost].map((row): [Repo, Repo] => [row, filesOf(row, env)]));
+	return { rows: [...files.values()], rank: new Map([...rank].flatMap(([row, n]): [Repo, number][] => { const f = files.get(row); return f ? [[f, n]] : []; })), watch: read.flatMap((x) => (x.state ? [x.state] : [])) };
 }

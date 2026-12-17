@@ -2,7 +2,7 @@
 // roundhouse verify --fresh (src/publish/verify.ts), or with publish "merge-request" reads the CI status of the remote's main; a failing main
 // files one repair issue (and admission narrows to it, checks.gate) until a later SHA passes. Local main follows the
 // remote's for publish "merge-request" (syncMain). makeMainCheck(deps) is called once by the loop, which passes the state and
-// effects it uses: config, env, platform (process.platform's names), root, common, tool, statusDir, mainCheck, records, checks (checks.json), the commands
+// effects it uses: config, env, platform (process.platform's names), root, tool, statusDir, mainCheck, records, checks (checks.json), the commands
 // (run, must, as, kataDo, showIssue), the feed (say, alert, clock, clip and its colours), its timers (after, ms, round),
 // tick and finishIfDone, and its state as getters: draining(), with pristine and drift (src/loop/worktrees.ts). It returns
 // checkMain, syncMain, fetchMain and fastForward (src/publish/pulls.ts lands a merged pull request with
@@ -38,7 +38,6 @@ export interface MainCheckDeps {
 	env: NodeJS.ProcessEnv;
 	platform: NodeJS.Platform;
 	root: string;
-	common: string;
 	tool: string;
 	statusDir: string;
 	mainCheck: string;
@@ -67,7 +66,7 @@ export interface MainCheckDeps {
 	drift: ReturnType<typeof makeWorktrees>["drift"];
 }
 
-export function makeMainCheck({ config, env, platform, root, common, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, pristine, drift: driftOf }: MainCheckDeps) {
+export function makeMainCheck({ config, env, platform, root, tool, statusDir, mainCheck, records, checks, run, must, as, kataDo, showIssue, say, alert, clock, clip, dim, green, yellow, red, after, ms, round, tick, finishIfDone, draining, pristine, drift: driftOf }: MainCheckDeps) {
 	let checking = false, checkingSha: string | null = null, stopCheck: AbortController | null = null, movedTo: string | null = null; // stopCheck: aborts the running main check; movedTo: main's tip that superseded it
 	// ── main stays green ────────────────────────────────────────────────────────────────────────
 	// Checked by SHA, saved in checks.json. Failing: a harness issue, and admission narrows to it.
@@ -109,7 +108,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 		alert(`main fails the check at ${b.sha.slice(0, 8)}: ${id} is the only work admitted.`);
 		return undefined;
 	}
-	// A failing main check's whole output goes to .git/roundhouse/main-fail-<sha>.log; the repair issue gets that
+	// A failing main check's whole output goes to the state dir's main-fail-<sha>.log; the repair issue gets that
 	// path and a short tail. Check output is untrusted text (it can print env values, or text written to steer an
 	// agent), and kata is shared with everyone the daemon serves: a tail is enough to start from.
 	function mainFailDetail(sha: string, output: string) {
@@ -140,7 +139,7 @@ export function makeMainCheck({ config, env, platform, root, common, tool, statu
 	const commandOf = (pid: number) => readCommand(pid, run, platform);
 	async function earlierChecks() {
 		const real = (dir: string) => { try { return realpathSync(dir); } catch { return dir; } };
-		const v = verifyState(verifyDir(common, config.checks, env), config.checks), here = real(mainCheck), live: number[] = [];
+		const v = verifyState(verifyDir(statusDir, config.checks, env), config.checks), here = real(mainCheck), live: number[] = [];
 		for (const r of [...v.holders, ...v.waiting]) {
 			if (r.for !== MAIN_CHECK || !r.cwd || real(r.cwd) !== here) continue;
 			if (pidAlive(r.pid)) {

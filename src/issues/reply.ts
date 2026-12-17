@@ -43,6 +43,7 @@ import type { KataIssue } from "./status.ts";
 import { loggedSpend, setBudget } from "../loop/budget.ts";
 import { requestClear } from "../loop/counters.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
+import { readStateDir, requireState } from "../runtime/project-state.ts";
 import { proposalsDir } from "../publish/guarded.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import { ACCEPT_KEY, acceptProblems, epicState } from "../publish/epic.ts";
@@ -98,16 +99,16 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		if (command === "reply" && message === null && budget === null && !accept.length && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower/tower.ts), and one after another
 		// they took longer under load, one process per waiting issue (roundhouse#7as2)
-		const [me, list, common] = await Promise.all([
+		const [me, list, stateDir] = await Promise.all([
 			kata("whoami"),
 			command === "waiting" ? kata("list", "--status", "open", "--limit", "0") : null,
-			command === "waiting" ? run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env }).then((r) => (r.code ? null : r.out)) : null,
+			command === "waiting" ? readStateDir(run, cwd, { env }) : null, // read only: no state, no proposals
 		]);
 		const human = isObject(me) && typeof me.actor === "string" ? me.actor : "";
 		if (command === "waiting") {
 			const issues = issuesOf(list).filter(waitsOnYou).filter(hasId);
 			const proposals = new Map<string, Record<string, unknown> & { files: string[] }>();
-			const pdir = common ? proposalsDir(common) : null;
+			const pdir = stateDir ? proposalsDir(stateDir) : null;
 			let names: string[] = [];
 			try { names = pdir ? readdirSync(pdir) : []; } catch {} // none proposed yet
 			if (pdir) for (const n of names.filter((n) => n.endsWith(".json"))) {
@@ -148,9 +149,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const source = shown.labels.some((l) => l.label === "source");
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);
 			// Where the loop's state is, before anything is posted: outside the repo nothing is sent.
-			const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
-				.catch((e: unknown) => fail(`${messageOf(e)}\nNothing posted: run roundhouse reply inside the project's repository.`));
-			const dir = join(common, "roundhouse");
+			const dir = (await requireState(run, cwd, { env }).catch((e: unknown) => fail(`${messageOf(e)}\nNothing posted.`))).dir;
 			// The problems accepted: each a current one of this epic's publication hold, read now, or the whole reply is refused.
 			let accepting: EpicProblem[] = [], at = "";
 			if (accept.length) {

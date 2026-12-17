@@ -14,6 +14,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { join } from "node:path";
 import { pidAlive } from "../../src/runtime/process.ts";
 import { checksFile, cleanup, cli, concurrent as test, exited, exitOf, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "../support/loop-fixture.js";
+import { identify, ignoreFile, stateDirOf } from "../support/identity.js";
 import { gitIn } from "../support/git.js";
 import { runCommand } from "../../src/runtime/command.ts";
 
@@ -203,8 +204,9 @@ describe("files shared between processes", () => {
 		const dataDir = join(fx.dir, "plugin-data"), snapshotFile = join(dataDir, "tower.json");
 		const beta = join(fx.dir, "beta");
 		mkdirSync(beta);
-		for (const args of [["init", "-q", "-b", "main"], ["commit", "--allow-empty", "-qm", "init"]]) expect((await runCommand(["git", ...args], { cwd: beta, env: fx.env })).code).toBe(0);
-		for (const r of [fx.repo, beta]) mkdirSync(join(r, ".git/roundhouse"), { recursive: true }); // state present: a read, not "never run"
+		ignoreFile(beta);
+		for (const args of [["init", "-q", "-b", "main"], ["add", ".roundhouse/.gitignore"], ["commit", "--allow-empty", "-qm", "init"]]) expect((await runCommand(["git", ...args], { cwd: beta, env: fx.env })).code).toBe(0);
+		identify(beta, fx.env); // state present: a read, not "never run"
 		const tower = async (...args) => {
 			const p = await runCommand([bun, join(fx.tool, "bin/roundhouse"), "tower", ...args], { cwd: fx.repo, env: { ...fx.env, TERN_PLUGIN_DATA: dataDir } });
 			expect(p.code).toBe(0);
@@ -314,7 +316,7 @@ describe("supervise", () => {
 		expect(exit.status).toBe(0);
 		expect(await ask(fx, { since: a.now, exit: { ...exit, ms: 5_000 } })).toMatchObject({ act: "stopped" });
 		expect(await ask(fx, { since: a.now })).toMatchObject({ act: "stopped" }); // what a reload sees: stopped.json
-		expect(JSON.parse(readFileSync(join(fx.repo, ".git/roundhouse/stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
+		expect(JSON.parse(readFileSync(join(fx.state, "stopped.json"), "utf8"))).toMatchObject({ how: "detached" });
 	}, 60_000);
 
 	// process: change the target session across a real detach while keeping the agent's process alive in its original tab.
@@ -349,7 +351,7 @@ describe("supervise", () => {
 		expect(await ask(fx, { since, exit: { ...killed, ms: 3_000 }, backoff: 4_000 })).toMatchObject({ act: "start", delay: 8_000 });
 		expect(await ask(fx, { since, exit: { ...killed, ms: 90_000 }, backoff: 4_000 })).toMatchObject({ act: "start", delay: 1_000 });
 
-		writeFileSync(join(fx.repo, ".roundhouse.json"), JSON.stringify({ check: "exit 0", model: "bad/x" }));
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", model: "bad/x" }));
 		const again = (await ask(fx, { since })).now;
 		const bad = await ended(fx, headless(fx, ["run", "--session", "T"]), "the model probe to fail");
 		expect(bad.status).toBe(1);
@@ -404,17 +406,17 @@ describe("supervise", () => {
 		expect(await ask(fx, { since: 1, retrying: first.now - 600_000 })).toMatchObject({ act: "retry", error: expect.stringContaining("timed out") }); // a timeout never ends a live loop's run
 	}, 60_000);
 
-	// process: supervise reads a real read-only .git/roundhouse (EACCES).
+	// process: supervise reads a real read-only state dir (EACCES).
 	test("one malformed or unwritable project gets retry with its error while a healthy one is answered", async () => {
 		const fx = await fixture({}, { name: "proj" });
 		const other = join(fx.dir, "other");
 		expect((await runCommand(["git", "init", "-q", other])).code).toBe(0);
-		mkdirSync(join(other, ".git/roundhouse"));
-		chmodSync(join(other, ".git/roundhouse"), 0o555); // its start-error.json can't be saved
+		const otherState = identify(other, fx.env);
+		chmodSync(otherState, 0o555); // its start-error.json can't be saved
 		const good = { dir: fx.repo, slots: 2, own: false, exit: null, since: null, backoff: 0 };
 		const crashed = { ...good, dir: other, since: 1, exit: { status: 127, ms: 40, stderr: "env: bun: No such file or directory\n", timedOut: false } };
 		const r = await cli(fx, ["supervise", "--projects", JSON.stringify([{ slots: 2 }, crashed, good])]);
-		chmodSync(join(other, ".git/roundhouse"), 0o755);
+		chmodSync(otherState, 0o755);
 		expect(r.code).toBe(0);
 		const [none, bad, ok] = JSON.parse(r.out).projects;
 		expect(none).toMatchObject({ dir: null, act: "retry", error: expect.stringContaining("without a dir") });
@@ -500,7 +502,7 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 	}
 	expect(fx.count("tern.log", /./)).toBe(0);
 	expect(fx.count("kata.log", /./)).toBe(0);
-	expect(existsSync(join(fx.repo, ".git/roundhouse"))).toBe(false);
+	expect(readdirSync(fx.state)).toEqual(["project.json"]); // only the identity record init leaves: nothing written
 }, 30_000);
 
 // process: bin/roundhouse prints the same text, exit 0, for help, --help and -h
@@ -716,3 +718,57 @@ test("fixture names the step when git leaves it without a HEAD", async () => {
 	try { made = fixture(); } finally { process.env.PATH = path; }
 	await expect(made).rejects.toThrow("fixture: initial commit left the repo without a HEAD");
 });
+
+// ── one project, one state dir ──────────────────────────────────────────────────────────────
+// process: a real loop in the main checkout holds the lock in the project's state dir; a real `roundhouse run` from a
+// linked worktree of the same repo resolves to that same state dir (through the main checkout's identity) and is refused
+test("a loop in the main checkout and roundhouse run from a linked worktree share one lock: the second is refused", async () => {
+	const fx = await fixture();
+	const loop = startLoop(fx);
+	await waitFor(fx, "the loop's lock", () => fx.loopPid() !== null);
+	const linked = join(fx.dir, "linked");
+	await gitIn(fx, "worktree", "add", "-q", "--detach", linked);
+	const second = await cli(fx, ["run", "--session", "other", "--slots", "1"], 15_000, linked);
+	expect(second.code).not.toBe(0);
+	expect(second.err).toContain(`Another loop is running (pid ${fx.loopPid()})`);
+	expect(readdirSync(join(linked, ".roundhouse"))).not.toContain("state.json"); // identity lives in the main checkout only
+	expect((await cli(fx, ["--stop"], 15_000, linked)).code).toBe(0); // the linked worktree finds the main checkout's loop too
+	expect(await exited(fx, loop, "the first loop to drain and exit")).toBe(0);
+}, 60_000);
+
+// process: two real clones of one origin (same folder name, same remote, same committed .kata.toml) each run roundhouse init
+// and a loop: the init gives each its own state dir under the shared XDG state home, and neither loop sees the other
+test("two clones of the same origin get their own state dirs: their loops hold separate locks and don't see each other", async () => {
+	const fx = await fixture({}, { name: "proj" });
+	writeFileSync(join(fx.repo, ".kata.toml"), `[project]\nname = "proj"\n`);
+	await gitIn(fx, "add", ".kata.toml");
+	await gitIn(fx, "commit", "-q", "-m", "bind kata");
+	// the fake kata (test/support/loop-fixture.js) can't `projects show`, which init asks; everything else is its own
+	const shim = scratchDir("kata-show-");
+	writeFileSync(join(shim, "kata"), `#!/bin/sh\n[ "$1 $2" = "projects show" ] && { echo '{"project":{"name":"proj"},"aliases":[]}'; exit 0; }\nexec ${join(fx.dir, "bin/kata")} "$@"\n`);
+	chmodSync(join(shim, "kata"), 0o755);
+	fx.env.PATH = `${shim}:${fx.env.PATH}`;
+	const sh = async (cwd, ...args) => { const r = await runCommand(args, { cwd, env: fx.env }); expect([args.join(" "), r.code, r.err]).toEqual([args.join(" "), 0, ""]); };
+	const origin = join(fx.dir, "origin.git");
+	await sh(fx.dir, "git", "clone", "-q", "--bare", fx.repo, origin);
+	const [a, b] = [join(fx.dir, "a/proj"), join(fx.dir, "b/proj")];
+	for (const c of [a, b]) {
+		mkdirSync(join(c, ".."), { recursive: true });
+		await sh(fx.dir, "git", "clone", "-q", origin, c);
+		const init = await cli(fx, ["init"], 30_000, c);
+		expect([init.code, init.err]).toEqual([0, ""]);
+	}
+	const [stateA, stateB] = [stateDirOf(a, fx.env), stateDirOf(b, fx.env)];
+	expect(stateA).not.toBe(stateB);
+	expect(stateA).not.toBe(fx.state);
+
+	const loopA = fx.spawn(["run", "--session", "a", "--slots", "1"], "ignore", {}, a);
+	await waitFor(fx, "clone a's loop lock", () => existsSync(join(stateA, "loop.lock/owner.json")));
+	expect(existsSync(join(stateB, "loop.lock"))).toBe(false);
+	const stopB = await cli(fx, ["--stop"], 15_000, b); // b has no loop: a's isn't b's
+	expect(stopB.code).not.toBe(0);
+	expect(stopB.err).toContain("No loop is running");
+	expect(existsSync(join(stateA, "loop.lock/owner.json"))).toBe(true);
+	expect((await cli(fx, ["--stop"], 15_000, a)).code).toBe(0);
+	expect(await exited(fx, loopA, "clone a's loop to drain and exit")).toBe(0);
+}, 90_000);
