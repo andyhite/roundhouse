@@ -1286,7 +1286,7 @@ test("the inspector's Publication draws the epic's, a child's, the defaults' and
 	const at = new Date().toISOString();
 	const ref = (id) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, status: "open" });
 	const issue = (id, title, extra = {}) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, title, status: "open", labels: [], priority: 2, created_at: at, updated_at: at,
-		child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, comments: [], body: `About ${title}.`, ...extra });
+		revision: 1, child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready" }, comments: [], body: `About ${title}.`, ...extra });
 	const EPIC = { "publication.integration": "epic", "publication.publish": "merge-request", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142-account-recovery" };
 	const list = [
 		issue("w142", "WEB-142 · Account recovery", { priority: 1, child_counts: { open: 3, total: 3 }, metadata: EPIC, body: "Let a person recover an account with a single-use email link. Submit the complete flow for team review." }),
