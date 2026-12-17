@@ -69,6 +69,20 @@ describe("args", () => {
 			[["--runs"], "--runs goes with run"],
 		]);
 	});
+	test("a capacity boost: --boost with --batch or --keep and the exact --expect ids, --owner allowed, nothing else beside it", () => {
+		expect(parseArgs(["--boost", "--batch", "--expect", "a1,b2,d4", "--owner", "17"])).toMatchObject({ boost: "batch", expect: ["a1", "b2", "d4"], owner: "17" });
+		expect(parseArgs(["--boost", "--keep", "--expect", "a1"])).toMatchObject({ boost: "keep", expect: ["a1"], owner: null });
+		refused([
+			[["--boost", "--expect", "a1"], "--boost needs --batch"],
+			[["--boost", "--batch"], "--boost needs --expect"],
+			[["--batch", "--expect", "a1"], "go with --boost"],
+			[["--boost", "--batch", "--keep", "--expect", "a1"], "one boost at a time"],
+			[["--boost", "--batch", "--expect", "a1,,b"], "--expect takes the proposed issue ids"],
+			[["--boost", "--batch", "--expect", "a1", "--slots", "4"], "--boost is a control of its own"],
+			[["--run", "ab12", "--pause", "--boost", "--batch", "--expect", "a1"], "one Run control at a time"],
+			[["run", "--session", "T", "--boost", "--batch", "--expect", "a1"], "go with --boost"],
+		]);
+	});
 });
 
 describe("help text and the command-line docs", () => {
