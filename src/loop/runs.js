@@ -235,7 +235,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// it (runEnvFile), and omp/extensions/one-shot.js reads it back into an omp that runs without it (restoredEnv).
 		const vars = {
 			PATH: sessionPath(platform, tool, env.PATH), KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,
-			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout), ROUNDHOUSE_TARGET: rec.target ?? "main",
+			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_TARGET: rec.target ?? "main", ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout),
 			...(subagentTier ? { ROUNDHOUSE_SUBAGENT_MODEL: config.route.tiers[subagentTier] } : {}),
 		};
 		const envFile = runEnvFile(rec.configFile);

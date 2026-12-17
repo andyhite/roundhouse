@@ -2,7 +2,7 @@
 // Run on test/support/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts); the shared
 // helpers are test/support/loop-helpers.js's. What only a process shows is test/integration/cli.test.js's.
 import { afterAll, describe, expect } from "bun:test";
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { cli, fixture, NOTIFY_LOG, startLoop } from "../../support/loop-harness.js";
 import { arrives, toasts, until } from "../../support/loop-helpers.js";
@@ -131,6 +131,9 @@ describe("dry run", () => {
 	test("while a loop runs, its claimed record holds the slot", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("hold-show-g1"), ""); // the loop stops right after claiming g1, its record claimed
+		// its publication plan already kept, so the plan needs no show of g1 before the claim (src/loop/runs.js reserve)
+		mkdirSync(join(fx.repo, ".git/roundhouse/plans"), { recursive: true });
+		writeFileSync(join(fx.repo, ".git/roundhouse/plans/g1.json"), JSON.stringify({ integration: "issue", publish: "merge", autoMerge: false, base: "main", from: {}, at: "2026-01-01T00:00:00.000Z" }));
 		const loop = startLoop(fx, ["--slots", "1"]);
 		await waitFor(fx, "the claimed record", () => fx.records().some((n) => readRecord(fx, n).state === "claimed"));
 		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 1 }); });
