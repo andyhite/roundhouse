@@ -60,7 +60,8 @@ describe("loadConfig", () => {
 		for (const [config, why] of [
 			[{ publish: "pr" }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)'],
 			[{ publish: "local" }, 'publish "local" is no longer a value: use "merge"'],
-			[{ publish: "merge-request", publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it)"],
+			[{ publish: "merge-request", publishMethod: "merge" }, 'publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete "publishMethod", in one edit)'],
+			[{ publish: "pr", publishMethod: "merge" }, 'publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it); publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete "publishMethod" and change "publish": "pr" to "merge-request", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
 			[{ integration: "individual" }, 'integration must be "issue" or "epic", got "individual"'],
 			[{ autoMerge: "on" }, 'autoMerge must be true or false, got "on"'],
 			[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],

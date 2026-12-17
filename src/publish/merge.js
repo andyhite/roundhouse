@@ -69,7 +69,7 @@
 // 0. A rerun after a failure or a crash between the push and the record finds the same request rather than opening a
 // second. It never approves a pull request. A failed push or gh step exits 1. The loop follows the pull request from
 // there (src/publish/pulls.js) and rewrites the record's push once it ends.
-// integration, publish and autoMerge in main's copy are checked as readConfig checks them (publishProblem).
+// integration, publish and autoMerge in main's copy are checked as readConfig checks them (retiredProblem, publishProblem).
 // Epics (src/publish/plan.js): an issue whose plan integrates it into an epic lands on the epic's branch (the plan's base),
 // not main: the same refusals, lock and check (main's), its own commits rebased onto the branch's tip when a sibling landed
 // meanwhile, then the branch fast-forwarded; it waits for the lock unlisted and claims no waiter, so no train mixes
@@ -112,7 +112,8 @@
 //   clock: { now, setTimeout, clearTimeout }; pid: the pid its holder line, queue and temp files name; alive(pid):
 //   whether a queued merge's process lives (a dead one's queue files are removed, never claimed); exit(code): called
 //   once when it ends, after its cleanup; stdout(text), stderr(text): what it prints; platform: process.platform's names,
-//   which the default lock, verify and push are told (on Windows: a powershell-held lock, no process groups).
+//   which the default lock, verify and push are told (on Windows: a powershell-held lock, no process groups); which(cmd):
+//   where cmd is on env's PATH, for the gh setup a merge request's failed gh call diagnoses.
 // The handle: exited (a promise of that code), code (once it ended), signal(name) and cleanup() (what an exit
 // releases: the publish lock, its timers, verify's files).
 import { spawn as nodeSpawn } from "node:child_process";
@@ -120,7 +121,8 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand, commands } from "../runtime/command.js";
-import { CHECKS, committedChecks, CONFIG, DEFAULTS, publishProblem, userConfigFile } from "../config/load.js";
+import { CHECKS, committedChecks, CONFIG, DEFAULTS, publishProblem, retiredProblem, userConfigFile } from "../config/load.js";
+import { prFindings } from "./github.js";
 import { freezePlan, issueChain, resolvePlan } from "./plan.js";
 import { epicState } from "./epic.js";
 import { sessionRunId } from "../integrations/session-guard.js";
@@ -200,7 +202,7 @@ export async function runPush(push, cmd, { cwd, env, file, seconds, after, cance
 	return { ok: false, why: why || `git ${cmd[3]} failed`, text };
 }
 
-export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, verify, push, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform }) {
+export function startMerge({ argv, cwd = process.cwd(), env = process.env, run = runCommand, flock, verify, push, clock = { now: Date.now, setTimeout, clearTimeout }, pid = process.pid, alive = isAlive, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, which = (cmd) => Bun.which(cmd, { PATH: env.PATH }) }) {
 	flock ??= (file) => fileLock(file, Bun.which, platform);
 	verify ??= (args, opts) => startVerify({ argv: args, cwd: opts.cwd, env, exit: () => {}, stdout, stderr, platform });
 	push ??= (cmd, opts) => pushCommand(cmd, { ...opts, platform });
@@ -216,7 +218,7 @@ export function startMerge({ argv, cwd = process.cwd(), env = process.env, run =
 		resolveExit(code);
 		exit(code);
 	};
-	merge({ argv, cwd, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform }, handle).catch((e) => {
+	merge({ argv, cwd, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform, which }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		stderr(`roundhouse merge: ${e?.stack ?? e}`);
 		handle.end(1);
@@ -263,7 +265,7 @@ const prTitle = (issue, source) => {
 	return t.startsWith(source.key) && !/[\w-]/.test(t[source.key.length] ?? "") ? t : `${source.key}: ${t}`;
 };
 
-async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform }, handle) {
+async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, pid, alive, stdout, stderr, platform, which }, handle) {
 	// Once it has ended nothing more happens, as with a process that's gone: what a command in flight brings back is dropped.
 	const gone = () => handle.code !== undefined;
 	const up = (v) => { if (gone()) throw STOPPED; return v; };
@@ -377,7 +379,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		try { policy = JSON.parse(config.out); } catch { fail("can't parse main's .roundhouse.json."); }
 		if (policy === null || typeof policy !== "object" || Array.isArray(policy)) fail("can't parse main's .roundhouse.json.");
 		if (typeof policy.check !== "string" || !policy.check) fail("main's .roundhouse.json has no check.");
-		const why = publishProblem(policy);
+		const why = retiredProblem(policy) ?? publishProblem(policy);
 		if (why) fail(`main's .roundhouse.json: ${why}; main untouched.`);
 		return policy;
 	};
@@ -548,6 +550,21 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const theirs = read.out.split("\n").map((l) => l.split("\t")).find(([, name]) => name === ref)?.[0] ?? "";
 		if (theirs && (await git(wt, "cat-file", "-e", `${theirs}^{commit}`)).code) fail(`${branch} on ${rname} holds ${theirs}, a commit this repository doesn't have (pushed by someone else?); no pull request opened, main untouched. Fetch it (git fetch ${rname} ${branch}), fold it into ${branch}, then recheck.`);
 		const gh = async (...args) => up(await run(["gh", ...args], { cwd: wt, env: { ...env, GH_PROMPT_DISABLED: "1" } }));
+		// What gh and the repo say of this request's own policy, for a gh failure. Not doctor: it checks the project's
+		// defaults, and this plan may be an issue's choice (merge-request in a merge project, or autoMerge on). The plan is
+		// kept, so only gh and GitHub's settings can fix it, and those need no loop restart.
+		const setup = async () => {
+			const chose = Object.entries(plan.from ?? {}).filter(([k, f]) => f !== "project" && k !== "integration").map(([k, f]) => `${f}'s publication.${k}`);
+			const policy = `This pull request's plan is publish "merge-request" with auto-merge ${plan.autoMerge ? "on" : "off"}${chose.length ? ` (set by ${chose.join(" and ")})` : ""}${issue ? ", kept since its run started" : ""}`;
+			let found;
+			try { found = await prFindings({ run: async (cmd, o) => up(await run(cmd, o)), cwd: wt, env, which, autoMerge: plan.autoMerge, fixed: true }); } catch (e) {
+				if (e === STOPPED) throw e;
+				return ` ${policy}; its gh setup couldn't be read: ${e.message}.`;
+			}
+			const bad = found.filter((x) => x.status === "fail").map((x) => `${x.text}${x.next ? ` ${x.next}` : ""}`);
+			if (!bad.length) return ` ${policy}; gh is signed in and the repository allows what it needs, so the failure is gh's message above.`;
+			return ` ${policy}. ${bad.join(" ")} No loop restart is needed: fix that, then reply (or run roundhouse merge again).`;
+		};
 		// Find this work's request before the push. Every open request from this repository's branch, whatever its base,
 		// gets the pushed commit as its head, so the list isn't filtered by base: with auto-merge off, none of them may be
 		// set to merge by itself (one whose repository gh doesn't state counts as this one's), or the verified commit could
@@ -555,7 +572,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const open = await gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest");
 		let prs;
 		try { prs = open.code ? undefined : JSON.parse(open.out); } catch {}
-		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; nothing pushed, main untouched. roundhouse doctor checks gh's setup.`);
+		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; nothing pushed, main untouched.${await setup()}`);
 		const ours = prs.filter((p) => p?.headRefName === branch && p.isCrossRepository !== true);
 		if (!plan.autoMerge) for (const p of ours) {
 			const unsafe = manualProblem(p);
@@ -585,7 +602,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (plan.autoMerge) {
 			// --match-head-commit: GitHub merges exactly the verified commit, or refuses if the branch moved meanwhile.
 			const auto = await gh("pr", "merge", String(pr.number), "--auto", "--merge", "--match-head-commit", sha);
-			if (auto.code) fail(`couldn't turn on auto-merge for pull request #${pr.number} (${pr.url}): ${said(auto)}; it stays open, main untouched. roundhouse doctor names the repo setting to change.`);
+			if (auto.code) fail(`couldn't turn on auto-merge for pull request #${pr.number} (${pr.url}): ${said(auto)}; it stays open, main untouched.${await setup()}`);
 		}
 		// Reconcile before reporting: the request read back must still be this repository's, from this branch into the
 		// plan's base, at the verified commit, and (auto-merge off) not set to merge by itself. A request someone changed

@@ -1181,7 +1181,7 @@ test("an issue whose publication can't be planned (an unsupported integration) i
 	const loop = startLoop(fx);
 	await waitFor(fx, "g1 held", () => fx.issue().metadata["work.status"] === "blocked");
 	expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.attention": "needs-human" } });
-	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration must be "issue" or "epic", got "individual"') && l.includes("g1's publication.integration"))).toBe(true);
+	expect(fx.lines("kata.log").some((l) => l.startsWith("comment g1") && l.includes('integration must be "issue" or "epic", got "individual"') && l.includes("g1's publication.integration") && l.includes("Change that choice on the issue (kata meta set), then reply and it runs again; a fix in the project's .roundhouse.json instead reaches this loop only once it restarts: commit it to main, stop and start the loop, then reply."))).toBe(true);
 	expect(fx.lines("kata.log").some((l) => /^claim g1\b/.test(l))).toBe(false);
 	expect(loop.out).toContain("its publication can't be planned: needs you");
 	expect([existsSync(fx.f("omp-g1.started")), existsSync(join(fx.repo, ".git/roundhouse/plans/g1.json")), fx.count("tern.log", /^tern new /)]).toEqual([false, false, 0]);

@@ -1037,21 +1037,22 @@ decision('publish "merge-request": a rejected push opens nothing, and auto-merge
 	const { w: a, g: ga } = prWorld({}, { autoMergeAllowed: false });
 	const off = await a.publish(mergeOf(a));
 	expect(off.code).toBe(1);
-	expect(off.stdout).toEndWith("Stopping: couldn't turn on auto-merge for pull request #100 (https://github.com/o/r/pull/100): GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge); it stays open, main untouched. roundhouse doctor names the repo setting to change.\n");
+	expect(off.stdout).toEndWith("Stopping: couldn't turn on auto-merge for pull request #100 (https://github.com/o/r/pull/100): GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge); it stays open, main untouched. This pull request's plan is publish \"merge-request\" with auto-merge on, kept since its run started. o/r has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass (\"autoMerge\": true). Turn on \"Allow auto-merge\" in Settings → General → Pull Requests of o/r. No loop restart is needed: fix that, then reply (or run roundhouse merge again).\n");
 	expect(ga.prs.map((p) => [p.state, p.auto])).toEqual([["OPEN", null]]);
 	for (const x of [w, a]) expect(x.pub(x.sha)).toEqual({ sha: x.sha, branch: "feat", at: stamp(x), remote: "origin", base: "main", issue: "ab12", autoMerge: true, push: "requesting" });
 
-	const { w: l } = prWorld({}, { fail: { "pr list": "gh: To get started with GitHub CLI, please run:  gh auth login" } });
+	const { w: l } = prWorld({}, { fail: { "pr list": "gh: To get started with GitHub CLI, please run:  gh auth login", "auth status": "You are not logged into any GitHub hosts." } });
 	const out = await l.publish(mergeOf(l));
-	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; nothing pushed, main untouched. roundhouse doctor checks gh's setup.\n"]);
+	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; nothing pushed, main untouched. This pull request's plan is publish \"merge-request\" with auto-merge on, kept since its run started. gh isn't signed in to GitHub: roundhouse merge can't open pull requests. Run gh auth login. No loop restart is needed: fix that, then reply (or run roundhouse merge again).\n"]);
 	expect(out.pushes).toEqual([]);
 });
 
 decision("main's .roundhouse.json with a retired publish value, publishMethod, an unknown integration or merge-request without push is refused before anything is pushed, recorded or planned", async () => {
 	for (const [config, why] of [
-		[{ publish: "pr", autoMerge: undefined }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)'],
-		[{ publish: "local" }, 'publish "local" is no longer a value: use "merge"'],
-		[{ publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it)"],
+		[{ publish: "pr", autoMerge: undefined }, 'publish "pr" is no longer a value: use "merge-request" (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass). roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (change "publish": "pr" to "merge-request", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
+		[{ publish: "local" }, 'publish "local" is no longer a value: use "merge". roundhouse config can\'t repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (change "publish": "local" to "merge", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep'],
+		[{ publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it). roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete \"publishMethod\", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep"],
+		[{ publish: "pr", publishMethod: "merge" }, "publishMethod is no longer a setting (a merge request always merges with a merge commit, so main keeps the verified sha: remove it); publish \"pr\" is no longer a value: use \"merge-request\" (a merge request now waits for a person to merge it; add \"autoMerge\": true to have it merge once its checks pass). roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (delete \"publishMethod\" and change \"publish\": \"pr\" to \"merge-request\", in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep"],
 		[{ publish: "github" }, 'publish must be "merge" or "merge-request", got "github"'],
 		[{ integration: "individual" }, 'integration must be "issue" or "epic", got "individual"'],
 		[{ autoMerge: "yes" }, 'autoMerge must be true or false, got "yes"'],
@@ -1208,6 +1209,29 @@ decision("an issue's own choice wins over the project's default, and its kept pl
 	freeze(d, { publish: "merge", autoMerge: false });
 	const direct = await d.publish(mergeOf(d));
 	expect([direct.code, d.refs.get("main"), d.checks.length, gd.calls]).toEqual([0, d.sha, 1, []]);
+});
+
+decision("a gh failure for an issue's own merge-request choice in a merge project names that plan and what gh and the repo actually say, never doctor (which checks only the project's default)", async () => {
+	const { w, g, kata } = prWorld({ publish: "merge", autoMerge: false }, { autoMergeAllowed: false });
+	kata.meta = { "publication.publish": "merge-request", "publication.autoMerge": "true" };
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(1);
+	expect(m.stdout).toEndWith("it stays open, main untouched. This pull request's plan is publish \"merge-request\" with auto-merge on (set by ab12's publication.publish and ab12's publication.autoMerge), kept since its run started. o/r has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass (\"autoMerge\": true). Turn on \"Allow auto-merge\" in Settings → General → Pull Requests of o/r. No loop restart is needed: fix that, then reply (or run roundhouse merge again).\n");
+	expect(m.stdout).not.toContain("doctor");
+	expect(g.calls.map((a) => a.slice(0, 2).join(" "))).toEqual(["pr list", "pr create", "pr merge", "auth status", "repo view", "api repos/o/r/rules/branches/main", "api repos/o/r/branches/main/protection/required_pull_request_reviews"]);
+
+	// gh and the repo fine: the message says so rather than sending anyone to fix a setup that works
+	const { w: o, g: go, kata: ko } = prWorld({ publish: "merge" }, { fail: { "pr list": "HTTP 502: Bad Gateway" } });
+	ko.meta = { "publication.publish": "merge-request" };
+	const bad = await o.publish(mergeOf(o));
+	expect(bad.stdout).toBe("Stopping: gh pr list failed: HTTP 502: Bad Gateway; nothing pushed, main untouched. This pull request's plan is publish \"merge-request\" with auto-merge on (set by ab12's publication.publish), kept since its run started; gh is signed in and the repository allows what it needs, so the failure is gh's message above.\n");
+	expect([o.pushes, go.calls.some((a) => a[1] === "merge")]).toEqual([[], false]);
+});
+
+decision("a valid local-only project (merge, push false) publishes to main without asking gh anything", async () => {
+	const { w, g } = prWorld({ publish: "merge", autoMerge: false, push: false });
+	const m = await w.publish(mergeOf(w));
+	expect([m.code, w.refs.get("main"), w.checks.length, w.pushes, g.calls]).toEqual([0, w.sha, 1, [], []]);
 });
 
 decision("a plan that can't be made is refused before anything is pushed: an unsupported issue choice, choices kata can't read, or kata unreadable", async () => {

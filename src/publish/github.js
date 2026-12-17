@@ -4,10 +4,11 @@
 // The setup a publish "merge-request" project needs, as doctor's findings (area publish), which init turns into steps: gh
 // on PATH and signed in, the repo allowing merge commits and, with autoMerge true, auto-merge, and whether main's
 // protection or rulesets require approvals (a note: the request then waits for a person). Only gh's reads: auth status,
-// repo view and two GETs.
-export async function prFindings({ run, cwd, env, which = Bun.which, autoMerge = false }) {
+// repo view and two GETs. fixed: the policy is an issue's kept plan (roundhouse merge's diagnosis), which a config change
+// no longer moves, so the fixes name only gh and GitHub's settings.
+export async function prFindings({ run, cwd, env, which = Bun.which, autoMerge = false, fixed = false }) {
 	const f = (status, text, next = null, data = null) => ({ area: "publish", status, text, next, data });
-	if (!which("gh")) return [f("fail", 'gh isn\'t on PATH: publish "merge-request" opens pull requests with the GitHub CLI.', 'Install it (brew install gh), or set "publish": "merge".')];
+	if (!which("gh")) return [f("fail", 'gh isn\'t on PATH: publish "merge-request" opens pull requests with the GitHub CLI.', `Install it (brew install gh)${fixed ? "" : ', or set "publish": "merge"'}.`)];
 	const gh = (...a) => run(["gh", ...a], { cwd, env: { ...env, GH_PROMPT_DISABLED: "1" }, timeout: 15_000 });
 	if ((await gh("auth", "status")).code) return [f("fail", "gh isn't signed in to GitHub: roundhouse merge can't open pull requests.", "Run gh auth login.")];
 	const view = await gh("repo", "view", "--json", "nameWithOwner,mergeCommitAllowed,autoMergeAllowed");
@@ -20,7 +21,7 @@ export async function prFindings({ run, cwd, env, which = Bun.which, autoMerge =
 		: f("fail", `${name} doesn't allow merge commits, the only method publish "merge-request" uses (rebase and squash give main new SHAs): pull requests can't land as verified.`, `Turn on "Allow merge commits" in ${settings}.`, { repo: name })];
 	if (autoMerge) out.push(repo.autoMergeAllowed
 		? f("ok", `${name} allows auto-merge.`)
-		: f("fail", `${name} has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass ("autoMerge": true).`, `Turn on "Allow auto-merge" in ${settings}, or set "autoMerge": false (a person merges each request).`));
+		: f("fail", `${name} has auto-merge disabled: roundhouse merge can't leave a pull request to merge once its checks pass ("autoMerge": true).`, `Turn on "Allow auto-merge" in ${settings}${fixed ? "" : ', or set "autoMerge": false (a person merges each request)'}.`));
 	// Required approvals, from main's rulesets and its classic protection (which only an admin may read: a 403 is unknown).
 	let approvals = 0, unread = null;
 	const rules = await gh("api", `repos/${name}/rules/branches/main`);

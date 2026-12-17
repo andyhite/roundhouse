@@ -112,6 +112,19 @@ describe("roundhouse config", () => {
 		expect({ user: read(userFile(fx)), project: read(join(fx.repo, ".roundhouse.json")), main: await fakeGit(fx, "rev-parse", "main") }).toEqual(before);
 	});
 
+	test("a file holding both publish \"pr\" and publishMethod can't be repaired one key at a time: each change is refused with the whole hand edit, and the file and main stay as they were", async () => {
+		const fx = await fixture({ publish: "pr", publishMethod: "merge" });
+		const file = join(fx.repo, ".roundhouse.json"), before = { project: read(file), main: await fakeGit(fx, "rev-parse", "main") };
+		// Fixing publish leaves publishMethod, and any other change leaves both: each candidate is refused with its hand edit.
+		for (const [args, edit] of [[["--project", "publish", "\"merge-request\""], 'delete "publishMethod", in one edit'], [["--project", "autoMerge", "true"], 'delete "publishMethod" and change "publish": "pr" to "merge-request", in one edit']]) {
+			const r = await cli(fx, ["config", "set", ...args]);
+			expect([args, r.code]).toEqual([args, 1]);
+			expect(r.err).toContain("publishMethod is no longer a setting");
+			expect(r.err).toContain(`roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit .roundhouse.json by hand (${edit}), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep. Nothing changed.`);
+		}
+		expect({ project: read(file), main: await fakeGit(fx, "rev-parse", "main") }).toEqual(before);
+	});
+
 	test("ask, intake, checks, holdWhenLocked, worktrees and clone: set, reported and unset in the user config; a project inheriting one shows it as Global", async () => {
 		const fx = await fixture({ checks: { scope: "repo" } });
 		for (const [key, value] of [["ask.timeoutSeconds", "120"], ["intake.defaultPriority", "1"], ["checks.concurrent", "3"], ["holdWhenLocked", "true"], ["worktrees", "\"../wt\""], ["clone", "false"]])

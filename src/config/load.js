@@ -118,14 +118,24 @@ const RETIRED = { publishMethod: 'a merge request always merges with a merge com
 
 // What each retired publish value is now called.
 const RENAMED = { local: "merge", pr: "merge-request" };
+const renamed = (publish) => `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
+
+// Every retired key and value a .roundhouse.json's contents hold, as one refusal with the hand edit that fixes them all, or
+// null. All at once: roundhouse config validates the whole candidate file, so it refuses each change while another remains.
+export function retiredProblem(raw) {
+	const why = [], fix = [];
+	for (const k of Object.keys(RETIRED)) if (raw[k] !== undefined) { why.push(`${k} is no longer a setting (${RETIRED[k]})`); fix.push(`delete "${k}"`); }
+	if (Object.hasOwn(RENAMED, raw.publish)) { why.push(renamed(raw.publish)); fix.push(`change "publish": "${raw.publish}" to "${RENAMED[raw.publish]}"`); }
+	if (!why.length) return null;
+	return `${why.join("; ")}. roundhouse config can't repair this file: it validates the whole file, so it refuses each change while a retired value remains. Edit ${CONFIG} by hand (${fix.join(" and ")}, in one edit), commit it to main, then start the loop again; or move it aside, run roundhouse init to write a new one and copy back the settings you keep`;
+}
 
 // Why integration/publish/autoMerge (missing: their defaults) are refused, or null: the project's defaults, or one
 // issue's choices over them (src/publish/plan.js resolvePlan). The retired publish values name their new ones (and "pr"
 // that a merge request now waits for a person unless autoMerge is true). "merge-request" pushes the branch, so it needs
-// push. merge checks main's committed copy the same way.
-export function publishProblem({ integration = "issue", publish = "merge", autoMerge = false, push = true, publishMethod } = {}) {
-	if (publishMethod !== undefined) return `publishMethod is no longer a setting (${RETIRED.publishMethod})`;
-	if (publish in RENAMED) return `publish "${publish}" is no longer a value: use "${RENAMED[publish]}"${publish === "pr" ? ' (a merge request now waits for a person to merge it; add "autoMerge": true to have it merge once its checks pass)' : ""}`;
+// push. A file's retired keys and values are retiredProblem's.
+export function publishProblem({ integration = "issue", publish = "merge", autoMerge = false, push = true } = {}) {
+	if (Object.hasOwn(RENAMED, publish)) return renamed(publish);
 	if (publish !== "merge" && publish !== "merge-request") return `publish must be "merge" or "merge-request", got ${JSON.stringify(publish)}`;
 	if (integration !== "issue" && integration !== "epic") return `integration must be "issue" or "epic", got ${JSON.stringify(integration)}`;
 	if (typeof autoMerge !== "boolean") return `autoMerge must be true or false, got ${JSON.stringify(autoMerge)}`;
@@ -184,8 +194,8 @@ export function mergeConfig(raw, user, { projectFile, userFile }) {
 	if (!isObject(raw)) throw configError(`${projectFile} must be a JSON object`, projectFile);
 	const removed = Object.keys(raw).filter((k) => k in REMOVED);
 	if (removed.length) { const it = removed.length > 1 ? "them" : "it"; throw configError(`${projectFile}: ${removed.map((k) => `${k} is no longer a setting (${REMOVED[k]})`).join("; ")}: remove ${it}; "clone" replaces ${it} (true by default; false makes plain checkouts that carry no ignored files)`, projectFile); }
-	const retired = Object.keys(raw).filter((k) => k in RETIRED);
-	if (retired.length) throw configError(`${projectFile}: ${retired.map((k) => `${k} is no longer a setting (${RETIRED[k]})`).join("; ")}`, projectFile);
+	const retired = retiredProblem(raw);
+	if (retired) throw configError(`${projectFile}: ${retired}`, projectFile);
 	const unknown = Object.keys(raw).filter((k) => !PROJECT_KEYS.includes(k));
 	if (unknown.length) throw configError(`${projectFile}: ${unknown.join(", ")} ${unknown.length > 1 ? "are not settings" : "is not a setting"}: it takes only ${PROJECT_KEYS.join(", ")}`, projectFile);
 	if (!isObject(user)) throw configError(`${userFile} must be a JSON object of ${USER_KEYS.join(", ")}`, userFile);

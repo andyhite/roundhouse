@@ -233,10 +233,11 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	// auto-merge is on with (null: off; undefined: gh prints no autoMergeRequest), autoBy: who turned it on, cross: from a
 	// fork's branch of that name, oid: its head commit when not what the branch's last push left }), g.calls (each gh argv)
 	// and g.envs (its env). autoMergeAllowed false refuses gh pr merge --auto as GitHub does; fail: a gh subcommand
-	// ("pr list", "pr create", "pr merge", "pr view") that fails with that message; on: a gh subcommand to the callback
-	// run before it answers (someone acting on GitHub meanwhile). A pull request's head commit is what the branch's last
-	// push left on the remote (the world's first).
-	w.github = ({ autoMergeAllowed = true, fail = {}, on = {} } = {}) => {
+	// ("pr list", "pr create", "pr merge", "pr view", "auth status") that fails with that message; on: a gh subcommand to
+	// the callback run before it answers (someone acting on GitHub meanwhile). A pull request's head commit is what the
+	// branch's last push left on the remote (the world's first). repo view answers the repo's settings (o/r, merge
+	// commits allowed unless mergeCommitAllowed is false); api answers no ruleset and no classic protection.
+	w.github = ({ autoMergeAllowed = true, mergeCommitAllowed = true, fail = {}, on = {} } = {}) => {
 		const g = { prs: [], calls: [], envs: [], autoMergeAllowed, fail, on };
 		const pushed = (branch) => [...w.remotes.values()][0]?.branches.get(branch) ?? null;
 		const auto = (p) => (p.auto === undefined ? {} : { autoMergeRequest: p.auto === null ? null : { mergeMethod: p.auto.toUpperCase(), enabledBy: { login: p.autoBy ?? "roundhouse" } } });
@@ -246,6 +247,9 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 			const sub = a.slice(0, 2).join(" "), opt = (k) => a[a.indexOf(k) + 1];
 			g.on[sub]?.(a);
 			if (g.fail[sub]) return answer(1, "", g.fail[sub]);
+			if (sub === "auth status") return answer(0, "Logged in to github.com");
+			if (sub === "repo view") return answer(0, JSON.stringify({ nameWithOwner: "o/r", mergeCommitAllowed, autoMergeAllowed: g.autoMergeAllowed }));
+			if (a[0] === "api") return a[1].endsWith("/rules/branches/main") ? answer(0, "[]") : answer(1, "", "gh: Not Found (HTTP 404)");
 			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && (!a.includes("--head") || p.head === opt("--head")) && (!a.includes("--base") || p.base === opt("--base"))).map((p) => ({ number: p.number, url: p.url, headRefName: p.head, baseRefName: p.base, isCrossRepository: Boolean(p.cross), ...auto(p) }))));
 			if (sub === "pr view") {
 				const p = g.prs.find((x) => x.number === Number(a[2]));
@@ -292,7 +296,7 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 		const push = fakePush(m.pushes, m.reads);
 		w.live.add(m.pid);
 		m.handle = startMerge({
-			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, alive: (p) => w.live.has(p), exit: () => {}, platform,
+			argv: ["merge", ...args], cwd: root, env: { ...env, ...extra }, run, flock, verify, push, clock, pid: m.pid, alive: (p) => w.live.has(p), exit: () => {}, platform, which: () => "/fake/bin/gh",
 			stdout: (t) => { m.stdout += `${t}\n`; m.out += `${t}\n`; }, stderr: (t) => { m.stderr += `${t}\n`; m.out += `${t}\n`; },
 		});
 		m.signal = (sig) => m.handle.signal(sig);
