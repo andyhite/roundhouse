@@ -197,6 +197,16 @@ local editSeq = 0
 -- Then the kv entry takes all of it in one write, keeping what it doesn't name (run flags, order). A running loop's slots
 -- go to the loop itself (`roundhouse --slots`: a shrink lets its sessions finish), a stopped one's to its entry.
 local STOP = "Stop its loop first: a checkout can't change while its loop or its sessions run."
+local LIVE = { running = true, paused = true, draining = true, starting = true }
+-- Whether the last answer shows a loop or a session at d, listed or found running.
+local function liveAt(d: string): boolean
+	for _, s in (if Base.latest.data then Base.latest.data.sections or {} else {}) do
+		if s.dir == d and (s.live ~= nil or (s.loop and LIVE[s.loop.key])) then
+			return true
+		end
+	end
+	return false
+end
 local function edit(state: any, cx: BlockCx, s: any, req: any)
 	local dir = s.dir
 	if edits[dir] and edits[dir].busy then
@@ -211,7 +221,7 @@ local function edit(state: any, cx: BlockCx, s: any, req: any)
 	end
 	local loop = s.loop and s.loop.key
 	local running = s.live ~= nil
-	if req.path ~= nil and (running or loop == "running" or loop == "paused" or loop == "draining" or loop == "starting") then
+	if req.path ~= nil and (running or LIVE[loop]) then
 		finish({ error = STOP, field = "path" })
 		return
 	end
@@ -225,14 +235,21 @@ local function edit(state: any, cx: BlockCx, s: any, req: any)
 		end
 		local fields: { [string]: any } = { path = path }
 		if path then
+			-- relocate's answer is as old as its run: what changed since (a Start, an add or another move to the same
+			-- checkout, a loop found there) is checked again here, at the one write
 			local now = nil
 			for _, p in entries() do
 				if type(p) == "table" and p.path == dir then
 					now = p
+				elseif type(p) == "table" and p.path == path then
+					return finish({ error = `{path} is already in the list. Pick another checkout, or remove that one first.`, field = "path" })
 				end
 			end
-			if (now and now.run == true) or Supervisor.procs[dir] then
+			if (now and now.run == true) or Supervisor.procs[dir] or liveAt(dir) then
 				return finish({ error = STOP, field = "path" })
+			end
+			if Supervisor.procs[path] or liveAt(path) then
+				return finish({ error = `A loop is running at {path}: stop it first.`, field = "path" })
 			end
 		end
 		if req.name ~= nil then
@@ -263,6 +280,7 @@ local function edit(state: any, cx: BlockCx, s: any, req: any)
 					pcx:render()
 				end
 			end
+			Base.publishViews() -- Open Dojo finds the moved project at its new checkout, and none at the old
 			forget(dir)
 		end
 		Watcher.pollNow()

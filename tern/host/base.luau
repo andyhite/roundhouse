@@ -129,6 +129,17 @@ end
 Base.latest = {} -- { data, error } from the watcher's last answer; every block shows it
 local blocks: { [BlockCx]: any } = {} -- each open `loops` block and its state (block.luau)
 Base.projectBlocks = {} :: { [BlockCx]: any } -- each open `project` block and its state (project.luau)
+-- Publishes each open Project block's project in kv `views` ({ [pane]: { dir, mount } }, written only through this), so
+-- the window half (tern/window/dojo.luau) reuses a Project block beside a conversation only when it shows that project.
+function Base.publishViews()
+	local all = {}
+	for cx, s in Base.projectBlocks do
+		if s.dir then
+			all[tostring(cx.pane)] = { dir = s.dir, mount = s.mount }
+		end
+	end
+	pcall(tern.kv.set, "views", if next(all) then all else nil)
+end
 Base.gen = 0 -- inputs sent to the watcher (and its starts); a sent reply hides its issue until an answer to a later one
 
 -- Repos whose loop was stopped from a block: false until a poll shows it stopped, then true until a poll

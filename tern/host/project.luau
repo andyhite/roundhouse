@@ -54,9 +54,9 @@
 --   rm of a pair the graph shown no longer has. The model's issues.link { seq, op, state (busy, done, failed), error }
 --   says how it went (an envelope refused also ends it failed); once it ran, the watcher polls at once (the Graph, the
 --   Queue's eligibility) and both ends' details are read again (the inspector).
--- Each block's project is also published in kv VIEWS ({ [pane]: { dir, mount } }, written here only) as it opens, is
--- chosen and closes, so the window half (tern/window/dojo.luau) reuses a Project block beside a conversation only when
--- it shows that conversation's own project.
+-- Each block's project is also published in kv `views` ({ [pane]: { dir, mount } }, Base.publishViews) as it opens, is
+-- chosen and closes, or its project moves (Projects.edit), so the window half (tern/window/dojo.luau) reuses a Project
+-- block beside a conversation only when it shows that conversation's own project.
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
@@ -83,18 +83,8 @@ local function pending(id: string, entry: any): boolean
 end
 pcall(tern.kv.set, PENDING, nil) -- a previous host's Sends: none is on its way any more
 
-local VIEWS = "views" -- kv, written here only: each open Project block's project, { [pane]: { dir, mount } }
-pcall(tern.kv.set, VIEWS, nil) -- a previous host's blocks: this host's re-register as they open
-
-local function publishViews()
-	local all = {}
-	for cx, s in projectBlocks do
-		if s.dir then
-			all[tostring(cx.pane)] = { dir = s.dir, mount = s.mount }
-		end
-	end
-	pcall(tern.kv.set, VIEWS, if next(all) then all else nil)
-end
+pcall(tern.kv.set, "views", nil) -- kv `views` (Base.publishViews): a previous host's blocks; this host's re-register as they open
+local publishViews = Base.publishViews
 
 local function projectIn(shell: any, dir: any): any
 	for _, p in (if shell and type(dir) == "string" then shell.projects else {}) do

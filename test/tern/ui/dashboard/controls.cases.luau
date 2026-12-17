@@ -426,6 +426,56 @@ case("Project settings: a Start that lands while relocate runs refuses the new p
 	settle(w)
 end)
 
+case("Project settings: a checkout another add or move listed while relocate ran is refused at the write; the draft stays to fix", function(w)
+	local m = host(w, "ctl")
+	openEdit(m, BETA)
+	m.type(F .. "/name/input", "Beta Two")
+	m.type(F .. "/path/input", "/src/b2")
+	m.click(DLG .. "/actions/go")
+	local c = w.callsWith("relocate")[1]
+	local list = decode(w.store.projects)
+	table.insert(list, { path = "/src/b2" }) -- an add (or another project's move) to the same checkout, meanwhile
+	w.kv.set("projects", list)
+	local before = w.store.projects
+	w.reply(c, { status = 0, stdout = encode({ path = "/src/b2", name = "b2", kata = "beta", same = false }) })
+	w.flush()
+	eq(w.store.projects, before, "nothing saved: not the path, not the name")
+	has(textOf(m.node(F .. "/path")), "/src/b2 is already in the list", "said under Checkout path")
+	eq(m.node(F .. "/path/input").value, "/src/b2", "the path kept, to fix")
+	eq(m.node(F .. "/name/input").value, "Beta Two", "so is the name")
+	eq(#w.callsWith("--forget"), 0, "nothing forgotten")
+	settle(w)
+end)
+
+case("Project settings: a moved project's Project block is published at its new checkout, a same-named one's stays, and a reload keeps it", function(w)
+	local m = host(w, "ctl")
+	local list = decode(w.store.projects)
+	list[3].name = "beta" -- gamma shows as beta too
+	w.kv.set("projects", list)
+	w.open(6, { "open", BETA }, nil, "project")
+	w.open(7, { "open", GAMMA }, nil, "project")
+	w.flush()
+	openEdit(m, BETA)
+	m.type(F .. "/path/input", "/src/b2")
+	m.click(DLG .. "/actions/go")
+	w.reply(w.callsWith("relocate")[1], { status = 0, stdout = encode({ path = "/src/b2", name = "b2", kata = "beta", same = false }) })
+	w.flush()
+	local function views(): any
+		local v = decode(w.store.views)
+		return { v["6"] and v["6"].dir, v["7"] and v["7"].dir }
+	end
+	same(views(), { "/src/b2", GAMMA }, "Open Dojo finds beta at its new checkout, none at the old; gamma's untouched")
+	local saved = w.blocks[6].saved
+	w.close(6)
+	same(views(), { nil, GAMMA }, "closed: gone")
+	local again = w.open(6, { "open", BETA }, saved, "project")
+	w.flush()
+	eq(again.mount.model.dir, "/src/b2", "reopened on the new checkout")
+	same(views(), { "/src/b2", GAMMA }, "and published there")
+	eq(entry(w, GAMMA).name, "beta", "gamma's entry as it was")
+	settle(w)
+end)
+
 case("Project settings: a project gone while its dialog is open closes it, saying so; a save that was sent for a stale project is refused", function(w)
 	local m, b, watcher = host(w, "ctl")
 	openEdit(m, BETA)

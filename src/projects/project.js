@@ -16,8 +16,9 @@
 // - relocate OLD-DIR NEW-PATH [--listed DIR]...: JSON { path, name, kata, same } for the main checkout NEW-PATH (~ expands) sits in,
 //   when the listed project at OLD-DIR may move there: kata binds it (.kata.toml) to a project it knows, the one OLD-DIR's
 //   checkout is bound to (if it still exists and is bound), and no other --listed DIR is it (realpaths compared); same: it
-//   is OLD-DIR itself. Else exit 1 with { error, field: "path" }: also when a loop is running or a session is live (an
-//   unfinished run record, blocked or in recovery aside) at OLD-DIR, or a loop is running at NEW-PATH. Moves and writes nothing.
+//   is OLD-DIR itself. Else exit 1 with { error, field: "path" }: also when, at OLD-DIR or (another) NEW-PATH, a loop is
+//   running, a session record isn't blocked or can't be read, or a Run is saved (src/loop/scopes.js, its owner live or
+//   not). Moves and writes nothing.
 // - setup DIR --check CMD [--project NAME]: runs `roundhouse init --check CMD [--project NAME]` (in-process) in DIR and
 //   prints JSON { ok, wrote, notes, warnings, next, output, error, field }: wrote lists the files init added or changed in the
 //   checkout (git status before and after), notes the defaults init's report says it chose (budget, push), warnings and next
@@ -35,6 +36,7 @@ import { ownerAlive } from "../runtime/owner-lock.js";
 import { pidAlive } from "../runtime/process.js";
 import { readJsonSafe } from "../runtime/files.js";
 import { loadRecords } from "../loop/records.js";
+import { readScopes } from "../loop/scopes.js";
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 // The temp folders the picker skips (scratch checkouts, not projects): the OS's, as env names it, and /tmp off Windows.
@@ -159,11 +161,20 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const path = real(c.main), oldReal = real(oldDir) ?? oldDir, same = path === oldReal;
 		const listed = rest.flatMap((a, i) => (rest[i - 1] === "--listed" ? [real(a) ?? a] : [])).filter((d) => d !== oldReal);
 		if (listed.includes(path)) return refuse(`${path} is already in the list. Pick another checkout, or remove that one first.`);
-		// The loop's owner lock (as status reads it) and its unfinished session records: only a blocked one can't act; a recovery one still holds its claim, worktree and lock, which a running loop retries.
-		const loopAt = (dir) => ownerAlive(readJsonSafe(join(dir, ".git/roundhouse/loop.lock/owner.json"), null), pidAlive);
-		const sessionsAt = (dir) => loadRecords(join(dir, ".git/roundhouse/runs")).records.some((r) => r.state !== "blocked");
-		if (loopAt(oldReal) || sessionsAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions: stop its loop and finish them first.`);
-		if (!same && loopAt(path)) return refuse(`A loop is running at ${path}: stop it first.`);
+		// What still acts or waits at a checkout: the loop's owner lock (as status reads it), its run records (only a blocked one
+		// can't act; a recovery one still holds its claim, worktree and lock), and its saved Runs (src/loop/scopes.js), which
+		// outlive their owner (a paused Run, one handed to a stopped loop). A record or Run file it can't read counts too:
+		// repointing the entry past either would strand its recovery, or attach supervision to work that isn't the project's.
+		const busyAt = (dir) => {
+			const st = join(dir, ".git/roundhouse");
+			if (ownerAlive(readJsonSafe(join(st, "loop.lock/owner.json"), null), pidAlive)) return true;
+			try {
+				const runs = loadRecords(join(st, "runs")), s = readScopes(st);
+				return runs.unreadable.length > 0 || runs.records.some((r) => r.state !== "blocked") || [s.scopes, s.starting, s.members, s.unreadable].some((l) => l.length > 0);
+			} catch { return true; }
+		};
+		if (busyAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions, unreadable session records or saved Runs: stop its loop and finish them first.`);
+		if (!same && busyAt(path)) return refuse(`A loop is running at ${path}, or it has live or recovering sessions, unreadable session records or saved Runs: stop it and finish them first.`);
 		const nameOf = (dir) => { try { return Bun.TOML.parse(readFileSync(join(dir, ".kata.toml"), "utf8")).project?.name ?? null; } catch { return null; } };
 		const kata = nameOf(path);
 		if (!kata) return refuse(`${path} has no .kata.toml binding. Add the project from the Add project picker first, or bind it with kata init.`);
