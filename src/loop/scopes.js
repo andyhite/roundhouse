@@ -13,6 +13,9 @@
 // Who has a Run once it is saved is decided once, in scopes/<scope id>.decided, made with link(2) too: "taken" by the
 // loop's first claim under it (takeScope), "withdrawn" by a start refused after saving it (dropScope). The first to make
 // it wins, so a refused start never leaves a claim running without its Run, nor drops a Run the loop already holds.
+// An epic Run starts private: its file holds starting { pid (the starting process) } until every issue under it is
+// reserved and its start's checks pass (activateScope). The loop admits, publishes and shows only active Runs, so a
+// refused start launches nothing; it keeps a starting Run's members, and withdraws one whose starting process is gone.
 import { randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,19 +30,20 @@ const dirOf = (statusDir) => join(statusDir, "scopes");
 export const scopeFile = (statusDir, issue) => join(dirOf(statusDir), `${issue}.json`);
 const labelled = (c, l) => (c.labels ?? []).some((x) => (x?.label ?? x) === l);
 
-// The active Runs, by issue, and their members: { scopes (an epic Run's with members, its member ids), members, unreadable (paths) }.
+// The active Runs, by issue, and their members: { scopes (an epic Run's with members, its member ids), starting (the
+// epic Runs still being started, never admitted), members, unreadable (paths) }.
 export function readScopes(statusDir) {
-	const scopes = [], members = [], unreadable = [];
+	const scopes = [], starting = [], members = [], unreadable = [];
 	let names = [];
 	try { names = readdirSync(dirOf(statusDir)); } catch {}
 	for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
 		const s = readJsonSafe(join(dirOf(statusDir), n), null), issue = n.slice(0, -5);
 		if (s?.kind === "member" && s.id && s.issue === issue && validIssue(s.of)) members.push(s);
-		else if (s?.id && s.issue === issue && s.models && s.plan) scopes.push(s);
+		else if (s?.id && s.issue === issue && s.models && s.plan) (s.starting ? starting : scopes).push(s);
 		else unreadable.push(join(dirOf(statusDir), n));
 	}
 	for (const s of scopes) if (s.kind === "epic") s.members = members.filter((m) => m.id === s.id).map((m) => m.issue);
-	return { scopes, members, unreadable };
+	return { scopes, starting, members, unreadable };
 }
 
 // The id of the active Run issue is in (its own, or the epic Run it is a member of), or null; read on every claim, so a
@@ -74,10 +78,17 @@ function linkNew(statusDir, file, data) {
 	return linkOnce(file, text) === text;
 }
 
-// Saves a new Run for issue, or returns null when the issue already is in one.
-export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1 }, now = Date.now()) {
-	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers } : {}), at: new Date(now).toISOString() };
+// Saves a new Run for issue, or returns null when the issue already is in one. An epic Run is saved starting (pid's).
+export function createScope(statusDir, { kind = "issue", issue, models, plan, workers = 1 }, now = Date.now(), pid = process.pid) {
+	const scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), at: new Date(now).toISOString() };
 	return linkNew(statusDir, scopeFile(statusDir, issue), scope) ? scope : null;
+}
+
+// Makes a started epic Run active, for the loop to admit: only its starting process calls it, once all is reserved.
+export function activateScope(statusDir, scope) {
+	const { starting, ...active } = scope;
+	atomicWrite(scopeFile(statusDir, scope.issue), JSON.stringify(active));
+	return active;
 }
 
 // Reserves issue for epic Run scope: null once it is the Run's, else what holds it (its scope or member file; {} if unreadable).

@@ -82,7 +82,8 @@ import { applyClears, makeCounters } from "./counters.js";
 
 import { tell } from "./inbox.js";
 import { loadRecords, makeRecords, outcomeOf } from "./records.js";
-import { createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember } from "./scopes.js";
+import { activateScope, createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember } from "./scopes.js";
+import { pidAlive } from "../runtime/process.js";
 import { freezePlan, issueChain, readPlan, resolvePlan } from "../publish/plan.js";
 import { judgeTier, makeRouter } from "./routing.js";
 
@@ -349,19 +350,25 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	};
 	// Saves the Run (its models and frozen plan) once the issue can run, and for an epic Run reserves every issue under it
 	// (all or none), then checks again: a claim the loop made meanwhile (it saves its run record before it reads the scope
-	// file, src/loop/runs.js reserve) refuses it. A live loop may also have claimed under the Run meanwhile (the issue is
-	// then no longer ready): a refusal withdraws the Run only if the loop hasn't taken it (dropScope), and one the loop
-	// took has started. Returns the scope.
+	// file, src/loop/runs.js reserve) refuses it. A live loop may also have claimed under an issue Run meanwhile (the issue
+	// is then no longer ready): a refusal withdraws the Run only if the loop hasn't taken it (dropScope), and one the loop
+	// took has started. An epic Run stays private (starting) until both pass, so the loop never claims under one that is
+	// refused: a refusal always withdraws it whole. Returns the scope.
 	async function startRun() {
 		const why = await runRefusal().catch((e) => e.message);
 		if (why) refuse(`No Run started: ${why}.`);
 		const frozen = await freezePlan(statusDir, args.issue, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
 		if (frozen.problem) refuse(`No Run started: ${args.issue}'s publication can't be planned: ${frozen.problem}.`);
-		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: args.issue, models: runModels, plan: frozen.plan, workers: args.workers }, time.now());
+		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: args.issue, models: runModels, plan: frozen.plan, workers: args.workers }, time.now(), pid);
 		if (!scope) refuse(`No Run started: ${heldBy(statusDir, args.issue)}.`);
 		if (args.epic) {
-			const r = await reserveAll(statusDir, scope, showIssue);
-			if (!r.members && dropScope(statusDir, scope)) refuse(`No Run started: ${r.problem ?? `${args.issue} overlaps other Runs, so none of its issues was taken: ${r.conflicts.join(", ")}`}.`);
+			const r = await reserveAll(statusDir, scope, showIssue).catch((e) => ({ problem: e.message }));
+			const again = r.members && await runRefusal(scope.id).catch((e) => e.message);
+			if (!r.members || again) {
+				dropScope(statusDir, scope);
+				refuse(`No Run started: ${again || (r.problem ?? `${args.issue} overlaps other Runs, so none of its issues was taken: ${r.conflicts.join(", ")}`)}.`);
+			}
+			return activateScope(statusDir, scope);
 		}
 		const again = await runRefusal(scope.id).catch((e) => e.message);
 		if (again && dropScope(statusDir, scope)) refuse(`No Run started: ${again}.`);
@@ -602,7 +609,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const { keep: keepEvidence } = makeEvidence({ logFile, show: showIssue, kata: (args, opts) => must(["kata", ...args], { ...as("roundhouse"), ...opts }), say, clock, yellow });
 	const { checkLandings: landingPass, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
 	const checkLandings = () => (continuous ? landingPass() : Promise.resolve());
-	const runIssues = () => readScopes(statusDir).scopes.flatMap((s) => [s.issue, ...(s.members ?? [])]); // what the Runs hold: the loop's own fill never picks it
+	const runIssues = () => { const r = readScopes(statusDir); return [...r.scopes, ...r.starting, ...r.members].map((s) => s.issue); }; // what the Runs hold, starting ones too: the loop's own fill never picks it
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
 		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
@@ -658,11 +665,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 
 	// ── Runs (src/loop/scopes.js) ───────────────────────────────────────────────────────────────
 	const runsWarned = new Set();
-	// The active Runs; a member file whose Run is gone (it ended or was dropped part-way) is removed: it holds nothing.
+	// The active Runs. A Run whose starting process is gone (it died mid-start) is withdrawn with what it reserved; a member
+	// file whose Run is gone (it ended or was dropped part-way) is removed: it holds nothing. A starting Run is never admitted.
 	function activeRuns() {
-		const { scopes, members, unreadable } = readScopes(statusDir);
+		const { scopes, starting, members, unreadable } = readScopes(statusDir);
 		for (const f of unreadable) if (!runsWarned.has(f)) { runsWarned.add(f); say(red(`${clock()}  Unreadable Run ${f}: left untouched; fix or delete it.`)); }
-		for (const m of members) if (!scopes.some((s) => s.id === m.id)) releaseMember(statusDir, { id: m.id }, m.issue);
+		// shortcut: a reused pid keeps a dead start's Run until that process exits; add the start time if that ever matters
+		for (const s of starting) if (!pidAlive(s.starting.pid) && dropScope(statusDir, s)) say(`${clock()}  ${dim("−")} ${bold(s.issue)}  ${dim(`Run ${s.id}'s start was cut off: withdrawn, nothing of it ran`)}`);
+		for (const m of members) if (![...scopes, ...starting].some((s) => s.id === m.id)) releaseMember(statusDir, { id: m.id }, m.issue);
 		return scopes;
 	}
 	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own

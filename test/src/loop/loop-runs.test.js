@@ -6,7 +6,7 @@ import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.js";
-import { createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
+import { activateScope, createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
 import { fixture, startLoop, status } from "../../support/loop-harness.js";
 import { claimRecord, cleanup, exited, concurrent as test, runsDir, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
@@ -274,11 +274,83 @@ test("an epic Run's start refused after reserving is withdrawn with every member
 	expect(dropScope(dir, withdrawn)).toBe(true);
 	expect(takeScope(dir, { id: withdrawn.id, issue: "m1" })).toBe(false); // the member is gone: the claim backs out
 	expect(readdirSync(scopesDir(fx))).toEqual([]);
-	const taken = save("e2");
-	for (const m of ["m3", "m4"]) expect(reserveMember(dir, taken, m)).toBe(null);
+	const started = save("e2");
+	for (const m of ["m3", "m4"]) expect(reserveMember(dir, started, m)).toBe(null);
+	const taken = activateScope(dir, started); // only an active Run is claimed under
 	expect(takeScope(dir, { id: taken.id, issue: "m3" })).toBe(true);
 	expect(dropScope(dir, taken)).toBe(false);
 	expect(readScopes(dir).scopes.find((s) => s.id === taken.id).members).toEqual(["m3", "m4"]);
+});
+
+// An epic Run's start under a live loop, w1 over a1 (free) and a2 (in an issue Run): the loop's slot holds g1.
+async function startingEpic() {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.w1 = issue("w1", { priority: 3 }); for (const id of ["a1", "a2"]) s.issues[id] = issue(id, { parent: "w1", priority: 3 }); });
+	for (const id of ["g1", "a2"]) writeFileSync(fx.f(`linger-${id}`), "");
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	const a2 = createScope(statusDir(fx), { issue: "a2", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" } });
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's slot, a2 in its Run", () => ["g1", "a2"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	const done = async () => { loop.stop(); for (const id of ["g1", "a2"]) fx.release(id); expect(await exited(fx, loop, "the drained loop to exit")).toBe(0); };
+	return { fx, loop, a2, done };
+}
+const readsW1 = (fx, cmd) => cmd[0] === "kata" && cmd[1] === "show" && cmd[2] === "w1" && existsSync(scopeFile(statusDir(fx), "w1"));
+
+test("an epic Run's start is private while it reserves: an owner round during its read of the issues launches nothing, and a start refused for an issue another Run holds leaves nothing reserved, claimed or published", async () => {
+	const { fx, loop, a2, done } = await startingEpic();
+	let ticked = false;
+	const r = await handVia(fx, loop, ["--epic", "w1"], async (cmd, opts, run) => {
+		if (!ticked && readsW1(fx, cmd)) {
+			ticked = true;
+			expect(readScopes(statusDir(fx)).scopes.map((s) => s.issue)).toEqual(["a2"]); // w1 is saved, but not active
+			loop.handle.signal("SIGUSR2");
+			await fx.assertQuiet(3, "a1 launched under a starting Run", () => !existsSync(fx.f("omp-a1.started")));
+		}
+		return run(cmd, opts);
+	});
+	expect(ticked).toBe(true);
+	expect(r).toMatchObject({ code: 1, err: expect.stringContaining(`No Run started: w1 overlaps other Runs, so none of its issues was taken: a2 (Run ${a2.id} of a2)`) });
+	expect(scopeNames(fx)).toEqual(["a2.json"]);
+	loop.handle.signal("SIGUSR2");
+	await fx.assertQuiet(2, "a1 launched after the refusal", () => !existsSync(fx.f("omp-a1.started")));
+	expect([claims(fx, "a1"), claims(fx, "w1")]).toEqual([0, 0]);
+	expect(loop.out).not.toContain("joins the Run of w1");
+	expect((await status(fx)).runs.map((s) => s.issue)).toEqual(["a2"]);
+	await done();
+}, 90_000);
+
+test("an epic Run's start whose read of its issues fails, or that a second start of it races, is refused whole; one cut off mid-start is withdrawn by the loop with what it reserved, and none of them runs anything", async () => {
+	const { fx, loop, done } = await startingEpic();
+	let second = null;
+	const r = await handVia(fx, loop, ["--epic", "w1"], async (cmd, opts, run) => {
+		if (!readsW1(fx, cmd)) return run(cmd, opts);
+		second ??= await handVia(fx, loop, ["--epic", "w1"], (c, o, rr) => rr(c, o)); // racing start: w1 is already saved
+		return { code: 1, out: "", err: "kata is down", signal: null, timedOut: false };
+	});
+	expect(second).toMatchObject({ code: 1, err: expect.stringContaining("No Run started: a Run of w1 is already active") });
+	expect(r).toMatchObject({ code: 1, err: expect.stringContaining("No Run started: can't read the issues under w1") });
+	expect(scopeNames(fx)).not.toContain("w1.json");
+
+	// a start cut off after reserving a1: its process is gone, so the loop withdraws it and a1 goes back to nobody's
+	const cut = createScope(statusDir(fx), { kind: "epic", issue: "w1", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" }, workers: 1 }, Date.now(), 2 ** 30);
+	expect(reserveMember(statusDir(fx), cut, "a1")).toBeNull();
+	loop.handle.signal("SIGUSR2");
+	await waitFor(fx, "the cut-off start withdrawn", () => loop.out.includes(`Run ${cut.id}'s start was cut off: withdrawn`));
+	expect(scopeNames(fx).filter((n) => ["w1.json", "a1.json"].includes(n))).toEqual([]);
+	expect(loop.out).not.toContain("joins the Run of w1");
+	expect(fx.jsonl().some((rec) => rec.scope === cut.id)).toBe(false);
+	await done();
+}, 90_000);
+
+test("an epic Run is saved starting, its members kept but never admitted, until its start activates it", async () => {
+	const fx = await fixture();
+	const dir = statusDir(fx);
+	const s = createScope(dir, { kind: "epic", issue: "e1", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" }, workers: 1 });
+	expect(reserveMember(dir, s, "m1")).toBeNull();
+	expect(readScopes(dir)).toMatchObject({ scopes: [], starting: [{ id: s.id }] });
+	const active = activateScope(dir, s);
+	expect(active.starting).toBeUndefined();
+	expect(readScopes(dir)).toMatchObject({ scopes: [{ id: s.id, members: ["m1"] }], starting: [] });
 });
 // ── epic Runs (run --epic) ──────────────────────────────────────────────────────────────────────
 // WEB-142 · Account recovery, the redesign's day-job scenario: a parent publishing as one epic over two independent issues
@@ -397,6 +469,7 @@ test("an epic Run beside a continuous loop: an issue the loop already holds is n
 		if (!scope && cmd[0] === "kata" && cmd[1] === "ready") {
 			scope = createScope(statusDir(fy), { kind: "epic", issue: "w1", models: { generator: null, evaluator: null }, plan: { integration: "epic", root: true, epic: "w1", branch: "epic/w1", publish: "merge", base: "main" }, workers: 1 });
 			for (const id of ["a1", "a2", "b1", "h1", "r1"]) expect(reserveMember(statusDir(fy), scope, id)).toBeNull();
+			scope = activateScope(statusDir(fy), scope);
 		}
 		return out;
 	};
