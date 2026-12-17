@@ -75,7 +75,7 @@ import { runUsage } from "../integrations/omp-usage.js";
 import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.js";
 import { makeTernView } from "../integrations/tern-view.js";
 
-import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf } from "../issues/status.js";
+import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus } from "../issues/status.js";
 import { makeAdmission } from "./admission.js";
 import { makeRuns } from "./runs.js";
 import { makeTabs } from "./tabs.js";
@@ -292,6 +292,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			try { return await moveStatus(kataDo, id, await showIssue(id), undefined, "blocked", { comment: message, as: "roundhouse", attention: "needs-human", reason: holdReason(message), before, cause, returned }); } catch (e) { if (!e.lost || tries) throw e; }
 		}
 	};
+	// A stopped epic Run's root stays unpublished until you hand it back: a hold on the root (unless one is on it already),
+	// put before the Run ends, so continuous scheduling (checkEpics leaves a held root alone) can't publish it once the Run
+	// is gone, nor can a later loop. Your reply hands it to the loop, which publishes it once every issue under it is closed;
+	// a new Run of it needs that reply too. Returns null once it is held (or needs no hold), else the error.
+	const holdStopped = async (scope, shown) => {
+		if (scope.kind !== "epic" || !scope.plan.root || shown.issue.status === "closed" || issueStatus(shown) === "blocked") return null;
+		try { await escalate(scope.issue, `roundhouse: Run ${scope.id} of ${scope.issue} was stopped: ${scope.plan.branch} keeps what was integrated and is not published. Reply to hand it to the loop, which publishes it once every issue under it is closed (or reply, then start a new Run of it).`); return null; } catch (e) { return e; }
+	};
 
 	// ── state ───────────────────────────────────────────────────────────────────────────────────
 	const statusDir = join(common, "roundhouse");
@@ -332,8 +340,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			try {
 				const { records: saved, unreadable } = got?.ok ? loadRecords(join(statusDir, "runs")) : { records: [], unreadable: [] };
 				const held = saved.some((x) => x.scope === s.id) || unreadable.length > 0;
-				if (got?.ok && !held && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published` : ""}.`);
-				else stdout(`Stopping ${name} (${rev}): ${got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
+				let unheld = null;
+				if (got?.ok && !held && s.kind === "epic" && s.plan.root) try { unheld = await holdStopped(s, await showIssue(s.issue)); } catch (e) { unheld = e; }
+				if (got?.ok && !held && !unheld && endScope(statusDir, s, stoppedOutcome(s), time.now())) stdout(`Stopped ${name} (${rev}): no session of it was left, so it ended now and gave back what it reserved; finished work stays${s.kind === "epic" && s.plan.root ? ` and ${s.plan.branch} is not published: it waits for your reply` : ""}.`);
+				else stdout(`Stopping ${name} (${rev}): ${unheld ? `its epic ${s.issue} couldn't be held (${unheld.message})` : got?.ok ? "a session of it is still saved" : "a loop is starting"}, so the loop that runs it next lets that finish, starts nothing more of it and then ends it.`);
 			} finally { if (got?.ok) releaseLock(lockDir, got.token); }
 		}
 		quit(0);
@@ -657,8 +667,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	});
 	// Epics: each epic root's branch is published once, after its issues (src/loop/epics.js); made as a session's worktree.
 	const makeTree = async (wt, branch) => { await add(wt, branch); await linkShared(wt, true); await must(["git", "switch", "-q", branch], { cwd: wt }); };
-	const { checkEpics, publishing: publishingEpic } = makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo, escalate, showIssue, makeTree, submittedHead, followPulls, landings, checkLandings,
-		say, clock, green, yellow, red, bold, dim, finishIfDone, draining: isDraining, gone });
+	const { checkEpics, publishing: publishingEpic, busy: epicBusy } = makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo, escalate, showIssue, makeTree, submittedHead, followPulls, landings, checkLandings,
+		say, clock, green, yellow, red, bold, dim, finishIfDone, draining: isDraining, gone, held: heldRoots });
 	// --stop --now stops intake before its next issue as a drain does: the one being written still gets its intake.done.
 	const { intake } = makeIntake({ config, human, gateway, judge: models.judge, statusDir, checks, time, kata, kataDo, must, showIssue, say, clock, bold, red, yellow, draining: () => draining || Boolean(detachAsked), gone });
 	// A new source mirror (a tracker ticket now yours) is announced once, by whichever sees it first: the loop's own sync
@@ -722,16 +732,21 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const runHolds = (id) => [...running.values(), ...pending.values()].some((r) => r.scope === id && r.state !== "blocked");
 	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own
 	// (fillScope), beside the loop's slots, unless it is paused. A stopping Run admits nothing and ends (stopped, or closed
-	// when its issue closed meanwhile) once none of its sessions is left. With scheduling off the loop drains once no Run is
-	// left; a paused one stays.
+	// when its issue closed meanwhile) once none of its sessions, and no check or publication of its epic, is left; an epic
+	// root it ends stopped is held for you first (holdStopped). With scheduling off the loop drains once no Run is left; a
+	// paused one stays.
 	async function admitRuns() {
 		let left = 0;
 		for (const scope of activeRuns()) {
 			sayControl(scope);
 			if (scope.stopping) {
-				if (runHolds(scope.id)) { left++; continue; }
-				let closed = null;
-				try { const shown = await showIssue(scope.issue); if (shown.issue.status === "closed") closed = closureOf(shown).reason; } catch {}
+				if (runHolds(scope.id) || epicBusy(scope.issue)) { left++; continue; }
+				let shown = null;
+				const root = scope.kind === "epic" && scope.plan.root;
+				try { shown = await showIssue(scope.issue); } catch (e) { if (root && ![2, 3, 4].includes(e.status)) { left++; continue; } } // a root unread now is held once it reads
+				const closed = shown?.issue.status === "closed" ? closureOf(shown).reason : null;
+				const unheld = shown && !closed ? await holdStopped(scope, shown) : null;
+				if (unheld) { runOnce(`${scope.id} hold`, red(`${clock()}  Run ${scope.id} of ${scope.issue}: its stop couldn't hold ${scope.issue} unpublished (${unheld.message}); tried again next round`)); left++; continue; }
 				endRun(scope, closed ? { status: "closed", reason: closed } : stoppedOutcome(scope));
 				continue;
 			}
@@ -813,9 +828,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (!endScope(statusDir, scope, outcome, time.now())) return;
 		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  Run ${scope.id} ended: ${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`);
 	}
-	// The epic roots the Runs publish when scheduling is off (with it on, checkEpics publishes every root); a stopping Run's
-	// root publishes nothing.
-	const runRoots = () => new Set(readScopes(statusDir).scopes.filter((s) => s.kind === "epic" && s.plan.root && !s.stopping).map((s) => s.issue));
+	// The epic roots the Runs publish when scheduling is off (with it on, checkEpics publishes every root); a paused or
+	// stopping Run's root publishes nothing (heldRoots).
+	const runRoots = () => new Set(readScopes(statusDir).scopes.filter((s) => s.kind === "epic" && s.plan.root).map((s) => s.issue));
+	// What no new epic publication starts for, scheduling on or off: a paused or stopping Run's issue and the issues it
+	// reserved (a nested root among them publishes by its own plan, but not on the Run's behalf while it is held).
+	function heldRoots() {
+		return new Set(readScopes(statusDir).scopes.filter((s) => s.paused || s.stopping).flatMap((s) => [s.issue, ...(s.members ?? [])]));
+	}
 
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
 	// block): rewritten when it changes, and gone with the lock when the loop exits.

@@ -2,10 +2,12 @@
 // called once by the loop, which passes what it uses: statusDir, root, wtDir, tool and env; the commands (run, must,
 // kataDo, escalate, showIssue); makeTree(wt, branch) (a worktree with branch checked out, made as a session's);
 // submittedHead and followPulls (src/publish/pulls.js); landings and checkLandings; the feed (say, clock and its colours);
-// and draining() and gone() as getters. It returns checkEpics(only), run each round beside admission (only: a Set of the
-// roots to look at, null for every one), and publishing() (a publication in flight, which the drain waits for).
+// and draining(), gone() and held() (the roots no new publication may start for: a paused or stopping Run's, read when
+// asked) as getters. It returns checkEpics(only), run each round beside admission (only: a Set of the roots to look at,
+// null for every one), publishing() (a publication in flight, which the drain waits for) and busy(id) (a check or a
+// publication of id in flight: a stopping Run of it ends only once neither is).
 //
-// Each round, for every kept epic root that is open, unowned and not held for you: while any of its descendants is open
+// Each round, for every kept epic root that is open, unowned, not held for you and not held by a paused or stopping Run (held(), read again just before a publication starts): while any of its descendants is open
 // (read live: one added since the epic started counts, one moved away doesn't) it waits, said once. Once all are closed
 // it asks epicState whether publishing is safe: integrated work detached from the epic, or integrated by an issue that
 // closed without delivering, still in its tip; a done issue's integrated work no longer in it (or not provable: a damaged
@@ -23,8 +25,8 @@ import { issueStatus, moveStatus, waitsOnYou } from "../issues/status.js";
 import { epicState } from "../publish/epic.js";
 import { rootPlans } from "../publish/plan.js";
 
-export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo, escalate, showIssue, makeTree, submittedHead, followPulls, landings, checkLandings, say, clock, green, yellow, red, bold, dim, finishIfDone = () => {}, draining, gone }) {
-	const publishing = new Set();
+export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo, escalate, showIssue, makeTree, submittedHead, followPulls, landings, checkLandings, say, clock, green, yellow, red, bold, dim, finishIfDone = () => {}, draining, gone, held = () => new Set() }) {
+	const publishing = new Set(), checking = new Set(); // checking: overlapping rounds never check one root at once
 	const told = new Map(); // id -> what the feed last said of it, so a wait that repeats each round is said once
 	const once = (id, text, show) => { if (told.get(id) !== text) show(text); told.set(id, text); };
 	const git = (a) => run(["git", ...a]);
@@ -34,8 +36,9 @@ export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo
 		if (draining() || gone()) return;
 		for (const { id, plan } of rootPlans(statusDir)) {
 			if (only && !only.has(id)) continue;
-			if (publishing.has(id)) continue;
-			try { await checkEpic(id, plan); } catch (e) { once(id, e.message, (t) => say(red(`${clock()}  ✗ ${bold(id)}  epic: ${t}; tried again next round`))); }
+			if (publishing.has(id) || checking.has(id) || held().has(id)) continue;
+			checking.add(id);
+			try { await checkEpic(id, plan); } catch (e) { once(id, e.message, (t) => say(red(`${clock()}  ✗ ${bold(id)}  epic: ${t}; tried again next round`))); } finally { checking.delete(id); }
 		}
 	}
 
@@ -58,6 +61,7 @@ export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo
 				return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  epic can't publish safely: needs you`);
 			}
 		}
+		if (held().has(id)) return; // paused or stopped while this round read it: nothing starts on the Run's behalf
 		publishing.add(id);
 		told.delete(id);
 		void publish(id, plan, tip, shown).catch((e) => say(red(`${clock()}  ✗ ${bold(id)}  publishing epic: ${e.message}; tried again next round`))).finally(() => { publishing.delete(id); finishIfDone(); });
@@ -92,5 +96,5 @@ export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo
 		say(green(`${clock()}  ✓ ${bold(id)}  epic published: main is at ${main.slice(0, 8)} and ${id} is closed${notes.length ? `; ${notes.join(", ")}` : ""}`));
 	}
 
-	return { checkEpics, publishing: () => publishing.size > 0 };
+	return { checkEpics, publishing: () => publishing.size > 0, busy: (id) => checking.has(id) || publishing.has(id) };
 }

@@ -23,7 +23,7 @@ function world() {
 	const w = {
 		statusDir, plan, parents: new Map([[M0, null], [S1, M0]]), refs: new Map([["main", M0], ["epic/E", S1], ["feat", S1]]),
 		issues: { E: { parent: null, status: "open", metadata: { "intake.done": "done", "work.status": "ready" } }, c1: { parent: "E", status: "closed", closed_reason: "done", metadata: { "work.branch": "feat" } } },
-		merges: [], writes: [], escalated: [], feed: [], followed: 0, landed: [], trees: [], submitted: null,
+		merges: [], writes: [], escalated: [], feed: [], followed: 0, landed: [], trees: [], submitted: null, held: () => new Set(),
 	};
 	w.merge = (branch, tip) => { w.refs.set("main", tip); return ok(`Published ${branch} at ${tip} to main.\nPUSHED: ${tip}`); };
 	const isAncestor = (a, b) => { for (let c = b; c; c = w.parents.get(c)) if (c === a) return true; return false; };
@@ -53,7 +53,7 @@ function world() {
 		escalate: async (i, message, opts = {}) => { w.escalated.push([i, message, opts.cause ?? null]); w.issues[i].metadata = { ...w.issues[i].metadata, "work.status": "blocked", "work.attention": "needs-human" }; },
 		makeTree: async (wt, branch) => { w.trees.push([wt, branch]); }, submittedHead: async () => w.submitted, followPulls: () => { w.followed++; },
 		landings: { add: (i, sha) => { w.landed.push([i, sha]); return false; } }, checkLandings: () => {},
-		say: (t) => w.feed.push(t), clock: () => "00:00", green: id, yellow: id, red: id, bold: id, dim: id, draining: () => false, gone: () => false,
+		say: (t) => w.feed.push(t), clock: () => "00:00", green: id, yellow: id, red: id, bold: id, dim: id, draining: () => false, gone: () => false, held: () => w.held(),
 	});
 	// one round, with the publication it starts carried to its end
 	w.round = async () => { await w.epics.checkEpics(); for (let i = 0; i < 50 && w.epics.publishing(); i++) await new Promise((r) => setImmediate(r)); };
@@ -119,4 +119,24 @@ test("a loop that stopped after main took the epic but before closing it runs me
 	w.merge = (branch, tip) => ok(`Already published: main (${S1}) contains ${tip}. Nothing to check or merge.`);
 	await w.round();
 	expect([w.merges.length, w.writes.filter((x) => x[1] === "close").length, w.escalated]).toEqual([1, 1, []]);
+});
+
+test("a root a paused or stopping Run holds starts no publication, one held while its round reads it neither; resumed it publishes exactly once, and overlapping rounds never publish it twice", async () => {
+	const w = world();
+	w.held = () => new Set(["E"]);
+	await w.round();
+	await w.round();
+	expect([w.merges, w.writes, w.escalated]).toEqual([[], [], []]);
+
+	let reads = 0; // paused after the round's first look: its last look, just before publishing, sees it
+	w.held = () => (reads++ ? new Set(["E"]) : new Set());
+	await w.round();
+	expect([reads, w.merges, w.writes]).toEqual([2, [], []]);
+
+	w.held = () => new Set(); // resumed: two rounds at once, as a tick can start one while the last still runs
+	await Promise.all([w.epics.checkEpics(), w.epics.checkEpics()]);
+	for (let i = 0; i < 50 && w.epics.publishing(); i++) await new Promise((r) => setImmediate(r));
+	await w.round();
+	expect([w.merges.length, w.writes.filter((x) => x[1] === "close").length, w.issues.E.status]).toEqual([1, 1, "closed"]);
+	expect(w.epics.busy("E")).toBe(false);
 });

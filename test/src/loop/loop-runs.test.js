@@ -662,3 +662,96 @@ test("with no loop running a control is saved for the next loop: a stop of a Run
 	for (const id of ["g2", "g3", "g4"]) expect([id, claims(fx, id)]).toEqual([id, 0]);
 	expect(issues(fx).g3.metadata).toEqual({}); // no intake
 }, 120_000);
+
+// ── a Run's controls and its epic's publication, scheduling on ─────────────────────────────────
+// w1, an epic root over a1, run as an epic Run beside a continuous loop with nothing else to pick (g1 is gone); merges: the
+// epic publications roundhouse merge was asked for (main takes the branch's head). Returns the Run once a1's evaluator runs
+// (it closes a1 when released) and w1's branch holds a1's work, as its evaluator's integration would.
+async function epicUnderway(fx, loop, merges) {
+	fx.programs.set(process.execPath, (args) => {
+		merges.push(args[2]);
+		const tip = args[args.indexOf("--verified") + 1];
+		fx.r.refs.set("main", tip);
+		return { code: 0, out: `Published ${args[2]} at ${tip} to main.\nPUSHED: ${tip}`, err: "", signal: null, timedOut: false };
+	});
+	expect((await hand(fx, loop, ["--epic", "w1"])).code).toBe(0);
+	await waitFor(fx, "a1's generator", () => existsSync(fx.f("omp-a1.started")));
+	writeFileSync(fx.f("evaluate-a1"), "close");
+	fx.release("a1");
+	await waitFor(fx, "a1's evaluator", () => has(loop, "a1", "evaluator"));
+	const base = fx.r.refs.get("epic/w1"), tip = "e".repeat(40);
+	fx.r.commits.set(tip, { parent: base, message: "a1", files: fx.r.files(base) });
+	fx.r.refs.set("epic/w1", tip);
+	return runOf(fx, "w1");
+}
+const epicRoot = (s) => {
+	delete s.issues.g1;
+	s.issues.w1 = issue("w1", { metadata: { "intake.done": "done", "work.status": "ready", "publication.integration": "epic" } });
+	s.issues.a1 = issue("a1", { parent: "w1" });
+};
+
+test("scheduling on: an epic Run paused while its last issue closes publishes nothing, across a loop restart too, while the loop publishes another epic; resumed, its epic publishes exactly once", async () => {
+	const fx = await fixture();
+	setKata(fx, epicRoot);
+	writeFileSync(fx.f("linger-a1"), "");
+	const merges = [];
+	const loop = startLoop(fx, ["--slots", "1"]);
+	const run = await epicUnderway(fx, loop, merges);
+	expect((await control(fx, run.id, "--pause")).code).toBe(0);
+	await waitFor(fx, "the pause applied", () => loop.out.includes(`⏸ Run ${run.id} of w1 is paused`));
+	fx.release("a1"); // the running evaluator finishes and closes a1: w1's last issue
+	await waitFor(fx, "a1 closed", () => issues(fx).a1.status === "closed");
+
+	// e2, an epic root no Run holds, with its one issue closed and its work on its branch: the loop publishes it
+	const plan = JSON.parse(readFileSync(join(statusDir(fx), "plans/w1.json"), "utf8")), e2tip = "f".repeat(40), main = fx.r.refs.get("main");
+	writeFileSync(join(statusDir(fx), "plans/e2.json"), JSON.stringify({ ...plan, epic: "e2", branch: "epic/e2", epicBase: main }));
+	fx.r.commits.set(e2tip, { parent: main, message: "c2", files: fx.r.files(main) });
+	fx.r.refs.set("epic/e2", e2tip);
+	setKata(fx, (s) => { s.issues.e2 = issue("e2", { metadata: { "intake.done": "done", "work.status": "approved" } }); s.issues.c2 = issue("c2", { parent: "e2", status: "closed", closed_reason: "done" }); });
+	await waitFor(fx, "e2 published", () => issues(fx).e2.status === "closed");
+	await fx.assertQuiet(3, "a publication of the paused Run's epic", () => merges.join() === "epic/e2");
+
+	loop.stop();
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+	const again = startLoop(fx, ["--slots", "1"]); // a new owner adopts the Run paused
+	await waitFor(fx, "the Run adopted paused", () => again.out.includes(`⏸ Run ${run.id} of w1 is paused`));
+	await fx.assertQuiet(3, "a publication of the paused Run's epic after the restart", () => merges.join() === "epic/e2");
+
+	expect((await control(fx, run.id, "--resume")).code).toBe(0);
+	await waitFor(fx, "w1 published", () => issues(fx).w1.status === "closed");
+	await waitFor(fx, "the Run ended", () => ended(fx).length === 1);
+	await fx.assertQuiet(2, "a second publication", () => merges.join() === "epic/e2,epic/w1");
+	expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "closed", reason: "done" }, publication: { state: "published" } }]);
+	again.stop();
+	expect(await exited(fx, again, "the drained loop to exit")).toBe(0);
+}, 150_000);
+
+test("scheduling on: a confirmed stop while the epic's last session drains leaves its branch unpublished after the Run ends, held for you, until your reply hands it to the loop, which publishes it once; a stop with no loop holds the epic the same way", async () => {
+	const fx = await fixture();
+	setKata(fx, epicRoot);
+	writeFileSync(fx.f("linger-a1"), "");
+	const merges = [];
+	const loop = startLoop(fx, ["--slots", "1"]);
+	const run = await epicUnderway(fx, loop, merges);
+	expect((await control(fx, run.id, "--stop", "--confirm")).code).toBe(0);
+	await waitFor(fx, "the stop applied", () => loop.out.includes(`■ Run ${run.id} of w1 is stopping`));
+	fx.release("a1"); // the draining evaluator closes a1: w1's last issue
+	await waitFor(fx, "the Run ended", () => ended(fx).length === 1);
+	expect(ended(fx)).toMatchObject([{ id: run.id, outcome: { status: "stopped" }, publication: { state: "not published" } }]);
+	expect(issues(fx).a1.status).toBe("closed");
+	expect(issues(fx).w1).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.attention": "needs-human" } });
+	await fx.assertQuiet(3, "continuous scheduling publishing the stopped Run's epic", () => merges.length === 0 && issues(fx).w1.status === "open");
+
+	expect((await cli(fx, ["reply", "w1", "-m", "Publish it."])).code).toBe(0);
+	await waitFor(fx, "w1 published", () => issues(fx).w1.status === "closed");
+	await fx.assertQuiet(2, "a second publication", () => merges.join() === "epic/w1");
+	loop.stop();
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+
+	// no loop: the stop ends the Run at once, holding its epic first
+	setKata(fx, (s) => { s.issues.w3 = issue("w3", { metadata: { "intake.done": "done", "work.status": "ready" } }); });
+	const w3 = activateScope(statusDir(fx), createScope(statusDir(fx), { kind: "epic", issue: "w3", models: models0, plan: { integration: "epic", root: true, epic: "w3", branch: "epic/w3", publish: "merge", base: "main" }, workers: 1 }));
+	expect(await control(fx, w3.id, "--stop", "--confirm")).toMatchObject({ code: 0, out: expect.stringContaining("epic/w3 is not published: it waits for your reply") });
+	expect(issues(fx).w3.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
+	expect(ended(fx).find((r) => r.id === w3.id)).toMatchObject({ outcome: { status: "stopped" } });
+}, 150_000);
