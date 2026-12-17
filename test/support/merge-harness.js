@@ -230,19 +230,27 @@ export function mergeWorld({ config = { check: "scripts/check" }, platform = tes
 	};
 
 	// GitHub, as gh sees it: g.prs ({ number, url, head (branch), base, title, body, state, auto: the merge method
-	// auto-merge is on with, cross: from a fork's branch of that name }), g.calls (each gh argv) and g.envs (its env).
-	// autoMergeAllowed false refuses gh pr merge --auto as GitHub does; fail: a gh subcommand ("pr list", "pr create",
-	// "pr merge") that fails with that message. A pull request's head commit is what the branch's last push left on the
-	// remote (the world's first).
-	w.github = ({ autoMergeAllowed = true, fail = {} } = {}) => {
-		const g = { prs: [], calls: [], envs: [], autoMergeAllowed, fail };
+	// auto-merge is on with (null: off; undefined: gh prints no autoMergeRequest), autoBy: who turned it on, cross: from a
+	// fork's branch of that name, oid: its head commit when not what the branch's last push left }), g.calls (each gh argv)
+	// and g.envs (its env). autoMergeAllowed false refuses gh pr merge --auto as GitHub does; fail: a gh subcommand
+	// ("pr list", "pr create", "pr merge", "pr view") that fails with that message; on: a gh subcommand to the callback
+	// run before it answers (someone acting on GitHub meanwhile). A pull request's head commit is what the branch's last
+	// push left on the remote (the world's first).
+	w.github = ({ autoMergeAllowed = true, fail = {}, on = {} } = {}) => {
+		const g = { prs: [], calls: [], envs: [], autoMergeAllowed, fail, on };
 		const pushed = (branch) => [...w.remotes.values()][0]?.branches.get(branch) ?? null;
+		const auto = (p) => (p.auto === undefined ? {} : { autoMergeRequest: p.auto === null ? null : { mergeMethod: p.auto.toUpperCase(), enabledBy: { login: p.autoBy ?? "roundhouse" } } });
 		w.gh = (a, { env: e } = {}) => {
 			g.calls.push(a);
 			g.envs.push(e);
 			const sub = a.slice(0, 2).join(" "), opt = (k) => a[a.indexOf(k) + 1];
+			g.on[sub]?.(a);
 			if (g.fail[sub]) return answer(1, "", g.fail[sub]);
-			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && p.head === opt("--head") && p.base === opt("--base")).map(({ number, url, head, base, cross }) => ({ number, url, headRefName: head, baseRefName: base, isCrossRepository: Boolean(cross) }))));
+			if (sub === "pr list") return answer(0, JSON.stringify(g.prs.filter((p) => p.state === "OPEN" && p.head === opt("--head") && p.base === opt("--base")).map((p) => ({ number: p.number, url: p.url, headRefName: p.head, baseRefName: p.base, isCrossRepository: Boolean(p.cross), ...auto(p) }))));
+			if (sub === "pr view") {
+				const p = g.prs.find((x) => x.number === Number(a[2]));
+				return p ? answer(0, JSON.stringify({ number: p.number, url: p.url, state: p.state, headRefName: p.head, baseRefName: p.base, headRefOid: p.oid ?? pushed(p.head), isCrossRepository: Boolean(p.cross), ...auto(p) })) : answer(1, "", `GraphQL: Could not resolve to a PullRequest with the number of ${a[2]}.`);
+			}
 			if (sub === "pr create") {
 				const number = 100 + g.prs.length, url = `https://github.com/o/r/pull/${number}`;
 				g.prs.push({ number, url, head: opt("--head"), base: opt("--base"), title: opt("--title"), body: opt("--body"), state: "OPEN", auto: null });

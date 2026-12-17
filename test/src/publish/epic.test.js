@@ -189,13 +189,26 @@ decision('epic + merge-request: the issues integrate locally with no pull reques
 	expect(g.calls).toEqual([]);
 	const m = await w.publish(["epic/E", "--verified", tip]);
 	expect(m.code).toBe(0);
-	expect(g.calls.map((a) => a.slice(0, 2).join(" "))).toEqual(["pr list", "pr create"]);
+	expect(g.calls.map((a) => a.slice(0, 2).join(" "))).toEqual(["pr list", "pr create", "pr view"]);
 	expect(g.prs.map((p) => [p.head, p.base, p.auto])).toEqual([["epic/E", "main", null]]);
 	expect([w.remotes.get("origin").branches.get("epic/E"), w.refs.get("main"), w.checks.length]).toEqual([tip, main, 1]);
 	expect(w.pub(tip)).toMatchObject({ branch: "epic/E", epic: "E", base: "main", autoMerge: false, push: "submitted", pr: { number: 100 } });
 	// submitted again (a loop that stopped before recording it): the same request
 	expect((await w.publish(["epic/E", "--verified", tip])).stdout).toStartWith("Reusing pull request #100 for epic/E:");
 	expect(g.prs.length).toBe(1);
+});
+
+decision("epic + merge-request: an epic's existing request someone set to auto-merge is refused before the epic's branch is pushed, and stays as it was", async () => {
+	const { w, g } = epicWorld({ epic: { "publication.publish": "merge-request" }, github: {} }), main = w.refs.get("main");
+	const tip = await w.integrated();
+	g.prs.push({ number: 9, url: "https://github.com/o/r/pull/9", head: "epic/E", base: "main", title: "E", body: "", state: "OPEN", auto: "rebase", autoBy: "carol" });
+	const m = await w.publish(["epic/E", "--verified", tip]);
+	expect([m.code, m.stdout]).toEqual([1, "Stopping: pull request #9 (https://github.com/o/r/pull/9) has auto-merge on (rebase, turned on by carol): a push to it could merge without the review this publication asks for; nothing pushed, main untouched. roundhouse never turns another person's auto-merge off: turn it off on #9 (gh pr merge 9 --disable-auto) to keep it for review, or close #9 so roundhouse opens a new request, then run roundhouse merge again.\n"]);
+	expect([w.remotes.get("origin").branches.has("epic/E"), g.calls.map((a) => a[1]), g.prs[0].auto, w.refs.get("main"), w.pub(tip).push]).toEqual([false, ["list"], "rebase", main, "requesting"]);
+	// auto-merge turned off by its owner: the same request is reused and submitted
+	g.prs[0].auto = null;
+	const again = await w.publish(["epic/E", "--verified", tip]);
+	expect([again.code, w.pub(tip).push, w.pub(tip).pr.number, g.prs.length]).toEqual([0, "submitted", 9, 1]);
 });
 
 decision("epic + merge-request denied, then its integrated issue moved out of the epic: the epic's request record never replaced the issue's integration, so a resubmission refuses", async () => {

@@ -53,12 +53,17 @@
 // publish "merge-request": after the same refusals (snapshot, stale, the managed-session rule, a branch that changes
 // .roundhouse.json) it takes no publish lock and runs no check. It first records what it means to do (push "requesting":
 // branch, sha, base, issue, autoMerge), then reads the branch's head on the remote (a head this repository lacks is
-// refused, exit 1), force-pushes the branch under a lease on that head (bounded like the main push), finds this
-// repository's own open pull request from the branch into the plan's base (a fork's branch of the same name is never
-// adopted) or opens one (gh pr create, titled and described from the kata issue, or "Task <name>" under ROUNDHOUSE_TASK:
-// src/loop/tasks.js). With autoMerge true it turns on auto-merge with a merge commit pinned to the verified sha (gh pr
-// merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes; with autoMerge false it
-// never asks GitHub to merge: the request waits for a person to approve and merge it. Main is untouched. Its record is
+// refused, exit 1) and finds this repository's own open pull request from the branch into the plan's base (a fork's
+// branch of the same name is never adopted). With autoMerge false, a found request whose auto-merge is on, or whose
+// auto-merge state gh doesn't print, is refused before anything is pushed (exit 1): roundhouse never turns someone's
+// auto-merge off, it says how to. Then it force-pushes the branch under a lease on that head (bounded like the main
+// push) and reuses the request or opens one (gh pr create, titled and described from the kata issue, or "Task <name>"
+// under ROUNDHOUSE_TASK: src/loop/tasks.js). With autoMerge true it turns on auto-merge with a merge commit pinned to the
+// verified sha (gh pr merge --auto --merge --match-head-commit), so main gets exactly that commit once CI passes; with
+// autoMerge false it never asks GitHub to merge: the request waits for a person to approve and merge it. It then reads
+// the request back (gh pr view) and reports success only if it is still this repository's, open (or merged, with
+// autoMerge true), from the branch into the base, at the verified sha and, with autoMerge false, with auto-merge off;
+// otherwise exit 1, nothing recorded as submitted. Main is untouched. Its record is
 // push "submitted" with pr {number, url, head}, the issue gets a comment, and it prints "SUBMITTED: <sha> …" and exits
 // 0. A rerun after a failure or a crash between the push and the record finds the same request rather than opening a
 // second. It never approves a pull request. A failed push or gh step exits 1. The loop follows the pull request from
@@ -126,6 +131,16 @@ const KEEP = 200; // publish records kept, newest by mtime (plus every unresolve
 // Credentials in a URL (scheme://user:token@host) never reach a record or the output.
 export const clean = (s) => s.replace(/:\/\/[^/@\s]*@/g, "://");
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+// Why a pull request gh printed (pr list or pr view with autoMergeRequest) can't be left for a person's review, or null.
+// Only an explicit null says auto-merge is off: a missing or malformed field is a state roundhouse can't vouch for.
+const manualProblem = (p) => {
+	if (p.autoMergeRequest === null) return null;
+	const a = p.autoMergeRequest;
+	if (!a || typeof a !== "object") return "doesn't say whether auto-merge is on (gh printed no autoMergeRequest), so roundhouse can't tell it would wait for review";
+	const by = a.enabledBy?.login ? `, turned on by ${a.enabledBy.login}` : "";
+	return `has auto-merge on (${String(a.mergeMethod ?? "unknown method").toLowerCase()}${by}): a push to it could merge without the review this publication asks for`;
+};
+const manualFix = (n) => `roundhouse never turns another person's auto-merge off: turn it off on #${n} (gh pr merge ${n} --disable-auto) to keep it for review, or close #${n} so roundhouse opens a new request, then run roundhouse merge again.`;
 
 // The push: git in a process group of its own (on Windows, where there are none, killTree stops its tree), stdin
 // /dev/null and its output in a file, so a hook or ssh the push started can't keep a pipe open past its exit or its
@@ -480,16 +495,20 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (!read.ok) fail(`couldn't read ${branch} on ${rname}: ${read.why}; no pull request opened, main untouched.`);
 		const theirs = read.out.split("\n").map((l) => l.split("\t")).find(([, name]) => name === ref)?.[0] ?? "";
 		if (theirs && (await git(wt, "cat-file", "-e", `${theirs}^{commit}`)).code) fail(`${branch} on ${rname} holds ${theirs}, a commit this repository doesn't have (pushed by someone else?); no pull request opened, main untouched. Fetch it (git fetch ${rname} ${branch}), fold it into ${branch}, then recheck.`);
-		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
-		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		const gh = async (...args) => up(await run(["gh", ...args], { cwd: wt, env: { ...env, GH_PROMPT_DISABLED: "1" } }));
-		const open = await gh("pr", "list", "--head", branch, "--base", plan.base, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository");
+		// Find this work's request before the push: with auto-merge off, a request already set to merge by itself must
+		// not receive the verified commit.
+		const open = await gh("pr", "list", "--head", branch, "--base", plan.base, "--state", "open", "--json", "number,url,headRefName,baseRefName,isCrossRepository,autoMergeRequest");
 		let prs;
 		try { prs = open.code ? undefined : JSON.parse(open.out); } catch {}
-		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; main untouched. roundhouse doctor checks gh's setup.`);
+		if (!Array.isArray(prs)) fail(`gh pr list failed: ${said(open)}; nothing pushed, main untouched. roundhouse doctor checks gh's setup.`);
 		// Only this repository's own request from exactly this branch into the plan's base is this work's: a fork's branch
 		// of the same name is someone else's.
 		let pr = prs.find((p) => p?.isCrossRepository === false && p.headRefName === branch && p.baseRefName === plan.base) ?? null;
+		const unsafe = pr && !plan.autoMerge ? manualProblem(pr) : null;
+		if (unsafe) fail(`pull request #${pr.number} (${pr.url}) ${unsafe}; nothing pushed, main untouched. ${manualFix(pr.number)}`);
+		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
+		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
 		else {
 			let source = null;
@@ -509,6 +528,21 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			const auto = await gh("pr", "merge", String(pr.number), "--auto", "--merge", "--match-head-commit", sha);
 			if (auto.code) fail(`couldn't turn on auto-merge for pull request #${pr.number} (${pr.url}): ${said(auto)}; it stays open, main untouched. roundhouse doctor names the repo setting to change.`);
 		}
+		// Reconcile before reporting: the request read back must still be this repository's, from this branch into the
+		// plan's base, at the verified commit, and (auto-merge off) not set to merge by itself. A request someone changed
+		// meanwhile is reported, never recorded as submitted.
+		const seen = await gh("pr", "view", String(pr.number), "--json", "number,url,state,headRefName,baseRefName,headRefOid,isCrossRepository,autoMergeRequest");
+		let v;
+		try { v = seen.code ? null : JSON.parse(seen.out); } catch {}
+		const wrong = !v || typeof v !== "object" ? `couldn't be read back (gh pr view: ${said(seen)})`
+			: v.number !== pr.number ? `read back as #${v.number}`
+			: !(v.state === "OPEN" || (plan.autoMerge && v.state === "MERGED")) ? `is ${String(v.state).toLowerCase()}, not open`
+			: v.isCrossRepository !== false ? "isn't from this repository"
+			: v.headRefName !== branch ? `is from ${v.headRefName}, not ${branch}`
+			: v.baseRefName !== plan.base ? `targets ${v.baseRefName}, not ${plan.base}`
+			: v.headRefOid !== sha ? `has head ${v.headRefOid}, not the verified ${sha}`
+			: plan.autoMerge ? null : manualProblem(v);
+		if (wrong) fail(`pull request #${pr.number} (${pr.url}) ${wrong}; ${branch} was pushed to ${rname} at ${sha}, but nothing is recorded as submitted and main is untouched.${plan.autoMerge || !v || typeof v !== "object" || v.autoMergeRequest === null ? " Check the request, then run roundhouse merge again." : ` ${manualFix(pr.number)}`}`);
 		save(sha, { ...intent, push: "submitted", pr: { number: pr.number, url: pr.url, head: sha } });
 		const how = plan.autoMerge ? "auto-merge on with a merge commit" : "auto-merge off";
 		if (issue) {

@@ -956,7 +956,8 @@ decision('publish "merge-request": the branch is pushed and a pull request from 
 	expect(origin.branches.get("feat")).toBe(w.sha);
 	const url = "https://github.com/o/r/pull/100";
 	expect(g.prs).toEqual([{ number: 100, url, head: "feat", base: "main", title: "ab12: Ship it", body: `## Problem\nIt isn't shipped.\n\n---\nkata issue ab12, verified at ${w.sha}; opened by roundhouse merge.`, state: "OPEN", auto: "merge" }]);
-	expect(g.calls.at(-1)).toEqual(["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", w.sha]);
+	expect(g.calls.filter((a) => a[1] === "merge")).toEqual([["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", w.sha]]);
+	expect(g.calls.at(-1).slice(0, 3)).toEqual(["pr", "view", "100"]); // read back before it reports
 	expect(g.calls.some((a) => a.includes("--approve") || a[1] === "review")).toBe(false); // it never approves
 	expect(g.envs.every((e) => e.GH_PROMPT_DISABLED === "1")).toBe(true);
 	expect(w.pub(w.sha)).toEqual({ sha: w.sha, branch: "feat", at: stamp(w), remote: "origin", base: "main", issue: "ab12", autoMerge: true, push: "submitted", pr: { number: 100, url, head: w.sha } });
@@ -973,7 +974,7 @@ decision('publish "merge-request": the branch is pushed and a pull request from 
 	expect(g.prs.length).toBe(1);
 	expect(g.calls.filter((a) => a[1] === "create").length).toBe(1);
 	expect(origin.branches.get("feat")).toBe(sha2);
-	expect(g.calls.at(-1)).toEqual(["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", sha2]);
+	expect(g.calls.filter((a) => a[1] === "merge").at(-1)).toEqual(["pr", "merge", "100", "--auto", "--merge", "--match-head-commit", sha2]);
 	expect(w.pub(sha2).pr).toEqual({ number: 100, url, head: sha2 });
 	expect([w.refs.get("main"), w.checks]).toEqual([main, []]);
 });
@@ -1007,7 +1008,7 @@ decision('publish "merge-request": a commit pushed to the branch between the rea
 	expect(m.code).toBe(1);
 	expect(m.stdout).toContain("Stopping: couldn't push feat to origin: ");
 	expect(m.stdout).toContain("(stale info)");
-	expect([origin.branches.get("feat"), g.calls]).toEqual([theirs, []]);
+	expect([origin.branches.get("feat"), g.calls.map((a) => a[1])]).toEqual([theirs, ["list"]]);
 });
 
 decision('publish "merge-request" keeps merge\'s refusals: a branch changing .roundhouse.json, a stale branch, a dirty worktree and a managed generator open no pull request', async () => {
@@ -1031,7 +1032,7 @@ decision('publish "merge-request": a rejected push opens nothing, and auto-merge
 	w.remotes.get("origin").reject = "protected branch";
 	const m = await w.publish(mergeOf(w));
 	expect([m.code, m.stdout]).toEqual([1, "Stopping: couldn't push feat to origin: remote: protected branch  ! [remote rejected] main -> main (pre-receive hook declined) error: failed to push some refs to '" + join(w.root, "..") + "/origin.git'; no pull request opened, main untouched.\n"]);
-	expect(g.calls).toEqual([]);
+	expect(g.calls.map((a) => a[1])).toEqual(["list"]);
 
 	const { w: a, g: ga } = prWorld({}, { autoMergeAllowed: false });
 	const off = await a.publish(mergeOf(a));
@@ -1042,7 +1043,8 @@ decision('publish "merge-request": a rejected push opens nothing, and auto-merge
 
 	const { w: l } = prWorld({}, { fail: { "pr list": "gh: To get started with GitHub CLI, please run:  gh auth login" } });
 	const out = await l.publish(mergeOf(l));
-	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; main untouched. roundhouse doctor checks gh's setup.\n"]);
+	expect([out.code, out.stdout]).toEqual([1, "Stopping: gh pr list failed: gh: To get started with GitHub CLI, please run:  gh auth login; nothing pushed, main untouched. roundhouse doctor checks gh's setup.\n"]);
+	expect(out.pushes).toEqual([]);
 });
 
 decision("main's .roundhouse.json with a retired publish value, publishMethod, an unknown integration or merge-request without push is refused before anything is pushed, recorded or planned", async () => {
@@ -1067,12 +1069,90 @@ decision('publish "merge-request" with autoMerge false: the request is opened an
 	const m = await w.publish(mergeOf(w));
 	const url = "https://github.com/o/r/pull/100";
 	expect(m.code).toBe(0);
-	expect(g.calls.map((a) => a.slice(0, 2).join(" "))).toEqual(["pr list", "pr create"]);
+	expect(g.calls.map((a) => a.slice(0, 2).join(" "))).toEqual(["pr list", "pr create", "pr view"]);
 	expect(g.prs.map((p) => [p.state, p.auto])).toEqual([["OPEN", null]]);
 	expect(w.pub(w.sha)).toMatchObject({ push: "submitted", autoMerge: false, base: "main", pr: { number: 100, url, head: w.sha } });
 	expect(kata.comments).toEqual([["ab12", "-m", `Submitted feat at ${w.sha} as pull request #100 (${url}), auto-merge off: it waits for a person to approve and merge it. main is untouched until then.`]]);
 	expect(m.stdout).toEndWith(`SUBMITTED: ${w.sha} as pull request #100 (${url}), auto-merge off; main is untouched until it merges.\n`);
 	expect(w.refs.get("main")).not.toBe(w.sha);
+});
+
+// autoMerge false over a request that already exists: a request set to merge by itself (or one whose state gh doesn't
+// print) gets no push, and nothing is reported as left for review.
+const manualFix = (n) => `roundhouse never turns another person's auto-merge off: turn it off on #${n} (gh pr merge ${n} --disable-auto) to keep it for review, or close #${n} so roundhouse opens a new request, then run roundhouse merge again.`;
+const manualWorld = (auto) => {
+	const r = prWorld({ autoMerge: false });
+	r.g.prs.push({ number: 7, url: "https://github.com/o/r/pull/7", head: "feat", base: "main", title: "t", body: "b", state: "OPEN", auto, autoBy: "alice" });
+	return r;
+};
+
+decision('publish "merge-request" with autoMerge false: an existing request with auto-merge on, or whose auto-merge state is unknown, is refused before the push; nothing is turned off, merged or reported submitted', async () => {
+	for (const [auto, why] of [
+		["squash", "has auto-merge on (squash, turned on by alice): a push to it could merge without the review this publication asks for"],
+		[undefined, "doesn't say whether auto-merge is on (gh printed no autoMergeRequest), so roundhouse can't tell it would wait for review"],
+	]) {
+		const { w, g, kata } = manualWorld(auto), main = w.refs.get("main");
+		const m = await w.publish(mergeOf(w));
+		expect([m.code, m.stdout]).toEqual([1, `Stopping: pull request #7 (https://github.com/o/r/pull/7) ${why}; nothing pushed, main untouched. ${manualFix(7)}\n`]);
+		expect([m.pushes, w.remotes.get("origin").branches.has("feat"), g.calls.map((a) => a[1])]).toEqual([[], false, ["list"]]);
+		expect(g.prs.map((p) => [p.state, p.auto])).toEqual([["OPEN", auto]]);
+		expect([w.pub(w.sha).push, kata.comments, w.refs.get("main")]).toEqual(["requesting", [], main]);
+	}
+});
+
+decision('publish "merge-request" with autoMerge false: an existing request with auto-merge off is reused, read back and submitted; GitHub is never asked to merge it', async () => {
+	const { w, g } = manualWorld(null);
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(m.stdout).toStartWith("Reusing pull request #7 for feat:");
+	expect(m.stdout).toEndWith("auto-merge off; main is untouched until it merges.\n");
+	expect(g.calls.map((a) => a[1])).toEqual(["list", "view"]);
+	expect(w.pub(w.sha)).toMatchObject({ push: "submitted", autoMerge: false, pr: { number: 7, head: w.sha } });
+});
+
+decision('publish "merge-request" with autoMerge false: a fork\'s auto-merging request from a branch of the same name is left alone and this repository\'s own request is opened', async () => {
+	const { w, g } = prWorld({ autoMerge: false });
+	g.prs.push({ number: 7, url: "https://github.com/o/r/pull/7", head: "feat", base: "main", title: "fork", body: "", state: "OPEN", auto: "merge", cross: true });
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(0);
+	expect(m.stdout).toStartWith("Opened pull request #101 for feat:");
+	expect(g.prs.map((p) => [p.number, p.auto, Boolean(p.cross)])).toEqual([[7, "merge", true], [101, null, false]]);
+	expect(g.calls.some((a) => a[1] === "merge" || (a[1] === "view" && a[2] === "7"))).toBe(false);
+	expect(w.pub(w.sha).pr.number).toBe(101);
+});
+
+decision('publish "merge-request": a request read back retargeted, moved off the verified commit, from a fork, closed, or (autoMerge false) turned to auto-merge after the push is reported, never recorded as submitted', async () => {
+	for (const [autoMerge, change, why] of [
+		[false, (p) => { p.base = "release"; }, "targets release, not main"],
+		[true, (p) => { p.base = "release"; }, "targets release, not main"],
+		[false, (p) => { p.oid = "c".repeat(40); }, `has head ${"c".repeat(40)}, not the verified SHA`],
+		[true, (p) => { p.oid = "c".repeat(40); }, `has head ${"c".repeat(40)}, not the verified SHA`],
+		[false, (p) => { p.head = "other"; }, "is from other, not feat"],
+		[false, (p) => { p.cross = true; }, "isn't from this repository"],
+		[false, (p) => { p.state = "CLOSED"; }, "is closed, not open"],
+		[false, (p) => { p.auto = "merge"; p.autoBy = "bob"; }, "has auto-merge on (merge, turned on by bob): a push to it could merge without the review this publication asks for"],
+	]) {
+		const { w, g, kata } = prWorld({ autoMerge }, { on: { "pr view": () => change(g.prs[0]) } });
+		const m = await w.publish(mergeOf(w));
+		const fix = autoMerge || !why.startsWith("has auto-merge") ? "Check the request, then run roundhouse merge again." : manualFix(100);
+		expect([m.code, m.stdout.split("\n").at(-2)]).toEqual([1, `Stopping: pull request #100 (https://github.com/o/r/pull/100) ${why.replace("SHA", w.sha)}; feat was pushed to origin at ${w.sha}, but nothing is recorded as submitted and main is untouched. ${fix}`]);
+		expect([w.pub(w.sha).push, kata.comments, m.stdout.includes("SUBMITTED")]).toEqual(["requesting", [], false]);
+		expect(g.calls.filter((a) => a[1] === "merge").length).toBe(autoMerge ? 1 : 0);
+	}
+});
+
+decision('publish "merge-request": a submission interrupted after the request was opened is recovered by a rerun, which reuses that request and records it submitted', async () => {
+	for (const autoMerge of [false, true]) {
+		const { w, g } = prWorld({ autoMerge }, { fail: { "pr view": "gh: connection reset" } });
+		const first = await w.publish(mergeOf(w));
+		expect([first.code, w.pub(w.sha).push, g.prs.length]).toEqual([1, "requesting", 1]);
+		expect(first.stdout).toContain("couldn't be read back (gh pr view: gh: connection reset)");
+		delete g.fail["pr view"];
+		const again = await w.publish(mergeOf(w));
+		expect(again.code).toBe(0);
+		expect(again.stdout).toStartWith("Reusing pull request #100 for feat:");
+		expect([g.prs.length, g.prs[0].auto, w.pub(w.sha).push]).toEqual([1, autoMerge ? "merge" : null, "submitted"]);
+	}
 });
 
 decision("an issue's own choice wins over the project's default, and its kept plan wins over both once made: a default changed after the plan redirects nothing", async () => {
@@ -1081,7 +1161,7 @@ decision("an issue's own choice wins over the project's default, and its kept pl
 	kata.parent = { labels: [], metadata: { "publication.publish": "merge-request", "publication.autoMerge": "false" } };
 	const m = await w.publish(mergeOf(w));
 	expect(m.code).toBe(0);
-	expect([w.checks, g.calls.map((a) => a[1])]).toEqual([[], ["list", "create"]]);
+	expect([w.checks, g.calls.map((a) => a[1])]).toEqual([[], ["list", "create", "view"]]);
 	expect(JSON.parse(readFileSync(join(w.common, "roundhouse/plans/ab12.json"), "utf8"))).toMatchObject({ publish: "merge-request", autoMerge: false, from: { integration: "project", publish: "mir1", autoMerge: "mir1" } });
 
 	// a plan kept before the defaults changed: main now says merge request with auto-merge, the issue chooses nothing
@@ -1380,10 +1460,11 @@ test("publish \"merge-request\" (real git): a first push works, a rebased branch
 		let out = "";
 		const m = startMerge({
 			argv: ["merge", "feat", "--verified", sha], cwd: f.root, env: isolatedEnv(), exit: () => {},
-			run: (cmd, o) => {
+			run: async (cmd, o) => {
 				if (cmd[0] === "git") return runCommand(cmd, o);
 				if (cmd[0] === "kata") return answer(0, "[]");
 				gh.push(cmd.slice(1, 3).join(" "));
+				if (cmd[2] === "view") return answer(0, JSON.stringify({ number: 7, url: "https://github.com/o/r/pull/7", state: "OPEN", headRefName: "feat", baseRefName: "main", headRefOid: await remoteFeat(), isCrossRepository: false, autoMergeRequest: { mergeMethod: "MERGE" } }));
 				return answer(0, cmd[2] === "list" ? "[]" : cmd[2] === "create" ? "https://github.com/o/r/pull/7\n" : "");
 			},
 			stdout: (t) => { out += `${t}\n`; }, stderr: (t) => { out += `${t}\n`; },
@@ -1413,5 +1494,5 @@ test("publish \"merge-request\" (real git): a first push works, a rebased branch
 	expect(refused.code).toBe(1);
 	expect(refused.out).toContain(`feat on origin holds ${theirs}, a commit this repository doesn't have`);
 	expect(await remoteFeat()).toBe(theirs);
-	expect(gh.length).toBe(6); // nothing was asked of gh for the refused one
+	expect(gh.length).toBe(8); // nothing was asked of gh for the refused one
 }, 20_000);
