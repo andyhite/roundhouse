@@ -2,7 +2,7 @@
 // Run on test/support/loop-harness.js (startLoop with the fixture's fake commands and a fake clock; no process starts); the shared
 // helpers are test/support/loop-helpers.js's. What only a process shows is test/integration/cli.test.js's.
 import { afterAll, describe, expect } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.ts";
 import { runEnvFile } from "../../../src/loop/sessions.ts";
@@ -14,8 +14,7 @@ import { kataCall } from "../../support/fake-loop-kata.js";
 import { identify } from "../../support/identity.js";
 import { cli, fakeClock, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, JUDGE, probedOnce, until } from "../../support/loop-helpers.js";
-import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, refuseFileLinks, runsDir, scratchDir, setKata, until as poll, waitFor } from "../../support/loop-fixture.js";
-import { writeCopy } from "../../../src/integrations/links.ts";
+import { claimRecord, cleanup, exited, concurrent as test, onCleanup, owned, readRecord, runsDir, scratchDir, setKata, until as poll, waitFor } from "../../support/loop-fixture.js";
 
 afterAll(() => cleanup());
 
@@ -53,7 +52,6 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 			if (k === "merge-base --is-ancestor HEAD main") return ok();
 			if (k === "branch --show-current") return ok(cwd === repo ? "main" : "");
 			if (["status --porcelain", "status --porcelain --untracked-files=no", "worktree prune"].includes(k)) return ok();
-			if (k === "cat-file -e main:.omp/extensions/kata.js") return ok("", 1); // main tracks no copy of its own
 			return null;
 		};
 		const run = async (cmd, opts = {}) => {
@@ -951,7 +949,7 @@ describe("evaluator guard", () => {
 		await gitIn(fx, "checkout", "-q", "main");
 		setKata(fx, (s) => Object.assign(s.issues.g1, { metadata: { "intake.done": "done", "work.status": "review", "work.branch": "g1-branch" } }));
 	};
-	const tool = join(import.meta.dir, "../../../omp/extensions/kata.ts");
+	const legacyTool = join(import.meta.dir, "../../../omp/extensions/kata.ts");
 	const worktreeWith = async (fx, plant) => {
 		const wt = join(fx.repo, ".worktrees/g1"), ext = join(wt, ".omp/extensions/kata.js");
 		await gitIn(fx, "worktree", "add", "-q", "--detach", wt, "main");
@@ -967,27 +965,12 @@ describe("evaluator guard", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	};
 
-	for (const [name, plant] of [
-		["a regular file", (ext) => writeFileSync(ext, "throw new Error('planted')\n")],
-		["a link to some other file", (ext) => symlinkSync("/etc/hosts", ext)],
-	]) {
-		test(`${name} at the kata extension is relinked to the tool's before the evaluator launches`, async () => {
-			const fx = await fixture();
-			setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "review"; });
-			const ext = await worktreeWith(fx, plant);
-			await launches(fx);
-			expect(readlinkSync(ext)).toBe(tool);
-		}, 60_000);
-	}
-
-	test("on Windows with symlinks refused, the kata extension is the tool's copy: one the generator edited is put back before the evaluator launches", async () => {
+	test("the kata link an earlier roundhouse made in a worktree is removed before the evaluator launches, and needs no guard", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.metadata["work.status"] = "review"; });
-		const ext = await worktreeWith(fx, (ext) => writeCopy(tool, ext, fx.env, "kata"));
-		writeFileSync(ext, "throw new Error('planted')\n"); // the generator's edit: no longer the copy the tool recorded
-		await launches(fx, { platform: "win32", symlink: refuseFileLinks() });
-		expect(lstatSync(ext).isSymbolicLink()).toBe(false);
-		expect(readFileSync(ext)).toEqual(readFileSync(tool));
+		const ext = await worktreeWith(fx, (ext) => symlinkSync(legacyTool, ext));
+		await launches(fx);
+		expect(existsSync(ext)).toBe(false);
 	}, 60_000);
 
 	test("a copy main tracks is left alone", async () => {
@@ -1279,7 +1262,7 @@ test("ticks during repeated finalization failures add no retries; once it succee
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 }, 60_000);
 
-// ── watching sessions: what each session's omp reports (omp/extensions/one-shot.ts's state file) ───────
+// ── watching sessions: what each session's omp reports (omp/extensions/roundhouse.ts's state file) ───────
 describe("watch", () => {
 	// g1 launched, its agent lingering so the clock can pass many minutes; where its omp reports its state.
 	const launched = async (fx) => {
@@ -1385,7 +1368,7 @@ describe("watch", () => {
 		await finish(fx, next);
 	}, 90_000);
 
-	// what omp/extensions/one-shot.ts reports while omp retries a failing provider: retrying since `min` minutes ago, the last
+	// what omp/extensions/roundhouse.ts reports while omp retries a failing provider: retrying since `min` minutes ago, the last
 	// event `activity` minutes ago
 	const retrying = (fx, file, { min, activity = min }) => writeFileSync(file, JSON.stringify({ state: "retrying", since: ago(fx, min), activity: ago(fx, activity), tool: null,
 		retry: { attempt: 3, maxAttempts: 10, error: "429 Rate limit exceeded: too many requests", model: "anthropic/claude-x" } }));
@@ -1461,7 +1444,7 @@ describe("watch", () => {
 		expect((await cli(fx, ["history"])).out).toMatch(/generator g1 .*model gen\/A → gen\/A2/);
 	}, 60_000);
 
-	// what omp/extensions/one-shot.ts reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
+	// what omp/extensions/roundhouse.ts reports once it holds a session at its provider's usage limit (usageLimit: no resetsAt when none is known)
 	const limited = (fx, file, usageLimit) => writeFileSync(file, JSON.stringify({ state: "usage_limit", since: ago(fx, 0), activity: ago(fx, 0), tool: null, usageLimit: { model: "anthropic/claude-x", error: "usage limit reached", ...usageLimit } }));
 	const counted = (fx) => { const f = join(fx.state, "counters.json"); return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")).infra : 0; };
 	const told = (inboxFile) => readFileSync(inboxFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text);

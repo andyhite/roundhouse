@@ -96,14 +96,11 @@ describe("omp usage", () => {
 	test("the extension's running cost, subagents included, matches ompUsage over the transcripts", async () => {
 		const d = tmp(), file = join(d, "s.jsonl"), rec = { ompFile: join(d, "omp.json"), stateFile: join(d, "state.json") };
 		const handlers = {};
-		const oneShot = (await import("../../../omp/extensions/one-shot.ts")).default; // imported before the env patch: that stays synchronous, so no other concurrent test sees it
-		const saved = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
-		delete process.env.ROUNDHOUSE_MANAGED;
+		const registerSession = (await import("../../../omp/internal/session.ts")).registerSession; // imported before the env patch: that stays synchronous, so no other concurrent test sees it
 		const savedState = process.env.ROUNDHOUSE_STATE;
 		process.env.ROUNDHOUSE_STATE = rec.stateFile;
-		try { oneShot({ on: (name, fn) => (handlers[name] ??= []).push(fn) }); }
+		try { registerSession({ on: (name, fn) => (handlers[name] ??= []).push(fn) }); }
 		finally { if (savedState === undefined) delete process.env.ROUNDHOUSE_STATE; else process.env.ROUNDHOUSE_STATE = savedState; }
-		if (saved !== undefined) process.env.ROUNDHOUSE_MANAGED = saved;
 		const main = { agent: { kind: "main" } }, sub = { agent: { kind: "sub" } };
 		const say = (ctx, cost, role = "assistant") => { for (const h of handlers.message_end) h({ message: { role, usage: { cost: { total: cost } } } }, ctx); };
 		const said = (cost) => JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: cost } } } });

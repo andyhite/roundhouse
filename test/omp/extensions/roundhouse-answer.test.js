@@ -1,10 +1,10 @@
-// omp/extensions/one-shot.ts's live answers: the state file's ask, and delivery of an inbox answer only to the question still open.
+// omp/internal/session.ts's live answers: the state file's ask, and delivery of an inbox answer only to the question still open.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tellAnswer } from "../../../src/loop/inbox.ts";
-import oneShot from "../../../omp/extensions/one-shot.ts";
+import { registerSession } from "../../../omp/internal/session.ts";
 
 // One omp process: the extension's factory on a fake pi, its session_start (the poll is captured, run by hand) and an
 // emit that calls every handler of an event as omp does. A second `process` on the same dir shares the module (as a
@@ -15,7 +15,7 @@ function omp(dir, { sub = false } = {}) {
 	Object.assign(process.env, { ROUNDHOUSE_INBOX: join(dir, "inbox.jsonl"), ROUNDHOUSE_STATE: join(dir, "state.json") });
 	let poll;
 	try {
-		oneShot({ on: (n, fn) => (handlers[n] ??= []).push(fn), sendUserMessage: (text, opts) => sent.push({ text, opts }), exec: async () => ({ code: 1, stdout: "" }) });
+		registerSession({ on: (n, fn) => (handlers[n] ??= []).push(fn), sendUserMessage: (text, opts) => sent.push({ text, opts }), exec: async () => ({ code: 1, stdout: "" }) });
 	} finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
 	const ctx = { agent: { kind: sub ? "sub" : "main" }, setInterval: (fn) => { poll = fn; }, setTimeout: () => 0, clearTimer() {}, sessionManager: { getSessionId: () => "s", getSessionFile: () => "f" }, isIdle: () => false, hasPendingMessages: () => false, shutdown() {} };
 	const emit = (name, event) => { for (const h of handlers[name] ?? []) h(event, ctx); };

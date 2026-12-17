@@ -151,7 +151,7 @@ export function repoFacts(repo: Repo, { now, agents }: { now: number; agents: Ag
 	const s: ReadStatus | null = read && { ...read, active: rowsOf<ActiveRun>(read.active), pending: rowsOf<ActiveRun>(read.pending), recent: rowsOf<LogRow>(read.recent), waitingOnYou: rowsOf<Waiter>(read.waitingOnYou),
 		slots: typeof read.slots === "number" && Number.isFinite(read.slots) ? read.slots : null };
 	const partial = Boolean(fresh && (error || fresh.unreadable?.length));
-	// What a session whose agent Tern lists as waiting_input waits for, from the state its omp reported (omp/extensions/one-shot.ts), by
+	// What a session whose agent Tern lists as waiting_input waits for, from the state its omp reported (omp/extensions/roundhouse.ts), by
 	// run record: ask (a live omp ask: free text answers it), approval (a tool's), or unknown (a dialog, a read that isn't
 	// fresh and whole, an omp that reports no ask). Only ask is answered from here, never inferred from a stale read.
 	const inputs = new Map<ActiveRun, string>(), trusted = Boolean(fresh) && !partial;

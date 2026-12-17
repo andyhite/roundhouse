@@ -289,7 +289,7 @@ test("with 60 finished sessions the dock names all 60 newest first; past 100 it 
 	expect([done(w).length, w.targets[done(w)[0]].id]).toEqual([100, "i129"]);
 });
 
-// What a session's omp reports (omp/extensions/one-shot.ts's state file) is current: a reported tool is its latest line by name alone; a run without a readable report (an older loop's, or a torn file) says only its state.
+// What a session's omp reports (omp/extensions/roundhouse.ts's state file) is current: a reported tool is its latest line by name alone; a run without a readable report (an older loop's, or a torn file) says only its state.
 test("an active row shows its session's reported state and tool; one without a readable report is plain working", async () => {
 	const r = root(), now = NOW;
 	const a = await repo(r, "alpha");

@@ -1,4 +1,4 @@
-// The session guard (omp/extensions/one-shot.ts): a session's issue and run, and the bash commands it refuses.
+// The session guard (omp/extensions/roundhouse.ts): a session's issue and run, and the bash commands it refuses.
 
 
 // A managed session's ROUNDHOUSE_SESSION is <issue>-<run uuid>.
@@ -73,6 +73,7 @@ export function bashRefusal(command: string, { role, check, precheck, id }: { ro
 		// `bun bin/roundhouse …` runs roundhouse too: the interpreter is a wrapper here.
 		const [bin, sub, ...rest] = /(^|\/)(bun|node)$/.test(words[0]) ? words.slice(1) : words;
 		if (!bin || (bin !== "roundhouse" && !bin.endsWith("/roundhouse"))) continue;
+		if (sub === "handoff") return "roundhouse: a session records its handoff with the handoff tool, in the main session only, never from a shell. It did not run.";
 		if (sub === "next" && rest.includes("--claim")) return `roundhouse: this session already holds its issue${id ? ` (${id})` : ""}; \`roundhouse next --claim\` would claim another one. It did not run. Work only on this session's issue.`;
 		if (sub === "merge" && role === "generator") return "roundhouse: a generator never runs `roundhouse merge`: only a passing evaluator publishes. It did not run. Finish instead: commit, then call the handoff tool, which hands the issue over for review.";
 		if (sub === "approve") return "roundhouse: a session never runs `roundhouse approve`: applying or rejecting a proposed change is the human's. It did not run. Propose the change with the handoff tool's `proposal` instead.";

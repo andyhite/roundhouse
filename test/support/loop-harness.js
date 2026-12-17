@@ -157,7 +157,7 @@ function tabEnv(command) {
 // none, sidecar-id-<id>: it names that file's id instead (another omp's). omp-<id>.record: the run's record as it was
 // on disk when the agent started.
 // ask-<id>: first it asks you that file's text, as omp/prompts/roundhouse-next.md's decision rule says: with ROUNDHOUSE_ASK_TIMEOUT
-// above 0 it reports waiting_input (omp/extensions/one-shot.ts's state file, its ask tool running) and waits up to its --config overlay's
+// above 0 it reports waiting_input (omp/extensions/roundhouse.ts's state file, its ask tool running) and waits up to its --config overlay's
 // ask.timeout seconds of the clock for answer-<id>. Answered, it saves the answer in omp-<id>.answer and goes on as above;
 // unanswered, or at 0, it comments the question, blocks the issue (work.attention needs-human) and exits 0.
 // Its exit is the tab's: exited-<block> holds the status, and tern events says pane_exited.

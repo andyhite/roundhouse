@@ -1,10 +1,10 @@
-// omp/extensions/one-shot.ts's shutdown pause: a check that finds the session busy is repeated until it is idle; a session stopped at
+// omp/internal/session.ts's shutdown pause: a check that finds the session busy is repeated until it is idle; a session stopped at
 // its provider's usage limit, with a reset time known, isn't finished until its next turn starts.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import oneShot from "../../../omp/extensions/one-shot.ts";
+import { registerSession } from "../../../omp/internal/session.ts";
 
 // Run the extension against a fake pi with a manual clock (the pause is a plain setTimeout). usage: what `omp usage
 // --json` answers (the extension's only exec) as its `reports`; given, the extension also reports its state to a file.
@@ -15,12 +15,9 @@ function setup(usage) {
 	const timers = new Map();
 	globalThis.setTimeout = (fn, ms) => { timers.set(next, [now + ms, fn]); return next++; };
 	globalThis.clearTimeout = (id) => timers.delete(id);
-	const managed = process.env.ROUNDHOUSE_MANAGED; // a managed session's guard needs omp's zod, which this fake lacks
-	delete process.env.ROUNDHOUSE_MANAGED;
 	const kept = process.env.ROUNDHOUSE_STATE, state = join(mkdtempSync(join(tmpdir(), "roundhouse-oneshot-")), "state.json");
 	if (usage) process.env.ROUNDHOUSE_STATE = state; else delete process.env.ROUNDHOUSE_STATE;
-	oneShot({ on: (n, fn) => (handlers[n] ??= []).push(fn), exec: async () => ({ code: 0, stdout: JSON.stringify({ reports: usage ?? [] }) }) });
-	if (managed !== undefined) process.env.ROUNDHOUSE_MANAGED = managed;
+	registerSession({ on: (n, fn) => (handlers[n] ??= []).push(fn), exec: async () => ({ code: 0, stdout: JSON.stringify({ reports: usage ?? [] }) }) });
 	if (kept !== undefined) process.env.ROUNDHOUSE_STATE = kept; else delete process.env.ROUNDHOUSE_STATE;
 	const advance = (ms) => {
 		const end = now + ms;

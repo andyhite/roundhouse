@@ -611,7 +611,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const presets = resolvePresets(config.model); // the omp preset each role's sessions start on (null: omp's default preset)
 	// With judgeType llm (the default), the startup probe and every judge call run omp -p through ompPrint (src/integrations/omp.ts) on this loop's run.
 	const routeFor: Record<string, string> = config.route ? routeRoles(config.route) : {}; // each role: "auto" or its pinned tier
-	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/extensions/one-shot.ts)
+	const subagentTier = config.route?.subagents ?? null; // route.subagents: sessions' subagents run on this tier's selector (omp/extensions/roundhouse.ts)
 	const pinned = config.route ? routableRoles(loopArgs).filter((role) => routeFor[role] !== "auto") : []; // launch on their tier, no judgment
 	const routed = config.route ? routableRoles(loopArgs).filter((role) => routeFor[role] === "auto") : []; // the roles a judgment picks the model for
 	let router: Router | null = null; // (state, rounds) → { tier, tierP, model } | null, once startup has seen the judge answer
@@ -1226,7 +1226,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	}
 
 	// ── watching sessions ───────────────────────────────────────────────────────────────────────
-	// Once a minute: a locked screen, and what each session's omp reports (omp/extensions/one-shot.ts, sessionAlert): a tool
+	// Once a minute: a locked screen, and what each session's omp reports (omp/extensions/roundhouse.ts, sessionAlert): a tool
 	// waiting for your approval, no activity for 15 minutes (45 while a tool runs), or 15 minutes of retrying a failing
 	// provider. A session without a report (an older loop started it) gets none: no guess. A model omp fell back to is
 	// kept on the run (fallback, logged with it), and launches held for a provider that works again resume. And
@@ -1259,7 +1259,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			}
 		} finally { watching = false; }
 	}
-	// A session omp holds at its provider's usage limit (omp/extensions/one-shot.ts) is told once, when the reset has passed, to carry on:
+	// A session omp holds at its provider's usage limit (omp/extensions/roundhouse.ts) is told once, when the reset has passed, to carry on:
 	// its inbox starts the turn. rec.limitTold is the report's `since` it was told for, so a session that hits the limit again
 	// (a new report) is told again at its new reset, and one told but not yet started isn't told twice.
 	function resumeAfterLimit(rec: RunRecord, reported: ReturnType<typeof readReported>) {

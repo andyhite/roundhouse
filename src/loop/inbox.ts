@@ -1,4 +1,4 @@
-// A session's inbox: lines the loop writes for the main agent to read (omp/extensions/one-shot.ts delivers them).
+// A session's inbox: lines the loop writes for the main agent to read (omp/extensions/roundhouse.ts delivers them).
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { isObject } from "../config/load.ts";
 
@@ -6,9 +6,9 @@ import { isObject } from "../config/load.ts";
 export interface InboxAnswer { id: string; ask: string; text: string; until: string }
 
 // The loop's messages to a running session: one JSON line {at, text} each in the run's inboxFile, which launch creates
-// empty (ROUNDHOUSE_INBOX) and finalize removes, with the <inboxFile>.offset omp/extensions/one-shot.ts keeps of what it delivered
+// empty (ROUNDHOUSE_INBOX) and finalize removes, with the <inboxFile>.offset omp/extensions/roundhouse.ts keeps of what it delivered
 // (readInbox), so each line reaches the agent once even across a relaunched omp. A person's answer to a live question is a
-// line {at, answer: {id, ask, text, until}} (tellAnswer; roundhouse answer): omp/extensions/one-shot.ts delivers it only while that
+// line {at, answer: {id, ask, text, until}} (tellAnswer; roundhouse answer): omp/extensions/roundhouse.ts delivers it only while that
 // question is still open and answers in <inboxFile>.answers, one receipt line {id, ok, why?} per answer (finalize removes it too).
 // Best effort, never awaited: false when the file is gone (the run was finalized, or an older loop started it, with no
 // inbox) or the write fails. It never creates the file, so a message to an ended run leaves nothing behind.
@@ -42,4 +42,14 @@ export function readInbox(file: string, offset = 0): { texts: string[]; answers:
 		} catch {} // blank or torn: nothing to deliver
 	}
 	return { texts, answers, offset: end };
+}
+
+// Why a live answer can't be delivered now, or null when it can: its deadline passed, that ask was answered already,
+// a tool approval is pending (an answer is never an approval), no ask is running, or the running one isn't it.
+export function answerRefusal(a: InboxAnswer, at: number, delivered: ReadonlySet<unknown>, approvalsPending: boolean, open: { id: unknown } | null): string | null {
+	if (!(at <= Date.parse(a.until))) return "it came after its deadline";
+	if (delivered.has(a.ask)) return "that question was already answered";
+	if (approvalsPending) return "the agent is waiting for an approval, not a question";
+	if (!open) return "it isn't asking anything now";
+	return open.id !== a.ask ? "its question changed" : null;
 }

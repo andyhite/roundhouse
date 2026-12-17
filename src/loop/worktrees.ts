@@ -5,12 +5,11 @@
 // (src/loop/loop.ts's commands), syncMain() (src/loop/main-check.ts), warn(text) (a feed warning), and platform, env and symlink,
 // with which links are placed (src/integrations/links.ts: on Windows a junction, or a copy where the system refuses a symlink). It
 // returns worktree(id), add(wt, commit), linkShared(wt, fresh), pristine(wt, sha) and drift(wt, sha).
-import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { KATA_SOURCE, KATA_EXT } from "../runtime/tool-root.ts";
 import { commandOut } from "../runtime/command.ts";
-import { excludeFromGit, sameContent } from "../runtime/files.ts";
-import { ownCopy, place, refreshCopy } from "../integrations/links.ts";
+import { excludeFromGit } from "../runtime/files.ts";
+import { place, refreshCopy, removeLegacyKataLink } from "../integrations/links.ts";
 import { readPlan } from "../publish/plan.ts";
 import { isObject } from "../config/load.ts";
 import type { Must, Run } from "./types.ts";
@@ -34,7 +33,7 @@ export function makeWorktrees({ config, root, common, statusDir, wtDir, tool, ru
 	const put = (src: string, dest: string, kind: string) => place(src, dest, { platform, env, symlink, kind });
 	// ── worktrees ───────────────────────────────────────────────────────────────────────────────
 	// Shared paths (config shared, globs allowed) stay in the main checkout and are symlinked into every
-	// worktree. They, .evidence, the kata extension link and a worktrees folder inside the repo stay out of git
+	// worktree. They, .evidence and a worktrees folder inside the repo stay out of git
 	// status via info/exclude. A missing shared path is left for whoever creates it, file or folder:
 	// its link dangles until then and is relinked on each launch. .evidence is where a session keeps its evidence,
 	// and it's each worktree's own: it goes when the worktree does, after the loop attached what the handoffs cite (src/loop/evidence.ts).
@@ -43,7 +42,7 @@ export function makeWorktrees({ config, root, common, statusDir, wtDir, tool, ru
 	const shared = () => config.shared.flatMap((p) => (glob(p) ? [...new Bun.Glob(p).scanSync({ cwd: root, onlyFiles: false, dot: true })] : [p]));
 	const inRepo = relative(root, wtDir);
 	const wtInRepo = inRepo && !inRepo.startsWith("..") ? inRepo : null;
-	excludeFromGit(common, [...config.shared, ".evidence", KATA_EXT, ...(wtInRepo ? [wtInRepo] : [])]);
+	excludeFromGit(common, [...config.shared, ".evidence", ...(wtInRepo ? [wtInRepo] : [])]);
 
 	// wt, a new linked worktree detached at commit. With config clone (the default) omp makes it as a copy-on-write clone
 	// of the main checkout, so ignored files (node_modules, build folders) come along and nothing builds from scratch;
@@ -89,16 +88,8 @@ export function makeWorktrees({ config, root, common, statusDir, wtDir, tool, ru
 			await add(wt, base);
 		}
 		await linkShared(wt, fresh);
-		// Anything but the expected link (or the tool's up-to-date copy) is relinked, unless main tracks the path (a project's
-		// own copy wins; a change to it on the branch or in the worktree is what guardEvaluator refuses): a regular file or
-		// foreign link there, or the tool's copy edited since, is code the generator left for the evaluator to load.
-		const ext = join(wt, KATA_EXT), want = join(tool, KATA_SOURCE);
-		const placed = (() => {
-			try { return lstatSync(ext).isSymbolicLink() ? readlinkSync(ext) === want : !!ownCopy(ext, env) && sameContent(ext, want); } catch { return false; }
-		})();
-		if (!placed && (await run(["git", "cat-file", "-e", `main:${KATA_EXT}`])).code !== 0) {
-			rmSync(ext, { recursive: true, force: true }); mkdirSync(dirname(ext), { recursive: true }); put(want, ext, "kata");
-		}
+		// The kata extension link an earlier roundhouse made here would be guarded as the generator's change: removed, unless git tracks the path.
+		await removeLegacyKataLink(wt, tool, env, run);
 		return wt;
 	}
 	// null when wt is a detached, clean checkout of sha (ignored build folders don't count), else why not.

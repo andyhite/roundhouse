@@ -1,4 +1,4 @@
-// A session's proposed change to the guarded files, after its handoff saved it (test/omp/extensions/one-shot-handoff.test.js covers that):
+// A session's proposed change to the guarded files, after its handoff saved it (test/omp/extensions/roundhouse-handoff.test.js covers that):
 // `roundhouse waiting` lists it with its diff, `roundhouse approve` applies it to main or drops it. In-process on the
 // loop harness (test/support/loop-harness.js), on a realGit fixture: kata is the fake's, git is real in the fixture's temp
 // repo, since whether a patch applies is git's own behaviour.

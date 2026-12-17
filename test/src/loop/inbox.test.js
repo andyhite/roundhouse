@@ -40,14 +40,14 @@ describe("session inbox", () => {
 		writeFileSync(f, "");
 		tell(f, "one");
 		tell(f, "hand off now");
-		const { default: oneShot } = await import("../../../omp/extensions/one-shot.ts");
+		const { registerSession } = await import("../../../omp/internal/session.ts");
 		const start = () => { // one omp process: the extension's factory, its session_start, its poll on a manual clock
 			const saved = { ...process.env }, handlers = {}, sent = [];
 			let poll;
 			for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k]; // none of this session's files
 			process.env.ROUNDHOUSE_INBOX = f;
 			try {
-				oneShot({ on: (name, fn) => (handlers[name] ??= []).push(fn), sendUserMessage: (text) => sent.push(text) });
+				registerSession({ on: (name, fn) => (handlers[name] ??= []).push(fn), sendUserMessage: (text) => sent.push(text) });
 				for (const h of handlers.session_start) h({}, { agent: { kind: "main" }, setInterval: (fn) => { poll = fn; } });
 			} finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
 			return { sent, poll: () => poll() };

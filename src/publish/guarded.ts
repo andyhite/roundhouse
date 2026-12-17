@@ -1,7 +1,6 @@
 // The guarded files (what sessions load and merges trust) and the proposals that change them.
 import { join } from "node:path";
 import { IDENTITY_FILE, PROJECT_DIR } from "../runtime/project-state.ts";
-import { KATA_EXT } from "../runtime/tool-root.ts";
 
 // What the evaluator loads (omp extensions and commands, context files, skills, MCP servers) and what its merge trusts
 // (.roundhouse/, the settings above all) are not the generator's to write: a branch that changes one gets no evaluator (loop.ts
@@ -33,14 +32,12 @@ export const identityPath = (p: string) => p.replaceAll("\\", "/").toLowerCase()
 
 // The guarded files a branch changes: diff is `git diff --name-only main...<branch> -- <guardedSpecs()>`, status is
 // `git status --porcelain --ignored --untracked-files=all -- <guardedSpecs()>` in the worktree (what is not committed yet,
-// untracked or ignored). The kata link the loop makes under .omp is expected and left out, in any case: on a
-// case-insensitive disk a branch's .OMP folder holds it, and git names it .OMP/extensions/kata.js. So is the ignored identity.
+// untracked or ignored). The ignored identity is expected and left out.
 export function guardedFiles(diff: string, status: string) {
 	const files = new Set(diff.split("\n").filter(Boolean));
 	for (const l of status.split("\n")) {
 		const f = l.replace(/^\s*\S+\s+/, ""); // the status code (the output may be trimmed of its leading space) and its gap
-		const lower = f.toLowerCase();
-		if (f && lower !== KATA_EXT && !identityPath(f)) files.add(f);
+		if (f && !identityPath(f)) files.add(f);
 	}
 	return [...files].sort();
 }

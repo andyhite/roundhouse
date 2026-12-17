@@ -1,5 +1,5 @@
 // The parts of omp's extension API (the `pi` object, event and context payloads) that roundhouse's extensions use
-// (omp/extensions/*.ts). omp ships no types package, so this is the contract the extensions rely on, nothing more.
+// (omp/extensions/ and omp/internal/). omp ships no types package, so this is the contract the extensions rely on, nothing more.
 // Fields omp hands over that an extension only inspects defensively are `unknown`.
 
 export interface ExecResult { code: number; stdout: string; stderr: string }

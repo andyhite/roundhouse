@@ -1,4 +1,4 @@
-// The links roundhouse makes (the user's prompts, a checkout's kata extension, `shared` paths in worktrees), on every OS.
+// The links roundhouse makes (the user's prompts, `shared` paths in worktrees), on every OS.
 // macOS and Linux: a symlink. Windows: a folder is a junction, which needs no rights; a file is a symlink where the
 // system allows it, and where it refuses one (no Developer Mode or admin rights) a copy the tool records as its own:
 // copiesDir(env) holds a record per copy (its path, source, kind and the sha256 of the bytes written). A copy is the
@@ -9,6 +9,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, 
 import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWrite, errCode, isRecord, sameContent } from "../runtime/files.ts";
+import type { RunCommand } from "../runtime/command.ts";
 import { stateDir } from "../runtime/platform.ts";
 
 // A recorded copy: where it is, what it was copied from, how it was made, the sha256 of the bytes written.
@@ -43,6 +44,23 @@ export function writeCopy(src: string, dest: string, env: NodeJS.ProcessEnv, kin
 	writeFileSync(dest, bytes);
 	mkdirSync(copiesDir(env), { recursive: true });
 	atomicWrite(recordFile(env, dest), JSON.stringify({ path: dest, source: src, kind, sha256: sha(bytes) }));
+}
+// Retire only an untracked link to this install (including its pre-TypeScript path), or our unedited Windows copy.
+// Never follow a symlinked parent out of the checkout or remove a file when git cannot confirm ownership.
+export async function removeLegacyKataLink(checkout: string, tool: string, env: NodeJS.ProcessEnv, run: RunCommand) {
+	const path = ".omp/extensions/kata.js", dest = join(checkout, path);
+	let link: boolean;
+	try {
+		if (!lstatSync(join(checkout, ".omp")).isDirectory() || !lstatSync(dirname(dest)).isDirectory()) return false;
+		link = lstatSync(dest).isSymbolicLink();
+	} catch (e) { if (errCode(e) === "ENOENT") return false; throw e; }
+	const source = link ? readlinkSync(dest) : ownCopy(dest, env)?.source;
+	if (source !== join(tool, "omp/extensions/kata.ts") && source !== join(tool, "omp/kata.js")) return false;
+	const tracked = await run(["git", "ls-files", "-z", "--", path], { cwd: checkout, env });
+	if (tracked.code || tracked.out) return false;
+	rmSync(dest, { force: true });
+	if (!link) rmSync(recordFile(env, dest), { force: true });
+	return true;
 }
 // True when dest is the tool's copy and src's content changed: dest now has src's bytes.
 export function refreshCopy(src: string, dest: string, env: NodeJS.ProcessEnv = process.env): boolean {

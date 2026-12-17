@@ -46,7 +46,7 @@ Part of the [Roundhouse README](../README.md). The plan for running Roundhouse o
 | Process groups (`detached`, `kill(-pid)`) | `killTree` in `src/runtime/command.ts`, used by `runCommand`, `src/publish/merge.ts`'s push and `src/publish/verify.ts`'s check | Deadlines and stopping a check with its children; on Windows `taskkill /T /F` instead, and nothing is detached |
 | `SIGUSR1`, `SIGUSR2` | `src/loop/loop.ts:237`, `:273`, `:280`, `src/issues/reply.ts:112` | `--stop --now`, waking the loop for a reply |
 | `ps -o command= -p`, `pgrep -f` | `src/loop/main-check.ts` (on Windows PowerShell's `Win32_Process`; an unreadable command line is left alone, the feed says so), `src/loop/worktrees.ts:35` | A killed loop's leftover verify; `busy` |
-| `symlinkSync` | `src/integrations/links.ts` (`place`), used by `src/projects/init.ts` and `src/loop/worktrees.ts` | Prompts, the kata extension, `shared`: on Windows a folder is a junction and a file a copy the tool records where symlinks are refused |
+| `symlinkSync` | `src/integrations/links.ts` (`place`), used by `src/projects/init.ts` and `src/loop/worktrees.ts` | Prompts, `shared`: on Windows a folder is a junction and a file a copy the tool records where symlinks are refused |
 | `env K=V … omp` as a tab's program | `tabProgram` in `src/loop/sessions.ts`, used by `src/loop/loop.ts` and `src/issues/unblock.ts` | Launching a session; on Windows the tab's program is `bun src/runtime/launch.ts <env file> omp …` instead, which sets the variables from the run's `.env` file (unblock's: a file of its own in the temp folder) and runs omp as its child |
 | `:` as the PATH separator | `sessionPath` in `src/loop/sessions.ts` | Sessions' PATH; `;` on Windows |
 | `/usr/bin/env` | `bin/roundhouse:1` | The tool's shebang (the plugin runs `bun <plugin dir>/bin/roundhouse` itself); cmd and PowerShell run `bin/roundhouse.cmd` beside it instead |
@@ -94,6 +94,6 @@ What Windows doesn't get:
 11. Commands and checks stop their whole process tree on Windows; checks run through a found `sh`.
 12. Locks work on Windows.
 13. `--stop --now` and reply wake-ups work without `SIGUSR1` and `SIGUSR2`.
-14. Prompts, the kata extension and `shared` paths link on Windows without admin rights.
+14. Prompts and `shared` paths link on Windows without admin rights.
 15. Paths, config folders and the `roundhouse` command are right on Windows.
 16. Windows milestone: CI is green on all three; the docs say so.

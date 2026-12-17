@@ -5,10 +5,9 @@ import { concurrent as test } from "../../support/loop-fixture.js";
 
 describe("guardedFiles", () => {
 	test("the guarded paths are everything omp loads from the worktree root and the whole .roundhouse folder", () => expect(GUARDED).toEqual([".omp", "AGENTS.md", ".roundhouse", "CLAUDE.md", ".claude", ".agents", ".agent", ".codex", "mcp.json", ".mcp.json", "opencode.json"]));
-	test("collects committed changes and every status kind, leaves out the kata link, whatever the leading space", () => {
+	test("collects committed changes and every status kind, whatever the leading space; a link under .omp/extensions is guarded like any other file", () => {
 		const status = [" M AGENTS.md", "?? .omp/commands/y.md", "!! .omp/extensions/z.js", "!! .omp/extensions/kata.js"].join("\n");
-		expect(guardedFiles(".roundhouse/config.json\nAGENTS.md\n", status.trim())).toEqual([".omp/commands/y.md", ".omp/extensions/z.js", ".roundhouse/config.json", "AGENTS.md"]);
-		expect(guardedFiles("", "!! .omp/extensions/kata.js\n")).toEqual([]);
+		expect(guardedFiles(".roundhouse/config.json\nAGENTS.md\n", status.trim())).toEqual([".omp/commands/y.md", ".omp/extensions/kata.js", ".omp/extensions/z.js", ".roundhouse/config.json", "AGENTS.md"]);
 	});
 	test("a changed .roundhouse/config.json or any added file under .roundhouse is refused; the ignored identity .roundhouse/state.json is not, but a committed one is", () => {
 		expect(guardedFiles(".roundhouse/config.json\n", "")).toEqual([".roundhouse/config.json"]);

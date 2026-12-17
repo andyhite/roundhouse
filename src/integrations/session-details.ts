@@ -1,4 +1,4 @@
-// The live details a session's omp publishes in its state file beside its state (omp/extensions/one-shot.ts), for its sheet:
+// The live details a session's omp publishes in its state file beside its state (omp/extensions/roundhouse.ts), for its sheet:
 // context, from ctx.getContextBreakdown() (omp 19.4.7), and subagents, from ctx.getAsyncJobSnapshot()'s running task
 // jobs. Both are bounded and hold nothing the agent read or wrote: token counts, omp's category labels, agent names, job
 // states and omp's own completion estimates; never a prompt, a job's label or intent, a command or a tool's data. Either

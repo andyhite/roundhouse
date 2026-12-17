@@ -31,8 +31,6 @@ function healthy() {
 	appendFileSync(join(r.common, "info/exclude"), ".omp/\n.worktrees/\n"); // as the loop leaves it
 	const sha = r.commit();
 	r.remote("origin", join(w.base, "nowhere.git")); // never contacted
-	mkdirSync(join(r.dir, ".omp/extensions"), { recursive: true });
-	symlinkSync(join(TOOL_DIR, "omp/extensions/kata.ts"), join(r.dir, ".omp/extensions/kata.js"));
 	mkdirSync(join(w.home, ".omp/agent/prompts"), { recursive: true });
 	for (const name of readdirSync(join(TOOL_DIR, "omp/prompts"))) symlinkSync(join(TOOL_DIR, "omp/prompts", name), join(w.home, ".omp/agent/prompts", name));
 	mkdirSync(join(state, "loop.lock"), { recursive: true });
@@ -90,7 +88,6 @@ concurrent("doctor reports a healthy project's setup and runtime policy in both 
 	expect(human).toStartWith("Nothing to fix.");
 	expect(find("tools", /^kata at /)[0]).toMatchObject({ status: "ok", data: { path: join(w.bin, "kata") } });
 	expect(find("kata", /proj/)[0]).toMatchObject({ status: "ok", data: { project: "proj", uid: "uid-proj" } });
-	expect(find("links", /kata\.js/)[0]).toMatchObject({ status: "ok", data: { thisTool: true } });
 	expect(find("links", /roundhouse-next\.md/)[0]).toMatchObject({ status: "ok", data: { thisTool: true } });
 	expect(report.findings.filter((f) => f.area === "models" && f.data).map((f) => f.data)).toEqual([
 		{ role: "generator", selector: "g/model", modelRole: null, resolved: "g/model", source: ".roundhouse/config.json model.generator" },
@@ -366,8 +363,8 @@ concurrent("doctor looks a lock with no path separator up on PATH: ok when it's 
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
 	const { w, r, sha, state } = healthy();
 	rmSync(join(w.bin, "tern"));
-	rmSync(join(r.dir, ".omp/extensions/kata.js"));
-	symlinkSync(join(w.base, "moved/kata.js"), join(r.dir, ".omp/extensions/kata.js"));
+	rmSync(join(w.home, ".omp/agent/prompts/roundhouse-next.md"));
+	symlinkSync(join(w.base, "moved/roundhouse-next.md"), join(w.home, ".omp/agent/prompts/roundhouse-next.md"));
 	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: 5 }));
 	writeFileSync(join(state, "runs/bad.json"), "{");
 	const blocked = { runId: "r2", id: "g2", role: "generator", state: "blocked", session: "g2-r2", tab: 9, statusFile: "/tmp/s", token: "tok", wt: "/tmp/wt", reason: "claim intent left by a crashed loop" };
@@ -385,7 +382,7 @@ concurrent("doctor isolates each broken prerequisite with its own next step, rea
 	expect(report.findings.slice(0, fails.length)).toEqual(fails); // failures lead
 	expect(human).toStartWith(`${fails.length} problems to fix:\n✗ `);
 	expect(find("tools", /^tern isn't on PATH/)[0]).toMatchObject({ status: "fail", next: "Install tern, or put it on PATH." });
-	expect(find("links", /kata\.js points to .*moved\/kata\.js, which doesn't exist/)[0].next).toContain("roundhouse init");
+	expect(find("links", /roundhouse-next\.md points to .*moved\/roundhouse-next\.md, which doesn't exist/)[0].next).toContain("roundhouse init");
 	expect(find("config", /check must be a command/)[0].status).toBe("fail");
 	expect(find("runs", /bad\.json/)[0]).toMatchObject({ status: "fail", next: "Left untouched: check it, then fix or delete it and start again." });
 	// the blocked run's steps are the loop's own (clearSteps), not new ones

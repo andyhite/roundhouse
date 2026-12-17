@@ -1,6 +1,6 @@
 // roundhouse answer <run id> --ask <ask id> [-m <text>]: answers a live omp question (the `ask` tool) of a running session, from any
 // terminal (the Roundhouse block's Send and its Answer waiting agent… palette command run it). The text comes from -m, else stdin.
-// It sends only while the session's reported state (its ROUNDHOUSE_STATE file, omp/extensions/one-shot.ts) is waiting_input on that very ask
+// It sends only while the session's reported state (its ROUNDHOUSE_STATE file, omp/extensions/roundhouse.ts) is waiting_input on that very ask
 // id, appends the answer to the run's inbox (tellAnswer in src/loop/inbox.ts, valid for 10 s) and waits for omp's receipt in <inbox>.answers, which
 // re-checks everything at the moment it delivers (the question changed, an approval pending, the deadline). Exit 0: "Answered
 // <issue>'s agent."; 1: nothing was sent, or the agent didn't take it (why on stderr; it is never delivered later); 2: usage.

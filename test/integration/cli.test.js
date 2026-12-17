@@ -1,4 +1,4 @@
-// Child-process tests of roundhouse's shutdown glue: the real bin, loop, core and one-shot
+// Child-process tests of roundhouse's shutdown glue: the real bin, loop, core and managed extension
 // run in a scratch git repo against fake kata, tern, omp and caffeinate (test/support/loop-fixture.js).
 // A session is a tab: the loop runs `tern new … -- env … omp …`, the fake tern (a shell script) starts that command as a
 // child in the tab's directory, and the fake omp records itself, waits for release-<id>, sets the issue to review
@@ -564,7 +564,7 @@ test("an installed copy run through a symlink elsewhere resolves itself: version
 	expect(prompts).toContain("roundhouse-next.md");
 	const agent = join(fx.env.HOME, ".omp/agent/prompts");
 	for (const n of prompts) expect(readlinkSync(join(agent, n))).toBe(join(fx.tool, "omp/prompts", n));
-	expect(readlinkSync(join(fx.repo, ".omp/extensions/kata.js"))).toBe(join(fx.tool, "omp/extensions/kata.ts"));
+	expect(existsSync(join(fx.repo, ".omp/extensions/kata.js"))).toBe(false);
 	const links = async () => JSON.parse((await rh("doctor", "--json")).out).findings.filter((f) => f.area === "links");
 	expect((await links()).filter((f) => f.status !== "ok")).toEqual([]); // setup and doctor agree
 	rmSync(join(agent, "roundhouse-plan.md"));
@@ -573,7 +573,7 @@ test("an installed copy run through a symlink elsewhere resolves itself: version
 	const loop = startLoop(fx);
 	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
 	const argv = readFileSync(fx.f("omp-g1.argv"), "utf8").split("\n").filter(Boolean);
-	expect(argv.filter((a, i) => argv[i - 1] === "-e")).toEqual([join(fx.tool, "omp/extensions/one-shot.ts"), join(fx.tool, "omp/extensions/verify.ts")]);
+	expect(argv.filter((a, i) => argv[i - 1] === "-e")).toEqual([join(fx.tool, "omp/extensions/roundhouse.ts")]);
 	expect(argv.at(-1)).toStartWith("/roundhouse-next generator g1");
 	for (const n of prompts) expect(readlinkSync(join(agent, n))).toBe(join(fx.tool, "omp/prompts", n)); // the loop relinked the missing one
 	loop.stop();
@@ -612,7 +612,7 @@ test.skipIf(process.platform === "win32")("a value with spaces, quotes, = and no
 // A Tern restart runs a live tab's omp again in the same block (the fake tern's relaunch), as tern 0.9.40 does: omp's own
 // arguments and --restore, without the env or the prompt; the --session-id the loop started it with is dropped (the
 // plugin's reopen filter: omp refuses it beside --restore) and names the session restored. The loop adopts it: the session goes on there,
-// managed again (the env omp/extensions/one-shot.ts reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
+// managed again (the env omp/extensions/roundhouse.ts reads back), under the same omp session id, the loop starts no other omp, and the run's status is what that omp
 // exits with. (A restarted loop adopting a session's tab is in-process: test/src/loop/loop-*.test.js.)
 describe("a session across restarts", () => {
 	const envOf = (fx) => readFileSync(fx.f("omp-g1.env"), "utf8").trim().split(" "); // cwd, ROUNDHOUSE_MANAGED, ROUNDHOUSE_SESSION, roundhouse on PATH

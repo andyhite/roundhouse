@@ -469,7 +469,7 @@ describe("asking you", () => {
 		expect(overlay(fx)).toEqual({ ask: { timeout: 1800 }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: "idle" } });
 		expect(launched(fx)).toContain(" ROUNDHOUSE_ASK_TIMEOUT=1800 omp ");
 		expect(launched(fx)).not.toMatch(/ (-p|--print|--mode)[ =]/); // interactive omp: what it does with background jobs at its end (docs/files.md) is the interactive mode's
-		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/extensions/one-shot.ts's compaction context
+		expect(launched(fx)).toContain(" ROUNDHOUSE_ISSUE=g1 ROUNDHOUSE_OMP="); // the issue's id, for omp/extensions/roundhouse.ts's compaction context
 		untouched(fx);
 		expect(await needs(fx, { [tab]: "waiting_input" })).toEqual([]); // a live ask is its session's state, not a request
 		await fx.assertQuiet(16, "an alert", () => alerts(fx).length === 0); // past the watch's 15 min

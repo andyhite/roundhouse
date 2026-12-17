@@ -59,7 +59,7 @@ export function ompMcpProblem(version: string | null | undefined) {
 }
 
 // The loop starts each run's omp with `--session-id <rec.ompSession>` (a UUID saved before the spawn), so the run's
-// session id is known before omp reports anything. omp/extensions/one-shot.ts then writes {id, file} of its session to the run's
+// session id is known before omp reports anything. omp/extensions/roundhouse.ts then writes {id, file} of its session to the run's
 // sidecar (rec.ompFile); a sidecar counts only when its id is the run's (one from another omp is ignored: an unknown
 // cost). A record from before ompSession takes the sidecar's id, as it always did. cost (USD) includes its subagents,
 // whose transcripts live under <file minus .jsonl>/; turns are the main agent's. A transcript that

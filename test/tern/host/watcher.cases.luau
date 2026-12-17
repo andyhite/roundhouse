@@ -725,8 +725,8 @@ case("reopen drops a loop omp's --session-id only when Tern restores that sessio
 	w.load("host")
 	local reopen = w.handlers.reopen[1]
 	local id = "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e"
-	local cmd = `omp --model m --config /r/.git/roundhouse/runs/a.config.yml -e /p/omp/extensions/one-shot.js -e /p/omp/extensions/verify.js --session-id {id}`
-	local kept = "omp --model m --config /r/.git/roundhouse/runs/a.config.yml -e /p/omp/extensions/one-shot.js -e /p/omp/extensions/verify.js"
+	local cmd = `omp --model m --config /r/.git/roundhouse/runs/a.config.yml -e /p/omp/extensions/roundhouse.ts --session-id {id}`
+	local kept = "omp --model m --config /r/.git/roundhouse/runs/a.config.yml -e /p/omp/extensions/roundhouse.ts"
 	local own = `/h/.omp/agent/sessions/--r--/2026-12-14T10-00-00-000Z_{id}.jsonl`
 	local ev = function(command: string, session: string, agent: string?): any
 		return { pane = 3, cwd = "/r", shell = "/bin/zsh", agent = agent or "omp", session = session, how = "restore", command = command }

@@ -1,10 +1,10 @@
-// omp/extensions/verify.ts against stand-ins for bin/roundhouse (its `tool` seam takes the bin and the grace): what a call
+// omp/internal/verify.ts against stand-ins for bin/roundhouse (its `registerVerify` seam takes the bin and the grace): what a call
 // reports when roundhouse verify itself couldn't run the check, and how an aborted call ends. test/src/publish/verify.test.js
 // drives the tool against the real roundhouse verify.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tool } from "../../../omp/extensions/verify.ts";
+import { registerVerify } from "../../../omp/internal/verify.ts";
 import { pidAlive } from "../../../src/runtime/process.ts";
 import { slack } from "../../support/patience.js";
 
@@ -22,7 +22,7 @@ function standIn(body, grace) {
 	// the tool reads the role when it registers (an evaluator gets none); the check runs in sessions' envs, merge's too
 	const saved = { ...process.env };
 	for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k];
-	tool({ zod: { object: (o) => o, boolean: chain }, registerTool: (x) => { t = x; } }, { bin, grace });
+	registerVerify({ zod: { object: (o) => o, boolean: chain }, registerTool: (x) => { t = x; } }, { bin, grace });
 	Object.assign(process.env, saved);
 	const run = (signal) => t.execute("t", {}, signal, undefined, { cwd: dir });
 	return { dir, run, pid: () => Number(readFileSync(join(dir, "pid"), "utf8")) };

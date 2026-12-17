@@ -33,7 +33,7 @@ describe("corrupt durable state", () => {
 		const r = makeRecords(dir);
 		r.save({ runId: "r1", id: "a", state: "running" });
 		writeFileSync(join(dir, "r1.omp.json"), JSON.stringify({ id: "s1", file: "/x/s1.jsonl" })); // omp's usage sidecar: {id, file}, no run identity
-		writeFileSync(join(dir, "r1.state.json"), JSON.stringify({ state: "idle", since: "x", activity: "x", tool: null })); // one-shot.ts's reported state
+		writeFileSync(join(dir, "r1.state.json"), JSON.stringify({ state: "idle", since: "x", activity: "x", tool: null })); // roundhouse.ts's reported state
 		expect(r.load()).toMatchObject({ records: [{ runId: "r1" }], unreadable: [] });
 	});
 	test("retry never repeats a timed-out command; makeChecks keeps the check a failure was judged by", async () => {

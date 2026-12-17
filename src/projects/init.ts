@@ -2,11 +2,11 @@
 // .gitignore; init itself writes neither, and never touches the root .gitignore for identity) and writes .roundhouse/config.json
 // where missing (its check, a $10 per issue and $50 per
 // run budget, and push false in a repo with no remote; each said in its report, which src/projects/project.ts picks for the block). Links
-// .omp/extensions/kata.js (kata's contract in every omp prompt; kept out of git through .git/info/exclude, and the loop
-// links it into each worktree) and, user-level, every prompt in omp/prompts/: /roundhouse-next, which every session starts
-// with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), to this tool so every
-// repo runs the current version.
-// Never overwrites a file; a link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked.
+// the prompts: user-level, every prompt in omp/prompts/: /roundhouse-next, which every session starts
+// with, and the commands you run yourself (a project's .omp/commands/<name>.md overrides one), linked to this tool so every
+// repo runs the current version. A kata extension link an earlier roundhouse made in the checkout is removed (kata's
+// contract is the optional user-level omp/extensions/kata.ts now); a file there that isn't roundhouse's stays.
+// Never overwrites a file; a prompt link that points nowhere (the tool moved) or at a file whose content differs from the tool's is relinked.
 // The main checkout also gets its identity (src/runtime/project-state.ts: .roundhouse/.gitignore, the ignored .roundhouse/state.json and
 // the user's state dir): kept on a rerun, --reconnect <uuid> restores a lost one, --new gives a copy its own. A repo still
 // laid out as before (.roundhouse.json, .git/roundhouse) is refused with the roundhouse upgrade step, nothing written.
@@ -20,9 +20,9 @@
 // cwd with env through run, HOME and PATH (the tools it looks for) are env's and platform is the OS, so tests run it in-process
 // (symlink: fs.symlinkSync or a stand-in, as src/integrations/links.ts takes it).
 // With neither lockf nor flock on PATH (on Windows, no powershell) it refuses before changing anything, as the loop's startup does.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
-import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT } from "../runtime/tool-root.ts";
+import { PROMPTS, TOOL } from "../runtime/tool-root.ts";
 import { CONFIG, DEFAULTS, isObject, loadConfig, userConfigFile } from "../config/load.ts";
 import { IDENTITY_FILE, IGNORE_FILE, LEGACY_CONFIG, PROJECT_DIR, checkoutOf, legacyStateDir, projectState, setUpIdentity, withSetupLock, type Flock } from "../runtime/project-state.ts";
 import { ompAgentDir } from "../integrations/omp.ts";
@@ -30,10 +30,10 @@ import { kataNotFound, messageOf, missingProject, noMain, remoteId, tomlProjectN
 import type { CliDeps } from "./setup.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { prFindings } from "../publish/github.ts";
-import { excludeFromGit, readJson, readJsonSafe } from "../runtime/files.ts";
+import { readJson, readJsonSafe } from "../runtime/files.ts";
 import { lockLocation, lockTool, noLockTool, ternVersion, toolFindings } from "../runtime/platform.ts";
 import { runCommand } from "../runtime/command.ts";
-import { linkTool, ownCopy } from "../integrations/links.ts";
+import { linkTool, removeLegacyKataLink } from "../integrations/links.ts";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>] [--reconnect <uuid> | --new]";
 const tool = TOOL;
@@ -166,9 +166,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 				if (f.status === "ok") done.push(f.text); else warnings.push(f.next ? `${f.text} ${f.next}` : f.text);
 
 		const link = (src: string, dest: string) => done.push(linkTool(src, dest, { platform, env, symlink }));
-		link(join(tool, KATA_SOURCE), join(here, KATA_EXT));
-		excludeFromGit(common, [KATA_EXT]);
-		if (!lstatSync(join(here, KATA_EXT)).isSymbolicLink() && !ownCopy(join(here, KATA_EXT), env)) warnings.push(`Replace ${KATA_EXT} with roundhouse's: git rm it, then rerun roundhouse init.`);
+		if (await removeLegacyKataLink(here, tool, env, run)) done.push("removed the kata extension link an earlier roundhouse made (.omp/extensions/kata.js)");
 		const agentDir = ompAgentDir(env);
 		for (const name of readdirSync(join(tool, PROMPTS)).filter((n) => n.endsWith(".md")).sort()) {
 			if (existsSync(join(here, ".omp/commands", name))) done.push(`kept .omp/commands/${name} (this project's own /${name.slice(0, -3)})`);

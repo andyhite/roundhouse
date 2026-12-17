@@ -66,7 +66,7 @@ export function buildHandoff(before: Snapshot | null | undefined, after: Snapsho
 // Why a managed session may not end yet, or null: work.handoff must read valid as finalize reads it (snapshot,
 // parseHandoff) and differ from start, its value when the session started, so it is this session's. An unknown start
 // (undefined: kata couldn't be read then) can't tell an earlier session's handoff from this one's: refused, so only
-// the handoff tool's own success (omp/extensions/one-shot.ts) ends such a session, as it ends one whose handoff repeats the last.
+// the handoff tool's own success (omp/extensions/roundhouse.ts) ends such a session, as it ends one whose handoff repeats the last.
 export function handoffRefusal(id: string, start: unknown, shown: ShownIssue): string | null {
 	const now = snapshot(shown).meta.handoff;
 	if (start !== undefined && parseHandoff(now) && JSON.stringify(now) !== JSON.stringify(start)) return null;
@@ -107,7 +107,7 @@ export function commitProblems(commits: CommitInfo[], project: string | null, id
 	return out;
 }
 
-// the handoff tool's parameters (omp/extensions/one-shot.ts); question is checked by questionProblems, not trusted
+// the handoff tool's parameters (omp/extensions/roundhouse.ts); question is checked by questionProblems, not trusted
 export interface HandoffInput {
 	commit: string; acceptance: string[]; evidence: string[]; message?: string; verdict?: string; question?: unknown;
 	blocker?: string | null; attention?: string; cause?: string | null; proposal?: string;
@@ -116,7 +116,7 @@ export interface HandoffDeps {
 	shown: ShownIssue; commit: string | null; head: string | null; exists: (path: string) => boolean; guarded?: string[]; commits?: CommitInfo[];
 	project?: string | null; proposal?: { files: string[]; error?: string | null } | null; now?: string;
 }
-// The handoff tool (omp/extensions/one-shot.ts): what to write for a session's outcome, or the reasons it can't be written yet.
+// The handoff tool (omp/extensions/roundhouse.ts): what to write for a session's outcome, or the reasons it can't be written yet.
 // input is the tool's parameters; commit is input.commit resolved to a full sha (null: no such commit) and head is the
 // tip of work.branch (null: no such branch); exists says whether a path under the worktree does. Nothing is written
 // unless every check passes. guarded: the guarded files the branch changes (guardedFiles); a generator's handoff with any

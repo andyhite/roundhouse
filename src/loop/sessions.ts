@@ -2,7 +2,7 @@
 import { join } from "node:path";
 
 // A run's saved env, beside its --config overlay (<run>.config.yml → <run>.env, JSON; neither ends in .json, so neither is
-// read as a record): the env its tab's command sets, which omp/extensions/one-shot.ts reads back into an omp Tern restarted without
+// read as a record): the env its tab's command sets, which omp/extensions/roundhouse.ts reads back into an omp Tern restarted without
 // it (restoredEnv). Null for an overlay that isn't a run's.
 export const runEnvFile = (config: string): string | null => (config.endsWith(".config.yml") ? `${config.slice(0, -".config.yml".length)}.env` : null);
 

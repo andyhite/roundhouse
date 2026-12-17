@@ -17,7 +17,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import type { Stats } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { checkoutOf, projectState } from "../runtime/project-state.ts";
-import { KATA_SOURCE, PROMPTS, TOOL, KATA_EXT, toolVersion } from "../runtime/tool-root.ts";
+import { PROMPTS, TOOL, toolVersion } from "../runtime/tool-root.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { CommandOptions } from "../runtime/command.ts";
 import { CONFIG, TIERS, isObject, heldWithoutDetection, readConfig, judgeTypeOf, routeRoles, userConfigFile } from "../config/load.ts";
@@ -239,7 +239,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		};
 		await check("links", () => {
 			const relink = `Run roundhouse init in ${root}: it relinks a link that points nowhere or to other content, refreshes a copy of its own and never overwrites a file.`;
-			link("links", join(root, KATA_EXT), join(tool, KATA_SOURCE), relink, "git rm it (or move it aside)");
 			for (const name of readdirSync(join(tool, PROMPTS)).filter((n) => n.endsWith(".md")).sort()) {
 				const own = join(root, ".omp/commands", name);
 				if (existsSync(own)) add("links", "ok", `${own} overrides /${name.slice(0, -3)} for this project`, null, { path: own, override: true });

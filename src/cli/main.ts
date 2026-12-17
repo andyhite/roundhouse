@@ -1,6 +1,6 @@
 // roundhouse's command dispatch (bin/roundhouse imports it): loop, setup, queue, publication, replies, verification, doctor,
 // status/history/tower views, the Tern block's project list and supervision. Usage: roundhouse --help
-// Commands: run (the loop), next, merge, push, verify, status, history, checks, costs, tower, issue, waiting, reply, answer, unblock, plan, sync, task, approve, config, init, upgrade, state-dir, doctor, cleanup, project,
+// Commands: run (the loop), next, merge, push, verify, status, history, checks, costs, tower, issue, waiting, reply, answer, handoff, unblock, plan, sync, task, approve, config, init, upgrade, state-dir, doctor, cleanup, project,
 // supervise, and --dry-run, which is a flag of the bare command (no subcommand), so `roundhouse merge --dry-run` is a usage error.
 // `roundhouse run --session <name>` runs the loop (the Tern plugin's Start does) as a child, once: it runs the
 // code it started with until it is stopped. Bare `roundhouse` starts nothing: loops are started from the Roundhouse block.
@@ -9,9 +9,9 @@ import { join } from "node:path";
 import { TOOL, toolVersion } from "../runtime/tool-root.ts";
 
 const cmd = process.argv[2];
-// next, status, history, checks, costs, tower, issue, waiting, reply, answer, unblock, plan, sync, task, approve, config, init, upgrade, state-dir, project, supervise, doctor, cleanup, evidence, push and --dry-run export main({ argv })
+// next, status, history, checks, costs, tower, issue, waiting, reply, answer, handoff, unblock, plan, sync, task, approve, config, init, upgrade, state-dir, project, supervise, doctor, cleanup, evidence, push and --dry-run export main({ argv })
 // (they run in-process in the tests): their code is the exit code.
-const modules: Record<string, string> = { next: "../loop/next.ts", status: "../status/status.ts", history: "../status/status.ts", checks: "../status/status.ts", costs: "../status/costs.ts", tower: "../tower/tower.ts", issue: "../issues/issue.ts", waiting: "../issues/reply.ts", reply: "../issues/reply.ts", answer: "../issues/answer.ts", unblock: "../issues/unblock.ts", plan: "../issues/plan.ts", sync: "../issues/sources.ts", task: "../loop/tasks.ts", approve: "../publish/approve.ts", config: "../config/config.ts", init: "../projects/init.ts", upgrade: "../projects/upgrade.ts", "state-dir": "../projects/state-dir.ts", project: "../projects/project.ts", supervise: "../projects/supervise.ts", doctor: "../projects/doctor.ts", cleanup: "../projects/cleanup.ts", evidence: "../issues/evidence-prune.ts", push: "../publish/push.ts" };
+const modules: Record<string, string> = { next: "../loop/next.ts", status: "../status/status.ts", history: "../status/status.ts", checks: "../status/status.ts", costs: "../status/costs.ts", tower: "../tower/tower.ts", issue: "../issues/issue.ts", waiting: "../issues/reply.ts", reply: "../issues/reply.ts", answer: "../issues/answer.ts", handoff: "../issues/handoff-command.ts", unblock: "../issues/unblock.ts", plan: "../issues/plan.ts", sync: "../issues/sources.ts", task: "../loop/tasks.ts", approve: "../publish/approve.ts", config: "../config/config.ts", init: "../projects/init.ts", upgrade: "../projects/upgrade.ts", "state-dir": "../projects/state-dir.ts", project: "../projects/project.ts", supervise: "../projects/supervise.ts", doctor: "../projects/doctor.ts", cleanup: "../projects/cleanup.ts", evidence: "../issues/evidence-prune.ts", push: "../publish/push.ts" };
 const inProcess = cmd === undefined ? undefined : modules[cmd];
 // --dry-run belongs to the bare command: beside a subcommand it is a usage error (after -m it is a reply's text; cleanup has its own).
 if (cmd && cmd !== "cleanup" && !cmd.startsWith("-") && process.argv.slice(3).some((a, i, v) => a === "--dry-run" && v[i - 1] !== "-m")) { console.error(`roundhouse: --dry-run takes no command.\n${(await import("./args.ts")).usage}`); process.exit(2); }

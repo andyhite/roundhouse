@@ -1163,7 +1163,7 @@ test("as processes: a check whose child ignores TERM is gone, its whole group, w
 	expect((await r.status()).verify).toMatchObject({ holders: [], waiting: [] });
 });
 
-// omp/extensions/verify.ts, the sessions' verify tool, driven as omp drives it: its factory gets a stand-in pi, its execute an
+// omp/internal/verify.ts, the sessions' verify tool, driven as omp drives it: its factory gets a stand-in pi, its execute an
 // AbortSignal and onUpdate. It runs the real roundhouse verify with this process's env, so the env is set per test.
 async function verifyTool(env) {
 	const saved = { ...process.env };
@@ -1171,7 +1171,7 @@ async function verifyTool(env) {
 	Object.assign(process.env, isolatedEnv(env));
 	const chain = () => ({ optional: chain, describe: chain });
 	let tool = null;
-	try { (await import("../../../omp/extensions/verify.ts")).default({ zod: { object: (o) => o, boolean: chain }, registerTool: (t) => { tool = t; } }); }
+	try { (await import("../../../omp/internal/verify.ts")).registerVerify({ zod: { object: (o) => o, boolean: chain }, registerTool: (t) => { tool = t; } }); }
 	finally { if (!tool) restore(saved); }
 	return tool && { tool, restore: () => restore(saved) };
 }

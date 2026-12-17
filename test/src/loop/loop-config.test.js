@@ -1115,9 +1115,9 @@ describe("config", () => {
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.env")));
 		const token = fx.issue().metadata["work.run"];
 		expect(readFileSync(fx.f("omp-g1.env"), "utf8").trim()).toBe(`${join(fx.dir, "wt/g1")} 1 g1-${token} ${join(import.meta.dir, "../../../bin/roundhouse")}`); // the loop's own tool, not one on PATH
-		expect(readlinkSync(join(fx.dir, "wt/g1/.omp/extensions/kata.js"))).toBe(join(import.meta.dir, "../../../omp/extensions/kata.ts"));
 		const wt = join(fx.dir, "wt/g1"); // ../wt is outside the repo: only what the loop put in the worktree needs ignoring
-		expect((await gitIn(fx, "-C", wt, "check-ignore", ".evidence", ".omp/extensions/kata.js")).split("\n")).toEqual([".evidence", ".omp/extensions/kata.js"]);
+		expect((await gitIn(fx, "-C", wt, "check-ignore", ".evidence")).split("\n")).toEqual([".evidence"]);
+		expect(existsSync(join(wt, ".omp/extensions/kata.js"))).toBe(false);
 		expect(await gitIn(fx, "-C", wt, "status", "--porcelain")).toBe(""); // the session starts on a clean tree
 		loop.stop();
 		fx.release();
@@ -1337,7 +1337,6 @@ describe("config", () => {
 		expect(readFileSync(join(wt, "fixtures/a.json"), "utf8")).toBe("{}");
 		expect(lstatSync(join(wt, ".env")).isSymbolicLink()).toBe(false);
 		expect(readFileSync(join(wt, ".env"), "utf8")).toBe("KEY=1\n");
-		expect(readFileSync(join(wt, ".omp/extensions/kata.js"))).toEqual(readFileSync(join(import.meta.dir, "../../../omp/extensions/kata.ts"))); // the kata link, a copy too
 		let report = "";
 		await doctorMain({ argv: ["doctor", "--json"], cwd: fx.repo, env: fx.env, run: fx.loopRun, platform: "win32", stdout: (t) => { report += t; }, stderr: () => {} });
 		expect(JSON.parse(report).findings.find((f) => f.area === "links" && f.status === "note")?.text).toStartWith("a shared file is a copy in worktrees (this system refuses symlinks): .env. Edits to one in a worktree don't reach the main checkout");

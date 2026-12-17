@@ -169,7 +169,7 @@ const traceOf = (tools: Tools): TraceLine[] => [
 // A running session's context and subagents for its sheet (detail.live; its state file's, src/integrations/session-details.ts),
 // each part { title, facts: [[label, spans]], lines?: trace lines }: "unavailable" when its omp can't say, never 0; an
 // estimate is marked so; a finished subagent leaves the lines and counts as finished. [] while the state file holds
-// neither (no read has answered yet, an older omp/extensions/one-shot.ts).
+// neither (no read has answered yet, an older omp/extensions/roundhouse.ts).
 const tokens = (n: number) => (n < 1_000 ? String(n) : `${(n / 1_000).toFixed(n < 10_000 ? 1 : 0)}k`);
 const cantSay: Span[] = [{ t: "unavailable", s: "muted" }];
 const tokenCell = (n: unknown): Span[] => (typeof n === "number" && Number.isFinite(n) ? [{ t: tokens(n), s: "mono" }] : cantSay);

@@ -2,7 +2,7 @@
 
 Part of the [Roundhouse README](../README.md).
 
-- [What `init` links](#what-init-links): prompts, the kata contract, the evaluator guard
+- [What `init` links](#what-init-links): prompts, the evaluator guard; [the optional kata contract](#kata-contract-optional)
 - [Project files](#project-files): `.roundhouse/config.json`, `.roundhouse/.gitignore`, `.roundhouse/state.json`, `project.json`
 - [Identity and recovery](#identity-and-recovery): a moved or copied checkout, `git clean -fdx`, another user
 - [Loop state](#loop-state): every file in the project's state dir (`$XDG_STATE_HOME/roundhouse/projects/<uuid>/`, `roundhouse state-dir`), and what to do with it after a crash
@@ -10,17 +10,29 @@ Part of the [Roundhouse README](../README.md).
 
 ## What `init` links
 
-`init` links the following, and keeps the omp links out of git with `.git/info/exclude`:
+`init` links the following:
 
 - **Prompts.** Every `omp/prompts/*.md` is linked as a user-level omp prompt, `~/.omp/agent/prompts/<name>.md` (under `$PI_CODING_AGENT_DIR/prompts/` instead when that variable is set to an absolute path, as omp reads it): `/roundhouse-next`, which every session starts with, and the [omp commands](cli.md#omp-commands) you run yourself. `init`'s output and `doctor`'s lines name the folder used. Each loop links them the same way at start, so a second machine or a teammate's clone that never ran `init` gets them too; the feed names each one it linked or relinked. Rerun `roundhouse init` in any project after an update that adds one (`doctor` names a missing link). A link that points nowhere, or at a file whose content differs from this tool's (an old checkout), is relinked (`relinked <link> → <file> (was <old target>)`) and `doctor` fails it until then; a link to a byte-identical copy is kept, and a plain file is never overwritten. A project that needs different roles can keep its own `.omp/commands/roundhouse-next.md`, which takes precedence; the same holds for each of the others.
-- **kata contract.** `omp/extensions/kata.ts` is linked as the project's `.omp/extensions/kata.js` and into every worktree. Don't also install it user-level, or the contract is added twice. It reads the contract once per omp process; when that read fails, each prompt's notice says why, and it isn't read again until omp restarts.
 - **Windows.** Where Windows refuses a symlink (no Developer Mode, not an administrator), each of these links is a copy of the tool's file that roundhouse records as its own (under `%LOCALAPPDATA%\roundhouse\copies\`, or an absolute Windows `$XDG_STATE_HOME`'s). `init` refreshes a copy of its own whose source changed, and a launch refreshes a worktree's; `doctor` accepts an up-to-date copy and fails a stale one with `run roundhouse init` as the step. A copy edited since is yours and is never overwritten. A folder (a `shared` one) is a junction, which needs no rights.
 - **Background processes.** A session's omp runs interactively (its tab's program, never `omp -p`), and what it leaves running is omp's (19.4.10 and later) to decide, not roundhouse's: roundhouse stops nothing a session started. When the session ends, at its normal end, when its tab closes or on SIGTERM, omp stops the `&` jobs its bash tool started (`npm run dev &`, a file watcher), their children and `nohup`'d ones too. Two kinds are left running: a service the bash tool registered (its `name`), which omp's own background process keeps, and a process that detaches itself into a session of its own (a daemon's double fork and `setsid`). Stop those yourself. A non-interactive omp (`omp -p`, which the loop doesn't run) leaves every one of them running. The generator's `verify` tool isn't a bash job: a session interrupted mid-check aborts the call, which sends `roundhouse verify` SIGTERM, ending its check and freeing its slot.
-- **Evaluator guard.** The generator and evaluator of an issue share a worktree, so a worktree's kata link is relinked to the tool's file if it isn't already (a copy main tracks stays; roundhouse's own copy, on Windows, is put back if it was edited).
+- **Evaluator guard.** The generator and evaluator of an issue share a worktree, so nothing under `.omp` there may be the generator's. A kata extension link an earlier roundhouse made in a worktree is removed at its next launch (unless `main` tracks the path), and a worktree no longer gets one.
   - No evaluator is launched for a branch that changes a [guarded path](trust.md#guarded-paths) (`.omp`, `AGENTS.md`, `.roundhouse/config.json`, the context files, skills and MCP servers omp loads, in any case), or leaves untracked or ignored files under one. The issue is `blocked` with `work.attention` `needs-human`, its comment naming the files.
   - The generator's `handoff` is refused for the same files (one list, `GUARDED` in `src/publish/guarded.ts`), so it can restore them while it still can; the session prompt says so up front.
   - A change the work needs in one of them is proposed instead: the `handoff` tool's `proposal` (a patch to those files alone) is saved outside the branch, `roundhouse waiting` lists it and `roundhouse approve` applies it to main. A session's bash refuses a typed `roundhouse approve`.
   - In the block, a pending proposal is a Needs you item (under Proposals) shown beside the list with its files, branch, author and diff, and Approve (⌘↵, `roundhouse approve <id>`) and Reject (`--reject -m`, the reason typed in its field); a failed approve shows its message under it and keeps the item.
+
+## Kata contract (optional)
+
+`omp/extensions/kata.ts` adds kata's agent contract to the system prompt of your own omp sessions. Roundhouse doesn't install it; to use it, run this once from the Roundhouse checkout:
+
+```sh
+mkdir -p ~/.omp/agent/extensions
+ln -s "$PWD/omp/extensions/kata.ts" ~/.omp/agent/extensions/kata.ts
+```
+
+It stands alone and adds the contract only in a folder with a `.kata.toml` above it; elsewhere it does nothing and says nothing. Roundhouse's own sessions (and ones Tern restores after a restart) have their own workflow instructions, so it skips them, and a prompt that already holds it is never given it twice. The contract is read once per project per omp process; when that read fails, the notice says why, once, and it isn't read again until omp restarts.
+
+Earlier versions linked it into every project and worktree as `.omp/extensions/kata.js`: `roundhouse init` removes that link (a symlink to the tool's file, or the tool's own recorded copy) and leaves any other file at that path alone.
 
 ## Project files
 

@@ -402,7 +402,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		let wt: string;
 		try { wt = await worktree(id); } catch { return true; } // launch reports a worktree it can't open
 		const has = branch && !(await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code;
-		// The kata link worktree() just made is expected and ignored; any other path under .omp (one main tracks, edited here, too) is not.
+		// worktree() removes an earlier roundhouse's kata link; any other path under .omp (one main tracks, edited here, too) is guarded.
 		const files = guardedFiles(
 			has ? await must(["git", "diff", "--name-only", `main...${branch}`, "--", ...guardedSpecs()]) : "",
 			await must(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...guardedSpecs()], { cwd: wt }));
@@ -454,7 +454,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		if (by) { hold({ id, model: p.model }, by); return false; }
 		return { ...p, preset: presets[role], ...(scope && { scope: scope.id }) }; // a route picks the model, never the preset
 	}
-	// A running session omp reports retrying (omp/extensions/one-shot.ts: its provider rate-limits it or is down) or stopped at its
+	// A running session omp reports retrying (omp/extensions/roundhouse.ts: its provider rate-limits it or is down) or stopped at its
 	// provider's usage limit (waiting for the reset) holds every launch that would run the same selector (null: omp's
 	// default), since it would only fail the same way: holds maps selector -> { by: that session's issue, ids: issues held },
 	// kept out of the picks while the hold lasts. The feed says so once when it starts and once when that selector has no

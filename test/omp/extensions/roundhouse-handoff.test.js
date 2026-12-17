@@ -1,16 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import oneShot from "../../../omp/extensions/one-shot.ts";
+import { dirname, join, resolve } from "node:path";
+import roundhouse from "../../../omp/extensions/roundhouse.ts";
 import { parseHandoff } from "../../../src/issues/handoff.ts";
 import { GUARDED } from "../../../src/publish/guarded.ts";
 import { git } from "../../support/git.js";
 import { exitOf, isolatedEnv } from "../../support/loop-fixture.js";
 import { identify } from "../../support/identity.js";
 
-// The handoff tool (omp/extensions/one-shot.ts) end to end: the real extension, a real git repo, a fake `kata` on PATH that
+// The handoff tool (omp/extensions/roundhouse.ts) end to end: the real extension, a real git repo, a fake `kata` on PATH that
 // serves `show` from show.json, records every other call, and applies work.status writes to show.json as kata would.
 // With failAt n, the nth write fails once (unrecorded), as a kata that went away mid-handoff.
+const RUN = "8a1f2c3d-0000-4000-8000-000000000000";
 const scratch = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 
@@ -25,7 +26,7 @@ async function fixture({ role, status = role === "generator" ? "building" : "rev
 	writeFileSync(join(repo, `.evidence/${id}/run.txt`), "ok");
 	mkdirSync(join(dir, "bin"));
 	const store = (h) => writeFileSync(join(dir, "show.json"), JSON.stringify({
-		issue: { status: closed ? "closed" : "open", labels: [], metadata: { "intake.done": "done", ...(status && { "work.status": status }), ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
+		issue: { owner: role, status: closed ? "closed" : "open", labels: [], metadata: { "work.run": RUN, "intake.done": "done", ...(status && { "work.status": status }), ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
 		labels: [],
 		children: children.map((short_id) => ({ short_id, status: "open" })),
 		comments: [],
@@ -62,15 +63,14 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	put(change);
 	if (Object.keys(change).length) await git(repo, "add", "--", ...Object.keys(change));
 	await git(repo, "commit", "-q", "--allow-empty", "-m", message);
-	// the kata link the loop makes under .omp is always there, excluded from git
-	appendFileSync(join(repo, ".git/info/exclude"), [".evidence", "/.omp/extensions/kata.js", ...Object.keys(ignored)].map((p) => `${p}\n`).join(""));
-	put({ ".omp/extensions/kata.js": "link", ...loose, ...ignored });
+	appendFileSync(join(repo, ".git/info/exclude"), [".evidence", ...Object.keys(ignored)].map((p) => `${p}\n`).join(""));
+	put({ ...loose, ...ignored });
 	const tip = await git(repo, "rev-parse", "HEAD");
 
 	// the extension reads its role and issue when it loads; none of a real session's files (ROUNDHOUSE_STATE, _INBOX, …)
 	const saved = { ...process.env };
 	for (const k of Object.keys(process.env)) if (/^(ROUNDHOUSE_|KATA_)/.test(k)) delete process.env[k];
-	Object.assign(process.env, { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: role, ROUNDHOUSE_SESSION: `${id}-8a1f2c3d-0000-4000-8000-000000000000` });
+	Object.assign(process.env, { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: role, ROUNDHOUSE_SESSION: `${id}-${RUN}` });
 	const tools = [];
 	const chain = new Proxy(() => chain, { get: (_t, k) => (k === "then" ? undefined : chain) }); // a schema builder: any chain
 	const exec = async (cmd, args, { cwd }) => {
@@ -79,13 +79,13 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 		return { code, stdout, stderr };
 	};
 	const handlers = {};
-	oneShot({ zod: chain, on: (name, fn) => (handlers[name] ??= []).push(fn), exec, registerTool: (t) => tools.push(t) });
+	roundhouse({ zod: chain, on: (name, fn) => (handlers[name] ??= []).push(fn), exec, registerTool: (t) => tools.push(t) });
 	for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
 	Object.assign(process.env, saved, { XDG_STATE_HOME: stateHome }); // the extension finds the project state dir through it
 
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
 	const statusNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).issue.metadata["work.status"];
-	const run = (input, ctx = {}) => tools[0].execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
+	const run = (input, ctx = {}) => tools.find((t) => t.name === "handoff").execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
 	// the guard's own handler: it registers first (ROUNDHOUSE_OMP's session_start writer reads the env when it fires)
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
@@ -264,7 +264,7 @@ describe("the handoff tool", () => {
 		} finally { GUARDED.pop(); }
 	});
 
-	test("an evaluator's handoff is not checked for those files (every fixture also holds the kata link, which a generator may leave)", async () => {
+	test("an evaluator's handoff is not checked for those files (a generator may leave them)", async () => {
 		const ev = await fixture({ role: "evaluator", change: { "AGENTS.md": "resolved\n" }, loose: { ".omp/x.js": "x" } });
 		await ev.run({ commit: ev.tip, verdict: "pass" });
 		expect(ev.calls()[0]).toContain("work.handoff");
@@ -417,4 +417,28 @@ describe("the session guard", () => {
 		await fx.run({ commit: fx.tip }); // writes the same commit, acceptance, evidence and blocker again
 		expect(await fx.fire("session_stop")).toBeUndefined();
 	});
+});
+
+test("the CLI records the same generator handoff, but never on a replacement claim", async () => {
+	const fx = await fixture({ role: "generator" });
+	const dir = dirname(fx.repo), runs = join(fx.state, "runs");
+	mkdirSync(runs, { recursive: true });
+	const record = { id: "h1", state: "running", role: "generator", wt: fx.repo };
+	const handoff = async (token) => {
+		writeFileSync(join(runs, `${token}.json`), JSON.stringify({ ...record, token, runId: token }));
+		const p = Bun.spawn([resolve(import.meta.dir, "../../../bin/roundhouse"), "handoff", token, "--json"], {
+			cwd: fx.repo, env: isolatedEnv({ PATH: `${join(dir, "bin")}:${process.env.PATH}`, XDG_STATE_HOME: join(dir, "state") }),
+			stdin: new Blob([JSON.stringify({ commit: fx.tip, acceptance: ["c1"], evidence: [".evidence/h1/run.txt"], message: "ready", blocker: null })]), stdout: "pipe", stderr: "pipe",
+		});
+		return Promise.all([exitOf(p), new Response(p.stdout).text(), new Response(p.stderr).text()]);
+	};
+	const [failed, , why] = await handoff(crypto.randomUUID());
+	expect(failed).toBe(1);
+	expect(why).toContain("no longer holds");
+	expect(fx.calls()).toEqual([]);
+	const [code, out, err] = await handoff(RUN);
+	expect(err).toBe("");
+	expect(code).toBe(0);
+	expect(JSON.parse(out).text).toContain("Recorded the handoff on h1");
+	expect(fx.statusNow()).toBe("review");
 });

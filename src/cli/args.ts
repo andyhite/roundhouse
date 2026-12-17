@@ -25,6 +25,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
 	["reply <id> [--budget <usd>] [--accept <key>]… [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was"],
 	["answer <run id> --ask <ask id> [-m <text>]", "answer a running session's live omp question (from stdin without -m); sent only while its agent still asks that very question, never over an approval or dialog, and it never interrupts"],
+	["handoff <run id> --json", "record a running session's handoff from the JSON on stdin (the handoff tool's fields; unknown fields are refused); only from inside that run's worktree, never from a managed omp session's shell"],
 	["history [--sent-back] [--limit N] [--json]", "read-only: finished sessions from the log (--sent-back: only the evaluations sent back, with the rate)"],
 	["checks [--json]", "read-only: how long this project's checks take (from roundhouse verify's record): per kind, runs, average and median run time, average wait in line and pass rate over the last 7 days, the last 20 runs and the 20 before, and whether the last 20 are slower"],
 	["config [--user] [--json]", "every setting, per leaf: its schema, the user and project values, the effective value and its source (--user: the user config alone)"],

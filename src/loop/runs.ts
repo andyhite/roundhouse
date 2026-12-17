@@ -23,7 +23,7 @@ import { atomicWrite } from "../runtime/files.ts";
 import { scopeOf, takeScope } from "./scopes.ts";
 import { retry } from "../runtime/retry.ts";
 import { mins } from "../runtime/time.ts";
-import { ONE_SHOT, VERIFY_TOOL } from "../runtime/tool-root.ts";
+import { MANAGED_EXTENSION } from "../runtime/tool-root.ts";
 import { claimState } from "./admission.ts";
 import { loggedSpend, usd } from "./budget.ts";
 import { finalize } from "./finalize.ts";
@@ -262,7 +262,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		if (draining()) return false;
 		// omp's ask.timeout bounds the session's question to you (omp/prompts/roundhouse-next.md, Rule 2); the prompt reads
 		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
-		// omp/extensions/one-shot.ts's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
+		// omp/extensions/roundhouse.ts's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
 		// would drop it. No bash setting: omp 19.4.10 removed bash.reapBackground, and what an interactive omp (as the tab
 		// runs it) does with the bash tool's background jobs at its end is its own (docs/files.md). JSON is YAML, which
 		// --config overlays are. The overlay is the run's own, so its path names the run.
@@ -274,7 +274,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// every server. It limits MCP discovery only: the session's shell reaches what the user's does.
 		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: config.keepAwake }, ...(config.mcpServers && { mcp: { allowedServers: config.mcpServers } }) }));
 		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
-		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/extensions/one-shot.ts reports the session's state there
+		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/extensions/roundhouse.ts reports the session's state there
 		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
 		atomicWrite(rec.inboxFile, "");
 		// The tab's program (tabProgram): omp with the session's env, set through env, or on Windows through the tool's
@@ -286,7 +286,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// after (tern 0.9.40). The loop adopts that omp rather than keeping Tern from running it: the session
 		// goes on where it stopped, its work and context kept, and exitCode's wait asks the same block again, so the run
 		// still has one omp and starts no other. What Tern drops comes back from the overlay's path: the env is saved beside
-		// it (runEnvFile), and omp/extensions/one-shot.ts reads it back into an omp that runs without it (restoredEnv).
+		// it (runEnvFile), and omp/extensions/roundhouse.ts reads it back into an omp that runs without it (restoredEnv).
 		const subModel = subagentTier ? config.route?.tiers[subagentTier] : undefined;
 		const vars: Record<string, string> = {
 			PATH: sessionPath(platform, tool, env.PATH), KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,
@@ -306,7 +306,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// (tern/host/reopen.luau) drops it when the session Tern restores is this one.
 		rec.ompSession = randomUUID();
 		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, ONE_SHOT), "-e", join(tool, VERIFY_TOOL), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
+			["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, MANAGED_EXTENSION), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
 		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
 		// recovery blocks, never one it frees.
 		rec.launch.started = true;

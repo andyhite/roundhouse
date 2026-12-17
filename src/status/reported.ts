@@ -3,7 +3,7 @@ import { isObject } from "../config/load.ts";
 import { readJson } from "../runtime/files.ts";
 import { localTime } from "../runtime/time.ts";
 
-// A session's state file as one-shot.ts writes it; the fields it adds for the sheet (ask, context, subagents) ride along as unknown.
+// A session's state file as roundhouse.ts writes it; the fields it adds for the sheet (ask, context, subagents) ride along as unknown.
 export interface ReportedTool { name?: string; since?: string }
 export interface Reported {
 	state?: string;
@@ -20,7 +20,7 @@ export interface Reported {
 const str = (v: unknown) => typeof v === "string" ? v : undefined;
 const num = (v: unknown) => typeof v === "number" ? v : undefined;
 
-// What omp/extensions/one-shot.ts writes to a run's stateFile ({state, since, activity, tool, retry?, fallback?}); null when it's
+// What omp/extensions/roundhouse.ts writes to a run's stateFile ({state, since, activity, tool, retry?, fallback?}); null when it's
 // missing or unreadable (a session an older loop started), which the watch and the block treat as unknown, never a guess.
 // A tool's command (an older extension wrote a bash command's first line) is dropped here: what's read goes to status
 // --json, the block and alerts, and a command line can carry a token.
@@ -75,7 +75,7 @@ export const stepLook = (name: string) => { const [done, now, icon] = STEP_LOOK[
 // The model a retrying session's failing requests go to and why they fail: "stub/m1 (429 rate limited)".
 export const retryLabel = (retry: Reported["retry"] | null | undefined) => `${retry?.model ?? "its model"}${retry?.error ? ` (${retry.error.split("\n")[0].slice(0, 120)})` : ""}`;
 
-// A session omp stopped on its provider's usage limit, which omp/extensions/one-shot.ts holds open until the limit resets, reports
+// A session omp stopped on its provider's usage limit, which omp/extensions/roundhouse.ts holds open until the limit resets, reports
 // state "usage_limit" and usageLimit.resetsAt (ISO); this is that reset in epoch ms, null for any other report (a stop whose
 // reset the extension couldn't learn isn't held, so it never reports the state: it ends as today).
 export function usageLimitOf(r: Reported | null | undefined): number | null {
@@ -132,3 +132,7 @@ export function reportedText(r: Reported, now: number) {
 	if (r.state === "retrying") return `retrying ${retryLabel(r.retry)} · ${ranFor(r.since, now)}`;
 	return r.tool ? `running ${toolLabel(r.tool)} · ${ranFor(r.tool.since, now)}` : r.state;
 }
+
+// The state the main session reports, by priority: a pending approval, a running ask, a retry, a usage-limit stop, else its base.
+export const sessionState = (approvals: number, asking: boolean, retrying: boolean, usageLimit: boolean, base: string) =>
+	approvals ? "waiting_approval" : asking ? "waiting_input" : retrying ? "retrying" : usageLimit ? "usage_limit" : base;

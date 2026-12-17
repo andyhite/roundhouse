@@ -15,5 +15,5 @@
 		"lib": ["esnext"],
 		"types": ["bun"]
 	},
-	"include": ["src/**/*", "omp/extensions/**/*"]
+	"include": ["src/**/*", "omp/**/*"]
 }

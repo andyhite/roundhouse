@@ -44,7 +44,7 @@ test.skipIf(process.platform !== "win32")("roundhouse doctor in a repo whose con
 	expect(findings.filter((f) => f.area === "lock").map((f) => f.status)).toEqual(["ok"]);
 }, 60_000);
 
-test.skipIf(process.platform !== "win32")("Windows only, for real: init in a temp repo with a temp home exits 0, and doctor reports the prompts and the kata link ok", async () => {
+test.skipIf(process.platform !== "win32")("Windows only, for real: init in a temp repo with a temp home exits 0, and doctor reports the prompts ok", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "roundhouse-win-")), repo = join(dir, "repo"), home = join(dir, "home"), bin = join(dir, "bin");
 	try {
 		for (const d of [repo, home, bin]) mkdirSync(d, { recursive: true });
@@ -69,6 +69,6 @@ test.skipIf(process.platform !== "win32")("Windows only, for real: init in a tem
 		await doctorMain({ ...deps, argv: ["doctor", "--json"] });
 		const links = JSON.parse(out.join("\n")).findings.filter((f) => f.area === "links").map((f) => [basename(f.data?.path ?? ""), f.status, f.text]);
 		const prompts = readdirSync(join(import.meta.dir, "../../omp/prompts")).filter((n) => n.endsWith(".md")).sort();
-		expect(links.map(([name, status]) => [name, status])).toEqual(["kata.js", ...prompts].map((name) => [name, "ok"]));
+		expect(links.map(([name, status]) => [name, status])).toEqual(prompts.map((name) => [name, "ok"]));
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);

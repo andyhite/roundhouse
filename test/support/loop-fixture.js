@@ -236,7 +236,7 @@ if [ "$1" = -p ]; then
 	exit 1
 fi
 # --session-id: its session's id, written to the sidecar as omp does (else s-<id>); beside --restore omp refuses it (omp 19.x).
-# As Tern restarted it (--restore, no env): the env omp/extensions/one-shot.ts reads back as it loads (restoredEnv), here through
+# As Tern restarted it (--restore, no env): the env omp/extensions/roundhouse.ts reads back as it loads (restoredEnv), here through
 # test/support/fake-omp-env.js, since this omp loads no extension; its issue is then the env's, the last argument being its
 # session, whose file name ends in _<its id>.jsonl.
 sid=; prev=; for a; do [ "$prev" = --session-id ] && sid=$a; prev=$a; done
