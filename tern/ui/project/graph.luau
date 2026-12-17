@@ -336,7 +336,9 @@ local function litOf(g: any): { [number]: boolean }?
 	return lit
 end
 
--- A card's fill, ink and look: closed (the muted fill), attention (the warning fill), busy (the accent), plain.
+-- A card's fill, ink and look: closed (the muted fill), attention (the warning fill), busy (the accent), plain. An External
+-- card is always drawn on the plain surface (its dashed outline is its look), so it takes the plain surface's ink: it keeps
+-- its status text, but not the white ink only the solid fills carry.
 local function look(c: any, g: any, roll: any): any
 	local r = c.row
 	if not r then
@@ -346,6 +348,8 @@ local function look(c: any, g: any, roll: any): any
 	local parent = g.P.parent[c.at]
 	if r.closed then
 		return { fill = "--l2", ink = "--t2", sub = "--t3", kind = "closed" }
+	elseif c.ext then
+		return { fill = "--bg-3", ink = "--t1", sub = "--t2", kind = "plain" }
 	elseif (parent and x and #x.busy > 0) or (not parent and r.activity and not r.activity.waiting and not r.attention and g.P.state[c.at] and g.P.state[c.at].tone == "accent") then
 		return { fill = "--accent-fill", ink = "#ffffff", sub = "#ffffff", kind = "busy" }
 	elseif r.attention or (parent and x and x.needs > 0) then
@@ -361,8 +365,11 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	local r = c.row
 	local L = look(c, g, roll)
 	local dim = lit ~= nil and c.at ~= nil and not lit[c.at]
+	-- solid: on the accent or warning fill (white ink); the pill and chip below are drawn only there
+	local solid = L.kind == "busy" or L.kind == "needs"
 	if dim then
 		L = { fill = "--fill-1", ink = "--t4", sub = "--t4", kind = L.kind }
+		solid = false
 	end
 	if selected then
 		table.insert(items, { "rect", x - 4, y - 4, CW + 8, CH + 8, stroke = "--accent", width = 2, radius = 12 })
@@ -394,7 +401,7 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 		table.insert(items, { "text", left + 20, ty, title, size = 13, weight = 600, ink = L.ink })
 		if pill then
 			local px = left + 20 + textW(title, 13, true) + 6
-			table.insert(items, { "rect", px, ty - 12, pw, 16, fill = if L.kind == "busy" or L.kind == "needs" then "#ffffff33" else "--fill-3", radius = 8 })
+			table.insert(items, { "rect", px, ty - 12, pw, 16, fill = if solid then "#ffffff33" else "--fill-3", radius = 8 })
 			table.insert(items, { "text", px + 6, ty, pill, size = 11, ink = L.ink })
 		end
 		ty += 22
@@ -414,13 +421,13 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	local function seg(name: string?, label: string, ink: string, chip: boolean?)
 		local lw = textW(label, 12)
 		if chip then
-			table.insert(items, { "rect", sx - 3, ty - 12, lw + 6, 16, fill = "#ffffff", radius = 3 })
+			table.insert(items, { "rect", sx - 3, ty - 12, lw + 6, 16, fill = "--bg-3", radius = 3 })
 		end
 		if name then
 			icon(items, name, sx, ty - 11, 13, ink)
 			sx += 17
 		end
-		table.insert(items, { "text", sx, ty, cut(label, 12, false, x + CW - 12 - sx), size = 12, ink = if chip then "--warn-ink" else ink })
+		table.insert(items, { "text", sx, ty, cut(label, 12, false, x + CW - 12 - sx), size = 12, ink = ink })
 		sx += lw + 10
 	end
 	if not r then
@@ -440,7 +447,7 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 			end
 		end
 		if chip then
-			seg(nil, chip, if L.kind == "busy" then "--warn-ink" else L.sub, L.kind == "busy")
+			seg(nil, chip, if solid then (if L.kind == "busy" then "--warn-ink" else L.sub) elseif dim then L.sub else "--warn-ink", solid and L.kind == "busy")
 			said = true
 		end
 		if not said then

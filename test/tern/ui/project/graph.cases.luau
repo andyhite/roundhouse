@@ -178,6 +178,20 @@ case("the top level: only top-level issues and parents on one canvas, solid and 
 	eq(c.help.fill, "--l2", "a closed one: the muted fill")
 	eq(c.chk.fill, "--bg-3", "a waiting one: plain")
 	has(texts(m), "1 needs you", "win's needs-you count on its accent card")
+	-- the chip sits on the card surface, not a hardcoded white: --warn-ink is the theme's own pair for it
+	local chip, chipRect
+	for _, it in drawing(m) do
+		if it.kind == "text" and it.text == "1 needs you" and it.ink == "--warn-ink" then
+			chip = it
+		end
+	end
+	yes(chip, "win's needs-you chip is drawn in the theme's warning ink (on the warning fill the card's white ink stays)")
+	for _, it in drawing(m) do
+		if it.kind == "rect" and it.fill and chip and math.abs(it.x + 3 - chip.x) < 0.5 and math.abs(it.y + 12 - (chip.y)) < 0.5 then
+			chipRect = it
+		end
+	end
+	eq(chipRect and chipRect.fill, "--bg-3", "on the card surface")
 	has(texts(m), "External · docs", "another project's open blocker: External")
 	has(texts(m), "2/7", "closed/total beside a parent's title")
 	-- keys > rel is direct and indirect at once (two arrows), win > rel, appr > web and docs > web dashed
@@ -223,6 +237,12 @@ case("a click inspects in place; a double-click opens a parent's level, Inspect 
 	same(ids(cards(m)), { "disp", "lay", "n601", "ratio", "recov", "save", "sign" }, "its immediate children and the External sign")
 	has(texts(m), "External · Release preparation", "sign names its parent")
 	has(texts(m), "Go to Release preparation", "and offers to go there")
+	-- an External card is drawn on the plain surface, so its ink is the plain surface's even though its issue is busy
+	for _, it in drawing(m) do
+		if it.kind == "text" and it.text == "Release preparation" then
+			eq(it.ink, "--t1", "the External card's title keeps the plain surface's ink, not the fills' white")
+		end
+	end
 	eq(cards(m).n601.fill, "--warn-fill", "the question: the warning fill")
 	eq(cards(m).save.fill, "--l2", "a done prerequisite: muted")
 	eq(cards(m).lay.fill, "--accent-fill", "Session layout: work under it")

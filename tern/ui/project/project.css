@@ -1637,8 +1637,18 @@
 .rhg-chip {
 	padding: 0 4px;
 	border-radius: 3px;
-	background: #fff;
 	color: var(--warn-ink, var(--warn));
+}
+/* as the drawing does: a chip on the accent fill sits on the card surface, on the warning fill it takes the card's ink, dimmed it is muted */
+.rhg-item[data-look="busy"] .rhg-chip {
+	background: var(--bg-3, Canvas);
+}
+.rhg-item[data-look="needs"] .rhg-chip {
+	color: inherit;
+}
+.rhg-item[data-dim] .rhg-chip {
+	background: none;
+	color: inherit;
 }
 .rhg-time {
 	margin-left: auto;
