@@ -5,19 +5,16 @@
 -- workers, models, Pause or Resume, Stop Run… with what a stop does); under the status line the Run's progress; in History
 -- its ended Runs. It sends data the host half checks again (tern/host/project.luau): run-start "<dir>\n<id>\n<seq>\n<JSON>"
 -- and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word (issues.runStart, runCtl) closes the dialog
--- on done, else keeps it with the reason. Run's dialog (and Stop's confirmation) is bound to the Run it opened on: its id,
--- revision, loop owner and worker count. A Run replaced, changed or under a restarted loop since leaves the dialog saying
--- so with every control off: it never acts on, nor overwrites, what the person didn't review. A reload keeps the open
--- dialog, its binding and its choices (R.saved), one whose word is on its way excepted: a reload never sends it again. A
--- dialog left hidden behind an editor the reload closed or that no longer hands back (its done is gone with the old
--- instance) comes back once that editor is gone.
+-- on done, else keeps it with the reason. Run's dialog and Stop's confirmation stay bound to the Run id, revision, owner and
+-- workers they opened on: once replaced or changed they act on nothing. A reload keeps the open dialog (R.saved), one
+-- whose word is on its way excepted. A dialog hidden behind an editor that no longer hands back comes back once it's gone.
 local kit = tern.kit
 local json = require("json")
 local Publication = require("publication")
 
 local R = {}
 local m: any = {}
-local dlg: any = nil -- { kind (start, manage, stop), dir, id, title, back, workers, gen, eval, err, hidden; manage and stop: run, rev, owner, base (its workers) }
+local dlg: any = nil -- { kind (start, manage, stop), dir, id, title, back, workers, gen, eval, err, hidden, run, rev, owner, base }
 local wait: any = nil -- { seq, rev, kind (runStart, runCtl) }
 local at, seq, refocus = "", 0, nil
 local pubs: { [string]: any } = {}
@@ -184,12 +181,13 @@ function R.dialog(box: any, c: any)
 		return
 	end
 	local busy = wait ~= nil
-	-- what it was opened on is gone: say so, act on nothing (one on its way is this pane's own, its word settles it)
+	-- what it opened on is gone: act on nothing (one on its way is this pane's own: its word settles it)
 	local stale = if d.kind == "start" or busy then nil
-		elseif r.id ~= d.run then "This Run was replaced by another since you opened it. Nothing was sent: close this and review the new one"
-		elseif m.runs.owner ~= d.owner then "The loop running this Run restarted since you opened it. Nothing was sent: close this and review it again"
-		elseif r.revision ~= d.rev then "This Run changed since you opened it. Nothing was sent: close this and review it again"
+		elseif r.id ~= d.run then "This Run was replaced"
+		elseif m.runs.owner ~= d.owner then "The loop running this Run restarted"
+		elseif r.revision ~= d.rev then "This Run changed"
 		else nil
+	stale = stale and `{stale} since you opened it. Nothing was sent: close this and review it again`
 	local function close(ui: PaneUI)
 		if not busy then
 			dlg = nil
