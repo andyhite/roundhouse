@@ -4,10 +4,11 @@
 -- by default), models and Publication Edit that comes back with the choices kept; one start (a double click's too) as
 -- `roundhouse run --session <project> --epic|--issue <id> …`, a refusal kept with why; the host refusing a start or a
 -- control the model no longer offers, another project's or a stale one; an active Run's progress line, parent row and Run
--- menu (Pause or Resume, workers, Stop Run… that says it drains) running `roundhouse --run <id> … --revision --owner`; the
--- approval and merge waits apart; an ended Run in History; the head's regular and manual marks. FIXTURES: `run-*`
--- (run.fixtures.js, real towerView output on proj-rich's kite) and `pub-win` (publication.fixtures.js). Every name starts
--- with "run:".
+-- menu (Pause or Resume, workers, Stop Run… that says what drains, what is held and which submitted requests can still
+-- merge) running `roundhouse --run <id> … --revision --owner`; the issue's line beside it (in progress, the Run's state once);
+-- approval, merge and child-request waits apart, and what a Run with no worker waits on; an ended Run in History; the
+-- head's regular and manual marks. FIXTURES: `run-*` (run.fixtures.js, real towerView output on proj-rich's kite) and
+-- `pub-win`, `pub-w142` (publication.fixtures.js). Every name starts with "run:".
 local fake, FIXTURES = ...
 local eq, same, yes, has = fake.eq, fake.same, fake.yes, fake.has
 local function case(name: string, run: (any) -> ())
@@ -279,6 +280,12 @@ case("an active epic Run: its progress under the status line, Running on its row
 	inspect(w, m, "w142")
 	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Running · 1/2 workers busy", "its state and workers")
 	eq(m.node(Q .. "/head/run/bar").attrs["aria-label"], "1 of 4 closed", "its progress, live")
+	-- the issue's own line: the ticket in progress, the Run's state said once (on the Run line), not "To do · Running"
+	eq(m.node(Q .. "/head/line/ticket").text, "In progress", "the issue a Run works on is in progress")
+	eq(m.node(Q .. "/head/line/now"), nil, "Running is the Run line's, not repeated beside the ticket")
+	-- its publication as the Run froze it
+	eq(m.node(Q .. "/issue/publication/h/source").text, "Fixed at start", "the Run's frozen target")
+	eq(m.node(Q .. "/issue/publication/h/edit"), nil, "no Edit under an active Run")
 	eq(textOf(m, NAV .. "/run"), "Run", "Run, not another start")
 	m.click(NAV .. "/run")
 	w.flush()
@@ -300,12 +307,39 @@ case("an active epic Run: its progress under the status line, Running on its row
 	m.click(D .. "/ctl/stop")
 	w.flush()
 	eq(m.node(D .. "/title").text, "Stop this Run?", "it asks")
-	has(m.node(D .. "/what").text, "running sessions finish and are kept, nothing new starts", "what a stop does: it drains")
+	has(m.node(D .. "/what").text, "running session finishes and is kept; nothing new starts", "what a stop does: it drains")
+	has(m.node(D .. "/what").text, "feature/WEB-142-account-recovery stays unpublished: the epic is held for you", "the unsubmitted epic is held")
 	has(m.node(D .. "/what").text, "project loop is left alone", "the loop's own work goes on")
+	has(m.node(D .. "/what").text, "It ends once it finishes.", "when it ends")
 	eq(#controls(w), 2, "asking runs nothing")
 	m.click(D .. "/actions/go")
 	w.flush()
 	same(controls(w)[3], { "--run", "run1", "--stop", "--confirm", "--revision", "0", "--owner", LOOP }, "a confirmed stop")
+end)
+
+case("a Run starting or ending reads the inspected issue's detail again: its plan was frozen or let go", function(w)
+	scene(w, "run-offer")
+	local m = project(w).mount
+	inspect(w, m, "w142")
+	local function reads(): number
+		local n = 0
+		for _, c in w.calls do
+			n += if c.argv[3] == "issue" and c.argv[4] == "w142" and c.argv[5] == "--json" then 1 else 0
+		end
+		return n
+	end
+	local n = reads()
+	yes(n >= 1, "read once inspected")
+	w.say(w.children[1], FIXTURES["run-epic"])
+	w.flush()
+	eq(reads(), n + 1, "read again once the Run started")
+	eq(m.node(Q .. "/issue/publication/h/source").text, "Fixed at start", "its frozen plan")
+	w.say(w.children[1], FIXTURES["run-paused"])
+	w.flush()
+	eq(reads(), n + 1, "not again while the same Run goes on")
+	w.say(w.children[1], FIXTURES["run-ended"])
+	w.flush()
+	eq(reads(), n + 2, "and again once it ended")
 end)
 
 case("a stale control runs nothing and says so; a refused one keeps the dialog", function(w)
@@ -376,6 +410,36 @@ case("waiting on the team's approval and on the merge are told apart; an ended R
 	m.click(Q .. "/head/tabs/history")
 	w.flush()
 	eq(m.node(Q .. "/history/run1").text, "Manual Run · Merged · 2 workers · Project routing / Project routing · feature/WEB-142-account-recovery · merge-request", "its history kept")
+end)
+
+case("with no worker the Run says what its work waits on; child requests are its waits, and Stop says they can still merge", function(w)
+	scene(w, "run-waiting")
+	local m = project(w).mount
+	inspect(w, m, "w142")
+	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Waiting · 0/2 workers busy", "no worker")
+	eq(m.node(Q .. "/head/run/note").text, "1 blocked · 1 ready to start", "what its members wait on, not a guess")
+	m.click(NAV .. "/run")
+	w.flush()
+	m.click(D .. "/ctl/stop")
+	w.flush()
+	has(m.node(D .. "/what").text, "Nothing new starts.", "no session to drain")
+	has(m.node(D .. "/what").text, "held for you", "unsubmitted: held")
+	has(m.node(D .. "/what").text, "It ends now.", "nothing left to follow")
+	m.click(D .. "/actions/cancel")
+	w.flush()
+	w.say(w.children[1], FIXTURES["run-children"])
+	w.flush()
+	eq(m.node(Q .. "/head/run/t").text, "Manual Run · Awaiting approval · 0/2 workers busy", "a child's request awaits approval")
+	eq(m.node(Q .. "/head/run/note").text, "2 merge requests open · !12 awaiting approval · !13 checks running", "each child request, its own wait")
+	has(textOf(m, rowOf(m, "w142")), "Awaiting approval", "its row too")
+	m.click(NAV .. "/run")
+	w.flush()
+	m.click(D .. "/ctl/stop")
+	w.flush()
+	local t = m.node(D .. "/what").text
+	has(t, "Merge requests !12 and !13 were already submitted: the stop doesn't close or cancel them, so each can still merge.", "submitted work can still merge")
+	has(t, "It ends once every request has merged or closed.", "it ends when they settle")
+	eq(string.find(t, "held", 1, true), nil, "nothing held: the children publish as their own requests")
 end)
 
 case("the head: regular slots beside manual workers, and only manual ones while the loop runs Runs alone", function(w)

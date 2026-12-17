@@ -65,13 +65,15 @@ test("runs: a loop running Runs alone reads stopped with only blue marks, its ep
 	expect(v.title).toBe("Roundhouse · +2 extra");
 	// nothing in or around the Run is offered again; work outside it still is
 	expect(Object.keys(runs.offers).sort()).toEqual(["s1"]);
-	// the epic's own row says the Run's state; its children keep their own
+	// the epic's own row says the Run's state, its ticket in progress (not To do beside Running); its children keep their own
 	const rows = v.shellIssues[issuesKey("/r/ballast")].rows;
-	expect(rows.find((r) => r.issue === "r142").activity).toEqual({ key: "run", label: "Running", run: true });
+	expect(rows.find((r) => r.issue === "r142")).toMatchObject({ ticket: "in-progress", activity: { key: "run", label: "Running", run: true } });
 	expect(rows.find((r) => r.issue === "q1").activity?.run).toBeUndefined();
 	expect(runs.owner).toBe("1799998200000");
 	expect(runs.active).toEqual([{ id: "run1", kind: "epic", issue: "r142", state: "running", label: "Running", revision: 0, workers: 2, busy: 2,
-		progress: { closed: 0, total: 4 }, note: "", models: { generator: "@slow", evaluator: null } }]);
+		progress: { closed: 0, total: 4 }, requests: [], note: "",
+		stop: "Its 2 running sessions finish and are kept; nothing new starts. What is integrated on feature/WEB-142 stays unpublished: the epic is held for you until you reply. Completed work stays and the project loop is left alone. It ends once they finish.",
+		models: { generator: "@slow", evaluator: null } }]);
 });
 
 test("runs: a running loop with all three regular slots busy shows them beside two manual workers, never in its denominator", () => {
@@ -93,7 +95,8 @@ test("runs: each Run's state, paused, stopping, waiting on prerequisites, awaiti
 	const at = (over, more = {}) => view(status({ running: true, continuous: false, pid: 1, run: RUN, runs: [{ ...EPIC, ...over }], ...more })).runs.active[0];
 	expect(at({ paused: true })).toMatchObject({ state: "paused", label: "Paused", busy: 0 });
 	expect(at({ stopping: true, paused: true })).toMatchObject({ state: "stopping", label: "Stopping" });
-	expect(at({})).toMatchObject({ state: "waiting", label: "Waiting", note: "Waiting on prerequisites or an existing hold." });
+	// waiting: what its open work waits on, as kata and the loop say it, never a reason nothing shows
+	expect(at({})).toMatchObject({ state: "waiting", label: "Waiting", note: "2 blocked · 2 ready to start" });
 	const pr = (wait) => ({ merging: [{ id: "r142", title: "WEB-142", pr: { number: 84, url: "u" }, state: "open", wait, approvers: [], since: NOW }] });
 	expect(at({}, pr("approval"))).toMatchObject({ state: "approval", label: "Awaiting approval", note: "Merge request !84 · main" });
 	expect(at({}, pr("merge"))).toMatchObject({ state: "merge", label: "Awaiting merge", note: "Merge request !84 · main" });
@@ -102,6 +105,56 @@ test("runs: each Run's state, paused, stopping, waiting on prerequisites, awaiti
 	expect(added.progress).toEqual({ closed: 1, total: 5 });
 	// an issue Run has one worker and no progress bar
 	expect(at({ kind: "issue", issue: "s1", members: undefined, workers: undefined })).toMatchObject({ kind: "issue", workers: 1, progress: null });
+});
+
+// The Run's own waits with no worker: what its members say, an interrupted claim, all closed; a stale read invents none.
+test("runs: a Run with no worker says what its open work waits on, an interrupted claim, or all closed; a stale read says nothing", () => {
+	const at = (open, more = {}, over = {}, issues) => view(status({ running: true, continuous: false, pid: 1, run: RUN, runs: [{ ...EPIC, ...over }], ...more }), issues ?? tree(open)).runs.active[0];
+	const withMeta = (id, extra) => OPEN.map((i) => (i.short_id === id ? { ...i, ...extra } : i));
+	// q1 needs you, q2 claimed with no session (its loop died under it): neither ready, q3 and q4 blocked
+	const open = withMeta("q1", { metadata: { "work.status": "blocked", "work.attention": "needs-human" } })
+		.map((i) => (i.short_id === "q2" ? { ...i, owner: "generator", metadata: { "work.status": "building" } } : i));
+	expect(at(open).note).toBe("1 needs you · 1 interrupted · 2 blocked");
+	// the same claim with its session running reads busy, not interrupted
+	expect(at(open, { active: [session("w2", "q2", "8", "run1")] })).toMatchObject({ state: "running", busy: 1, note: "" });
+	// every member closed: said so, not a prerequisite
+	expect(at(OPEN.filter((i) => !["q1", "q2", "q3", "q4"].includes(i.short_id))).note).toBe("Every issue under it is closed");
+	// an issue Run whose issue isn't in the queue: not ready, no invented reason
+	expect(at(OPEN, {}, { kind: "issue", issue: "mail", members: undefined }, issueTree(OPEN, [], { ready: [], notReady: [] }, NOW))).toMatchObject({ state: "waiting", note: "Not ready to start" });
+	// a stale read (the last one kept): the state as last read, no reason drawn from it
+	const sr = towerView([{ ...repo(null), last: { at: NOW - 10 * MIN, status: status({ running: true, continuous: false, pid: 1, run: RUN, runs: [EPIC] }) } }], NOW, {}, {})
+		.shellIssues[issuesKey("/r/ballast")].runs;
+	expect(sr.active[0]).toMatchObject({ state: "waiting", note: "" });
+});
+
+// An epic integrating each child as its own request (integration issue): the children's requests the loop follows are the
+// Run's waits, and Stop says they can still merge; an epic on its own branch with no request is held unpublished.
+test("runs: pending child requests are the Run's waits, told apart, and Stop discloses they can still merge; unsubmitted epic work is held", () => {
+	const ISSUE_EPIC = { ...EPIC, plan: { integration: "issue", publish: "merge-request", root: false, base: "main" } };
+	const req = (id, number, over) => ({ id, title: id, pr: { number, url: "u" }, state: "open", wait: null, kind: "pending", checking: false, approvers: [], since: NOW, ...over });
+	const at = (run, merging, active = []) => view(status({ running: true, continuous: true, pid: 1, run: RUN, runs: [run], merging, active })).runs.active[0];
+	// one child's checks running: Checks running, which request and whose, nothing invented about prerequisites
+	expect(at(ISSUE_EPIC, [req("q2", 13, { checking: true })])).toMatchObject({ state: "checks", label: "Checks running",
+		requests: [{ id: "q2", number: 13, wait: "checks" }], note: "Merge request !13 · Build the recovery form" });
+	// a child's request the forge is merging, and one unreadable this round
+	expect(at(ISSUE_EPIC, [req("q2", 13)])).toMatchObject({ state: "merging", label: "Merging" });
+	expect(at(ISSUE_EPIC, [req("q2", 13, { state: "not followed: gh failed", kind: null })])).toMatchObject({ state: "request", label: "Merge request open" });
+	// two children: approval comes first, each said with its own wait
+	const two = at(ISSUE_EPIC, [req("q2", 13, { checking: true }), req("q1", 12, { wait: "approval", kind: null })]);
+	expect(two).toMatchObject({ state: "approval", label: "Awaiting approval", note: "2 merge requests open · !12 awaiting approval · !13 checks running" });
+	expect(two.stop).toBe("Nothing new starts. Merge requests !12 and !13 were already submitted: the stop doesn't close or cancel them, so each can still merge. The loop follows each with no new work. Completed work stays and the project loop is left alone. It ends once every request has merged or closed.");
+	// a request not the Run's is not its wait
+	expect(at(ISSUE_EPIC, [req("s1", 20, { wait: "approval" })])).toMatchObject({ state: "waiting", requests: [] });
+	// stopping with a session still running and a child request open: both said
+	const stopping = at({ ...ISSUE_EPIC, stopping: true }, [req("q1", 12, { wait: "merge", kind: null })], [session("w2", "q2", "8", "run1")]);
+	expect(stopping).toMatchObject({ state: "stopping", note: "1 session finishing · Merge request !12 · Create single-use recovery tokens" });
+	expect(stopping.stop).toBe("Its running session finishes and is kept; nothing new starts. Merge request !12 was already submitted: the stop doesn't close or cancel it, so it can still merge. The loop follows it with no new work. Completed work stays and the project loop is left alone. It ends once it finishes and the request merges or closes.");
+	// the epic's own branch: unsubmitted, Stop holds it unpublished; submitted, it is followed instead, never held
+	expect(at(EPIC, []).stop).toBe("Nothing new starts. What is integrated on feature/WEB-142 stays unpublished: the epic is held for you until you reply. Completed work stays and the project loop is left alone. It ends now.");
+	const sub = at(EPIC, [req("r142", 84, { wait: "approval", kind: null })]);
+	expect(sub).toMatchObject({ state: "approval", note: "Merge request !84 · main" });
+	expect(sub.stop).not.toContain("held");
+	expect(sub.stop).toContain("Merge request !84 was already submitted: the stop doesn't close or cancel it, so it can still merge.");
 });
 
 test("runs: an ended Run stays in its issue's History, newest first, as one line", () => {

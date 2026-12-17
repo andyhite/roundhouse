@@ -193,7 +193,7 @@ function R.dialog(box: any, c: any)
 	kit.el(dl, "title", "h2", { class = "rhp-dialog-title", text = name })
 	local go, label, why = nil, "", nil
 	if d.kind == "stop" then
-		kit.el(dl, "what", "p", { class = "rhq-text", text = `Stop unfinished work in {d.title}. Its running sessions finish and are kept, nothing new starts, completed work stays and the project loop is left alone. It ends once they are done.` })
+		kit.el(dl, "what", "p", { class = "rhq-text", text = `Stop unfinished work in {d.title}. {r.stop}` })
 		label = if busy then "Stopping…" else "Stop Run"
 		go = function(ui: PaneUI, key: string)
 			send(ui, key, "run-ctl", r.id, `{r.revision}\nstop\n`, "runCtl")

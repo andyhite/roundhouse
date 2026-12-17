@@ -7,6 +7,7 @@
 //   pub-n601:       n601 under win: inherited from Window restoration, Edit changes win's choices
 //   pub-k10:        k10, no parent and no choice: the project's defaults
 //   pub-k9:         k9, whose plan the loop already kept: fixed at start, no Edit
+//   pub-w142:       w142, an epic a Run works on: its plan frozen when the Run started (fixed at start, no Edit)
 //   pub-long:       long under win, choosing publish merge: can't be planned, Edit opens its own choices
 //   pub-win-unfinished: win after a save turning auto-merge on stopped before its per-key writes: the saved decision applies
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -26,6 +27,8 @@ const ISSUES = (win = EPIC, long = {}) => [
 	item("d1", "Reopen each window exactly once", "win", {}, "closed"),
 	item("k9", "Document the restore flags"),
 	item("k10", "Check launch performance"),
+	item("w142", "WEB-142 · Account recovery", null, EPIC),
+	item("a1", "Create single-use recovery tokens", "w142"),
 ];
 
 async function read(id, { win = EPIC, long = {}, plans = {} } = {}) {
@@ -60,5 +63,7 @@ export async function fixtures() {
 		"pub-k9": await read("k9", { plans: { k9: { integration: "issue", publish: "merge", autoMerge: false, base: "main", at: "2026-12-12T08:00:00Z", from: { integration: "project", publish: "project", autoMerge: "project" } } } }),
 		"pub-long": await read("long", { long: { "publication.publish": "merge" } }),
 		"pub-win-unfinished": await read("win", { win: { ...EPIC, "publication.save": JSON.stringify({ integration: "epic", publish: "merge-request", autoMerge: true, branch: "feature/WEB-142-account-recovery" }) } }),
+		"pub-w142": await read("w142", { plans: { w142: { integration: "epic", publish: "merge-request", autoMerge: false, base: "main", epic: "w142", root: true,
+			branch: "feature/WEB-142-account-recovery", at: "2026-12-12T08:00:00Z", from: { integration: "w142", publish: "w142", autoMerge: "w142" } } } }),
 	};
 }

@@ -383,8 +383,8 @@ end
 -- The issue parts take a store d: { want ({ dir, issue }: the selected issue), details (by "<dir>\n<id>"), labelNames
 -- (by dir), posted (optional: (k, cx) once a post of issue k ran, so a block can drop the draft it keeps) }, a `loops`
 -- block's state.dash or a `project` block's state (project.luau): each block its own.
--- Reads issue's detail in dir again (its row's updated, as asked); what's shown stays while it reads, a failure
--- replaces it with why.
+-- Reads issue's detail in dir again (its row's version, versionOf's, as asked); what's shown stays while it reads, a
+-- failure replaces it with why.
 local function readDetail(store: any, cx: BlockCx, dir: string, issue: string, updated: any)
 	local details = store.details
 	local k = dir .. "\n" .. issue
@@ -408,15 +408,25 @@ local function readDetail(store: any, cx: BlockCx, dir: string, issue: string, u
 	end)
 end
 
+-- What a detail read is of: its row's updated and the project's active Runs, so a Run started or ended (its plan frozen
+-- or let go, which kata's row doesn't show) has the detail read again.
+local function versionOf(view: any, r: any): string
+	local ids = {}
+	for _, x in (if view and view.runs then view.runs.active else nil) or {} do
+		table.insert(ids, tostring(x.id))
+	end
+	return `{r.updated or ""}\n{table.concat(ids, ",")}`
+end
+
 -- Reads store's selected issue's detail when project dir's issues list its row and it isn't read yet, or the row shows it
 -- updated since (even mid-read: that answer may predate it). Reads start here, not in the model.
 local function wantDetail(store: any, cx: BlockCx, dir: string)
 	local view, p = projectFile(shellNow(), "shellIssues", dir)
 	local r = if p and store.want and store.want.dir == p.dir then rowOf(view, store.want.issue) else nil
 	if r then
-		local x = store.details[p.dir .. "\n" .. r.issue]
-		if not (x and x.updated == r.updated and (x.busy or x.data or x.error)) then
-			readDetail(store, cx, p.dir, r.issue, r.updated)
+		local x, at = store.details[p.dir .. "\n" .. r.issue], versionOf(view, r)
+		if not (x and x.updated == at and (x.busy or x.data or x.error)) then
+			readDetail(store, cx, p.dir, r.issue, at)
 		end
 	end
 end
@@ -993,7 +1003,7 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 		wantDetail(d, cx, dir)
 		rerender(cx)
 	elseif name == "issue-retry" then
-		readDetail(d, cx, dir, r.issue, r.updated)
+		readDetail(d, cx, dir, r.issue, versionOf(view, r))
 		rerender(cx)
 	elseif name == "comment" or name == "label" or name == "reply" then
 		local seq, body = string.match(tail, "^(%d+)\n(.*)$")
@@ -1015,7 +1025,7 @@ local function issueEvent(d: any, name: string, v: string, cx: BlockCx)
 			if field == "post" and res.status == 0 and d.posted then
 				d.posted(k, cx)
 			end
-			readDetail(d, cx, dir, r.issue, r.updated)
+			readDetail(d, cx, dir, r.issue, versionOf(view, r))
 			rerender(cx)
 		end
 		if name == "comment" or name == "reply" then

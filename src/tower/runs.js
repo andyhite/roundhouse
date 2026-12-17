@@ -3,7 +3,14 @@
 // list. The Run itself is the loop's (src/loop/scopes.js); `roundhouse run` and `roundhouse --run` check every start and
 // control again, so an offer here is what the block draws, never what lets a Run start.
 
-const PHASE = { stopping: "Stopping", paused: "Paused", running: "Running", approval: "Awaiting approval", merge: "Awaiting merge", waiting: "Waiting" };
+const PHASE = { stopping: "Stopping", paused: "Paused", running: "Running", approval: "Awaiting approval", merge: "Awaiting merge",
+	checks: "Checks running", merging: "Merging", request: "Merge request open", waiting: "Waiting" };
+// A followed request's wait (src/publish/pulls.js's merging entry), as liveActivity reads it: a person's approval or merge, its
+// checks, the forge merging it, or open with nothing more known (a round that couldn't read it, or no such word). Ordered:
+// the first a Run's requests hold is its state.
+const WAITS = ["approval", "merge", "checks", "merging", "request"];
+const waitOf = (m) => (String(m.state).startsWith("not followed") ? "request" : m.wait === "approval" || m.wait === "merge" ? m.wait
+	: m.kind === "pending" ? (m.checking ? "checks" : "merging") : "request");
 const MAX_MODELS = 12;
 const labelled = (i, l) => i.labels.includes(l);
 const waitsOnYou = (i) => ["needs-human", "stuck"].includes(i.attention?.state);
@@ -39,10 +46,13 @@ function modelsOf(config) {
 //   String(owner.run)); "none" with no loop; null when the running loop names no such run (from before Runs, or unreadable),
 //   so no control is offered under a token the CLI would refuse;
 // - active: each active Run { id, kind, issue, state
-//   (stopping, paused, running, approval, merge or waiting), label (its words), revision, workers (an issue Run's 1), busy
-//   (its sessions running now), progress ({ closed, total } of an epic Run's members, live: one added counts, one closed
-//   long ago counts closed; null for an issue Run), note (what it waits for: the merge request and its target, or that
-//   nothing is ready), models ({ generator, evaluator }: selectors, null for the project's) };
+//   (stopping, paused, running, then by its requests approval, merge, checks, merging or request, else waiting), label (its
+//   words), revision, workers (an issue Run's 1), busy (its sessions running now), progress ({ closed, total } of an epic
+//   Run's members, live: one added counts, one closed long ago counts closed; null for an issue Run), requests (the merge
+//   requests already submitted for its issue or its members, which the loop follows: [{ id, number, wait }]), note (what
+//   it waits on: its sessions finishing while it stops, its requests, else, from a live read, what its open work waits on;
+//   "" when nothing known says), stop (what Stop does to it, after "Stop unfinished work in <title>."), models
+//   ({ generator, evaluator }: selectors, null for the project's) };
 // - history: { [issue]: [{ id, text, reason, ended }] }: its ended Runs, newest first, each one line as History shows it;
 // - offers: { [issue]: { kind, open, ready, waiting, external: [{ id, title }] } }: the issues a Run may start on now, while
 //   live: an issue the loop would pick (in the queue, unowned, a leaf) or a parent with open work under it (unowned, not
@@ -59,17 +69,25 @@ export function runsOf(s, list, live) {
 	const under = (id) => list.filter((i) => i.path?.includes(id) && !labelled(i, "acceptance"));
 	const owner = !s.running ? "none" : Number.isSafeInteger(s.run) && s.run >= 0 ? String(s.run) : null;
 	const out = { owner, active: [], history: {}, offers: {}, models: modelsOf(s.config?.effective) };
+	const sessions = new Set([...active, ...(s.pending ?? [])].map((x) => x.id)); // what a session holds now: an owned issue without one is interrupted
 	for (const r of runs) {
 		const busy = active.filter((x) => x.scope === r.id).length;
-		const pr = merging.find((m) => m.id === r.issue && (m.wait === "approval" || m.wait === "merge"));
-		const state = r.stopping ? "stopping" : r.paused ? "paused" : busy ? "running" : pr ? pr.wait : "waiting";
 		const members = Array.isArray(r.members) ? r.members : [];
+		const mine = new Set([r.issue, ...(r.kind === "epic" ? members : [])]);
+		const requests = merging.filter((m) => m && mine.has(m.id)).map((m) => ({ id: m.id, number: m.pr?.number ?? null, wait: waitOf(m) }))
+			.sort((a, b) => (b.id === r.issue) - (a.id === r.issue) || WAITS.indexOf(a.wait) - WAITS.indexOf(b.wait));
+		const first = WAITS.find((w) => requests.some((q) => q.wait === w));
+		const state = r.stopping ? "stopping" : r.paused ? "paused" : busy ? "running" : first ?? "waiting";
 		const open = members.filter((m) => byId.get(m)?.state === "open").length;
-		const note = state === "approval" || state === "merge" ? `Merge request${pr.pr?.number ? ` !${pr.pr.number}` : ""} · ${r.plan?.root ? "main" : r.plan?.base ?? "main"}`
-			: state === "waiting" ? "Waiting on prerequisites or an existing hold." : "";
+		const ref = (q) => (q.number != null ? `!${q.number}` : q.id);
+		const target = r.plan?.root ? "main" : r.plan?.base ?? "main";
+		const said = requests.length === 1 ? `Merge request ${ref(requests[0])} · ${requests[0].id === r.issue ? target : byId.get(requests[0].id)?.title ?? requests[0].id}`
+			: requests.length ? `${requests.length} merge requests open · ${requests.map((q) => `${ref(q)} ${PHASE[q.wait].toLowerCase()}`).join(" · ")}` : "";
+		const note = [r.stopping && busy ? `${plural(busy, "session")} finishing` : "", said || (state === "waiting" && live ? waitingOn(r, members, byId, sessions) : "")].filter(Boolean).join(" · ");
 		out.active.push({ id: r.id, kind: r.kind === "epic" ? "epic" : "issue", issue: r.issue, state, label: PHASE[state],
 			revision: Number.isSafeInteger(r.revision) ? r.revision : 0, workers: r.kind === "epic" ? r.workers ?? 1 : 1, busy,
-			progress: r.kind === "epic" ? { closed: members.length - open, total: members.length } : null, note,
+			progress: r.kind === "epic" ? { closed: members.length - open, total: members.length } : null, requests, note,
+			stop: stopWords(r, busy, requests.map(ref)),
 			models: { generator: r.models?.generator ?? null, evaluator: r.models?.evaluator ?? null } });
 	}
 	for (const r of Array.isArray(s.endedRuns) ? s.endedRuns : []) {
@@ -100,13 +118,46 @@ export function runsOf(s, list, live) {
 	return out;
 }
 
+// What a live Run with no session and no request waits on, from its open work (an epic's open members, an issue Run's
+// issue) as kata and the loop say it: needs you, a claim no session holds (interrupted), an open blocker, picked by the
+// loop next; else that none of it is ready, or that all of it is closed. Never a reason nothing shows.
+function waitingOn(r, members, byId, sessions) {
+	const work = (r.kind === "epic" ? members : [r.issue]).map((id) => byId.get(id)).filter((i) => i?.state === "open");
+	if (!work.length) return r.kind === "epic" ? "Every issue under it is closed" : "";
+	const count = (f) => work.filter(f).length;
+	const parts = [[count(waitsOnYou), "needs you", "need you"], [count((i) => !waitsOnYou(i) && i.owner && !sessions.has(i.id)), "interrupted", "interrupted"],
+		[count((i) => i.blockedBy?.length && !i.owner), "blocked", "blocked"], [count((i) => i.queue != null && !i.owner && !i.blockedBy?.length && !waitsOnYou(i)), "ready to start", "ready to start"]];
+	const said = parts.filter(([n]) => n).map(([n, one, many]) => (r.kind === "epic" ? `${n} ${n === 1 ? one : many}` : one[0].toUpperCase() + one.slice(1)));
+	return said.length ? said.join(" · ") : r.kind === "epic" ? `${plural(work.length, "open issue")}, none ready to start` : "Not ready to start";
+}
+
+// What Stop does to Run r (busy: its sessions now; refs: its submitted requests' words), as the loop does it
+// (src/loop/loop.js holdStopped, requestsOf): its sessions finish and are kept, nothing new starts; a submitted request is
+// neither closed nor cancelled, so it can still merge while the loop follows it; an epic integrated on its own branch
+// with no request of its own is held unpublished; the project loop goes on. Then when the Run ends.
+function stopWords(r, busy, refs) {
+	const n = refs.length, list = n > 1 ? `${refs.slice(0, -1).join(", ")} and ${refs.at(-1)}` : refs[0];
+	const out = [busy === 1 ? "Its running session finishes and is kept; nothing new starts." : busy ? `Its ${busy} running sessions finish and are kept; nothing new starts.` : "Nothing new starts."];
+	if (n) out.push(`Merge request${n === 1 ? "" : "s"} ${list} ${n === 1 ? "was" : "were"} already submitted: the stop doesn't close or cancel ${n === 1 ? "it" : "them"}, so ${n === 1 ? "it" : "each"} can still merge. The loop follows ${n === 1 ? "it" : "each"} with no new work.`);
+	if (r.kind === "epic" && r.plan?.root && !refs.length) out.push(`What is integrated on ${r.plan.branch ?? "its branch"} stays unpublished: the epic is held for you until you reply.`);
+	out.push("Completed work stays and the project loop is left alone.");
+	const end = busy === 1 ? "it finishes" : "they finish", merged = n === 1 ? "the request merges or closes" : "every request has merged or closed";
+	out.push(busy && n ? `It ends once ${end} and ${merged}.` : busy ? `It ends once ${end}.` : n ? `It ends once ${merged}.` : "It ends now.");
+	return out.join(" ");
+}
+
 // The Issues rows say a Run's state on its own issue (rows: issueView's, changed in place): an epic Run's parent, and an
 // issue Run's issue while no session shows its own activity. Its key is the browser's: run (it runs), run-wait (paused,
-// stopping or waiting for work), awaiting-approval or awaiting-merge (its merge request).
-const RUN_KEY = { running: "run", paused: "run-wait", stopping: "run-wait", waiting: "run-wait", approval: "awaiting-approval", merge: "awaiting-merge" };
+// stopping or waiting for work), awaiting-approval or awaiting-merge (its merge requests'), verifying or merging (their
+// checks, the forge merging one). Its ticket says the issue is in progress while a Run works it (backlog or to do
+// otherwise reads as untouched beside the Run's state).
+const RUN_KEY = { running: "run", paused: "run-wait", stopping: "run-wait", waiting: "run-wait", request: "run-wait", approval: "awaiting-approval",
+	merge: "awaiting-merge", checks: "verifying", merging: "merging" };
 export function markRuns(rows, runs) {
 	for (const r of runs?.active ?? []) {
 		const row = rows.find((x) => x.issue === r.issue && !x.closed && !x.context);
-		if (row && (r.kind === "epic" || !row.activity)) row.activity = { key: RUN_KEY[r.state], label: r.label, run: true };
+		if (!row) continue;
+		if (row.ticket === "backlog" || row.ticket === "todo") row.ticket = "in-progress";
+		if (r.kind === "epic" || !row.activity) row.activity = { key: RUN_KEY[r.state], label: r.label, run: true };
 	}
 }

@@ -216,7 +216,10 @@ function Inspector.draw(parent: any, s: any): any
 	end
 	local st = s.state
 	if st and st.label ~= ticket and not r.closed then
-		kit.el(line, "now", "span", { class = "rhq-now", ["data-tone"] = st.tone, text = st.label, title = st.why })
+		-- a Run's own state on its issue is the Run line's (Run.line, under this one): said once, there
+		if not (r.activity and r.activity.run) then
+			kit.el(line, "now", "span", { class = "rhq-now", ["data-tone"] = st.tone, text = st.label, title = st.why })
+		end
 		table.insert(status, st.label)
 	end
 	-- reason: what issue's attention says (the detail's), else what holds it back

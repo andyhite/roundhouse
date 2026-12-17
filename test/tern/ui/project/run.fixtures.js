@@ -5,6 +5,9 @@
 //   run-epic:    an epic Run of w142 (2 workers, @slow implementing), a1's session its own: Running, 1/2 busy, 1 of 4 closed
 //   run-paused:  the same Run paused at revision 3
 //   run-approval / run-merge: w142's Run with nothing running and its merge request !84 waiting for approval, then merge
+//   run-waiting: w142's Run with no session and no request: what its open members wait on
+//   run-children: w142's Run integrating each child as its own request (integration issue), nothing running: a1's !12
+//                awaiting approval, a2's !13 running its checks
 //   run-ended:   the Run gone, its history kept on w142: merged with 2 workers
 //   run-only:    kite's loop running Runs alone (scheduling off): its two manual workers and no regular slot
 //   run-only-paused: the same, its Run paused at revision 3
@@ -37,6 +40,10 @@ export function fixtures() {
 		"run-paused": answer([kite({ runs: [{ ...RUN, paused: true, revision: 3 }] }), kite2]),
 		"run-approval": answer([kite({ runs: [RUN], merging: pr("approval") }), kite2]),
 		"run-merge": answer([kite({ runs: [RUN], merging: pr("merge") }), kite2]),
+		"run-waiting": answer([kite({ runs: [RUN] }), kite2]),
+		"run-children": answer([kite({ runs: [{ ...RUN, plan: { integration: "issue", publish: "merge-request", autoMerge: false, root: false, base: "main" } }], merging: [
+			{ id: "a1", title: "a1", pr: { number: 12, url: "https://example.test/pr/12" }, state: "open", wait: "approval", approvers: [], since: NOW - MIN },
+			{ id: "a2", title: "a2", pr: { number: 13, url: "https://example.test/pr/13" }, state: "open", wait: null, kind: "pending", checking: true, approvers: [], since: NOW - MIN }] }), kite2]),
 		"run-ended": answer([kite({ endedRuns: [{ ...RUN, models: { generator: null, evaluator: null }, ended: new Date(NOW - MIN).toISOString(),
 			outcome: { status: "closed", reason: "done" }, spend: { usd: null, unknown: 2, sessions: 2 }, publication: { state: "published", target: "feature/WEB-142-account-recovery into main" } }] }), kite2]),
 		"run-only": answer([kite({ continuous: false, pid: 4242, session: "kite", runs: [RUN] }, () => [manual("m1", "a1", "11"), manual("m2", "a2", "12")]), kite2]),
@@ -46,6 +53,7 @@ export function fixtures() {
 	// the fixtures say what these cases take for granted, or none of them is worth reading
 	const runs = (name) => JSON.parse(out[name]).shellIssues[issuesKey("/r/kite")].runs;
 	if (runs("run-offer").offers.w142?.kind !== "epic" || runs("run-epic").active[0]?.busy !== 1 || runs("run-approval").active[0]?.state !== "approval"
+		|| runs("run-children").active[0]?.requests.length !== 2 || runs("run-waiting").active[0]?.state !== "waiting"
 		|| runs("run-epic").owner !== String(LOOP) || runs("run-only").owner !== String(LOOP) || runs("run-unowned").owner !== null) throw new Error("run fixtures drifted");
 	return out;
 }

@@ -1521,10 +1521,11 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 		shot(name("issue"));
 		await cancel("Run issue");
 	});
-	// the Run as the loop saves it, two of its sessions running
+	// the Run as the loop saves it, two of its sessions running, and the epic's plan the start froze (roundhouse run's freezePlan)
 	const RUN = { id: "run1", kind: "epic", issue: "w142", models: { generator: null, evaluator: null }, workers: 2, at,
 		plan: { integration: "epic", publish: "merge-request", autoMerge: false, root: true, branch: "feature/WEB-142-account-recovery", base: "main", at } };
 	a.put("scopes/w142.json", RUN);
+	a.put("plans/w142.json", { ...RUN.plan, epic: "w142", from: { integration: "w142", publish: "w142", autoMerge: "w142" } });
 	for (const m of ["a7ks", "b2", "c3", "d4", "e5"]) a.put(`scopes/${m}.json`, { id: "run1", kind: "member", issue: m, of: "w142" });
 	// two of its issues claimed and worked on, as the loop leaves them in kata and in its run records
 	const manual = () => {
@@ -1538,14 +1539,21 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 	manual();
 	const runLine = () => inPane(".rhq-run").map((n) => n.text ?? "").join(" ");
 	await each(async (name) => {
-		await inspect("WEB-142 · Account recovery", () => runLine().includes("Manual Run · Running · 2/2 workers busy"));
+		// Publication (below the fold at these heights: read whether on screen or not) is the plan the Run froze, read again
+		// once the Run showed
+		await inspect("WEB-142 · Account recovery", () => runLine().includes("Manual Run · Running · 2/2 workers busy") && ctl("tree", `${PSEL} .rhq-pub`).nodes.map((n) => n.text ?? "").join(" ").includes("Fixed at start"));
+		// the issue's own line: in progress, the Run's state once (on the Run line), never "Backlog · Running" beside it
+		const status = inPane(".rhq-line span").map((n) => n.text ?? "");
+		if (!status.includes("In progress") || inPane(".rhq-line .rhq-now").length) seen.push(`${name("running")}: the status line reads ${status.join(" · ")}`);
 		whole(name("running"));
 		shot(name("running"));
 		await open("Manual Run");
 		whole(name("controls"));
 		shot(name("controls"));
 		await clickUntil(() => press(inPane(".rhq-run-stop")[0], "Stop Run…"), "Stop's confirmation", () => dialog("Stop this Run?").length === 1, 10_000, { why: pwhy });
-		if (!inPane(".rhq-dialog .rhq-text").some((n) => n.text.includes("running sessions finish and are kept"))) seen.push(`${name("stop")}: no drain copy`);
+		// the tree keeps a node's first 240 or so characters: the drain and the hold come first
+		const stop = inPane(".rhq-dialog .rhq-text").map((n) => n.text ?? "").join(" ");
+		if (!stop.includes("running sessions finish and are kept") || !stop.includes("stays unpublished")) seen.push(`${name("stop")}: the stop copy says ${stop}`);
 		whole(name("stop"));
 		shot(name("stop"));
 		await cancel("Stop this Run?");
