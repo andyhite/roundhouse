@@ -115,12 +115,12 @@ describe("the handoff tool", () => {
 		expect(fx.calls()).toEqual([]);
 	});
 
-	test("a failing evaluator sends the issue back to rejected; a blocker marks it stuck", async () => {
+	test("a failing evaluator sends the issue back to rejected, its cause review unless it names one; a blocker marks it stuck", async () => {
 		const fx = await fixture({ role: "evaluator" });
 		await expect(fx.run({ commit: fx.tip })).rejects.toThrow(/verdict must be pass or fail/);
 		expect(fx.calls()).toEqual([]);
 		await fx.run({ commit: fx.tip, verdict: "fail", blocker: "criterion c1 fails" });
-		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "meta set h1 work.status rejected --if-value reviewing", "meta set h1 work.status_by -- evaluator"]);
+		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "meta set h1 work.status rejected --if-value reviewing", "meta set h1 work.status_by -- evaluator", "meta set h1 work.status_reason -- review"]);
 		expect(fx.statusNow()).toBe("rejected");
 	});
 
@@ -159,17 +159,17 @@ describe("the handoff tool", () => {
 		expect(stored).toMatchObject({ ...question, context: null, by: "generator" });
 		expect(Date.parse(stored.at)).toBeGreaterThan(0);
 		expect(log).toContain("comment h1 -m Decision: Call the command sync or pull?\n\n1. sync: matches the docs\n2. pull: matches git\n\nRecommended: sync. the README says sync");
-		expect(log.split("\n").slice(-3)).toEqual(["meta set h1 work.status blocked --if-value building", "meta set h1 work.status_by -- generator", "meta set h1 work.status_before -- review"]);
+		expect(log.split("\n").slice(-4)).toEqual(["meta set h1 work.status blocked --if-value building", "meta set h1 work.status_by -- generator", "meta set h1 work.status_before -- review", "meta set h1 work.status_reason -- question"]);
 		expect(fx.statusNow()).toBe("blocked");
 	});
 
 	test("an evaluator's question blocks the issue, returning to where its verdict sends it", async () => {
 		const fx = await fixture({ role: "evaluator" });
 		await fx.run({ commit: fx.tip, verdict: "pass", question });
-		expect(fx.calls().slice(-3)).toEqual(["meta set h1 work.status blocked --if-value reviewing", "meta set h1 work.status_by -- evaluator", "meta set h1 work.status_before -- approved"]);
+		expect(fx.calls().slice(-4)).toEqual(["meta set h1 work.status blocked --if-value reviewing", "meta set h1 work.status_by -- evaluator", "meta set h1 work.status_before -- approved", "meta set h1 work.status_reason -- question"]);
 		const fail = await fixture({ role: "evaluator" });
-		await fail.run({ commit: fail.tip, verdict: "fail", question });
-		expect(fail.calls().at(-1)).toBe("meta set h1 work.status_before -- rejected");
+		await fail.run({ commit: fail.tip, verdict: "fail", cause: "verification", question });
+		expect(fail.calls().slice(-3)).toEqual(["meta set h1 work.status_before -- rejected", "meta set h1 work.status_reason -- question", "meta set h1 work.status_before_reason -- verification"]);
 	});
 
 	test("an issue already blocked while the session ran: only where it returns to changes, no move", async () => {
