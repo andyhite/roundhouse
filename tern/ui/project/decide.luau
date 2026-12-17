@@ -11,6 +11,9 @@
 --   patch, digest named), Reject… (reason required);
 -- - a row a session holds (stuck session, unsettled run): why, and the steps that clear it. No reply: its session
 --   answers a live question.
+-- Beside a question's or blocked run's answer: Unblock with agent (and Walk me through all N with two or more in the
+-- project), or on a tracker ticket's mirror Plan with agent: each opens an omp tab for it (`roundhouse unblock` / `plan`),
+-- answering nothing and releasing no hold.
 -- A send names what it was typed on and the host refuses another: a reply the question's asks (bound at draft start),
 -- Approve and Reject the digest shown. A changed question or patch under an open dialog disables its send, draft kept
 -- (Use this draft for the new question rebinds); a changed patch closes Approve or Reject. One answer per request at a
@@ -148,6 +151,25 @@ function Decide.panel(parent: any, n: any, c: any)
 				end,
 			} }, nil, if way == "busy" and primary then "Sending…" else label)
 	end
+	-- the agent actions the target offers (towerView's plan or unblock), as links in the panel's actions
+	local function agents()
+		local function link(key: string, label: string)
+			acts = acts or kit.el(box, "acts", "div", { class = "rhq-decide-acts" })
+			kit.button(acts, key, { class = "rhq-link", on = {
+				click = function(ui: PaneUI, ev: PaneEvent)
+					c.send(ui, ev.key, key, id)
+				end,
+			} }, nil, label)
+		end
+		if type(t.plan) == "string" then
+			link("plan", "Plan with agent")
+		elseif type(t.unblock) == "number" then
+			link("unblock", "Unblock with agent")
+			if t.unblock > 1 then
+				link("walk", `Walk me through all {t.unblock}`)
+			end
+		end
+	end
 	if kind == "question" then
 		local q = t.ask
 		kit.el(box, "decision", "div", { class = "rhq-decide-head", text = text(q.decision) })
@@ -156,6 +178,7 @@ function Decide.panel(parent: any, n: any, c: any)
 			kit.el(box, "rec", "div", { class = "rhq-quiet", text = `Recommended: {q.recommended}` })
 		end
 		button("answer", "Answer…", "answer", true)
+		agents()
 	elseif kind == "proposal" then
 		kit.el(box, "lead", "div", { class = "rhq-text", text = "Review the full proposal before applying it to the project." })
 		if type(p.notice) == "table" then
@@ -221,6 +244,7 @@ function Decide.panel(parent: any, n: any, c: any)
 				c.history(ui)
 			end,
 		} }, nil, "Review attempts")
+		agents()
 	else
 		kit.el(box, "why", "div", { class = "rhq-text", text = text(it.why) })
 		if type(t.clear) == "table" then

@@ -1144,6 +1144,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			settle();
 			whole(name("inspector"));
 			shot(name("inspector"));
+			if (!under(".rhq-decide-acts .rhq-link").some((n) => n.text === "Unblock with agent")) seen.push(`${name("inspector")}: no Unblock with agent beside the answer`);
 			// Discuss over the pane: serve's session has no omp in the project, so the dialog offers Open Dojo and Copy reference
 			const discuss = () => under(".rhq-dialog[aria-label='Discuss in Dojo']");
 			await clickUntil(() => press(under(".rhq-discuss")[0], "Discuss"), `n601's Discuss at the ${width} width`, () => discuss().length === 1, 10_000, { why: pwhy });

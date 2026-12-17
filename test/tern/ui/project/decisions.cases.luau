@@ -442,6 +442,66 @@ case("a request for another project's row, or one no longer listed, runs nothing
 	eq(#decisions(w), 0, "nothing ran")
 end)
 
+-- The tool's agent runs (unblock, plan), each its folder and arguments after `bun <tool>`.
+local function agentRuns(w: any): { string }
+	local out = {}
+	for _, c in w.calls do
+		if c.argv[1] == "bun" and c.argv[2] == TOOL and (c.argv[3] == "unblock" or c.argv[3] == "plan") then
+			table.insert(out, `{c.cwd}: {table.concat(c.argv, " ", 3)}`)
+		end
+	end
+	return out
+end
+
+case("Unblock with agent and Walk me through all N beside a question's answer, Plan with agent on a mirror: each opens its agent's tab in its own project, answering nothing", function(w)
+	scene(w)
+	local m = project(w, 11, KITE).mount
+	tab(m, "needs")
+	m.click(`{NMAIN}/{part(N601)}`)
+	local acts = NSHEET .. "/issue/decide/acts"
+	eq(textOf(m, acts), "Reply and unblock… Review attempts Unblock with agent Walk me through all 2", "a blocked run's answer, then its agent actions")
+	m.click(acts .. "/unblock")
+	same(agentRuns(w), { "/r/kite: unblock n601" }, "roundhouse unblock, in kite")
+	w.reply(call(w, "unblock"), { status = 0, stdout = '{"block":42}' })
+	w.flush()
+	local opens = {}
+	for _, e in w.events do
+		if e.open then
+			table.insert(opens, e.open)
+		end
+	end
+	same(opens, { "roundhouse://focus/42" }, "its tab shown")
+	eq(w.toasts[#w.toasts].text, "Opened an agent for n601", "said")
+	m.click(acts .. "/walk")
+	eq(agentRuns(w)[2], "/r/kite: unblock --all", "Walk me through all: every question of kite")
+	settle(w)
+	same(rows(m, NMAIN), { part(N601) .. " *", part(WACZ), part(V91S) }, "the hold stays: nothing was answered")
+	eq(#decisions(w), 0, "no reply or approve ran")
+	-- the same id in kite-2: its one question, no Walk, run in kite-2
+	local m2 = project(w, 12, KITE2).mount
+	tab(m2, "needs")
+	m2.click(`{NMAIN}/{part("ask /r/kite-2#n601")}`)
+	eq(m2.node(acts .. "/walk"), nil, "one question: no Walk me through")
+	m2.click(acts .. "/unblock")
+	eq(agentRuns(w)[3], "/r/kite-2: unblock n601", "kite-2's own n601, in kite-2")
+	settle(w)
+end)
+
+case("a tracker ticket's mirror offers Plan with agent instead of Unblock with agent; the question left has no Walk me through", function(w)
+	scene(w, "dec-mirror")
+	local m = project(w, 11, KITE).mount
+	tab(m, "needs")
+	m.click(`{NMAIN}/{part(N601)}`)
+	local acts = NSHEET .. "/issue/decide/acts"
+	eq(m.node(acts .. "/unblock"), nil, "no Unblock with agent on a mirror")
+	m.click(acts .. "/plan")
+	same(agentRuns(w), { "/r/kite: plan n601" }, "roundhouse plan, in kite")
+	settle(w)
+	m.click(`{NMAIN}/{part(V91S)}`)
+	yes(m.node(acts .. "/unblock"), "the question: Unblock with agent")
+	eq(m.node(acts .. "/walk"), nil, "the only one: no Walk me through")
+end)
+
 case("keys: ←/→ between destinations, ↑/↓ and ↵ in Needs you, Esc back to the row; a reload keeps the tab, selection and drafts", function(w)
 	scene(w)
 	local b = project(w, 11, KITE)
