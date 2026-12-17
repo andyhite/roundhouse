@@ -489,9 +489,7 @@ function Browser.draw(parent: any, c: any)
 		click = function(ui: PaneUI, _ev: PaneEvent)
 			u.draft = View.clean(p)
 			c.render(ui)
-			-- a modal layer over the whole pane, centered on this browser (not the window it sits in)
-			ui.anchor(`{box.key}/view`, box.key, { sizing = "centered", dismiss = false })
-			ui.focus(`{box.key}/view/layouts/{u.draft.layout}`)
+			ui.focus(`{box.key}/veil/view/layouts/{u.draft.layout}`)
 		end,
 	} }, "sliders", "View")
 	if view.error then
@@ -929,7 +927,7 @@ function Browser.draw(parent: any, c: any)
 		})
 	end
 
-	-- the View dialog, over the pane while it's open
+	-- the View dialog, over the block while it's open
 	if u.draft then
 		local function close(ui: PaneUI)
 			u.draft = nil

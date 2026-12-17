@@ -25,7 +25,7 @@ local SHEET = BR .. "/body/sheet"
 local DETAIL = SHEET .. "/issue"
 local FILTER = BR .. "/tools/find/q"
 local FIELD = DETAIL .. "/compose/field"
-local VIEW = BR .. "/view"
+local VIEW = BR .. "/veil/view"
 
 local function detail(id: string, title: string): string
 	return encode({ id = id, title = title, status = "ready", priority = 2, labels = {}, created = "2026-11-01T10:00:00Z", updated = "2026-12-01T10:00:00Z",
@@ -364,7 +364,8 @@ case("View: illustrated tiles without Graph, a live preview, per-layout grouping
 	local a, b = project(w, 11, KITE).mount, project(w, 12, KITE).mount
 	viewWith(a, nil, nil, false)
 	local dlg = a.node(VIEW)
-	eq(dlg.layer, "modal", "a modal layer")
+	eq(dlg.attrs["aria-modal"], "true", "a modal dialog")
+	eq(a.node(BR .. "/veil").classes, "rhp-veil", "on a veil over this block (not a window layer)")
 	eq(a.focused, VIEW .. "/layouts/tree", "focus on the current tile")
 	local tiles = {}
 	for _, n in a.node(VIEW .. "/layouts").children do

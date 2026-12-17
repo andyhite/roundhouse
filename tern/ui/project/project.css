@@ -8,6 +8,7 @@
 .plugin-mount[data-plugin="roundhouse"][data-ui="project"] {
 .rhp {
 	container: rhp / inline-size;
+	position: relative; /* the View dialog's veil covers the block, not the window */
 	display: flex;
 	flex-direction: column;
 	width: 100%;
@@ -530,7 +531,10 @@
 	gap: 6px;
 	min-width: 0;
 }
+/* the status gives way (ellipsis) before the queue place beside it */
 .rhp-meta > .rhp-state {
+	flex: 0 1 auto;
+	min-width: 0;
 	max-width: none;
 }
 .rhp-info {
@@ -543,12 +547,23 @@
 	flex: none;
 }
 
-/* the View dialog */
+/* the View dialog, centered on a veil the block's size: never wider or taller than the block */
+.rhp-veil {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 12px;
+	background: rgba(0, 0, 0, 0.3);
+}
 .rhp-dialog {
 	box-sizing: border-box;
 	width: 440px;
-	max-width: calc(100vw - 24px);
-	max-height: calc(100vh - 24px);
+	max-width: 100%;
+	max-height: 100%;
 	overflow-y: auto;
 	display: flex;
 	flex-direction: column;
@@ -689,17 +704,6 @@
 	.rhp-browser[data-layout="board"][data-open="true"] .rhp-split {
 		grid-template-columns: minmax(0, 1fr);
 	}
-	.rhp-browser[data-open="true"] .rhp-main,
-	.rhp-browser[data-open="true"] .rhp-tools {
-		display: none;
-	}
-	.rhp-sheet {
-		padding: 8px 12px 16px;
-		border-left: none;
-	}
-	.rhp-back {
-		display: inline-flex;
-	}
 	.rhp-tools {
 		flex-wrap: wrap;
 	}
@@ -764,6 +768,14 @@
 		margin-top: 2px;
 	}
 	.rhp-info {
+		display: none;
+	}
+	/* last, so the Board's narrow rules above can't show its lanes or toolbar under the sheet */
+	.rhp-back {
+		display: inline-flex;
+	}
+	.rhp-browser[data-open="true"] .rhp-main,
+	.rhp-browser[data-open="true"] .rhp-tools {
 		display: none;
 	}
 }

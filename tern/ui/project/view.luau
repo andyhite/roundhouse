@@ -1,6 +1,7 @@
 --!strict
 -- The Project browser's View options (browser.luau): what each option can be, a pane's preferences checked when they come
--- back from a reload, and the View dialog that edits a draft of them. The dialog is a modal layer over the pane: three
+-- back from a reload, and the View dialog that edits a draft of them. The dialog sits over the block, inside it (a veil
+-- the block's size, so it never spills onto a neighbouring pane, however narrow): three
 -- illustrated layout tiles (Tree, List, Board; Graph is R7's and isn't offered), Organization (Group by, Sort by, Closed
 -- issues: Group by offers None only for List, and each layout remembers its own grouping), Issue rows (Density and Titles
 -- as segmented pairs, Priority, Status; Board draws no Status choice: its cards always say theirs), a live preview the
@@ -110,8 +111,10 @@ function View.draw(parent: any, d: any, c: any): any
 			c.render(ui)
 		end
 	end
-	local box = kit.el(parent, "view", "div", { class = "rhp-dialog", role = "dialog", ["aria-modal"] = "true", ["aria-label"] = "View options",
-		layer = "modal", keys = { escape = "cancel" }, on = {
+	-- inside the block, not a top layer: a layer is sized and placed against the window, so a narrow pane's dialog spilled
+	local veil = kit.el(parent, "veil", "div", { class = "rhp-veil" })
+	local box = kit.el(veil, "view", "div", { class = "rhp-dialog", role = "dialog", ["aria-modal"] = "true", ["aria-label"] = "View options",
+		keys = { escape = "cancel" }, on = {
 			shortcut = function(ui: PaneUI, _ev: PaneEvent)
 				c.cancel(ui)
 			end,

@@ -719,10 +719,12 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		await until("the sheet closed", () => under(".rhp-sheet").length === 0, 10_000, { why: pwhy });
 	};
 	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
-	const themes = Object.entries({ light: ctl("state").theme_light, dark: ctl("state").theme_dark }).filter(([, t]) => t);
-	for (const [theme, preview] of themes) {
-		ctl("prefs", "preview", String(preview));
+	// each theme previewed by its appearance's look: an earlier test's dark preview outlasts `prefs close`, and a preview
+	// of theme_light then draws that theme's dark look, so "light" names the light look itself
+	for (const theme of ["light", "dark"]) {
+		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
 		ctl("wait", "400");
+		if (ctl("state").theme !== theme) seen.push(`the ${theme} theme didn't take: ${ctl("state").theme}`);
 		for (const [width, size] of Object.entries(SIZES)) {
 			const name = (s) => `browser-${theme}-${width}-${s}`;
 			ctl("resize", ...size);
@@ -733,6 +735,8 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			// the View dialog over the tree, then List (its own grouping: ticket status)
 			await openView();
 			whole(name("view"));
+			// the dialog stays inside its pane, whatever the pane's width
+			for (const d of dialog()) if (!inside(d.rect, panes()[0].rect)) seen.push(`${name("view")}: the dialog at ${d.rect} leaves its pane ${panes()[0].rect}`);
 			shot(name("view"));
 			tile("list");
 			settle();
@@ -761,6 +765,8 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 				() => under(".rhp-sheet").length === 1, 10_000, { why: pwhy });
 			settle();
 			whole(name("board-inspect"));
+			// narrow, the sheet takes the lanes' place under Back, as the Tree's does
+			if (width === "narrow" && (under(".rhp-lane").length || under(".rhp-tools").length || !under(".rhp-back").length)) seen.push(`${name("board-inspect")}: lanes or toolbar beside a narrow sheet, or no Back`);
 			shot(name("board-inspect"));
 			await closeSheet();
 			await openView();
