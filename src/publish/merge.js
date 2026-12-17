@@ -82,6 +82,14 @@
 // under the lock before the check and again after it, just before main moves (merge), or before the remote preflight and
 // again just before the push (merge-request). It waits for the lock unlisted and claims no waiter, like an epic's issue, so
 // no other holder's train lands it unchecked; a branch main moved past is rebased by the train rather than refused.
+// A Run's session (its run record names a Run, src/loop/scopes.js) publishes only while that Run is active and the issue is
+// still its: an issue Run's own issue, or, for an epic Run, an issue reserved by it and still under the parent it was
+// dispatched for, read live from kata (a reservation alone proves nothing: a Run keeps one for a session it holds). That
+// holds whatever the plan integrates into (an issue-integrated one lands on main; an epic Run's parent can be narrower than
+// the epic its plan integrates into). Read before the lock, under it before the check, again just before main or the
+// epic's branch moves, for each merge a train lands (a waiter's queue file names its Run), and just before a
+// merge-request push. A Run that is gone, unreadable or no longer holds the issue refuses: nothing published, the branch
+// kept, and the refusal names how to reconcile it.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (.git/roundhouse/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges)
@@ -125,6 +133,7 @@ import { lockTool } from "../runtime/platform.js";
 import { startVerify } from "./verify.js";
 import { fileLock } from "../runtime/file-lock.js";
 import { makeWorktrees } from "../loop/worktrees.js";
+import { readScopes, scopeOf } from "../loop/scopes.js";
 
 const usage = "usage: roundhouse merge <branch> --verified <full-sha>";
 const rebase = (b, onto = "main") => `Rebase ${b} onto ${onto}, then recheck and re-walk affected slices.`;
@@ -281,6 +290,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (found.code) { stderr(found.err); quit(found.code); }
 	const common = found.out, root = dirname(common);
 	let listed = null; // kata list --json's output, once read
+	let bound = null; // the Run this publication belongs to, { issue, scope }: a managed session's run record names it
 	if (env.ROUNDHOUSE_MANAGED === "1") {
 		const author = env.KATA_AUTHOR ?? "";
 		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, then call the handoff tool, which hands the issue over for review.`); quit(1); }
@@ -296,6 +306,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		listed = issues.out;
 		if (!owner) { stderr(`Stopping: no issue with work.status approved has work.branch ${branch}: an evaluator hands off with verdict pass (the handoff tool) before it merges; main untouched.`); quit(1); }
 		if (owner !== rec.id) { stderr(`Stopping: the run record for ${session} is for issue ${rec.id}, but ${branch} belongs to ${owner}; main untouched.`); quit(1); }
+		if (rec.scope != null) bound = { issue: rec.id, scope: String(rec.scope) };
 	}
 
 	const git = async (dir, ...args) => up(await run(["git", "-C", dir, ...args], { cwd: start, env }));
@@ -426,11 +437,34 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (!chain.some((c) => c.id === plan.epic)) fail(`${issue.short_id} is no longer under epic ${plan.epic}: integrating it into ${target} would publish it outside that epic. Nothing integrated; ${target} untouched. Move it back under ${plan.epic}, or settle its branch ${branch} by hand.`);
 	};
 	const scopeGate = (tip) => (epicRoot ? epicGate(tip) : child ? memberGate() : null);
+	// Why merge m (this one, or a waiter a train lands) can't publish for its Run now, or null (no Run holds it).
+	const runWhy = async (m) => {
+		const b = m.run;
+		if (!b) return null;
+		const keep = `nothing published; ${target} untouched and ${m.branch} kept at ${m.sha}`;
+		const byHand = `to publish it outside the Run, merge ${m.branch} by hand from your own shell (roundhouse merge ${m.branch} --verified ${m.sha})`;
+		if (typeof b.issue !== "string" || typeof b.scope !== "string") return `${m.branch}'s Run can't be read from its place in the merge queue; ${keep}.`;
+		const { scopes, unreadable } = readScopes(statusDir);
+		const s = scopes.find((x) => x.id === b.scope);
+		if (!s) return `${b.issue}'s Run ${b.scope} ${unreadable.length ? `can't be read (${unreadable.join(", ")})` : "is no longer active"}, so nothing says ${b.issue} is still in it; ${keep}. To reconcile, ${byHand}.`;
+		if (s.issue === b.issue) return null;
+		if (s.kind !== "epic") return `${b.issue}'s Run ${s.id} is of ${s.issue}, not ${b.issue}; ${keep}.`;
+		const outside = `${b.issue} has left Run ${s.id} of ${s.issue}`, fix = `To reconcile, move ${b.issue} back under ${s.issue} and merge again, or, ${byHand}.`;
+		if (scopeOf(statusDir, b.issue) !== s.id) return `${outside}: the Run no longer reserves it; ${keep}. ${fix}`;
+		let chain;
+		try { chain = await issueChain(show, b.issue); } catch (e) {
+			if (e === STOPPED) throw e;
+			return `can't read ${b.issue}'s parents to check it is still under ${s.issue}, the parent its Run ${s.id} was dispatched for: ${e.message}; ${keep}. Merge again once kata answers.`;
+		}
+		if (!chain.some((c) => c.id === s.issue)) return `${outside}: it is no longer under ${s.issue}, so publishing it would land work outside the Run; ${keep}. ${fix}`;
+		return null;
+	};
+	const runGate = async () => { const why = await runWhy(me); if (why) fail(why); };
 
 	// Fail closed: each probe that fails is a refusal. The snapshot must be exactly the attested commit on the attested
 	// branch, clean, so the check runs against what is being published. Returns why not, or null. A waiting merge the
 	// holder takes into its train is snapshotted the same way, by its own branch, sha and worktree.
-	const me = { pid, branch, sha, wt, self: true };
+	const me = { pid, branch, sha, wt, run: bound, self: true };
 	const snapshot = async ({ branch, sha, wt } = me) => {
 		const ref = await git(wt, "symbolic-ref", "-q", "HEAD");
 		if (ref.code) return `${wt} HEAD is not on a branch.`;
@@ -475,6 +509,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	if (!/^\d+$/.test(pushTo) || pushTo === "0") fail(`ROUNDHOUSE_PUSH_TIMEOUT must be whole seconds above 0, got '${pushTo}'.`);
 
 	await current(); // stale already: stop before waiting for the lock
+	await runGate();
 	// From here a signal ends it: at once, or (during the check) once verify has stopped the check.
 	let step = null; // the long step a signal stops: the check or the push
 	let stopping = false;
@@ -530,6 +565,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		// the same name is someone else's, a request into another base another publication's.
 		let pr = ours.find((p) => p.isCrossRepository === false && p.baseRefName === plan.base) ?? null;
 		if (epicRoot) await epicGate(sha); // the preflight took time: membership read again at the last point before the push
+		await runGate();
 		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
 		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
@@ -600,7 +636,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		// An epic's issue or root waits unlisted: no holder for another target or without the epic's gate may stack it, and it stacks nothing of theirs.
 		if (!child && !epicRoot) try {
 			mkdirSync(queue, { recursive: true, mode: 0o700 });
-			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, at: clock.now() })}\n`);
+			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, run: bound, at: clock.now() })}\n`);
 		} catch {} // unlisted, it still publishes, only on its own
 		// A blocking lock (lockf -t, flock -w) would block where no signal or fake clock reaches it: asked again every 200 ms until the deadline.
 		const deadline = clock.now() + Number(timeout) * 1000;
@@ -626,6 +662,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// Pin the target again: a landing while this merge waited is fine; the train rebases the candidate onto it.
 	await current(true);
 	const policy = await policyAt("refs/heads/main");
+	await runGate();
 	await scopeGate(sha);
 
 	// The train: this candidate, then each waiting merge it claims, in arrival order. A member's lines are its own
@@ -647,12 +684,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		try { e = JSON.parse(readFileSync(join(queue, n), "utf8")); } catch {}
 		if (e?.pid !== p || typeof e.branch !== "string" || typeof e.sha !== "string" || typeof e.wt !== "string") continue;
 		if (!q[2]) try { renameSync(qfile(p), qfile(p, ".claimed")); } catch { continue; } // it gave up meanwhile
-		waiters.push({ pid: p, branch: e.branch, sha: e.sha, wt: e.wt, at: Number(e.at) || 0, lines: [] });
+		waiters.push({ pid: p, branch: e.branch, sha: e.sha, wt: e.wt, run: e.run ?? null, at: Number(e.at) || 0, lines: [] });
 	}
 	waiters.sort((a, b) => a.at - b.at || a.pid - b.pid);
 	const members = [me];
 	for (const m of waiters) {
-		const why = await snapshot(m);
+		const why = (await snapshot(m)) ?? (await runWhy(m));
 		if (why) refuse(m, why);
 		else if (!(await git(root, "merge-base", "--is-ancestor", m.sha, base)).code) {
 			say(m, `Already published: main (${base.slice(0, 7)}) contains ${m.sha}. Nothing to check or merge.`);
@@ -748,6 +785,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		for (const m of built) {
 			const why = await snapshot(m);
 			if (why) { refuse(m, why, `${m.branch} HEAD, branch or working state changed during the check; main untouched.`); changed = true; }
+		}
+		if (changed) return false;
+		// The check took time: an issue that left its Run meanwhile is refused alone, before main moves.
+		for (const m of built) {
+			const why = await runWhy(m);
+			if (why) { refuse(m, why); changed = true; }
 		}
 		if (changed) return false;
 		// The check took time: a child attached, detached or closed meanwhile is seen here, before main moves.

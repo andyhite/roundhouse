@@ -1248,6 +1248,147 @@ decision("an unrelated request is never adopted: a fork's branch of the same nam
 	expect(g.prs.filter((p) => p.auto).map((p) => p.number)).toEqual([102]);
 });
 
+// A Run's publication: an evaluator of a Run publishes only while its Run is active and its issue is still under the
+// parent the Run was dispatched for, whatever the issue's plan integrates into.
+const UUID = (n) => `77fdc120-e19b-414d-875d-2bf2018a07${String(n).padStart(2, "0")}`;
+
+// main's config; outer parent E (outerMeta) over P1 and P2; c1 under P1, its branch feat (w.sha) approved. An epic Run r1
+// dispatched for P1 reserves c1. evaluator(id, n) writes that issue's evaluator run record under r1 and returns its env.
+const runWorld = ({ config = {}, outerMeta = {}, github = null } = {}) => {
+	const w = mergeWorld({ config: { check: "scripts/check", ...config } });
+	w.addRemote("origin");
+	const g = github ? w.github(github) : null;
+	const issues = {
+		E: { meta: outerMeta, parent: null },
+		P1: { meta: {}, parent: "E" },
+		P2: { meta: {}, parent: "E" },
+		c1: { meta: { "work.branch": "feat", "work.status": "approved" }, parent: "P1" },
+	};
+	const row = (id) => ({ short_id: id, title: `Issue ${id}`, body: "", labels: [], status: "open", metadata: issues[id].meta });
+	w.kata = (args) => {
+		if (args.join(" ") === "list --limit 0 --json") return answer(0, JSON.stringify(Object.keys(issues).map(row)));
+		if (args[0] === "comment") return answer(0);
+		const id = args[1];
+		if (args[0] === "show" && args[2] === "--json" && issues[id]) {
+			const links = issues[id].parent ? [{ type: "parent", from: { short_id: id }, to: { short_id: issues[id].parent } }] : [];
+			return answer(0, JSON.stringify({ issue: row(id), links, children: Object.keys(issues).filter((k) => issues[k].parent === id).map(row) }));
+		}
+		return answer(2, "", `unexpected kata ${args.join(" ")}`);
+	};
+	const scopes = join(w.common, "roundhouse/scopes");
+	mkdirSync(scopes, { recursive: true });
+	w.scopes = scopes;
+	w.reserve = (id) => writeFileSync(join(scopes, `${id}.json`), JSON.stringify({ id: "r1", kind: "member", issue: id, of: "P1" }));
+	writeFileSync(join(scopes, "P1.json"), JSON.stringify({ id: "r1", kind: "epic", issue: "P1", models: { generator: null, evaluator: null }, plan: {}, workers: 2, at: 0 }));
+	w.reserve("c1");
+	w.evaluator = (id, n = 1, scope = "r1") => {
+		mkdirSync(join(w.common, "roundhouse/runs"), { recursive: true });
+		writeFileSync(join(w.common, "roundhouse/runs", `${UUID(n)}.json`), JSON.stringify({ runId: UUID(n), session: `${id}-${UUID(n)}`, state: "running", role: "evaluator", id, ...(scope ? { scope } : {}) }));
+		return { env: { ROUNDHOUSE_MANAGED: "1", KATA_AUTHOR: "evaluator", ROUNDHOUSE_SESSION: `${id}-${UUID(n)}` } };
+	};
+	// another issue under parent, its branch one commit past main in a worktree of its own
+	w.sibling = (id, branch, parent = "P1") => {
+		w.refs.set(branch, w.refs.get("main"));
+		const wt = w.worktree(join(w.root, "..", `wt-${branch}`), branch);
+		const sha = w.commit(branch);
+		issues[id] = { meta: { "work.branch": branch, "work.status": "approved" }, parent };
+		return { sha, wt };
+	};
+	return { w, g, issues };
+};
+const left = (w, id = "c1", branch = "feat", sha = w.sha, target = "main") => `${id} has left Run r1 of P1: it is no longer under P1, so publishing it would land work outside the Run; nothing published; ${target} untouched and ${branch} kept at ${sha}. To reconcile, move ${id} back under P1 and merge again, or, to publish it outside the Run, merge ${branch} by hand from your own shell (roundhouse merge ${branch} --verified ${sha}).`;
+
+decision("issue integration + merge: a Run's issue still under its parent publishes; one moved out during its check is refused before main moves, its branch kept", async () => {
+	const { w, issues } = runWorld(), main = w.refs.get("main");
+	w.onCheck = (c) => { issues.c1.parent = "E"; c.exit(0); }; // still under the outer E, no longer under P1
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${left(w)}\n`]);
+	expect([w.refs.get("main"), w.refs.get("feat"), w.pushes, w.checks.length, existsSync(join(w.common, "roundhouse/published", `${w.sha}.json`))]).toEqual([main, w.sha, [], 1, false]);
+	// moved out before the merge: refused before it waits for the lock, nothing checked
+	const early = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([early.code, early.stdout, w.checks.length]).toEqual([1, `Stopping: ${left(w)}\n`, 1]);
+	// moved back: it publishes
+	issues.c1.parent = "P1";
+	w.onCheck = (c) => c.exit(0);
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, w.refs.get("main"), w.pub(w.sha).push]).toEqual([0, w.sha, "pushed"]);
+});
+
+decision("continuous publishing is unchanged: an evaluator no Run holds publishes wherever its issue sits", async () => {
+	const { w, issues } = runWorld();
+	issues.c1.parent = null;
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1", 1, null));
+	expect([m.code, w.refs.get("main")]).toEqual([0, w.sha]);
+});
+
+decision("issue integration + merge-request: a Run's issue moved out during the remote preflight pushes nothing and opens no request; in place, it is submitted", async () => {
+	const { w, g, issues } = runWorld({ config: { publish: "merge-request" }, github: {} }), main = w.refs.get("main");
+	w.remotes.get("origin").onRead = () => { issues.c1.parent = "P2"; };
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${left(w)}\n`]);
+	expect([w.remotes.get("origin").branches.has("feat"), w.pushes, g.prs, w.refs.get("main")]).toEqual([false, [], [], main]);
+	issues.c1.parent = "P1";
+	w.remotes.get("origin").onRead = null;
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, w.remotes.get("origin").branches.get("feat"), g.prs.length, w.pub(w.sha).push]).toEqual([0, w.sha, 1, "submitted"]);
+});
+
+decision("epic integration, a Run of a nested parent: moved to a sibling subtree of the same outer epic during the check, it stays in the epic but leaves the Run, so nothing integrates", async () => {
+	const { w, issues } = runWorld({ outerMeta: { "publication.integration": "epic" } }), main = w.refs.get("main");
+	w.onCheck = (c) => { issues.c1.parent = "P2"; c.exit(0); };
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([m.code, m.stdout]).toEqual([1, `Stopping: ${left(w, "c1", "feat", w.sha, "epic/E")}\n`]);
+	expect([w.refs.get("epic/E"), w.refs.get("main"), w.refs.get("feat"), existsSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`))]).toEqual([main, main, w.sha, false]);
+	// back under P1: it integrates into the outer epic's branch
+	issues.c1.parent = "P1";
+	w.onCheck = (c) => c.exit(0);
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, w.refs.get("epic/E"), w.integ(w.sha).push]).toEqual([0, w.sha, "integrated"]);
+});
+
+decision("a Run that is gone, a reservation the Run gave back, or kata unreadable during the check refuses: nothing published, the branch kept", async () => {
+	const keep = (w) => `nothing published; main untouched and feat kept at ${w.sha}`;
+	const byHand = (w) => `to publish it outside the Run, merge feat by hand from your own shell (roundhouse merge feat --verified ${w.sha})`;
+	{
+		const { w } = runWorld(), main = w.refs.get("main");
+		rmSync(w.scopes, { recursive: true });
+		const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+		expect([m.code, m.stdout, w.refs.get("main"), w.checks.length]).toEqual([1, `Stopping: c1's Run r1 is no longer active, so nothing says c1 is still in it; ${keep(w)}. To reconcile, ${byHand(w)}.\n`, main, 0]);
+	}
+	{
+		const { w } = runWorld(), main = w.refs.get("main");
+		w.onCheck = (c) => { rmSync(join(w.scopes, "c1.json")); c.exit(0); };
+		const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+		expect([m.code, m.stdout, w.refs.get("main")]).toEqual([1, `Stopping: c1 has left Run r1 of P1: the Run no longer reserves it; ${keep(w)}. To reconcile, move c1 back under P1 and merge again, or, ${byHand(w)}.\n`, main]);
+	}
+	{
+		const { w } = runWorld(), main = w.refs.get("main");
+		w.onCheck = (c) => { const kata = w.kata; w.kata = (a) => (a[0] === "show" ? answer(1, "", "kata: database is locked") : kata(a)); c.exit(0); };
+		const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+		expect([m.code, m.stdout, w.refs.get("main"), w.refs.get("feat")]).toEqual([1, `Stopping: can't read c1's parents to check it is still under P1, the parent its Run r1 was dispatched for: kata: database is locked; ${keep(w)}. Merge again once kata answers.\n`, main, w.sha]);
+	}
+});
+
+decision("a train: of two of a Run's merges stacked behind another, the one moved out during the stacked check is refused alone; the other lands on its own check", async () => {
+	const { w, issues } = runWorld({ config: { push: false } }), main = w.refs.get("main");
+	const two = w.sibling("c2", "feat2");
+	w.reserve("c2");
+	const other = w.sibling("x1", "other", null); // no Run: holds the lock first
+	w.onCheck = () => {};
+	const m0 = w.merge(["other", "--verified", other.sha]);
+	await w.until("the first check", () => w.checks.length === 1);
+	const m1 = w.merge(["feat", "--verified", w.sha], w.evaluator("c1", 1));
+	const m2 = w.merge(["feat2", "--verified", two.sha], w.evaluator("c2", 2));
+	await w.until("both to wait", () => m1.stdout.includes("Waiting up to") && m2.stdout.includes("Waiting up to"));
+	w.onCheck = (c) => { issues.c2.parent = null; w.onCheck = (d) => d.exit(0); c.exit(0); };
+	w.checks[0].exit(0);
+	for (const m of [m0, m1, m2]) await w.ended(m);
+	const tip = w.refs.get("main");
+	expect([m0.code, m1.code, m2.code, w.checks.length]).toEqual([0, 0, 1, 3]); // other, the stack, feat alone
+	expect(m2.stdout).toContain(`Stopping: ${left(w, "c2", "feat2", two.sha)}`);
+	expect([w.carries(tip, other.sha), w.carries(tip, w.sha), w.carries(tip, two.sha), w.refs.get("feat2"), tip !== main]).toEqual([true, true, false, two.sha, true]);
+});
+
 // ── 2. what only a process shows ────────────────────────────────────────────────────────────
 // Each test owns its scratch dir and processes (scratchDir / spawnTracked clean up per test). Spawned processes run
 // detached; their whole groups go even when a test fails first. Their output is drained into p.log from the start.
