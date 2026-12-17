@@ -2,7 +2,8 @@
 -- The inspector's Publication: the summary (Publication.summary) and the editor its Edit opens (Publication.open, drawn by
 -- Publication.dialog), from the detail's publication (src/publish/publication.js words it and picks whose choices Edit
 -- changes). The editor shows Integration only for a parent, Auto-merge only for a merge request, Epic branch only for an
--- epic; Save sends what differs from the issue's own choices: publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each
+-- epic; Save sends what differs from the issue's own choices (every shown one while editor.unfinished says a save stopped
+-- partway, so saving again finishes it): publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each
 -- value or "inherit", checked again by tern/host/project.luau and `roundhouse issue <id> publication`. The host's word
 -- (model issues.publication { seq, state, error }) closes it on done, else keeps the draft with the reason. open's done
 -- (ui, saved) hands back to a caller (a Run dialog) without touching its own draft; a reload keeps the open editor.
@@ -43,9 +44,10 @@ end
 
 local function changes(o: any): any
 	local out = {}
+	local finish = type(o.editor.unfinished) == "string"
 	for k, on in shown(o) do
 		local d = if k == "branch" then (if trim(o.draft.branch) == "" then "inherit" else trim(o.draft.branch)) else o.draft[k]
-		if on and d ~= (if k == "branch" then (own(o).branch or "inherit") else idOf(k, own(o)[k])) then
+		if on and (finish or d ~= (if k == "branch" then (own(o).branch or "inherit") else idOf(k, own(o)[k]))) then
 			out[k] = if k == "autoMerge" and d ~= "inherit" then tostring(d == "on") else d
 		end
 	end
@@ -130,6 +132,9 @@ function P.summary(parent: any, s: any)
 				s.render(ui)
 			end,
 		} }, nil, "Edit")
+	end
+	if type(p.editor) == "table" and type(p.editor.unfinished) == "string" then
+		kit.el(box, "unfinished", "div", { class = "rhq-pub-problem", text = p.editor.unfinished })
 	end
 	for _, f in { { "error", "rhq-pub-problem" }, { "problem", "rhq-pub-problem" }, { "path", "rhq-mono rhq-pub-path" }, { "line", "rhq-quiet" } } do
 		if type(p[f[1]]) == "string" and not (f[1] ~= "error" and f[1] ~= "problem" and p.problem) then

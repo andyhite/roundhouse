@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.js";
+import { choicesOf, issueChain, resolvePlan } from "../../../src/publish/plan.js";
 
 const ref = (id, status = "open") => ({ short_id: id, status });
 // kata show --json as kata 0.24 gives it: the issue, its children, its links (blocks: from blocks to) and comments
@@ -270,15 +271,17 @@ test("issue blocked-by tells a local issue from another project's with the same 
 	expect([r.code, r.err[0]]).toEqual([1, "That would make a cycle: b123 already comes before y1. Nothing changed."]);
 });
 
-// The Publication editor's read and write: main's config, kata's list and the plans the loop kept, in a temp checkout.
-const publishing = (plans = {}) => {
+// The Publication editor's read and write: main's config, kata's list and the plans the loop kept, in a temp checkout. kata
+// keeps the issues' metadata and revision as kata does: a meta set or unset moves the revision, and its --if-match refuses
+// another (exit 6). hook(cmd, issues) runs before each meta write: what returns { code, err } answers it instead.
+const publishing = (plans = {}, hook = () => null) => {
 	const root = mkdtempSync(join(tmpdir(), "rh-pub-"));
 	writeFileSync(join(root, ".roundhouse.json"), JSON.stringify({ check: "true", publish: "merge-request" }));
 	mkdirSync(join(root, ".git", "roundhouse", "plans"), { recursive: true });
 	for (const [id, p] of Object.entries(plans)) writeFileSync(join(root, ".git", "roundhouse", "plans", `${id}.json`), JSON.stringify(p));
 	const issues = [
-		{ short_id: "ep1", title: "Account recovery", status: "open", labels: [], parent: null, metadata: { "publication.integration": "epic" } },
-		{ short_id: "kid", title: "Split the lexer", status: "open", labels: [], parent: { short_id: "ep1" }, metadata: {} },
+		{ short_id: "ep1", title: "Account recovery", status: "open", labels: [], parent: null, metadata: { "publication.integration": "epic" }, revision: 7 },
+		{ short_id: "kid", title: "Split the lexer", status: "open", labels: [], parent: { short_id: "ep1" }, metadata: {}, revision: 3 },
 	];
 	const runs = [];
 	const run = (cmd) => {
@@ -287,11 +290,26 @@ const publishing = (plans = {}) => {
 		if (cmd[0] === "git" && cmd[1] === "rev-parse") return { code: cmd.at(-1) === "refs/heads/taken" ? 0 : 1, out: "", err: "" };
 		if (cmd[0] === "git") return { code: 1, out: "", err: "no worktrees here" };
 		if (cmd[1] === "list") return { code: 0, out: JSON.stringify({ issues }), err: "" };
-		if (cmd[1] === "meta") return { code: 0, out: "", err: "" };
+		if (cmd[1] === "meta") return metaWrite(issues, cmd, hook);
 		return kata(cmd);
 	};
-	return { root, runs, run, env: { HOME: root } };
+	return { root, runs, run, issues, env: { HOME: root } };
 };
+function metaWrite(issues, cmd, hook) {
+	const forced = hook(cmd, issues);
+	if (forced) return { out: "", ...forced };
+	const i = issues.find((x) => x.short_id === cmd[3]), m = cmd.indexOf("--if-match");
+	if (m > 0 && cmd[m + 1] !== String(i.revision)) return { code: 6, out: "", err: `{"error":{"code":"revision_conflict","message":"revision_conflict: revision conflict: issue revision is ${i.revision}","exit_code":6}}` };
+	i.metadata = { ...i.metadata };
+	if (cmd[2] === "set") i.metadata[cmd[4]] = cmd[5];
+	else delete i.metadata[cmd[4]];
+	i.revision++;
+	return { code: 0, out: JSON.stringify({ issue: i, changed: true }), err: "" };
+}
+// Another writer's guarded write, as kata would apply it.
+const other = (issues, id, key, value) => metaWrite(issues, ["kata", "meta", "set", id, key, value], () => null);
+const pubOf = async (fx, id) => JSON.parse((await issue([id, "--json"], fx.run, fx.env)).out.join("")).publication;
+const metaOf = (fx) => fx.runs.filter((c) => c[1] === "meta").map((c) => c.slice(2, c.indexOf("--if-match")));
 
 test("issue --json carries the publication as the loop would plan it, and a kept plan as fixed", async () => {
 	const fx = publishing();
@@ -310,9 +328,13 @@ test("issue publication writes the changed choices as you, only on the editor's 
 	fx.runs.length = 0;
 	const ok = await issue(["ep1", "publication", "--rev", rev, "--branch", "feature/WEB-142", "--auto-merge", "false"], fx.run, { ...fx.env, KATA_AUTHOR: "generator" });
 	expect([ok.code, ok.out, ok.err]).toEqual([0, ["Saved ep1's publication."], []]);
-	expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([["kata", "meta", "set", "ep1", "publication.autoMerge", "false"], ["kata", "meta", "set", "ep1", "publication.branch", "feature/WEB-142"]]);
+	const saved = JSON.stringify({ integration: "epic", publish: null, autoMerge: false, branch: "feature/WEB-142" });
+	expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([["kata", "meta", "set", "ep1", "publication.save", saved, "--if-match", "7", "--json"],
+		["kata", "meta", "set", "ep1", "publication.autoMerge", "false", "--if-match", "8", "--json"], ["kata", "meta", "set", "ep1", "publication.branch", "feature/WEB-142", "--if-match", "9", "--json"],
+		["kata", "meta", "unset", "ep1", "publication.save", "--if-match", "10", "--json"]]);
+	expect(fx.issues[0].metadata).toEqual({ "publication.integration": "epic", "publication.autoMerge": "false", "publication.branch": "feature/WEB-142" });
 	// stale: a digest from before a change, or an issue that isn't the editor's own (a child inheriting its epic's)
-	for (const [id, r] of [["ep1", "0000000000000000"], ["kid", rev]]) {
+	for (const [id, r] of [["ep1", "0000000000000000"], ["kid", (await pubOf(fx, "kid")).editor.rev]]) {
 		fx.runs.length = 0;
 		const stale = await issue([id, "publication", "--rev", r, "--publish", "merge"], fx.run, fx.env);
 		expect([stale.code, stale.err[0]]).toEqual([1, `${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`]);
@@ -320,9 +342,66 @@ test("issue publication writes the changed choices as you, only on the editor's 
 	}
 	// a branch someone else has, refused before any write; a usage error runs nothing
 	fx.runs.length = 0;
-	const taken = await issue(["ep1", "publication", "--rev", rev, "--branch", "taken"], fx.run, fx.env);
+	const taken = await issue(["ep1", "publication", "--rev", (await pubOf(fx, "kid")).editor.rev, "--branch", "taken"], fx.run, fx.env);
 	expect([taken.code, taken.err[0]]).toEqual([1, "a branch named taken already exists: roundhouse won't take over a branch it didn't make. Choose another name: nothing changed."]);
 	expect(fx.runs.filter((c) => c[1] === "meta")).toEqual([]);
 	for (const argv of [["ep1", "publication", "--publish", "merge"], ["ep1", "publication", "--rev", rev], ["ep1", "publication", "--rev", rev, "--colour", "red"]]) expect((await issue(argv, () => { throw new Error("ran"); })).code).toBe(2);
 	expect(readFileSync(join(fx.root, ".roundhouse.json"), "utf8")).toBe(JSON.stringify({ check: "true", publish: "merge-request" })); // never the config
+});
+
+// ep1 is an epic on the project's defaults (merge-request); the save makes it merge directly on its own branch.
+const DIRECT = ["--publish", "merge", "--branch", "feature/direct"];
+
+test("issue publication stopped between its writes: every reader plans the whole decision, and saving again finishes it", async () => {
+	const DEFAULTS = { integration: "issue", publish: "merge-request", autoMerge: false, push: true };
+	const plans = [];
+	const fx = publishing({}, (cmd, issues) => {
+		// the loop's admission between writes: the inherited child's plan from the issues as they stand now
+		const [ep1, kid] = issues;
+		const { plan } = resolvePlan(DEFAULTS, [{ id: "kid", metadata: choicesOf(kid.metadata), parent: false }, { id: "ep1", metadata: choicesOf(ep1.metadata), parent: true }]);
+		plans.push(`${plan.publish} on ${plan.base}`);
+		return cmd[4] === "publication.branch" && !fx.retry ? { code: 1, err: "kata: can't reach the kata daemon" } : null;
+	});
+	const rev = (await pubOf(fx, "kid")).editor.rev;
+	expect(await pubOf(fx, "kid")).toMatchObject({ publish: "merge-request", path: "epic/ep1" });
+	const r = await issue(["ep1", "publication", "--rev", rev, ...DIRECT], fx.run, fx.env);
+	expect([r.code, r.err]).toEqual([1, ["roundhouse issue: kata meta set: kata: can't reach the kata daemon: the save stopped before it finished. ep1's publication stands whole as its newest save decided: look at it again and save once more to finish it."]]);
+	// before the decision, then before publish and before the branch (which failed): the old plan or the whole new one
+	expect(plans).toEqual(["merge-request on epic/ep1", "merge on feature/direct", "merge on feature/direct"]);
+	expect(fx.issues[0].metadata).toMatchObject({ "publication.publish": "merge" }); // half the per-key writes
+	expect(fx.issues[0].metadata["publication.branch"]).toBeUndefined();
+	// the child, as the inspector and as the loop read it: the whole decision, never merge on epic/ep1
+	expect(await pubOf(fx, "kid")).toMatchObject({ publish: "merge", path: "feature/direct", editor: { id: "ep1", unfinished: expect.stringContaining("Save again") } });
+	const show = async (ref) => { const i = fx.issues.find((x) => x.short_id === ref); return { issue: i, children: fx.issues.filter((x) => x.parent?.short_id === ref), links: i.parent ? [{ type: "parent", from: { short_id: ref }, to: i.parent }] : [] }; };
+	expect(resolvePlan(DEFAULTS, await issueChain(show, "kid")).plan).toMatchObject({ publish: "merge", base: "feature/direct" });
+	// a complete retry, as the editor sends it: every shown choice, against the digest shown now
+	fx.retry = true;
+	fx.runs.length = 0;
+	const again = await issue(["ep1", "publication", "--rev", (await pubOf(fx, "kid")).editor.rev, "--integration", "epic", ...DIRECT], fx.run, fx.env);
+	expect([again.code, again.err]).toEqual([0, []]);
+	expect(metaOf(fx)).toEqual([["set", "ep1", "publication.save", JSON.stringify({ integration: "epic", publish: "merge", autoMerge: null, branch: "feature/direct" })],
+		["set", "ep1", "publication.branch", "feature/direct"], ["unset", "ep1", "publication.save"]]);
+	expect(fx.issues[0].metadata).toEqual({ "publication.integration": "epic", "publication.publish": "merge", "publication.branch": "feature/direct" });
+	expect((await pubOf(fx, "kid")).editor.unfinished).toBeNull();
+});
+
+test("issue publication: a competing save on the same digest never overwrites the newer decision", async () => {
+	// two editors opened on one digest; the first saves, the second's then is stale and writes nothing
+	const fx = publishing();
+	const rev = (await pubOf(fx, "kid")).editor.rev;
+	expect((await issue(["ep1", "publication", "--rev", rev, ...DIRECT], fx.run, fx.env)).code).toBe(0);
+	fx.runs.length = 0;
+	const late = await issue(["ep1", "publication", "--rev", rev, "--auto-merge", "true"], fx.run, fx.env);
+	expect([late.code, late.err[0], metaOf(fx)]).toEqual([1, "ep1's publication changed since it was shown: nothing changed. Look at it again and save once more.", []]);
+	// interleaved: the other save's decision lands after this one read the issue but before its first write
+	const race = publishing({}, (cmd, issues) => (cmd[4] === "publication.save" && cmd[2] === "set" && !race.done ? (race.done = true, other(issues, "ep1", "publication.save", JSON.stringify({ integration: "epic", publish: "merge", autoMerge: null, branch: null })), null) : null));
+	const racing = await issue(["ep1", "publication", "--rev", (await pubOf(race, "kid")).editor.rev, "--auto-merge", "true"], race.run, race.env);
+	expect([racing.code, racing.err[0]]).toEqual([1, "ep1's publication changed since it was shown: nothing changed. Look at it again and save once more."]);
+	expect(JSON.parse(race.issues[0].metadata["publication.save"])).toMatchObject({ publish: "merge" }); // the other decision stands
+	// a newer save taking over mid-write stops the older one at its next write: the newer decision stands whole
+	const mid = publishing({}, (cmd, issues) => (cmd[4] === "publication.publish" && !mid.done ? (mid.done = true, other(issues, "ep1", "publication.save", JSON.stringify({ integration: "epic", publish: "merge-request", autoMerge: true, branch: null })), null) : null));
+	const stopped = await issue(["ep1", "publication", "--rev", (await pubOf(mid, "kid")).editor.rev, ...DIRECT], mid.run, mid.env);
+	expect([stopped.code, stopped.err[0]]).toEqual([1, "ep1 changed while it was saved: the save stopped before it finished. ep1's publication stands whole as its newest save decided: look at it again and save once more to finish it."]);
+	expect(mid.issues[0].metadata["publication.publish"]).toBeUndefined();
+	expect(await pubOf(mid, "kid")).toMatchObject({ publish: "merge-request", path: "epic/ep1" });
 });

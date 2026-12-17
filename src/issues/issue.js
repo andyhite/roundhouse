@@ -26,8 +26,12 @@
 //     metadata publication.*; inherit unsets one), the Project block's Publication editor. Checked first, with nothing
 //     written on a refusal (exit 1, why on stderr): the issue's publication as `--json` shows it now must still have
 //     editor.id <id> and editor.rev <digest> (else it changed since it was shown: stale), then publicationEdit's own checks
-//     (src/publish/publication.js: values, branch, kept plans, every plan the change reaches). Then one kata meta set or
-//     unset per changed key.
+//     (src/publish/publication.js: values, branch, kept plans, every plan the change reaches). Then the save is one decision:
+//     its whole choice goes in publication.save (plan.js's SAVE_CHOICE, which every planning reader takes over the per-key
+//     choices) in one write on the issue's revision as read (kata --if-match), then the per-key sets and unsets, then
+//     publication.save is cleared, each also on the revision the write before left. Any write to the issue since the read
+//     refuses the next one: before the decision, a stale save that changed nothing; after it, the decision stands whole and
+//     the error says to save again, which finishes it (publicationEdit then writes what the per-key choices still lack).
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
@@ -39,7 +43,7 @@ import { modelShown } from "../config/models.js";
 import { loadRecords, outcomeOf } from "../loop/records.js";
 import { closureOf, normalizeShow, reworkLabel } from "./status.js";
 import { linkRefusal } from "./links.js";
-import { readPlan } from "../publish/plan.js";
+import { SAVE_CHOICE, readPlan } from "../publish/plan.js";
 import { publicationEdit, publicationOf } from "../publish/publication.js";
 import { readConfig } from "../config/load.js";
 
@@ -191,7 +195,21 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const taken = changes.branch ? await p.branchTaken(changes.branch) : false;
 			const edit = publicationEdit(p.defaults, issues, p.kept, id, changes, () => taken);
 			if (edit.problem) { stderr(`${edit.problem}: nothing changed.`); return 1; }
-			for (const [op, key, value] of edit.writes) await must(op === "set" ? ["kata", "meta", "set", id, key, value] : ["kata", "meta", "unset", id, key]);
+			// each write only on the revision the one before left: a newer save, or any other write, stops this one
+			let at = issues.find((i) => i.short_id === id).revision;
+			if (!Number.isInteger(at)) { stderr(`roundhouse issue: kata gave no revision for ${id}: nothing changed.`); return 1; }
+			const write = async ([op, key, value]) => { at = (await kata("meta", op, id, key, ...(op === "set" ? [value] : []), "--if-match", String(at))).issue.revision; };
+			try { await write(["set", SAVE_CHOICE, edit.save]); } catch (e) {
+				if (e.status === 6) { stderr(`${id}'s publication changed since it was shown: nothing changed. Look at it again and save once more.`); return 1; }
+				throw e;
+			}
+			try {
+				for (const w of edit.writes) await write(w);
+				await write(["unset", SAVE_CHOICE]);
+			} catch (e) {
+				stderr(`${e.status === 6 ? `${id} changed while it was saved` : `roundhouse issue: ${line(e)}`}: the save stopped before it finished. ${id}'s publication stands whole as its newest save decided: look at it again and save once more to finish it.`);
+				return 1;
+			}
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 		stdout(`Saved ${id}'s publication.`);
 		return 0;

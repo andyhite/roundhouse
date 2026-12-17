@@ -25,6 +25,25 @@ import { atomicWrite, readJsonSafe } from "../runtime/files.js";
 
 export const CHOICES = { integration: "publication.integration", publish: "publication.publish", autoMerge: "publication.autoMerge" };
 export const BRANCH_CHOICE = "publication.branch";
+// A Publication save's whole decision (src/issues/issue.js): JSON { integration, publish, autoMerge, branch }, each a value or
+// null, written in one guarded write before the per-key writes and cleared after them. While it is set it is the issue's
+// choices, so no reader ever plans from a save's per-key writes half done.
+export const SAVE_CHOICE = "publication.save";
+const NAMED = { ...CHOICES, branch: BRANCH_CHOICE };
+
+// metadata with an unfinished save's decision in place of the per-key choices. One that can't be read is left in, and
+// resolvePlan refuses to plan from it.
+export function choicesOf(metadata = {}) {
+	const raw = metadata?.[SAVE_CHOICE];
+	if (raw == null) return metadata;
+	let d = null;
+	try { d = typeof raw === "string" ? JSON.parse(raw) : raw; } catch {}
+	if (!d || typeof d !== "object" || Array.isArray(d)) return metadata;
+	const keys = new Set([SAVE_CHOICE, ...Object.values(NAMED)]);
+	const out = Object.fromEntries(Object.entries(metadata).filter(([k]) => !keys.has(k)));
+	for (const [k, key] of Object.entries(NAMED)) if (d[k] != null) out[key] = String(d[k]);
+	return out;
+}
 
 const ID = /^[A-Za-z0-9_-]+$/;
 export const planFile = (statusDir, id) => join(statusDir, "plans", `${id}.json`);
@@ -69,6 +88,8 @@ const problemOf = (plan, push) => {
 // the issue whose choice is refused. kept(id): an issue's kept plan or null; an epic root's kept plan is its frozen target.
 // An epic child's plan is returned with root, the epic's plan to keep first if it isn't kept yet ({ id, plan, metadata }).
 export function resolvePlan(defaults, chain = [], kept = () => null) {
+	const torn = chain.find((c) => c.metadata?.[SAVE_CHOICE] != null);
+	if (torn) return { problem: `${torn.id}'s ${SAVE_CHOICE} ${JSON.stringify(torn.metadata[SAVE_CHOICE])} can't be read as a publication save: save its publication again` };
 	const mine = chosenPlan(defaults, chain);
 	let e = -1;
 	for (let k = 1; k < chain.length; k++) if (chosenPlan(defaults, chain.slice(k)).integration === "epic") e = k;
@@ -107,7 +128,7 @@ export async function issueChain(show, id) {
 		seen.add(ref);
 		const s = await show(ref);
 		const work = (s.children ?? []).filter((c) => !(c.labels ?? []).some((l) => (l?.label ?? l) === "acceptance"));
-		chain.push({ id: ref, metadata: s.issue?.metadata ?? {}, parent: work.length > 0 });
+		chain.push({ id: ref, metadata: choicesOf(s.issue?.metadata ?? {}), parent: work.length > 0 });
 		ref = (s.links ?? []).find((l) => l.type === "parent" && l.from?.short_id === ref)?.to?.short_id;
 	}
 	return chain;

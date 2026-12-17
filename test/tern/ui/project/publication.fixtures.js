@@ -8,6 +8,7 @@
 //   pub-k10:        k10, no parent and no choice: the project's defaults
 //   pub-k9:         k9, whose plan the loop already kept: fixed at start, no Edit
 //   pub-long:       long under win, choosing publish merge: can't be planned, Edit opens its own choices
+//   pub-win-unfinished: win after a save turning auto-merge on stopped before its per-key writes: the saved decision applies
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,5 +59,6 @@ export async function fixtures() {
 		"pub-k10": await read("k10"),
 		"pub-k9": await read("k9", { plans: { k9: { integration: "issue", publish: "merge", autoMerge: false, base: "main", at: "2026-12-12T08:00:00Z", from: { integration: "project", publish: "project", autoMerge: "project" } } } }),
 		"pub-long": await read("long", { long: { "publication.publish": "merge" } }),
+		"pub-win-unfinished": await read("win", { win: { ...EPIC, "publication.save": JSON.stringify({ integration: "epic", publish: "merge-request", autoMerge: true, branch: "feature/WEB-142-account-recovery" }) } }),
 	};
 }

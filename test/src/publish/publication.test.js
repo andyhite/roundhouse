@@ -2,6 +2,7 @@
 // shape: the same plan the loop makes (resolvePlan), worded, with where it comes from and what Edit may change.
 import { expect, test } from "bun:test";
 import { publicationEdit, publicationOf } from "../../../src/publish/publication.js";
+import { issueChain, resolvePlan } from "../../../src/publish/plan.js";
 
 const DEFAULTS = { integration: "issue", publish: "merge", autoMerge: false, push: true };
 // kata list --status all --json's issues: short_id, title, status, labels, parent, metadata
@@ -66,10 +67,11 @@ test("a plan the loop kept is fixed: shown as it was kept, with no Edit, whateve
 });
 
 test("an edit writes only what changed: set for a value, unset for inherit", () => {
-	expect(publicationEdit(DEFAULTS, world(), none, "r142", { publish: "merge", autoMerge: null })).toEqual({
-		writes: [["set", "publication.publish", "merge"], ["unset", "publication.autoMerge"]] });
+	expect(publicationEdit(DEFAULTS, world(), none, "r142", { publish: "merge", autoMerge: null }).writes).toEqual(
+		[["set", "publication.publish", "merge"], ["unset", "publication.autoMerge"]]);
 	expect(publicationEdit(DEFAULTS, world({}), none, "solo", { publish: "merge-request", autoMerge: true })).toEqual({
-		writes: [["set", "publication.publish", "merge-request"], ["set", "publication.autoMerge", "true"]] });
+		writes: [["set", "publication.publish", "merge-request"], ["set", "publication.autoMerge", "true"]],
+		save: JSON.stringify({ integration: null, publish: "merge-request", autoMerge: true, branch: null }) });
 	expect(publicationEdit(DEFAULTS, world(), none, "r142", { publish: "merge-request" })).toEqual({ problem: "Nothing changed" });
 });
 
@@ -97,5 +99,39 @@ test("an edit that would leave an issue under it unplannable is refused naming i
 	const planned = (id) => (id === "t1" ? { integration: "issue", publish: "merge", autoMerge: false, base: "main", from: {} } : null);
 	expect(publicationEdit(DEFAULTS, w, planned, "r142", { integration: "epic", publish: "merge-request" }).writes).toHaveLength(2);
 	// the child itself can take back its own conflicting choice
-	expect(publicationEdit(DEFAULTS, world(EPIC, { q82m: { "publication.publish": "merge" } }), none, "q82m", { publish: null })).toEqual({ writes: [["unset", "publication.publish"]] });
+	expect(publicationEdit(DEFAULTS, world(EPIC, { q82m: { "publication.publish": "merge" } }), none, "q82m", { publish: null }).writes).toEqual([["unset", "publication.publish"]]);
+});
+
+// r142 was the default issue/merge; a save made it an epic with one merge request and its own branch, and stopped after
+// its decision and its first per-key write (integration), before publish and branch were written.
+const SAVED = { integration: "epic", publish: "merge-request", autoMerge: null, branch: "feature/recovery" };
+const torn = () => world({ "publication.integration": "epic", "publication.save": JSON.stringify(SAVED) });
+
+test("a save stopped between its writes plans as its whole decision, for the issue and an inherited child, never the half written", () => {
+	const p = publicationOf(DEFAULTS, torn(), none, "r142");
+	expect(p).toMatchObject({ role: "epic", publish: "merge-request", branch: "feature/recovery", problem: null });
+	expect(p.editor).toMatchObject({ own: SAVED, unfinished: expect.stringContaining("Save again to finish it") });
+	expect(publicationOf(DEFAULTS, torn(), none, "q82m")).toMatchObject({ role: "child", publish: "merge-request", branch: "feature/recovery", editor: { id: "r142" } });
+	expect(publicationOf(DEFAULTS, world(), none, "r142").editor.unfinished).toBeNull();
+});
+
+test("the loop's own read (issueChain, resolvePlan) admits the child on the whole decision; an unreadable save is refused", async () => {
+	const show = (w) => async (ref) => {
+		const i = w.find((x) => x.short_id === ref);
+		return { issue: i, children: w.filter((x) => x.parent?.short_id === ref), links: i.parent ? [{ type: "parent", from: { short_id: ref }, to: i.parent }] : [] };
+	};
+	expect(resolvePlan(DEFAULTS, await issueChain(show(torn()), "q82m"), none).plan).toMatchObject({ integration: "epic", publish: "merge-request", base: "feature/recovery", epic: "r142" });
+	const bad = world({ "publication.integration": "epic", "publication.save": "{half" });
+	expect(resolvePlan(DEFAULTS, await issueChain(show(bad), "q82m"), none).problem).toContain("save its publication again");
+});
+
+test("saving again finishes a stopped save: it writes what the per-key choices still lack, even with nothing changed", () => {
+	expect(publicationEdit(DEFAULTS, torn(), none, "r142", { publish: "merge-request" })).toEqual({
+		writes: [["set", "publication.publish", "merge-request"], ["set", "publication.branch", "feature/recovery"]], save: JSON.stringify(SAVED) });
+	// every per-key write landed, only the clear didn't: the save is still finished
+	const landed = world({ "publication.integration": "epic", "publication.publish": "merge-request", "publication.branch": "feature/recovery", "publication.save": JSON.stringify(SAVED) });
+	expect(publicationEdit(DEFAULTS, landed, none, "r142", { publish: "merge-request" })).toEqual({ writes: [], save: JSON.stringify(SAVED) });
+	// an unreadable save is replaced by the new decision
+	const bad = world({ "publication.save": "{half" });
+	expect(publicationEdit(DEFAULTS, bad, none, "r142", { publish: "merge" })).toEqual({ writes: [["set", "publication.publish", "merge"]], save: JSON.stringify({ integration: null, publish: "merge", autoMerge: null, branch: null }) });
 });

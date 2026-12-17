@@ -229,6 +229,20 @@ case("a refused Save keeps the draft with the reason; nothing else runs", functi
 	eq(m.node(D .. "/actions/save").attrs.disabled, nil, "Save again once checked")
 end)
 
+case("a save that stopped partway: its decision shows with why, and Save, unchanged, sends every shown choice to finish it", function(w)
+	scene(w, { details = { win = "pub-win-unfinished" } })
+	local m = project(w).mount
+	inspect(w, m, "win")
+	has(m.node(PUB .. "/unfinished").text, "Save again to finish it", "why to save again")
+	eq(m.node(PUB .. "/line").text, "One merge request for the epic · Auto-merge", "the saved decision applies")
+	m.click(PUB .. "/h/edit")
+	w.flush()
+	eq(m.node(D .. "/actions/save").attrs.disabled, nil, "Save with nothing changed")
+	m.click(D .. "/actions/save")
+	w.flush()
+	same(saves(w)[1].flags, { ["--integration"] = "epic", ["--publish"] = "merge-request", ["--auto-merge"] = "true", ["--branch"] = "feature/WEB-142-account-recovery" }, "the whole decision")
+end)
+
 case("a reload brings the open editor and its draft back, and Save still goes to the same issue", function(w)
 	scene(w)
 	local b = project(w)

@@ -14,18 +14,21 @@
 // that only inherits its epic's, else the issue itself), title, parent (it has issues under it, so integration and an
 // epic branch apply), rev (the edit's stale guard: a digest of everything its plan depends on), own ({ integration,
 // publish, autoMerge, branch }: what it sets, null where it inherits), inherit (what each would be without its own
-// choice) }. A view whose editor is null says why in locked.
+// choice), unfinished (why to save again when a save of its choices stopped before it finished, else null) }. A view whose
+// editor is null says why in locked. Choices are read as plan.js's choicesOf gives them: an unfinished save's decision
+// is the issue's choices.
 //
-// publicationEdit(defaults, issues, kept, id, changes, branchTaken): { writes } or { problem }. changes: { integration?,
+// publicationEdit(defaults, issues, kept, id, changes, branchTaken): { writes, save } or { problem }. changes: { integration?,
 // publish?, autoMerge?, branch? }, each a value or null (inherit); keys left out stay. Refused: an issue not listed, a
 // closed one, a plan already kept (its own, or its epic's for an epic choice), a value the engine doesn't take, an
 // integration or branch on an issue with nothing under it, a branch name git or roundhouse can't use (main included) or
-// one that already exists and isn't the epic's own (branchTaken(name)), nothing changed, and any plan the change would
-// break: the issue's own and that of every open issue under it that has no kept plan. writes: [["set", key, value] |
-// ["unset", key]] in order.
+// one that already exists and isn't the epic's own (branchTaken(name)), nothing changed (with no unfinished save to
+// finish), and any plan the change would break: the issue's own and that of every open issue under it that has no kept
+// plan. save: the whole decision, SAVE_CHOICE's value. writes: [["set", key, value] | ["unset", key]] in order, what
+// brings the per-key choices to it.
 import { createHash } from "node:crypto";
 import { validBranch } from "../issues/handoff.js";
-import { BRANCH_CHOICE, CHOICES, choiceValue, chosenPlan, resolvePlan } from "./plan.js";
+import { BRANCH_CHOICE, CHOICES, SAVE_CHOICE, choiceValue, choicesOf, chosenPlan, resolvePlan } from "./plan.js";
 
 const KEYS = { ...CHOICES, branch: BRANCH_CHOICE };
 const VALUES = { integration: ["issue", "epic"], publish: ["merge", "merge-request"], autoMerge: [true, false] };
@@ -49,7 +52,7 @@ function chainOf({ byId, kids }, id, meta = (i) => i.metadata ?? {}) {
 	for (let ref = id, seen = new Set(); ref && byId.has(ref) && !seen.has(ref); ref = parentOf(byId.get(ref))) {
 		seen.add(ref);
 		const i = byId.get(ref);
-		chain.push({ id: ref, title: i.title ?? ref, metadata: meta(i), parent: (kids.get(ref) ?? []).length > 0 });
+		chain.push({ id: ref, title: i.title ?? ref, metadata: choicesOf(meta(i)), parent: (kids.get(ref) ?? []).length > 0 });
 	}
 	return chain;
 }
@@ -95,6 +98,7 @@ export function publicationOf(defaults, issues, kept, id) {
 		: ix.byId.get(id).status === "closed" ? "It's closed" : null;
 	const editor = locked ? null : {
 		id: T.id, title: T.title, parent: T.parent, rev: digest(defaults, target, kept), own: own(T),
+		unfinished: ix.byId.get(T.id).metadata?.[SAVE_CHOICE] == null ? null : "A save of these choices stopped before it finished: they apply as saved. Save again to finish it",
 		inherit: { ...Object.fromEntries(Object.keys(CHOICES).map((k) => [k, chosenPlan(defaults, target.slice(1))[k]])), branch: `epic/${T.id}` },
 	};
 	if (r.problem) {
@@ -132,10 +136,12 @@ export function publicationEdit(defaults, issues, kept, id, changes, branchTaken
 	const before = own(T);
 	const after = { ...before, ...changes };
 	if (after.branch !== null && after.branch !== before.branch && branchTaken(after.branch)) return { problem: `a branch named ${after.branch} already exists: roundhouse won't take over a branch it didn't make. Choose another name` };
-	const writes = Object.keys(KEYS).filter((k) => after[k] !== before[k]).map((k) => (after[k] === null ? ["unset", KEYS[k]] : ["set", KEYS[k], String(after[k])]));
-	if (!writes.length) return { problem: "Nothing changed" };
+	// against the per-key choices as kata holds them, so saving again finishes a save that stopped partway
+	const raw = own({ metadata: i.metadata ?? {} });
+	const writes = Object.keys(KEYS).filter((k) => after[k] !== raw[k]).map((k) => (after[k] === null ? ["unset", KEYS[k]] : ["set", KEYS[k], String(after[k])]));
+	if (!writes.length && i.metadata?.[SAVE_CHOICE] == null) return { problem: "Nothing changed" };
 	// every plan the change reaches, resolved with it: the issue's and each open, not yet planned issue under it
-	const meta = (x) => (x.short_id === id ? { ...Object.fromEntries(Object.entries(x.metadata ?? {}).filter(([k]) => !Object.values(KEYS).includes(k))), ...Object.fromEntries(Object.entries(after).filter(([, v]) => v !== null).map(([k, v]) => [KEYS[k], String(v)])) } : x.metadata ?? {});
+	const meta = (x) => (x.short_id === id ? { ...Object.fromEntries(Object.entries(x.metadata ?? {}).filter(([k]) => k !== SAVE_CHOICE && !Object.values(KEYS).includes(k))), ...Object.fromEntries(Object.entries(after).filter(([, v]) => v !== null).map(([k, v]) => [KEYS[k], String(v)])) } : x.metadata ?? {});
 	const reached = [id];
 	for (let n = 0; n < reached.length; n++) reached.push(...(ix.kids.get(reached[n]) ?? []));
 	for (const ref of reached) {
@@ -143,5 +149,5 @@ export function publicationEdit(defaults, issues, kept, id, changes, branchTaken
 		const r = resolvePlan(defaults, chainOf(ix, ref, meta), kept);
 		if (r.problem) return { problem: ref === id ? r.problem : `${ref} (${ix.byId.get(ref).title ?? ref}) couldn't be planned then: ${r.problem}` };
 	}
-	return { writes };
+	return { writes, save: JSON.stringify(after) };
 }
