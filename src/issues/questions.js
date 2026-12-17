@@ -15,14 +15,17 @@ export function questionOf(comments, human) {
 	return { ...comments[at], reason: at === real && ours > real ? comments[ours] : null };
 }
 
-// Which hold a reply answers (shown: normalizeShow's): the issue, the newest comment that isn't yours (a new question or
-// escalation always posts one; a reply is yours, so posting it keeps the hold), work.question (its at: the same words
-// asked again are another hold), the attempt that held it (work.run) and the hold's status, cause and attention.
+// Which hold a reply answers (shown: normalizeShow's): the issue; the newest session comment and the newest roundhouse
+// comment, each by identity and text (questionOf's question and reason are always among them; kata edits a comment in
+// place under the same uid, so the text is what tells an edited question apart; a new question or escalation always
+// posts one; yours never count, so posting a reply keeps the hold); work.question (its at: the same words asked again
+// are another hold), the attempt that held it (work.run), the hold's status, cause and attention, and why (attention_msg).
 // 16 hex digits: roundhouse waiting lists it, roundhouse reply --hold refuses a reply typed against another.
 export function holdOf(shown, human) {
-	const m = shown.issue.metadata ?? {}, c = shown.comments.findLast((x) => x.author !== human);
-	const parts = [shown.issue.uid ?? shown.issue.short_id, c ? [c.uid ?? c.id ?? null, c.author, c.created_at] : null,
-		...["work.question", "work.run", "work.status", "work.status_reason", "work.attention"].map((k) => m[k] ?? null)];
+	const m = shown.issue.metadata ?? {}, of = (c) => (c ? [c.uid ?? c.id ?? null, c.author, c.created_at, c.body ?? null] : null);
+	const parts = [shown.issue.uid ?? shown.issue.short_id,
+		of(shown.comments.findLast((x) => x.author !== human && x.author !== "roundhouse")), of(shown.comments.findLast((x) => x.author === "roundhouse" && x.author !== human)),
+		...["work.question", "work.run", "work.status", "work.status_reason", "work.attention", "work.attention_msg"].map((k) => m[k] ?? null)];
 	return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 }
 

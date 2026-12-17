@@ -347,6 +347,50 @@ describe("a reply bound to its hold", () => {
 		expect(f.issues().h1.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human", "work.run": "run-2" });
 	});
 
+	// s00a: kata edits a comment in place under the same uid, so the hold binds the question's and the reason's text too
+	const escalated = () => held({ metadata: { "work.status": "blocked", "work.status_before": "building", "work.run": "run-1", "work.attention_msg": "limit of 3 attempts reached",
+		"work.question": JSON.stringify({ ...q, by: "generator", at: "2026-01-02T00:00:00Z" }) },
+	comments: [{ uid: "C1", ...c("generator", "Which name?", 2) }, { uid: "R1", ...c("roundhouse", "roundhouse: limit of 3 attempts reached", 3) }] });
+	const edits = {
+		"the question edited in place": (issues) => { issues.h1.comments[0].body = "Which name, sync or fetch?"; },
+		"the question edited beneath a later escalation": (issues) => { issues.h1.comments[0].body = "Which name, sync or fetch?"; },
+		"the escalation's reason edited in place": (issues) => { issues.h1.comments[1].body = "roundhouse: budget of $5 reached"; },
+		"work.attention_msg changed": (issues) => { issues.h1.metadata["work.attention_msg"] = "budget of $5 reached"; },
+	};
+
+	test("a question or reason edited in place since the block's read, with no poll between, refuses the reply: exit 2, nothing posted", async () => {
+		for (const [name, edit] of Object.entries(edits)) {
+			const f = fixture(name === "the question edited in place" ? held() : escalated());
+			const hold = await holdOf(f);
+			f.edit(edit);
+			const r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+			expect([name, r.code, writes(f)]).toEqual([name, 2, []]);
+			expect(await holdOf(f)).not.toBe(hold);
+		}
+	});
+
+	test("a question edited in place while the reply posts is left held: the reply posted, nothing answered (exit 1)", async () => {
+		for (const [name, edit] of Object.entries(edits)) {
+			const f = fixture(name === "the question edited in place" ? held() : escalated());
+			const hold = await holdOf(f);
+			f.w.override((cmd) => { if (cmd[1] === "comment") f.edit(edit); });
+			const r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+			expect([name, r.code, writes(f)]).toEqual([name, 1, ["comment h1 -m sync"]]);
+			expect(f.issues().h1.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
+		}
+	});
+
+	test("an unchanged retry (the reply went out, its answer didn't) keeps the hold: it answers without posting twice", async () => {
+		const f = fixture(escalated());
+		const hold = await holdOf(f);
+		f.edit((issues) => { issues.h1.comments.push({ uid: "H1", ...c("human", "sync", 4) }); }); // the earlier reply, posted
+		expect(await holdOf(f)).toBe(hold);
+		const r = await f.cli(["reply", "h1", "--hold", hold, "-m", "sync"]);
+		expect([r.code, r.err]).toEqual([0, ""]);
+		expect(r.out).toStartWith("Your reply on h1 was already the newest comment, so nothing was posted again; back to building.");
+		expect(writes(f).filter((l) => l.startsWith("comment"))).toEqual([]);
+	});
+
 	test("--hold takes waiting's 16 hex digits, else the usage (exit 2) before kata is asked", async () => {
 		const f = fixture(held());
 		for (const bad of [["--hold"], ["--hold", "nope"], ["--hold", "0123456789abcdef", "--hold", "0123456789abcdef"]]) {

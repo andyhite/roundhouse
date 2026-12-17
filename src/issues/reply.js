@@ -20,9 +20,10 @@
 //   holding roundhouse sync's "left your tracker filter" question (src/issues/sources.js dropsChild), the reply "Drop it" closes it
 //   as wontfix (no wake); its mirror closes at the next sync once nothing planned from it is open.
 //   --hold <hold> (the block passes the hold its reply was typed against, roundhouse waiting's): refused (exit 2, nothing
-//   posted) when the issue holds another now. With or without it, the reply answers only the hold read before posting:
-//   one replaced while it went out (a new question, the same words asked again) is left held, the reply posted (exit 1),
-//   and the release's first write is kata's --if-match on the issue's revision read after posting, so a write since refuses it.
+//   posted) when the issue holds another now (holdOf: a question or reason edited in place is another too). With or without
+//   it, the reply answers only the hold read before posting: one replaced or edited while it went out (a new question, the
+//   same words asked again) is left held, the reply posted (exit 1), and the release's first write is kata's --if-match on
+//   the issue's revision read after posting, so a write since refuses it; a comment edited after that read moves no revision.
 //   --accept <key> (repeatable), on an epic root held for its publication problems (work.status_reason publication): accepts
 //   those problems as they are. Each key must name a problem epicState (src/publish/epic.js) finds now, on the epic branch's
 //   current tip; one that doesn't (unknown, from an earlier tip, or the epic held for something else) refuses the whole
