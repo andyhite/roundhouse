@@ -17,7 +17,7 @@
 // a flag its subcommand doesn't take exits 2, an unknown issue exits 4 (kata's not_found JSON on stderr with --json),
 // and output is JSON only with --json (kataOut: text otherwise, which a caller's JSON.parse rejects as kata's would).
 // Run as a program, the file is fakeKata's `kata` (the end of the file).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { patient } from "./patience.js";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -435,6 +435,7 @@ if (import.meta.main) {
 	let r;
 	try { r = fakeKata(process.argv.slice(2)); } catch (e) { console.error(e.stack); process.exit(1); }
 	if (r.out) console.log(r.out);
-	if (r.err) process.stderr.write(r.err.endsWith("\n") ? r.err : `${r.err}\n`);
+	// writeSync, not process.stderr.write: under load the fake's refusal came back to its caller as "" (main check 68ea43d1), and a synchronous write can't be cut off by the exit.
+	if (r.err) writeSync(2, r.err.endsWith("\n") ? r.err : `${r.err}\n`);
 	process.exitCode = r.code; // not process.exit: that can cut off what's still going to a pipe
 }
