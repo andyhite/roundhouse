@@ -1,0 +1,933 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Roundhouse · Original design sketches</title><style>
+:root{color-scheme:light dark;--border:light-dark(#ced2d3,#464b4d);--accent:light-dark(#34645f,#98d3c7);--muted:light-dark(#62686b,#a8aeb1);--success:light-dark(#327257,#8fceb1);--warning:light-dark(#865609,#edbe77);--error:light-dark(#a23a32,#f89990)}body{max-width:960px;font:15px/1.5 system-ui;margin:2rem auto 6rem;padding:0 18px}h1{font-size:24px}h2{font-size:18px;margin:0}p{color:var(--muted);margin:6px 0 14px}a{color:var(--accent)}section{margin:32px 0 48px;scroll-margin-top:16px}svg{display:block;width:100%;height:auto;max-height:660px}details{border-top:1px solid var(--border);padding-top:16px}summary{cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:14px}svg text{font-family:inherit}svg [font-family=monospace]{font-family:monospace}</style>
+<h1>Roundhouse · Original design sketches</h1><p>Historical drawings from the design conversation. Start with the first three for Dashboard. The <a href="README.md">handoff</a> and <a href="project.html">approved Project prototype</a> take precedence over every early sketch.</p><nav><a href="#loops">Global Loops — start here</a><a href="#dispatch">C · Dispatch</a><a href="#control-room">A · Control room</a><a href="#workspace">Workspace placement</a><a href="#beside">Project beside OMP</a><a href="#discuss">Discuss with an existing agent</a><a href="#loop-menu">Loop control in Project</a></nav>
+<section id="loops"><h2>Global Loops — start here</h2><p>Working direction after the usage discussion. Not an approved layout. Include independent Runs, capacity boosts and honest cost/health states.</p><svg viewBox="0 0 940 555" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="938" height="553" rx="9" fill="none" stroke="var(--border)"/>
+<text x="22" y="34" font-size="18" font-weight="600">Roundhouse</text>
+<text x="178" y="33" fill="var(--accent)" font-weight="600">Loops</text>
+<path d="M172 51H224" stroke="var(--accent)" stroke-width="2"/>
+<text x="249" y="33">Dispatch</text>
+<text x="338" y="33">Needs you</text><text x="417" y="33" fill="var(--warning)">3</text>
+<text x="457" y="33">Activity</text>
+<text x="854" y="33" fill="var(--muted)">Settings</text>
+<path d="M0 52H940" stroke="var(--border)"/>
+<g font-size="12" fill="var(--muted)">
+<text x="24" y="84">Running loops</text><text x="189" y="84">Busy slots</text><text x="347" y="84">Ready issues</text><text x="510" y="84">Needs you</text><text x="659" y="84">Main</text><text x="802" y="84">Spent today</text>
+</g>
+<g font-size="23" font-weight="500">
+<text x="24" y="115">5 / 6</text><text x="189" y="115">9 / 14</text><text x="347" y="115">45</text><text x="510" y="115" fill="var(--warning)">3</text><text x="659" y="115" fill="var(--error)">1 failing</text><text x="802" y="115">$63.88</text>
+</g>
+<path d="M20 139H920" stroke="var(--border)"/>
+<text x="24" y="174" font-size="17" font-weight="600">Projects</text>
+<rect x="672" y="152" width="124" height="30" rx="6" fill="none" stroke="var(--border)"/>
+<text x="734" y="172" text-anchor="middle">All loop actions ⌄</text>
+<rect x="807" y="152" width="112" height="30" rx="6" fill="var(--accent)" fill-opacity=".13"/>
+<text x="863" y="172" text-anchor="middle" fill="var(--accent)">+ Add project</text>
+<g font-size="12" fill="var(--muted)">
+<text x="24" y="211">Project</text><text x="210" y="211">State</text><text x="330" y="211">Capacity</text><text x="487" y="211">Ready</text><text x="574" y="211">Main</text><text x="677" y="211">Needs you</text><text x="809" y="211">Controls</text>
+</g>
+<g stroke="var(--border)" opacity=".8"><path d="M20 222H920 M20 263H920 M20 304H920 M20 345H920 M20 386H920 M20 427H920 M20 468H920"/></g>
+<g font-weight="500"><text x="24" y="248">Roundhouse</text><text x="24" y="289">Ballast</text><text x="24" y="330">Vig</text><text x="24" y="371">Brainforge</text><text x="24" y="412">Audit Toolkit</text><text x="24" y="453">Culora</text></g>
+<g fill="var(--success)"><circle cx="214" cy="243" r="3.5"/><circle cx="214" cy="284" r="3.5"/><circle cx="214" cy="325" r="3.5"/><circle cx="214" cy="366" r="3.5"/><circle cx="214" cy="407" r="3.5"/></g>
+<circle cx="214" cy="448" r="3.5" fill="var(--muted)"/>
+<g><text x="226" y="248">Running</text><text x="226" y="289">Running</text><text x="226" y="330">Running</text><text x="226" y="371">Running</text><text x="226" y="412">Running</text><text x="226" y="453" fill="var(--muted)">Stopped</text></g>
+<g fill="var(--accent)">
+<rect x="330" y="237" width="14" height="12" rx="2"/><rect x="347" y="237" width="14" height="12" rx="2"/><rect x="364" y="237" width="14" height="12" rx="2"/>
+<rect x="330" y="278" width="14" height="12" rx="2"/><rect x="347" y="278" width="14" height="12" rx="2"/><rect x="364" y="278" width="14" height="12" rx="2"/>
+<rect x="330" y="319" width="14" height="12" rx="2"/><rect x="347" y="319" width="14" height="12" rx="2"/>
+<rect x="330" y="360" width="14" height="12" rx="2"/>
+</g>
+<g fill="var(--muted)" opacity=".22">
+<rect x="381" y="237" width="14" height="12" rx="2"/><rect x="381" y="278" width="14" height="12" rx="2"/>
+<rect x="347" y="360" width="14" height="12" rx="2"/><rect x="330" y="401" width="14" height="12" rx="2"/><rect x="347" y="401" width="14" height="12" rx="2"/>
+</g>
+<g font-family="monospace" font-size="12">
+<text x="409" y="248">3/4</text><text x="409" y="289">3/4</text><text x="409" y="330">2/2</text><text x="409" y="371">1/2</text><text x="409" y="412">0/2</text>
+<text x="498" y="248">12</text><text x="498" y="289">24</text><text x="498" y="330">6</text><text x="498" y="371">3</text><text x="498" y="412">0</text><text x="498" y="453">8</text></g>
+<text x="574" y="248" fill="var(--error)">Failing</text>
+<g fill="var(--muted)"><text x="574" y="289">Passing</text><text x="574" y="330">Passing</text><text x="574" y="371">Passing</text><text x="574" y="412">Passing</text><text x="574" y="453">—</text></g>
+<g fill="var(--warning)"><text x="701" y="248">2</text><text x="701" y="289">1</text></g>
+<g><text x="809" y="248">Manage ⌄</text><text x="809" y="289">Manage ⌄</text><text x="809" y="330">Manage ⌄</text><text x="809" y="371">Manage ⌄</text><text x="809" y="412">Manage ⌄</text><text x="809" y="453" fill="var(--accent)">Start</text></g>
+<g font-size="18" fill="var(--muted)"><text x="898" y="248">···</text><text x="898" y="289">···</text><text x="898" y="330">···</text><text x="898" y="371">···</text><text x="898" y="412">···</text><text x="898" y="453">···</text></g>
+<path d="M0 512H940" stroke="var(--border)"/>
+<circle cx="25" cy="533" r="3" fill="var(--success)"/><text x="36" y="538" fill="var(--muted)">Live</text>
+<text x="915" y="538" text-anchor="end" fill="var(--muted)">Updated just now</text>
+</svg></section>
+<section id="dispatch"><h2>C · Dispatch</h2><p>Complement to Loops. Concept only. Rename stages to Implementing, Reviewing, Verifying and Merging. Not draggable.</p><svg viewBox="0 0 920 520" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="918" height="518" rx="10" fill="none" stroke="var(--border)"/>
+<text x="23" y="34" font-size="17" font-weight="600">Roundhouse</text>
+<text x="173" y="33" fill="var(--accent)" font-weight="600">Dispatch</text><text x="262" y="33">Projects</text><text x="350" y="33">Needs you</text><text x="428" y="33" fill="var(--warning)">3</text><text x="470" y="33">History</text>
+<text x="839" y="33" fill="var(--muted)">Settings</text>
+<path d="M0 53H920" stroke="var(--border)"/>
+<text x="23" y="91" font-size="23" font-weight="600">9 sessions in flight</text>
+<text x="23" y="116" fill="var(--muted)">5 loops running · 5 slots available · $63.88 spent today</text>
+<rect x="735" y="76" width="161" height="31" rx="6" fill="none" stroke="var(--border)"/>
+<text x="815" y="96" text-anchor="middle">All projects ⌄</text>
+<path d="M20 140H900" stroke="var(--border)"/>
+<text x="24" y="171" fill="var(--warning)" font-weight="600">Needs you</text>
+<text x="122" y="171">3 requests across 2 projects</text>
+<text x="890" y="171" fill="var(--accent)" text-anchor="end">Review requests →</text>
+<text x="24" y="203" fill="var(--error)" font-weight="600">Main failing</text>
+<text x="122" y="203">roundhouse · Repair in progress</text>
+<text x="890" y="203" fill="var(--accent)" text-anchor="end">Inspect repair →</text>
+<path d="M20 224H900" stroke="var(--border)"/>
+<g fill="var(--muted)" font-size="12"><text x="24" y="251">Project</text><text x="174" y="251">Generating</text><text x="371" y="251">Evaluating</text><text x="565" y="251">Checking</text><text x="752" y="251">Merging</text></g>
+<path d="M157 237V480 M352 237V480 M547 237V480 M734 237V480" stroke="var(--border)" stroke-dasharray="3 5"/>
+<g stroke="var(--border)"><path d="M20 264H900 M20 317H900 M20 370H900 M20 423H900 M20 476H900"/></g>
+<g font-weight="500"><text x="24" y="289">roundhouse</text><text x="24" y="342">tern</text><text x="24" y="395">kata</text><text x="24" y="448">stencil</text></g>
+<g fill="var(--muted)" font-size="11"><text x="24" y="305">3 of 4 slots</text><text x="24" y="358">3 of 4 slots</text><text x="24" y="411">2 of 2 slots</text><text x="24" y="464">1 of 2 slots</text></g>
+<g fill="var(--accent)" fill-opacity=".09"><rect x="166" y="271" width="177" height="39" rx="5"/><rect x="361" y="271" width="177" height="39" rx="5"/><rect x="556" y="271" width="169" height="39" rx="5"/><rect x="166" y="324" width="177" height="39" rx="5"/><rect x="361" y="324" width="177" height="39" rx="5"/><rect x="743" y="324" width="153" height="39" rx="5"/><rect x="166" y="377" width="177" height="39" rx="5"/><rect x="556" y="377" width="169" height="39" rx="5"/><rect x="166" y="430" width="177" height="39" rx="5"/></g>
+<g font-size="12"><text x="175" y="288">Simplify setup</text><text x="370" y="288">Session recovery</text><text x="565" y="288">Repair main</text><text x="175" y="341">Tab restoration</text><text x="370" y="341">Render performance</text><text x="752" y="341">Plugin discovery</text><text x="175" y="394">Issue search</text><text x="565" y="394">Queue ordering</text><text x="175" y="447">Font fallback</text></g>
+<g fill="var(--muted)" font-family="monospace" font-size="11"><text x="175" y="302" fill="var(--warning)">m3ft · needs you</text><text x="370" y="302">v9bx · 8m</text><text x="565" y="302">k7ad · 4m</text><text x="175" y="355">d81a · 6m</text><text x="370" y="355">a5be · 11m</text><text x="752" y="355">b31c · 1m</text><text x="175" y="408">a25d · 3m</text><text x="565" y="408">f62c · 7m</text><text x="175" y="461">b894 · 2m</text></g>
+<text x="24" y="502" fill="var(--muted)">auditkit · No ready issues</text>
+</svg></section>
+<section id="control-room"><h2>A · Control room</h2><p>The comparison table and optional selected-project pane were the strongest elements. See Loops for the subsequent navigation proposal.</p><svg viewBox="0 0 920 510" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="918" height="508" rx="10" fill="none" stroke="var(--border)"/>
+<path d="M0 54H920 M0 110H920 M0 326H920" stroke="var(--border)"/>
+<text x="22" y="34" font-size="17" font-weight="600">Roundhouse</text>
+<text x="170" y="33" fill="var(--accent)" font-weight="600">Projects</text>
+<path d="M164 53H233" stroke="var(--accent)" stroke-width="2"/>
+<text x="254" y="33">Sessions</text>
+<text x="344" y="33">Needs you</text>
+<text x="423" y="33" fill="var(--warning)">3</text>
+<text x="465" y="33">Activity</text>
+<text x="836" y="33" fill="var(--muted)">Settings</text>
+<text x="22" y="88" font-size="20" font-weight="600">Projects</text>
+<text x="117" y="87" fill="var(--muted)">5 running · 9 of 14 slots busy</text>
+<rect x="673" y="67" width="105" height="30" rx="6" fill="none" stroke="var(--border)"/>
+<text x="725" y="87" text-anchor="middle">Loop actions ⌄</text>
+<rect x="790" y="67" width="109" height="30" rx="6" fill="var(--accent)" fill-opacity=".13"/>
+<text x="844" y="87" text-anchor="middle" fill="var(--accent)">+ Add project</text>
+<g fill="var(--muted)" font-size="12">
+<text x="24" y="135">Project</text><text x="225" y="135">Loop</text><text x="345" y="135">Slots</text><text x="457" y="135">Queue</text><text x="549" y="135">Main</text><text x="661" y="135">Needs you</text><text x="820" y="135" text-anchor="end">Today</text>
+</g>
+<path d="M16 146H904 M16 182H904 M16 218H904 M16 254H904 M16 290H904" stroke="var(--border)" opacity=".6"/>
+<rect x="10" y="147" width="900" height="35" rx="4" fill="var(--accent)" fill-opacity=".10"/>
+<path d="M10 149V180" stroke="var(--accent)" stroke-width="3"/>
+<g font-weight="500">
+<text x="24" y="169">roundhouse</text><text x="24" y="205">tern</text><text x="24" y="241">kata</text><text x="24" y="277">stencil</text><text x="24" y="313">auditkit</text>
+</g>
+<g fill="var(--success)">
+<circle cx="229" cy="164" r="3.5"/><circle cx="229" cy="200" r="3.5"/><circle cx="229" cy="236" r="3.5"/><circle cx="229" cy="272" r="3.5"/><circle cx="229" cy="308" r="3.5"/>
+</g>
+<g>
+<text x="240" y="169">Running</text><text x="240" y="205">Running</text><text x="240" y="241">Running</text><text x="240" y="277">Running</text><text x="240" y="313">Running</text>
+</g>
+<g font-family="monospace">
+<text x="345" y="169">3 / 4</text><text x="345" y="205">3 / 4</text><text x="345" y="241">2 / 2</text><text x="345" y="277">1 / 2</text><text x="345" y="313">0 / 2</text>
+<text x="472" y="169">12</text><text x="472" y="205">24</text><text x="472" y="241"> 6</text><text x="472" y="277"> 3</text><text x="472" y="313"> 0</text>
+<g text-anchor="end"><text x="820" y="169">$18.42</text><text x="820" y="205">$31.05</text><text x="820" y="241">$9.60</text><text x="820" y="277">$4.81</text><text x="820" y="313">$0.00</text></g>
+</g>
+<text x="549" y="169" fill="var(--error)">Failing</text>
+<g fill="var(--muted)"><text x="549" y="205">Passing</text><text x="549" y="241">Passing</text><text x="549" y="277">Passing</text><text x="549" y="313">Passing</text><text x="674" y="241">—</text><text x="674" y="277">—</text><text x="674" y="313">—</text></g>
+<g fill="var(--warning)"><text x="674" y="169">2</text><text x="674" y="205">1</text></g>
+<g fill="var(--muted)" font-size="17"><text x="874" y="169">···</text><text x="874" y="205">···</text><text x="874" y="241">···</text><text x="874" y="277">···</text><text x="874" y="313">···</text></g>
+<text x="24" y="358" font-size="16" font-weight="600">roundhouse</text>
+<text x="151" y="358" fill="var(--muted)">3 active sessions</text>
+<text x="617" y="358" fill="var(--accent)">Open project →</text>
+<text x="750" y="358">Pause</text><text x="811" y="358">Restart</text><text x="876" y="358">Stop</text>
+<path d="M20 373H900" stroke="var(--border)"/>
+<g font-family="monospace" fill="var(--muted)"><text x="24" y="400">k7ad</text><text x="24" y="438">v9bx</text><text x="24" y="476">m3ft</text></g>
+<text x="88" y="400">Repair failing main check</text><text x="88" y="438">Improve session recovery</text><text x="88" y="476">Simplify project setup</text>
+<g fill="var(--muted)"><text x="395" y="400">Generator</text><text x="395" y="438">Evaluator</text><text x="395" y="476">Generator</text></g>
+<text x="549" y="400">Running tests</text><text x="549" y="438">Reviewing changes</text><text x="549" y="476" fill="var(--warning)">Waiting for you</text>
+<g text-anchor="end" font-family="monospace" fill="var(--muted)"><text x="892" y="400">4m 12s</text><text x="892" y="438">8m 31s</text><text x="892" y="476">12m 06s</text></g>
+</svg></section>
+<section id="workspace"><h2>Workspace placement</h2><p>Mission Control is now called Dojo. The second conversation is optional. Keep the existing sidebar.</p><svg viewBox="0 0 920 294" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<g stroke="var(--border)" fill="none">
+<rect x="1" y="1" width="918" height="292" rx="9"/>
+<path d="M0 43H920 M166 43V294 M648 43V294 M166 174H648"/>
+</g>
+<text x="16" y="27" font-weight="600">Mission Control</text>
+<rect x="178" y="7" width="122" height="29" rx="5" fill="var(--accent)" fill-opacity=".12"/>
+<text x="192" y="26" fill="var(--accent)">Ballast</text>
+<text x="319" y="26" fill="var(--muted)">Roundhouse</text>
+<text x="451" y="26" fill="var(--muted)">Vig</text>
+<text x="530" y="26" fill="var(--muted)">Dashboard</text>
+<text x="15" y="76" font-size="12" fill="var(--muted)">Roundhouse</text>
+<circle cx="20" cy="102" r="3" fill="var(--success)"/><text x="30" y="107">Window recovery</text>
+<circle cx="20" cy="135" r="3" fill="var(--success)"/><text x="30" y="140">Issue filtering</text>
+<circle cx="20" cy="168" r="3" fill="var(--warning)"/><text x="30" y="173">Setup changes</text>
+<text x="83" y="255" text-anchor="middle" font-size="12" fill="var(--muted)">Existing sidebar</text>
+<text x="407" y="98" text-anchor="middle" font-size="17" font-weight="600">OMP · Planning</text>
+<text x="407" y="124" text-anchor="middle" fill="var(--muted)">Discuss features and file issues</text>
+<text x="407" y="226" text-anchor="middle" font-size="17" font-weight="600">OMP · Investigation</text>
+<text x="407" y="251" text-anchor="middle" fill="var(--muted)">Review code and resolve blockers</text>
+<text x="784" y="143" text-anchor="middle" font-size="17" font-weight="600">Roundhouse Project</text>
+<text x="784" y="169" text-anchor="middle" fill="var(--muted)">Ballast</text>
+<text x="784" y="198" text-anchor="middle" fill="var(--muted)">Live Kata and loop state</text>
+</svg></section>
+<section id="beside"><h2>Project beside OMP</h2><p>Early narrow concept. Use the approved Project HTML for actual styling and behavior.</p><svg viewBox="0 0 940 590" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="938" height="588" rx="9" fill="none" stroke="var(--border)"/>
+<path d="M0 43H940 M550 43V590" stroke="var(--border)"/>
+<text x="19" y="27" font-size="12" fill="var(--muted)">Mission Control</text>
+<rect x="147" y="6" width="142" height="31" rx="6" fill="var(--accent)" fill-opacity=".10"/>
+<text x="162" y="26" font-weight="500">Ballast</text><text x="272" y="26" fill="var(--muted)">×</text>
+<text x="311" y="27" fill="var(--muted)">Roundhouse</text><text x="435" y="27" fill="var(--muted)">Vig</text><text x="497" y="28" font-size="17" fill="var(--muted)">+</text>
+<text x="22" y="75" font-family="monospace" fill="var(--muted)">omp · ~/Code/ballast</text>
+<rect x="18" y="101" width="512" height="65" rx="6" fill="var(--accent)" fill-opacity=".07"/>
+<g font-family="monospace" font-size="12.5">
+<text x="32" y="126">Can you check the status of the tickets we filed</text>
+<text x="32" y="147">yesterday? What's still outstanding?</text>
+<text x="24" y="207" font-weight="600">7 of 8 tickets are complete.</text>
+<text x="24" y="238">One P0 ticket is blocked and needs intervention.</text>
+<text x="24" y="276" fill="var(--warning)">n601 · Window recovery</text>
+<text x="24" y="303">The evaluator rejected the implementation three</text>
+<text x="24" y="323">times. The remaining problem is isolated to the</text>
+<text x="24" y="343">window restoration path.</text>
+<text x="24" y="385">I'd recommend one more attempt with narrower</text>
+<text x="24" y="405">instructions and an explicit regression test.</text>
+<text x="24" y="445" fill="var(--muted)">No tickets changed yet.</text>
+</g>
+<rect x="18" y="492" width="512" height="59" rx="7" fill="none" stroke="var(--border)"/>
+<text x="33" y="519" font-family="monospace">Proceed with that approach.</text>
+<path d="M245 505V523" stroke="var(--accent)" stroke-width="1.5"/>
+<text x="24" y="574" font-size="11" fill="var(--muted)">Mission Control · Ballast</text>
+<text x="570" y="76" font-size="18" font-weight="600">Ballast</text>
+<circle cx="788" cy="71" r="3.5" fill="var(--success)"/><text x="800" y="76" fill="var(--muted)">Running · 3/4</text>
+<text x="905" y="76" font-size="17">···</text>
+<text x="570" y="106" fill="var(--muted)">24 ready · 3 active · </text>
+<text x="697" y="106" fill="var(--warning)">1 needs you</text>
+<text x="570" y="144" fill="var(--accent)" font-weight="600">Issues</text><text x="638" y="144">Queue</text><text x="706" y="144">Activity</text><text x="786" y="144">Needs you</text>
+<path d="M550 157H940" stroke="var(--border)"/><path d="M567 157H616" stroke="var(--accent)" stroke-width="2"/>
+<rect x="568" y="173" width="272" height="30" rx="5" fill="none" stroke="var(--border)"/>
+<text x="580" y="193" fill="var(--muted)">Search issues…</text>
+<text x="856" y="193">Filter ⌄</text>
+<text x="571" y="237" font-weight="600">⌄  Second review remediation</text><text x="917" y="237" text-anchor="end" fill="var(--muted)">7 / 8</text>
+<rect x="590" y="250" width="322" height="4" rx="2" fill="var(--muted)" fill-opacity=".2"/>
+<rect x="590" y="250" width="282" height="4" rx="2" fill="var(--success)"/>
+<rect x="564" y="268" width="362" height="59" rx="5" fill="var(--accent)" fill-opacity=".10"/>
+<circle cx="586" cy="287" r="4" fill="var(--warning)"/>
+<text x="599" y="292" font-weight="600">Window recovery</text>
+<text x="599" y="313" font-size="12" fill="var(--warning)">n601 · Blocked · 3 rejected attempts</text>
+<g fill="var(--muted)">
+<text x="580" y="351">✓</text><text x="599" y="351">Isolate updater tests</text>
+<text x="580" y="381">✓</text><text x="599" y="381">Fix cache invalidation</text>
+<text x="580" y="411">✓</text><text x="599" y="411">Harden application startup</text>
+<text x="599" y="441">4 more completed</text>
+</g>
+<path d="M568 459H922" stroke="var(--border)"/>
+<text x="571" y="488" font-weight="500">›  Release preparation</text><text x="917" y="488" text-anchor="end" fill="var(--muted)">3 / 11</text>
+<text x="571" y="526" font-weight="500">›  Accessibility improvements</text><text x="917" y="526" text-anchor="end" fill="var(--muted)">2 / 6</text>
+<text x="571" y="564" font-weight="500">›  Performance</text><text x="917" y="564" text-anchor="end" fill="var(--muted)">5 / 9</text>
+</svg></section>
+<section id="discuss"><h2>Discuss with an existing agent</h2><p>Mission Control is now called Dojo. Explicitly sending a message is different from dispatching a Run.</p><svg viewBox="0 0 490 405" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="488" height="403" rx="10" fill="none" stroke="var(--border)"/>
+<text x="20" y="34" font-size="18" font-weight="600">Discuss issue</text>
+<text x="460" y="33" text-anchor="end" fill="var(--muted)" font-size="18">×</text>
+<text x="20" y="66" font-family="monospace" fill="var(--muted)" font-size="12">ballast#n601</text>
+<text x="20" y="91" font-size="15" font-weight="500">Window recovery</text>
+<path d="M20 109H470" stroke="var(--border)"/>
+<text x="20" y="137" fill="var(--muted)" font-size="12">Send to</text>
+<rect x="20" y="148" width="450" height="35" rx="6" fill="none" stroke="var(--border)"/>
+<circle cx="36" cy="165" r="3.5" fill="var(--success)"/>
+<text x="48" y="170">Ballast · Mission Control</text>
+<text x="453" y="170" text-anchor="end" fill="var(--muted)">⌄</text>
+<text x="20" y="211" fill="var(--muted)" font-size="12">Message</text>
+<rect x="20" y="222" width="450" height="88" rx="6" fill="none" stroke="var(--accent)" stroke-opacity=".7"/>
+<text x="33" y="247">Why has this ticket been rejected three times?</text>
+<text x="33" y="269">What do you recommend we do to unblock it?</text>
+<path d="M321 256V272" stroke="var(--accent)" stroke-width="1.4"/>
+<text x="20" y="334" fill="var(--muted)" font-size="12">Includes the issue reference and current status.</text>
+<text x="272" y="375" text-anchor="middle">Cancel</text>
+<rect x="320" y="351" width="150" height="35" rx="6" fill="var(--accent)" fill-opacity=".13"/>
+<text x="395" y="374" text-anchor="middle" font-weight="600" fill="var(--accent)">Send to agent ↗</text>
+</svg></section>
+<section id="loop-menu"><h2>Loop control in Project</h2><p>Early proposal for contextual capacity, idle explanations and controls. Keep the Project header small.</p><svg viewBox="0 0 460 355" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="353" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="34" font-size="19" font-weight="600">Ballast</text>
+<rect x="266" y="12" width="144" height="33" rx="6" fill="var(--accent)" fill-opacity=".09"/>
+<circle cx="282" cy="29" r="3.5" fill="var(--success)"/>
+<text x="293" y="34">Running · 3/4 ⌃</text>
+<text x="427" y="33" font-size="18">···</text>
+<rect x="125" y="54" width="310" height="283" rx="9" stroke="var(--border)" fill="none"/>
+<text x="142" y="82" font-size="15" font-weight="600">Loop running</text>
+<text x="418" y="82" text-anchor="end" fill="var(--muted)">3 of 4 busy</text>
+<g fill="var(--accent)">
+<rect x="142" y="99" width="64" height="7" rx="3"/>
+<rect x="212" y="99" width="64" height="7" rx="3"/>
+<rect x="282" y="99" width="64" height="7" rx="3"/>
+</g>
+<rect x="352" y="99" width="64" height="7" rx="3" fill="var(--muted)" fill-opacity=".2"/>
+<text x="142" y="134" fill="var(--muted)">1 slot idle</text>
+<text x="142" y="155" font-size="12" fill="var(--muted)">Waiting for a ready issue.</text>
+<path d="M142 173H417" stroke="var(--border)"/>
+<text x="142" y="200">Slots</text>
+<rect x="319" y="181" width="98" height="29" rx="5" fill="none" stroke="var(--border)"/>
+<text x="334" y="201" text-anchor="middle" font-size="17">−</text><text x="368" y="201" text-anchor="middle">4</text><text x="401" y="201" text-anchor="middle" font-size="17">+</text>
+<path d="M351 182V209 M384 182V209" stroke="var(--border)"/>
+<text x="142" y="235">Pause</text>
+<text x="222" y="235">Restart</text>
+<text x="304" y="235">Stop…</text>
+<path d="M142 253H417" stroke="var(--border)"/>
+<text x="142" y="282" fill="var(--accent)">Open Dashboard →</text>
+<text x="142" y="314">Project settings</text>
+</svg></section>
+<section id="publication"><h2>Publication settings</h2><p>Earlier labels. Use issue / epic, merge / merge-request. No redundant Override label.</p><svg viewBox="0 0 490 387" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="488" height="385" rx="9" fill="none" stroke="var(--border)"/>
+<text x="20" y="32" font-weight="600" font-size="17">Publication</text>
+<text x="20" y="56" fill="var(--muted)">PROJ-142 · Account recovery</text>
+<path d="M20 74H470" stroke="var(--border)"/>
+<text x="20" y="103" font-weight="500">Integration</text>
+<rect x="20" y="115" width="450" height="34" rx="5" fill="none" stroke="var(--border)"/>
+<text x="32" y="137">Epic branch</text><text x="453" y="137" text-anchor="end">⌄</text>
+<text x="20" y="169" fill="var(--muted)" font-size="12">All child issues merge into a shared integration branch.</text>
+<text x="20" y="202" font-weight="500">Target branch</text>
+<rect x="20" y="214" width="450" height="34" rx="5" fill="none" stroke="var(--border)"/>
+<text x="32" y="236" font-family="monospace" font-size="12">feature/PROJ-142-account-recovery</text>
+<text x="20" y="278" font-weight="500">When complete</text>
+<text x="468" y="278" text-anchor="end" fill="var(--accent)">Open pull request ⌄</text>
+<text x="20" y="310">Automatically merge PR</text>
+<rect x="428" y="296" width="40" height="22" rx="11" fill="var(--muted)" fill-opacity=".25"/>
+<circle cx="440" cy="307" r="8" fill="var(--muted)"/>
+<path d="M20 336H470" stroke="var(--border)"/>
+<text x="20" y="367" fill="var(--accent)">Use project defaults</text>
+<rect x="388" y="346" width="80" height="30" rx="5" fill="var(--accent)" fill-opacity=".14"/>
+<text x="428" y="366" text-anchor="middle" fill="var(--accent)">Save</text>
+</svg></section>
+<section id="dispatch-entry"><h2>Integrated manual Run entry</h2><p>Corrected workflow after rejecting a separate Runs workspace.</p><svg viewBox="0 0 820 396" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="818" height="394" rx="9" fill="none" stroke="var(--border)"/>
+<path d="M0 48H820 M350 48V396" stroke="var(--border)"/>
+<text x="17" y="30" font-size="17" font-weight="600">Atlas</text>
+<circle cx="678" cy="25" r="3.5" fill="var(--muted)"/><text x="690" y="30" fill="var(--muted)">Loop stopped ⌄</text>
+<text x="17" y="80" font-weight="600" fill="var(--accent)">Issues</text><text x="93" y="80">Queue</text><text x="168" y="80">Needs you</text>
+<path d="M0 94H350" stroke="var(--border)"/>
+<rect x="9" y="110" width="332" height="33" rx="5" fill="var(--accent)" fill-opacity=".12"/>
+<text x="17" y="132">⌄</text><text x="36" y="132" font-weight="600">WEB-142 · Account recovery</text>
+<rect x="236" y="117" width="35" height="19" rx="9" fill="var(--muted)" fill-opacity=".12"/>
+<text x="253" y="131" font-size="11" text-anchor="middle" fill="var(--muted)">0/5</text>
+<path d="M22 148V306" stroke="var(--border)"/>
+<g fill="none" stroke="var(--muted)"><circle cx="39" cy="164" r="4"/><circle cx="39" cy="197" r="4"/></g>
+<text x="52" y="169">Create recovery tokens</text><text x="329" y="169" text-anchor="end" fill="var(--muted)">Ready</text>
+<text x="52" y="202">Build recovery form</text><text x="329" y="202" text-anchor="end" fill="var(--muted)">Ready</text>
+<g fill="var(--muted)"><text x="38" y="235">⊖</text><text x="38" y="268">⊖</text><text x="38" y="301">⊖</text></g>
+<text x="52" y="235">Connect form to API</text><text x="329" y="235" text-anchor="end" fill="var(--muted)">Blocked</text>
+<text x="52" y="268">Send recovery email</text><text x="329" y="268" text-anchor="end" fill="var(--muted)">Blocked</text>
+<text x="52" y="301">Integration tests</text><text x="329" y="301" text-anchor="end" fill="var(--muted)">Blocked</text>
+<text x="18" y="343" fill="var(--muted)">›</text><text x="36" y="343" font-weight="500">WEB-156 · Audit logging</text>
+<text x="370" y="77" fill="var(--muted)" font-family="monospace" font-size="12">atlas#r142</text>
+<rect x="612" y="59" width="83" height="29" rx="5" fill="none" stroke="var(--border)"/>
+<text x="653" y="78" text-anchor="middle">Discuss</text>
+<rect x="704" y="59" width="99" height="29" rx="5" fill="var(--accent)" fill-opacity=".15"/>
+<text x="753" y="78" text-anchor="middle" fill="var(--accent)" font-weight="600">▷ Run epic…</text>
+<text x="370" y="121" font-size="21" font-weight="600">Account recovery</text>
+<text x="370" y="147" fill="var(--muted)">To do · High priority · 0 of 5 closed</text>
+<rect x="370" y="165" width="433" height="31" rx="6" fill="var(--muted)" fill-opacity=".08"/>
+<rect x="373" y="168" width="139" height="25" rx="4" fill="var(--muted)" fill-opacity=".13"/>
+<text x="443" y="185" text-anchor="middle" font-weight="600">Issue</text><text x="586" y="185" text-anchor="middle">Comments</text><text x="729" y="185" text-anchor="middle">History</text>
+<text x="370" y="227" font-weight="600">Description</text>
+<text x="370" y="253">Allow users to recover access to their accounts using</text>
+<text x="370" y="272">a time-limited email link.</text>
+<text x="370" y="309" font-weight="600">Acceptance criteria</text>
+<text x="370" y="334" fill="var(--muted)">○</text><text x="388" y="334">Recovery links expire after 30 minutes.</text>
+<text x="370" y="357" fill="var(--muted)">○</text><text x="388" y="357">Tokens cannot be reused.</text>
+</svg></section>
+<section id="dispatch-dialog"><h2>Run confirmation</h2><p>After confirmation return to the same inspector.</p><svg viewBox="0 0 480 390" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="478" height="388" rx="10" fill="none" stroke="var(--border)"/>
+<text x="20" y="34" font-weight="600" font-size="18">Run epic</text>
+<text x="20" y="62" font-size="14" font-weight="500">WEB-142 · Account recovery</text>
+<text x="20" y="84" fill="var(--muted)">5 issues · 2 ready now · 3 blocked</text>
+<text x="20" y="126">Parallel workers</text>
+<rect x="352" y="106" width="107" height="29" rx="5" fill="none" stroke="var(--border)"/>
+<text x="370" y="126" text-anchor="middle">−</text><text x="406" y="126" text-anchor="middle">2</text><text x="441" y="126" text-anchor="middle">+</text>
+<path d="M388 106V135 M423 106V135" stroke="var(--border)"/>
+<text x="20" y="166">Implementation model</text><text x="458" y="166" text-anchor="end" fill="var(--muted)">Project default ⌄</text>
+<text x="20" y="201">Review model</text><text x="458" y="201" text-anchor="end" fill="var(--muted)">Project default ⌄</text>
+<text x="20" y="242" font-weight="600">Publication</text>
+<text x="20" y="265" fill="var(--muted)">Epic branch → Merge request → main</text>
+<text x="458" y="265" text-anchor="end" fill="var(--accent)">Edit</text>
+<text x="20" y="306" fill="var(--muted)" font-size="12">Runs independently of the project loop and its slots.</text>
+<path d="M20 325H460" stroke="var(--border)"/>
+<text x="301" y="360">Cancel</text>
+<rect x="360" y="339" width="100" height="33" rx="6" fill="var(--accent)" fill-opacity=".15"/>
+<text x="410" y="360" text-anchor="middle" fill="var(--accent)" font-weight="600">Run epic</text>
+</svg></section>
+<section id="dispatch-active"><h2>Manual execution in place</h2><p>Not a standalone monitor.</p><svg viewBox="0 0 480 218" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="478" height="216" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="29" font-family="monospace" font-size="12" fill="var(--muted)">atlas#r142</text>
+<text x="316" y="29">Discuss</text>
+<rect x="379" y="10" width="84" height="29" rx="5" fill="none" stroke="var(--border)"/>
+<circle cx="392" cy="24" r="3" fill="var(--success)"/>
+<text x="402" y="29">Run ⌄</text>
+<text x="18" y="67" font-size="21" font-weight="600">Account recovery</text>
+<text x="18" y="94" fill="var(--muted)">In progress · High priority · 2 of 5 closed</text>
+<rect x="18" y="112" width="444" height="5" rx="2" fill="var(--muted)" fill-opacity=".15"/>
+<rect x="18" y="112" width="177" height="5" rx="2" fill="var(--success)"/>
+<text x="18" y="140" fill="var(--muted)" font-size="12">Manual run · 2 workers · 1 implementing, 1 reviewing</text>
+<rect x="18" y="163" width="444" height="34" rx="6" fill="var(--muted)" fill-opacity=".08"/>
+<text x="93" y="185" text-anchor="middle" font-weight="600">Issue</text>
+<text x="240" y="185" text-anchor="middle">Comments</text>
+<text x="387" y="185" text-anchor="middle">History</text>
+</svg></section>
+<details><summary>Earlier alternatives and superseded sketches</summary><section id="workbench"><h2>B · Workbench</h2><p>Not chosen as the global design. Its useful parts are in Project.</p><svg viewBox="0 0 920 530" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="918" height="528" rx="10" fill="none" stroke="var(--border)"/>
+<path d="M190 0V530 M610 56V530 M190 56H920" stroke="var(--border)"/>
+<text x="18" y="33" font-size="16" font-weight="600">Roundhouse</text>
+<text x="20" y="78">Overview</text>
+<text x="20" y="111">Needs you</text><text x="165" y="111" fill="var(--warning)" text-anchor="end">3</text>
+<text x="20" y="144">Activity</text>
+<text x="20" y="190" font-size="12" fill="var(--muted)">Projects</text>
+<text x="165" y="190" font-size="18" fill="var(--muted)">+</text>
+<rect x="9" y="203" width="172" height="34" rx="6" fill="var(--accent)" fill-opacity=".13"/>
+<g fill="var(--success)"><circle cx="22" cy="220" r="3.5"/><circle cx="22" cy="255" r="3.5"/><circle cx="22" cy="290" r="3.5"/><circle cx="22" cy="325" r="3.5"/><circle cx="22" cy="360" r="3.5"/></g>
+<text x="35" y="225" font-weight="600">roundhouse</text><text x="35" y="260">tern</text><text x="35" y="295">kata</text><text x="35" y="330">stencil</text><text x="35" y="365">auditkit</text>
+<g font-family="monospace" font-size="12" text-anchor="end" fill="var(--muted)"><text x="169" y="225">3/4</text><text x="169" y="260">3/4</text><text x="169" y="295">2/2</text><text x="169" y="330">1/2</text><text x="169" y="365">0/2</text></g>
+<text x="20" y="503" fill="var(--muted)">Settings</text>
+<text x="211" y="35" font-size="19" font-weight="600">roundhouse</text>
+<circle cx="350" cy="30" r="3.5" fill="var(--success)"/><text x="361" y="35" fill="var(--muted)">Running</text>
+<text x="652" y="35">3 of 4 slots</text>
+<rect x="751" y="14" width="112" height="29" rx="6" fill="none" stroke="var(--border)"/>
+<text x="807" y="33" text-anchor="middle">Loop controls ⌄</text><text x="882" y="34" font-size="18">···</text>
+<text x="210" y="85" fill="var(--accent)" font-weight="600">Sessions</text><text x="294" y="85">Issues</text><text x="358" y="85">Board</text><text x="423" y="85">Feed</text><text x="478" y="85">Needs you</text><text x="555" y="85" fill="var(--warning)">2</text>
+<path d="M190 99H610" stroke="var(--border)"/><path d="M207 99H271" stroke="var(--accent)" stroke-width="2"/>
+<text x="210" y="130" fill="var(--error)">Main check failed</text><text x="588" y="130" text-anchor="end" fill="var(--accent)">View repair →</text>
+<text x="210" y="168" font-size="12" fill="var(--muted)">Active</text>
+<rect x="200" y="180" width="400" height="66" rx="6" fill="var(--accent)" fill-opacity=".10"/>
+<circle cx="216" cy="202" r="4" fill="var(--success)"/>
+<text x="229" y="207" font-weight="600">Repair failing main check</text>
+<text x="585" y="207" text-anchor="end" fill="var(--muted)">4m</text>
+<text x="229" y="229" fill="var(--muted)">k7ad · Generator · Running tests</text>
+<circle cx="216" cy="270" r="4" fill="var(--success)"/>
+<text x="229" y="275" font-weight="500">Improve session recovery</text>
+<text x="585" y="275" text-anchor="end" fill="var(--muted)">8m</text>
+<text x="229" y="297" fill="var(--muted)">v9bx · Evaluator · Reviewing changes</text>
+<circle cx="216" cy="338" r="4" fill="var(--warning)"/>
+<text x="229" y="343" font-weight="500">Simplify project setup</text>
+<text x="585" y="343" text-anchor="end" fill="var(--muted)">12m</text>
+<text x="229" y="365" fill="var(--warning)">m3ft · Generator · Waiting for you</text>
+<path d="M210 385H590" stroke="var(--border)"/>
+<text x="210" y="411" font-size="12" fill="var(--muted)">Recent</text>
+<text x="229" y="444">Improve issue filtering</text><text x="585" y="444" text-anchor="end" fill="var(--muted)">18m ago</text>
+<text x="229" y="478">Fix stale loop state</text><text x="585" y="478" text-anchor="end" fill="var(--muted)">36m ago</text>
+<text x="630" y="85" font-family="monospace" fill="var(--muted)">k7ad</text>
+<text x="893" y="85" text-anchor="end" fill="var(--muted)">×</text>
+<text x="630" y="117" font-size="18" font-weight="600">Repair failing main check</text>
+<text x="630" y="142" fill="var(--muted)">Generator · Running</text>
+<rect x="630" y="163" width="122" height="30" rx="6" fill="var(--accent)" fill-opacity=".14"/>
+<text x="691" y="183" text-anchor="middle" fill="var(--accent)">Open session ↗</text>
+<text x="773" y="183">View issue</text>
+<path d="M630 215H900" stroke="var(--border)"/>
+<g fill="var(--muted)"><text x="630" y="244">Model</text><text x="630" y="272">Elapsed</text><text x="630" y="300">Cost</text><text x="630" y="328">Tool calls</text></g>
+<g text-anchor="end"><text x="897" y="244">Sonnet 4.5</text><text x="897" y="272">4m 12s</text><text x="897" y="300">$1.24</text><text x="897" y="328">37</text></g>
+<path d="M630 350H900" stroke="var(--border)"/>
+<text x="630" y="380" font-weight="600">Activity</text>
+<path d="M636 401V478" stroke="var(--border)"/>
+<circle cx="636" cy="404" r="4" fill="var(--accent)"/><circle cx="636" cy="440" r="3" fill="var(--muted)"/><circle cx="636" cy="476" r="3" fill="var(--muted)"/>
+<text x="650" y="409">Running bun test</text>
+<text x="650" y="445" fill="var(--muted)">Edited loop.js</text>
+<text x="650" y="481" fill="var(--muted)">Read failure report</text>
+</svg></section>
+<section id="inbox"><h2>D · Inbox</h2><p>Not chosen as the home screen. Useful for attention triage.</p><svg viewBox="0 0 920 500" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="918" height="498" rx="10" fill="none" stroke="var(--border)"/>
+<path d="M0 55H920 M338 55V500" stroke="var(--border)"/>
+<text x="22" y="34" font-size="17" font-weight="600">Roundhouse</text>
+<text x="173" y="34" fill="var(--accent)" font-weight="600">Inbox</text><text x="219" y="34" fill="var(--warning)">3</text>
+<text x="255" y="34">Projects</text><text x="343" y="34">Sessions</text><text x="436" y="34">Activity</text>
+<circle cx="702" cy="29" r="3.5" fill="var(--success)"/><text x="714" y="34" fill="var(--muted)">5 loops · 9 busy</text><text x="841" y="34" fill="var(--muted)">Settings</text>
+<text x="19" y="92" font-size="20" font-weight="600">Needs you</text>
+<text x="315" y="91" text-anchor="end" fill="var(--muted)">All projects ⌄</text>
+<rect x="10" y="113" width="318" height="91" rx="7" fill="var(--accent)" fill-opacity=".10"/>
+<text x="22" y="136" fill="var(--warning)" font-size="12">Question</text><text x="312" y="136" text-anchor="end" fill="var(--muted)">12m</text>
+<text x="22" y="160" font-weight="600">Simplify project setup</text>
+<text x="22" y="183" fill="var(--muted)">roundhouse · m3ft</text>
+<text x="22" y="229" fill="var(--warning)" font-size="12">Proposed change</text><text x="312" y="229" text-anchor="end" fill="var(--muted)">24m</text>
+<text x="22" y="253" font-weight="500">Update verification instructions</text>
+<text x="22" y="276" fill="var(--muted)">roundhouse · wacz</text>
+<path d="M20 294H317" stroke="var(--border)"/>
+<text x="22" y="320" fill="var(--error)" font-size="12">Blocked run</text><text x="312" y="320" text-anchor="end" fill="var(--muted)">41m</text>
+<text x="22" y="344" font-weight="500">Restore detached sessions</text>
+<text x="22" y="367" fill="var(--muted)">tern · d81a</text>
+<text x="368" y="93" fill="var(--muted)">roundhouse / m3ft</text><text x="890" y="93" text-anchor="end" fill="var(--accent)">Open issue ↗</text>
+<text x="368" y="134" font-size="22" font-weight="600">Simplify project setup</text>
+<text x="368" y="163" fill="var(--muted)">Generator asked 12 minutes ago</text>
+<path d="M368 186H890" stroke="var(--border)"/>
+<text x="368" y="222" font-size="15">Should adding a project also start its loop, or should</text>
+<text x="368" y="245" font-size="15">the user explicitly start it after setup?</text>
+<text x="368" y="281" fill="var(--muted)">View issue context  ⌄</text>
+<rect x="368" y="315" width="522" height="96" rx="7" fill="none" stroke="var(--accent)" stroke-opacity=".65"/>
+<text x="383" y="342">Keep setup and starting the loop separate.</text>
+<path d="M656 329V346" stroke="var(--accent)" stroke-width="1.5"/>
+<text x="368" y="449" fill="var(--muted)" font-size="12">Reply returns this issue to the queue.</text>
+<rect x="748" y="427" width="142" height="34" rx="6" fill="var(--accent)" fill-opacity=".15"/>
+<text x="819" y="449" text-anchor="middle" fill="var(--accent)" font-weight="600">Send reply  ⌘↵</text>
+</svg></section>
+<section id="rail"><h2>Early combined proposal</h2><p>Superseded. Avoid the internal navigation rail.</p><svg viewBox="0 0 920 385" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="918" height="383" rx="9" stroke="var(--border)" fill="none"/>
+<path d="M192 0V385 M192 58H920 M192 328H920" stroke="var(--border)"/>
+<text x="18" y="33" font-size="16" font-weight="600">Roundhouse</text>
+<rect x="10" y="54" width="172" height="32" rx="5" fill="var(--accent)" fill-opacity=".12"/>
+<text x="23" y="75" fill="var(--accent)" font-weight="600">Overview</text>
+<text x="23" y="108">Needs you</text><text x="165" y="108" text-anchor="end" fill="var(--warning)">3</text>
+<text x="23" y="141">Sessions</text>
+<text x="23" y="174">Activity</text>
+<text x="23" y="213" fill="var(--muted)" font-size="12">Projects</text>
+<text x="167" y="213" font-size="17">+</text>
+<text x="23" y="243">roundhouse</text><text x="23" y="271">tern</text><text x="23" y="299">kata</text><text x="23" y="327">stencil</text>
+<text x="23" y="365" fill="var(--muted)">Settings</text>
+<text x="215" y="36" font-size="20" font-weight="600">Overview</text>
+<text x="891" y="35" text-anchor="end" fill="var(--muted)">Loop actions ⌄</text>
+<text x="216" y="97" font-size="19" font-weight="500">5 loops running</text>
+<text x="387" y="97" fill="var(--muted)">9 / 14 slots busy</text>
+<text x="549" y="97" fill="var(--warning)">3 need you</text>
+<text x="682" y="97" fill="var(--error)">1 failing main</text>
+<text x="892" y="97" text-anchor="end">$63.88</text>
+<path d="M214 121H898" stroke="var(--border)"/>
+<g fill="var(--muted)" font-size="12"><text x="216" y="148">Project</text><text x="390" y="148">Loop</text><text x="512" y="148">Slots</text><text x="608" y="148">Queue</text><text x="710" y="148">Main</text><text x="808" y="148">Needs you</text></g>
+<g stroke="var(--border)" opacity=".65"><path d="M214 159H898 M214 192H898 M214 225H898 M214 258H898 M214 291H898"/></g>
+<g font-weight="500"><text x="216" y="181">roundhouse</text><text x="216" y="214">tern</text><text x="216" y="247">kata</text><text x="216" y="280">stencil</text><text x="216" y="313">auditkit</text></g>
+<g fill="var(--success)"><circle cx="394" cy="176" r="3"/><circle cx="394" cy="209" r="3"/><circle cx="394" cy="242" r="3"/><circle cx="394" cy="275" r="3"/><circle cx="394" cy="308" r="3"/></g>
+<g fill="var(--muted)"><text x="405" y="181">Running</text><text x="405" y="214">Running</text><text x="405" y="247">Running</text><text x="405" y="280">Running</text><text x="405" y="313">Running</text></g>
+<g font-family="monospace"><text x="512" y="181">3 / 4</text><text x="512" y="214">3 / 4</text><text x="512" y="247">2 / 2</text><text x="512" y="280">1 / 2</text><text x="512" y="313">0 / 2</text><text x="621" y="181">12</text><text x="621" y="214">24</text><text x="621" y="247"> 6</text><text x="621" y="280"> 3</text><text x="621" y="313"> 0</text></g>
+<text x="710" y="181" fill="var(--error)">Failing</text>
+<g fill="var(--muted)"><text x="710" y="214">Passing</text><text x="710" y="247">Passing</text><text x="710" y="280">Passing</text><text x="710" y="313">Passing</text></g>
+<g fill="var(--warning)"><text x="832" y="181">2</text><text x="832" y="214">1</text></g>
+<text x="216" y="360" fill="var(--muted)">Updated just now</text>
+<text x="892" y="360" text-anchor="end" fill="var(--muted)">?  Keyboard shortcuts</text>
+</svg></section>
+<section id="explorer"><h2>Issue explorer</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 660" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="658" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="34" font-size="19" font-weight="600">Ballast</text>
+<circle cx="282" cy="29" r="3.5" fill="var(--success)"/>
+<text x="293" y="34" fill="var(--muted)">Running · 3/4 ⌄</text>
+<text x="427" y="33" font-size="18">···</text>
+<text x="18" y="76" fill="var(--accent)" font-weight="600">Issues</text>
+<text x="99" y="76">Queue</text><text x="151" y="76" fill="var(--muted)">12</text>
+<text x="202" y="76">Needs you</text><text x="280" y="76" fill="var(--warning)">2</text>
+<path d="M0 90H460" stroke="var(--border)"/>
+<path d="M15 90H63" stroke="var(--accent)" stroke-width="2"/>
+<rect x="16" y="105" width="290" height="31" rx="6" fill="none" stroke="var(--border)"/>
+<circle cx="32" cy="119" r="5" fill="none" stroke="var(--muted)" stroke-width="1.4"/>
+<path d="M36 123L40 127" stroke="var(--muted)" stroke-width="1.4"/>
+<text x="50" y="125" fill="var(--muted)">Search issues</text>
+<text x="288" y="125" fill="var(--muted)">/</text>
+<text x="321" y="125">Filter ⌄</text><text x="393" y="125">View ⌄</text>
+<text x="18" y="170" font-size="16" fill="var(--muted)">⌄</text>
+<text x="39" y="170" font-weight="600" font-size="14">Second review remediation</text>
+<text x="438" y="170" text-anchor="end" fill="var(--muted)">5 / 8</text>
+<path d="M26 183V387" stroke="var(--border)"/>
+<rect x="34" y="185" width="411" height="54" rx="5" fill="var(--warning)" fill-opacity=".06"/>
+<circle cx="49" cy="203" r="4" fill="var(--warning)"/>
+<text x="63" y="208" font-weight="500">Window recovery</text>
+<text x="63" y="227" font-family="monospace" font-size="11" fill="var(--muted)">n601</text>
+<text x="105" y="227" font-size="12" fill="var(--warning)">Needs you · 3 rejected attempts</text>
+<circle cx="49" cy="257" r="4" fill="var(--accent)"/>
+<text x="63" y="262">Isolate updater tests</text>
+<text x="63" y="281" font-size="11" font-family="monospace" fill="var(--muted)">y7hp</text>
+<text x="105" y="281" font-size="12" fill="var(--accent)">Evaluating</text>
+<circle cx="49" cy="311" r="4" stroke="var(--muted)" fill="none"/>
+<text x="63" y="316">Harden application startup</text>
+<text x="63" y="335" font-size="11" font-family="monospace" fill="var(--muted)">a42k</text>
+<text x="105" y="335" font-size="12" fill="var(--muted)">Ready · #3 in queue</text>
+<text x="43" y="373" fill="var(--success)">✓</text><text x="63" y="373" fill="var(--muted)">5 completed</text>
+<path d="M16 396H444" stroke="var(--border)"/>
+<text x="18" y="426" font-size="16" fill="var(--muted)">⌄</text>
+<text x="39" y="426" font-weight="600" font-size="14">Release preparation</text>
+<text x="438" y="426" text-anchor="end" fill="var(--muted)">2 / 4</text>
+<path d="M26 438V560" stroke="var(--border)"/>
+<circle cx="49" cy="455" r="4" fill="var(--accent)"/>
+<text x="63" y="460">Homebrew distribution</text>
+<text x="63" y="479" font-size="11" font-family="monospace" fill="var(--muted)">c84f</text>
+<text x="105" y="479" font-size="12" fill="var(--accent)">Generating</text>
+<circle cx="49" cy="509" r="4" fill="var(--muted)"/>
+<text x="63" y="514">Publish release candidate</text>
+<text x="63" y="533" font-size="11" font-family="monospace" fill="var(--muted)">v07y</text>
+<text x="105" y="533" font-size="12" fill="var(--muted)">Blocked by 2 issues</text>
+<text x="43" y="563" fill="var(--success)">✓</text><text x="63" y="563" fill="var(--muted)">2 completed</text>
+<path d="M16 581H444" stroke="var(--border)"/>
+<text x="20" y="611" font-size="18" fill="var(--muted)">›</text>
+<text x="39" y="611" font-weight="600" font-size="14">Accessibility improvements</text>
+<text x="438" y="611" text-anchor="end" fill="var(--muted)">3 / 11</text>
+<text x="20" y="644" font-size="18" fill="var(--muted)">›</text>
+<text x="39" y="644" font-weight="600" font-size="14">Performance</text>
+<text x="438" y="644" text-anchor="end" fill="var(--muted)">5 / 9</text>
+</svg></section>
+<section id="ledger"><h2>Issue ledger</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 660" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="658" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="34" font-size="19" font-weight="600">Ballast</text>
+<circle cx="282" cy="29" r="3.5" fill="var(--success)"/>
+<text x="293" y="34" fill="var(--muted)">Running · 3/4 ⌄</text>
+<text x="427" y="33" font-size="18">···</text>
+<text x="18" y="76" fill="var(--accent)" font-weight="600">Issues</text>
+<text x="99" y="76">Queue</text><text x="151" y="76" fill="var(--muted)">12</text>
+<text x="202" y="76">Needs you</text><text x="280" y="76" fill="var(--warning)">2</text>
+<path d="M0 90H460" stroke="var(--border)"/>
+<path d="M15 90H63" stroke="var(--accent)" stroke-width="2"/>
+<rect x="16" y="105" width="290" height="31" rx="6" fill="none" stroke="var(--border)"/>
+<circle cx="32" cy="119" r="5" fill="none" stroke="var(--muted)" stroke-width="1.4"/>
+<path d="M36 123L40 127" stroke="var(--muted)" stroke-width="1.4"/>
+<text x="50" y="125" fill="var(--muted)">Search issues</text>
+<text x="288" y="125" fill="var(--muted)">/</text>
+<text x="321" y="125">Filter ⌄</text><text x="393" y="125">View ⌄</text>
+<g font-size="12" fill="var(--muted)"><text x="18" y="165">Priority ↓</text><text x="108" y="165">Issue</text><text x="438" y="165" text-anchor="end">Status</text></g>
+<g stroke="var(--border)" opacity=".65"><path d="M14 177H446 M14 211H446 M14 245H446 M14 279H446 M14 313H446 M14 347H446 M14 381H446 M14 415H446 M14 449H446 M14 483H446 M14 517H446 M14 551H446 M14 585H446 M14 619H446"/></g>
+<g font-family="monospace" font-size="11" fill="var(--muted)">
+<text x="18" y="198" fill="var(--error)">P0</text><text x="18" y="232">P1</text><text x="18" y="266">P1</text><text x="18" y="300">P1</text><text x="18" y="334">P1</text><text x="18" y="368">P1</text><text x="18" y="402">P2</text><text x="18" y="436">P2</text><text x="18" y="470">P2</text><text x="18" y="504">P2</text><text x="18" y="538">P2</text><text x="18" y="572">P2</text><text x="18" y="606">P3</text>
+<text x="51" y="198">n601</text><text x="51" y="232">y7hp</text><text x="51" y="266">c84f</text><text x="51" y="300">m8jk</text><text x="51" y="334">a42k</text><text x="51" y="368">v07y</text><text x="51" y="402">b3rf</text><text x="51" y="436">l2np</text><text x="51" y="470">d44p</text><text x="51" y="504">v92d</text><text x="51" y="538">u56m</text><text x="51" y="572">f81q</text><text x="51" y="606">j85s</text>
+</g>
+<g font-size="12.5">
+<text x="108" y="198">Window recovery</text>
+<text x="108" y="232">Isolate updater tests</text>
+<text x="108" y="266">Homebrew distribution</text>
+<text x="108" y="300">Cache invalidation</text>
+<text x="108" y="334">Harden application startup</text>
+<text x="108" y="368">Publish release candidate</text>
+<text x="108" y="402">Improve keyboard navigation</text>
+<text x="108" y="436">Review update policy</text>
+<text x="108" y="470">Reduce startup time</text>
+<text x="108" y="504">Fix toolbar alignment</text>
+<text x="108" y="538">Improve error messages</text>
+<text x="108" y="572">Support larger text</text>
+<text x="108" y="606">Refresh documentation</text>
+</g>
+<g font-size="12" text-anchor="end" fill="var(--muted)">
+<text x="438" y="198" fill="var(--warning)">Needs you</text>
+<text x="438" y="232" fill="var(--accent)">Evaluating</text>
+<text x="438" y="266" fill="var(--accent)">Generating</text>
+<text x="438" y="300" fill="var(--accent)">Merging</text>
+<text x="438" y="334">Ready</text>
+<text x="438" y="368">Blocked</text>
+<text x="438" y="402">Ready</text>
+<text x="438" y="436" fill="var(--warning)">Needs you</text>
+<text x="438" y="470">Ready</text>
+<text x="438" y="504">Ready</text>
+<text x="438" y="538">Blocked</text>
+<text x="438" y="572">Ready</text>
+<text x="438" y="606">Ready</text>
+</g>
+<text x="18" y="644" font-size="12" fill="var(--muted)">43 open issues</text>
+<text x="438" y="644" font-size="12" fill="var(--muted)" text-anchor="end">Show completed</text>
+</svg></section>
+<section id="pulse"><h2>Project pulse</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 660" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="658" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="34" font-size="19" font-weight="600">Ballast</text>
+<circle cx="282" cy="29" r="3.5" fill="var(--success)"/>
+<text x="293" y="34" fill="var(--muted)">Running · 3/4 ⌄</text>
+<text x="427" y="33" font-size="18">···</text>
+<text x="18" y="76" fill="var(--accent)" font-weight="600">Issues</text>
+<text x="99" y="76">Queue</text><text x="151" y="76" fill="var(--muted)">12</text>
+<text x="202" y="76">Needs you</text><text x="280" y="76" fill="var(--warning)">2</text>
+<path d="M0 90H460" stroke="var(--border)"/>
+<path d="M15 90H63" stroke="var(--accent)" stroke-width="2"/>
+<rect x="16" y="105" width="290" height="31" rx="6" fill="none" stroke="var(--border)"/>
+<circle cx="32" cy="119" r="5" fill="none" stroke="var(--muted)" stroke-width="1.4"/>
+<path d="M36 123L40 127" stroke="var(--muted)" stroke-width="1.4"/>
+<text x="50" y="125" fill="var(--muted)">Search issues</text>
+<text x="288" y="125" fill="var(--muted)">/</text>
+<text x="321" y="125">Filter ⌄</text><text x="393" y="125">View ⌄</text>
+<text x="18" y="170" fill="var(--warning)" font-weight="600">Needs you</text>
+<text x="438" y="170" text-anchor="end" fill="var(--muted)">2</text>
+<path d="M17 185V267" stroke="var(--warning)" stroke-width="2"/>
+<text x="31" y="200" font-weight="500">Window recovery</text>
+<text x="31" y="219" fill="var(--muted)" font-size="12">n601 · Rejected 3 times</text>
+<text x="31" y="247" font-weight="500">Review update policy</text>
+<text x="31" y="266" fill="var(--muted)" font-size="12">l2np · Agent has a question</text>
+<path d="M17 287H443" stroke="var(--border)"/>
+<text x="18" y="314" font-weight="600">In progress</text>
+<text x="438" y="314" text-anchor="end" fill="var(--muted)">3</text>
+<g font-family="monospace" fill="var(--muted)" font-size="11"><text x="19" y="346">c84f</text><text x="19" y="379">y7hp</text><text x="19" y="412">m8jk</text></g>
+<text x="66" y="346">Homebrew distribution</text><text x="66" y="379">Isolate updater tests</text><text x="66" y="412">Cache invalidation</text>
+<g fill="var(--accent)" text-anchor="end" font-size="12"><text x="438" y="346">Generating</text><text x="438" y="379">Evaluating</text><text x="438" y="412">Merging</text></g>
+<path d="M17 432H443" stroke="var(--border)"/>
+<text x="18" y="462" font-weight="600">Ready</text><text x="438" y="462" text-anchor="end" fill="var(--muted)">12</text>
+<g font-family="monospace" fill="var(--muted)" font-size="11"><text x="19" y="493">a42k</text><text x="19" y="523">b3rf</text><text x="19" y="553">d44p</text></g>
+<text x="66" y="493">Harden application startup</text><text x="66" y="523">Improve keyboard navigation</text><text x="66" y="553">Reduce startup time</text>
+<text x="66" y="581" fill="var(--muted)">Show 9 more</text>
+<path d="M17 596H443" stroke="var(--border)"/>
+<text x="18" y="620" font-weight="500">›  Blocked</text><text x="438" y="620" text-anchor="end" fill="var(--muted)">8</text>
+<text x="18" y="645" font-weight="500">›  Completed recently</text><text x="438" y="645" text-anchor="end" fill="var(--muted)">24</text>
+</svg></section>
+<section id="views"><h2>View options</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 315" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="18" y="10" width="424" height="291" rx="9" stroke="var(--border)" fill="none"/>
+<text x="35" y="37" fill="var(--muted)" font-size="12">Layout</text>
+<rect x="35" y="49" width="117" height="63" rx="6" fill="var(--accent)" fill-opacity=".1" stroke="var(--accent)"/>
+<rect x="164" y="49" width="117" height="63" rx="6" fill="none" stroke="var(--border)"/>
+<rect x="293" y="49" width="131" height="63" rx="6" fill="none" stroke="var(--border)"/>
+<g stroke="var(--accent)" fill="none" stroke-width="1.3"><path d="M74 63H110 M78 66V82 M78 72H85 M78 81H85 M88 72H112 M88 81H106"/></g>
+<g stroke="var(--muted)" fill="none" stroke-width="1.3"><path d="M204 63H241 M204 72H241 M204 81H241 M212 59V85 M233 59V85"/><rect x="339" y="60" width="10" height="23" rx="1"/><rect x="354" y="60" width="10" height="17" rx="1"/><rect x="369" y="60" width="10" height="20" rx="1"/></g>
+<text x="93" y="102" text-anchor="middle" fill="var(--accent)">Tree</text><text x="222" y="102" text-anchor="middle">List</text><text x="358" y="102" text-anchor="middle">Board</text>
+<path d="M35 128H424" stroke="var(--border)"/>
+<text x="35" y="155">Group by</text><text x="422" y="155" text-anchor="end" fill="var(--muted)">Parent issue  ⌄</text>
+<text x="35" y="190">Sort by</text><text x="422" y="190" text-anchor="end" fill="var(--muted)">Priority  ⌄</text>
+<text x="35" y="225">Density</text><text x="422" y="225" text-anchor="end" fill="var(--muted)">Comfortable  ⌄</text>
+<path d="M35 242H424" stroke="var(--border)"/>
+<text x="35" y="275">Completed issues</text><text x="422" y="275" text-anchor="end" fill="var(--muted)">Collapsed  ⌄</text>
+</svg></section>
+<section id="statuses"><h2>Early status ideas</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 560 280" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="558" height="278" rx="8" fill="none" stroke="var(--border)"/>
+<g stroke="var(--border)" opacity=".7"><path d="M15 47H545 M15 93H545 M15 139H545 M15 185H545 M15 231H545"/></g>
+<circle cx="22" cy="24" r="4" stroke="var(--muted)" fill="none"/>
+<circle cx="22" cy="70" r="4" fill="var(--accent)"/>
+<circle cx="22" cy="116" r="4" fill="var(--accent)"/>
+<circle cx="22" cy="162" r="4" fill="var(--muted)"/>
+<circle cx="22" cy="208" r="4" fill="var(--error)"/>
+<text x="16" y="259" fill="var(--success)">✓</text>
+<g font-family="monospace" font-size="11" fill="var(--muted)"><text x="38" y="29">a42k</text><text x="38" y="75">c84f</text><text x="38" y="121">l2np</text><text x="38" y="167">v07y</text><text x="38" y="213">n601</text><text x="38" y="259">j85s</text></g>
+<text x="86" y="29">Harden application startup</text>
+<text x="86" y="75">Homebrew distribution</text>
+<text x="86" y="121">Review update policy</text>
+<text x="86" y="167">Publish release candidate</text>
+<text x="86" y="213">Window recovery</text>
+<text x="86" y="259" fill="var(--muted)">Refresh documentation</text>
+<g text-anchor="end" font-size="12">
+<text x="430" y="29" fill="var(--muted)">Ready · #3</text>
+<text x="430" y="75" fill="var(--accent)">Generating</text>
+<text x="430" y="121" fill="var(--accent)">Generating</text>
+<text x="430" y="167" fill="var(--muted)">Blocked</text>
+<text x="430" y="213" fill="var(--error)">Rejected</text>
+<text x="430" y="259" fill="var(--success)">Done</text>
+</g>
+<g fill="var(--warning)" font-size="12" font-weight="500"><text x="449" y="121">Needs you</text><text x="449" y="213">Needs you</text></g>
+</svg></section>
+<section id="queue"><h2>Early queue</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 597" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="595" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="34" font-size="19" font-weight="600">Ballast</text>
+<circle cx="282" cy="29" r="3.5" fill="var(--success)"/>
+<text x="293" y="34" fill="var(--muted)">Running · 3/4 ⌄</text>
+<text x="427" y="33" font-size="18">···</text>
+<text x="18" y="76">Issues</text>
+<text x="99" y="76" fill="var(--accent)" font-weight="600">Queue</text><text x="151" y="76" fill="var(--accent)">12</text>
+<text x="202" y="76">Needs you</text><text x="280" y="76" fill="var(--warning)">2</text>
+<path d="M0 90H460" stroke="var(--border)"/>
+<path d="M95 90H172" stroke="var(--accent)" stroke-width="2"/>
+<text x="18" y="122" font-weight="600">In flight</text><text x="439" y="122" text-anchor="end" fill="var(--muted)">3 of 4 slots</text>
+<g fill="var(--accent)"><circle cx="23" cy="150" r="3.5"/><circle cx="23" cy="183" r="3.5"/><circle cx="23" cy="216" r="3.5"/></g>
+<text x="38" y="155">Homebrew distribution</text><text x="38" y="188">Isolate updater tests</text><text x="38" y="221">Cache invalidation</text>
+<g fill="var(--accent)" text-anchor="end" font-size="12"><text x="439" y="155">Generating</text><text x="439" y="188">Evaluating</text><text x="439" y="221">Merging</text></g>
+<path d="M17 243H443" stroke="var(--border)"/>
+<text x="18" y="274" font-weight="600">Up next</text>
+<text x="439" y="274" text-anchor="end" fill="var(--muted)">12 queued</text>
+<g font-family="monospace" font-size="12" fill="var(--muted)"><text x="18" y="307">01</text><text x="18" y="355">02</text><text x="18" y="403">03</text></g>
+<text x="49" y="307" font-weight="500">Fix release signing</text>
+<text x="49" y="326" fill="var(--muted)" font-size="12">a34b · P0 · Evaluate</text>
+<text x="49" y="355">Improve updater reliability</text>
+<text x="49" y="374" fill="var(--muted)" font-size="12">f2ht · P1 · Revise</text>
+<text x="49" y="403">Harden application startup</text>
+<text x="49" y="422" fill="var(--muted)" font-size="12">a42k · P1 · Generate</text>
+<text x="49" y="453" fill="var(--accent)">Show 9 more</text>
+<path d="M17 474H443" stroke="var(--border)"/>
+<text x="18" y="504" font-weight="600">Held back</text><text x="439" y="504" text-anchor="end" fill="var(--muted)">2</text>
+<text x="18" y="536">Improve update notifications</text>
+<text x="18" y="556" fill="var(--muted)" font-size="12">b72d · Shares files with y7hp</text>
+<text x="18" y="582" fill="var(--muted)" font-size="12">Another issue held by an active dependency</text>
+</svg></section>
+<section id="detail"><h2>Early issue detail</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 690" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="688" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="31" fill="var(--accent)">‹ Issues</text>
+<text x="231" y="31" text-anchor="middle" font-family="monospace" fill="var(--muted)">n601</text>
+<text x="349" y="31" fill="var(--muted)">↑    ↓</text><text x="425" y="30" font-size="17">···</text>
+<path d="M0 49H460" stroke="var(--border)"/>
+<text x="21" y="79" fill="var(--muted)" font-size="12">Second review remediation  ›</text>
+<text x="21" y="114" font-size="22" font-weight="600">Window recovery</text>
+<circle cx="26" cy="137" r="4" fill="var(--error)"/>
+<text x="38" y="142" fill="var(--error)">Rejected</text>
+<text x="111" y="142" fill="var(--muted)">·  P0  ·  Bug</text>
+<path d="M21 165V241" stroke="var(--warning)" stroke-width="2.5"/>
+<text x="35" y="181" font-weight="600" fill="var(--warning)">Needs you</text>
+<text x="35" y="204">Three attempts have been rejected.</text>
+<text x="35" y="224">The loop won't retry without intervention.</text>
+<text x="35" y="246" fill="var(--accent)" font-size="12">View latest rejection →</text>
+<path d="M20 266H440" stroke="var(--border)"/>
+<text x="21" y="294" font-weight="600" font-size="15">Description</text>
+<g font-size="13.5">
+<text x="21" y="321">Restore the previously open application windows</text>
+<text x="21" y="342">after an unexpected termination, preserving their</text>
+<text x="21" y="363">position, size and selected document.</text>
+</g>
+<text x="21" y="402" font-weight="600" font-size="15">Acceptance criteria</text>
+<g fill="none" stroke="var(--muted)"><rect x="22" y="419" width="12" height="12" rx="3"/><rect x="22" y="449" width="12" height="12" rx="3"/><rect x="22" y="479" width="12" height="12" rx="3"/></g>
+<text x="45" y="430">Restore all previously open windows.</text>
+<text x="45" y="460">Preserve the selected document.</text>
+<text x="45" y="490">Cover recovery with a regression test.</text>
+<path d="M20 510H440" stroke="var(--border)"/>
+<text x="21" y="538" font-weight="500">›  Dependencies</text><text x="438" y="538" text-anchor="end" fill="var(--muted)">2</text>
+<text x="21" y="572" font-weight="500">›  Execution history</text><text x="438" y="572" text-anchor="end" fill="var(--muted)">3 attempts</text>
+<text x="21" y="606" font-weight="500">›  Comments</text><text x="438" y="606" text-anchor="end" fill="var(--muted)">8</text>
+<path d="M0 628H460" stroke="var(--border)"/>
+<rect x="18" y="644" width="128" height="30" rx="5" fill="var(--accent)" fill-opacity=".12"/>
+<text x="82" y="664" text-anchor="middle" fill="var(--accent)">Copy reference</text>
+<text x="170" y="664">Comment</text><text x="438" y="664" text-anchor="end" fill="var(--muted)">Open issue ↗</text>
+</svg></section>
+<section id="epic"><h2>Early epic dispatch</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 540 449" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="538" height="447" rx="10" fill="none" stroke="var(--border)"/>
+<text x="22" y="36" font-size="19" font-weight="600">Run epic</text>
+<text x="510" y="34" text-anchor="end" fill="var(--muted)" font-size="17">×</text>
+<text x="22" y="69" font-size="15" font-weight="500">PROJ-142 · Add account recovery</text>
+<text x="22" y="92" fill="var(--muted)">6 issues · 2 completed · 4 remaining</text>
+<path d="M20 110H520" stroke="var(--border)"/>
+<g fill="var(--muted)">
+<text x="24" y="138" fill="var(--success)">✓</text><text x="45" y="138">Define recovery token schema</text>
+<text x="24" y="167" fill="var(--success)">✓</text><text x="45" y="167">Add database migration</text>
+</g>
+<circle cx="29" cy="191" r="4" fill="none" stroke="var(--accent)"/>
+<text x="45" y="196">Implement recovery endpoint</text>
+<text x="514" y="196" text-anchor="end" fill="var(--accent)" font-size="12">Ready</text>
+<circle cx="29" cy="220" r="4" fill="none" stroke="var(--accent)"/>
+<text x="45" y="225">Build recovery form</text>
+<text x="514" y="225" text-anchor="end" fill="var(--accent)" font-size="12">Ready</text>
+<circle cx="29" cy="249" r="4" fill="none" stroke="var(--muted)"/>
+<text x="45" y="254">Connect form to endpoint</text>
+<text x="514" y="254" text-anchor="end" fill="var(--muted)" font-size="12">2 dependencies</text>
+<circle cx="29" cy="278" r="4" fill="none" stroke="var(--muted)"/>
+<text x="45" y="283">Add integration tests</text>
+<text x="514" y="283" text-anchor="end" fill="var(--muted)" font-size="12">1 dependency</text>
+<path d="M20 302H520" stroke="var(--border)"/>
+<text x="22" y="332" font-weight="500">Parallel workers</text>
+<rect x="414" y="312" width="103" height="30" rx="5" fill="none" stroke="var(--border)"/>
+<path d="M448 312V342 M483 312V342" stroke="var(--border)"/>
+<text x="431" y="332" text-anchor="middle" font-size="17">−</text>
+<text x="465" y="332" text-anchor="middle">2</text>
+<text x="500" y="332" text-anchor="middle" font-size="17">+</text>
+<text x="22" y="358" fill="var(--muted)" font-size="12">Independent of project slots. Only work in this epic will run.</text>
+<path d="M20 382H520" stroke="var(--border)"/>
+<text x="342" y="419" text-anchor="middle">Cancel</text>
+<rect x="397" y="396" width="120" height="34" rx="6" fill="var(--accent)" fill-opacity=".15"/>
+<text x="457" y="418" fill="var(--accent)" text-anchor="middle" font-weight="600">Run epic</text>
+</svg></section>
+<section id="run"><h2>Early running epic</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 460 374" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="458" height="372" rx="9" stroke="var(--border)" fill="none"/>
+<text x="18" y="33" font-size="18" font-weight="600">Acme API</text>
+<circle cx="310" cy="28" r="3.5" fill="var(--muted)"/>
+<text x="321" y="33" fill="var(--muted)">Loop stopped ⌄</text>
+<text x="18" y="70" fill="var(--accent)" font-weight="600">Issues</text>
+<text x="100" y="70">Queue</text>
+<text x="179" y="70">Needs you</text>
+<path d="M0 84H460" stroke="var(--border)"/><path d="M15 84H63" stroke="var(--accent)" stroke-width="2"/>
+<text x="18" y="117" font-size="15" fill="var(--muted)">⌄</text>
+<text x="40" y="117" font-size="14" font-weight="600">PROJ-142 · Account recovery</text>
+<text x="437" y="117" text-anchor="end" fill="var(--muted)">···</text>
+<rect x="40" y="133" width="128" height="5" rx="2.5" fill="var(--muted)" fill-opacity=".18"/>
+<rect x="40" y="133" width="43" height="5" rx="2.5" fill="var(--success)"/>
+<text x="179" y="140" font-size="12" fill="var(--accent)">Running · 2 of 6 done</text>
+<text x="437" y="140" text-anchor="end" font-size="12" fill="var(--accent)">Manage ⌄</text>
+<path d="M26 153V310" stroke="var(--border)"/>
+<g fill="var(--accent)"><circle cx="48" cy="172" r="4"/><circle cx="48" cy="204" r="4"/></g>
+<text x="62" y="177">Recovery endpoint</text><text x="437" y="177" text-anchor="end" fill="var(--accent)" font-size="12">Implementing</text>
+<text x="62" y="209">Recovery form</text><text x="437" y="209" text-anchor="end" fill="var(--accent)" font-size="12">Reviewing</text>
+<circle cx="48" cy="236" r="4" fill="none" stroke="var(--muted)"/>
+<text x="62" y="241">Connect form to endpoint</text><text x="437" y="241" text-anchor="end" fill="var(--muted)" font-size="12">Blocked</text>
+<circle cx="48" cy="268" r="4" fill="none" stroke="var(--muted)"/>
+<text x="62" y="273">Integration tests</text><text x="437" y="273" text-anchor="end" fill="var(--muted)" font-size="12">Blocked</text>
+<text x="43" y="306" fill="var(--success)">✓</text><text x="62" y="306" fill="var(--muted)">2 completed</text>
+<path d="M16 324H444" stroke="var(--border)"/>
+<text x="19" y="354" fill="var(--muted)">›</text>
+<text x="40" y="354" font-weight="500">PROJ-156 · Improve audit logging</text>
+<text x="437" y="354" text-anchor="end" fill="var(--muted)">0 / 5</text>
+</svg></section>
+<section id="activity"><h2>Activity terms</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 660 395" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="658" height="393" rx="9" fill="none" stroke="var(--border)"/>
+<g fill="var(--muted)" font-size="12"><text x="19" y="28">Issue</text><text x="302" y="28">Status</text><text x="461" y="28">Activity or reason</text></g>
+<g stroke="var(--border)" opacity=".7"><path d="M15 40H645 M15 79H645 M15 118H645 M15 157H645 M15 196H645 M15 235H645 M15 274H645 M15 313H645 M15 352H645"/></g>
+<text x="19" y="64">Improve onboarding</text><text x="19" y="103">Add recovery endpoint</text><text x="19" y="142">Recovery form</text><text x="19" y="181">Update email templates</text><text x="19" y="220">Session restoration</text><text x="19" y="259">Cache invalidation</text><text x="19" y="298">Integration tests</text><text x="19" y="337">Update authentication policy</text><text x="19" y="376" fill="var(--muted)">Database migration</text>
+<g fill="var(--muted)"><circle cx="305" cy="59" r="4" fill="none" stroke="var(--muted)" stroke-dasharray="2 2"/><text x="317" y="64">Backlog</text><circle cx="305" cy="98" r="4" fill="none" stroke="var(--muted)"/><text x="317" y="103">To do</text></g>
+<g fill="var(--accent)"><circle cx="305" cy="137" r="4"/><circle cx="305" cy="176" r="4"/><circle cx="305" cy="215" r="4"/><circle cx="305" cy="254" r="4"/></g>
+<text x="317" y="142">In progress</text><text x="317" y="181">In progress</text><text x="317" y="220">In progress</text><text x="317" y="259">In progress</text>
+<circle cx="305" cy="293" r="4" fill="var(--muted)"/><text x="317" y="298">Blocked</text>
+<circle cx="305" cy="332" r="4" fill="var(--warning)"/><text x="317" y="337">Blocked</text>
+<text x="300" y="376" fill="var(--success)">✓</text><text x="317" y="376" fill="var(--muted)">Done</text>
+<g fill="var(--muted)"><text x="461" y="64">—</text><text x="461" y="103">#3 in queue</text><text x="461" y="181">Awaiting review</text><text x="461" y="298">Depends on 2 issues</text><text x="461" y="376">Merged 8m ago</text></g>
+<g fill="var(--accent)"><text x="461" y="142">Implementing</text><text x="461" y="220">Reviewing</text><text x="461" y="259">Merging</text></g>
+<text x="461" y="337" fill="var(--warning)" font-weight="500">Needs you</text>
+</svg></section>
+<section id="graph"><h2>Early graph</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 850 545" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<defs>
+<marker id="arr" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="var(--muted)" stroke-width="1.2"/></marker>
+<marker id="arr2" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="var(--accent)" stroke-width="1.2"/></marker>
+</defs>
+<rect x="1" y="1" width="848" height="543" rx="9" fill="none" stroke="var(--border)"/>
+<text x="20" y="32" font-weight="600" font-size="17">Account recovery</text>
+<text x="20" y="54" fill="var(--muted)" font-size="12">PROJ-142 · 6 issues · 2 completed</text>
+<text x="534" y="36" fill="var(--muted)">Tree</text><text x="594" y="36" fill="var(--muted)">List</text><text x="648" y="36" fill="var(--muted)">Board</text>
+<rect x="704" y="14" width="76" height="33" rx="5" fill="var(--accent)" fill-opacity=".12"/>
+<text x="742" y="36" text-anchor="middle" fill="var(--accent)" font-weight="600">Graph</text>
+<text x="811" y="35" font-size="17">···</text>
+<path d="M0 71H850" stroke="var(--border)"/>
+<g fill="none" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#arr)">
+<path d="M422 151V173"/>
+<path d="M422 233V245Q422 255 412 255H235Q225 255 225 265V280"/>
+<path d="M422 233V245Q422 255 432 255H609Q619 255 619 265V280"/>
+<path d="M619 340V353Q619 366 606 366H435Q422 366 422 379V387"/>
+<path d="M422 446V466"/>
+</g>
+<path d="M225 340V353Q225 366 238 366H409Q422 366 422 379V387" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arr2)"/>
+<g fill="none" stroke="var(--border)">
+<rect x="304" y="91" width="236" height="60" rx="7"/>
+<rect x="304" y="173" width="236" height="60" rx="7"/>
+<rect x="501" y="280" width="236" height="60" rx="7"/>
+<rect x="304" y="387" width="236" height="59" rx="7"/>
+<rect x="304" y="466" width="236" height="60" rx="7"/>
+</g>
+<rect x="107" y="280" width="236" height="60" rx="7" fill="var(--accent)" fill-opacity=".07" stroke="var(--accent)" stroke-width="1.5"/>
+<g fill="var(--success)"><text x="317" y="115">✓</text><text x="317" y="197">✓</text></g>
+<g fill="var(--muted)"><text x="337" y="115">Recovery token schema</text><text x="337" y="197">Database migration</text></g>
+<g fill="var(--muted)" font-size="11.5"><text x="337" y="136">a123 · Done</text><text x="337" y="218">b456 · Done</text></g>
+<circle cx="124" cy="302" r="4" fill="var(--accent)"/><text x="136" y="307" font-weight="600">Recovery endpoint</text>
+<text x="136" y="326" font-size="12" fill="var(--accent)">c789 · Implementing</text>
+<circle cx="518" cy="302" r="4" fill="var(--accent)"/><text x="530" y="307" font-weight="500">Recovery form</text>
+<text x="530" y="326" font-size="12" fill="var(--accent)">d012 · Reviewing</text>
+<circle cx="321" cy="409" r="4" fill="var(--muted)"/><text x="333" y="414">Connect form to endpoint</text>
+<text x="333" y="433" font-size="12" fill="var(--muted)">e345 · Blocked by 2 issues</text>
+<circle cx="321" cy="488" r="4" fill="var(--muted)"/><text x="333" y="493">Integration tests</text>
+<text x="333" y="512" font-size="12" fill="var(--muted)">f678 · Blocked</text>
+<rect x="17" y="480" width="132" height="35" rx="6" stroke="var(--border)" fill="none"/>
+<text x="35" y="503" font-size="17">−</text><text x="64" y="502" font-size="12">100%</text><text x="121" y="503" font-size="17">+</text>
+<text x="828" y="503" text-anchor="end" fill="var(--muted)">Fit to view</text>
+</svg></section>
+<section id="states"><h2>Ticket states</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 650 371" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<rect x="1" y="1" width="648" height="369" rx="9" fill="none" stroke="var(--border)"/>
+<g fill="var(--muted)" font-size="12">
+<text x="19" y="29">Issue</text><text x="307" y="29">Status</text><text x="446" y="29">Activity</text>
+</g>
+<g stroke="var(--border)" opacity=".7"><path d="M15 42H635 M15 82H635 M15 122H635 M15 162H635 M15 202H635 M15 242H635 M15 282H635 M15 322H635"/></g>
+<g>
+<text x="19" y="67">Improve onboarding</text>
+<text x="19" y="107">Add recovery endpoint</text>
+<text x="19" y="147">Recovery form</text>
+<text x="19" y="187">Update email templates</text>
+<text x="19" y="227">Session restoration</text>
+<text x="19" y="267">Integration tests</text>
+<text x="19" y="307">Authentication policy</text>
+<text x="19" y="347" fill="var(--muted)">Database migration</text>
+</g>
+<circle cx="311" cy="62" r="5" stroke="var(--muted)" stroke-dasharray="2 2" fill="none"/>
+<circle cx="311" cy="102" r="5" stroke="var(--muted)" fill="none"/>
+<g fill="var(--accent)"><circle cx="311" cy="142" r="5"/><circle cx="311" cy="182" r="5"/><circle cx="311" cy="222" r="5"/></g>
+<g fill="var(--muted)"><text x="324" y="67">Backlog</text><text x="324" y="107">To do</text></g>
+<text x="324" y="147">In progress</text><text x="324" y="187">In progress</text><text x="324" y="227">In progress</text>
+<g stroke="var(--muted)" fill="none"><circle cx="311" cy="262" r="5"/><path d="M307 262H315"/></g>
+<text x="324" y="267">Blocked</text>
+<g stroke="var(--warning)" fill="none"><circle cx="311" cy="302" r="5"/><path d="M307 302H315"/></g>
+<text x="324" y="307">Blocked</text>
+<text x="305" y="347" fill="var(--success)">✓</text><text x="324" y="347" fill="var(--muted)">Done</text>
+<g fill="var(--muted)"><text x="446" y="67">—</text><text x="446" y="107">#3 in queue</text><text x="446" y="187">Awaiting revision</text><text x="446" y="267">2 dependencies</text><text x="446" y="347">Integrated</text></g>
+<g fill="var(--accent)"><text x="446" y="147">Implementing</text><text x="446" y="227">Fixing</text></g>
+<text x="446" y="307" fill="var(--warning)" font-weight="500">Needs you</text>
+</svg></section>
+<section id="priority"><h2>Priority options</h2><p>Historical concept only. The later Project prototype and handoff supersede this sketch.</p><svg viewBox="0 0 720 292" xmlns="http://www.w3.org/2000/svg" font-family="system-ui" font-size="13" fill="currentColor">
+<g fill="none" stroke="var(--border)">
+<rect x="1" y="1" width="350" height="135" rx="8"/>
+<rect x="369" y="1" width="350" height="135" rx="8"/>
+<rect x="1" y="155" width="350" height="135" rx="8"/>
+<rect x="369" y="155" width="350" height="135" rx="8"/>
+</g>
+<g font-weight="600"><text x="15" y="25">A · Urgent only</text><text x="383" y="25">B · Bars</text><text x="15" y="179">C · Labels</text><text x="383" y="179">D · Hidden</text></g>
+<g fill="var(--accent)"><text x="335" y="25" text-anchor="end" font-size="11">Recommended</text></g>
+<g stroke="var(--border)"><path d="M14 36H337M382 36H705M14 190H337M382 190H705"/></g>
+<g>
+<text x="18" y="60">Restore windows after a crash</text>
+<text x="18" y="89">Preserve split positions</text>
+<text x="18" y="118">Recover unsaved documents</text>
+<text x="386" y="60">Restore windows after a crash</text>
+<text x="386" y="89">Preserve split positions</text>
+<text x="386" y="118">Recover unsaved documents</text>
+<text x="18" y="214">Restore windows after a crash</text>
+<text x="18" y="243">Preserve split positions</text>
+<text x="18" y="272">Recover unsaved documents</text>
+<text x="386" y="214">Restore windows after a crash</text>
+<text x="386" y="243">Preserve split positions</text>
+<text x="386" y="272">Recover unsaved documents</text>
+</g>
+<path d="M320 63V48q4-3 8 0t7 0v9q-3 3-7 0t-8 0" fill="none" stroke="var(--warning)" stroke-width="1.5"/>
+<g fill="var(--warning)"><rect x="687" y="57" width="3" height="4"/><rect x="692" y="54" width="3" height="7"/><rect x="697" y="51" width="3" height="10"/><rect x="702" y="48" width="3" height="13"/></g>
+<g fill="var(--muted)"><rect x="687" y="86" width="3" height="4"/><rect x="692" y="83" width="3" height="7"/><rect x="697" y="80" width="3" height="10"/><rect x="702" y="77" width="3" height="13" opacity=".2"/><rect x="687" y="115" width="3" height="4"/><rect x="692" y="112" width="3" height="7"/><rect x="697" y="109" width="3" height="10" opacity=".2"/><rect x="702" y="106" width="3" height="13" opacity=".2"/></g>
+<g font-family="monospace" font-size="12" text-anchor="end"><text x="335" y="214" fill="var(--warning)">P0</text><text x="335" y="243" fill="var(--muted)">P1</text><text x="335" y="272" fill="var(--muted)">P2</text></g>
+</svg></section></details></html>

@@ -1,0 +1,307 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Roundhouse · Dashboard study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color-scheme:light;--fg:#232324;--paper:#fdfdfd;--desk:#f4f4f4;--muted:#646465;--accent:#34645f;--ok:#327257;--warn:#865609;--error:#aa3632;--soft:color-mix(in srgb,var(--fg) 4%,var(--paper));--line:color-mix(in srgb,var(--fg) 11%,var(--paper));--sel:color-mix(in srgb,var(--accent) 10%,var(--paper));background:var(--desk);color:var(--fg);font:13px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums;padding:0 16px 16px;height:100dvh;display:flex;flex-direction:column}
+body.dark{color-scheme:dark;--fg:#eee;--paper:#202021;--desk:#171718;--muted:#b0b0b2;--accent:#98d3c7;--ok:#8fceb1;--warn:#edbe77;--error:#ff9b95}
+body{--info:#386bc0;--offer:color-mix(in srgb,var(--warn) 11%,var(--paper))}
+body.dark{--info:#92bcff}
+button,input,select,a{font:inherit;color:inherit}button,a,select{cursor:pointer}
+button,a{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;border-radius:6px;padding:5px 8px;background:none;text-decoration:none;white-space:nowrap}
+button:hover,a:hover{background:var(--soft);color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+select,input{border:1px solid var(--line);border-radius:6px;background:var(--paper);padding:5px 8px;min-width:0}input[type=radio]{accent-color:var(--accent)}
+svg{width:15px;height:15px;flex:none}b,strong,h2,h3{font-weight:600}h2,h3,p{margin:0}h2{font-size:16px;letter-spacing:-.3px}h3{font-size:14px}
+small,.muted{color:var(--muted);font-size:12px}.ok{color:var(--ok)}.accent{color:var(--accent)}.warn{color:var(--warn)}.error{color:var(--error)}.info{color:var(--info)}.push{margin-left:auto}.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.line,header,footer,.studio,.actions,.summary,.heading,.loop,.bars{display:flex;align-items:center;gap:7px}
+.studio{min-height:49px;flex-wrap:wrap;padding:6px 0}.studio b{font-size:14px;letter-spacing:-.3px}.studio button,.studio select{font-size:12px}.studio select{background:none;border:0}.studio .logo{width:20px;height:20px}
+main{background:var(--paper);border-radius:9px;box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;overflow:hidden;min-height:0;flex:1;container:dash / inline-size}
+header,footer{padding:10px 16px;flex-wrap:wrap;gap:12px}header{border-bottom:1px solid var(--line)}header strong{font-size:16px;letter-spacing:-.4px}footer{border-top:1px solid var(--line);padding-block:6px;color:var(--muted);font-size:12px}footer button{padding:0}
+.actions{gap:6px;flex-wrap:wrap}.box,select{border:1px solid var(--line);background:var(--paper);box-shadow:0 1px 2px #00000006}.primary,.primary:hover{background:var(--accent);color:var(--paper);font-weight:600}.danger,.danger:hover{background:var(--error);color:var(--paper)}
+.summary{gap:15px;color:var(--muted);flex-wrap:wrap;font-size:12px;margin-left:12px}.summary b{color:var(--fg);font-size:13px}.summary span{white-space:nowrap}
+.desk{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,29%,440px)}
+.loops,.side section{overflow:auto;min-width:0;scrollbar-width:thin}
+.side{min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);border-left:1px solid var(--line)}
+.side section{padding:0 12px 16px}.side .heading{min-height:46px;padding:14px 8px 9px;gap:8px}.side .inbox{max-height:45vh;border-bottom:1px solid var(--line)}
+.event{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;width:100%;padding:10px 8px;text-align:left;align-items:start;white-space:normal;position:relative}
+.event svg{display:block;margin:2px auto 0}.event time{font-size:11px;color:var(--muted);line-height:18px;white-space:nowrap}
+.event .subject{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:500;line-height:18px}
+.event small{display:block;margin-top:3px;line-height:16px}.inbox .event svg{color:var(--warn)}
+.counter{background:var(--offer);color:var(--warn);padding:1px 6px;border-radius:9px;font-size:11px;font-weight:600}
+.updates .event{padding:9px 8px}.updates .event:not(:last-child):after{content:'';position:absolute;left:16.5px;top:30px;bottom:-6px;width:1px;background:var(--line)}
+.updates .subject{font-weight:400}.updates .event:hover .subject,.inbox .event:hover .subject{color:var(--accent)}
+body.narrow main{width:min(100%,830px);margin-inline:auto}.studio button[aria-pressed=true]{background:var(--line)}
+.heading{position:sticky;top:0;background:var(--paper);z-index:2}.actions button,.heading a{font-size:12px}
+.bars i{display:block;width:9px;border-radius:2px;background:var(--line)}.bars .busy{background:var(--ok)}.bars .extra{background:var(--info)}
+table{border-spacing:0;table-layout:fixed;width:100%;text-align:left}
+th,td{padding:0 8px;vertical-align:middle;text-align:left}
+th{position:sticky;top:0;z-index:1;color:var(--muted);background:var(--soft);font-weight:500;font-size:12px;height:34px;white-space:nowrap}
+.foldall{margin-right:7px;vertical-align:middle}.foldall:hover{color:var(--fg)}
+th:first-child,td:first-child{padding-left:14px}th:last-child,td:last-child{padding-right:14px}th button{padding:0}
+th:nth-child(1){width:25%}th:nth-child(2){width:14%}th:nth-child(3){width:20%}th:nth-child(4){width:8%}th:nth-child(5){width:11%}th:nth-child(6){width:10%}th:nth-child(7){width:12%}
+.num{text-align:right}.project td{height:50px}.project:hover{background:var(--soft)}tbody+tbody .project td{border-top:1px solid var(--line)}
+.projectname{display:grid;text-align:left;min-width:0}.projectname small{font-size:11px;font-weight:400}.identity>svg{align-self:flex-start;margin-top:2px}
+.identity{display:flex;width:100%;font-weight:600;justify-content:flex-start;gap:7px;padding:4px 0}.identity svg{color:var(--muted)}.identity .spacer{width:15px;flex:none}
+.loop{font-size:12px;gap:7px}.dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:none}.Stopped{background:transparent;border:1px solid var(--muted)}
+.start,.manage{padding:3px 7px;font-size:12px;font-weight:500}.start{color:var(--accent);background:var(--sel)}.manage svg{width:12px;height:12px}.manage{padding-inline:4px}
+.bars{gap:3px;max-width:96px;min-width:0}.bars i{height:14px;min-width:1px}.bars i:not(.extra)+.extra{margin-left:3px}
+.slots{display:inline-flex;align-items:center;min-width:0;padding:3px 0}.plus,.plus:hover{background:var(--offer);color:var(--warn);font-weight:600;padding:3px 6px;font-size:12px}.plus:hover{box-shadow:inset 0 0 0 1px var(--warn)}
+.nested td{padding:0 14px 6px 30px}
+.task{display:flex;justify-content:flex-start;gap:7px;width:100%;padding:4px 6px;text-align:left;font-size:13px;line-height:19px}
+.task{--phase:var(--accent)}.task.extra{--phase:var(--info)}.task>svg{width:14px;height:14px;color:var(--phase)}
+.task .phase{font-size:11px;font-weight:600;color:var(--phase);border-right:1px solid var(--line);padding-right:9px;margin-right:2px;flex:0 0 128px;white-space:normal}
+.task .latest{margin-left:auto;max-width:33%;text-align:right;flex:0 3 auto}.task .clip{min-width:0}
+.trail{display:inline-flex;align-items:center;gap:4px;white-space:normal;min-width:0;flex-wrap:wrap}.trail svg{width:12px;height:12px;color:var(--muted)}.trail .ancestor{color:var(--muted);font-size:12px}.trail span{overflow-wrap:anywhere}
+.task:hover .trail .leaf{color:var(--fg)}dialog .trail{margin-bottom:8px;flex-wrap:wrap}dialog .latest{display:none}
+.more-settings{color:var(--accent);margin-top:10px;padding-left:0}.preferences header strong{font-size:15px}
+.callout{padding:8px 16px;background:var(--offer);color:var(--warn);flex-wrap:wrap}.empty{padding:32px 16px;text-align:center;color:var(--muted)}.empty h2{color:var(--fg);margin-bottom:7px}
+dialog{background:var(--paper);color:var(--fg);width:min(440px,94vw);padding:20px;border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 60px #0002;max-height:90vh}dialog::backdrop{background:#1114}dialog h2{margin-bottom:12px}dialog p{margin:9px 0;color:var(--muted)}dialog .actions{justify-content:flex-end;margin-top:18px}dialog label{display:flex;align-items:baseline;gap:9px;margin:13px 0}dialog label small{display:block;margin-top:3px}dialog .field{align-items:center;justify-content:space-between}dialog .field input{max-width:65%}
+.menu{position:fixed;inset:auto;margin:0;width:min(228px,94vw);max-height:90vh;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--fg);box-shadow:0 6px 25px #0002,0 1px 4px #0001;padding:5px;overflow:auto}
+.menu button,.menu a{width:100%;display:flex;justify-content:start;text-align:left;padding:7px 9px;gap:10px}.menu button:hover,.menu a:hover,.menu :focus-visible{background:var(--sel)}.menu svg{color:var(--muted)}.menu .error svg{color:inherit}.menu hr{border:0;border-top:1px solid var(--line);margin:4px 5px}.menu small{margin-left:auto}
+button[aria-expanded=true].manage,button[aria-expanded=true].box{background:var(--sel);color:var(--accent)}
+.preview{padding:10px 12px;background:var(--soft);border-radius:7px;margin:12px 0}.preview .line{margin:5px 0}
+.basics .field input{width:61%}.basics .field input[type=number]{width:74px}.basics small{display:block;margin-top:15px}
+@container dash (max-width:1110px){
+ .desk{display:block;overflow:auto}.loops{overflow:visible}.side{grid-template-columns:1fr 1fr;grid-template-rows:auto;border-top:1px solid var(--line);border-left:0}.side section{max-height:400px}.side .inbox{max-height:400px;border-right:1px solid var(--line);border-bottom:0}
+ .summary{gap:8px;margin-left:0}.heading,th{position:static}.side .heading{position:sticky}
+}
+@container dash (max-width:790px){
+ th:nth-child(6),.project td:nth-child(6){display:none}
+ th,td{padding-inline:4px}
+ header{gap:6px;padding:8px 10px}header button{font-size:12px;padding:4px}header strong{font-size:14px}.summary{gap:4px 10px;order:3;width:100%}.side{display:block}.side .inbox{border-bottom:1px solid var(--line);border-right:0}
+}
+@container dash (max-width:640px){
+ .loopgrid,.loopgrid tbody{display:block}.loopgrid thead{display:none}.project{display:grid;grid-template-columns:1fr auto auto;align-items:center;padding:5px 10px;gap:2px 7px}
+ .project td,.project td:first-child,.project td:last-child{padding:0;height:auto;border:0!important}.project td:nth-child(3){grid-row:2;grid-column:1/3}.project td:nth-child(4){grid-column:3;grid-row:2;font-size:12px}.project td:nth-child(4):after{content:' ready'}.project td:nth-child(5){display:none}.project:has(.error) td:nth-child(5){display:block;color:var(--error);font-size:12px}.project td:nth-child(7){grid-row:1;grid-column:3}
+ tbody+tbody{border-top:1px solid var(--line)}.nested:not([hidden]),.nested td{display:block}.nested td{padding-left:26px}.task{display:grid;grid-template-columns:14px minmax(0,1fr);gap:1px 7px}.task .phase{border:0}.task .trail,.task .latest{grid-column:2}.task .latest{margin:0;max-width:100%;text-align:left}
+}
+@media(max-width:680px){body{padding:0 6px 6px}.studio b{display:none}.studio{gap:3px}.studio button,.studio select{padding-inline:4px}}
+</style>
+<link rel="stylesheet" href="preferences.css"><script src="preferences.js"></script>
+<div class="studio"><svg class="logo" viewBox="0 0 24 24"><path d="M2 20 12 3l10 17H2m6 0 4-7 4 7" stroke="currentColor" fill="none" stroke-width="1.8"/></svg><b>Roundhouse</b><small>Dashboard · Sample data</small><span class="push"></span><select id="scenario" aria-label="Sample scenario"><option>Typical day</option><option>Offline</option><option>No projects</option><option>Start failed</option></select><button data-act="narrow" aria-pressed="false">Narrow</button><button data-act="advance">Advance sample</button><button data-act="reset">Reset</button><button data-act="theme" aria-label="Switch theme"></button></div>
+<main></main><div id="actions" popover class="menu" role="menu"></div><dialog></dialog>
+<script>
+const main=document.querySelector('main'),dialog=document.querySelector('dialog'),scenario=document.querySelector('#scenario');
+const paths={moon:'M21 13a9 9 0 1 1-10-10 8 8 0 0 0 10 10Z',sun:'M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',folder:'M2 5h8l2 2h10v13H2ZM2 10h20',plus:'M5 12h14M12 5v14',minus:'M5 12h14',down:'m6 9 6 6 6-6',play:'M6 4v16l13-8Z',pause:'M8 5v14M16 5v14',restart:'M3 10a9 9 0 1 1 2 8M3 4v6h6',stop:'M5 5h14v14H5Z',more:'M5 12h.2m6.7 0h.2m6.7 0h.2',close:'M6 6l12 12M6 18 18 6',settings:gearPath,go:'M5 19 19 5M7 5h12v12',code:'m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18',eye:'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',merge:'M6 3v18M18 3v3Q18 12 6 12M3 6l3-3 3 3',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',right:'m9 6 6 6-6 6',sort:'m5 12 7-7 7 7M12 5v15'};
+Object.assign(paths,{question:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 5 2.2Q12 12 12 14M12 17h.1',proposal:'M5 3h9l5 5v13H5ZM14 3v6h5M8 13h8m-8 4h5',alert:'M12 3 2 20h20ZM12 9v5m0 3h.1',fix:'M14 6a5 5 0 0 0-6 6L2 18l4 4 6-6a5 5 0 0 0 6-6l-3 3-4-4Z'});
+paths.expand='M6 8l6-5 6 5M6 16l6 5 6-5';paths.collapse='M6 3l6 5 6-5M6 21l6-5 6 5';
+const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k==='more'?4:1.7}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[k]}"/></svg>`;
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const btn=(a,label,cls='',title='')=>`<button type="button" data-act="${a}" class="${cls}" ${title?`title="${esc(title)}" aria-label="${esc(title)}"`:''}>${label}</button>`;
+const stages=['Implementing','Reviewing','Verifying','Merging'],symbols=['code','eye','check','merge'];
+const ancestry={
+ 'Keep the issue inspector open on refresh':['Project block'],
+ 'Restore detached workers':['Worker recovery'],
+ 'Preserve split positions':['Window restoration','Session layout'],
+ 'Restore the selected tab':['Window restoration','Session layout'],
+ 'Publish Homebrew formula':['Release preparation'],
+ 'Verify release signatures':['Release preparation'],
+ 'Update release notes':['Release preparation'],
+ 'Check the minimum OS version':['Release preparation'],
+ 'Add tab shortcuts':['Keyboard navigation'],
+ 'Refresh the project index':['Search'],
+ 'Keep search results in order':['Search'],
+ 'Create single-use recovery tokens':['Account recovery'],
+ 'Build the recovery form':['Account recovery']
+};
+const job=(title,stage,time,activity='',kind='loop')=>({title,parents:ancestry[title]||[],stage,time,activity:activity||stages[stage],kind});
+function breadcrumb(j){
+ return '<span class="trail">'+j.parents.map(name=>'<span class="ancestor">'+esc(name)+'</span>'+icon('right')).join('')+'<span class="leaf">'+esc(j.title)+'</span></span>'
+}
+const expanded=new Set();
+const project=(name,state,slots,ready,spend,jobs=[],reason='',health='Passing')=>({name,path:'~/Code/'+name.toLowerCase().replaceAll(' ','-'),state,slots,ready,spend,jobs,reason,health});
+const recent={
+ 'Repair failing main check':'Running the recovery tests',
+ 'Keep the issue inspector open on refresh':'Reading the selection diff',
+ 'Restore detached workers':'Running the Tern smoke test',
+ 'Preserve split positions':'Checking saved window layouts',
+ 'Restore the selected tab':'Editing SessionStore.swift',
+ 'Publish Homebrew formula':'Updating the release script',
+ 'Refresh the project index':'Running integration tests',
+ 'Keep search results in order':'Waiting for the verification lock',
+ 'Index local documents':'Pushing to main',
+ 'Create single-use recovery tokens':'Reviewing token expiry tests',
+ 'Build the recovery form':'Editing RecoveryForm.tsx'
+};
+const lastAction=j=>j.time==='0m'?['Opening the worktree','Reading the handoff','Starting checks','Preparing the merge'][j.stage]:recent[j.title];
+let projects,events,sort,descending,offline,requests,confirmAction,updated;
+function reset(){
+ projects=[project('Roundhouse','Running',4,6,18.42,[job('Repair failing main check',0,'8m','Fixing'),job('Keep the issue inspector open on refresh',1,'4m'),job('Restore detached workers',2,'2m')],'New work is on hold until the main check passes.','Failing'),
+ project('Ballast','Running',3,4,31.05,[job('Preserve split positions',1,'4m'),job('Restore the selected tab',0,'9m','Fixing'),job('Publish Homebrew formula',0,'6m')]),
+ project('Vig','Running',2,0,9.60,[job('Refresh the project index',2,'3m'),job('Keep search results in order',2,'1m','Awaiting verification')]),
+ project('Brainforge','Running',2,0,4.81,[job('Index local documents',3,'2m')],'One slot is idle. All remaining issues depend on the index.'),
+ project('Audit Toolkit','Paused',2,7,2.16,[],'Paused by you. Resume to pick up the next seven issues.'),
+ project('Atlas','Stopped',3,8,null,[job('Create single-use recovery tokens',1,'6m','Reviewing','manual'),job('Build the recovery form',0,'3m','Implementing','manual')],'WEB-142 · Account recovery is running independently of this loop.'),
+ project('Culora','Stopped',2,0,0,[],'No eligible work. The loop will wait for new issues.')];
+ projects[1].queue=['Verify release signatures','Update release notes','Add tab shortcuts','Check the minimum OS version'];
+ requests=[[1,'42m','Blocked run','Decide how to retry window recovery','Three reviews flagged the same duplicate window.'],[0,'27m','Proposal','Review the new verification instructions','AGENTS.md · The project check command changed.'],[1,'7m','Question','Which shortcut should open project search?','The worker timed out waiting for an answer.']];
+ events=[[3,'2m ago','Merge started','Index local documents'],[2,'3m ago','Verification started','Refresh the project index'],[5,'6m ago','Manual Run started','WEB-142 · Account recovery · 2 workers'],[0,'8m ago','Main check failed','Repair in progress'],[4,'12m ago','Loop paused','Paused by you'],[1,'17m ago','Merged','Fix window restoration on a second display']];
+ offline=scenario.value==='Offline';if(scenario.value==='No projects'){projects=[];requests=[];events=[]}if(scenario.value==='Start failed'){projects[6].state='Failed';projects[6].reason='The checkout moved. Choose the current folder before retrying.'}
+ expanded.clear();expanded.add(0);expanded.add(1);expanded.add(5);
+ sort='';descending=false;updated=false;draw()
+}
+const normal=p=>p.jobs.filter(j=>j.kind==='loop').length,extra=p=>p.jobs.filter(j=>j.kind==='batch').length,manual=p=>p.jobs.filter(j=>j.kind==='manual').length;
+const sum=f=>projects.reduce((a,p)=>a+f(p),0),money=p=>p.spend==null?'—':'$'+p.spend.toFixed(2),active=p=>['Running','Paused','Draining'].includes(p.state);
+const capacity=p=>active(p)||p.state==='Starting'?p.slots:0;
+const opportunity=p=>p.queue?.length===4&&normal(p)===p.slots&&p.state==='Running'&&!extra(p)&&!offline;
+function state(p){return `<span class="loop"><i class="dot ${p.state} ${p.state==='Running'?'ok':p.state==='Failed'?'error':p.state==='Stopped'?'muted':'warn'}"></i>${p.state}</span>`}
+const extras=p=>extra(p)+manual(p);
+function slots(p,i){
+ const busy=normal(p),more=extras(p),limit=capacity(p);
+ if(!limit&&!more)return '';
+ const bars=Array.from({length:Math.max(limit,busy)},(_,n)=>`<i class="${n<busy?'busy':''}"></i>`).join('')+'<i class="extra"></i>'.repeat(more);
+ const label=[limit&&`${busy} of ${limit} regular slots busy`,extra(p)&&`${extra(p)} temporary`,manual(p)&&`${manual(p)} manual`].filter(Boolean).join(' · ');
+ return `<span class="slots" tabindex="0" role="img" aria-label="${label}" title="${label}"><span class="bars">${bars}</span></span>`
+}
+const quick=(p,i)=>btn('toggle:'+i,({Stopped:'Start',Failed:'Retry',Starting:'Cancel',Paused:'Resume'})[p.state],'start');
+function allOpen(){return projects.every((p,i)=>!p.jobs.length||expanded.has(i))}
+function loops(){
+ const ids=projects.map((_,i)=>i);
+ if(sort)ids.sort((a,b)=>{
+  const x=sort==='slots'?capacity(projects[a])+extras(projects[a]):projects[a][sort],y=sort==='slots'?capacity(projects[b])+extras(projects[b]):projects[b][sort];
+  if(x==null||y==null)return Number(x==null)-Number(y==null);
+  return (descending?-1:1)*String(x).localeCompare(String(y),undefined,{numeric:true})
+ });
+ const head=(key,label)=>btn('sort:'+key,label+(sort===key?(descending?' ↓':' ↑'):''));
+ const fold=projects.some(p=>p.jobs.length)?btn('foldall',icon(allOpen()?'collapse':'expand'),'foldall',allOpen()?'Collapse all projects':'Expand all projects'):'';
+ return `<table class="loopgrid"><thead><tr><th>${fold}${head('name','Project')}</th><th>${head('state','Loop')}</th><th>${head('slots','Slots')}</th><th class="num">${head('ready','Ready')}</th><th>${head('health','Main')}</th><th class="num">${head('spend','Today')}</th><th></th></tr></thead>${ids.map(i=>{
+  const p=projects[i],open=p.jobs.length>0&&expanded.has(i);
+  const title=`<span class="projectname"><span class="clip">${esc(p.name)}</span><small class="clip" title="${esc(p.path)}">${esc(p.path)}</small></span>`;
+  const name=p.jobs.length?`<button class="identity" data-act="fold:${i}" aria-expanded="${open}" aria-controls="flight-${i}" title="${esc(p.name)} · ${p.jobs.length} in flight">${icon(open?'down':'right')}${title}</button>`:btn('manage:'+i,'<span class="spacer"></span>'+title,'identity');
+  const control=['Stopped','Paused','Starting','Failed'].includes(p.state)?quick(p,i)+btn('manage:'+i,icon('more'),'manage',p.name+' controls'):btn('manage:'+i,'Manage '+icon('down'),'manage',p.name+' controls');
+  return `<tbody><tr class="project"><td>${name}</td><td>${state(p)}</td>
+   <td><div class="line">${slots(p,i)}${opportunity(p)?btn('boost:'+i,'+3 more?','plus','Add 3 slots for eligible work'):''}</div></td>
+   <td class="num">${p.ready}</td><td><small class="${p.health==='Failing'?'error':''}">${p.health}</small></td><td class="num">${money(p)}</td><td class="num"><div class="line" style="justify-content:flex-end;gap:2px">${control}</div></td></tr>
+   ${p.jobs.length?`<tr class="nested" id="flight-${i}" ${open?'':'hidden'}><td colspan="7"><div class="flight">${open?p.jobs.map((j,n)=>work(i,j,n)).join(''):''}</div></td></tr>`:''}</tbody>`
+ }).join('')}</table>`
+}
+const pending=j=>j.activity.startsWith('Awaiting');
+function work(i,j,n){
+ const hint=j.kind==='batch'?'Temporary slot':j.kind==='manual'?'Manual Run':'Regular slot';
+ const stage=icon(pending(j)?'clock':j.activity==='Fixing'?'fix':symbols[j.stage]);
+ const phase=j.time==='0m'?`${j.activity} · now`:`${j.activity} for ${j.time}`;
+ const fullTitle=[...j.parents,j.title].join(' › ');
+ return btn('job:'+i+':'+n,stage+'<small class="phase">'+phase+'</small>'+breadcrumb(j)+'<small class="latest clip">'+lastAction(j)+'</small>',j.kind==='loop'?'task':'task extra',fullTitle+' · '+phase+' · '+lastAction(j)+' · '+hint)
+}
+const menu=document.querySelector('#actions');
+let opener;
+function dismiss(){
+ if(menu.matches(':popover-open'))menu.hidePopover();
+ opener?.setAttribute('aria-expanded','false');
+}
+function showMenu(anchor,content){
+ opener=anchor;
+ menu.innerHTML=content;
+ menu.querySelectorAll('button,a').forEach(el=>el.setAttribute('role','menuitem'));
+ menu.setAttribute('aria-label',anchor.getAttribute('aria-label')||anchor.innerText);
+ anchor.setAttribute('aria-expanded','true');
+ menu.showPopover();
+ const r=anchor.getBoundingClientRect(),h=menu.offsetHeight;
+ menu.style.left=Math.max(5,Math.min(innerWidth-menu.offsetWidth-5,r.right-menu.offsetWidth))+'px';
+ menu.style.top=Math.max(5,r.bottom+h+10>innerHeight?r.top-h-4:r.bottom+4)+'px';
+ if(anchor.matches(':focus-visible'))menu.querySelector('button,a')?.focus();
+}
+menu.ontoggle=()=>{if(!menu.matches(':popover-open'))opener?.setAttribute('aria-expanded','false')};
+menu.onkeydown=e=>{
+ if(e.key==='Escape'){dismiss();opener?.focus();return}
+ const items=[...menu.querySelectorAll('button:not(:disabled),a')],n=items.indexOf(document.activeElement);
+ const next={ArrowDown:(n+1)%items.length,ArrowUp:(n+items.length-1)%items.length,Home:0,End:items.length-1}[e.key];
+ if(next!=null){e.preventDefault();items[next].focus()}
+};
+window.addEventListener('resize',dismiss);
+main.addEventListener('scroll',dismiss,true);
+function manage(p,i,anchor){
+ const action=(a,k,label,cls='')=>btn(a+':'+i,icon(k)+label,cls);
+ const toggle={Running:'Pause',Paused:'Resume',Stopped:'Start',Starting:'Cancel start',Failed:'Retry start…'}[p.state];
+ showMenu(anchor,(toggle?action('toggle',p.state==='Running'?'pause':p.state==='Starting'?'close':'play',toggle):'')+
+  (active(p)&&p.state!=='Draining'?action('restart','restart','Restart…'):'')+
+  (active(p)?action('stop','stop','Stop…','error'):'')+'<hr>'+
+  (i===1?'<a href="project.html" target="_blank" rel="noopener">'+icon('go')+'Open Project</a>':'')+
+  (manual(p)?action('manual','play','View manual Run','info'):'')+
+  action('rename','settings','Project settings…'))
+}
+function manualSummary(p,i){
+ const tasks=p.jobs.map((j,n)=>j.kind==='manual'?work(i,j,n):'').join('');
+ modal('WEB-142 · Account recovery',`<p>${esc(p.name)} · Manual Run · ${manual(p)} workers</p>${tasks}<p>One merge request for team review. This Run is independent of the continuous loop.</p>`)
+}
+function bulk(anchor){
+ const n=projects.filter(active).length,stopped=projects.filter(p=>p.state==='Stopped').length;
+ const item=(act,k,label,total)=>btn('all:'+act,icon(k)+label+`<small>${total}</small>`,act==='stop'?'error':'');
+ showMenu(anchor,item('start','play','Start stopped loops…',stopped)+item('restart','restart','Restart active loops…',n)+'<hr>'+item('stop','stop','Stop active loops…',n));
+}
+function inbox(){
+ const kinds={'Blocked run':'alert',Proposal:'proposal',Question:'question'};
+ const rows=requests.map(([i,time,what,detail,note],n)=>
+  btn('request:'+n,`${icon(kinds[what])}<span><span class="subject">${detail}</span><small class="clip">${esc(projects[i].name)} · ${what}</small></span><time>${time}</time>`,'event',detail+' · '+note)
+ ).join('');
+ return `<section class="inbox"><div class="heading"><h2>Needs you</h2><span class="counter">${requests.length}</span></div>${rows||'<small>Nothing needs you</small>'}</section>`
+}
+function activity(){
+ const kinds={'Merge started':'merge','Verification started':'check','Manual Run started':'play','Main check failed':'alert','Loop paused':'pause',Merged:'merge','Loop · Running':'play','Loop · Stopped':'stop'};
+ const rows=events.map(([i,time,what,detail],n)=>{
+  const tone=what==='Main check failed'?'error':what==='Merged'?'ok':'muted';
+  return btn('event:'+n,`<span class="${tone}">${icon(kinds[what]||'settings')}</span><span><span class="subject">${esc(projects[i].name)} · ${what}</span><small class="clip">${detail}</small></span><time>${time.replace(' ago','')}</time>`,'event',what+' · '+detail)
+ }).join('');
+ return `<section class="updates"><div class="heading"><h2>Activity</h2><small class="push">Today</small></div>${rows}</section>`
+}
+function draw(){
+ const positions=new Map([...main.querySelectorAll('.desk,section,.side')].map(n=>[n.className,n.scrollTop]));
+ document.querySelector('[data-act=theme]').innerHTML=icon(document.body.classList.contains('dark')?'sun':'moon');
+ const summary=`<div class="summary"><span><b>${projects.filter(p=>p.state==='Running').length}/${projects.length}</b> running</span>${sum(capacity)?`<span><b>${sum(normal)}/${sum(capacity)}</b> slots busy</span>`:''}${sum(extras)?`<span class="info">+${sum(extras)} extra</span>`:''}<span title="Excludes projects without cost data"><b>$${sum(p=>p.spend||0).toFixed(2)}</b> today${projects.some(p=>p.spend==null)?' · partial':''}</span></div>`;
+ main.innerHTML=`<header><strong>Roundhouse</strong>${projects.length?summary:''}<div class="actions push">${projects.length?btn('bulk','All loops '+icon('down'),'box')+btn('add',icon('plus')+'Add project','primary'):''}${btn('settings',icon('settings'),'','Roundhouse settings')}</div></header>
+ ${offline?`<div class="callout line">Offline · Last snapshot 4 minutes ago. Loop controls are unavailable.${btn('retry','Reconnect','box push')}</div>`:''}
+ ${projects.length?`<div class="desk"><section class="loops">${loops()}</section>
+ <div class="side">${inbox()}${activity()}</div></div>`:`<div class="empty"><h2>No projects yet</h2><p>Add a checkout to monitor it here. Its loop stays stopped.</p><br>${btn('add','Add project','primary')}</div>`}
+ <footer><span class="dot ${offline?'warn':'ok'}"></span>${offline?'Stale snapshot':'Sample · Updated just now'}<span class="push"></span>${!updated&&projects.length?btn('update','Update available '+icon('right'),'accent'):''}</footer>`;
+ for(const n of main.querySelectorAll('.desk,section,.side'))n.scrollTop=positions.get(n.className)||0;
+ if(offline)main.querySelectorAll('button').forEach(b=>{if(!/^(fold|sort|retry|job|request|event|settings)/.test(b.dataset.act))b.disabled=true})
+}
+function modal(title,body,action='',save,danger=false){confirmAction=save;dialog.innerHTML=`<form><h2>${esc(title)}</h2>${body}<div class="actions">${btn('cancel',action?'Cancel':'Close','box')}${action?`<button type="submit" class="${danger?'danger':'primary'}">${action}</button>`:''}</div></form>`;if(!dialog.open)dialog.showModal();dialog.scrollTop=0}
+dialog.onsubmit=e=>{e.preventDefault();let data=Object.fromEntries(new FormData(e.target));dialog.close();confirmAction?.(data);draw()};
+function change(i,state,reason=''){const p=projects[i];p.state=state;p.reason=reason;events.unshift([i,'Just now','Loop · '+state,reason||`${p.slots} configured slots`])}
+function projectOptions(p,retry=false){
+ const title=retry?'Fix checkout':p?p.name+' · Project settings':'Add project';
+ const params=new URLSearchParams({project:p?.name||'',sample:String(projects.indexOf(p)),theme:document.body.classList.contains('dark')?'dark':'light'});
+ modal(title,`<div class="basics"><label class="field">Display name<input name="name" maxlength="60" required pattern=".*\\S.*" value="${esc(p?.name||'')}"></label>
+ <label class="field">Checkout path<input name="path" required pattern=".*\\S.*" placeholder="~/Code/project" value="${esc(p?.path||'')}"></label>
+ <label class="field">Regular slots<input name="slots" type="number" min="1" max="24" required value="${p?.slots||2}"></label>
+ <small>${p?'The slot limit persists across restarts. Reducing it lets active sessions finish.':'The loop starts stopped.'}</small>
+ ${p?`<a class="more-settings" href="project.html?${params}#settings" target="_blank" rel="noopener">More settings ${icon('go')}</a>`:''}</div>`,retry?'Save and retry':p?'Save':'Add project',v=>{
+  const changed={name:v.name.trim(),path:v.path.trim(),slots:+v.slots};
+  if(!p){projects.push({...project(changed.name,'Stopped',changed.slots,0,null,[],'No eligible work.','Not checked'),...changed});return}
+  const i=projects.indexOf(p),old=p.slots;Object.assign(p,changed);
+  if(old!==p.slots)events.unshift([i,'Just now','Slot limit changed',p.slots+' regular slots']);
+  if(retry)change(i,'Starting')
+ })
+}
+function boost(p,i){if(!opportunity(p))return;modal('Add 3 slots to '+p.name+'?',`<p>${p.slots} → ${p.slots+3} slots · Three issues can start together.</p><div class="preview">${p.queue.slice(0,3).map((t,n)=>`<div class="line">${t}<small class="push">${n===1?'Revise':'Implement'}</small></div>`).join('')}</div><p>“Check the minimum OS version” would wait. It shares files with “Verify release signatures”.</p><label><input type="radio" name="duration" value="batch" checked><span><b>This batch</b><small>Retire each extra slot when its issue finishes or blocks. Return to ${p.slots} regular slots.</small></span></label><label><input type="radio" name="duration" value="keep"><span><b>Keep slots</b><small>Set the regular limit to ${p.slots+3}, including after restart.</small></span></label><p>More workers can increase spend. Budget and check limits still apply.</p>`,'Add 3 slots',v=>{const temp=v.duration==='batch';if(!temp)p.slots+=3;p.jobs.push(...p.queue.splice(0,3).map((t,n)=>job(t,0,'0m',n===1?'Revising':'Implementing',temp?'batch':'loop')));p.ready=1;p.reason='The remaining issue shares files with “Verify release signatures”.';events.unshift([i,'Just now','Added 3 '+(temp?'temporary':'regular')+' slots','Three issues started'])})}
+function stop(ids){modal(ids.length===1?'Stop '+projects[ids[0]].name+'?':'Stop '+ids.length+' loops?',`<p>${ids.map(i=>esc(projects[i].name)).join(', ')} · Manual Runs are unaffected.</p><label><input type="radio" name="how" value="drain" checked><span><b>Drain</b><small>Stop picking up work. Finish current sessions first.</small></span></label><label><input type="radio" name="how" value="detach"><span><b>Stop now</b><small>Detach from active sessions without killing them.</small></span></label>`,'Stop',v=>ids.forEach(i=>{let p=projects[i];if(v.how==='drain'&&p.jobs.some(j=>j.kind!=='manual'))change(i,'Draining','Waiting for active sessions to finish.');else{p.jobs=p.jobs.filter(j=>j.kind==='manual');change(i,'Stopped',v.how==='detach'?'Detached from loop sessions.':'')} }),true)}
+function advance(){for(const [i,p] of projects.entries()){if(p.state==='Starting'){change(i,'Running');continue}if(p.state==='Draining'){p.jobs=p.jobs.filter(j=>j.kind==='manual');change(i,'Stopped');continue}const batch=p.jobs.filter(j=>j.kind==='batch');if(batch.length){let j=batch[0];p.jobs.splice(p.jobs.indexOf(j),1);events.unshift([i,'Just now','Temporary slot retired',j.title]);p.reason='';continue}if(p.state!=='Running')continue;const j=p.jobs.find(j=>j.kind==='loop');if(j){if(j.stage===3){p.jobs.splice(p.jobs.indexOf(j),1);events.unshift([i,'Just now','Merged',j.title]);if(j.title==='Repair failing main check')p.health='Passing';p.reason=''}else{j.activity=stages[++j.stage];j.time='0m';events.unshift([i,'Just now',j.activity,j.title])}}}}
+function act(key,anchor){let [a,x,y]=key.split(':'),i=+x,p=projects[i];dismiss();if(a==='cancel'){dialog.close();return}if(dialog.open)dialog.close();
+ if(a==='reset'){scenario.selectedIndex=0;return reset()}
+ if(a==='narrow'){document.querySelector('[data-act=narrow]').setAttribute('aria-pressed',document.body.classList.toggle('narrow'));return}
+ if(a==='theme'&&main.querySelector('.preferences')){document.body.classList.toggle('dark');anchor.innerHTML=icon(document.body.classList.contains('dark')?'sun':'moon');return}
+ if(a==='theme')document.body.classList.toggle('dark');if(a==='advance'&&!offline)advance();if(a==='retry'){offline=false;scenario.selectedIndex=0}
+ if(a==='sort'){descending=sort===x?!descending:false;sort=x}
+ if(a==='fold'||a==='foldall'){
+  if(a==='fold')expanded.has(i)?expanded.delete(i):expanded.add(i);
+  else if(allOpen())expanded.clear();
+  else projects.forEach((item,n)=>{if(item.jobs.length)expanded.add(n)});
+  draw();main.querySelector(`[data-act="${key}"]`)?.focus({preventScroll:true});return
+ }
+ if(a==='boost')return boost(p,i);
+ if(a==='toggle'){if(p.state==='Failed')return projectOptions(p,true);change(i,({Running:'Paused',Paused:'Running',Stopped:'Starting',Starting:'Stopped'})[p.state],p.health==='Failing'?p.reason:'')}
+ if(a==='manage'&&!offline)return manage(p,i,anchor);
+ if(a==='manual')return manualSummary(p,i);
+ if(a==='event'){const [id,time,what,detail]=events[i];return modal(what,'<p>'+esc(projects[id].name)+' · '+time+'</p><h3>'+detail+'</h3>')}
+ if(a==='stop')return stop([i]);if(a==='restart')return modal('Restart '+p.name+'?','<p>Keep the current slots and reconnect to active sessions. Manual Runs are unaffected.</p>','Restart',()=>change(i,'Starting'));
+ if(a==='job'){const j=p.jobs[y];return modal([...j.parents,j.title].join(' › '),`<p>${esc(p.name)} · ${j.kind==='manual'?'WEB-142 · Account recovery':j.kind==='batch'?'Temporary slot':'Project loop'}</p><h3>${j.activity} · ${j.time}</h3><div class="preview"><small>Latest activity</small><p>${lastAction(j)}</p></div>${pending(j)?'<p>Checks will start when the current verification finishes.</p>':j.activity==='Fixing'?'<p>An automated check failed. The worker is correcting it.</p>':''}`)}
+ if(a==='request'){const [id,time,type,title,reason]=requests[i];return modal(title,`<p>${esc(projects[id].name)} · ${type} · ${time}</p><p>${reason}</p>${id===1?'<a href="project.html" target="_blank" rel="noopener" class="box">Open Ballast Project '+icon('go')+'</a>':''}`)}
+ if(a==='bulk')return bulk(anchor);
+ if(a==='all'||a==='update'){const ids=projects.map((_,n)=>n).filter(n=>x==='start'?projects[n].state==='Stopped':active(projects[n]));if(!ids.length&&a!=='update')return modal('No matching loops','<p>No loops would change.</p>');if(x==='stop')return stop(ids);const title=a==='update'?'Update and restart':x==='start'?'Start':'Restart';return modal(title+'?',`<p>${ids.length?'Affected loops: '+ids.map(n=>esc(projects[n].name)).join(', '):'No active loops.'}</p><p>Manual Runs stay independent. ${x==='start'?'New workers may increase spend.':'Active sessions reconnect.'}</p>`,title,()=>{ids.forEach(n=>change(n,'Starting'));if(a==='update')updated=true})}
+ if(a==='add'||a==='rename')return projectOptions(p);
+ if(a==='settings')return preferencePage(main,null,userSample,draw);
+ draw();
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b)act(b.dataset.act,b);else if(e.target.closest('.menu a'))dismiss()});
+scenario.onchange=reset;
+reset();
+</script></html>
