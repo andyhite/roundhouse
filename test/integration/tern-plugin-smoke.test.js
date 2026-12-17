@@ -133,6 +133,14 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 	const dialog = () => nodes(".rhb-dialog");
 	// a row of the open menu (Tern's own, drawn outside the block's mount), by its label
 	const menuItem = (label) => ctl("tree", "[role='menuitem']").nodes.find((n) => n.text.trim().startsWith(label));
+	// An act pressing a menu's item: a Reload closes Tern's menu with the entry it paused, so with no item drawn it opens
+	// the menu again (opener: its button's selector, unless the menu already says it is open) and waits for the item.
+	const fromMenu = (opener, what, label) => () => {
+		const item = menuItem(label);
+		if (item) return press(item, `the menu's ${label}`);
+		if (!nodes(`${opener}[aria-expanded='true']`).length) press(nodes(opener)[0], what);
+		throw new Missing(`no ${label} in ${what}`);
+	};
 	const escape = (what) => clickUntil(() => ctl("key", "Escape"), what, () => dialog().length === 0, 10_000, { why });
 	const row = (name) => nodes(".rhb-group").find((g) => g.text.includes(`${name}~`) || g.text.startsWith(name));
 	for (const [width, size] of Object.entries(DASH_MID)) {
@@ -158,7 +166,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		await clickUntil(() => press(nodes(".rhb-manage")[0], "alpha's Manage"), `alpha's menu at the ${width} width`, () => nodes(".rhb-manage[aria-expanded='true']").length === 1, 10_000, { why });
 		settle();
 		shot(`dashboard-${width}-manage`);
-		await clickUntil(() => press(menuItem("Stop…"), "the menu's Stop…"), `Stop's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhb-choice").length === 2, 10_000, { why });
+		await clickUntil(fromMenu(".rhb-manage", "alpha's Manage", "Stop…"), `Stop's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhb-choice").length === 2, 10_000, { why });
 		settle();
 		overflow(at("stop"), seen);
 		shot(`dashboard-${width}-drain`);
@@ -177,8 +185,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		shot(`dashboard-${width}-start`);
 		await escape("Escape closed Start");
 		// alpha-2's Project settings (its menu's Project settings…): the dialog with its name, checkout and regular slots
-		await clickUntil(() => press(nodes(".rhb-more")[0], "alpha-2's menu"), "alpha-2's menu", () => nodes(".rhb-more[aria-expanded='true']").length === 1, 10_000, { why });
-		await clickUntil(() => press(menuItem("Project settings…"), "the menu's Project settings…"), `alpha-2's Project settings at the ${width} width`,
+		await clickUntil(fromMenu(".rhb-more", "alpha-2's menu", "Project settings…"), `alpha-2's Project settings at the ${width} width`,
 			() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
 		settle();
 		if (!nodes(".rhb-dialog [aria-label='Display name']").length || !nodes(".rhb-dialog button").some((b) => (b.text ?? "").startsWith("More settings"))) seen.push(`${width}: Project settings lacks its name field or More settings`);
@@ -207,8 +214,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 			ctl("wait", "400");
 			overflow(`${width} dark table`, seen);
 			shot(`dashboard-${width}-dark`);
-			await clickUntil(() => press(nodes(".rhb-more")[0], "alpha-2's menu"), "alpha-2's menu", () => nodes(".rhb-more[aria-expanded='true']").length === 1, 10_000, { why });
-			await clickUntil(() => press(menuItem("Project settings…"), "the menu's Project settings…"), `Project settings dark at the ${width} width`,
+			await clickUntil(fromMenu(".rhb-more", "alpha-2's menu", "Project settings…"), `Project settings dark at the ${width} width`,
 				() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
 			settle();
 			overflow(`${width} dark project settings`, seen);
