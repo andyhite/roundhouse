@@ -91,7 +91,7 @@ const atlasRuns = (mixed) => {
 	const manual = [run("m1", "t1", "generator", "Ready issue 1", "32", 6, { scope: "run1" }), run("m2", "t2", "evaluator", "Ready issue 2", "33", 3, { scope: "run1" })];
 	const regular = mixed ? [3, 4, 5].map((n) => run(`g${n}`, `t${n}`, "generator", `Ready issue ${n}`, String(31 + n), n)) : [];
 	const runs = [{ id: "run1", kind: "epic", issue: "t8", models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge" }, revision: 0, paused: false, stopping: false, workers: 2, members: ["t1", "t2"] }];
-	return { ...atlas(), status: { pid: 4005, session: "atlas", running: true, continuous: mixed, slots: mixed ? 3 : 2, run: "loop1", main: { status: "ok" }, pending: [], recent: [], active: [...manual, ...regular], runs } };
+	return { ...atlas(), status: { pid: 4005, session: "atlas", running: true, continuous: mixed, slots: mixed ? 3 : 2, run: NOW - 40 * MIN, main: { status: "ok" }, pending: [], recent: [], active: [...manual, ...regular], runs } };
 };
 
 const desk = (parts = {}) => [roundhouse(), parts.ballast ?? ballast(), ...(parts.noVig ? [] : [parts.vig ?? vig()]), brainforge(), audit(), atlas(), parts.ballast2 ?? ballast2()];

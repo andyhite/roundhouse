@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.js";
 import { activateScope, controlScope, createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
+import { issuesKey } from "../../../src/tower/issues.js";
+import { towerView } from "../../../src/tower/tower-view.js";
 import { cli, fixture, startLoop, status } from "../../support/loop-harness.js";
 import { claimRecord, cleanup, exited, concurrent as test, runsDir, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
@@ -681,6 +683,59 @@ test("with no loop running a control is saved for the next loop: a stop of a Run
 	for (const id of ["g2", "g3", "g4"]) expect([id, claims(fx, id)]).toEqual([id, 0]);
 	expect(issues(fx).g3.metadata).toEqual({}); // no intake
 }, 120_000);
+
+// The Project block's controls as they reach the CLI: the real loop's `status --json` through towerView (runsOf), the owner
+// and revision it projects passed to `roundhouse --run` as tern/host/project.luau passes them.
+const towerRuns = (fx, s) => towerView([{ dir: fx.repo, name: "p", listed: true, last: null, error: null, waiting: [], feed: [], status: s, issues: [] }], Date.now(), {}, {})
+	.shellIssues[issuesKey(fx.repo)].runs;
+for (const continuous of [true, false]) test(`the owner the tower projects from a real ${continuous ? "continuous" : "Runs-only"} loop's numeric run is what --owner takes: pause, resume, workers and a confirmed stop under it; a stale owner or revision is refused`, async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => {
+		s.issues.w1 = issue("w1", { priority: 3 });
+		for (const id of ["a1", "a2"]) s.issues[id] = issue(id, { parent: "w1", priority: 3 });
+	});
+	for (const id of ["g1", "a1", "a2"]) writeFileSync(fx.f(`linger-${id}`), "");
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	let loop;
+	if (continuous) {
+		loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "g1 in the loop's slot", () => existsSync(fx.f("omp-g1.started")));
+		expect((await hand(fx, loop, ["--epic", "w1", "--workers", "2"])).code).toBe(0);
+	} else loop = startLoop(fx, ["--epic", "w1", "--workers", "2"]);
+	await waitFor(fx, "a1 and a2 side by side", () => ["a1", "a2"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	const s = await status(fx);
+	expect(s.continuous).toBe(continuous);
+	expect(typeof s.run).toBe("number");
+	const runs = towerRuns(fx, s), runId = runs.active[0].id, owner = runs.owner;
+	expect(owner).toBe(String(s.run));
+	// what the block sends: the Run's id, the tower's revision and owner, read again before each click
+	const ctl = async (...args) => {
+		const now = towerRuns(fx, await status(fx));
+		expect(now.owner).toBe(owner);
+		return control(fx, runId, ...args, "--revision", String(now.active[0].revision), "--owner", now.owner);
+	};
+	expect(await control(fx, runId, "--pause", "--revision", "0", "--owner", String(s.run + 1))).toMatchObject({ code: 1, err: expect.stringContaining("the repo's loop changed since") });
+	expect(await control(fx, runId, "--pause", "--revision", "0", "--owner", "none")).toMatchObject({ code: 1, err: expect.stringContaining("the repo's loop changed since") });
+	expect((await ctl("--pause")).code).toBe(0);
+	await waitFor(fx, "the pause applied", () => loop.out.includes(`⏸ Run ${runId} of w1 is paused`));
+	expect(await control(fx, runId, "--resume", "--revision", "0", "--owner", owner)).toMatchObject({ code: 1, err: expect.stringContaining(`Run ${runId} changed since revision 0 (it is at 1)`) });
+	expect((await ctl("--resume")).code).toBe(0);
+	await waitFor(fx, "the resume applied", () => loop.out.includes(`▶ Run ${runId} of w1 resumed`));
+	expect((await ctl("--workers", "1")).code).toBe(0);
+	await waitFor(fx, "the resize applied", () => loop.out.includes(`Run ${runId} of w1: workers 2 → 1`));
+	expect((await ctl("--stop", "--confirm")).code).toBe(0);
+	await waitFor(fx, "the stop applied", () => loop.out.includes(`■ Run ${runId} of w1 is stopping`));
+	expect((await runOf(fx, "w1")).revision).toBe(4);
+	for (const id of ["a1", "a2"]) fx.release(id);
+	if (continuous) {
+		await waitFor(fx, "the Run ended", () => loop.out.includes(`Run ${runId} ended: stopped`));
+		loop.stop();
+		await waitFor(fx, "the drain", () => loop.out.includes("Draining"));
+		fx.release("g1");
+	}
+	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	expect(ended(fx)).toMatchObject([{ id: runId, outcome: { status: "stopped" } }]);
+}, 150_000);
 
 // ── a Run's controls and its epic's publication, scheduling on ─────────────────────────────────
 // w1, an epic root over a1, run as an epic Run beside a continuous loop with nothing else to pick (g1 is gone); merges: the

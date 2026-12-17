@@ -35,7 +35,9 @@ function modelsOf(config) {
 
 // One project's Runs (s: its status read, null with none; list: issueTree's rows, the issue view's in the same order;
 // live: the read is fresh and whole, so it may offer a start). Returns null with no read, else:
-// - owner: the running loop's run (what `--owner` takes), else "none";
+// - owner: the running loop's run as `--owner` takes it (owner.json run, the loop's start in ms, in decimal: the CLI compares
+//   String(owner.run)); "none" with no loop; null when the running loop names no such run (from before Runs, or unreadable),
+//   so no control is offered under a token the CLI would refuse;
 // - active: each active Run { id, kind, issue, state
 //   (stopping, paused, running, approval, merge or waiting), label (its words), revision, workers (an issue Run's 1), busy
 //   (its sessions running now), progress ({ closed, total } of an epic Run's members, live: one added counts, one closed
@@ -55,7 +57,8 @@ export function runsOf(s, list, live) {
 	const active = s.active ?? [], merging = Array.isArray(s.merging) ? s.merging : [];
 	const held = new Set(runs.flatMap((r) => [r.issue, ...(Array.isArray(r.members) ? r.members : [])]));
 	const under = (id) => list.filter((i) => i.path?.includes(id) && !labelled(i, "acceptance"));
-	const out = { owner: s.running && typeof s.run === "string" ? s.run : s.running ? null : "none", active: [], history: {}, offers: {}, models: modelsOf(s.config?.effective) };
+	const owner = !s.running ? "none" : Number.isSafeInteger(s.run) && s.run >= 0 ? String(s.run) : null;
+	const out = { owner, active: [], history: {}, offers: {}, models: modelsOf(s.config?.effective) };
 	for (const r of runs) {
 		const busy = active.filter((x) => x.scope === r.id).length;
 		const pr = merging.find((m) => m.id === r.issue && (m.wait === "approval" || m.wait === "merge"));

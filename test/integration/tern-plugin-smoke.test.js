@@ -1415,7 +1415,8 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 		...["Publish Homebrew formula", "Verify release signatures", "Update release notes"].map((t, n) => issue(`x${n + 1}`, t, { owner: "generator", metadata: { "work.status": "building" } })),
 	];
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
-	const loop = (continuous) => a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: "loop1", continuous });
+	// run: the loop's start in ms, a number as a real loop's owner.json keeps it (the Run controls' --owner, in decimal)
+	const loop = (continuous) => a.put("loop.lock/owner.json", { pid: process.pid, protocol: 2, token: "t", slots: 3, run: Date.now() - 60 * 60_000, continuous });
 	loop(true);
 	board(a, {});
 	for (const n of [1, 2, 3]) running(a, { runId: `g${n}`, id: `x${n}`, title: list.find((i) => i.short_id === `x${n}`).title, tab: `98${n}`, start: Date.now() - (n + 2) * 60_000 });

@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { issuesKey, issueTree } from "../../../src/tower/issues.js";
 import { towerView } from "../../../src/tower/tower-view.js";
 
-const NOW = 1_800_000_000_000, MIN = 60_000;
+const NOW = 1_800_000_000_000, MIN = 60_000, RUN = NOW - 30 * MIN; // RUN: the loop's run, its start in ms as owner.json keeps it
 const issue = (id, title, over = {}) => ({ short_id: id, title, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata: { "work.status": "ready" }, ...over });
 const under = (p) => ({ parent: { short_id: p } });
 // WEB-142 as the design study has it: an epic of five, two ready now, one waiting on an outside approval, plus a leaf and
@@ -48,7 +48,7 @@ test("runs: with no loop and no Run, an epic offers its counts and outside block
 });
 
 test("runs: a loop running Runs alone reads stopped with only blue marks, its epic Run running two workers and closed to new starts", () => {
-	const s = status({ running: true, continuous: false, pid: 4242, session: "ballast", slots: 2, run: "loop1", runs: [EPIC],
+	const s = status({ running: true, continuous: false, pid: 4242, session: "ballast", slots: 2, run: RUN, runs: [EPIC],
 		active: [session("w1", "q1", "7", "run1"), session("w2", "q2", "8", "run1")] });
 	const { v, runs, p, section } = view(s);
 	expect(section.loop.key).toBe("stopped");
@@ -69,13 +69,13 @@ test("runs: a loop running Runs alone reads stopped with only blue marks, its ep
 	const rows = v.shellIssues[issuesKey("/r/ballast")].rows;
 	expect(rows.find((r) => r.issue === "r142").activity).toEqual({ key: "run", label: "Running", run: true });
 	expect(rows.find((r) => r.issue === "q1").activity?.run).toBeUndefined();
-	expect(runs.owner).toBe("loop1");
+	expect(runs.owner).toBe("1799998200000");
 	expect(runs.active).toEqual([{ id: "run1", kind: "epic", issue: "r142", state: "running", label: "Running", revision: 0, workers: 2, busy: 2,
 		progress: { closed: 0, total: 4 }, note: "", models: { generator: "@slow", evaluator: null } }]);
 });
 
 test("runs: a running loop with all three regular slots busy shows them beside two manual workers, never in its denominator", () => {
-	const s = status({ running: true, continuous: true, pid: 4242, session: "ballast", slots: 3, run: "loop1", runs: [EPIC],
+	const s = status({ running: true, continuous: true, pid: 4242, session: "ballast", slots: 3, run: RUN, runs: [EPIC],
 		active: [session("g1", "x1", "9"), session("g2", "x2", "10"), session("g3", "x3", "11"), session("w1", "q1", "7", "run1"), session("w2", "q2", "8", "run1")] });
 	const { v, p, section } = view(s);
 	expect(section.loop.key).toBe("running");
@@ -86,10 +86,11 @@ test("runs: a running loop with all three regular slots busy shows them beside t
 	expect(p.sessions.map((x) => x.origin)).toEqual(["Regular slot", "Regular slot", "Regular slot", "Manual Run", "Manual Run"]);
 	// the loop's own controls are unchanged by its Runs
 	expect(section.controls.map((c) => c.act)).toEqual(["pause", "restart", "stop"]);
+	expect(view(s).runs.owner).toBe(String(RUN));
 });
 
 test("runs: each Run's state, paused, stopping, waiting on prerequisites, awaiting approval then merge, follows live membership", () => {
-	const at = (over, more = {}) => view(status({ running: true, continuous: false, pid: 1, run: "loop1", runs: [{ ...EPIC, ...over }], ...more })).runs.active[0];
+	const at = (over, more = {}) => view(status({ running: true, continuous: false, pid: 1, run: RUN, runs: [{ ...EPIC, ...over }], ...more })).runs.active[0];
 	expect(at({ paused: true })).toMatchObject({ state: "paused", label: "Paused", busy: 0 });
 	expect(at({ stopping: true, paused: true })).toMatchObject({ state: "stopping", label: "Stopping" });
 	expect(at({})).toMatchObject({ state: "waiting", label: "Waiting", note: "Waiting on prerequisites or an existing hold." });
@@ -115,9 +116,13 @@ test("runs: an ended Run stays in its issue's History, newest first, as one line
 	]);
 });
 
-test("runs: a stale read offers no start; a loop whose status predates Runs offers no control owner", () => {
+test("runs: a stale read offers no start; a running loop naming no usable run offers no control owner, no loop offers none", () => {
 	const s = status();
 	const stale = towerView([{ ...repo(null), last: { at: NOW - 10 * MIN, status: s } }], NOW, {}, {}).shellIssues[issuesKey("/r/ballast")].runs;
 	expect(stale.offers).toEqual({});
-	expect(view(status({ running: true, pid: 1, run: undefined })).runs.owner).toBeNull();
+	const owner = (over) => view(status({ running: true, pid: 1, ...over })).runs.owner;
+	expect(owner({ run: 0 })).toBe("0");
+	// from before Runs, or anything but the integer the loop writes (a string included): refused here, never sent
+	for (const run of [undefined, null, "", "loop1", "1799998200000", 1.5, -1, Number.MAX_SAFE_INTEGER + 2, true, {}, []]) expect([run, owner({ run })]).toEqual([run, null]);
+	expect(view(status({ running: false, run: RUN })).runs.owner).toBe("none");
 });

@@ -16,6 +16,7 @@ end
 
 local KITE = "/r/kite"
 local TOOL = "/plugin/bin/roundhouse"
+local LOOP = "1799997600000" -- the loop's run as run.fixtures.js's status keeps it (a number), in decimal as `--owner` takes it
 local MAIN = "p/body/browser/body/main"
 local Q = "p/body/browser/body/sheet/issue"
 local NAV = Q .. "/head/nav"
@@ -227,7 +228,7 @@ case("an active epic Run: its progress under the status line, Running on its row
 	eq(textOf(m, D .. "/models"), "Implementation · @slow Review · Project routing", "its models")
 	m.click(D .. "/ctl/pause")
 	w.flush()
-	same(controls(w)[1], { "--run", "run1", "--pause", "--revision", "0", "--owner", "loop1" }, "pause, at its revision, under its loop")
+	same(controls(w)[1], { "--run", "run1", "--pause", "--revision", "0", "--owner", LOOP }, "pause, at its revision, under its loop")
 	eq(m.node(D), nil, "done closes it")
 	-- workers: Done applies a changed count; Stop asks first and says it drains
 	m.click(NAV .. "/run")
@@ -235,7 +236,7 @@ case("an active epic Run: its progress under the status line, Running on its row
 	m.click(D .. "/workers/step/more")
 	m.click(D .. "/actions/go")
 	w.flush()
-	same(controls(w)[2], { "--run", "run1", "--workers", "3", "--revision", "0", "--owner", "loop1" }, "three workers")
+	same(controls(w)[2], { "--run", "run1", "--workers", "3", "--revision", "0", "--owner", LOOP }, "three workers")
 	m.click(NAV .. "/run")
 	w.flush()
 	m.click(D .. "/ctl/stop")
@@ -246,7 +247,7 @@ case("an active epic Run: its progress under the status line, Running on its row
 	eq(#controls(w), 2, "asking runs nothing")
 	m.click(D .. "/actions/go")
 	w.flush()
-	same(controls(w)[3], { "--run", "run1", "--stop", "--confirm", "--revision", "0", "--owner", "loop1" }, "a confirmed stop")
+	same(controls(w)[3], { "--run", "run1", "--stop", "--confirm", "--revision", "0", "--owner", LOOP }, "a confirmed stop")
 end)
 
 case("a stale control runs nothing and says so; a refused one keeps the dialog", function(w)
@@ -264,8 +265,40 @@ case("a stale control runs nothing and says so; a refused one keeps the dialog",
 	eq(textOf(m, D .. "/ctl/pause"), "Resume", "Resume while paused")
 	m.click(D .. "/ctl/pause")
 	w.flush()
-	same(controls(w)[1], { "--run", "run1", "--resume", "--revision", "3", "--owner", "loop1" }, "resume at revision 3")
+	same(controls(w)[1], { "--run", "run1", "--resume", "--revision", "3", "--owner", LOOP }, "resume at revision 3")
 	has(m.node(D .. "/error").text, "changed since revision 3", "the CLI's refusal under it")
+end)
+
+case("a loop running Runs alone takes all four controls under its numeric run", function(w)
+	scene(w, "run-only")
+	local b = project(w)
+	local function ctl(rv: number, op: string, arg: string?)
+		b.event({ ev = "run-ctl", value = `{b.state.mount}\n{KITE}\n{b.state.rev}\n{KITE}\nrun1\n9\n{rv}\n{op}\n{arg or ""}` })
+		w.flush()
+	end
+	ctl(0, "pause")
+	ctl(0, "workers", "1")
+	ctl(0, "stop")
+	w.say(w.children[1], FIXTURES["run-only-paused"])
+	w.flush()
+	ctl(3, "resume")
+	same(controls(w), {
+		{ "--run", "run1", "--pause", "--revision", "0", "--owner", LOOP },
+		{ "--run", "run1", "--workers", "1", "--revision", "0", "--owner", LOOP },
+		{ "--run", "run1", "--stop", "--confirm", "--revision", "0", "--owner", LOOP },
+		{ "--run", "run1", "--resume", "--revision", "3", "--owner", LOOP },
+	}, "pause, workers, a confirmed stop and resume, each under the loop's run")
+end)
+
+case("a running loop that names no usable run gets no control: nothing runs and it says why", function(w)
+	scene(w, "run-unowned")
+	local b = project(w)
+	for _, op in { "pause", "resume", "stop", "workers" } do
+		b.event({ ev = "run-ctl", value = `{b.state.mount}\n{KITE}\n{b.state.rev}\n{KITE}\nrun1\n9\n0\n{op}\n{if op == "workers" then "1" else ""}` })
+		w.flush()
+		has(b.state.runCtl.error, "predates Run controls", op .. " refused")
+	end
+	eq(#controls(w), 0, "nothing run")
 end)
 
 case("waiting on the team's approval and on the merge are told apart; an ended Run stays in History", function(w)
