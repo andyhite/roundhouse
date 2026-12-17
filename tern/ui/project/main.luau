@@ -215,11 +215,13 @@ local function settings(): any
 	return Settings
 end
 
--- Back from the settings view to the destination it came from: its selection and scroll as they were.
+-- Back from the settings view to the destination it came from: its selection and scroll as they were, focus on the cog
+-- that opened it (the view's own controls are gone, so focus would be left on nothing in the pane).
 function leaveSettings(ui: PaneUI)
 	inSettings = false
 	Browser.restore(Browser.saved())
 	render(ui)
+	ui.focus("p/head/cog")
 end
 
 local function draw(root: any, _ui: PaneUI)

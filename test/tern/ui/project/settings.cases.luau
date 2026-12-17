@@ -169,6 +169,7 @@ case("a Project pane's cog opens its own project's settings in place of the dest
 	m.click(PSET .. "/head/back")
 	yes(m.node("p/tabs") and m.node("p/body"), "Back shows the destinations again")
 	eq(m.node("p/settings"), nil, "the view is gone")
+	eq(m.focused, "p/head/cog", "focus back on the cog that opened it")
 	-- Esc leaves it too; a selection made before stays
 	m.click("p/head/cog")
 	w.flush()
@@ -178,6 +179,7 @@ case("a Project pane's cog opens its own project's settings in place of the dest
 	m.focus(PSET .. "/head/back")
 	yes(m.press("escape"), "Esc taken")
 	yes(m.node("p/tabs"), "Esc returned")
+	eq(m.focused, "p/head/cog", "focus back on the cog after Esc too")
 end)
 
 case("Back returns to the destination the pane showed, its selection intact", function(w)

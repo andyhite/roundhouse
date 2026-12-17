@@ -989,6 +989,10 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			if (under(".rhf-row[aria-label='Name']").length) seen.push(`${name("settings")}: a Name row (display name is the Dashboard's)`);
 			shot(name("settings"));
 			await clickUntil(() => press(under(".rhp-settings .rhd-button").find((n) => n.text === "Back"), "Back"), `back to the tree at the ${width} width`, () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
+			// Back closed the settings view for good and left focus in the browser, on the cog that opened it (the head's one
+			// icon button)
+			await until(`Project settings closed, focus on the cog at the ${width} width`, () => under(".rhp-settings").length === 0 && under(".rhp-tools").length === 1
+				&& ctl("state").focused_element === "button.rhd-button.rhb-icon-button", 10_000, { why: () => `; focused: ${ctl("state").focused_element}${pwhy()}` });
 			// the View dialog over the tree, then List (its own grouping: ticket status)
 			await openView();
 			whole(name("view"));
@@ -1215,6 +1219,8 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	ctl("resize", ...SIZES.narrow);
 	settle();
 	await closeSheet();
+	// the search below needs the browser itself: no Project settings view left over from above, its toolbar drawn
+	await until("the browser's toolbar, no Project settings", () => under(".rhp-settings").length === 0 && under(".rhp-tools").length === 1, 10_000, { why: pwhy });
 	// Type again every 2 s until the list says no match, whatever the field shows: under load a press and its keys can land
 	// while the pane remounts after a Reload or before the field has focus, and type nowhere; or the field keeps the typed
 	// text while the entry, paused on the input event that overran, never saw it (main at 58e9039), and then nothing redoes
