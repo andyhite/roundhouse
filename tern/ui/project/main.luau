@@ -5,50 +5,50 @@
 -- one's), error, dir, project (its name, path, detail, tone, badge, meter and sessions; nil when not listed), issues
 -- ({ dir, view, detail }: the dashboard's Issues tab's), choose (the listed projects, while its own isn't), keep (what
 -- this UI kept, handed back at mount) }.
--- Every Project pane is an instance of its own: its Issues tree and sheet (the dashboard's issues.luau and
--- issue-sheet.luau, loaded per instance) keep this pane's filter, sort, folds, selection, scroll and drafts, never another
--- pane's, even on the same project.
--- What it draws: the head (the project's name, its path under it, the loop's state and occupancy at the right), a
--- banner for an answer that's missing, stale or failing, the body (the Issues tree with the issue sheet; a project no
--- longer listed: a choice of the listed ones) and the foot (how many issues are open and recently closed). It reads
--- nothing and runs nothing: what it sends is data the host checks, each value prefixed "<mount>\n<dir>\n<rev>\n" so the
--- host acts only for this pane, this project and (for a write) what this pane shows now:
--- - keep "<JSON>": { issues, sheet } (Issues.saved and the sheet's drafts), after an event that changed it;
+-- Every Project pane is an instance of its own: its browser and sheet (browser.luau and the dashboard's issue-sheet.luau,
+-- loaded per instance) keep this pane's search, View options, folds, selection, scroll and drafts, never another pane's,
+-- even on the same project.
+-- What it draws: the head (a folder mark and the project's name, its checkout's path its tooltip; the loop's state at the
+-- right, quiet: a mark per slot, busy ones filled, and `Running · 1/2`, or `Stopped` with no marks; issues browse the
+-- same either way), a banner for an answer that's missing, stale or failing, the body (the issue browser with the issue
+-- sheet; a project no longer listed: a choice of the listed ones) and the foot (how many issues are open and recently
+-- closed). It reads nothing and runs nothing: what it sends is data the host checks, each value prefixed
+-- "<mount>\n<dir>\n<rev>\n" so the host acts only for this pane, this project and (for a write) what this pane shows now:
+-- - keep "<JSON>": { browser, sheet } (Browser.saved and the sheet's drafts), after an event that changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
--- - the Issues tree's and the sheet's own (issues.luau's and issue-sheet.luau's headers).
+-- - the browser's and the sheet's own (browser.luau's and issue-sheet.luau's headers).
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/project.luau's)
 local json = require("json")
-local Issues = require("issues")
+local Browser = require("browser")
 local Sheet = require("issue-sheet")
 
 local view = kit.view()
 local model: any = nil
 local kept: string? = nil -- the keep last sent (or restored)
--- The projects whose Issues controls are set: the tree (Priority) the first time one shows, unless a kept one came back.
--- The dashboard starts on Queue, the loop's picks; a Project pane is for the work itself, loop running or not.
-local seeded: { [string]: boolean } = {}
 
 local function send(ui: PaneUI, key: string, ev: string, value: string)
 	ui.send(key, ev, `{model.mount}\n{model.dir or ""}\n{model.rev}\n{value}`)
 end
 
 local function saved(): any
-	return { issues = Issues.saved(), sheet = Sheet.saved() }
+	return { browser = Browser.saved(), sheet = Sheet.saved() }
 end
 
-local function loopText(p: any): string
-	local state = if type(p.badge) == "table" and type(p.badge.text) == "string" then p.badge.text else ""
+-- The loop's state as the head says it: its word, capitalized, and the busy and total slots while it has them.
+local function loopOf(p: any): (string, number?, number?)
+	local word = if type(p.badge) == "table" and type(p.badge.text) == "string" then p.badge.text else ""
+	word = string.upper(string.sub(word, 1, 1)) .. string.sub(word, 2)
 	local m = p.meter
 	if type(m) == "table" and type(m.busy) == "number" and type(m.slots) == "number" then
-		return `{state} · {m.busy}/{m.slots}`
+		return word, m.busy, m.slots
 	end
-	return state
+	return word, nil, nil
 end
 
 local render: (ui: PaneUI) -> ()
 
-local function draw(root: any, ui: PaneUI)
+local function draw(root: any, _ui: PaneUI)
 	local box = kit.el(root, "p", "div", { class = "rhp" })
 	if model.v ~= PROTOCOL then
 		kit.el(box, "proto", "div", { class = "rhd-banner", role = "status", ["data-tone"] = "error",
@@ -57,15 +57,22 @@ local function draw(root: any, ui: PaneUI)
 	end
 	local p = model.project
 	local head = kit.el(box, "head", "div", { class = "rhp-head" })
-	local who = kit.el(head, "who", "div", { class = "rhp-who" })
-	kit.el(who, "name", "span", { class = "rhp-name", text = if p then p.name elseif model.dir then string.match(model.dir, "([^/\\]+)[/\\]*$") or model.dir else "Project" })
-	if p and type(p.path) == "string" then
-		kit.el(who, "path", "span", { class = "rhp-path", text = p.path, title = p.path })
-	end
+	kit.glyph(head, "ico", "folder", "rhp-ico")
+	kit.el(head, "name", "span", { class = "rhp-name", title = if p and type(p.path) == "string" then p.path else nil,
+		text = if p then p.name elseif model.dir then string.match(model.dir, "([^/\\]+)[/\\]*$") or model.dir else "Project" })
 	if p then
-		local loop = loopText(p)
-		kit.el(head, "loop", "span", { class = "rhp-loop", ["data-tone"] = p.tone, title = if type(p.detail) == "string" then p.detail else nil,
-			["aria-label"] = `Loop: {loop}`, text = loop })
+		local word, busy, slots = loopOf(p)
+		local text = if busy and slots then `{word} · {busy}/{slots}` else word
+		local about = if busy and slots then `Loop: {word}, {busy} of {slots} slot{if slots == 1 then "" else "s"} busy` else `Loop: {word}`
+		local loop = kit.el(head, "loop", "div", { class = "rhp-loop", tabindex = "0", ["data-tone"] = p.tone, ["aria-label"] = about,
+			title = if type(p.detail) == "string" and p.detail ~= "" then `{about}. {p.detail}` else about })
+		if busy and slots then
+			local marks = kit.el(loop, "marks", "span", { class = "rhp-marks", ["aria-hidden"] = "true" })
+			for n = 1, math.min(slots, 12) do
+				kit.el(marks, n, "i", { ["data-busy"] = n <= busy })
+			end
+		end
+		kit.el(loop, "text", "span", { text = text })
 	end
 	if model.state == "missing" then
 		kit.el(box, "wait", "div", { class = "rhd-banner", role = "status", ["data-tone"] = if model.error then "error" else nil,
@@ -89,30 +96,16 @@ local function draw(root: any, ui: PaneUI)
 			} }, nil, `Show {x.name}`)
 		end
 	elseif model.issues then
-		local dir = model.issues.dir
-		if not seeded[dir] then
-			seeded[dir] = true
-			Issues.ui(dir).sort = "priority"
-		end
-		Issues.draw(body, { issues = model.issues, project = p, send = send, render = render })
+		Browser.draw(body, { issues = model.issues, project = p, send = send, render = render })
 	end
 
 	local v = model.issues and model.issues.view
 	if v then
-		local open, closed = 0, 0
-		for _, r in v.rows do
-			if not r.context then
-				if r.closed then
-					closed += 1
-				else
-					open += 1
-				end
-			end
-		end
+		local open, closed = Browser.counts(v)
 		local foot = kit.el(box, "foot", "div", { class = "rhp-foot", role = "status" })
 		kit.el(foot, "open", "span", { text = `{open} open` })
 		if closed > 0 then
-			kit.el(foot, "closed", "span", { text = `{closed} closed in {v.doneDays or 0}d` })
+			kit.el(foot, "closed", "span", { text = `· {closed} closed in {v.doneDays or 0}d` })
 		end
 	end
 end
@@ -121,6 +114,7 @@ function render(ui: PaneUI)
 	view.render(ui, "", nil, function(root)
 		draw(root, ui)
 	end)
+	Browser.after(ui)
 end
 
 return {
@@ -128,11 +122,8 @@ return {
 		model = m
 		local k = if type(m.keep) == "table" then m.keep else nil
 		if k then
-			Issues.restore(k.issues)
+			Browser.restore(k.browser)
 			Sheet.restore(k.sheet)
-			for dir in (if type(k.issues) == "table" then k.issues else {}) do
-				seeded[dir] = true
-			end
 		end
 		kept = json.encode(saved())
 		render(ui)

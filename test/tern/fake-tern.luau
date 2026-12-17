@@ -1290,9 +1290,16 @@ function M.world(sources: any)
 				M.yes(align == nil or align == "nearest" or align == "start" or align == "center" or align == "end", "PaneUI.scroll_into_view: bad align")
 				table.insert(m.scrolled, { key = key, align = align })
 			end,
+			-- a scroll container moved to left, top: recorded in m.scrolls ({ key, left, top }, in order)
+			scroll = function(key: string, left: number, top: number)
+				at(key)
+				M.yes(type(left) == "number" and type(top) == "number", "PaneUI.scroll: left and top are numbers")
+				table.insert(m.scrolls, { key = key, left = left, top = top })
+			end,
 		}, "PaneUI")
 		m.menus = {}
 		m.scrolled = {}
+		m.scrolls = {}
 		function m.node(key: string): any?
 			return nodes[key]
 		end

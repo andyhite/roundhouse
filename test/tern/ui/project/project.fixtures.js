@@ -6,6 +6,13 @@
 //   proj-one:    kite alone: kite-2 is no longer listed
 //   proj-shared: kite, and /r/kite/.worktrees/k2 listed as a project of its own (fork): a folder under that worktree is
 //                in both at the same depth
+//   proj-rich:   kite as the browser's cases read it: w142 (an epic, no status of its own) over a1 (ready, the next
+//                pick), a2 (blocked by a1), a3 (implementing, with an acceptance criterion ac1) and a4 (closed: Won't
+//                fix); win (an epic) over n601 (urgent, a timed-out question: needs you; a long title), lay (a nested
+//                parent, urgent) over y7hp (reviewing) and qjvn (fixing after a failed check), long (a 300-character
+//                title, held back) and d1 (closed: Done); k9 (backlog) and k10 (ready, urgent) with no parent
+//   proj-rich-moved: the same a minute later, y7hp updated
+//   proj-empty:  kite with no issues at all
 import { issueTree } from "../../../../src/tower/issues.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
 
@@ -33,7 +40,41 @@ const kite2 = { dir: "/r/kite-2", name: "kite-2", listed: true, last: null, erro
 const fork = { dir: "/r/kite/.worktrees/k2", name: "fork", listed: true, last: null, error: null, waiting: [], feed: [], status: stopped,
 	issues: issueTree([], [], { ready: [], notReady: [] }, NOW, 3) };
 
-const answer = (repos) => JSON.stringify(towerView(repos, NOW, {}, {}));
+// a title of exactly 300 characters
+export const TITLE300 = "Retain split ratios across display changes, ".repeat(7).slice(0, 300);
+function rich({ moved = false } = {}) {
+	const k = (id, title, work, extra = {}) => issue("kite", id, title, work, extra);
+	const under = (id) => ({ parent: ref("kite", id) });
+	const meta = (m) => ({ metadata: m });
+	const open = [
+		k("w142", "WEB-142 · Account recovery", null, { priority: 1, child_counts: { open: 3, total: 4 }, metadata: {} }),
+		k("a1", "Create single-use recovery tokens", "ready", under("w142")),
+		k("a2", "Build the recovery form", "ready", { ...under("w142"), blocked_by: [ref("kite", "a1")] }),
+		k("a3", "Send recovery email", "building", { ...under("w142"), owner: "generator", child_counts: { open: 1, total: 1 } }),
+		k("ac1", "The email links to a single-use page", null, { ...under("a3"), labels: ["acceptance"], metadata: {} }),
+		k("win", "Window restoration", "ready", { priority: 1, child_counts: { open: 4, total: 5 } }),
+		k("n601", "Restore windows after a crash without reopening the last active window twice", null, { ...under("win"), priority: 0,
+			...meta({ "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.attention_msg": "Which window wins?", "work.status_reason": "question" }) }),
+		k("lay", "Session layout", "ready", { ...under("win"), priority: 0, child_counts: { open: 2, total: 2 } }),
+		k("y7hp", "Preserve split positions", "reviewing", { ...under("lay"), owner: "evaluator", ...(moved ? { updated_at: iso(MIN) } : {}) }),
+		k("qjvn", "Restore the selected tab", null, { ...under("lay"), owner: "generator",
+			...meta({ "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" }) }),
+		k("long", TITLE300, "ready", { ...under("win"), priority: 3 }),
+		k("k9", "Refresh the troubleshooting guide", "triage", { priority: 3 }),
+		k("k10", "Check launch performance", "ready", { priority: 0 }),
+	];
+	const closed = [
+		k("a4", "Drop SMS recovery", null, { ...under("w142"), status: "closed", closed_at: iso(DAY), closed_reason: "wontfix", metadata: {} }),
+		k("d1", "Reopen each window exactly once", null, { ...under("win"), status: "closed", closed_at: iso(DAY), closed_reason: "done", metadata: { "work.status": "approved" } }),
+	];
+	const queue = { ready: [{ id: "a1" }, { id: "k10" }], notReady: [{ id: "long", why: "shares files with Preserve split positions" }] };
+	const run = (runId, id, role, tab) => ({ runId, id, role, title: id, state: "running", start: NOW - 4 * MIN, tab });
+	return { dir: "/r/kite", dirs: ["/r/kite"], name: "kite", listed: true, last: null, error: null, waiting: [], feed: [],
+		status: { running: true, slots: 3, main: { status: "ok" }, pending: [], recent: [], active: [run("r1", "a3", "generator", "7"), run("r2", "y7hp", "evaluator", "8"), run("r3", "qjvn", "generator", "9")] },
+		issues: issueTree(open, closed, queue, NOW, 3) };
+}
+
+const answer = (repos) => JSON.stringify(towerView(repos, NOW, { 7: "working", 8: "working", 9: "working" }, {}));
 
 export function fixtures() {
 	return {
@@ -41,5 +82,8 @@ export function fixtures() {
 		"proj-moved": answer([kite({ moved: true }), kite2]),
 		"proj-one": answer([kite()]),
 		"proj-shared": answer([kite(), fork]),
+		"proj-rich": answer([rich(), kite2]),
+		"proj-rich-moved": answer([rich({ moved: true }), kite2]),
+		"proj-empty": answer([{ ...fork, dir: "/r/kite", dirs: ["/r/kite"], name: "kite" }, kite2]),
 	};
 }

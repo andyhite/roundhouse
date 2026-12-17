@@ -189,6 +189,26 @@ test("an issue whose parent is in another project stays at depth 0, and that par
 	expect(missingParents([child], [], NOW, 3)).toEqual([]);
 	expect(issueTree([child], [], { ready: [], notReady: [] }, NOW, 3).map((r) => [r.id, r.depth])).toEqual([["kid", 0]]);
 });
+test("the rows say who waits on a person and why, how many open issues block one, which are acceptance criteria and the kata project their qualified ids are in; a closed one only while open fields stay off", () => {
+	const NOW = 1_800_000_000_000;
+	const issue = (id, meta, extra = {}) => ({ short_id: id, project: "p", qualified_id: `p#${id}`, title: id, status: "open", priority: 2, labels: [], created_at: "2026-01-01T00:00:00Z",
+		child_counts: { open: 0, total: 0 }, metadata: { "work.status": "ready", ...meta }, ...extra });
+	const open = [
+		issue("q", { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": "question" }),
+		issue("s", { "work.status": "blocked", "work.status_before": "ready", "work.attention": "stuck" }),
+		issue("b", {}, { blocked_by: [{ short_id: "q", status: "open" }, { short_id: "z", status: "closed" }] }),
+		issue("a", {}, { labels: ["acceptance"], parent: { short_id: "b", project: "p", qualified_id: "p#b", status: "open" } }),
+	];
+	const closed = [issue("w", { "work.attention": "needs-human" }, { status: "closed", closed_at: new Date(NOW - 60_000).toISOString(), closed_reason: "wontfix" })];
+	const v = issueView("/r", issueTree(open, closed, { ready: [], notReady: [] }, NOW, 3), null, () => null, BOARD, NOW);
+	const by = Object.fromEntries(v.rows.map((r) => [r.issue, r]));
+	expect(v.kata).toBe("p");
+	expect([by.q.attention, by.q.hold, by.s.attention, by.s.hold]).toEqual(["needs-human", "question", "stuck", undefined]);
+	expect([by.b.blockers, by.q.blockers]).toEqual([1, undefined]); // the closed blocker isn't counted
+	expect([by.a.acceptance, by.b.acceptance]).toEqual([true, undefined]);
+	expect([by.w.note, by.w.attention, by.w.closed]).toEqual(["Won't fix", undefined, true]);
+	expect(issueView("/r", [], null, () => null, BOARD, NOW).kata).toBe(null);
+});
 
 // The issue rows carry the one derivation (src/issues/status.js) with what only the loop's read knows: a claim no session
 // or blocked run explains is interrupted, a pull request waiting on a person is an approval wait, and a read that isn't

@@ -36,7 +36,7 @@ export function issueTree(open, closed, queue, now, doneDays = BOARD.doneDays, c
 		if (reached.has(key(i))) return;
 		reached.add(key(i));
 		const m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", c = i.child_counts ?? { open: 0, total: 0 }, cause = causeOf(i);
-		rows.push({ id: i.short_id, title: i.title ?? null, state: i.status, status: m["work.status"] ?? null, ticket: ticketOf(i), activity: activityOf(i),
+		rows.push({ id: i.short_id, project: projectOf(i), title: i.title ?? null, state: i.status, status: m["work.status"] ?? null, ticket: ticketOf(i), activity: activityOf(i),
 			cause: cause.hold || cause.returned ? cause : null, attention: att && att !== "ok" ? { state: att, message: m["work.attention_msg"] ?? null } : null,
 			owner: i.owner ?? null, priority: i.priority ?? null, labels: (i.labels ?? []).map((l) => l?.label ?? l), parent: i.parent?.short_id ?? null, path, depth,
 			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id),
@@ -76,7 +76,8 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // shown } of the issue's evidence folder, null without one), its board config, now and what only the loop knows: live
 // (the ids a session or a blocked run of a loop holds, across the answer's fresh reads; null: not known) and approving
 // (the ids whose pull request waits for a person's approval): { error, statuses (the status control's choices past
-// All), rows, orders, board }, kept small: an answer carries every project's. rows, in issueTree's order: { id ("issue
+// All), rows, orders, board, kata }, kept small: an answer carries every project's. kata: the kata project its rows are
+// in (a qualified id is `<kata>#<issue>`; null with no rows). rows, in issueTree's order: { id ("issue
 // <dir> <issue id>", the selection's), issue, up (its parent's place in rows, 1 the first; absent at the top), path
 // (issueTree's: its ancestors' ids, outermost first), depth, kids (how many rows are its children), context (true for an
 // ancestor issueTree added only for the issues under it: never a card, never counted, never a match of the block's
@@ -87,7 +88,10 @@ export const missingParents = (open, closed, now, doneDays = BOARD.doneDays, con
 // activity's label, else its ticket's, toned by its status), owner, priority
 // (P0-P4), age (how long since it was updated: `5m`, `3h`, `2d`), children (closed/total on a parent: resolved, not
 // necessarily delivered), queue (an open issue's place in the loop's picks, 1 the next), held (why the loop holds an
-// open issue back, --queue's), evidence and updated (updated_at: the issue sheet reads it again when it changes) }; absent fields are
+// open issue back, --queue's), attention (needs-human or stuck: work.attention while it waits on a person), hold (a
+// blocked one's typed cause: question, retry_limit, budget, stuck or approval), blockers (how many open issues block an
+// open one), acceptance (true for an issue labelled acceptance: a criterion, not work), evidence and updated (updated_at:
+// the issue sheet reads it again when it changes) }; absent fields are
 // empty. orders: { queue (the loop's picks alone, in pick order: the Issues tab's flat Queue list), priority, updated,
 // created: every row's place, each child under its parent, siblings open first, then by priority (none last), updated
 // and created newest first; ties keep issueTree's order }. board (the project's config: { columns: [{ title, statuses }], doneDays }, BOARD
@@ -121,6 +125,8 @@ export function issueView(dir, issues, error, evidence, board, now, { live = nul
 			title: i.title ?? i.id, ...(badge ? { badge } : {}), ...(i.owner ? { owner: i.owner } : {}),
 			...(i.priority != null ? { priority: `P${i.priority}` } : {}), ...(since ? { age: since } : {}), ...(total ? { children: `${i.children.closed}/${total}` } : {}),
 			...(i.queue != null ? { queue: i.queue } : {}), ...(i.held ? { held: i.held.why } : {}),
+			...(i.attention && !closed ? { attention: i.attention.state } : {}), ...(i.cause?.hold && !closed ? { hold: i.cause.hold } : {}),
+			...(i.blockedBy.length && !closed ? { blockers: i.blockedBy.length } : {}), ...(i.labels.includes("acceptance") ? { acceptance: true } : {}),
 			...(ev ? { evidence: ev } : {}), ...(i.updated ? { updated: i.updated } : {}) };
 	});
 	const byParent = Map.groupBy(rows.map((r, n) => ({ r, at: n + 1, i: list[n] })), (x) => x.r.up ?? 0);
@@ -149,29 +155,30 @@ export function issueView(dir, issues, error, evidence, board, now, { live = nul
 	const columns = cols.map(({ id, label, key, cmp }) => ({ id, label, cards: (cards.get(key) ?? []).toSorted(cmp)
 		.map(({ i, at }) => ({ at, ...(["needs-human", "stuck"].includes(i.attention?.state) ? { warn: i.attention.message || i.attention.state } : {}),
 			...(i.blockedBy.length && i.state !== "closed" ? { blocked: `blocked by ${i.blockedBy.join(", ")}` } : {}) })) }));
-	return { ...(error ? { error } : {}), statuses: STATUSES, rows, orders, board: columns, doneDays: board.doneDays, hidden };
+	return { ...(error ? { error } : {}), kata: list.find((i) => i.project)?.project ?? null, statuses: STATUSES, rows, orders, board: columns, doneDays: board.doneDays, hidden };
 }
 
 // A listed project's Issues and Board tabs as the dashboard's tree, columns and issue sheet draw them (tern/ui/dashboard/issues.luau,
-// board.luau), from issueView's: { statuses, doneDays, error (the issues read's, or absent), rows, orders, board,
-// hidden, more }, under its key in shellIssues (issuesKey of its dir, which shell.projects[].issues names). A row is
-// issueView's without its id and menu (its issue is the key here, its project the view's), each text its first
-// ISSUE_TEXT characters. A board column is issueView's with count, how many cards it has before any cut. A project with
+// board.luau) and the Project block's browser (tern/ui/project/browser.luau), from issueView's: { kata, statuses, doneDays,
+// error (the issues read's, or absent), rows, orders, board, hidden, more }, under its key in shellIssues (issuesKey of its
+// dir, which shell.projects[].issues names). A row is issueView's without its id and menu (its issue is the key here, its
+// project the view's), its title its first TITLE_TEXT characters and each other text its first ISSUE_TEXT. A board column is
+// issueView's with count, how many cards it has before any cut. A project with
 // more than ISSUE_ROWS rows, or still over ISSUE_BYTES of JSON, keeps the first rows in the tree's order (a row's parent
 // comes before it, so every kept row's parent is kept), more counting the rest: orders and the board's cards keep the
 // kept rows, each row's kids counts its kept children.
 export const ISSUE_ROWS = 500, ISSUE_BYTES = 128 * 1024;
-const ISSUE_TEXT = 200;
+const ISSUE_TEXT = 200, TITLE_TEXT = 400; // a title stays whole well past the 300 characters the Project browser is checked with
 export const issuesKey = (dir) => createHash("sha256").update(dir).digest("hex").slice(0, 16);
 export function shellIssuesOf(view) {
-	const cap = (s) => (typeof s === "string" && s.length > ISSUE_TEXT ? `${s.slice(0, ISSUE_TEXT - 1)}…` : s);
-	const all = view.rows.map(({ id, ...r }) => ({ ...r, title: cap(r.title), ...(r.note ? { note: cap(r.note) } : {}), ...(r.owner ? { owner: cap(r.owner) } : {}),
+	const cap = (s, n = ISSUE_TEXT) => (typeof s === "string" && s.length > n ? `${s.slice(0, n - 1)}…` : s);
+	const all = view.rows.map(({ id, ...r }) => ({ ...r, title: cap(r.title, TITLE_TEXT), ...(r.note ? { note: cap(r.note) } : {}), ...(r.owner ? { owner: cap(r.owner) } : {}),
 		...(r.held ? { held: cap(r.held) } : {}), ...(r.badge?.title ? { badge: { ...r.badge, title: cap(r.badge.title) } } : {}) }));
 	const keep = (n) => {
 		const rows = all.slice(0, n).map((r) => ({ ...r, kids: 0 }));
 		for (const r of rows) if (r.up) rows[r.up - 1].kids++;
 		const kept = (list) => list.filter((at) => at <= n);
-		return { ...(view.error ? { error: view.error } : {}), statuses: view.statuses, doneDays: view.doneDays, rows,
+		return { ...(view.error ? { error: view.error } : {}), kata: view.kata ?? null, statuses: view.statuses, doneDays: view.doneDays, rows,
 			orders: Object.fromEntries(Object.entries(view.orders).map(([k, list]) => [k, kept(list)])),
 			board: view.board.map((c) => ({ ...c, count: c.cards.length, cards: c.cards.filter((k) => k.at <= n) })), hidden: view.hidden, more: all.length - n };
 	};

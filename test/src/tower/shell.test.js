@@ -123,7 +123,7 @@ test("shellIssues: a large project keeps its first rows in the tree's order with
 	f.rows.forEach((r, n) => {
 		if (r.up) expect(r.up).toBeLessThan(n + 1);
 		expect(r.kids).toBe(f.rows.filter((x) => x.up === n + 1).length);
-		expect(r.title.length).toBeLessThanOrEqual(200);
+		expect(r.title.length).toBeLessThanOrEqual(400);
 	});
 	for (const list of Object.values(f.orders)) for (const at of list) expect(at).toBeLessThanOrEqual(f.rows.length);
 	for (const c of f.board) for (const k of c.cards) expect(k.at).toBeLessThanOrEqual(f.rows.length);

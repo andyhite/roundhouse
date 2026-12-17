@@ -1,10 +1,15 @@
 --!strict
--- The `roundhouse.project` block (tern/host/project.luau) and its `project` UI entry (tern/ui/project/main.luau) on the fake
--- SDK: a stopped project's issues read and drawn with nothing started; several Project panes, two on one checkout and one
--- on another, each with its own draft, filter and selection through refreshes, a close during a read and a reload; the
--- events the host refuses (another mount, another project, a replaced model) and why; a project no longer listed. The
--- `loops` block, when open, keeps its own selection. FIXTURES `proj*` are real towerView answers
--- (test/tern/ui/project/project.fixtures.js). Every name starts with "project:".
+-- The `roundhouse.project` block (tern/host/project.luau) and its `project` UI entry (tern/ui/project/main.luau, browser.luau,
+-- view.luau) on the fake SDK: a stopped project's issues read and drawn with nothing started; several Project panes, two
+-- on one checkout and one on another, each with its own draft, filter, View options and selection through refreshes, a
+-- close during a read and a reload; the events the host refuses (another mount, another project, a replaced model) and
+-- why; a project no longer listed. The browser: the Tree (parents and their counts, folds apart from selection, closed
+-- issues behind a row, acceptance criteria left out, no ids or P-labels drawn but each in the row's name, the search
+-- keeping ancestors, no match vs no issues), the View dialog (tiles without Graph, per-layout grouping, Cancel changes
+-- nothing, Apply changes this pane alone, its preview), List, two-line titles and bars, the Board (lanes, cards, keys,
+-- the sheet beside a card) and what a refresh, a layout change and Back keep. The `loops` block, when open, keeps its own
+-- selection. FIXTURES `proj*` are real towerView answers (test/tern/ui/project/project.fixtures.js). Every name starts
+-- with "project:".
 local fake, FIXTURES = ...
 local eq, same, yes, has, lacks = fake.eq, fake.same, fake.yes, fake.has, fake.lacks
 local encode = fake.jsonEncode
@@ -14,20 +19,23 @@ end
 
 local KITE, KITE2 = "/r/kite", "/r/kite-2"
 local TOOL = "/plugin/bin/roundhouse"
-local ISS = "p/body/issues"
-local LIST = ISS .. "/body/list"
-local DETAIL = ISS .. "/body/sheet/issue"
-local FILTER = ISS .. "/head/q"
+local BR = "p/body/browser"
+local MAIN = BR .. "/body/main"
+local SHEET = BR .. "/body/sheet"
+local DETAIL = SHEET .. "/issue"
+local FILTER = BR .. "/tools/find/q"
 local FIELD = DETAIL .. "/compose/field"
+local VIEW = BR .. "/view"
 
 local function detail(id: string, title: string): string
 	return encode({ id = id, title = title, status = "ready", priority = 2, labels = {}, created = "2026-11-01T10:00:00Z", updated = "2026-12-01T10:00:00Z",
 		blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {id}.`, comments = {} })
 end
 
--- The host with kite and kite-2 listed and the watcher's first answer proj. Reads of `roundhouse issue <id> --json` in a
--- folder are answered at once, unless held names the folder: those wait for the case's own w.reply.
-local function scene(w: any, held: string?)
+-- The host with kite and kite-2 listed and the watcher's first answer (proj, or the one named). Reads of
+-- `roundhouse issue <id> --json` in a folder are answered at once, unless held names the folder: those wait for the
+-- case's own w.reply.
+local function scene(w: any, held: string?, first: string?)
 	w.respond(function(call)
 		if call.argv[3] == "issue" and call.argv[5] == "--json" and call.cwd ~= held then
 			return { stdout = detail(call.argv[4], `{call.cwd} {call.argv[4]}`) }
@@ -39,7 +47,7 @@ local function scene(w: any, held: string?)
 	w.kv.set("projects", { { path = KITE }, { path = KITE2 } })
 	w.load("host")
 	w.flush()
-	w.say(w.children[1], FIXTURES.proj)
+	w.say(w.children[1], FIXTURES[first or "proj"])
 	w.flush()
 end
 
@@ -65,14 +73,56 @@ local function runs(w: any): { string }
 	return out
 end
 
+-- Every node under key (itself included) in tree order.
+local function walk(m: any, key: string): { any }
+	local out = {}
+	local function go(n: any)
+		table.insert(out, n)
+		for _, c in n.children do
+			go(c)
+		end
+	end
+	local n = m.node(key)
+	if n then
+		go(n)
+	end
+	return out
+end
+
+local function isRow(n: any): boolean
+	return n.attrs.role == "treeitem" or n.attrs.role == "option"
+end
+
+-- The issues drawn (rows and cards), each its id, in order.
 local function rows(m: any): { string }
 	local out = {}
-	for _, c in m.node(LIST).children do
-		if c.attrs.role == "treeitem" then
-			table.insert(out, string.match(c.key, "[^/]+$") :: string)
+	for _, n in walk(m, MAIN) do
+		if isRow(n) then
+			table.insert(out, string.match(n.key, "[^/]+$") :: string)
 		end
 	end
 	return out
+end
+
+-- The key of issue id's row or card (its first).
+local function at(m: any, id: string): string
+	for _, n in walk(m, MAIN) do
+		if isRow(n) and string.match(n.key, "[^/]+$") == id then
+			return n.key
+		end
+	end
+	error(`no row for {id}`)
+end
+
+-- All the text under key.
+local function textOf(m: any, key: string): string
+	local out = {}
+	for _, n in walk(m, key) do
+		if n.text and n.text ~= "" then
+			table.insert(out, n.text)
+		end
+	end
+	return table.concat(out, " ")
 end
 
 local function toasts(w: any): { string }
@@ -83,18 +133,44 @@ local function toasts(w: any): { string }
 	return out
 end
 
+-- The View dialog: opened, a layout tile, a select's choice (by its field key under the dialog), Apply or Cancel.
+local function choose(m: any, sel: string, id: string)
+	m.click(sel)
+	m.pick(sel, id)
+end
+local function viewWith(m: any, layout: string?, picks: { { string } }?, apply: boolean?)
+	m.click(BR .. "/tools/view")
+	yes(m.node(VIEW), "the View dialog is open")
+	if layout then
+		m.click(`{VIEW}/layouts/{layout}`)
+	end
+	for _, x in picks or {} do
+		if string.sub(x[1], 1, 4) == "seg:" then
+			m.click(`{VIEW}/rows/{string.sub(x[1], 5)}/seg/{x[2]}`)
+		else
+			choose(m, `{VIEW}/{x[1]}/pick`, x[2])
+		end
+	end
+	if apply ~= false then
+		m.click(VIEW .. "/actions/apply")
+	end
+end
+
 case("a Project pane on a stopped loop draws its project, the issue tree and counts, and selecting an issue only reads it", function(w)
 	scene(w)
 	local b = project(w, 11, KITE)
 	local m = b.mount
 	eq(m.model.state, "live", "answered")
 	eq(w.blockDefs.project.title(b.state), "Roundhouse · kite", "its title")
-	has(m.text(), "kite", "its name")
-	has(m.text(), "stopped", "the loop's state, stopped")
-	same(rows(m), { "e1", "k1", "k2", "k3" }, "the tree: the epic over its children, then k3; closed hidden")
+	eq(m.node("p/head/name").text, "kite", "its name")
+	eq(m.node("p/head/name").attrs.title, "/r/kite", "its checkout only in the tooltip")
+	eq(m.node("p/head/loop/text").text, "Stopped", "the loop's state, stopped, with no slot marks")
+	eq(m.node("p/head/loop/marks"), nil, "no marks")
+	same(rows(m), { "e1", "k1", "k2", "k3" }, "the tree: the epic over its children, then k3; closed folded")
+	has(m.text(), "No epic", "k3 under No epic")
 	has(m.node("p/foot").text .. m.text(), "4 open", "the open count")
 	has(m.text(), "1 closed in 3d", "the closed count")
-	m.click(LIST .. "/k2")
+	m.click(at(m, "k2"))
 	w.flush()
 	has(m.text(), "The body of k2.", "its detail")
 	same(runs(w), { "/r/kite: issue k2 --json" }, "one read in its folder; nothing started")
@@ -108,19 +184,19 @@ case("two panes on one checkout and one on another keep their own draft, filter 
 	local A, B, C = a.mount, bb.mount, c.mount
 	yes(A.model.mount ~= B.model.mount, "each pane its own mount")
 	-- A: k1 selected, a draft typed under it
-	A.click(LIST .. "/k1")
+	A.click(at(A, "k1"))
 	w.flush()
 	A.type(FIELD, "Draft in A")
 	-- B: filtered to the split issue, which it selects
 	B.type(FILTER, "split")
 	same(rows(B), { "e1", "k2" }, "B's filter keeps k2 and its parent")
-	B.click(LIST .. "/k2")
+	B.click(at(B, "k2"))
 	w.flush()
 	same(rows(A), { "e1", "k1", "k2", "k3" }, "A's tree isn't filtered")
 	eq(A.node(FILTER).value or "", "", "A's filter is its own")
 	eq(B.node(FIELD).value or "", "", "B's field has no draft")
 	-- C: kite-2's own k1, its read held
-	C.click(LIST .. "/k1")
+	C.click(at(C, "k1"))
 	w.flush()
 	local read = nil
 	for _, call in w.calls do
@@ -163,7 +239,7 @@ case("an event from another mount, for another project or from a replaced model 
 	scene(w)
 	local b = project(w, 11, KITE)
 	local m = b.mount
-	m.click(LIST .. "/k1")
+	m.click(at(m, "k1"))
 	w.flush()
 	local mount, rev = m.model.mount, m.model.rev
 	local function comment(env: string, inner: string?)
@@ -205,4 +281,241 @@ case("a pane whose project is no longer listed offers the listed ones, and a cho
 	eq(b.state.dir, KITE, "it shows kite now")
 	same(rows(m), { "e1", "k1", "k2", "k3" }, "kite's tree")
 	eq(b.saved.dir, KITE, "kept for a reload")
+end)
+
+case("the Tree: epics head their sections with closed/total beside the title, nested parents fold apart from selection, closed issues wait behind a row, acceptance criteria are left out", function(w)
+	scene(w, nil, "proj-rich")
+	local m = project(w, 11, KITE).mount
+	eq(m.node("p/head/loop/text").text, "Running · 3/3", "the loop's state and occupancy")
+	eq(#m.node("p/head/loop/marks").children, 3, "a mark per slot")
+	same(rows(m), { "w142", "a1", "a2", "a3", "win", "n601", "lay", "y7hp", "qjvn", "long", "k10", "k9" }, "sections by epic, nested lay, No epic last")
+	-- the epic's head: its title, its pill beside it (resolved of total, Won't fix counted), its own priority apart
+	local w142 = at(m, "w142")
+	eq(m.node(w142 .. "/title").text, "WEB-142 · Account recovery", "the epic's title")
+	eq(m.node(w142 .. "/pill").text, "1/4", "closed/total beside it")
+	eq(m.node(w142 .. "/pill").attrs.title, "1 of 4 closed", "said as closed, not done")
+	eq(m.node(at(m, "lay") .. "/prio").attrs["aria-label"], "Urgent priority", "lay's own urgent flag")
+	eq(m.node(at(m, "lay") .. "/pill").text, "0/2", "lay's pill")
+	-- no ids or P-labels drawn; each row's name says them
+	for _, id in { "w142", "a1", "n601", "y7hp", "k10" } do
+		lacks(textOf(m, MAIN), id, `no visible id {id}`)
+	end
+	lacks(textOf(m, MAIN), "P0", "no P-label")
+	local n601 = m.node(at(m, "n601"))
+	eq(n601.attrs["aria-label"], "Restore windows after a crash without reopening the last active window twice · kite#n601 · Urgent priority · Blocked · Question",
+		"its full title, qualified id, priority and status")
+	eq(n601.attrs.title, n601.attrs["aria-label"], "the same as its tooltip")
+	eq(m.node(at(m, "n601") .. "/state").text, "Question", "needs you: its request")
+	eq(m.node(at(m, "n601") .. "/state").attrs["data-keep"], "true", "kept at any width")
+	eq(m.node(at(m, "n601") .. "/prio").classes, "rhp-flag", "the urgent flag")
+	eq(m.node(at(m, "a1") .. "/prio"), nil, "no mark on a normal one (Urgent only)")
+	-- states
+	eq(m.node(at(m, "a1") .. "/state").text, "Ready", "a1 ready")
+	eq(m.node(at(m, "a2") .. "/state").text, "Blocked by 1", "a2 waits on a1")
+	eq(m.node(at(m, "a3") .. "/state").text, "Implementing", "a3")
+	eq(m.node(at(m, "y7hp") .. "/state").text, "Reviewing", "y7hp")
+	eq(m.node(at(m, "qjvn") .. "/state").text, "Fixing", "qjvn: a failed check sent it back")
+	eq(m.node(at(m, "long") .. "/state").text, "Held back", "long")
+	eq(m.node(at(m, "k9") .. "/state").text, "Not scheduled", "k9 backlog")
+	eq(m.node(at(m, "long") .. "/title").text, string.sub(string.rep("Retain split ratios across display changes, ", 7), 1, 300), "the 300-character title whole")
+	lacks(textOf(m, MAIN), "The email links", "the acceptance criterion isn't a row")
+	-- the closed issues under each epic wait behind a row; showing w142's shows Won't fix
+	has(textOf(m, MAIN), "1 closed", "a row for them")
+	m.click(MAIN .. "/e:w142/kids/closed:>w142")
+	same(rows(m), { "w142", "a1", "a2", "a3", "a4", "win", "n601", "lay", "y7hp", "qjvn", "long", "k10", "k9" }, "a4 shown")
+	eq(m.node(at(m, "a4") .. "/state").text, "Won't fix", "resolved, not delivered")
+	eq(m.node(at(m, "a4")).attrs["data-muted"], "true", "muted")
+	-- the fold control folds; the title selects
+	local before = #runs(w)
+	m.event(at(m, "lay"), "click", nil, at(m, "lay") .. "/fold")
+	same(rows(m), { "w142", "a1", "a2", "a3", "a4", "win", "n601", "lay", "long", "k10", "k9" }, "lay folded")
+	eq(#runs(w), before, "folding read nothing")
+	eq(m.node(at(m, "lay")).attrs["aria-selected"], "false", "nor selected it")
+	m.click(at(m, "lay"))
+	w.flush()
+	eq(m.model.issues.detail.issue, "lay", "the title selects the parent")
+	same(rows(m), { "w142", "a1", "a2", "a3", "a4", "win", "n601", "lay", "long", "k10", "k9" }, "and leaves it folded")
+end)
+
+case("the search keeps a descendant's ancestors, matches qualified ids, and no match is told apart from no issues", function(w)
+	scene(w, nil, "proj-rich")
+	local m = project(w, 11, KITE).mount
+	m.type(FILTER, "selected tab")
+	same(rows(m), { "win", "lay", "qjvn" }, "only qjvn, under its parent and grandparent")
+	eq(m.node(at(m, "win")).attrs["data-muted"], "true", "the ancestors muted: context")
+	m.type(FILTER, "kite#y7hp")
+	same(rows(m), { "win", "lay", "y7hp" }, "by qualified id")
+	m.type(FILTER, "drop sms")
+	same(rows(m), { "w142", "a4" }, "a search shows a matching closed issue")
+	m.type(FILTER, "nothing like this")
+	same(rows(m), {}, "nothing")
+	has(textOf(m, MAIN), "No issues match “nothing like this”", "says no match")
+	m.click(MAIN .. "/empty/clear")
+	eq(m.node(FILTER).value or "", "", "Clear search clears it")
+	eq(#rows(m), 12, "everything back")
+	answer(w, "proj-empty")
+	same(rows(m), {}, "no issues")
+	has(textOf(m, MAIN), "No issues yet", "said apart from no match")
+	eq(m.node(MAIN .. "/empty/clear"), nil, "nothing to clear")
+end)
+
+case("View: illustrated tiles without Graph, a live preview, per-layout grouping; Cancel changes nothing and Apply changes this pane alone", function(w)
+	scene(w, nil, "proj-rich")
+	local a, b = project(w, 11, KITE).mount, project(w, 12, KITE).mount
+	viewWith(a, nil, nil, false)
+	local dlg = a.node(VIEW)
+	eq(dlg.layer, "modal", "a modal layer")
+	eq(a.focused, VIEW .. "/layouts/tree", "focus on the current tile")
+	local tiles = {}
+	for _, n in a.node(VIEW .. "/layouts").children do
+		table.insert(tiles, `{string.match(n.key, "[^/]+$")}={n.attrs["aria-checked"]}`)
+	end
+	same(tiles, { "tree=true", "list=false", "board=false" }, "Tree, List, Board: no Graph before it works")
+	has(textOf(a, VIEW .. "/preview"), "Window restoration", "the preview draws a parent of this project")
+	has(textOf(a, VIEW .. "/preview"), "Question", "and what needs you, first")
+	eq(a.node(VIEW .. "/org/group/pick/v").text, "Epic", "Tree groups by Epic")
+	-- List remembers its own grouping, which offers None
+	a.click(VIEW .. "/layouts/list")
+	eq(a.node(VIEW .. "/org/group/pick/v").text, "Ticket status", "List groups by status")
+	a.click(VIEW .. "/org/group/pick")
+	local ids = {}
+	for _, r in a.menus[VIEW .. "/org/group/pick"].rows do
+		table.insert(ids, r.id)
+	end
+	a.pick(VIEW .. "/org/group/pick", "")
+	same(ids, { "epic", "status", "priority", "activity", "attention", "none" }, "None for List")
+	a.click(VIEW .. "/layouts/board")
+	eq(a.node(VIEW .. "/rows/status"), nil, "Board has no Status choice")
+	a.click(VIEW .. "/rows/titles/seg/two")
+	-- Cancel: nothing changed
+	a.press("escape")
+	eq(a.node(VIEW), nil, "Escape closes it")
+	eq(a.focused, BR .. "/tools/view", "focus back on View")
+	eq(a.node(MAIN).attrs["data-titles"], "one", "titles as they were")
+	same(rows(a), { "w142", "a1", "a2", "a3", "win", "n601", "lay", "y7hp", "qjvn", "long", "k10", "k9" }, "the tree as it was")
+	viewWith(a, "board", nil, false)
+	a.click(VIEW .. "/actions/cancel")
+	eq(a.node(BR).attrs["data-layout"], "tree", "Cancel keeps the tree")
+	-- Apply List grouped by status: this pane only
+	viewWith(a, "list", { { "org/group", "status" } })
+	eq(a.node(VIEW), nil, "applied and closed")
+	local heads = {}
+	for _, n in a.node(MAIN).children do
+		table.insert(heads, n.attrs["aria-label"])
+	end
+	same(heads, { "Backlog", "To do", "In progress", "Blocked", "Closed" }, "List by ticket status, Closed's folded")
+	same(rows(a), { "k9", "k10", "a1", "long", "a3", "y7hp", "qjvn", "a2", "n601" }, "each status's issues flat, in project order, parents left to the tree")
+	eq(b.node(BR).attrs["data-layout"], "tree", "the other pane keeps its tree")
+	same(rows(b), { "w142", "a1", "a2", "a3", "win", "n601", "lay", "y7hp", "qjvn", "long", "k10", "k9" }, "and its rows")
+end)
+
+case("two-line titles, bars and comfortable rows reach the rows; sorting by title reorders siblings", function(w)
+	scene(w, nil, "proj-rich")
+	local m = project(w, 11, KITE).mount
+	viewWith(m, nil, { { "seg:titles", "two" }, { "seg:density", "comfortable" }, { "rows/priority", "bars" }, { "org/sort", "title" } })
+	eq(m.node(MAIN).attrs["data-titles"], "two", "two lines")
+	eq(m.node(MAIN).attrs["data-density"], "comfortable", "comfortable")
+	local bars = m.node(at(m, "win") .. "/prio")
+	eq(bars.classes, "rhp-bars", "bars")
+	eq(bars.attrs["aria-label"], "High priority", "named")
+	local on = 0
+	for _, i in bars.children do
+		on += if i.attrs["data-on"] == "true" then 1 else 0
+	end
+	eq(on, 3, "three of four for High")
+	eq(m.node(at(m, "n601") .. "/prio").attrs["data-urgent"], "true", "urgent bars marked")
+	same(rows(m), { "w142", "a2", "a1", "a3", "win", "n601", "long", "lay", "y7hp", "qjvn", "k10", "k9" }, "siblings A to Z")
+	viewWith(m, nil, { { "rows/priority", "hidden" } })
+	eq(m.node(at(m, "n601") .. "/prio"), nil, "hidden")
+end)
+
+case("the Board: a lane per ticket status with counts, cards for issues (not parents), arrow keys across lanes, the sheet beside a card and back, and no drag", function(w)
+	scene(w, nil, "proj-rich")
+	local m = project(w, 11, KITE).mount
+	viewWith(m, "board")
+	local lanes = {}
+	for _, n in m.node(MAIN).children do
+		table.insert(lanes, n.attrs["aria-label"])
+	end
+	same(lanes, { "Backlog, 1", "To do, 3", "In progress, 3", "Blocked, 2", "Closed, 2" }, "every column, with counts")
+	same(rows(m), { "k9", "k10", "a1", "long", "a3", "y7hp", "qjvn", "a2", "n601" }, "cards: parents and closed folded out")
+	has(textOf(m, MAIN .. "/closed"), "2 closed", "Closed's behind a row")
+	eq(m.node(MAIN .. "/todo/cards/a1/ctx").text, "WEB-142 · Account recovery", "a card's parent")
+	eq(m.node(MAIN .. "/todo/cards/a1/info").text, "#1", "its queue place")
+	eq(m.node(MAIN .. "/in-progress/cards/qjvn/ctx").text, "Session layout", "its own parent, nested")
+	has(m.node(BR .. "/tools/group/pick/v").text, "Ticket status", "the Board's grouping beside the search")
+	-- keys: from a1, → to In progress, ↓, ← back to To do
+	m.focus(MAIN .. "/todo/cards/a1")
+	m.press("down")
+	eq(m.focused, MAIN .. "/todo/cards/long", "↓ in its lane")
+	m.press("right")
+	eq(m.focused, MAIN .. "/in-progress/cards/qjvn", "→ the same place in the next lane")
+	m.press("right")
+	eq(m.focused, MAIN .. "/blocked/cards/n601", "→ again")
+	m.press("left")
+	m.press("up")
+	eq(m.focused, MAIN .. "/in-progress/cards/a3", "← and ↑")
+	eq(m.node(SHEET), nil, "no sheet yet: the Board has the pane")
+	m.press("enter")
+	w.flush()
+	yes(m.node(SHEET), "↵ opens the sheet beside")
+	eq(m.node(BR).attrs["data-open"], "true", "open")
+	has(m.text(), "The body of a3.", "a3's")
+	m.focus(SHEET)
+	m.press("escape")
+	eq(m.node(SHEET), nil, "Escape closes it")
+	eq(m.focused, MAIN .. "/in-progress/cards/a3", "focus back on its card")
+	for _, n in walk(m, MAIN) do
+		yes(not n.binds.drop and not n.binds.pointerdown, `{n.key} takes no drag`)
+	end
+	-- grouped by epic: a lane per epic
+	choose(m, BR .. "/tools/group/pick", "epic")
+	local by = {}
+	for _, n in m.node(MAIN).children do
+		table.insert(by, n.attrs["aria-label"])
+	end
+	same(by, { "WEB-142 · Account recovery, 4", "Window restoration, 5", "No epic, 2" }, "lanes by epic")
+	eq(m.node(MAIN .. "/e:w142/cards/a1/ctx").text, "To do", "a card's status, by epic")
+end)
+
+case("selection, folds, closed rows shown, search and scroll survive a refresh, a layout change, Back and a reload", function(w)
+	scene(w, nil, "proj-rich")
+	local b = project(w, 11, KITE)
+	local m = b.mount
+	m.click(at(m, "qjvn"))
+	w.flush()
+	m.event(at(m, "w142"), "click", nil, at(m, "w142") .. "/fold")
+	m.click(MAIN .. "/e:win/kids/closed:>win")
+	m.event(MAIN, "scroll", nil)
+	local tree = { "w142", "win", "n601", "lay", "y7hp", "qjvn", "long", "d1", "k10", "k9" }
+	same(rows(m), tree, "w142 folded, win's closed shown")
+	answer(w, "proj-rich-moved")
+	same(rows(m), tree, "the same after a refresh")
+	eq(m.model.issues.detail.issue, "qjvn", "the selection")
+	eq(m.node(at(m, "qjvn")).attrs["aria-selected"], "true", "drawn selected")
+	-- Back closes the sheet, focus on its row
+	m.focus(SHEET)
+	m.press("escape")
+	eq(m.focused, at(m, "qjvn"), "focus back on qjvn")
+	-- to the Board and back: folds and selection kept, the selection brought into view
+	viewWith(m, "board")
+	eq(m.node(MAIN .. "/in-progress/cards/qjvn").attrs["aria-selected"], "true", "selected on the Board")
+	eq(m.focused, MAIN .. "/in-progress/cards/qjvn", "focus on its card")
+	viewWith(m, "tree")
+	same(rows(m), tree, "the tree as it was")
+	eq(m.focused, at(m, "qjvn"), "focus on its row")
+	eq(m.scrolled[#m.scrolled].key, at(m, "qjvn"), "scrolled into view")
+	-- a reload
+	m.type(FILTER, "restore")
+	local saved = b.saved
+	local w2 = fake.world(fake.sources)
+	scene(w2, nil, "proj-rich")
+	local m2 = project(w2, 11, KITE, saved).mount
+	eq(m2.node(FILTER).value, "restore", "the search back")
+	same(rows(m2), rows(m), "the same rows")
+	eq(m2.model.issues.detail.issue, "qjvn", "the selection back")
+	yes(#m2.scrolls > 0 and m2.scrolls[1].key == MAIN, "the list scrolled back")
+	viewWith(m2, "list")
+	eq(m2.node(BR).attrs["data-layout"], "list", "a layout applied after a reload")
+	w2.finish()
 end)

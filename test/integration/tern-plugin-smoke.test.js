@@ -564,25 +564,29 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 	const before = ctl("state");
 	const panesIn = (s) => s.tabs.find((t) => t.active).panes;
 	ctl("plugins", "run", "plugin.roundhouse.project-beside");
-	await until("a Project pane with the project's tree", () => under(".rhi-row").some((n) => n.text.includes("Reopen each window")), 30_000, { why: pwhy });
+	await until("a Project pane with the project's tree", () => under(".rhp-row").some((n) => n.text.includes("Reopen each window")), 30_000, { why: pwhy });
 	const after = ctl("state");
 	expect(after.tabs.length).toBe(before.tabs.length); // beside the terminal, not a tab of its own
 	expect(panesIn(after)).toBe(panesIn(before) + 1);
 	expect(after.focused.label.startsWith("Roundhouse")).toBe(false); // the terminal kept focus
 	expect(under(".rhp-name")[0].text).toBe("kiteproj");
-	expect(under(".rhp-loop")[0].text).toContain("stopped");
+	expect(under(".rhp-loop")[0].text).toContain("Stopped");
 	for (const [width, size] of Object.entries(WIDTHS)) {
 		ctl("resize", ...size);
 		settle();
+		// a sheet the wider pane left open takes the narrow list's place: Back first
+		if (under(".rhp-back").length) await clickUntil(() => press(under(".rhp-back")[0]), "Back to the list", () => under(".rhp-row").length >= 4, 10_000, { why: pwhy });
 		whole(`${width} list`);
 		shot(`project-${width}-list`);
-		await clickUntil(() => press(under(".rhi-row").find((n) => n.text.includes("Reopen each window"))), `k1's sheet at the ${width} width`,
-			() => under(".rhi-sheet").some((n) => n.text.includes("Reopen each project window exactly once.")), 30_000, { why: pwhy });
+		await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Reopen each window"))), `k1's sheet at the ${width} width`,
+			() => under(".rhp-sheet").some((n) => n.text.includes("Reopen each project window exactly once.")), 30_000, { why: pwhy });
 		settle();
 		whole(`${width} sheet`);
-		if (under(".rhi-back").length !== 1) seen.push(`${width}: no Back over the sheet in a narrow pane`);
+		// narrow, the sheet takes the list's place under Back; wide, it sits beside the list
+		const narrow = panes()[0].rect[2] < 600;
+		if (under(".rhp-back").length !== (narrow ? 1 : 0)) seen.push(`${width}: Back ${narrow ? "missing over the sheet in a narrow pane" : "shown beside the list"}`);
 		shot(`project-${width}-sheet`);
-		await clickUntil(() => press(under(".rhi-back")[0]), "Back to the list", () => under(".rhi-row").length >= 4, 10_000, { why: pwhy });
+		if (narrow) await clickUntil(() => press(under(".rhp-back")[0]), "Back to the list", () => under(".rhp-row").length >= 4, 10_000, { why: pwhy });
 	}
 	// the dark theme, the list at both widths
 	const dark = ctl("state").theme_dark;
@@ -602,24 +606,24 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 	// (now right) keeps a draft under k1, the second a filter
 	ctl("click", "100", "300");
 	ctl("plugins", "run", "plugin.roundhouse.project-beside");
-	await until("two Project panes", () => panes().length === 2 && panes().every((p) => inPane(p, ".rhi-row").length >= 4), 30_000, { why: pwhy });
+	await until("two Project panes", () => panes().length === 2 && panes().every((p) => inPane(p, ".rhp-row").length >= 4), 30_000, { why: pwhy });
 	const [B, A] = panes();
-	await clickUntil(() => press(inPane(A, ".rhi-row").find((n) => n.text.includes("Reopen each window"))), "k1's sheet in the first pane",
+	await clickUntil(() => press(inPane(A, ".rhp-row").find((n) => n.text.includes("Reopen each window"))), "k1's sheet in the first pane",
 		() => inPane(panes()[1], ".rhi-compose textarea").length === 1, 30_000, { why: pwhy });
 	press(inPane(panes()[1], ".rhi-compose textarea")[0]);
 	ctl("type", '"Draft in A"');
-	press(inPane(B, ".rhi-search")[0]);
+	press(inPane(B, ".rhp-search")[0]);
 	ctl("type", "split");
 	settle();
-	await until("the second pane filtered, the first holding the draft", () => inPane(panes()[0], ".rhi-row").length === 2
+	await until("the second pane filtered, the first holding the draft", () => inPane(panes()[0], ".rhp-row").length === 2
 		&& (inPane(panes()[1], ".rhi-compose textarea")[0]?.value ?? inPane(panes()[1], ".rhi-compose textarea")[0]?.text ?? "").includes("Draft in A"), 10_000, { why: pwhy });
 	shot("project-two");
 	ctl("plugins", "fixtures"); // the plugin reloads: each pane mounts again from its own save
 	const value = (n) => n?.value ?? n?.text ?? "";
 	await until("both panes back, each with its own state", () => {
 		const [b, f] = panes();
-		return b && f && value(inPane(b, ".rhi-search")[0]) === "split" && inPane(b, ".rhi-row").length === 2
-			&& value(inPane(f, ".rhi-compose textarea")[0]).includes("Draft in A") && value(inPane(f, ".rhi-search")[0]) === "";
+		return b && f && value(inPane(b, ".rhp-search")[0]) === "split" && inPane(b, ".rhp-row").length === 2
+			&& value(inPane(f, ".rhi-compose textarea")[0]).includes("Draft in A") && value(inPane(f, ".rhp-search")[0]) === "";
 	}, 30_000, { why: pwhy });
 	shot("project-two-reloaded");
 	// the dashboard still opens in a tab of its own
@@ -633,5 +637,158 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 	// closing the Project panes leaves no mount
 	onlyProjects();
 	await until("no Project mount left", () => ctl("tree", PSEL).nodes.length === 0, 10_000, { why: pwhy });
+	expect(seen).toEqual([]);
+}, 300_000);
+
+// The Project block's issue browser (tern/ui/project/browser.luau and view.luau; test/tern/ui/project/project.cases.luau
+// runs what it decides on the fake SDK) in a real Tern, on a project like the design's (docs/redesign/references): three
+// epics, one with a nested parent, an issue that needs you, urgent ones, a 300-character title, closed issues (Done and
+// Won't fix), a running loop. In a Project pane beside a terminal, at a wide and a narrow window (about 900 and 430 px of
+// pane), light then dark, it draws a shot each of: the Tree, the View dialog, List grouped by ticket status, the Tree with
+// two-line titles and priority bars, the Board, the Board with a card's sheet, and the Tree with an issue's sheet
+// (`browser-<theme>-<width>-<state>.png`), with no button outside the pane at its sides; then a search that finds nothing
+// (with Clear search) and, its issues gone, a project with none (without), a shot each.
+test("the Project browser draws its Tree, View dialog, List, two-line rows with bars, and its Board with and without a sheet, wide and narrow, light and dark, no button outside its pane", async () => {
+	install();
+	const a = await project("ballast");
+	owner(a, 3);
+	for (const [n, id, role] of [[1, "y7hp", "evaluator"], [2, "qjvn", "generator"], [3, "hb", "generator"]]) running(a, { runId: `r${n}`, id, role, title: id, tab: `99${n}` });
+	const at = new Date().toISOString();
+	const ref = (id) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, status: "open" });
+	const issue = (id, title, work, extra = {}) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, title, status: "open", labels: [], priority: 2, created_at: at, updated_at: at,
+		child_counts: { open: 0, total: 0 }, metadata: work ? { "work.status": work } : {}, comments: [], body: `About ${title}.`, ...extra });
+	const kid = (p, id, title, work, extra = {}) => issue(id, title, work, { parent: ref(p), ...extra });
+	const shut = (p, id, title, reason) => kid(p, id, title, null, { status: "closed", closed_at: at, closed_reason: reason, metadata: {} });
+	const long = "Retain split ratios across display changes, ".repeat(7).slice(0, 300);
+	const list = [
+		issue("w142", "WEB-142 · Account recovery", null, { priority: 1, child_counts: { open: 5, total: 5 }, metadata: {} }),
+		kid("w142", "a7ks", "Create single-use recovery tokens", "ready"),
+		kid("w142", "b2", "Build the recovery form", "ready"),
+		kid("w142", "c3", "Connect the form to the recovery API", "ready", { blocked_by: [ref("a7ks"), ref("b2")] }),
+		kid("w142", "d4", "Send recovery email", "ready", { blocked_by: [ref("a7ks"), ref("b2")] }),
+		kid("w142", "e5", "Test the complete recovery flow", "ready", { blocked_by: [ref("c3"), ref("d4")] }),
+		issue("win", "Window restoration", null, { priority: 1, child_counts: { open: 5, total: 7 }, metadata: {} }),
+		kid("win", "n601", "Restore windows after a crash without reopening the last active window twice", null, { priority: 0,
+			metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": "retry_limit" } }),
+		kid("win", "lay", "Session layout", null, { priority: 0, child_counts: { open: 2, total: 2 }, metadata: {} }),
+		kid("lay", "y7hp", "Preserve split positions", "reviewing", { owner: "evaluator" }),
+		kid("lay", "qjvn", "Restore the selected tab", null, { owner: "generator", metadata: { "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" } }),
+		kid("win", "p08c", "Recover unsaved documents when a display disconnects during restoration", "ready", { blocked_by: [ref("n601"), ref("y7hp"), ref("qjvn")] }),
+		kid("win", "r9", long, "ready", { priority: 3 }),
+		shut("win", "d1", "Reopen each window exactly once", "done"),
+		shut("win", "d2", "Restore windows from the previous version", "wontfix"),
+		issue("rel", "Release preparation", null, { priority: 0, child_counts: { open: 3, total: 3 }, metadata: {} }),
+		kid("rel", "hb", "Publish Homebrew formula", "building", { owner: "generator" }),
+		kid("rel", "vs", "Verify release signatures", "ready", { priority: 0 }),
+		kid("rel", "rn", "Update release notes", null, { metadata: { "work.status": "rejected", "work.status_reason": "review" } }),
+		issue("k9", "Refresh the troubleshooting guide", "triage", { priority: 3 }),
+		issue("k10", "Check launch performance", "triage"),
+	];
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
+	setProjects(a.dir);
+	ctl("plugins", "fixtures");
+	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
+	const panes = () => ctl("tree", PSEL).nodes.filter((n) => n.rect[2] > 0);
+	const under = (sel) => ctl("tree", `${PSEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const pwhy = () => `; the Project pane: ${JSON.stringify(ctl("tree", PSEL).nodes).slice(0, 3000)}`;
+	onEnd(() => { for (let i = 0; i < 3 && panes().length; i++) { press(panes()[0]); try { ctl("close"); } catch {} } setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	const seen = [];
+	const whole = (what) => {
+		const p = panes()[0];
+		// its lists scroll, so a button below the fold is fine: none may stick out at the sides
+		for (const n of under("button")) if (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+	};
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	ctl("type", `"cd ${a.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("the browser's tree", () => under(".rhp-row").some((n) => n.text.includes("Preserve split positions")), 30_000, { why: pwhy });
+	// the View dialog: open it, act in it (a tile, a segmented choice, a select stepped by keys), Apply or Cancel
+	const dialog = () => under(".rhp-dialog");
+	const openView = async () => clickUntil(() => press(under(".rhp-view-b")[0]), "the View dialog", () => dialog().length === 1, 10_000, { why: pwhy });
+	const tile = (layout) => press(under(`.rhp-tile[data-layout='${layout}']`)[0]);
+	const step = (label, key) => { press(under(`.rhp-select[aria-label='${label}']`)[0]); settle(); ctl("key", key); ctl("key", "Enter"); settle(); };
+	const apply = async (what, ok) => clickUntil(() => press(under(".rhp-actions .rhd-button")[1]), what, () => dialog().length === 0 && ok(), 10_000, { why: pwhy });
+	const closeSheet = async () => {
+		if (!under(".rhp-sheet").length) return;
+		press(under(".rhp-sheet")[0]);
+		ctl("key", "Escape");
+		await until("the sheet closed", () => under(".rhp-sheet").length === 0, 10_000, { why: pwhy });
+	};
+	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
+	const themes = Object.entries({ light: ctl("state").theme_light, dark: ctl("state").theme_dark }).filter(([, t]) => t);
+	for (const [theme, preview] of themes) {
+		ctl("prefs", "preview", String(preview));
+		ctl("wait", "400");
+		for (const [width, size] of Object.entries(SIZES)) {
+			const name = (s) => `browser-${theme}-${width}-${s}`;
+			ctl("resize", ...size);
+			settle();
+			await closeSheet();
+			whole(name("tree"));
+			shot(name("tree"));
+			// the View dialog over the tree, then List (its own grouping: ticket status)
+			await openView();
+			whole(name("view"));
+			shot(name("view"));
+			tile("list");
+			settle();
+			await apply(`List at the ${width} width`, () => under(".rhp-group").some((n) => n.text.includes("In progress")));
+			whole(name("list"));
+			shot(name("list"));
+			// the Tree with two-line titles and priority bars
+			await openView();
+			tile("tree");
+			press(under(".rhp-seg-b").find((n) => n.text === "Two lines"));
+			step("Priority", "Down");
+			await apply(`two lines at the ${width} width`, () => under(".rhp-bars").length > 0);
+			whole(name("two-lines"));
+			shot(name("two-lines"));
+			await openView();
+			press(under(".rhp-seg-b").find((n) => n.text === "One line"));
+			step("Priority", "Up");
+			tile("board");
+			settle();
+			await apply(`the Board at the ${width} width`, () => under(".rhp-lane").length === 5 && under(".rhp-flag").length > 0);
+			whole(name("board"));
+			shot(name("board"));
+			// the card that needs you where it shows (wide), else the first card in view (narrow: the lanes stack)
+			const card = () => under(".rhp-card").filter((n) => inside(n.rect, panes()[0].rect)).sort((x, y) => y.text.includes("Restore windows after a crash") - x.text.includes("Restore windows after a crash"))[0];
+			await clickUntil(() => press(card()), `a card's sheet at the ${width} width`,
+				() => under(".rhp-sheet").length === 1, 10_000, { why: pwhy });
+			settle();
+			whole(name("board-inspect"));
+			shot(name("board-inspect"));
+			await closeSheet();
+			await openView();
+			tile("tree");
+			await apply(`the tree again at the ${width} width`, () => under(".rhp-section").length > 0);
+			await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("WEB-142"))), `an epic's sheet at the ${width} width`,
+				() => under(".rhp-sheet").length === 1, 10_000, { why: pwhy });
+			settle();
+			whole(name("tree-inspect"));
+			shot(name("tree-inspect"));
+		}
+		ctl("prefs", "close");
+		ctl("wait", "400");
+	}
+	// a search that finds nothing, then a project with no issues at all: two different states
+	ctl("resize", ...SIZES.narrow);
+	settle();
+	await closeSheet();
+	press(under(".rhp-search")[0]);
+	ctl("type", '"nothing like this"');
+	await until("no match", () => under(".rhp-empty").some((n) => n.text.includes("No issues match")), 10_000, { why: pwhy });
+	expect(under(".rhp-empty .rhd-button").length).toBe(1); // Clear search
+	shot("browser-no-match");
+	press(under(".rhp-empty .rhd-button")[0]);
+	await until("the search cleared", () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
+	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
+	await until("no issues", () => under(".rhp-empty").some((n) => n.text.includes("No issues yet")), 60_000, { why: pwhy });
+	expect(under(".rhp-empty .rhd-button").length).toBe(0);
+	shot("browser-empty");
 	expect(seen).toEqual([]);
 }, 300_000);
