@@ -284,7 +284,7 @@ Exits with the check's status, 2 when given a command or a bad argument, 75 when
 
 These print JSON for the plugin and aren't meant to be run by hand.
 
-`tower [--watch] [--agents JSON] [--asked JSON] [--interactive JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot:
+`tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...` is read-only but for its snapshot:
 
 - `--outage WHY` is why the plugin's whole refresh failed, shown as the block's error.
 - `--names` is `{ "<project dir>": "<name>" }`, the display names the block keeps for its listed projects. A project shown under one has it for its `name` everywhere the answer names it (section, rows, status-line segment, toasts); a blank name, one for a dir that isn't listed, or JSON that isn't an object is ignored, and the kept snapshot always holds the folder's name. It is display only: no kata project, path or session name changes.

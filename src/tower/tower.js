@@ -1,4 +1,4 @@
-// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--interactive JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
+// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
 // tern/host/main.luau runs it as one long-lived --watch (below), with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
@@ -86,7 +86,7 @@ export async function main(deps) {
 	}
 }
 
-const USAGE = "usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--interactive JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...";
+const USAGE = "usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...";
 
 // One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the git common
 // dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass. parents: the
