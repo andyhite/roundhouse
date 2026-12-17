@@ -18,7 +18,8 @@
 import { issueTree } from "../../../../src/tower/issues.js";
 import { towerView } from "../../../../src/tower/tower-view.js";
 
-const NOW = 1_800_000_000_000, MIN = 60_000, DAY = 86_400_000;
+export const NOW = 1_800_000_000_000;
+const MIN = 60_000, DAY = 86_400_000;
 const iso = (ago) => new Date(NOW - ago).toISOString();
 const issue = (project, id, title, work, extra = {}) => ({ short_id: id, qualified_id: `${project}#${id}`, project, title, status: "open", priority: 2, labels: [],
 	created_at: iso(5 * DAY), updated_at: iso(2 * 60 * MIN), child_counts: { open: 0, total: 0 }, metadata: work ? { "work.status": work } : {}, ...extra });
@@ -36,7 +37,7 @@ function kite({ moved = false } = {}) {
 	return { dir: "/r/kite", dirs: ["/r/kite", "/r/kite/.worktrees/k2"], name: "kite", listed: true, last: null, error: null, waiting: [], feed: [], status: stopped,
 		issues: issueTree(open, closed, { ready: [], notReady: [] }, NOW, 3) };
 }
-const kite2 = { dir: "/r/kite-2", name: "kite-2", listed: true, last: null, error: null, waiting: [], feed: [],
+export const kite2 = { dir: "/r/kite-2", name: "kite-2", listed: true, last: null, error: null, waiting: [], feed: [],
 	status: { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [] },
 	issues: issueTree([issue("kite-2", "k1", "Kite-2's own first issue", "ready")], [], { ready: [{ id: "k1" }], notReady: [] }, NOW, 3) };
 const fork = { dir: "/r/kite/.worktrees/k2", name: "fork", listed: true, last: null, error: null, waiting: [], feed: [], status: stopped,
@@ -44,7 +45,7 @@ const fork = { dir: "/r/kite/.worktrees/k2", name: "fork", listed: true, last: n
 
 // a title of exactly 300 characters
 export const TITLE300 = "Retain split ratios across display changes, ".repeat(7).slice(0, 300);
-function rich({ moved = false } = {}) {
+export function rich({ moved = false } = {}) {
 	const k = (id, title, work, extra = {}) => issue("kite", id, title, work, extra);
 	const under = (id) => ({ parent: ref("kite", id) });
 	const meta = (m) => ({ metadata: m });

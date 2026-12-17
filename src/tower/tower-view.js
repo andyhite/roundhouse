@@ -10,6 +10,7 @@
 // clock or the environment.
 import { homedir } from "node:os";
 import { BOARD } from "../config/load.js";
+import { dojoOf } from "./dojo.js";
 import { evidenceOf, repoFacts } from "./facts.js";
 import { feedOf, landedByHour, landedCharts, shellFeedOf } from "./feed.js";
 import { issuesKey, issueView, shellIssuesOf } from "./issues.js";
@@ -30,7 +31,8 @@ import { alertsOf, blockStatusOf, carlyContext, carlyLoopOf, findOf, noticesOf, 
 // doneDays }; BOARD without one) }]; now; agents = { [pane]: state } as Tern's cx.agents:list() gives it (working,
 // waiting_input, idle, exited), matched to a run by its tab; asked = { [pane]: what a waiting agent asked }; outage = why
 // the whole refresh failed (every repo `last` only), else null; seen: the answer before's seen (window.js's toastOf);
-// home: the HOME paths are shown under with ~.
+// home: the HOME paths are shown under with ~; interactive = { [pane]: { cwd, managed } }, the window's agents' folders
+// (dojo.js).
 // A repo whose status can't be read this time but was before (last) is drawn from that status, stale; a partial
 // status (an error or unreadable files) is drawn, never called fresh (facts.js). Returns:
 // - title, head, stats, all: overviewOf's. sections: sectionOf's, one per repo, in order.
@@ -45,9 +47,10 @@ import { alertsOf, blockStatusOf, carlyContext, carlyLoopOf, findOf, noticesOf, 
 //   pane exits. waiting, status, blockStatus, carly ({ context, loops }), find: window.js's.
 // - places: each listed project's { dir, name, path, dirs (its worktrees beside dir) }, in section order: what the
 //   window's Open Project Beside matches the focused pane's directory to.
+// - dojo: { [listed project's dir]: [{ pane, cwd, state }] }, the interactive agents its Dojo and Discuss may use (dojo.js).
 // - sidebar: sidebarOf's. shell: shellOf's. shellIssues, shellSessions, shellFeed: { [issuesKey of a project's dir]: its
 //   Issues, Sessions and Feed tabs }. shellNeeds: the dashboard's Needs you inbox.
-export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null, home = process.env.HOME || homedir()) {
+export function towerView(repos, now = Date.now(), agents, asked, outage = null, seen = null, home = process.env.HOME || homedir(), interactive = {}) {
 	agents ??= {}; asked ??= {}; // null from a caller is no map, as undefined is
 	const targets = {}, ctx = { now, agents, asked, home, targets };
 	const needs = needsList(now);
@@ -117,6 +120,7 @@ export function towerView(repos, now = Date.now(), agents, asked, outage = null,
 		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly, sideNeeds.map((n) => `${label(n.dir)} ${n.issue}`)), loops: carly },
 		find: findOf(parts.map(({ f, section, issueView: v }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
 		places: sections.filter((s) => s.listed).map((s) => ({ dir: s.dir, name: label(s.dir), path: s.path, dirs: (s.dirs ?? []).filter((d) => d !== s.dir) })),
+		dojo: dojoOf(repos, interactive, agents, new Set(Object.keys(panes))),
 		sidebar: sidebarOf({ head, totals, label, sessions: side, needs: sideNeeds,
 			projects: sections.map((s) => ({ dir: s.dir, name: label(s.dir), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls })) }),
 		shell: shellOf({ head, stats, bar, totals, all, needs: sideNeeds.map((n) => ({ ...n, project: label(n.dir) })),

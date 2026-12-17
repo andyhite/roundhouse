@@ -296,7 +296,7 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	w.flush()
 	send()
 	local n = #watcher.writes
-	same(line(watcher, n).args, { "--agents", '{"7":"working"}', "--asked", "{}", "--project", DIR }, "the watcher's inputs with the agent working")
+	same(line(watcher, n).args, { "--agents", '{"7":"working"}', "--asked", "{}", "--interactive", '{"7":{"managed":false}}', "--project", DIR }, "the watcher's inputs with the agent working")
 	b.event({ ev = "action", act = "item", value = "run r1" })
 	has(b.mount.text(), "working", "the session's sheet")
 	-- the agent waits for input: the window's agent_state, its `agents` action to the block, a line to the watcher
@@ -304,7 +304,7 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	w.fire("agent_state", { pane = 7, state = "waiting_input" })
 	send()
 	eq(#watcher.writes, n + 1, "a line for the agent waiting")
-	same(line(watcher, n + 1).args, { "--agents", '{"7":"waiting_input"}', "--asked", '{"7":"Proceed?"}', "--project", DIR }, "the inputs with the agent waiting")
+	same(line(watcher, n + 1).args, { "--agents", '{"7":"waiting_input"}', "--asked", '{"7":"Proceed?"}', "--interactive", '{"7":{"managed":false}}', "--project", DIR }, "the inputs with the agent waiting")
 	w.say(watcher, FIXTURES["host-waiting"])
 	has(b.mount.text(), "asks you", "the row while its agent asks")
 	-- working again
@@ -317,7 +317,7 @@ case("a session whose pane exits updates its row at once, ahead of the poll; the
 	-- the pane exits: Tern reports no agent_finished for an agent typed into a shell; pane_exited is the host's word
 	w.fire("pane_exited", { pane = 7 })
 	eq(#watcher.writes, n + 3, "a line for the pane's exit")
-	same(line(watcher, n + 3).args, { "--agents", "{}", "--asked", "{}", "--project", DIR }, "the inputs without the exited pane, whatever kv agents says")
+	same(line(watcher, n + 3).args, { "--agents", "{}", "--asked", "{}", "--interactive", "{}", "--project", DIR }, "the inputs without the exited pane, whatever kv agents says")
 	eq(w.kv.get("agents")["7"], "working", "kv agents still lists it until the window writes")
 	w.say(watcher, FIXTURES["host-ended"])
 	has(b.mount.text(), "running", "the sheet once its pane exited")

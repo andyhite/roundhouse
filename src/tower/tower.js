@@ -1,10 +1,10 @@
-// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
+// roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--interactive JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...: what
 // the Tern plugin shows (the roundhouse.loops block, the status line, the toasts for its notices);
 // tern/host/main.luau runs it as one long-lived --watch (below), with the projects listed in the block (--project, each a main checkout),
 // the loops the block stopped (--keep), the listed projects it keeps running (--wanted: one whose loop isn't
 // up shows as starting), the projects' display names (--names, { [dir]: name }: shown in place of the folder's name, here
-// and in every toast and status-line segment drawn from it; a blank one is the folder's name) and, as --agents and --asked, the window's { [pane]: agent state } and { [pane]: what
-// a waiting agent asked }. Read-only but for its snapshot: src/tower/collect.js reads the repos and keeps it; --forget DIR
+// and in every toast and status-line segment drawn from it; a blank one is the folder's name) and, as --agents, --asked and --interactive, the window's { [pane]: agent state },
+// { [pane]: what a waiting agent asked } and { [pane]: { cwd, managed } } (src/tower/dojo.js). Read-only but for its snapshot: src/tower/collect.js reads the repos and keeps it; --forget DIR
 // (the host's Remove) deletes a project's entry and nothing else. --outage WHY (the host passes it, alone or with
 // --project, when this command itself failed) runs nothing: it draws the kept snapshot, every repo stale with WHY as
 // the error. Prints towerView's JSON (src/tower/tower-view.js), the repos in --project's order (the block's kv order:
@@ -86,7 +86,7 @@ export async function main(deps) {
 	}
 }
 
-const USAGE = "usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...";
+const USAGE = "usage: roundhouse tower [--watch] [--agents JSON] [--asked JSON] [--interactive JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...";
 
 // One answer for args (the flags after `tower`), printed with `at` when it's given: { code, watch: the git common
 // dirs of the repos it read, seen: the answer's seen }. carried, when given, is the seen --seen would pass. parents: the
@@ -98,7 +98,7 @@ async function answer(deps, args, at, carried, parents = new Map()) {
 	const dirFlags = new Map([["--project", listed], ["--keep", keep], ["--wanted", wanted], ["--forget", forgot]]);
 	// a torn kv value (bad JSON, or not an { [pane]: … } object) only costs the live states
 	const paneMap = (s) => { try { const v = JSON.parse(s); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } };
-	let agents = {}, asked = {}, outage = null, seen = null, names = {};
+	let agents = {}, asked = {}, interactive = {}, outage = null, seen = null, names = {};
 	for (let a = args, i = 0; i < a.length; i++) {
 		const dirs = dirFlags.get(a[i]);
 		// a dir flag with no dir is the host's bug: a usage error, not the cwd (norm(undefined))
@@ -106,6 +106,7 @@ async function answer(deps, args, at, carried, parents = new Map()) {
 		else if (a[i] === "--outage") outage = a[++i] || "roundhouse tower failed";
 		else if (a[i] === "--agents") agents = paneMap(a[++i]);
 		else if (a[i] === "--asked") asked = paneMap(a[++i]);
+		else if (a[i] === "--interactive") interactive = paneMap(a[++i]);
 		else if (a[i] === "--names") names = paneMap(a[++i]); // unreadable: the folders' names
 		else if (a[i] === "--seen") seen = paneMap(a[++i]); // unreadable: this answer only learns, as the first does
 		else { stderr(USAGE); return { code: 2, watch: [] }; }
@@ -121,7 +122,7 @@ async function answer(deps, args, at, carried, parents = new Map()) {
 	for (const r of read.rows) if (named.has(norm(r.dir))) r.name = named.get(norm(r.dir));
 	const place = (r) => read.rank.get(r) ?? Infinity;
 	const rows = read.rows.sort((a, b) => (place(a) === place(b) ? 0 : place(a) < place(b) ? -1 : 1) || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir));
-	const view = towerView(rows, Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null, env.HOME || homedir());
+	const view = towerView(rows, Number(env.ROUNDHOUSE_NOW) || Date.now(), agents, asked, outage, outage === null ? seen : null, env.HOME || homedir(), interactive);
 	stdout(JSON.stringify(at === undefined ? view : { ...view, at }));
 	return { code: 0, watch: read.watch, ...(outage === null ? { seen: view.seen } : {}) }; // an outage's seen is of what's old: the watcher keeps the one before
 }

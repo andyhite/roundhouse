@@ -4,7 +4,8 @@
 -- than PROTOCOL below draws only a notice and sends nothing), mount, rev, state = "live" | "stale" | "missing", age (a stale
 -- one's), error, dir, project (its name, path, detail, tone, badge, meter and sessions; nil when not listed), issues
 -- ({ dir, view, detail }: the issues and the loop's queue), needs ({ inbox, rows, targets, work, cant }: its Needs you),
--- choose (the listed projects, while its own isn't), keep (what this UI kept, handed back at mount) }.
+-- dojo ({ agents, send }: its conversations and the last Discuss Send, discuss.luau's), choose (the listed projects, while
+-- its own isn't), keep (what this UI kept, handed back at mount) }.
 -- Every Project pane is an instance of its own: its collections and inspector (browser.luau, queue.luau, requests.luau,
 -- inspector.luau and decide.luau, loaded per instance) keep this pane's tab, search, View options, folds, selection,
 -- scroll, inspector section and drafts, never another pane's, even on the same project.
@@ -14,10 +15,10 @@
 -- wait, in the warning tone while any do: ←/→ move between them), a banner for an answer that's missing, stale or
 -- failing, the body (the destination shown, each with the one inspector; a project no longer listed: a choice of the
 -- listed ones) and the foot (Issues: how many are open and recently closed; Queue: queued, in flight and held back;
--- Needs you: how many are outstanding, oldest first). It reads nothing and runs nothing: what it sends is data the host
+-- Needs you: how many are outstanding, oldest first) and, over it all, the inspector's Discuss dialog (discuss.luau). It reads nothing and runs nothing: what it sends is data the host
 -- checks, each value prefixed "<mount>\n<dir>\n<rev>\n" so the host acts only for this pane, this project and (for a
 -- write) what this pane shows now:
--- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide } (each module's saved), after an event that changed it;
+-- - keep "<JSON>": { browser, inspector, tabs, queue, needs, decide, discuss } (each module's saved), after an event that changed it;
 -- - choose "<dir>": a listed project chosen in place of one no longer listed;
 -- - issue "<dir>\n<id>" (or "<dir>\n" for none) as the destination shown inspects another issue, need (a Needs you
 --   answer or action: JSON { op, id, text?, digest?, ask? }) and the browser's and the inspector's own.
@@ -29,6 +30,7 @@ local Inspector = require("inspector")
 local Queue = require("queue")
 local Requests = require("requests")
 local Decide = require("decide")
+local Discuss = require("discuss")
 
 local view = kit.view()
 local model: any = nil
@@ -41,7 +43,7 @@ local function send(ui: PaneUI, key: string, ev: string, value: string)
 end
 
 local function saved(): any
-	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved() }
+	return { browser = Browser.saved(), inspector = Inspector.saved(), tabs = tabs, queue = Queue.saved(), needs = Requests.saved(), decide = Decide.saved(), discuss = Discuss.saved() }
 end
 
 -- What the destinations share, from this model: need (issue -> decide.luau's need: its oldest request), needAt (row id ->
@@ -225,6 +227,7 @@ local function draw(root: any, _ui: PaneUI)
 	if model.needs then
 		Decide.settle(model.rev, model.needs.work)
 	end
+	Discuss.settle(model.rev, model.dojo)
 	local c = { issues = model.issues, needs = model.needs, project = p, send = send, render = render, need = s.need, needAt = s.needAt, queued = s.queued,
 		title = s.title, rowOf = s.rowOf, stopped = s.stopped, needSend = s.needSend }
 	if tab == "queue" then
@@ -248,6 +251,7 @@ local function draw(root: any, _ui: PaneUI)
 			kit.el(foot, "closed", "span", { text = `· {closed} closed in {v.doneDays or 0}d` })
 		end
 	end
+	Discuss.dialog(box, { dir = dir, project = if p then p.name else dir, dojo = model.dojo, rev = model.rev, render = render, send = send })
 end
 
 function render(ui: PaneUI)
@@ -268,6 +272,7 @@ return {
 			Queue.restore(k.queue)
 			Requests.restore(k.needs)
 			Decide.restore(k.decide)
+			Discuss.restore(k.discuss)
 			for d, t in (if type(k.tabs) == "table" then k.tabs else {}) do
 				if type(d) == "string" and (t == "issues" or t == "queue" or t == "needs") then
 					tabs[d] = t

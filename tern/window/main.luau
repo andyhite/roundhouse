@@ -16,9 +16,11 @@
 --   and the issues its loop holds back (see the command);
 -- - Roundhouse: Open Project Beside: a Project block (`roundhouse.project`) split beside the focused pane, on the listed
 --   project its working directory is in (see the command); unlike the commands above, never the Roundhouse block;
+-- - Roundhouse: Open Dojo… and the Discuss sends: dojo.luau;
 -- - each agent's live state (`cx.agents:list()`: a session's omp, its tab's program, is listed by that
---   tab's pane id) into tern.kv `agents` as { [pane]: state }, and what each one waiting for input
---   asked into kv `asked` as { [pane]: text }, for the host half to hand to its `roundhouse tower --watch`; written as
+--   tab's pane id) into tern.kv `agents` as { [pane]: state }, what each one waiting for input asked into kv `asked` as
+--   { [pane]: text }, and each one's folder and whether it is a loop's worker into kv `interactive` as { [pane]: { cwd,
+--   managed } } (dojo.luau's managed), for the host half to hand to its `roundhouse tower --watch`; written as
 --   the window loads, on every agent_state and agent_finished event and every 10 s (a backstop), when they changed, and
 --   then the Roundhouse blocks in the window's session told (an `agents` action), so the watcher answers at once;
 -- - no toast when an agent starts waiting for input or fails: Tern's own banners and Needs you inbox report
@@ -30,11 +32,13 @@
 --     automation is window-only).
 --   - roundhouse://issue/<dir>/<id> (each part percent-encoded): the lenses' rows (tern/host/lens.luau); opens the block
 --     on the Issues tab of the project <dir> is in, issue <id> selected, as Find… does.
+--   - roundhouse://dojo/<dir> and roundhouse://discuss/<request>: a Project block's Open Dojo and Discuss Send (dojo.luau).
 --   Answer waiting agent… hands its answer to the block as an `answer-live` action (or opens one with args { "answer", json });
 --   the block runs `roundhouse answer`, which delivers it only while that omp still asks that question.
 --   Add project, Set up and Settings are the block's own pages: no route here.
 local Block = require("./block")
 require("./surfaces")
+local Dojo = require("./dojo")
 local get, focus, toPane, toBlock, BLOCK = Block.get, Block.focus, Block.toPane, Block.toBlock, Block.BLOCK
 
 -- the agents' backstop (their events sync them at once), scaled down by the tests as the host's periods are
@@ -79,10 +83,11 @@ local function askedOf(cx: WindowCx, a: AgentBlock): string
 end
 
 local function sync(cx: WindowCx)
-	local agents, now, kept = {}, {}, {}
+	local agents, now, kept, folders = {}, {}, {}, {}
 	for _, a in cx.agents:list() do
 		if a.state ~= "exited" then
 			agents[tostring(a.pane)] = a.state
+			folders[tostring(a.pane)] = { cwd = a.cwd, managed = Dojo.managed(a) }
 			if a.state == "waiting_input" then
 				now[tostring(a.pane)] = askedOf(cx, a)
 				kept[tostring(a.pane)] = reads[tostring(a.pane)]
@@ -90,11 +95,12 @@ local function sync(cx: WindowCx)
 		end
 	end
 	reads = kept
-	local text = tern.json.encode({ agents, now })
+	local text = tern.json.encode({ agents, now, folders })
 	if text ~= wrote then
 		tern.kv.set("agents", agents)
 		tern.kv.set("asked", now)
-		wrote = text -- only once both are written: a set that raised is tried again next sync
+		tern.kv.set("interactive", folders)
+		wrote = text -- only once all three are written: a set that raised is tried again next sync
 		-- no chrome redraw: the status line reads kv `tower`, not `agents`; Tern marks a waiting agent's tab itself
 		for _, p in cx.session:panes() do
 			if p.block == BLOCK then
@@ -445,6 +451,10 @@ for _, a in ACTIONS do
 end
 
 tern.route.link(function(req, cx)
+	local handled = Dojo.route(req, cx)
+	if handled then
+		return handled
+	end
 	local url = string.match(req.url, "^roundhouse://browse/(https?://.+)$")
 	if url then
 		cx.browser:call({ op = "open", owner = req.pane, url = url, how = "beside" }):next(function(r: any, err: any, cx2: any)
@@ -457,12 +467,7 @@ tern.route.link(function(req, cx)
 	end
 	local dir, id = string.match(req.url, "^roundhouse://issue/([^/]+)/([^/]+)$")
 	if dir and id then
-		local function unescape(s: string): string
-			return (string.gsub(s, "%%(%x%x)", function(h: string): string
-				return string.char(tonumber(h, 16) :: number)
-			end))
-		end
-		openIssue(cx, unescape(dir), unescape(id))
+		openIssue(cx, Block.unescape(dir), Block.unescape(id))
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(req.url, "^roundhouse://focus/(%d+)$"))

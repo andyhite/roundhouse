@@ -13,6 +13,13 @@ function M.get(key: string): any
 	return if ok then value else nil
 end
 
+-- A percent-encoded part of a roundhouse:// URL, decoded.
+function M.unescape(s: string): string
+	return (string.gsub(s, "%%(%x%x)", function(h: string): string
+		return string.char(tonumber(h, 16) :: number)
+	end))
+end
+
 -- Hand-offs to an open block go through a file inbox, not cx.session:event: Tern drops a session event for a block whose
 -- manifest names a `ui`. One whole file per request in <data>/inbox, `<at>-<seq>-<random>.json` = { pane, ev, at } (at in
 -- epoch seconds, so names sort in send order), written whole so two windows never lose each other's; the host's

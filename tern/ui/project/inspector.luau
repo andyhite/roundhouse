@@ -2,7 +2,7 @@
 -- The Project block's inspector: one issue or parent, the same wherever it was selected (the Tree, the List, the Board,
 -- the Queue, Needs you), drawn with tern.kit into the caller's sheet (browser.luau, queue.luau, requests.luau). Its head
 -- stays while its sections change: Back (shown narrow, where the inspector takes the collection's place; it names that
--- collection), the parent's title (a press inspects the parent) and the qualified id, the title, the ticket status · what
+-- collection), the parent's title (a press inspects the parent) and the qualified id, Discuss (discuss.luau), the title, the ticket status · what
 -- happens now or what needs you · the priority, and the Issue, Comments and History tabs (←/→ move between them), each
 -- with a muted count once read. It reads nothing and runs nothing: it draws the caller's row and the host half's detail
 -- (`roundhouse issue <id> --json`, bounded by tern/host/dashboard.luau) and sends data the host half checks:
@@ -33,6 +33,7 @@
 local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")
+local Discuss = require("discuss")
 
 local Inspector = {}
 
@@ -152,16 +153,25 @@ function Inspector.draw(parent: any, s: any): any
 		kit.glyph(nav, "sep", "chev-r", "rhq-sep")
 	end
 	kit.el(nav, "ref", "span", { class = "rhq-ref", text = s.ref })
-	kit.el(head, "title", "div", { class = "rhq-title", role = "heading", ["aria-level"] = "2", text = if v and type(v.title) == "string" then v.title else r.title })
+	local title = if v and type(v.title) == "string" then v.title else r.title
+	kit.el(head, "title", "div", { class = "rhq-title", role = "heading", ["aria-level"] = "2", text = title })
 	local line = kit.el(head, "line", "div", { class = "rhq-line" })
 	local ticket = if r.closed then (r.note or "Closed") else TICKETS[r.ticket or ""]
+	local status = {}
 	if ticket then
 		kit.el(line, "ticket", "span", { text = ticket })
+		table.insert(status, ticket)
 	end
 	local st = s.state
 	if st and st.label ~= ticket and not r.closed then
 		kit.el(line, "now", "span", { class = "rhq-now", ["data-tone"] = st.tone, text = st.label, title = st.why })
+		table.insert(status, st.label)
 	end
+	-- the reason: what the issue's attention says (the detail's), else what holds it back
+	local why = if v and type(v.attention) == "table" and type(v.attention.message) == "string" then v.attention.message
+		elseif st and type(st.why) == "string" then st.why else ""
+	Discuss.button(nav, { dir = s.dir, id = id, ref = s.ref, title = title, status = if #status > 0 then table.concat(status, " · ") else "Open",
+		why = if #why > 200 then string.sub(why, 1, (utf8.offset(why, 198) or 199) - 1) .. "…" else why, render = s.render })
 	local n = if type(r.priority) == "string" then tonumber(string.sub(r.priority, 2)) else nil
 	if n and PRI[n + 1] then
 		local p = kit.el(line, "prio", "span", { class = "rhq-prio", ["data-urgent"] = n == 0 })

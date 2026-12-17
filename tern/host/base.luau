@@ -19,7 +19,7 @@ local RESTART_MS = 1000 * SCALE
 local RESTART_MAX_MS = 30000 * SCALE
 -- tern.kv keys: each has one writer, since two VMs setting at once race (kv.json is rewritten whole and the
 -- later rename wins). Host (main.luau and its modules): projects, tower, summary. Window (tern/window/main.luau): agents,
--- asked, shown, indicator.
+-- asked, interactive, shown, indicator.
 local PROJECTS = "projects"
 -- The daemon's environment isn't the login shell's (it takes the PATH of whatever started Tern): every
 -- process here gets bun's usual homes first, then the daemon's PATH, then the OS's usual system folders, the ones that exist
@@ -91,6 +91,13 @@ local function trim(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
 
+-- s percent-encoded, every byte outside [A-Za-z0-9-._~] (a path's slashes too), for one part of a roundhouse:// URL.
+local function esc(s: string): string
+	return (string.gsub(s, "[^%w%-%._~]", function(c: string): string
+		return string.format("%%%02X", string.byte(c))
+	end))
+end
+
 -- The projects' display names (a kv entry's `name`), in one table. folder: what a project is called until it has a name
 -- of its own (src/projects/project.js's basename).
 local Names: any = {}
@@ -138,6 +145,7 @@ Base.PATH = PATH
 Base.NO_BUN = NO_BUN
 Base.roundhouseArgv = roundhouseArgv
 Base.trim = trim
+Base.esc = esc
 Base.Names = Names
 Base.failureText = failureText
 Base.errorLine = errorLine

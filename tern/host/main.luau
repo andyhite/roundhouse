@@ -1,6 +1,6 @@
 --!strict
--- Host half (runs in the daemon). It hands the projects the block lists and the window's agent states (tern.kv
--- `agents`, written by tern/window/main.luau) to one long-lived `roundhouse tower --watch` (src/tower/tower.js, beside this plugin; see
+-- Host half (runs in the daemon). It hands the projects the block lists and the window's agents (tern.kv `agents`,
+-- `asked` and `interactive`, written by tern/window/main.luau) to one long-lived `roundhouse tower --watch` (src/tower/tower.js, beside this plugin; see
 -- "the tower watcher" in watcher.luau), which answers at once when Tern reports a change to a loop session (EVENTS
 -- there), the window says its agents changed (and they differ from what the watcher last got), a block opens, or an action
 -- or Start runs; whenever a listed loop's state files change (a feed line, a claim, main's check); and every 10 s, the
@@ -16,9 +16,10 @@
 -- - tern.kv `tower`, for the window: `sessions` (pane -> project, issue, role, title), `waiting` (the loop
 --   sessions whose agent waits, in pane order, which Next waiting agent picks from: towerView's own),
 --   `status` (each running loop's repo and worktree dirs, with its status-line segments), `carly`
---   (towerView's context line and loops export for Carly), `find` (what tern/window/main.luau's Find… picks from) and
---   `places` (each listed project's checkout and worktrees, what Open Project Beside matches a pane's directory to), set
---   only when kv holds something else.
+--   (towerView's context line and loops export for Carly), `find` (what tern/window/main.luau's Find… picks from),
+--   `places` (each listed project's checkout and worktrees, what Open Project Beside matches a pane's directory to) and
+--   `dojo` (each listed project's interactive agents, what Open Dojo reuses and Discuss sends to), set only when kv holds
+--   something else.
 -- - tern.kv `summary`, for the window's sidebar, popover and indicator: { at = os.time(), sidebar = towerView's bounded
 --   `sidebar` summary }, set when it changed on an answer or outage and again on each backstop (so `at` stays fresh); not
 --   set over 256 KiB (watcher.luau).
@@ -60,8 +61,9 @@
 -- open an omp tab. The palette's Answer waiting agent… sends the same command through the block's `answer-live` action (or
 -- its init args).
 --
--- Window-only effects go through routes tern/window/main.luau claims: roundhouse://focus/<pane> shows a Tern tab,
--- roundhouse://browse/<url> opens kata's web UI in a browser block beside the block. A loop's alerts toast once, as error
+-- Window-only effects go through routes tern/window/main.luau and dojo.luau claim: roundhouse://focus/<pane> shows a Tern
+-- tab, roundhouse://browse/<url> opens kata's web UI in a browser block beside the block, roundhouse://dojo/<dir> opens a
+-- project's Dojo and roundhouse://discuss/<request> sends a Project block's Discuss (project.luau). A loop's alerts toast once, as error
 -- toasts naming the project, like the other notices (towerView's toast: notices new at once share one, at the most severe
 -- one's level), but for a live approval Tern lists as waiting: Tern announces it.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its navigation. Its first

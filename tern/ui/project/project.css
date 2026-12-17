@@ -764,6 +764,19 @@
 .rhq-ref {
 	flex: none;
 }
+/* Discuss sits at the head's right, whatever the nav holds before it */
+.rhq-nav > .rhq-discuss {
+	flex: none;
+	margin-left: auto;
+}
+/* what a Discuss sends before your question, as it goes: its lines kept */
+.rhq-context {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	padding: 8px 10px;
+	border-radius: var(--r-ctl, 8px);
+	background: var(--fill-2, rgba(128, 128, 128, 0.12));
+}
 .rhq-title {
 	font-size: 20px;
 	font-weight: 650;

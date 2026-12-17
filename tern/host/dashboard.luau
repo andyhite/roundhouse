@@ -1648,10 +1648,11 @@ tern.timer(READ_MS, tick)
 
 -- ── the inbox ────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Tern drops a session event sent to a block whose manifest names a `ui`, so the window halves (tern/window/block.luau,
--- for tern/window/surfaces.luau's presses too) hand an open block its `action` events as files: <data>/inbox/<at>-<seq>-<random>.json = { pane, ev, at }
+-- for tern/window/surfaces.luau's presses and dojo.luau's Discuss outcomes too) hand an open block its `action` events as files: <data>/inbox/<at>-<seq>-<random>.json = { pane, ev, at }
 -- (at: epoch seconds), one whole file per request. While a block is open this polls every INBOX_MS, oldest name first, at
 -- most INBOX_BATCH files a poll; each file is read (at most INBOX_MAX bytes) and deleted, and applied through dashEvent
--- only when it is well formed, no older than INBOX_STALE_S, and names a pane a block is open in: anything else is dropped
+-- (a Project block's through Dashboard.projectAction, project.luau's) only when it is well formed, no older than
+-- INBOX_STALE_S, and names a pane a block is open in: anything else is dropped
 -- (a window that finds no block opens a new one with args instead). With no block open nothing is read; what waits there
 -- is stale by the time one opens.
 local INBOX_MS = 250 * Base.SCALE
@@ -1674,10 +1675,17 @@ local function inboxApply(text: string)
 			return
 		end
 	end
+	for cx, state in Base.projectBlocks do
+		if cx.pane == req.pane then
+			Dashboard.projectAction(state, ev.act, ev.value or "", cx)
+			cx:render()
+			return
+		end
+	end
 end
 local function inboxPoll()
 	tern.timer(INBOX_MS, inboxPoll) -- first, so nothing below can end it
-	if next(blocks) == nil then
+	if next(blocks) == nil and next(Base.projectBlocks) == nil then
 		return
 	end
 	local dir = tern.plugin.data .. "/inbox"

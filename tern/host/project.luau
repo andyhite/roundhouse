@@ -18,8 +18,17 @@
 -- failed (Dashboard.refusePost), so the UI that sent it gets its draft back. A post that ran drops its draft from keep,
 -- so a reload doesn't bring back text already posted. The events: keep (the UI's JSON), choose (a listed project's dir:
 -- the block shows it), the Issues tree's and inspector's (dashboard.luau's issueEvent: issue, issue-retry, comment,
--- reply, label, labels, issue-act), whose own value names this block's project, and need (a Needs you answer or action,
--- dashboard.luau's projectNeed: JSON { op, id, text?, digest?, ask? } on a row of this block's project).
+-- reply, label, labels, issue-act), whose own value names this block's project, need (a Needs you answer or action,
+-- dashboard.luau's projectNeed: JSON { op, id, text?, digest?, ask? } on a row of this block's project), and Discuss's
+-- (tern/ui/project/discuss.luau), each for this block's project:
+-- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send. Refused (the model's dojo.send says why, the UI keeps its
+--   draft) while another is on its way, for an issue the project doesn't list, a blank or overlong message (DISCUSS_MAX
+--   bytes: it travels in a URL), or a pane that isn't one of the project's idle conversations (towerView's dojo).
+--   Else handed to the window as roundhouse://discuss/<request> (tern/window/dojo.luau checks it again, live, and asks
+--   that agent once), the model's dojo.send busy until the window's word comes back through the inbox (projectAction's
+--   `discussed`) or DISCUSS_MS pass with none. Sent drops the issue's draft from keep, as a post does.
+-- - copy-ref "<dir>\n<id>": the issue's qualified reference to the clipboard; dojo "<dir>": the project's Dojo
+--   (roundhouse://dojo/<dir>). Neither sends anything to an agent.
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
@@ -27,6 +36,9 @@ local projectBlocks = Base.projectBlocks
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
 local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true }
+local DISCUSS = { discuss = true, ["copy-ref"] = true, dojo = true }
+local DISCUSS_MAX = 8000
+local DISCUSS_MS = 15000 * Base.SCALE
 local seq = 0
 
 local function projectIn(shell: any, dir: any): any
@@ -68,6 +80,96 @@ local function refusal(state: any, name: string, mount: string, dir: string, rev
 	return nil, nil
 end
 
+-- The project's conversations (towerView's dojo): { pane, cwd, state }.
+local function agentsOf(dir: string?): { any }
+	local d = Base.latest.data
+	local all = if type(d) == "table" and type(d.dojo) == "table" then d.dojo else {}
+	local list = if dir then all[dir] else nil
+	return if type(list) == "table" then list else {}
+end
+
+-- Issue id's row in the block's project's issues as listed now, and that list.
+local function rowIn(state: any, id: string?): (any, any)
+	local part = Dashboard.issuesPart(state, Dashboard.read().shell, state.dir)
+	local view = part and part.view
+	for _, r in (if view and id then view.rows else {}) do
+		if r.issue == id then
+			return r, view
+		end
+	end
+	return nil, view
+end
+
+-- Discuss's Send (see the header).
+local function discuss(state: any, rest: string, cx: BlockCx)
+	local dir, id, n, at, text = string.match(rest, "^([^\n]*)\n([^\n]*)\n(%d+)\n(%d+)\n(.*)$")
+	if not (dir and id and n and at and text) then
+		return
+	end
+	local s, pane = tonumber(n), tonumber(at)
+	if state.discuss and state.discuss.state == "busy" then
+		cx:toast("info", "Nothing sent: another Discuss is on its way", "Send again once it went")
+		return
+	end
+	local function fail(why: string)
+		state.discuss = { seq = s, issue = id, pane = pane, state = "failed", error = why }
+	end
+	local agent = nil
+	for _, a in agentsOf(state.dir) do
+		if a.pane == pane then
+			agent = a
+		end
+	end
+	if dir ~= state.dir then
+		fail("Nothing sent: that was for another project")
+	elseif not rowIn(state, id) then
+		fail("Nothing sent: this project no longer lists that issue")
+	elseif not string.find(text, "%S") then
+		fail("Nothing sent: the message is blank")
+	elseif #text > DISCUSS_MAX then
+		fail(`Nothing sent: the message is longer than {DISCUSS_MAX} bytes`)
+	elseif not agent then
+		fail("Nothing sent: that conversation is no longer one of this project's")
+	elseif agent.state ~= "idle" then
+		fail("Nothing sent: that conversation is busy")
+	else
+		local sid = `{state.mount}-{s}`
+		state.discuss = { seq = s, issue = id, pane = pane, cwd = agent.cwd, state = "busy", id = sid }
+		cx:open(`roundhouse://discuss/{Base.esc(tern.json.encode({ id = sid, block = cx.pane, dir = state.dir, pane = pane, cwd = agent.cwd, text = text }))}`)
+		tern.timer(DISCUSS_MS, function()
+			local d = state.discuss
+			if d and d.id == sid and d.state == "busy" then
+				d.state, d.error = "failed", "No word from Tern's window on that Send: look in the conversation before you send it again"
+				if projectBlocks[cx] then
+					cx:render()
+				end
+			end
+		end)
+	end
+end
+
+-- The window's word on a Send (tern/window/dojo.luau, through dashboard.luau's inbox): `discussed` { id, ok, error }.
+-- Only the Send on its way, by its id, takes it.
+Dashboard.projectAction = function(state: any, act: string, value: string, cx: BlockCx)
+	local ok, r = pcall(tern.json.decode, value)
+	local d = state.discuss
+	if act ~= "discussed" or not (ok and type(r) == "table" and d and d.id == r.id and d.state == "busy") then
+		return
+	end
+	if r.ok == true then
+		d.state = "sent"
+		local kept = state.keep and state.keep.discuss
+		local k = `{state.dir}\n{d.issue}`
+		if type(kept) == "table" and kept[k] ~= nil then
+			kept[k] = nil
+			cx:save()
+		end
+		cx:toast("success", `Sent to omp in {Base.Names.folder(d.cwd)}`, `pane {d.pane}`)
+	else
+		d.state, d.error = "failed", if type(r.error) == "string" then r.error else "Not sent"
+	end
+end
+
 tern.block.define("project", {
 	init = function(cx, args, saved)
 		seq += 1
@@ -104,13 +206,16 @@ tern.block.define("project", {
 	-- { v, mount, rev, state ("missing" before the first answer, "stale", "live"), age (a stale one's), error, dir,
 	-- project (its shell entry's name, path, detail, tone, badge, meter, sessions and listed; nil when not listed),
 	-- issues (dashboard.luau's issuesPart on this block's store: the Issues and Queue tabs), needs (its needsPart: the
-	-- Needs you tab), choose (the listed projects, while its own isn't), keep }
+	-- Needs you tab), dojo ({ agents: its conversations, send: the last Discuss Send's { seq, issue, pane, state, error } }),
+	-- choose (the listed projects, while its own isn't), keep }
 	model = function(state, _cx)
 		local r = Dashboard.read()
 		local p = projectIn(r.shell, state.dir)
 		local m: any = { v = PROTOCOL, state = r.state, age = if r.state == "stale" then Dashboard.ago(r.age) else nil, error = Dashboard.cut(r.error, 500), dir = state.dir,
 			project = if p then { dir = p.dir, name = p.name, path = p.path, detail = p.detail, tone = p.tone, badge = p.badge, meter = p.meter, sessions = p.sessions, listed = p.listed } else nil,
-			issues = Dashboard.issuesPart(state, r.shell, state.dir), needs = if p then Dashboard.needsPart(p.dir) else nil, choose = if r.shell and not p then listed(r.shell) else nil }
+			issues = Dashboard.issuesPart(state, r.shell, state.dir), needs = if p then Dashboard.needsPart(p.dir) else nil, choose = if r.shell and not p then listed(r.shell) else nil,
+			dojo = if p then { agents = agentsOf(p.dir), send = if state.discuss then { seq = state.discuss.seq, issue = state.discuss.issue, pane = state.discuss.pane,
+				state = state.discuss.state, error = state.discuss.error } else nil } else nil }
 		local text = tern.json.encode(m)
 		if text ~= state.sent then
 			state.sent = text
@@ -123,7 +228,7 @@ tern.block.define("project", {
 		local v = if type(ev.value) == "string" then ev.value else ""
 		local mount, dir, rev, rest = string.match(v, "^([^\n]*)\n([^\n]*)\n(%d*)\n(.*)$")
 		local name = ev.ev
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "choose" or name == "need" or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "choose" or name == "need" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, name, mount, dir, rev)
@@ -131,6 +236,10 @@ tern.block.define("project", {
 			cx:toast("info", why, sub)
 			if mount == state.mount and (name == "comment" or name == "reply") then
 				Dashboard.refusePost(state, rest, `Not posted: {if dir ~= (state.dir or "") then "that was for another project" else "the issues changed before it was sent"}`)
+				cx:render()
+			elseif mount == state.mount and name == "discuss" and not (state.discuss and state.discuss.state == "busy") then
+				local id, s = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)\n")
+				state.discuss = { seq = tonumber(s), issue = id, state = "failed", error = "Nothing sent: that was for another project" }
 				cx:render()
 			end
 			return
@@ -151,6 +260,26 @@ tern.block.define("project", {
 		elseif name == "need" then
 			if state.dir then
 				Dashboard.projectNeed(cx, state.dir, rest)
+			end
+		elseif name == "discuss" then
+			discuss(state, rest, cx)
+		elseif name == "copy-ref" or name == "dojo" then
+			local d, id = string.match(rest, "^([^\n]*)\n?(.*)$")
+			local r, view = rowIn(state, id)
+			if d ~= state.dir then
+				cx:toast("info", "Nothing done: that was for another project")
+			elseif name == "dojo" then
+				cx:open(`roundhouse://dojo/{Base.esc(d)}`)
+			elseif not r then
+				cx:toast("info", "That issue is no longer listed here")
+			else
+				local ref = if view and type(view.kata) == "string" and view.kata ~= "" then `{view.kata}#{id}` else id
+				local copied, err = pcall(cx.copy, cx, ref)
+				if copied then
+					cx:toast("success", `Copied {ref}`)
+				else
+					cx:toast("error", "Can't copy the reference", tostring(err))
+				end
 			end
 		elseif state.dir and (rest == state.dir or string.sub(rest, 1, #state.dir + 1) == state.dir .. "\n") then
 			Dashboard.issueEvent(state, name, rest, cx)

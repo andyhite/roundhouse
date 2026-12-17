@@ -8,16 +8,10 @@
 -- that isn't the JSON expected, keeps the raw output (view nil). At most MAX_ROWS rows, then Tern's overflow line.
 -- State comes from the run and its lines alone, so Tern can rebuild it after a reload (open, line and finish start nothing).
 local ui = tern.ui
+local esc = require("./base").esc
 local MAX_ROWS = 200
 
 type State = { cwd: string?, lines: { string }, done: boolean, status: number?, rows: { any }?, empty: string, head: string }
-
--- s percent-encoded, every byte outside [A-Za-z0-9-._~] (a path's slashes too), for one part of a roundhouse:// URL.
-local function esc(s: string): string
-	return (string.gsub(s, "[^%w%-%._~]", function(c: string): string
-		return string.format("%%%02X", string.byte(c))
-	end))
-end
 
 local function str(v: any): string
 	return if type(v) == "string" then v else ""

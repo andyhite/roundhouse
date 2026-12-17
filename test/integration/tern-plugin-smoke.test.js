@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -648,9 +648,11 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 // epics, one with a nested parent, an issue that needs you, urgent ones, a 300-character title, closed issues (Done and
 // Won't fix), a running loop. In a Project pane beside a terminal, at a wide and a narrow window (about 900 and 430 px of
 // pane), light then dark, it draws a shot each of: the Tree, the View dialog, List grouped by ticket status, the Tree with
-// two-line titles and priority bars, the Board, the Board with a card's sheet, and the Tree with an issue's sheet
-// (`browser-<theme>-<width>-<state>.png`), with no button outside the pane at its sides; then a search that finds nothing
-// (with Clear search) and, its issues gone, a project with none (without), a shot each.
+// two-line titles and priority bars, the Board, the Board with a card's sheet, the Tree with an issue's sheet and its
+// Discuss dialog with no conversation to send to (`browser-<theme>-<width>-<state>.png`), with no button outside the pane
+// at its sides; then Open Dojo from the terminal (a new tab: omp beside a Project pane, `browser-dojo-new`) and that
+// pane's Discuss naming it (`browser-discuss-agent`), nothing sent; then a search that finds nothing (with Clear search)
+// and, its issues gone, a project with none (without), a shot each.
 test("the Project browser draws its Tree, View dialog, List, two-line rows with bars, and its Board with and without a sheet, wide and narrow, light and dark, no button outside its pane", async () => {
 	install();
 	const a = await project("ballast");
@@ -818,6 +820,15 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			settle();
 			whole(name("inspector"));
 			shot(name("inspector"));
+			// Discuss over the pane: serve's session has no omp in the project, so the dialog offers Open Dojo and Copy reference
+			const discuss = () => under(".rhq-dialog[aria-label='Discuss in Dojo']");
+			await clickUntil(() => press(under(".rhq-discuss")[0], "Discuss"), `n601's Discuss at the ${width} width`, () => discuss().length === 1, 10_000, { why: pwhy });
+			settle();
+			whole(name("discuss"));
+			for (const d of discuss()) if (!inside(d.rect, panes()[0].rect)) seen.push(`${name("discuss")}: the dialog at ${d.rect} leaves its pane ${panes()[0].rect}`);
+			shot(name("discuss"));
+			await clickUntil(() => press(under(".rhp-actions .rhd-button").find((n) => n.text === "Cancel"), "Discuss's Cancel"), `Discuss cancelled at the ${width} width`,
+				() => discuss().length === 0, 10_000, { why: pwhy });
 			await clickUntil(() => press(tab("Comments")), `n601's comments at the ${width} width`, () => under(".rhq-comment").length === 2, 10_000, { why: pwhy });
 			await clickUntil(() => press(under(".rhq-comment .rhq-link")[0]), `a reply to the first comment at the ${width} width`, () => under(".rhq-replying").length === 1, 10_000, { why: pwhy });
 			settle();
@@ -835,6 +846,51 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 		ctl("prefs", "close");
 		ctl("wait", "400");
 	}
+	// Open Dojo from the terminal in the project: no conversation of its own yet, so one new tab, omp as Tern starts it (in
+	// this Tern's temp HOME, with no account, and never sent anything) beside the project's Project pane; then that pane's
+	// Discuss names it as the destination
+	ctl("resize", ...SIZES.wide);
+	settle();
+	await closeSheet();
+	ctl("click", "100", "300");
+	const tabs = ctl("state").tabs.length;
+	ctl("plugins", "run", "plugin.roundhouse.dojo");
+	await until("the Dojo tab with its Project pane", () => ctl("state").tabs.length === tabs + 1 && under(".rhp-row").some((n) => n.text.includes("Preserve split positions")), 30_000, { why: pwhy });
+	expect(ctl("state").tabs.find((t) => t.active).panes).toBe(2);
+	whole("dojo-new");
+	shot("browser-dojo-new");
+	await until("the Dojo's omp listed as the project's conversation", () => (data("kv.json")?.tower?.dojo?.[a.dir] ?? []).length === 1, 30_000, { why: pwhy });
+	await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Restore windows after a crash"))), "n601's inspector in the Dojo",
+		() => under(".rhq-discuss").length === 1, 30_000, { why: pwhy });
+	// the dialog naming it, light and dark, wide and narrow (`browser-discuss-agent-<theme>-<width>`), then Cancel: nothing sent
+	for (const theme of ["light", "dark"]) {
+		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+		ctl("wait", "400");
+		for (const [width, size] of Object.entries(SIZES)) {
+			ctl("resize", ...size);
+			settle();
+			await clickUntil(() => press(under(".rhq-discuss")[0], "Discuss"), `Discuss with the Dojo's omp, ${theme} ${width}`,
+				() => under(".rhq-dialog .rhq-quiet").some((n) => (n.text ?? "").startsWith("To omp in")), 10_000, { why: pwhy });
+			settle();
+			whole(`discuss-agent-${theme}-${width}`);
+			for (const d of under(".rhq-dialog")) if (!inside(d.rect, panes()[0].rect)) seen.push(`discuss-agent-${theme}-${width}: the dialog at ${d.rect} leaves its pane ${panes()[0].rect}`);
+			shot(`browser-discuss-agent-${theme}-${width}`);
+			await clickUntil(() => press(under(".rhp-actions .rhd-button").find((n) => n.text === "Cancel"), "Discuss's Cancel"), "Discuss cancelled", () => under(".rhq-dialog").length === 0, 10_000, { why: pwhy });
+		}
+		ctl("prefs", "close");
+		ctl("wait", "400");
+	}
+	ctl("resize", ...SIZES.wide);
+	settle();
+	await closeSheet();
+	// the Dojo tab closed, its Project pane then its omp, back to the first tab's Project pane for what follows
+	press(panes()[0]);
+	try { ctl("close"); } catch {}
+	await until("the Dojo's Project pane closed", () => panes().length === 0, 30_000, { why: pwhy });
+	ctl("click", "100", "300");
+	try { ctl("close"); } catch {}
+	await until("the Dojo tab closed", () => ctl("state").tabs.length === tabs, 30_000, { why: () => JSON.stringify(ctl("state")).slice(0, 3000) });
+	await until("the first Project pane again", () => under(".rhp-row").length > 5, 30_000, { why: pwhy });
 	// a search that finds nothing, then a project with no issues at all: two different states
 	ctl("resize", ...SIZES.narrow);
 	settle();

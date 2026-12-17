@@ -1,0 +1,215 @@
+--!strict
+-- tern/window/dojo.luau's Roundhouse: Open Dojo… and its routes on the fake SDK: a project's conversation found by real
+-- checkout (never by name, never a loop's worker, never another window's), reused (shown, a Project block beside it
+-- unless its tab has one), chosen among several, or, with none, one new tab of omp beside a Project block; nothing is
+-- ever sent by opening. And roundhouse://discuss: one ask per send id, each refusal (blank, gone, another window, busy,
+-- moved, another project's, a worker) sending nothing and saying why to the block. FIXTURES `dojo-*`
+-- (dojo.fixtures.js) are real towerView answers. Every name starts with "dojo:".
+local fake, FIXTURES = ...
+local eq, same, yes, has = fake.eq, fake.same, fake.yes, fake.has
+local function case(name: string, run: (any) -> ())
+	fake.case("dojo: " .. name, run)
+end
+
+local KITE, TWIN = "/r/kite", "/o/kite"
+
+-- Every agent the fixtures name, as the window's cx.agents:list() reports it (more: pane -> cwd and state of those it adds).
+local function agents(w: any, more: { [number]: any }?)
+	w.agents = {
+		{ pane = 7, cwd = "/r/kite/.worktrees/a3", state = "working", command = "env ROUNDHOUSE_MANAGED=1 omp" },
+		{ pane = 22, cwd = TWIN, state = "idle", command = "omp" },
+		{ pane = 23, cwd = KITE, state = "idle", command = "env KATA_AUTHOR=generator ROUNDHOUSE_MANAGED=1 omp" },
+		{ pane = 24, cwd = "/r/kite/.worktrees/a3", state = "idle", command = "omp" },
+		{ pane = 26, cwd = "/r/kite-2", state = "idle", command = "omp" },
+	}
+	for pane, a in more or {} do
+		table.insert(w.agents, { pane = pane, cwd = a.cwd, state = a.state or "idle", command = a.command or "omp" })
+	end
+	for _, a in w.agents do
+		w.paneInfo[a.pane] = { pane = a.pane, cwd = a.cwd }
+		w.tabOf[a.pane] = w.tabOf[a.pane] or a.pane * 10
+	end
+end
+
+-- The host answered with fixture (kv `tower` written), then the window half; the focused pane 9 in cwd.
+local function scene(w: any, fixture: string, cwd: string?, more: { [number]: any }?)
+	w.load("host")
+	w.flush()
+	w.say(w.children[1], FIXTURES[fixture])
+	w.flush()
+	agents(w, more)
+	w.load("window")
+	w.flush()
+	w.focused = 9
+	w.paneInfo[9] = { pane = 9, cwd = cwd }
+end
+
+local function run(w: any)
+	w.commands["dojo"].run(w.cx)
+end
+
+local function opened(w: any): { string }
+	local out = {}
+	for _, b in w.newBlocks do
+		local o = b.opts or {}
+		table.insert(out, `{b.kind} {table.concat(b.args or {}, " ")} target={tostring(o.target)} focus={tostring(o.focus)}`)
+	end
+	return out
+end
+
+local function made(w: any): { string }
+	local out = {}
+	for _, t in w.tabsMade do
+		table.insert(out, `{t.name} | {t.cwd} | {t.split} | {t[1].launch.command} in {t[1].launch.cwd} | {t[2].launch.block} {table.concat(t[2].launch.args, " ")}`)
+	end
+	return out
+end
+
+case("none of the project's own: one new tab of omp in its checkout beside its Project block, and nothing sent", function(w)
+	-- the other kite's (same name), kite-2's, a worker's and one in the worktrees folder are all there
+	scene(w, "dojo-none", KITE .. "/src")
+	eq(w.commands["dojo"].title, "Roundhouse: Open Dojo…", "its title")
+	run(w)
+	same(made(w), { "Dojo · r/kite | /r/kite | right | omp in /r/kite | roundhouse.project open /r/kite" }, "one Dojo tab: omp and the Project block")
+	eq(#w.newBlocks, 0, "no other block")
+	eq(w.focused, 9, "no conversation of another project shown")
+	eq(#w.asks, 0, "nothing sent")
+	-- a tab that can't be made says why
+	w.tabFails = "no such session"
+	run(w)
+	has(w.toasts[#w.toasts].sub, "no such session", "why")
+end)
+
+case("one: its tab shown and a Project block split beside it, once; the same name in another checkout gets its own", function(w)
+	scene(w, "dojo-one", KITE, { [21] = { cwd = KITE } })
+	run(w)
+	eq(w.focused, 21, "kite's conversation shown")
+	same(opened(w), { "roundhouse.project open /r/kite target=21 focus=false" }, "a Project block beside it, the conversation keeping focus")
+	eq(#w.tabsMade, 0, "no new conversation")
+	-- its tab now holds a Project block: shown again, nothing added
+	w.open(31, { "open", KITE }, nil, "project")
+	w.flush()
+	w.tabOf[31] = w.tabOf[21]
+	w.focused = 9
+	run(w)
+	eq(w.focused, 21, "shown again")
+	eq(#w.newBlocks, 1, "no second Project block")
+	-- the other kite: its own conversation, never kite's
+	w.focused, w.paneInfo[9] = 9, { pane = 9, cwd = TWIN .. "/lib" }
+	run(w)
+	eq(w.focused, 22, "the other checkout's conversation")
+	same(opened(w)[2], "roundhouse.project open /o/kite target=22 focus=false", "beside it, on its own project")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
+case("several: a picker of them; the choice looked up again; dismissed or gone, nothing opens", function(w)
+	scene(w, "dojo-two", KITE, { [21] = { cwd = KITE }, [25] = { cwd = KITE .. "/src" } })
+	run(w)
+	local pick = w.picks[#w.picks]
+	local rows = {}
+	for _, i in pick.opts.items do
+		table.insert(rows, `{i.label} | {i.detail}`)
+	end
+	same(rows, { "omp in kite | /r/kite · idle · pane 21", "omp in src | /r/kite/src · idle · pane 25" }, "the two, each its folder, state and pane")
+	pick.cb(pick.opts.items[2], nil, w.cx)
+	eq(w.focused, 25, "the one chosen")
+	pick.cb(nil, nil, w.cx)
+	eq(#w.newBlocks, 1, "the dismissal opened nothing")
+	-- 21 closes before it's chosen
+	table.remove(w.agents, #w.agents - 1)
+	w.focused = 9
+	pick.cb(pick.opts.items[1], nil, w.cx)
+	eq(w.focused, 9, "nothing shown")
+	has(w.toasts[#w.toasts].text, "no longer one of this project's", "says so")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
+case("never a worker, a stale listing or another window's: the tower's list is checked against the window as it is", function(w)
+	-- kite's 21 is listed, but its command now says it's a loop's worker
+	scene(w, "dojo-one", KITE, { [21] = { cwd = KITE, command = "env ROUNDHOUSE_MANAGED=1 omp" } })
+	run(w)
+	eq(#w.tabsMade, 1, "not reused: a new Dojo")
+	eq(w.focused, 9, "the worker never shown as Dojo")
+	-- 21 is a plain omp again, but in another Tern window (not one of this window's panes)
+	w.agents[#w.agents].command = "omp"
+	w.paneInfo[21] = nil
+	run(w)
+	eq(#w.tabsMade, 2, "another window's isn't reused here either")
+	-- it moved to another folder since the tower listed it
+	w.paneInfo[21] = { pane = 21, cwd = "/elsewhere" }
+	w.agents[#w.agents].cwd = "/elsewhere"
+	run(w)
+	eq(#w.tabsMade, 3, "a conversation in another folder isn't the project's")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
+case("no folder, or one in two projects: a picker of the projects; roundhouse://dojo opens a project's Dojo", function(w)
+	scene(w, "dojo-one", nil, { [21] = { cwd = KITE } })
+	run(w)
+	local pick = w.picks[#w.picks]
+	eq(#pick.opts.items, 3, "every listed project")
+	pick.cb(pick.opts.items[1], nil, w.cx)
+	eq(w.focused, 21, "kite's Dojo")
+	w.focused = 9
+	eq(w.link({ url = "roundhouse://dojo/%2Fo%2Fkite", pane = 31 }, w.cx).handled, true, "the route is the plugin's")
+	eq(w.focused, 22, "the other kite's")
+	w.link({ url = "roundhouse://dojo/%2Fgone", pane = 31 }, w.cx)
+	eq(w.toasts[#w.toasts].text, "That project is no longer listed", "a project gone says so")
+	eq(#w.asks, 0, "nothing sent")
+end)
+
+-- roundhouse://discuss with request r (JSON, percent-encoded as the host does).
+local function discuss(w: any, r: any)
+	local body = string.gsub(fake.jsonEncode(r), "[^%w%-%._~]", function(c: string): string
+		return string.format("%%%02X", string.byte(c))
+	end)
+	return w.link({ url = `roundhouse://discuss/{body}`, pane = 31 }, w.cx)
+end
+
+-- What the window told block 31 through the inbox: the `discussed` values, oldest first.
+local function told(w: any): { any }
+	local out, names = {}, {}
+	for path in w.files do
+		if string.find(path, "/inbox/", 1, true) then
+			table.insert(names, path)
+		end
+	end
+	table.sort(names)
+	for _, path in names do
+		local req = fake.jsonDecode(w.files[path])
+		eq(req.pane, 31, "to the block that sent it")
+		table.insert(out, fake.jsonDecode(req.ev.value))
+	end
+	return out
+end
+
+case("discuss: one ask per send id, to that agent alone; each refusal sends nothing and says why", function(w)
+	scene(w, "dojo-two", KITE, { [21] = { cwd = KITE }, [25] = { cwd = KITE .. "/src", state = "working" } })
+	local r = { id = "m-1", block = 31, dir = KITE, pane = 21, cwd = KITE, text = "Let's discuss kite#n601\n\nWhich window wins?" }
+	yes(discuss(w, r).handled, "handled")
+	discuss(w, r) -- a double click, a repeated route: the same id
+	same(w.asks, { { pane = 21, text = r.text } }, "one ask, to 21")
+	local function refused(id: string, change: any): string
+		local x = table.clone(r)
+		x.id = id
+		for k, v in change do
+			x[k] = v
+		end
+		discuss(w, x)
+		local t = told(w)
+		return t[#t].error
+	end
+	has(refused("m-2", { text = " \n " }), "the message is blank", "blank")
+	has(refused("m-3", { pane = 25, cwd = KITE .. "/src" }), "is working", "busy")
+	has(refused("m-4", { pane = 99 }), "is gone", "gone")
+	has(refused("m-5", { pane = 23 }), "no longer one of this project's", "a worker, never")
+	has(refused("m-6", { pane = 22, cwd = TWIN }), "no longer one of this project's", "the other kite's, for kite")
+	has(refused("m-7", { cwd = "/r/kite/old" }), "moved to another folder", "not the folder it showed")
+	w.paneInfo[21] = nil
+	has(refused("m-8", {}), "in another Tern window", "another window's")
+	w.paneInfo[21] = { pane = 21, cwd = KITE }
+	w.askFails = "omp needs updating"
+	has(refused("m-9", {}), "omp needs updating", "a failed ask says why")
+	eq(#w.asks, 1, "still the one ask")
+	same(told(w)[1], { id = "m-1", ok = true }, "the first: sent")
+end)

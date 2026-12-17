@@ -63,7 +63,7 @@ function Watcher.shellBeat()
 	end
 end
 local function writeTower(data: any)
-	local tower = { waiting = data.waiting, status = data.status, carly = data.carly, find = data.find, places = data.places }
+	local tower = { waiting = data.waiting, status = data.status, carly = data.carly, find = data.find, places = data.places, dojo = data.dojo }
 	local text = tern.json.encode(tower)
 	local ok, held = pcall(tern.kv.get, "tower")
 	if not ok or tern.json.encode(held) ~= text then
@@ -190,12 +190,16 @@ local fresh = 0 -- usable answers drawn: an outage drawing that finishes after o
 local heard = 0 -- tern.now() of the watcher's last answer (or its start): the backstop kills one silent too long
 local startWatcher: () -> ()
 
--- The watcher's inputs, as `tower` flags. The project list is what finds loops: no pane's working directory is passed.
-local sentAgents = "" -- the agents and asked these inputs handed it last (see agentsMoved)
+-- The watcher's inputs, as `tower` flags. The project list is what finds loops: the agents' folders (kv `interactive`)
+-- only say which agents a project's Dojo may use.
+local sentAgents = "" -- the agents, asked and interactive these inputs handed it last (see agentsMoved)
+local function agentInputs(): (string, string, string)
+	return tern.json.encode(livePanes("agents")), tern.json.encode(livePanes("asked")), tern.json.encode(livePanes("interactive"))
+end
 local function towerArgs(): { string }
-	local agents, asked = tern.json.encode(livePanes("agents")), tern.json.encode(livePanes("asked"))
-	sentAgents = agents .. "\n" .. asked
-	local args = { "--agents", agents, "--asked", asked }
+	local agents, asked, interactive = agentInputs()
+	sentAgents = agents .. "\n" .. asked .. "\n" .. interactive
+	local args = { "--agents", agents, "--asked", asked, "--interactive", interactive }
 	local names = Names.arg()
 	if names then
 		table.insert(args, "--names")
@@ -216,10 +220,11 @@ local function towerArgs(): { string }
 	return args
 end
 
--- Whether kv agents or asked differ from what the watcher last got: the window's `agents` action asks for an answer only
--- then, so busy agents' events that change nothing it reads (and every block but the first told of one change) cost none.
+-- Whether kv agents, asked or interactive differ from what the watcher last got: the window's `agents` action asks for an
+-- answer only then, so busy agents' events that change nothing it reads (and every block but the first told of one change) cost none.
 local function agentsMoved(): boolean
-	return tern.json.encode(livePanes("agents")) .. "\n" .. tern.json.encode(livePanes("asked")) ~= sentAgents
+	local agents, asked, interactive = agentInputs()
+	return agents .. "\n" .. asked .. "\n" .. interactive ~= sentAgents
 end
 
 -- Fresh data now (a block opened, an event, an action, Start): the watcher gets the inputs as they are, and answers.

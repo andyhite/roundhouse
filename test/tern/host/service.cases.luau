@@ -810,7 +810,7 @@ end
 
 case("a feed alert toasts and the loop's slots land in kv past project entries that aren't maps and a toasted list that isn't one", function(w)
 	local _, watcher = malformed(w, "views_alarm_quiet")
-	same({ table.unpack(watcher.argv, 5) }, { "--agents", "{}", "--asked", "{}", "--project", KEYS_ALARM, "--project", KVS }, "the watcher's inputs: the entries that are maps with a path")
+	same({ table.unpack(watcher.argv, 5) }, { "--agents", "{}", "--asked", "{}", "--interactive", "{}", "--project", KEYS_ALARM, "--project", KVS }, "the watcher's inputs: the entries that are maps with a path")
 	eq(#w.toasts, 0, "toasts on the first answer")
 	w.say(watcher, FIXTURES.views_alarm_a1)
 	same(lastToast(w), { level = "error", text = "alarm: a1 looks stuck" }, "the alert's toast")

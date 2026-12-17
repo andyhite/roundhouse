@@ -17,8 +17,8 @@
 --   w.spawnFails make tern.kv.set and tern.process.spawn raise.
 --   w.os is what tern.runtime.os reports (default "macos"); bun is found in every folder `w.paths` lists (tern.fs.exists of
 --   <folder>/bun, or <folder>\bun.exe) unless w.noBun.
---   Window cx also has the agents' transcript (w.transcripts by pane, w.transcriptCalls), the session's focused / tab_of / sessions
---   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx.layout:move_to_new_tab (w.moved), cx:new_block (w.newBlocks), cx:prompt
+--   Window cx also has the agents' transcript (w.transcripts by pane, w.transcriptCalls) and ask (w.asks, w.askFails), the session's focused / tab_of / sessions
+--   (w.focused, w.tabOf, w.sessionList), cx.sessions:switch, cx.layout:focus, cx.layout:move_to_new_tab (w.moved), cx.layout:tab (w.tabsMade, w.tabFails), cx:new_block (w.newBlocks), cx:prompt
 --   (w.prompts, like w.picks), cx:copy (w.copies, w.copyFails as a block's) and session:surface of an open block
 --   (w.blocks[pane]); b.key takes modifiers as a third argument.
 -- Every table the plugin reaches (tern and its members, a cx) is strict: a member the fake lacks raises naming it,
@@ -940,6 +940,10 @@ function M.world(sources: any)
 		agents = {}, -- what the window's cx.agents:list reports
 		transcripts = {} :: { [number]: any }, -- what cx.agents:transcript reports by pane (none: no messages)
 		transcriptCalls = {} :: { number }, -- the pane of every cx.agents:transcript
+		asks = {} :: { any }, -- every cx.agents:ask, { pane, text } (a prompt submitted to that agent)
+		askFails = nil :: string?, -- the error cx.agents:ask raises while set
+		tabsMade = {} :: { any }, -- every cx.layout:tab's spec
+		tabFails = nil :: string?, -- the reason cx.layout:tab fails with while set
 		events = {}, -- every cx.session:event the window sent
 		picks = {}, -- every cx:pick the window asked, { opts, cb }
 		spawnFails = nil, -- fn(argv) -> why: a tern.process.spawn that raises (a program that can't start)
@@ -1568,6 +1572,13 @@ function M.world(sources: any)
 				table.insert(w.transcriptCalls, pane)
 				return w.transcripts[pane] or {}
 			end,
+			-- recorded in w.asks ({ pane, text }); raises w.askFails while it's set (an omp that can't take a prompt)
+			ask = function(_self: any, pane: number, text: string)
+				if w.askFails then
+					error(w.askFails, 2)
+				end
+				table.insert(w.asks, { pane = pane, text = text })
+			end,
 		}, "cx.agents"),
 		session = strict({
 			panes = function(_self: any)
@@ -1661,6 +1672,14 @@ function M.world(sources: any)
 				local tab = 900 + #w.moved
 				w.tabOf[pane], w.focused = tab, pane
 				return tab, nil
+			end,
+			-- a workspace tab built and named (w.tabsMade records each spec); w.tabFails makes it fail with that reason
+			tab = function(_self: any, spec: any, _reveal: any?): (number?, string?)
+				if w.tabFails then
+					return nil, w.tabFails
+				end
+				table.insert(w.tabsMade, spec)
+				return 800 + #w.tabsMade, nil
 			end,
 		}, "cx.layout"),
 		browser = strict({
