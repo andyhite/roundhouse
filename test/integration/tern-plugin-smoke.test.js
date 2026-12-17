@@ -1085,23 +1085,31 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	ctl("resize", ...SIZES.narrow);
 	settle();
 	await closeSheet();
-	// Type again (Escape clears the field first) every 2 s until the list says no match, whatever the field shows: under
-	// load a press and its keys can land while the pane remounts after a Reload or before the field has focus, and type
-	// nowhere; or the field keeps the typed text while the entry, paused on the input event that overran, never saw it
-	// (main at 58e9039), and then nothing redoes it. Text typed twice still matches nothing.
-	let typed = 0;
+	// Type again every 2 s until the list says no match, whatever the field shows: under load a press and its keys can land
+	// while the pane remounts after a Reload or before the field has focus, and type nowhere; or the field keeps the typed
+	// text while the entry, paused on the input event that overran, never saw it (main at 58e9039), and then nothing redoes
+	// it. Escape doesn't always clear the field, so a retype can follow the text already there: the query typed whole, once
+	// or more, still matches nothing. The wait returns only on one tree read that shows the message for whole queries and
+	// its one Clear search button: the message shows as soon as a partial query matches nothing, while keys still arrive,
+	// and a second read can land on another frame (wv9e at 8724c79).
+	const query = "nothing like this", sel = `${PSEL} .rhp-empty`, noMatch = new RegExp(`No issues match “(${query})+”`);
+	let typed = 0, clears = -1;
 	await until("no match", () => {
-		if (under(".rhp-empty").some((n) => n.text.includes("No issues match"))) return true;
-		const field = under(".rhp-search")[0];
-		if (field && Date.now() - typed > 2000) {
-			press(field, "the search field");
+		const nodes = ctl("tree", `${sel}, ${sel} .rhd-button`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+		clears = nodes.filter((n) => n.class.split(" ").includes("rhd-button")).length;
+		if (nodes.some((n) => n.class.split(" ").includes("rhp-empty") && noMatch.test(n.text)) && clears === 1) return true;
+		// the field, or its label when the field has no visible box (seen once in a full run, so nothing was typed): a press
+		// on the label focuses the field
+		const find = under(".rhp-search")[0] ?? under(".rhp-find")[0];
+		if (find && Date.now() - typed > 2000) {
+			press(find, "the search field");
 			ctl("key", "Escape");
-			ctl("type", '"nothing like this"');
+			ctl("type", `"${query}"`);
 			typed = Date.now();
 		}
 		return false;
-	}, 10_000, { why: () => `; the search field: ${JSON.stringify(under(".rhp-search")[0] ?? null)}${pwhy()}` });
-	expect(under(".rhp-empty .rhd-button").length).toBe(1); // Clear search
+	}, 10_000, { why: () => `; Clear search buttons: ${clears}; the search field: ${JSON.stringify(ctl("tree", `${PSEL} .rhp-tools, ${PSEL} .rhp-tools *`).nodes)}${pwhy()}` });
+	expect(clears).toBe(1); // Clear search, in the same read as the whole query's message
 	shot("browser-no-match");
 	await clickUntil(() => press(under(".rhp-empty .rhd-button")[0], "Clear search"), "the search cleared", () => under(".rhp-row").length > 5, 10_000, { why: pwhy });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {} }));
