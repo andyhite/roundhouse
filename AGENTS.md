@@ -1,12 +1,15 @@
 # roundhouse
 
-Bun scripts. No build step, no dependencies to install.
+Bun scripts in strict TypeScript (`src/`, `omp/extensions/`), which Bun runs directly: no build step. The only dependencies are
+development ones, TypeScript and Bun's types, pinned in `package.json`/`bun.lock` and installed by the typecheck (`bun test/typecheck.js`:
+`tsc --noEmit` on `tsconfig.json`, part of the check and the precheck). Shipped code adds no `.js`, no explicit `any` and no `@ts-` suppression;
+outside data (JSON files, command output) is `unknown` until narrowed. Tests stay JavaScript.
 
-- `bin/roundhouse`: entry; follows its symlink and runs `src/cli/main.js`, which dispatches to each command's domain folder under `src/` (`cli`, `loop`, `issues`, `publish`, `projects`, `config`, `integrations`, `status`, `tower`, `runtime`; `docs/development.md` says what each holds). `src/runtime/tool-root.js` is the one place that knows where the checkout is.
-- `src/loop/loop.js`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. It composes its parts, modules of their own, each a `make…(deps)` the loop calls once with the state and effects that part uses: `src/loop/tabs.js`, `src/loop/runs.js` (claim, launch, finalization, recovery), `src/loop/admission.js`, `src/loop/intake.js`, `src/loop/landings.js` (after a landing), `src/loop/main-check.js` (the main check and its repair issue), `src/publish/pulls.js` (publish "pr"), `src/loop/waiting.js` (waiting on you) and `src/loop/worktrees.js`. The rules the tests cover directly live with the domain that owns them (`src/issues/status.js`, `src/config/load.js`, `src/publish/checks.js`, …); shared mechanisms (files, processes, platform, time, retry, the owner lock and `src/runtime/file-lock.js`) in `src/runtime/`. `src/runtime/command.js`: `runCommand`, the one way `src/` runs an outside command (deadline, owned process group, abort signal).
-- `src/publish/verify.js`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status/status.js`, `src/tower/tower.js`, `src/issues/reply.js` and `src/loop/dry-run.js` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
-- `src/publish/merge.js`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/loop/next.js`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
-- `src/projects/init.js`, `src/projects/doctor.js`, `src/publish/approve.js`, `src/projects/project.js` and `src/projects/supervise.js`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
+- `bin/roundhouse`: entry; follows its symlink and runs `src/cli/main.ts`, which dispatches to each command's domain folder under `src/` (`cli`, `loop`, `issues`, `publish`, `projects`, `config`, `integrations`, `status`, `tower`, `runtime`; `docs/development.md` says what each holds). `src/runtime/tool-root.ts` is the one place that knows where the checkout is.
+- `src/loop/loop.ts`: the loop, as the Tern plugin runs it (`roundhouse run --session <name>`, no pane): `startLoop(deps)` runs it in-process with every effect (commands, spawns, clock, exit) passed in; run as a script (bin/roundhouse's child) it passes the real ones and wires the process's signals. It composes its parts, modules of their own, each a `make…(deps)` the loop calls once with the state and effects that part uses: `src/loop/tabs.ts`, `src/loop/runs.ts` (claim, launch, finalization, recovery), `src/loop/admission.ts`, `src/loop/intake.ts`, `src/loop/landings.ts` (after a landing), `src/loop/main-check.ts` (the main check and its repair issue), `src/publish/pulls.ts` (publish "pr"), `src/loop/waiting.ts` (waiting on you) and `src/loop/worktrees.ts`. The rules the tests cover directly live with the domain that owns them (`src/issues/status.ts`, `src/config/load.ts`, `src/publish/checks.ts`, …); shared mechanisms (files, processes, platform, time, retry, the owner lock and `src/runtime/file-lock.ts`) in `src/runtime/`. `src/runtime/command.ts`: `runCommand`, the one way `src/` runs an outside command (deadline, owned process group, abort signal).
+- `src/publish/verify.ts`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status/status.ts`, `src/tower/tower.ts`, `src/issues/reply.ts` and `src/loop/dry-run.ts` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
+- `src/publish/merge.ts`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/loop/next.ts`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
+- `src/projects/init.ts`, `src/projects/doctor.ts`, `src/publish/approve.ts`, `src/projects/project.ts` and `src/projects/supervise.ts`: `roundhouse init` (binds kata, writes `.roundhouse.json`), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
 - `omp/prompts/roundhouse-next.md`: the session prompt. `omp/extensions/`: omp extensions (kata contract, one-shot, the generator's `verify` tool); `omp/prompts/`: every slash command. The root `.omp/` is this repo's guarded development setup, not shipped code.
 - `tern/` and `plugin.toml`: the Tern plugin, one package (id `roundhouse`) whose root is the whole repo so an installed copy carries its tool
   (`roundhouse.loops` block, Roundhouse palette command, status-line segment, toasts for the loops' notices). The host half is
@@ -15,14 +18,14 @@ Bun scripts. No build step, no dependencies to install.
   `tern/ui/dashboard/dashboard.css`); `tern/host/dashboard.luau` serves its model and events. The sidebar, the status bar indicator
   and the overview are UI entries of the same package (`tern/ui/sidebar/`, `tern/ui/indicator/`; shared rows in `tern/ui/shared/`)
   that the window half mounts, drawing the summary the host sets in kv `summary`. Keep its Luau thin; logic with branches belongs in
-  `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower/tower.js`,
-  `towerView` in `src/tower/tower-view.js`) returns. The sidebar's Luau cases are `test/tern/ui/sidebar/sidebar.cases.luau`, which run in
+  `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower/tower.ts`,
+  `towerView` in `src/tower/tower-view.ts`) returns. The sidebar's Luau cases are `test/tern/ui/sidebar/sidebar.cases.luau`, which run in
   roundhouse's own world.
 
 ## Check
 
 `bun test/check.js` (the full check: the Tern smoke test, `test/integration/tern-plugin-smoke.test.js`, in a `bun test` of its own with
-the check's one Tern (one `tern daemon`, one `tern serve`), and the Luau plugin cases (`test/tern/run.js`, no Tern) as a group of
+the check's one Tern (one `tern daemon`, one `tern serve`), and the Luau plugin cases (`test/tern/run.js`, no Tern) and the typecheck (`test/typecheck.js`) as groups of
 their own, all at once beside one `--parallel` run of the other files, so its run time is the slowest group's;
 `ROUNDHOUSE_TEST_PARALLEL=1` runs every `bun test` file serially in one `bun test`, beside the Luau cases). Its closing `check:`
 lines give each group's own run time (the smoke test's, the Luau cases', the other files'), a failed group's with its failing
@@ -36,7 +39,7 @@ and the test waiting on it sits out its timeout. A generator's verify tool runs 
 own) and hands off on a pass; the full check (`bun test/check.js`, the smoke test included) runs at merge. A change to
 `tern/ui/**/*.css`, `plugin.toml` or the layout of the dashboard (`tern/ui/dashboard/*.luau`: its rails, rows, buttons, sheets and confirm
 strips) MUST still run the smoke test itself before handoff (`bun test/check.js test/integration/tern-plugin-smoke.test.js`, about a minute); any
-other change to the plugin (`tern/host/`, `tern/window/`, `tern/ui/`, `src/tower/tower.js`, `towerView`) runs the Luau cases that cover it
+other change to the plugin (`tern/host/`, `tern/window/`, `tern/ui/`, `src/tower/tower.ts`, `towerView`) runs the Luau cases that cover it
 (`bun test/tern/run.js [filter]`).
 
 ## Verifying behaviour
@@ -51,7 +54,7 @@ Exercise changes the way `test/integration/cli.test.js` does: a temp git repo, a
 `bin/roundhouse run --session <name> [--slots N]`, as the plugin's Start does (`fx.loop()` in the
 fixture). It prints nothing: read what it reports in the temp repo's `.git/roundhouse/feed.jsonl` and
 `roundhouse status --json`, and stop it with `roundhouse --stop` (drain) or `--stop --now` (detach). Keep
-the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/loop/next.js`) runs in-process in
+the transcript or output of that run in `.evidence/<id>/`. `roundhouse next` (`src/loop/next.ts`) runs in-process in
 `test/src/loop/next.test.js`, on an in-memory fake kata.
 
 What the loop decides (admission, budget, limits, waiting and replies, main checks, config, models, notify,
