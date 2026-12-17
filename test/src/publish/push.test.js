@@ -1,8 +1,9 @@
 // roundhouse push (src/publish/push.ts), in-process on test/support/merge-harness.js's fake git, remotes and clock.
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { concurrent as test } from "../../support/loop-fixture.js";
+import { identify } from "../../support/identity.js";
 import { mergeWorld } from "../../support/merge-harness.js";
 
 const mergeOf = (w) => ["feat", "--verified", w.sha];
@@ -121,4 +122,18 @@ test("it takes no arguments", async () => {
 	const w = mergeWorld();
 	const r = await w.pushRetry(["now"]);
 	expect([r.code, r.stderr]).toEqual([2, "usage: roundhouse push\n"]);
+});
+
+test("in a copy carrying another checkout's identity it refuses with the reason and the next step, and pushes nothing", async () => {
+	const { w, origin } = await unpushed();
+	origin.reject = null;
+	identify(join(dirname(w.root), "original"), w.env, basename(w.state)); // the state's record now names that checkout
+	const pushes = w.pushes.length;
+	const r = await w.pushRetry();
+	expect(r.code).toBe(1);
+	expect(r.stderr).toContain("it is a copy");
+	expect(r.stderr).toContain(`roundhouse init --new in ${w.root}`);
+	expect(r.stderr.trimEnd()).toEndWith("Nothing pushed.");
+	expect(w.pushes.length).toBe(pushes);
+	expect(w.pub(w.sha).push).toBe("failed");
 });

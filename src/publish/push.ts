@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import type { RunCommand } from "../runtime/command.ts";
 import { runCommand } from "../runtime/command.ts";
 import { isRecord } from "../runtime/files.ts";
+import { messageOf } from "../issues/failure.ts";
 import { requireState } from "../runtime/project-state.ts";
 import { PUSH_RETRY } from "./published.ts";
 import { clean, pushCommand, runPush, type PushOutcome, type PushProc, type PushStart } from "./merge.ts";
@@ -52,7 +53,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (common.code) return end(common.code, common.err || "Run roundhouse inside a git repository.");
 	const root = dirname(common.out);
 	let pubs: string;
-	try { pubs = join((await requireState(run, cwd, { env })).dir, "published"); } catch (e) { return end(1, `Stopping:  Nothing pushed.`); }
+	try { pubs = join((await requireState(run, cwd, { env })).dir, "published"); } catch (e) { return end(1, `Stopping: ${messageOf(e)} Nothing pushed.`); }
 
 	// The failed or pending records, as written.
 	const owed: Owed[] = [];

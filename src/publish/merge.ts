@@ -339,7 +339,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	const common = found.out, root = dirname(common);
 	// Records live in the project's state dir (shared by every worktree); the publish lock alone stays in the git dir.
 	let stateDir: string;
-	try { stateDir = (await requireState(run, start, { env })).dir; } catch (e) { stderr(`Stopping:  Main untouched.`); quit(1); }
+	try { stateDir = (await requireState(run, start, { env })).dir; } catch (e) { stderr(`Stopping: ${messageOf(e)} Main untouched.`); quit(1); }
 	let listed: string | null = null; // kata list --json's output, once read
 	let bound: { issue: string; scope: string } | null = null; // the Run this publication belongs to: a managed session's run record names it
 	if (env.ROUNDHOUSE_MANAGED === "1") {

@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { runCommand } from "../../../src/runtime/command.ts";
 import { LOCK_TOOLS } from "../../../src/runtime/platform.ts";
 import { startMerge } from "../../../src/publish/merge.ts";
@@ -47,6 +47,19 @@ decision("usage: missing --verified, a sha that isn't full lowercase hex and mai
 		const m = await w.publish([flag]);
 		expect([m.code, m.stdout, m.stderr]).toEqual([0, `${usage}\n`, ""]);
 	}
+	expect(w.refs.get("main")).not.toBe(w.sha);
+	expect(w.checks).toEqual([]);
+});
+
+decision("in a copy carrying another checkout's identity it refuses with the reason and the next step; main untouched", async () => {
+	const w = mergeWorld();
+	const original = join(dirname(w.root), "original");
+	identify(original, w.env, basename(w.state)); // the state's record now names original, which still carries the id
+	const m = await w.publish(mergeOf(w));
+	expect(m.code).toBe(1);
+	expect(m.stderr).toContain("it is a copy");
+	expect(m.stderr).toContain(`roundhouse init --new in ${w.root}`);
+	expect(m.stderr.trimEnd()).toEndWith("Main untouched.");
 	expect(w.refs.get("main")).not.toBe(w.sha);
 	expect(w.checks).toEqual([]);
 });
