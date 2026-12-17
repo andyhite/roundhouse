@@ -306,9 +306,10 @@ test("the queue: picks in the loop's order with their next role, work in flight 
 		k("bld", { "work.status": "building" }, { owner: "generator" }), k("chk", { "work.status": "reviewing" }, { owner: "evaluator" }),
 		k("blk", { "work.status": "ready" }, { blocked_by: [{ short_id: "imp", status: "open" }, { short_id: "rev", status: "open" }] }),
 		k("later", { "work.status": "ready" }), k("new", {}), k("you", { "work.status": "ready", "work.attention": "needs-human" }),
+		k("epic", {}, { kids: [2, 3] }), // a parent waiting for intake: its children are the work, so not held back itself
 	];
 	const queue = { ready: [["imp", "generator"], ["rev", "generator"], ["fix", "generator"], ["old", "generator"], ["eva", "evaluator"], ["clash", "generator"]].map(([id, role]) => ({ id, role })),
-		notReady: [{ id: "blk", why: "blocked by imp, rev" }, { id: "later", why: "scheduled for 2027-01-04" }, { id: "new", why: "waits for intake" }, { id: "you", why: "waiting on you" }] };
+		notReady: [{ id: "blk", why: "blocked by imp, rev" }, { id: "later", why: "scheduled for 2027-01-04" }, { id: "new", why: "waits for intake" }, { id: "epic", why: "waits for intake" }, { id: "you", why: "waiting on you" }] };
 	const status = { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [],
 		active: [{ runId: "r1", id: "chk", role: "evaluator", title: "T chk", state: "running", start: now - 9 * M }, { runId: "r2", id: "bld", role: "generator", title: "T bld", state: "running", start: now - 4 * M }],
 		waits: [{ id: "clash", title: "T clash", with: "bld", withTitle: "T bld", why: "both change src/a.js" }] };

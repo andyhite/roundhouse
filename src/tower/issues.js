@@ -126,7 +126,8 @@ const age = (now, t) => {
 // - held: the picks a clash holds back, then the open issues no role would pick, in --queue's order, each { at, kind,
 //   why (one sentence), with (the related issues' ids: the session it waits for, the open blockers) }; kind collision (a
 //   temporary wait: it may change the same files as a running session), blocker (open blocked-by issues in kata),
-//   schedule, someday, intake, you (it waits on your answer: Needs you) or source (a tracker ticket's mirror).
+//   schedule, someday, intake, you (it waits on your answer: Needs you) or source (a tracker ticket's mirror). A parent
+//   with open children isn't held back: its children are the work, and each says why it waits.
 const ROLE = { review: "Revise", verification: "Fix", conflict: "Rebase" };
 const and = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 function queueOf(list, now, waits, started) {
@@ -154,7 +155,7 @@ function queueOf(list, now, waits, started) {
 			const w = clash.get(i.id);
 			return { at: at.get(i.id), kind: "collision", why: `May change the same files as “${w.withTitle ?? title(w.with)}” (${w.why}). The loop checks again when that session finishes.`, with: [w.with] };
 		}),
-		...open.filter((i) => i.held && !clash.has(i.id)).sort((a, b) => a.held.at - b.held.at).map((i) => ({ at: at.get(i.id), ...heldOf(i) })),
+		...open.filter((i) => i.held && !clash.has(i.id) && !(i.children?.open > 0)).sort((a, b) => a.held.at - b.held.at).map((i) => ({ at: at.get(i.id), ...heldOf(i) })),
 	];
 	return { next, flight, held };
 }

@@ -1293,6 +1293,9 @@
 	width: 420px;
 	gap: 12px;
 }
+.rhq-dialog .rhp-dialog-title {
+	line-height: 1.3;
+}
 .rhq-dialog .rhq-text,
 .rhq-dialog .rhq-quiet {
 	margin: 0;

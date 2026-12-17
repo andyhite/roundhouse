@@ -8,7 +8,7 @@
 // terminal, each its own through a reload. What a page shows and what a control runs are the Luau cases'
 // (test/tern/**/*.cases.luau). Its tests run in order and share one window (tests 2 to 4 share the block and its project).
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { board, clickUntil, ctl, data, ends, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 
@@ -576,8 +576,11 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 		if (under(".rhp-back").length) await clickUntil(() => press(under(".rhp-back")[0]), "Back to the list", () => under(".rhp-row").length >= 4, 10_000, { why: pwhy });
 		whole(`${width} list`);
 		shot(`project-${width}-list`);
+		// the press opens the sheet; its detail is read after it: a second press while it reads would land in the sheet. The
+		// description is looked for in its own node: a node's text in the tree is cut, and the sheet leads with the queue's note
 		await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Reopen each window"))), `k1's sheet at the ${width} width`,
-			() => under(".rhp-sheet").some((n) => n.text.includes("Reopen each project window exactly once.")), 30_000, { why: pwhy });
+			() => under(".rhp-sheet").length > 0, 30_000, { why: pwhy });
+		await until(`k1's detail at the ${width} width`, () => under(".rhp-sheet .rhq-text").some((n) => n.text.includes("Reopen each project window exactly once.")), 30_000, { why: pwhy });
 		settle();
 		whole(`${width} sheet`);
 		// narrow, the sheet takes the list's place under Back; wide, it sits beside the list
@@ -845,5 +848,161 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	await until("no issues", () => under(".rhp-empty").some((n) => n.text.includes("No issues yet")), 60_000, { why: pwhy });
 	expect(under(".rhp-empty .rhd-button").length).toBe(0);
 	shot("browser-empty");
+	expect(seen).toEqual([]);
+}, 300_000);
+
+// The Project block's Queue and Needs you and the inspector's decisions (tern/ui/project/queue.luau, requests.luau,
+// decide.luau; test/tern/ui/project/decisions.cases.luau runs what they decide on the fake SDK) in a real Tern, on a project
+// like the design's: a running loop with two sessions, a pick a clash holds back, kata blockers, and three requests that
+// wait on you (a retry limit, restricted edits to two guarded files, a timed-out question). In a Project pane beside a
+// terminal, wide and narrow, light then dark, it draws a shot each (`decide-<theme>-<width>-<state>.png`) of: the Queue, a
+// held-back issue inspected, Needs you with the blocked run inspected, the proposal, Approve's and Reject's dialogs, the
+// question's dialog and Reply and unblock's, with no button outside the pane at its sides and every dialog inside it;
+// then, the requests decided in the tracker, Nothing needs you.
+test("the Project's Queue and Needs you draw their lists, a held-back issue and each decision's dialog, wide and narrow, light and dark, no button outside the pane", async () => {
+	install();
+	const a = await project("ballast");
+	owner(a, 3);
+	for (const [n, id, role, min] of [[1, "y7hp", "evaluator", 4], [2, "qjvn", "generator", 9]]) running(a, { runId: `r${n}`, id, role, title: id, tab: `99${n}`, start: Date.now() - min * 60_000 });
+	board(a, { waits: [{ id: "r9", title: "Retain split ratios across display changes", with: "y7hp", withTitle: "Preserve split positions", why: "both change src/layout.js" }] });
+	const now = Date.now(), ago = (m) => new Date(now - m * 60_000).toISOString();
+	const ref = (id) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, status: "open" });
+	const issue = (id, title, work, extra = {}) => ({ short_id: id, project: "ballast", qualified_id: `ballast#${id}`, title, status: "open", labels: [], priority: 2, created_at: ago(600), updated_at: ago(60),
+		child_counts: { open: 0, total: 0 }, metadata: { "intake.done": "done", ...(work ? { "work.status": work } : {}) }, comments: [], body: `About ${title}.`, ...extra });
+	const kid = (p, id, title, work, extra = {}) => issue(id, title, work, { parent: ref(p), ...extra });
+	const held = (reason, more = {}) => ({ metadata: { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": reason, ...more } });
+	const question = { decision: "Which shortcut should open project search?", options: [{ answer: "Use ⇧⌘F", consequence: "Keeps the system search shortcut free." },
+		{ answer: "Use ⌘K", consequence: "Moves the command menu to a different shortcut." }], recommended: "Use ⇧⌘F", why: "Fewer clashes with the system.", by: "generator", at: ago(7) };
+	const list = [
+		issue("w142", "WEB-142 · Account recovery", null, { priority: 1, child_counts: { open: 2, total: 2 }, metadata: {} }),
+		kid("w142", "a7ks", "Create single-use recovery tokens", "ready"),
+		kid("w142", "b2", "Build the recovery form", "ready", { blocked: true, blocked_by: [ref("a7ks")] }),
+		kid("w142", "c3", "Connect the form to the recovery API", "ready", { blocked: true, blocked_by: [ref("a7ks"), ref("b2")] }),
+		issue("win", "Window restoration", null, { priority: 1, child_counts: { open: 4, total: 4 }, metadata: {} }),
+		kid("win", "n601", "Restore windows after a crash without reopening the last active window twice", null, { priority: 0, ...held("retry_limit", { "work.attention_msg": "Three reviews flagged the same duplicate window." }),
+			body: "Reopen each project window exactly once. Restore its document, the selected tab and the position of each split.",
+			comments: [{ uid: "01C1", handle: "c:aaaa01", author: "evaluator", created_at: ago(50), body: "The last active window appears twice on a cold launch." },
+				{ uid: "01C2", handle: "c:aaaa02", author: "roundhouse", created_at: ago(42), body: "roundhouse: 3 reviews sent it back, so it isn't launched again." }] }),
+		kid("win", "y7hp", "Preserve split positions", "reviewing", { owner: "evaluator" }),
+		kid("win", "qjvn", "Restore the selected tab", null, { owner: "generator", metadata: { "intake.done": "done", "work.status": "building", "work.status_before": "rejected", "work.status_reason": "verification" } }),
+		kid("win", "r9", "Retain split ratios across display changes", "ready", { priority: 3 }),
+		issue("rel", "Release preparation", null, { priority: 0, child_counts: { open: 3, total: 3 }, metadata: {} }),
+		kid("rel", "vs", "Verify release signatures", "ready", { priority: 0 }),
+		kid("rel", "rn", "Update release notes", null, { metadata: { "intake.done": "done", "work.status": "rejected", "work.status_reason": "review" } }),
+		kid("rel", "wacz", "Document the release checks for signed builds", null, held("approval")),
+		issue("v91s", "Choose a shortcut for search", null, { ...held("question", { "work.question": question }),
+			comments: [{ uid: "01C3", handle: "c:aaaa03", author: "generator", created_at: ago(7), body: "Decision: Which shortcut should open project search?" }] }),
+		issue("k9", "Refresh the troubleshooting guide", null, { metadata: {} }),
+	];
+	const kata = (issues) => writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
+	kata(list);
+	a.put("proposals/wacz.json", { id: "wacz", files: ["AGENTS.md", ".roundhouse.json"], branch: "roundhouse/wacz", by: "generator", at: ago(18), commit: "0123456789abcdef",
+		patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-Check the archive.\n+Verify the signature before uploading the archive.\n"
+			+ "diff --git a/.roundhouse.json b/.roundhouse.json\n--- a/.roundhouse.json\n+++ b/.roundhouse.json\n@@ -1 +1 @@\n-\"check\": \"bun test\"\n+\"check\": \"bun test && bun run verify-signature\"\n" });
+	setProjects(a.dir);
+	ctl("plugins", "fixtures");
+	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
+	const panes = () => ctl("tree", PSEL).nodes.filter((n) => n.rect[2] > 0);
+	const under = (sel) => ctl("tree", `${PSEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+	const pwhy = () => `; the Project pane: ${JSON.stringify(ctl("tree", PSEL).nodes).slice(0, 3000)}`;
+	onEnd(() => { for (let i = 0; i < 3 && panes().length; i++) { press(panes()[0]); try { ctl("close"); } catch {} } setProjects(); ctl("resize", ...WIDTHS.ordinary); });
+	const seen = [];
+	const whole = (what) => {
+		const p = panes()[0];
+		for (const n of under("button")) if (n.rect[0] < p.rect[0] - 0.5 || n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} outside its pane ${p.rect}`);
+		for (const d of under(".rhp-dialog")) if (!inside(d.rect, p.rect)) seen.push(`${what}: the dialog at ${d.rect} leaves its pane ${p.rect}`);
+	};
+	ctl("resize", ...WIDTHS.ordinary);
+	settle();
+	ctl("type", `"cd ${a.dir}"`);
+	ctl("key", "Enter");
+	await until("the terminal in the project", () => JSON.stringify(ctl("state")).includes(a.dir), 10_000);
+	await until("the project in kv tower's places", () => (data("kv.json")?.tower?.places ?? []).some((p) => p.dir === a.dir), 30_000);
+	ctl("plugins", "run", "plugin.roundhouse.project-beside");
+	await until("the Project pane with its three destinations", () => under(".rhp-tab").length === 3 && under(".rhp-tab").some((n) => /Needs you\s*3/.test(n.text)), 60_000, { why: pwhy });
+	const tabOf = (label) => under(".rhp-tab").find((n) => n.text.startsWith(label));
+	const back = async () => { if (under(".rhp-coll .rhp-back").length) await clickUntil(() => press(under(".rhp-coll .rhp-back")[0]), "back to the list", () => !under(".rhp-coll .rhp-back").length, 10_000, { why: pwhy }); };
+	const rowWith = (sel, t) => under(sel).find((n) => n.text.includes(t));
+	const dialog = async (button, what, check) => {
+		await clickUntil(() => press(under(".rhq-decide .rhd-button").find((n) => n.text.startsWith(button))), what, () => under(".rhq-dialog").length === 1 && check(), 10_000, { why: pwhy });
+		settle();
+	};
+	const cancel = async () => clickUntil(() => press(under(".rhq-dialog .rhd-button").find((n) => n.text === "Cancel")), "the dialog cancelled", () => under(".rhq-dialog").length === 0, 10_000, { why: pwhy });
+	const SIZES = { wide: ["2600", "900"], narrow: ["1200", "800"] }; // about 930 and 430 px of Project pane
+	for (const theme of ["light", "dark"]) {
+		ctl("prefs", "preview", theme === "light" ? "light" : String(ctl("state").theme_dark ?? "dark"));
+		ctl("wait", "400");
+		if (ctl("state").theme !== theme) seen.push(`the ${theme} theme didn't take: ${ctl("state").theme}`);
+		for (const [width, size] of Object.entries(SIZES)) {
+			const name = (s) => `decide-${theme}-${width}-${s}`;
+			ctl("resize", ...size);
+			settle();
+			// the Queue: Up next, In flight, Held back
+			// a destination keeps its inspector open from the wide pass: narrow, Back first
+			await clickUntil(() => press(tabOf("Queue")), `the Queue at the ${width} width`, () => under(".rhq-qrow").length >= 5 || under(".rhp-coll .rhp-back").length > 0, 30_000, { why: pwhy });
+			await back();
+			settle();
+			if (!rowWith(".rhq-qrow", "Verify release signatures")?.text.includes("Implement")) seen.push(`${name("queue")}: the first pick shows no role`);
+			whole(name("queue"));
+			shot(name("queue"));
+			// the held-back pick: why, and what it shares files with
+			await clickUntil(() => press(rowWith(".rhq-qrow", "Retain split ratios")), `the held-back issue at the ${width} width`,
+				() => under(".rhq-note").some((n) => n.text.includes("Held back")) && under(".rhq-section").some((n) => n.text.includes("Shares files with")), 30_000, { why: pwhy });
+			settle();
+			whole(name("held"));
+			shot(name("held"));
+			await back();
+			// Needs you: the retry limit inspected
+			await clickUntil(() => press(tabOf("Needs you")), `Needs you at the ${width} width`, () => under(".rhq-need").length === 3 || under(".rhp-coll .rhp-back").length > 0, 30_000, { why: pwhy });
+			await back();
+			await clickUntil(() => press(rowWith(".rhq-need", "Retry limit reached")), `the blocked run at the ${width} width`,
+				() => under(".rhq-decide").some((n) => n.text.includes("Reply and unblock")), 30_000, { why: pwhy });
+			settle();
+			whole(name("needs"));
+			shot(name("needs"));
+			await dialog("Reply and unblock", `Reply and unblock at the ${width} width`, () => under(".rhq-dialog textarea").length === 1);
+			whole(name("unblock"));
+			shot(name("unblock"));
+			await cancel();
+			await back();
+			// the proposal, then Approve's and Reject's dialogs
+			await clickUntil(() => press(rowWith(".rhq-need", "restricted files")), `the proposal at the ${width} width`, () => under(".rhq-file").length === 2, 30_000, { why: pwhy });
+			settle();
+			whole(name("proposal"));
+			shot(name("proposal"));
+			await dialog("Approve", `Approve at the ${width} width`, () => under(".rhq-dialog").some((n) => n.text.includes("Approve both edits?")));
+			whole(name("confirm"));
+			shot(name("confirm"));
+			await cancel();
+			await dialog("Reject", `Reject at the ${width} width`, () => under(".rhq-dialog textarea").length === 1);
+			whole(name("reject"));
+			shot(name("reject"));
+			await cancel();
+			await back();
+			// the timed-out question's dialog
+			await clickUntil(() => press(rowWith(".rhq-need", "Which shortcut")), `the question at the ${width} width`, () => under(".rhq-decide").some((n) => n.text.includes("Answer")), 30_000, { why: pwhy });
+			await dialog("Answer", `the question's dialog at the ${width} width`, () => under(".rhq-option").length === 3);
+			whole(name("question"));
+			shot(name("question"));
+			await cancel();
+			await back();
+			await clickUntil(() => press(tabOf("Issues")), "Issues again", () => under(".rhp-row").length > 3, 10_000, { why: pwhy });
+		}
+		ctl("prefs", "close");
+		ctl("wait", "400");
+	}
+	// every request decided in the tracker: Nothing needs you, apart from a filter's empty list (light, wide)
+	ctl("prefs", "preview", "light");
+	ctl("wait", "400");
+	ctl("resize", ...SIZES.wide);
+	settle();
+	onEnd(() => ctl("prefs", "close"));
+	kata(list.map((i) => (i.metadata?.["work.attention"] ? { ...i, metadata: { ...i.metadata, "work.status": "ready", "work.attention": "ok" } } : i)));
+	rmSync(a.state("proposals/wacz.json"));
+	await clickUntil(() => press(tabOf("Needs you")), "Needs you", () => under(".rhp-done").length === 1 || under(".rhq-need").length > 0, 10_000, { why: pwhy });
+	await until("Nothing needs you", () => under(".rhp-done").some((n) => n.text.includes("Nothing needs you")), 60_000, { why: pwhy });
+	settle();
+	whole("decide-needs-empty");
+	shot("decide-light-wide-needs-empty");
 	expect(seen).toEqual([]);
 }, 300_000);
