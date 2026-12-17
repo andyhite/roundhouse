@@ -1,0 +1,107 @@
+# Standalone parity matrix
+
+Planning only. Maps what the Tern block does today to the CLI and the two OpenTUI views of the standalone client. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
+
+**Rule:** every operational action has a CLI path. Clients use the same daemon. Native layout and focus are [Tern extras](#native-only-tern-extras).
+
+Commands omit the `roundhouse` prefix where clear. “None” in the proposed column means reuse today's operation, except where explicitly native-only. New spellings are proposals. Project names must resolve uniquely; paths and validated checkout IDs disambiguate. Preserve existing CLI flags and output contracts unless an explicit migration is documented.
+
+## 1. Dashboard
+
+| Tern action | CLI today | CLI proposed | TUI (`roundhouse dashboard`) |
+|---|---|---|---|
+| Read all projects (rows, slots, Ready, Main, Today, sessions, Needs you, Activity) | `roundhouse tower --watch` (internal, plugin-only); per project `status --json` | `roundhouse projects status --json [--watch]` documented over the daemon | Table with the same columns; sort by column; fold rows |
+| List / add / remove / reorder | Internal setup helpers; list lives in Tern KV | `projects list`, `projects add <dir>`, `projects remove <name>`, `projects move <name> --before <other>` | Add project, reorder and Remove dialogs; removal keeps history |
+| Display name, checkout path | None (plugin-owned) | `projects set <name> --display-name … \| --path …` | Project settings… dialog |
+| Regular slots (persisted) | Running loop: `roundhouse --slots N`. Persisted count: plugin only | `projects set <name> --slots N` (saves; applies to a running loop) | Project settings stepper |
+| Start loop (slots + launch preview) | `run --session <name> --slots N`; `--dry-run [--slots N] --json` | `start [--host headless\|tern] [--slots N]`; `projects set <name> --host …` saves a preference | Show effective host, slots and preview |
+| Stop (Drain / Stop now) | `roundhouse --stop [--now]` | None | Stop… dialog |
+| Restart | Block composes stop and start | `restart` preserves host, slots, pause and Run state | Restart… dialog |
+| Pause / Resume | `roundhouse --pause`, `--resume` | None | Project menu |
+| Retry after failed start | `run --session <name> --slots N` (reads `start-error.json`) | Failure state in `projects status --json` | Quick control **Retry** and the full error under the row |
+| Set up | `roundhouse init [--check] [--project] [--worktrees]` | None | Set up… dialog with files and Next steps |
+| Sync now | `roundhouse sync [--json]` | None | Project menu (only with a `source`) |
+| All loops: start / restart / stop active | Loop over projects | `start\|restart\|stop --all` with exact target preview and confirmation | All loops menu; show per-project results |
+| Update available | Block compares running and installed code | `version`, `update --check`, `update`, `projects status --json` | Distinguish install from restarting outdated loops |
+| Needs you / Activity | `roundhouse waiting`; feed `.git/roundhouse/feed.jsonl` | Aggregated across projects by the daemon | Right panel; Enter opens the request in `project` |
+| Stale / offline / Reconnect | None | Daemon connection state in the status stream | Banner, disabled controls, Reconnect |
+| Quick find (project, sessions, queued, held) | `roundhouse next --queue` per project | None; the TUI filters the aggregate | Find picker |
+| Status line, toasts, sidebar, indicator | See native-only | Live updates through `projects status --json --watch` | Footer and in-app notices; no second OS notifier |
+
+## 2. Project view (`roundhouse project [name]`)
+
+| Tern action | CLI today | CLI proposed | TUI |
+|---|---|---|---|
+| Issue browser: Tree, List, Board, Graph; search; View options | `roundhouse issue <id> --json`; `next --queue`; kata for lists | `roundhouse issues --json` (the Project pane's list model) | Four layouts; View options kept in client state |
+| Queue: Up next, In flight, Held back | `roundhouse next --queue`; `status --json` | None | Queue destination |
+| Capacity boost | `roundhouse --boost --batch\|--keep --expect … --plan …`; offer in `status --json` `boost` | None | Offer above the queue; confirm the exact plan |
+| Inspector: Issue, Comments, History | `issue <id> --json`; `history --json`; `status --json` | None | Inspector with three tabs |
+| Comment / reply | `issue <id> comment -m <text> [--reply c:<handle>]` | None | Comment field; drafts per issue |
+| Labels | `issue <id> label add\|rm`, `issue --labels` | None | Label chips |
+| Dependencies (Graph Link) | `issue <id> blocked-by add\|rm` | None | Link flow on the Graph |
+| Publication editor | `issue <id> publication --rev … [--integration] [--publish] [--auto-merge] [--branch]` | None | Edit beside the Publication summary |
+| Run issue / epic | `run --session <name> --issue <id>` or `--epic <id> [--workers N]`; models via flags | Same without `--session` | Run dialog: scope, workers, models, Publication |
+| Run controls | `roundhouse --run <id> --pause\|--resume\|--workers N\|--stop --confirm [--revision] [--owner]` | None | Manual Run dialog; Stop Run asks first |
+| Decisions: answer a question, unblock | `reply <id> [-m] [--hold] [--accept] [--budget]`; `waiting` | None | Answer… dialog; send only against the shown `hold` |
+| Decisions: proposals | `approve <id> --patch <sha256>`, `--reject -m`, `--show` | None | Approve… and Reject… name the patch digest |
+| Live agent question | `roundhouse answer <run id> --ask <ask id> -m` | None | **Answer waiting agent…** |
+| Guided unblock / plan | `unblock <id>… \| --all`; `plan <id>` open an OMP tab | Same commands without Tern: run interactive OMP in the caller's terminal | Suspend the TUI for the foreground conversation; restore it afterward |
+| Discuss / Dojo | None (Tern-only: sends through Tern's agents API) | None | Native-only |
+| Project settings page | `roundhouse config view <dir> --json`; `config set\|unset --project` | None | Settings page: categories, filter, drafts, Reset |
+| Tasks: add, edit, run now, remove | `config set tasks.<name>.*`; `roundhouse task run <name> [--force]` | None | Tasks section |
+| Per-session details (host, cost, history) | `history --json`; `status --json` | `agent show <attempt>` | Details dialog; reveal only on capable hosts |
+
+## 3. Settings
+
+| Tern action | CLI today | CLI proposed | TUI |
+|---|---|---|---|
+| Global settings (user config) | `roundhouse config [--user] [--json]`; `config view --json`; `config set\|unset --user <key> <value>` | None | Settings page reachable from the dashboard |
+| Project settings | `config set\|unset --project`; one commit on `main` | None | Same page, project scope, **Back** to origin |
+| Routing on/off | `config set --project route '{…}'`; `config set --project route null` | None | Four fields, **Turn on routing** and **Turn off routing** |
+| Values: `--text` fields, Reset, validation | `config set --text`; `unset`; the loop's own refusal | None | Draft with Save and Revert; refusal shown in place |
+| Loops read settings at start | Output says so when the loop runs | Per-project "restart to apply" marker in `projects status` | Note under the title with Restart |
+| Plugin-only toggles (sidebar, indicator) | Not CLI | None | Native-only |
+
+## 4. Sessions and loop-adjacent actions
+
+| Tern action | CLI today | CLI proposed | TUI |
+|---|---|---|---|
+| List sessions, state, cost | `status --json`; `history --json`; `costs --json` | None | Dashboard session list; Project History |
+| Live or historical session | Native OMP pane, session metadata | `agent list`, `agent transcript <attempt> [--follow]`, `agent open <attempt>` on supported hosts | Read transcript; reveal native session where available |
+| Steer, permit or deny | Native OMP interactions | `agent steer <attempt> -m <text>`; `agent permission <attempt> --request <id> --allow-once\|--deny` | Separate actions scoped to capability and exact request, never ordinary answers |
+| Next waiting agent | Tern focus API | Filter `agent list` by waiting state | Jump to waiting session, distinct from Kata decisions |
+| Check times, doctor, cleanup, evidence prune | `checks`, `doctor`, `cleanup`, `evidence prune` | None | Dashboard extras only if the backlog adds them |
+
+## Native-only Tern extras
+
+The standalone client doesn't replicate these (Tern UI affordances):
+
+- Dojo and Discuss: select a native conversation and send issue context. CLI users can retrieve the same issue context with `issue <id> --json`.
+- Show tab, Next waiting agent focus, Open Project Beside, split panes, tabs.
+- Sidebar, status-bar indicator, overview and window status integration.
+- Command lenses (the table drawn for `next --queue` and `waiting`).
+- Palette commands and Tern keybinds. The TUIs get their own keymap.
+- Block reload and session restore, Tern session naming for new agents.
+
+## Cross-client acceptance scenarios
+
+1. **Pause everywhere.** Pause from the CLI. Within one refresh, the dashboard and Tern show **Paused** and offer **Resume**.
+2. **Stale answer.** Replace a question while an Answer dialog is open. Refuse the old ask ID and retain the draft. Separately reject an outdated Kata hold on `reply --hold`.
+3. **Failed start.** A bad model leaves `start-error.json`. All three clients show **Failed** with the same message; Retry works in each; the plugin doesn't retry by itself.
+4. **One Run owner.** Start an epic Run from CLI, change workers in Tern and reject a TUI control carrying the old revision. Show one updated Run everywhere.
+5. **Boost drift.** Take a boost from `project` after the queue changed. `--boost` refuses with `No slots added: <why>` and the TUI shows the new plan to confirm.
+6. **Settings round trip.** `config set --project limits.rounds 3` in a shell shows in the TUI and in Tern without a reload. A TUI edit shows in `config --json`. Both leave one commit on `main`.
+7. **Registry.** `projects add` from the CLI lists the project in the dashboard. A rename in the TUI changes what Tern calls it and moves no checkout.
+8. **Daemon down.** Kill the daemon. Each client shows its stale state with controls disabled. Reconnect restores the same rows; no loop is stopped.
+9. **Proposal digest.** Approve in the TUI with a stale digest. The command refuses and keeps the proposal, as `approve --patch` does.
+
+## Notable gaps
+
+- **Project registry:** list, add, remove, display name and persisted slot count exist only in the plugin. They need CLI form (`projects …`).
+- **`tower`:** the aggregate read is undocumented and plugin-bound. It needs a documented, daemon-served schema before clients depend on it.
+- **Restart, Update available, All loops:** no CLI form; the block composes them.
+- **Live session view:** no way to read or attach to a session's output outside Tern.
+- **Start without Tern:** `run` takes `--session <name>`, a Tern session; the daemon needs a headless start.
+- **Agent-tab commands** (`unblock`, `plan`) need a foreground path independent of Tern.
+- **Issue list for the Project pane:** the Tree, Board and Graph models come from kata plus plugin code, not one CLI call.
+- **Daemon events:** Activity and toasts come from the plugin's watcher and Tern events; the daemon needs an event stream.

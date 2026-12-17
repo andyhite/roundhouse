@@ -1,0 +1,231 @@
+# Standalone Roundhouse — implementation backlog
+
+**Unfiled draft.** S01–S28 are planning IDs, not Kata references. No issues, assignments or priorities have been created. [Specification](README.md) · [Parity matrix](parity.md)
+
+**Proposed parent:** Operate Roundhouse from the CLI, OpenTUI and native Tern against one supervised runtime. The parent tracks delivery, not implementation. Completion requires the same checkout, agents and decisions to survive client changes, and a standalone install that works without Tern.
+
+## Before filing
+
+1. Wait for **roundhouse#d549** and the separate OMP extension restructuring. Record their landed revisions and reconcile command names, existing parked-worker work, protected files and any work already delivered. Neither prerequisite belongs in this backlog.
+2. Review the proposed CLI spellings, migration policy and release gates. S01 is a human change. S02–S05 are bounded investigations; evidence may change later drafts. Do not queue a speculative implementation when its experiment fails.
+3. When authorized separately, use the parent for grouping and only the table's predecessors for blocking. Replace planning IDs with real refs. Each child gets its section plus the common contract and relevant spec or parity section. No dependency on a sibling merely for sharing a parent.
+
+## Dependency table
+
+| ID | Outcome | Blocked by |
+| --- | --- | --- |
+| S01 | Record guarded architecture rules and baseline | — |
+| S02 | Decide OMP transport and hook ownership | S01 |
+| S03 | Prove parked Tern lifecycle | S01 |
+| S04 | Prove OpenTUI fidelity and terminal support | S01 |
+| S05 | Decide distribution and safe upgrade strategy | S01 |
+| S06 | Establish workspace and release identity | S01 |
+| S07 | Isolate workflow and host lifecycle boundaries | S06 |
+| S08 | Normalize OMP events and interaction identity | S02, S07 |
+| S09 | Preserve native Tern execution behind the host contract | S03, S08 |
+| S10 | Run durable headless OMP sessions | S08 |
+| S11 | Start one local daemon and connect clients | S06 |
+| S12 | Make projects and local preferences daemon-owned | S11 |
+| S13 | Supervise and reconcile project loops | S07, S12 |
+| S14 | Publish consistent shared views and live updates | S13, S08 |
+| S15 | Complete CLI project and loop controls | S13, S09, S10 |
+| S16 | Expose agent interactions without a UI | S14, S09, S10 |
+| S17 | Complete operational CLI parity and standalone setup | S15, S16 |
+| S18 | Switch the Tern plugin to the shared service | S17 |
+| S19 | Launch both OpenTUI views and restore navigation | S04, S14, S15 |
+| S20 | Build the operating Dashboard | S19 |
+| S21 | Build the Project issue browser and inspector | S19, S17 |
+| S22 | Deliver Queue, Runs and decision workflows | S21 |
+| S23 | Complete settings, agent interaction and cross-view links | S20, S22 |
+| S24 | Package the standalone release and stable launcher | S05, S17, S19 |
+| S25 | Install and manage the bundled Tern plugin | S24, S18 |
+| S26 | Coordinate upgrades and recovery across components | S25 |
+| S27 | Prove CLI-only and simultaneous client operation | S18, S23 |
+| S28 | Rehearse migration, release and rollback | S26, S27 |
+
+The investigations and workspace foundation can proceed together after S01. Use isolated copies for investigations so path moves cannot invalidate the results. Stage the new supervisor and clients in isolated environments until S18; never enable old and new supervision against one checkout. S24 proves packaging against the two entry points, not a public release. S28 is the release gate.
+
+## Common contract
+
+- Preserve existing behavior outside the named cutover. Update affected callers, fixtures, CLI help and docs in the same change. Keep strict TypeScript, runtime validation and the existing verification conventions. Do not introduce other harnesses, Herdr or an embedded terminal.
+- Use in-process fakes and virtual clocks for decisions. Use disposable checkouts, isolated HOME/XDG, test sockets and fake tools for process tests. Real OMP evidence uses only an authorized disposable project and approved model access. Real Tern checks use the isolated harness, never the user's installed plugins or live daemon.
+- For an investigation, deliver a reproducible case, versions, redacted evidence, pass/fail table and recommendation. Document missing prerequisites as blockers, not passes. Keep production code out of experiments. For a feature, include narrow regression evidence and failure cases below. Run the project's required checks at handoff.
+- Protected instructions, config or prompts follow the existing human proposal process. No live checkout migration or user installation during implementation. A release step here means a rehearsal, not permission to publish.
+
+## Decisions and foundations
+
+### S01 — Record the architecture rules and cutover baseline
+
+**Human-owned.** Incorporate the [proposed rules](README.md#proposed-agentsmd-rules) into guarded `AGENTS.md` without describing future paths as current. Capture the post-prerequisite command surface, version discovery, packaging assumptions, registry keys, supervision owner, extension guards and current release recovery procedure. Reconcile [parity](parity.md) with that baseline.
+
+**Accept:** identify existing work to reuse or drop, including parking and extension changes. Identify current CLI consumers of `project`, `run`, `tower`, `supervise` and managed-agent commands. Name each intentional compatibility break and its migration. Record who applies future guarded map changes.
+
+### S02 — Compare RPC-UI and ACP with the landed OMP extension
+
+Follow the [transport experiments](README.md#evidence-required-before-transport-selection) with the same installed OMP build, prompts and isolated issue. Compare both with native interactive OMP. Include noninteractive model selection, managed environment restoration, native tools and a refused handoff.
+
+**Accept:** provide a responsibility-by-mode table marking native, transport, in-process or missing. Choose a headless mode only with evidence for live requests, cancellation, completion and recovery. Demonstrate that observing a forbidden operation is not mistaken for blocking it. Missing guarantees block S08 until resolved.
+
+### S03 — Prove parked Tern execution from outside a window
+
+Reuse existing parking evidence where it still applies. Exercise a daemon-originated launch against the intended isolated Tern instance, reveal, steer, answer natively, read history, re-park, close the window, restart and observe exit. Distinguish a missing window, unavailable daemon and dead pane. Establish the actual supported version floor.
+
+**Accept:** correlate each transition to one attempt and OMP session. Test a launch timeout after creation and restart between creation and handle persistence. Identify which calls require window cooperation. If native parking fails, specify the upstream blocker; a headless substitute does not pass.
+
+### S04 — Evaluate OpenTUI with representative approved screens
+
+Render the [reference states](../redesign/references/README.md) most likely to fail in terminal cells: expanded Dashboard with two rails, Project inspector, dependency graph, narrow board and a decision form. Exercise 80×24 and 140×42, resize, keyboard-only navigation, Unicode widths, paste, focus restoration and terminal cleanup on error.
+
+**Accept:** provide real PTY captures, supported runtime/platform matrix and concrete narrow-layout rules. Show CLI-only use with native TUI bindings unavailable. Recommend the smallest viable OpenTUI binding; report any blocking fidelity gap before committing to it.
+
+### S05 — Choose one install and update mechanism
+
+Compare a versioned Bun distribution with a compiled launcher using actual lazy imports, OpenTUI native assets, OMP prompts and extensions, an installed Tern directory and a Windows launcher. Test resolution from a non-login shell. Specify release authenticity, version discovery, supported platforms and downgrade limitations.
+
+**Accept:** a staged install, interrupted switch, recovery and plugin reload are demonstrated in disposable roots. Record whether a running OMP can lazily load assets from its pinned release. Reject designs that require Tern for CLI versioning, overwrite linked plugins or lose the only known-good release.
+
+### S06 — Establish workspace boundaries without changing behavior
+
+Introduce Bun workspaces and one version independent of `plugin.toml`. Move CLI dispatch into `apps/cli`; centralize path, prompt, extension and digest discovery using the landed prerequisite layout. Keep the current plugin deliverable until S25. Move other domains with their owning tickets, not as a whole-tree rewrite.
+
+**Accept:** symlink and Windows launchers, `--version`, managed PATH, prompt discovery, tool-change detection and the installed-copy fixture still work. Extend strict typecheck and shipped-source rules to workspaces. Check forbidden imports without relying on filenames as behavior tests.
+
+## Session ownership
+
+### S07 — Extract host and harness contracts from the loop
+
+Separate `loop`, `runs`, `tabs`, `finalize` and recovery decisions from concrete Tern calls. Keep existing execution working through an adapter. Persist attempt, host, launch token, harness session and release independently of manual Run identity. Define how already-saved records are adopted or safely refused.
+
+**Accept:** a shared lifecycle suite covers timeout before/after creation, detached sessions, lost host, handle reuse, unknown launch, duplicate exit and interrupted finalization. No second claim, launch, cleanup or publication on ambiguity. Core imports neither Tern nor OMP.
+
+### S08 — Implement the OMP harness and normalized interaction contract
+
+Move the landed managed extension, prompts, invocation, model probing, usage and transcript readers under the harness. Implement the selected transport and native mapping. Keep policy in core. Select one source per responsibility and request, including after reconnect.
+
+**Accept:** replay recorded native and headless cases through one event contract. Restored history does not inflate cost. A question, permission, steer and Kata hold cannot satisfy each other. Preserve managed guard behavior and native tools. No dependency on the optional global Kata extension.
+
+### S09 — Complete the Tern host with native parked workers
+
+Implement the proven S03 path in `host-tern`, including explicit instance targeting, event stream recovery, native restore and reveal/re-park. Retain session environment and release identity on restore. Do not require the Dashboard to be open.
+
+**Accept:** pass S07's suite and isolated native evidence for launch, peek, transcript, steer, answer, re-park, disconnect, restore and exit. An unrelated pane in the same directory is not adopted. No window does not imply a dead worker.
+
+### S10 — Keep headless workers alive independently of clients and loops
+
+Implement the S02 transport with durable stdio ownership or proven reconnect support. Persist identity and exit evidence, bound diagnostic output, and isolate cancellation. Support the same generator/evaluator workflow without creating a terminal.
+
+**Accept:** pass S07's suite with `tern` absent. Kill the client, loop and transport owner independently and demonstrate continued work or explicit recovery, never prompt replay. Confirm background child cleanup, retained intentional services and no orphan on failed launch.
+
+## Service and CLI
+
+### S11 — Provide a singleton daemon, protocol and shared client
+
+Implement private local IPC, startup locking, version negotiation, bounded framing and validated requests. Add `daemon status`, `start`, `stop`, `restart`, `logs` and lazy startup. Keep read-only diagnosis available during failure.
+
+**Accept:** concurrent first clients elect one owner. Reject incompatible writers, malformed input and unauthorized endpoints. Recover stale sockets without displacing a live daemon. Diagnostics redact sensitive content. Verify platform-specific socket or pipe behavior.
+
+### S12 — Own the registry and import existing Tern preferences
+
+Use the d549 resolver for identities. Implement membership, ordering, display name, relocation, slots and local host preference. Build a previewable, retry-safe Tern KV export/import, including old linked installs before replacement. Carry explicit intent separately from membership.
+
+**Accept:** test linked worktrees, separate clones with identical names, moved and missing checkouts, copied UUIDs, repeated import and interrupted writes. Conflicts stay visible. Import starts nothing; removal cannot delete history or strand active work.
+
+### S13 — Centralize supervision and reconcile live owners
+
+Reuse the current supervision policy. Store desired state and revisions, serialize per-project actions and supervise isolated loop processes. Implement startup adoption, pause, drain, detach, restart and Runs-only semantics. Route callbacks without holding locks needed by workers.
+
+**Accept:** exercise every [state transition](README.md#state-and-supervision) with a fake clock plus real crash/lock cases. A crash after recording intent does not duplicate processes. Two clients racing to start produce one owner. A failing checkout cannot prevent another from progressing. No silent host switch.
+
+### S14 — Serve shared Dashboard and Project models
+
+Extract tower, issue, queue, settings and decision projections into shared views. Add snapshot plus scoped subscriptions, operation receipts, stale-state handling and on-demand details. Refresh external Kata changes without requiring another client mutation. Expose structured reads for CLI and Tern bridge.
+
+**Accept:** two subscribers see matching state and enabled actions. A gap, slow client, reconnect, missing checkout and daemon generation change each recover deterministically. Unrelated projects do not receive private transcripts. A stale view cannot authorize a mutation.
+
+### S15 — Expose registry and loop operations from the CLI
+
+Implement the [Dashboard operations](parity.md#1-dashboard), explicit project targeting, host precedence, foreground `run` behavior and per-project bulk outcomes. Honor existing flags and script contracts. Reserve singular `project` for TUI dispatch by migrating internal callers to unambiguous verbs in the same change.
+
+**Accept:** run with and without Tern, including ambiguous names, unavailable preferred host, repeated request, paused restart, conflicting host, stale bulk targets and a Runs-only loop. Preserve dry-run, signal, exit and noninteractive confirmation semantics. Resolve non-TUI commands without loading OpenTUI.
+
+### S16 — Make live sessions usable from the CLI
+
+Expose agent listing, details, transcript/follow, steering, answering, explicit permission response and native reveal when available. Keep `answer`, `reply` and proposal approval distinct. Ask for specific permission options only when the harness supports them.
+
+**Accept:** simultaneous native and CLI answers deliver at most once. Refuse old session generation, expired request, changed question, denied permission and unsupported action without sending text to a different destination. Reconnecting `--follow` does not duplicate output or prompts.
+
+### S17 — Close the remaining CLI and setup gaps
+
+Cover the Project, settings and session rows in [parity](parity.md). Route issue edits, Runs, capacity, decisions and configuration through shared operations. Preserve Kata as authority. Remove unconditional Tern probes from setup, doctor, launch and setup guidance. Provide foreground `plan` and `unblock` independently of Tern; preserve native Tern behavior.
+
+**Accept:** in a fresh checkout with no Tern, UI dependencies or global Kata extension, complete setup, a Kata-driven loop, Run controls, question, handoff, verification and isolated publication. Check help, JSON, errors, no-TTY handling and offline diagnosis. Keep project setup and worktree trust rules intact.
+
+### S18 — Cut Tern over to the daemon without losing native behavior
+
+Move the plugin client to a versioned CLI bridge. Import S12 data after quiescing old supervision. Remove plugin restart timers and registry writes at cutover. Preserve native Dashboard, Project, sidebar, indicator, lenses, Dojo, Discuss and agent affordances. Add Dashboard-to-Project navigation where missing.
+
+**Accept:** reload and reconnect without launching work or duplicating subscriptions. Start in Tern, control from CLI, then reveal the same native session. Verify multiple windows, offline mode, exact issue navigation and current Luau and isolated smoke cases. Document recovery before removing the old registry.
+
+## Terminal interfaces
+
+### S19 — Launch two lazy OpenTUI entry points
+
+Implement `roundhouse dashboard` and `roundhouse project [name]` using the command space freed by S15, with unique checkout resolution, focus history, resize behavior, key help, stale banners and terminal cleanup. Keep shell help and scripts noninteractive.
+
+**Accept:** drive both entry points in a PTY. Open Project directly and through Dashboard, return with prior selection intact, and handle missing/ambiguous targets and non-TTY output. Quitting stops no work. No permanent sidebar or Dojo emulator.
+
+### S20 — Deliver Dashboard operations and cross-project awareness
+
+Reproduce the existing table, sorting, folds, session rows, slots versus Run workers, Needs you and Activity rails, footer, find, project setup, launch preview and bulk controls. Use S04's compact layout and shared action availability.
+
+**Accept:** PTY evidence covers wide/narrow, empty, stale, failed, stopped, paused and mixed projects, partial costs, reorder, retry and changed bulk targets. Actions update another open client. No duplicate desktop notifier.
+
+### S21 — Deliver the Project browser and issue inspector
+
+Implement Tree, List, Board and Graph with grouping, search, view options, dependency editing and compact inspector navigation. Include issue details, comments, labels, history and publication editing through the same operations as Tern.
+
+**Accept:** use shared fixtures for nested issues, blocked dependencies, closed children, graph cycles refused, stale publication edits and a disappearing selection. Preserve per-issue drafts. Compare real narrow and wide captures to the approved reference states.
+
+### S22 — Operate Queue, Runs and Needs you in Project
+
+Show launch eligibility, holds, active work, capacity recommendations, issue/epic Run setup and controls, questions, proposals and decisions. Reuse confirmation and revision requirements rather than reimplementing them in widgets.
+
+**Accept:** prove a Run with scheduling off, a stale boost, a stale owner/revision, a changed hold, an outdated patch and an answered request. Preserve drafts on refusal and focus on return. Run workers do not consume regular slots.
+
+### S23 — Complete both views and deep links
+
+Add project/user settings, tasks, model routing, restart notices, agent details, transcript, steer and request dialogs. Wire exact destinations from Dashboard activity, decisions and sessions. Suspend and restore for foreground planning. Apply the shared fixture matrix to both presentations.
+
+**Accept:** every non-native parity row has a tested path. Resizing or reconnecting preserves local navigation without retargeting an action. An unavailable destination explains why. A direct Project invocation exits independently. Restore terminal state after a failed foreground interaction.
+
+## Distribution and release gates
+
+### S24 — Stage one versioned standalone installation
+
+Implement S05's selected layout, release manifest, asset verification, stable launcher and pinned runtime assets. Include both TUI entries and native libraries lazily. Separate installed and running versions. Keep development checkout use possible.
+
+**Accept:** isolated installation from outside the checkout works with no Tern. CLI and daemon tolerate missing optional UI bindings. Managed processes find the pinned CLI, prompts and extension after a launcher switch. Test symlink, spaces in paths and supported Windows behavior.
+
+### S25 — Manage the Tern package from Roundhouse
+
+Move the manifest into `apps/tern`, update fixture roots, styles and entry paths, and resolve the stable CLI independently of the plugin directory. Implement `roundhouse tern install`, `status`, `doctor` and `uninstall`. Detect legacy copies and development links before replacement.
+
+**Accept:** rehearse clean install, legacy export before replacement, repeated install, incompatible/absent Tern, linked install refusal and safe uninstall. Verify the plugin actually loaded. Never overwrite user-managed links, erase project history or strand a Tern worker. Exercise only an isolated Tern instance.
+
+### S26 — Update the installed product as a unit
+
+Implement read-only `update --check`, `version` and coordinated `update`. Stage and verify the release, coordinate daemon restart and only refresh an installed managed plugin. Surface Tern reload effects. Keep recovery progress outside the release being replaced.
+
+**Accept:** interrupt every switch boundary, reject untrusted artifacts, handle stale clients, preserve active worker assets and recover a failed plugin reload. Demonstrate safe deferral where versions cannot coexist. Never install a previously absent integration or change unrelated tools.
+
+### S27 — Prove simultaneous interfaces and standalone operation
+
+Automate the [cross-client scenarios](parity.md#cross-client-acceptance-scenarios) with shared fixtures and add a CI lane with no Tern or TUI loaded. Keep native smoke coverage in the existing isolated Tern harness. Exercise two projects on different hosts under one daemon.
+
+**Accept:** one user starts a parked worker in Tern and a headless worker from CLI. Another client observes both, answers exactly once and closes. Restart the daemon and reconnect without duplicate claims, prompts, publication or history. Include a negative case for every unsupported capability and a no-Tern end-to-end path.
+
+### S28 — Rehearse release, migration and rollback
+
+From a populated post-prerequisite legacy install, export preferences, quiesce previous writers, stage the release, import, reconnect, verify a mixed-host workflow and rehearse rollback. Update installation, CLI, configuration, recovery, trust, development and user-facing Tern docs. Supply final guarded repository-map changes for human approval.
+
+**Accept:** record versions, screenshots, PTY transcripts, test results and operator recovery steps without private data. Verify no old supervisor remains, project identities and history match, stopped projects stay stopped, linked installs remain untouched and fresh standalone installation works. No public release or migration of the user's machine as part of this ticket.
