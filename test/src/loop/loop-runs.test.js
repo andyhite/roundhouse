@@ -6,7 +6,7 @@ import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startLoop as start } from "../../../src/loop/loop.js";
-import { createScope, dropScope, scopeFile, takeScope } from "../../../src/loop/scopes.js";
+import { createScope, dropScope, readScopes, reserveMember, scopeFile, takeScope } from "../../../src/loop/scopes.js";
 import { fixture, startLoop, status } from "../../support/loop-harness.js";
 import { claimRecord, cleanup, exited, concurrent as test, runsDir, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
@@ -265,3 +265,192 @@ test("a Run's take and its withdrawal decide once, whichever comes first: a with
 	expect(dropScope(dir, taken)).toBe(false); // the loop holds it: the start reports it started
 	expect(JSON.parse(readFileSync(scopeFile(dir, "g2"), "utf8")).id).toBe(taken.id);
 });
+
+test("an epic Run's start refused after reserving is withdrawn with every member, unless the loop already claimed one under it: then all its members stay", async () => {
+	const fx = await fixture();
+	const dir = statusDir(fx), save = (issue) => createScope(dir, { kind: "epic", issue, models: { generator: null, evaluator: null }, plan: { integration: "issue", publish: "merge", base: "main" } });
+	const withdrawn = save("e1");
+	for (const m of ["m1", "m2"]) expect(reserveMember(dir, withdrawn, m)).toBe(null);
+	expect(dropScope(dir, withdrawn)).toBe(true);
+	expect(takeScope(dir, { id: withdrawn.id, issue: "m1" })).toBe(false); // the member is gone: the claim backs out
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	const taken = save("e2");
+	for (const m of ["m3", "m4"]) expect(reserveMember(dir, taken, m)).toBe(null);
+	expect(takeScope(dir, { id: taken.id, issue: "m3" })).toBe(true);
+	expect(dropScope(dir, taken)).toBe(false);
+	expect(readScopes(dir).scopes.find((s) => s.id === taken.id).members).toEqual(["m3", "m4"]);
+});
+// ── epic Runs (run --epic) ──────────────────────────────────────────────────────────────────────
+// WEB-142 · Account recovery, the redesign's day-job scenario: a parent publishing as one epic over two independent issues
+// (a1, a2), one held for you (h1), one blocked by an issue outside it (b1, by x1) and one that waits for a1 (r1).
+function web142(s) {
+	s.issues.w1 = issue("w1", { title: "WEB-142 · Account recovery", metadata: { "intake.done": "done", "work.status": "ready", "publication.integration": "epic" } });
+	for (const id of ["a1", "a2", "b1", "r1"]) s.issues[id] = issue(id, { parent: "w1" });
+	s.issues.h1 = issue("h1", { parent: "w1", metadata: { "intake.done": "done", "work.status": "ready", "work.attention": "needs-human" } });
+	s.issues.x1 = issue("x1", { title: "External template approval", blocks: [{ short_id: "b1" }] });
+	s.issues.a1.blocks = [{ short_id: "r1" }];
+}
+// id through its generator and its evaluator to closed: each of its sessions waits for a release.
+const finish = (fx, id) => {
+	writeFileSync(fx.f(`evaluate-${id}`), "close");
+	return waitFor(fx, `${id} closed`, () => { if (!existsSync(fx.f(`release-${id}`))) fx.release(id); return issues(fx)[id].status === "closed"; });
+};
+const sessions = (loop) => (loop.handle.state?.().running ?? []).map((t) => [t.id, t.role, t.scope ?? null]);
+const scopeNames = (fx) => readdirSync(join(statusDir(fx), "scopes")).filter((n) => n.endsWith(".json")).sort();
+
+test("WEB-142 with two workers: independent issues run side by side, an issue added under it joins and one moved away is skipped; a held issue and one blocked from outside wait with no worker held, the outside issue is never taken, and the epic publishes once, after all of them", async () => {
+	const fx = await fixture();
+	setKata(fx, web142); // g1 (the fixture's) is ready outside the epic
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // a1 and a2 don't collide
+	for (const id of ["a1", "a2"]) writeFileSync(fx.f(`linger-${id}`), "");
+	const merges = [];
+	fx.programs.set(process.execPath, (args) => { // the epic's one publication: main takes the branch's head
+		merges.push(args.slice(1));
+		const tip = args[args.indexOf("--verified") + 1];
+		fx.r.refs.set("main", tip);
+		return { code: 0, out: `Published ${args[2]} at ${tip} to main.\nPUSHED: ${tip}`, err: "", signal: null, timedOut: false };
+	});
+	const loop = startLoop(fx, ["--epic", "w1", "--workers", "2"]);
+	await waitFor(fx, "a1 and a2 side by side", () => ["a1", "a2"].every((id) => existsSync(fx.f(`omp-${id}.started`))));
+	const s = await status(fx), runId = s.runs[0].id;
+	expect(s).toMatchObject({ continuous: false, slots: 0, runs: [{ kind: "epic", issue: "w1", workers: 2, members: ["a1", "a2", "b1", "h1", "r1"], plan: { integration: "epic", root: true, branch: "epic/w1" } }] });
+	expect(sessions(loop)).toEqual([["a1", "generator", runId], ["a2", "generator", runId]]);
+
+	// live membership: p1 with n1 under it is added, r1 moves away before it is ever ready
+	setKata(fx, (k) => { k.issues.p1 = issue("p1", { parent: "w1" }); k.issues.n1 = issue("n1", { parent: "p1" }); delete k.issues.r1.parent; });
+	await waitFor(fx, "n1 to join and r1 to leave", () => loop.out.includes("n1  joins the Run of w1") && loop.out.includes("r1  is no longer under w1"));
+	expect((await status(fx)).runs[0].members).toEqual(["a1", "a2", "b1", "h1", "n1", "p1"]);
+	await fx.assertQuiet(2, "a third session beside two workers", () => !existsSync(fx.f("omp-n1.started")));
+
+	await finish(fx, "a1");
+	// a1's work is integrated into the epic's branch (as its evaluator's merge would), so the epic has something to publish
+	const base = fx.r.refs.get("epic/w1"), tip = "e".repeat(40);
+	fx.r.commits.set(tip, { parent: base, message: "a1", files: fx.r.files(base) });
+	fx.r.refs.set("epic/w1", tip);
+	for (const id of ["a2", "n1", "p1"]) await finish(fx, id); // p1 runs once n1, the only issue under it, is closed
+	// h1 waits on you and b1 on x1: no worker is held for either, nothing outside the epic is taken, and nothing publishes
+	await waitFor(fx, "p1's last session finalized", () => sessions(loop).length === 0);
+	await fx.assertQuiet(3, "a session or a publication while h1 and b1 wait", () => sessions(loop).length === 0 && merges.length === 0);
+	expect((await status(fx)).runs[0]).toMatchObject({ id: runId, sessions: [] });
+
+	// x1 closes (outside, by someone else) and you answer h1: both run, and then the epic publishes, once
+	setKata(fx, (k) => { k.issues.x1.status = "closed"; k.issues.h1.metadata["work.attention"] = "ok"; });
+	for (const id of ["b1", "h1"]) await finish(fx, id);
+	expect(await exited(fx, loop, "the loop to exit once the epic is published")).toBe(0);
+	expect(merges).toEqual([["merge", "epic/w1", "--verified", tip]]);
+	expect(issues(fx).w1).toMatchObject({ status: "closed" });
+	expect(ended(fx)).toMatchObject([{ id: runId, kind: "epic", issue: "w1", outcome: { status: "closed", reason: "done" } }]);
+	expect(scopeNames(fx)).toEqual([]); // no member left reserved
+	for (const id of ["x1", "g1", "r1", "w1"]) expect([id, claims(fx, id)]).toEqual([id, 0]);
+	expect(new Set(fx.jsonl().map((r) => r.scope))).toEqual(new Set([runId]));
+	expect(fx.jsonl().filter((r) => r.role === "generator").map((r) => r.id).sort()).toEqual(["a1", "a2", "b1", "h1", "n1", "p1"]);
+}, 120_000);
+
+test("an issue moved out of the epic mid-session finishes that session and gets no further role in the Run; with nothing left under it, the Run of a parent that publishes nothing of its own ends", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.w1 = issue("w1"); s.issues.a1 = issue("a1", { parent: "w1" }); s.issues.a2 = issue("a2", { parent: "w1" }); });
+	writeFileSync(fx.f("linger-a1"), "");
+	const loop = startLoop(fx, ["--epic", "w1"]);
+	await waitFor(fx, "a1's generator", () => existsSync(fx.f("omp-a1.started")));
+	setKata(fx, (s) => { delete s.issues.a1.parent; });
+	await waitFor(fx, "a1 to leave mid-session", () => loop.out.includes("a1  left w1 mid-session"));
+	expect(scopeNames(fx)).toEqual(["a1.json", "a2.json", "w1.json"]); // a1 stays the Run's while its session holds it
+	fx.release("a1");
+	await waitFor(fx, "a1 out of the Run", () => loop.out.includes("a1  is no longer under w1: out of its Run"));
+	expect(issues(fx).a1).toMatchObject({ owner: null, metadata: { "work.status": "review" } }); // its work kept, waiting for review
+	await finish(fx, "a2");
+	expect(await exited(fx, loop, "the loop to exit once the Run is done")).toBe(0);
+	expect(ended(fx)).toMatchObject([{ kind: "epic", issue: "w1", outcome: { status: "done", reason: "1 issue closed" } }]);
+	expect(fx.jsonl().map((r) => [r.id, r.role])).toEqual([["a1", "generator"], ["a2", "generator"], ["a2", "evaluator"]]); // no evaluator for a1
+	expect(issues(fx).w1.status).toBe("open");
+}, 90_000);
+
+test("an epic Run beside a continuous loop: an issue the loop already holds is never taken from it, the Run takes its next role; a member reserved between the loop's pick and its claim stays the Run's", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { web142(s); s.issues.a1.priority = 0; s.issues.a2.priority = 0; });
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	for (const id of ["a1", "g1"]) writeFileSync(fx.f(`linger-${id}`), "");
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "a1 in the loop's slot", () => existsSync(fx.f("omp-a1.started")));
+	const r = await hand(fx, loop, ["--epic", "w1"]);
+	expect(r).toMatchObject({ code: 0, out: expect.stringContaining("Handed to loop") });
+	const runId = JSON.parse(readFileSync(scopeFile(statusDir(fx), "w1"), "utf8")).id;
+	await waitFor(fx, "a2 under the Run", () => sessions(loop).some(([id, , scope]) => id === "a2" && scope === runId));
+	expect(sessions(loop)).toEqual([["a1", "generator", null], ["a2", "generator", runId]]); // a1 stays the loop's
+	// a1's generator ends: its evaluator is the Run's, and the loop's freed slot takes g1, outside the epic
+	fx.release("a1");
+	await waitFor(fx, "a1's evaluator under the Run, g1 in the loop's slot", () => sessions(loop).some(([id, role, scope]) => id === "a1" && role === "evaluator" && scope === runId) && existsSync(fx.f("omp-g1.started")));
+	expect([claims(fx, "a1"), claims(fx, "a2"), claims(fx, "x1"), claims(fx, "b1")]).toEqual([2, 1, 0, 0]);
+	loop.stop();
+	for (const id of ["a1", "a2", "g1"]) fx.release(id);
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+
+	// the race: the Run reserves a2 after the loop's pick reads kata ready and before its claim
+	const fy = await fixture();
+	setKata(fy, (s) => { web142(s); s.issues.a2.priority = 0; });
+	for (const id of ["a2", "g1"]) writeFileSync(fy.f(`linger-${id}`), "");
+	writeFileSync(fy.f("judge.answer"), JSON.stringify({ overlap: 0 }));
+	let scope = null;
+	const run = fy.loopRun;
+	fy.loopRun = async (cmd, opts) => {
+		const out = await run(cmd, opts);
+		if (!scope && cmd[0] === "kata" && cmd[1] === "ready") {
+			scope = createScope(statusDir(fy), { kind: "epic", issue: "w1", models: { generator: null, evaluator: null }, plan: { integration: "epic", root: true, epic: "w1", branch: "epic/w1", publish: "merge", base: "main" }, workers: 1 });
+			for (const id of ["a1", "a2", "b1", "h1", "r1"]) expect(reserveMember(statusDir(fy), scope, id)).toBeNull();
+		}
+		return out;
+	};
+	const other = startLoop(fy, ["--slots", "1"]);
+	await waitFor(fy, "a2 under the Run, g1 in the loop's slot", () => sessions(other).some(([id, , s]) => id === "a2" && s === scope?.id) && existsSync(fy.f("omp-g1.started")));
+	expect(claims(fy, "a2")).toBe(1);
+	other.stop();
+	for (const id of ["a2", "g1"]) fy.release(id);
+	expect(await exited(fy, other, "the drained loop to exit")).toBe(0);
+}, 120_000);
+
+test("overlapping Runs are refused as a unit, naming what overlaps, with nothing reserved or claimed; a Run racing an epic Run's start for one of its issues keeps it whole", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { web142(s); s.issues.p1 = issue("p1", { parent: "w1" }); s.issues.n1 = issue("n1", { parent: "p1" }); });
+	const refused = async (args, why) => {
+		const loop = startLoop(fx, args);
+		expect(await exited(fx, loop, `the refusal of ${args.join(" ")}`)).toBe(1);
+		expect(loop.err).toContain(`No Run started: ${why}`);
+		expect(existsSync(fx.lockDir)).toBe(false);
+		return loop;
+	};
+	const models = { generator: null, evaluator: null }, plan = { integration: "issue", publish: "merge", base: "main" };
+	// an issue Run of a2: w1 overlaps it
+	const a2 = createScope(statusDir(fx), { issue: "a2", models, plan });
+	await refused(["--epic", "w1"], `w1 overlaps other Runs, so none of its issues was taken: a2 (Run ${a2.id} of a2)`);
+	expect(scopeNames(fx)).toEqual(["a2.json"]);
+	rmSync(scopeFile(statusDir(fx), "a2"));
+	// an epic Run of p1 (n1 under it): w1 overlaps both
+	const p1 = createScope(statusDir(fx), { kind: "epic", issue: "p1", models, plan, workers: 1 });
+	expect(reserveMember(statusDir(fx), p1, "n1")).toBeNull();
+	await refused(["--epic", "w1"], `w1 overlaps other Runs, so none of its issues was taken: p1 (Run ${p1.id} of p1), n1 (in Run ${p1.id} of p1)`);
+	expect(scopeNames(fx)).toEqual(["n1.json", "p1.json"]);
+	for (const f of ["n1", "p1"]) rmSync(scopeFile(statusDir(fx), f));
+	// an epic Run of w1 active: an issue Run of one of its issues, or an epic Run of a parent inside it, is refused
+	const w1 = createScope(statusDir(fx), { kind: "epic", issue: "w1", models, plan, workers: 1 });
+	for (const id of ["a1", "a2", "b1", "h1", "n1", "p1", "r1"]) reserveMember(statusDir(fx), w1, id);
+	await refused(["--issue", "a2"], `a2 is in Run ${w1.id} of w1`);
+	await refused(["--epic", "p1"], `p1 is in Run ${w1.id} of w1`);
+	await refused(["--epic", "a2"], "a2 has no issues under it: run it with --issue a2");
+	expect(readScopes(statusDir(fx)).members.every((m) => m.id === w1.id)).toBe(true);
+	rmSync(join(statusDir(fx), "scopes"), { recursive: true });
+
+	// the race: an issue Run of a2 starts while the epic Run of w1 reads its issues; w1 is refused whole and a2's stays
+	let racer = null;
+	const run = fx.loopRun;
+	fx.loopRun = async (cmd, opts) => {
+		if (!racer && cmd[0] === "kata" && cmd[1] === "show" && cmd[2] === "p1" && existsSync(scopeFile(statusDir(fx), "w1"))) racer = createScope(statusDir(fx), { issue: "a2", models, plan });
+		return run(cmd, opts);
+	};
+	const raced = await refused(["--epic", "w1"], "w1 overlaps other Runs, so none of its issues was taken: a2 (Run ");
+	expect(racer).not.toBeNull();
+	expect(raced.err).toContain(`a2 (Run ${racer.id} of a2)`);
+	expect(scopeNames(fx)).toEqual(["a2.json"]);
+	expect(JSON.parse(readFileSync(scopeFile(statusDir(fx), "a2"), "utf8")).id).toBe(racer.id);
+	expect(fx.count("kata.log", /\b(claim|unassign)\b/)).toBe(0);
+	expect(fx.lines("tern.log").filter((l) => l.startsWith("tern new"))).toEqual([]);
+}, 90_000);

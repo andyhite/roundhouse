@@ -73,7 +73,9 @@
 // Epics (src/publish/plan.js): an issue whose plan integrates it into an epic lands on the epic's branch (the plan's base),
 // not main: the same refusals, lock and check (main's), its own commits rebased onto the branch's tip when a sibling landed
 // meanwhile, then the branch fast-forwarded; it waits for the lock unlisted and claims no waiter, so no train mixes
-// targets. Nothing is pushed and main is never touched; the record is push "integrated" with target, epic, issue and main's
+// targets. An issue no longer under its epic (read live: kata's parent links) is refused, its epic's branch untouched, under
+// the lock before the check and again just before the branch moves: its work would reach main outside the epic it was
+// planned into. Nothing is pushed and main is never touched; the record is push "integrated" with target, epic, issue and main's
 // ref, kept apart in integrated/<sha>.json (the epic's own publication record for the same tip can't overwrite it, so the
 // epic always sees every integration), and it prints "Integrated <branch> at <sha> into <target> …". The epic's own branch publishes to main by the epic's
 // plan (merge or merge-request) only while epicState (src/publish/epic.js) finds every descendant closed and delivered: read
@@ -111,7 +113,7 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { killTree, onExit, runCommand, commands } from "../runtime/command.js";
 import { CHECKS, committedChecks, CONFIG, DEFAULTS, publishProblem, userConfigFile } from "../config/load.js";
-import { freezePlan, resolvePlan } from "./plan.js";
+import { freezePlan, issueChain, resolvePlan } from "./plan.js";
 import { epicState } from "./epic.js";
 import { sessionRunId } from "../integrations/session-guard.js";
 import { issueStatus } from "../issues/status.js";
@@ -414,6 +416,16 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		if (st.open.length) fail(`epic ${epicRoot} isn't finished: ${st.open.join(", ")} ${st.open.length === 1 ? "is" : "are"} still open; main untouched.`);
 		if (st.problems.length) fail(`epic ${epicRoot} can't publish: ${st.problems.join("; ")}; main untouched.`);
 	};
+	// An epic's issue integrates only while it is still under that epic: one moved out keeps its branch for a person.
+	const memberGate = async () => {
+		let chain;
+		try { chain = await issueChain(show, issue.short_id); } catch (e) {
+			if (e === STOPPED) throw e;
+			fail(`can't read ${issue.short_id}'s parents to check it is still under epic ${plan.epic}: ${e.message}; ${target} untouched.`);
+		}
+		if (!chain.some((c) => c.id === plan.epic)) fail(`${issue.short_id} is no longer under epic ${plan.epic}: integrating it into ${target} would publish it outside that epic. Nothing integrated; ${target} untouched. Move it back under ${plan.epic}, or settle its branch ${branch} by hand.`);
+	};
+	const scopeGate = (tip) => (epicRoot ? epicGate(tip) : child ? memberGate() : null);
 
 	// Fail closed: each probe that fails is a refusal. The snapshot must be exactly the attested commit on the attested
 	// branch, clean, so the check runs against what is being published. Returns why not, or null. A waiting merge the
@@ -614,7 +626,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	// Pin the target again: a landing while this merge waited is fine; the train rebases the candidate onto it.
 	await current(true);
 	const policy = await policyAt("refs/heads/main");
-	if (epicRoot) await epicGate(sha);
+	await scopeGate(sha);
 
 	// The train: this candidate, then each waiting merge it claims, in arrival order. A member's lines are its own
 	// output: this merge's on stdout, a waiter's into its result.
@@ -739,7 +751,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		}
 		if (changed) return false;
 		// The check took time: a child attached, detached or closed meanwhile is seen here, before main moves.
-		if (epicRoot) await epicGate(sha);
+		await scopeGate(sha);
 		const now = await git(root, "rev-parse", "--verify", "-q", `refs/heads/${target}`);
 		if (now.code) { halt(() => `cannot read ${target}.`); return false; }
 		if (now.out !== base) { halt((m) => `${target} changed during the check (was ${base}, now ${now.out}); ${target} untouched. ${rebase(m.branch, target)}`); return false; }

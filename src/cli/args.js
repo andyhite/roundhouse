@@ -54,13 +54,14 @@ const LESS_OFTEN = helpGroup("Less often:", [
 const INTERNAL = helpGroup("Used by the plugin and sessions:", [
 	["run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to .git/roundhouse/feed.jsonl; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
 	["run --session <name> --issue <id> [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run one issue through generator, evaluator and publication, outside the loop's own scheduling and in none of its slots: handed to the running loop, or with none running, a loop that starts with its scheduling off and exits once the issue is closed; the model flags are this Run's alone (default: the project's)"],
+	["run --session <name> --epic <id> [--workers N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run the issues under parent <id> as --issue runs one, up to N sessions at once (default 1): the issues under it are read live each round (one added joins, one moved away is skipped), each is taken once it is ready (one blocked by an issue outside it waits; the outside issue is never taken), and an epic integration publishes the parent's branch once, after all of them; refused as a whole when any of them is in another Run"],
 	["tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...", "read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --names is { dir: display name } for the listed projects; --forget drops a removed project's saved snapshot; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends"],
 	["issue <id> --json | <id> comment -m <text> | <id> label add|rm <label> | --labels", "one issue of this repo's kata project as the block's issue sheet draws it (JSON, read-only): its facts, parent, children, blockers, body and comments oldest first; or post your comment on it, attach or detach a label, or list the project's labels"],
 	["project candidates|add|setup", "the block's Add project picker, adding a project (binding it to kata first) and Set up (JSON)"],
 	["supervise --projects JSON", "what the Tern plugin does about each project it keeps running (JSON)"],
 	["verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]", "run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out"],
 	["merge <branch> --verified <full-sha>", "publish a verified branch to main"],
-	["next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]", "the role and issue the next session takes"],
+	["next [--exclude <id>]... [--released <id>]... [--only <id>]... [--claim [--role <role>] [--run <token>] | --queue]", "the role and issue the next session takes"],
 ]);
 
 export const usage = `usage: roundhouse <command> [options]; start with \`roundhouse doctor\`\n\n${EVERYDAY}\n\n${LESS_OFTEN}\n\n${INTERNAL}\n\nEvery command in full: docs/cli.md`;
@@ -72,7 +73,7 @@ export const helpText = (version) => (version ? `${usage}\nroundhouse ${version}
 export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
 
 export function parseArgs(argv) {
-	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null };
+	const out = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why) => ({ error: `${why}\n${usage}` });
 	const got = (v) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -97,11 +98,18 @@ export function parseArgs(argv) {
 			if (!v?.trim() || v.startsWith("-")) return refuse(`${flag} takes a model selector${got(v)}.`);
 			out[{ "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" }[flag]] = v;
 		} else if (argv[i] === "run") return refuse("run comes first: roundhouse run --session <name> [--slots N].");
-		else if (argv[i] === "--issue") {
-			if (!headless) return refuse("--issue goes with run: roundhouse run --session <name> --issue <id>.");
+		else if (argv[i] === "--issue" || argv[i] === "--epic") {
+			const flag = argv[i];
+			if (!headless) return refuse(`${flag} goes with run: roundhouse run --session <name> ${flag} <id>.`);
+			if (out.issue) return refuse("one Run at a time: --issue or --epic, once.");
 			const v = argv[++i];
-			if (!/^[a-z0-9]+$/.test(v ?? "")) return refuse(`--issue takes an issue id${got(v)}.`);
+			if (!/^[a-z0-9]+$/.test(v ?? "")) return refuse(`${flag} takes an issue id${got(v)}.`);
 			out.issue = v;
+			out.epic = flag === "--epic";
+		} else if (argv[i] === "--workers") {
+			const v = argv[++i];
+			if (!/^\d+$/.test(v ?? "") || Number(v) < 1) return refuse(`--workers takes a whole number, 1 or more${got(v)}.`);
+			out.workers = Number(v);
 		}
 		else return refuse(`unknown option ${JSON.stringify(argv[i])}.`);
 	}
@@ -114,7 +122,9 @@ export function parseArgs(argv) {
 		if (out.stop || out.pause || out.resume || out.dryRun) return refuse("run takes no --stop, --pause, --resume or --dry-run.");
 		if (!out.session) return refuse("run needs --session <name>.");
 		// a Run takes no regular slot: the loop's slot count is the loop's own
-		if (out.issue && out.slotsGiven) return refuse("--issue takes no --slots: a Run uses none of the loop's slots.");
+		if (out.issue && out.slotsGiven) return refuse(`--${out.epic ? "epic" : "issue"} takes no --slots: a Run uses none of the loop's slots.`);
 	}
+	if (out.workers !== null && !out.epic) return refuse("--workers goes with --epic: an issue Run runs one session at a time.");
+	if (out.epic) out.workers ??= 1;
 	return out;
 }

@@ -60,10 +60,11 @@
 // issue whose logged sessions spent it from launching again and asks you about it, and tells a running session
 // that takes its issue past it, once, to hand off (through the run's inbox, see tell in src/loop/inbox.js); budget.run drains
 // the loop once the sessions this run logged spent it (a run is one loop, from Start to its exit).
-// Runs (`roundhouse run --session <name> --issue <id>`, src/loop/scopes.js): one issue taken through every role to its close,
-// outside the loop's scheduling and slots, under the same checks, budgets and locks. Handed to a running loop (saved, then
-// SIGUSR2), or with none running, this loop starts with its continuous scheduling off (no intake, status migration, tasks,
-// source sync, main check, landing follow-ups or epic publication) and drains once no Run is left.
+// Runs (`roundhouse run --session <name> --issue <id>`, or --epic <id> [--workers N], src/loop/scopes.js): one issue, or the
+// issues under one parent, taken through every role to their close, outside the loop's scheduling and slots, under the same
+// checks, budgets and locks. Handed to a running loop (saved, then SIGUSR2), or with none running, this loop starts with its
+// continuous scheduling off (no intake, status migration, tasks, source sync, main check, landing follow-ups or the
+// publication of other epics) and drains once no Run is left.
 import { paneless, parseArgs, usage } from "../cli/args.js";
 import { CONFIG, heldWithoutDetection, judgeTypeOf, userConfigFile, readConfig, routeRoles } from "../config/load.js";
 import { readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../config/models.js";
@@ -81,7 +82,7 @@ import { applyClears, makeCounters } from "./counters.js";
 
 import { tell } from "./inbox.js";
 import { loadRecords, makeRecords, outcomeOf } from "./records.js";
-import { createScope, dropScope, endScope, issueRefusal, readScopes } from "./scopes.js";
+import { createScope, dropScope, endScope, epicRefusal, heldBy, issueRefusal, membership, readScopes, releaseMember, reserveAll, reserveMember } from "./scopes.js";
 import { freezePlan, issueChain, readPlan, resolvePlan } from "../publish/plan.js";
 import { judgeTier, makeRouter } from "./routing.js";
 
@@ -328,35 +329,45 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	{ const why = await trunkRefusal((cmd) => run(cmd)); if (why) fail(why); }
 	// ── a Run (run --issue) ─────────────────────────────────────────────────────────────────────
 	// A Run is started only on what the loop itself would pick now, and before anything is claimed: it never takes
-	// work another session or Run holds (src/loop/scopes.js). Refused, it exits 1 having changed nothing.
+	// work another session or Run holds (src/loop/scopes.js). Refused, it exits 1 having changed nothing. An epic Run
+	// (--epic) takes the issues under its parent, read live; the parent itself is never built.
 	const refuse = (text) => { stderr(text); quit(1); };
 	const runPlan = async () => { // the issue's publication plan, read-only: { plan } or { problem }
 		const id = args.issue, kept = readPlan(statusDir, id);
 		const r = kept ? { plan: kept } : resolvePlan(config, await issueChain(showIssue, id), (ref) => readPlan(statusDir, ref));
-		return r.plan?.root ? { problem: `${id} is an epic: its children are the work, and a Run takes one issue` } : r;
+		return r.plan?.root && !args.epic ? { problem: `${id} is an epic: its children are the work; run them with --epic ${id}` } : r;
 	};
 	// own: a Run's id, whose run records (the loop's claims under it) are that Run's progress, not a reason to refuse it.
 	const runRefusal = async (own = null) => {
 		const [open, ready] = await Promise.all([kata("list", "--status", "open", "--limit", "0"), kata("ready", "--limit", "0")]);
 		const records = loadRecords(join(statusDir, "runs")).records.filter((r) => !own || r.scope !== own);
-		return issueRefusal(args.issue, { open, ready, records }) ?? (await runPlan()).problem ?? null;
+		if (!args.epic) return issueRefusal(args.issue, { open, ready, records }) ?? (await runPlan()).problem ?? null;
+		const why = epicRefusal(args.issue, { open, records });
+		if (why) return why;
+		if (!(await membership(showIssue, args.issue)).all.size) return `${args.issue} has no issues under it: run it with --issue ${args.issue}`;
+		return (await runPlan()).problem ?? null;
 	};
-	// Saves the Run (its models and frozen plan) once the issue can run, then checks again: a claim the loop made meanwhile
-	// (it saves its run record before it reads the scope file, src/loop/runs.js reserve) refuses it. A live loop may also
-	// have claimed under the Run meanwhile (the issue is then no longer ready): the refusal withdraws the Run only if the
-	// loop hasn't taken it (dropScope), and one the loop took has started. Returns the scope.
+	// Saves the Run (its models and frozen plan) once the issue can run, and for an epic Run reserves every issue under it
+	// (all or none), then checks again: a claim the loop made meanwhile (it saves its run record before it reads the scope
+	// file, src/loop/runs.js reserve) refuses it. A live loop may also have claimed under the Run meanwhile (the issue is
+	// then no longer ready): a refusal withdraws the Run only if the loop hasn't taken it (dropScope), and one the loop
+	// took has started. Returns the scope.
 	async function startRun() {
 		const why = await runRefusal().catch((e) => e.message);
 		if (why) refuse(`No Run started: ${why}.`);
 		const frozen = await freezePlan(statusDir, args.issue, config, showIssue, time.now(), (a) => run(["git", ...a])).catch((e) => ({ problem: e.message }));
 		if (frozen.problem) refuse(`No Run started: ${args.issue}'s publication can't be planned: ${frozen.problem}.`);
-		const scope = createScope(statusDir, { issue: args.issue, models: runModels, plan: frozen.plan }, time.now());
-		if (!scope) refuse(`No Run started: a Run of ${args.issue} is already active.`);
+		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: args.issue, models: runModels, plan: frozen.plan, workers: args.workers }, time.now());
+		if (!scope) refuse(`No Run started: ${heldBy(statusDir, args.issue)}.`);
+		if (args.epic) {
+			const r = await reserveAll(statusDir, scope, showIssue);
+			if (!r.members && dropScope(statusDir, scope)) refuse(`No Run started: ${r.problem ?? `${args.issue} overlaps other Runs, so none of its issues was taken: ${r.conflicts.join(", ")}`}.`);
+		}
 		const again = await runRefusal(scope.id).catch((e) => e.message);
 		if (again && dropScope(statusDir, scope)) refuse(`No Run started: ${again}.`);
 		return scope;
 	}
-	const runLine = (scope) => `Run ${scope.id} of ${scope.issue}: generator on ${scope.models.generator ?? "the project's model"}, evaluator on ${scope.models.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.publish} into ${scope.plan.base}`;
+	const runLine = (scope) => `Run ${scope.id} of ${scope.kind === "epic" ? `the issues under ${scope.issue} (${scope.workers} worker${scope.workers === 1 ? "" : "s"})` : scope.issue}: generator on ${scope.models.generator ?? "the project's model"}, evaluator on ${scope.models.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.root ? `${scope.plan.publish} of ${scope.plan.branch} into main once all are done` : `${scope.plan.publish} into ${scope.plan.base}`}`;
 	if (args.issue) {
 		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now).
 		const owner = readJsonSafe(join(lockDir, "owner.json"), null);
@@ -591,10 +602,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const { keep: keepEvidence } = makeEvidence({ logFile, show: showIssue, kata: (args, opts) => must(["kata", ...args], { ...as("roundhouse"), ...opts }), say, clock, yellow });
 	const { checkLandings: landingPass, landing: landingNow } = makeLandingCheck({ landings, running, models, time, run, kata, kataDo, escalate, showIssue, say, clock, clip, red, round, finishIfDone, initializing: isInitializing, draining: isDraining, gone });
 	const checkLandings = () => (continuous ? landingPass() : Promise.resolve());
+	const runIssues = () => readScopes(statusDir).scopes.flatMap((s) => [s.issue, ...(s.members ?? [])]); // what the Runs hold: the loop's own fill never picks it
 	const { followPulls, submittedHead, adoptMerging, merging, following: followingPulls } = makePulls({
 		env, statusDir, wtDir, running, pending, counters, landings, run, must, kata, kataDo, showIssue, keepEvidence, say, notify, clock, clip, bold, blue, red, yellow, magenta, green,
 		round, saveBoard, finishIfDone, checkLandings, fetchMain, fastForward, draining: isDraining, gone,
-		only: () => (continuous ? null : new Set(readScopes(statusDir).scopes.map((s) => s.issue))), // scheduling off: only the Runs' pull requests
+		only: () => (continuous ? null : new Set(runIssues())), // scheduling off: only the Runs' pull requests (an epic Run's issues' too)
 	});
 	// Epics: each epic root's branch is published once, after its issues (src/loop/epics.js); made as a session's worktree.
 	const makeTree = async (wt, branch) => { await add(wt, branch); await linkShared(wt, true); await must(["git", "switch", "-q", branch], { cwd: wt }); };
@@ -640,15 +652,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	});
 	const { fill, fillScope, refreshQueue, releaseHolds, checkLock, lockNow, lockHeld, queue, clashes } = makeAdmission({
 		config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
-		slots: () => slots, occupied, ids, runIssues: () => readScopes(statusDir).scopes.map((s) => s.issue), time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
+		slots: () => slots, occupied, ids, runIssues, time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
 		say, clock, red, yellow, green, blue, dim, bold, draining: isDraining, checkPause, windowWait, stopping: () => Boolean(detachAsked),
 	});
 
 	// ── Runs (src/loop/scopes.js) ───────────────────────────────────────────────────────────────
 	const runsWarned = new Set();
+	// The active Runs; a member file whose Run is gone (it ended or was dropped part-way) is removed: it holds nothing.
 	function activeRuns() {
-		const { scopes, unreadable } = readScopes(statusDir);
+		const { scopes, members, unreadable } = readScopes(statusDir);
 		for (const f of unreadable) if (!runsWarned.has(f)) { runsWarned.add(f); say(red(`${clock()}  Unreadable Run ${f}: left untouched; fix or delete it.`)); }
+		for (const m of members) if (!scopes.some((s) => s.id === m.id)) releaseMember(statusDir, { id: m.id }, m.issue);
 		return scopes;
 	}
 	// Each active Run: ended once its issue is closed (or gone from kata) and no session holds it, else admitted on its own
@@ -656,6 +670,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	async function admitRuns() {
 		let left = 0;
 		for (const scope of activeRuns()) {
+			if (scope.kind === "epic") { if (await epicRound(scope)) left++; continue; }
 			if (!ids().includes(scope.issue)) {
 				let shown;
 				try { shown = await showIssue(scope.issue); } catch (e) {
@@ -671,10 +686,57 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		}
 		if (!continuous && !left) drain("No Run is left");
 	}
+	const runSaid = new Map(); // "<scope id> <issue>" -> what the feed last said of it, so a state that repeats each round is said once
+	const runOnce = (key, text) => { if (runSaid.get(key) !== text) say(text); runSaid.set(key, text); };
+	// An epic Run's round: its parent's issues read live. Each new one is reserved (one in another Run is left to it, never
+	// taken); each moved away is given back and skipped, or, while a session of this Run holds it, kept until that session
+	// ends and given no further role. Its sessions take the open ones kata lists as ready (fillScope). It ends once its
+	// parent is closed (an epic root: by its one publication, src/loop/epics.js), or, a parent that publishes nothing of
+	// its own, once every issue under it is closed. Returns whether it is still active.
+	async function epicRound(scope) {
+		const holds = (id) => [...running.values(), ...pending.values()].some((r) => r.scope === scope.id && (id === undefined || r.id === id));
+		const unread = (e) => { runOnce(`${scope.id} read`, red(`${clock()}  Run of the issues under ${scope.issue}: ${e.message}; tried again next round`)); return true; };
+		let shown, tree;
+		try { shown = await showIssue(scope.issue); } catch (e) {
+			if ([2, 3, 4].includes(e.status) && !holds()) { endRun(scope, { status: "gone", why: e.message }); return false; }
+			return unread(e);
+		}
+		try { if (shown.issue.status !== "closed") tree = await membership(showIssue, scope.issue); } catch (e) { return unread(e); }
+		runSaid.delete(`${scope.id} read`);
+		if (!tree) {
+			if (holds()) return true;
+			endRun(scope, { status: "closed", reason: closureOf(shown).reason });
+			return false;
+		}
+		const mine = new Set(scope.members);
+		for (const id of tree.all.keys()) {
+			if (mine.has(id)) continue;
+			const h = reserveMember(statusDir, scope, id);
+			if (h) { runOnce(`${scope.id} ${id}`, `${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`is under ${scope.issue} but in ${h.kind === "member" ? `Run ${h.id} of ${h.of}` : `Run ${h.id ?? "?"} of ${h.issue ?? id}`}: left to it`)}`); continue; }
+			mine.add(id);
+			say(`${clock()}  ${blue("+")} ${bold(id)}  joins the Run of ${scope.issue}`);
+		}
+		for (const id of scope.members) {
+			if (tree.all.has(id)) continue;
+			if (holds(id)) { runOnce(`${scope.id} ${id}`, `${clock()}  ${yellow("⚑")} ${bold(id)}  left ${scope.issue} mid-session: its session finishes, and nothing more of it runs in this Run`); continue; }
+			releaseMember(statusDir, scope, id);
+			mine.delete(id);
+			runSaid.delete(`${scope.id} ${id}`);
+			say(`${clock()}  ${dim("−")} ${bold(id)}  ${dim(`is no longer under ${scope.issue}: out of its Run`)}`);
+		}
+		if (!scope.plan.root && ![...tree.all.values()].some((c) => c.status !== "closed") && !holds()) {
+			endRun(scope, { status: "done", reason: `${tree.all.size} issue${tree.all.size === 1 ? "" : "s"} closed` });
+			return false;
+		}
+		await fillScope({ ...scope, members: [...mine] }, tree.work.filter((id) => mine.has(id)));
+		return true;
+	}
 	function endRun(scope, outcome) {
 		if (!endScope(statusDir, scope, outcome, time.now())) return;
 		say(`${clock()}  ${green("■")} ${bold(scope.issue)}  Run ${scope.id} ended: ${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ""}`);
 	}
+	// The epic roots the Runs publish when scheduling is off (with it on, checkEpics publishes every root).
+	const runRoots = () => new Set(readScopes(statusDir).scopes.filter((s) => s.kind === "epic" && s.plan.root).map((s) => s.issue));
 
 	// What's happening now, as data, in loop.lock/board.json for `roundhouse status --json` (and so the
 	// block): rewritten when it changes, and gone with the lock when the loop exits.
@@ -747,7 +809,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			const main = checkMain();
 			void checkLandings();
 			void followPulls();
-			if (continuous) void checkEpics(); // a Run never publishes an epic: its root is published by a loop that schedules
+			void checkEpics(continuous ? null : runRoots()); // scheduling off: only the epics an epic Run of their root delegated
 			for (const rec of [...running.values()].filter((r) => r.state === "finalizing")) void finalizeRun(rec);
 			if (!draining) for (const rec of [...pending.values()].filter((r) => r.state === "recovery")) void finalizeRun(rec);
 			if (config.publish === "merge-request") await main; // CI is a quick read, not a build: admission below sees a red main

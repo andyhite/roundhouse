@@ -6,8 +6,8 @@
 // intake hasn't admitted (triage), blocked ones, ones waiting on you (work.attention stuck or needs-human: a reply
 // clears it) and source ones (a tracker ticket's mirror: planned into child issues, never built) are skipped. kata's project is the one bound at the cwd.
 // --exclude <id> (repeatable) skips issues already being worked, for parallel sessions;
-// --only <id> asks what comes next for that one issue (the loop, between sessions);
-//   owned and building/reviewing issues are skipped for it too.
+// --only <id> (repeatable) asks what comes next among those issues alone (the loop, between sessions; an epic Run, among
+//   its issues); owned and building/reviewing issues are skipped for it too.
 // --claim takes the pick atomically (kata claim --if-unowned as that role, work.run, work.started_at (once: --if-absent, so a later claim leaves the first), work.status building or
 // reviewing on the condition that it is still what was picked, work.attention ok) and prints it. If another session
 // claimed it first, or its status moved since it was read (a lost race: the claim is given back), or its setup failed
@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 import { runCommand } from "../runtime/command.js";
 import { issueStatus, releasedRow, sourceWhy, statusWrites, waitsOnYou } from "../issues/status.js";
 
-export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>] [--claim [--role <role>] [--run <token>] | --queue]";
+export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>]... [--claim [--role <role>] [--run <token>] | --queue]";
 
 const lab = (i, l) => (i.labels ?? []).includes(l);
 const issues = (v) => (Array.isArray(v) ? v : v.issues);
@@ -41,9 +41,11 @@ const when = (i) => Date.parse((inFlight(i) && i.metadata?.["work.started_at"]) 
 const rank = (a, b) => (a.priority ?? 1e9) - (b.priority ?? 1e9) || inFlight(b) - inFlight(a) || when(a) - when(b);
 
 // kata ready's issues -> every pick in order, [{role, id, title, priority}]; acceptance entries (status null) are never picked.
-export function picks(ready, { exclude = [], released = [], only = "" } = {}) {
+// only: an id or a list of them (none: every issue).
+export function picks(ready, { exclude = [], released = [], only = [] } = {}) {
+	const within = [only].flat().filter(Boolean);
 	return issues(ready)
-		.filter((i) => !exclude.includes(i.short_id) && (!only || i.short_id === only))
+		.filter((i) => !exclude.includes(i.short_id) && (!within.length || within.includes(i.short_id)))
 		.map((i) => (released.includes(i.short_id) ? releasedRow(i) : i))
 		.filter((i) => i.owner == null && !waitsOnYou(i) && ["review", "rejected", "ready"].includes(issueStatus(i)))
 		.sort(rank)
@@ -84,14 +86,14 @@ export async function readQueue(json, { today = new Date().toISOString().slice(0
 // session (ROUNDHOUSE_MANAGED=1), which already holds its issue, may not --claim; the loop's own in-process claim
 // (nextRun) passes false.
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, cli = true }) {
-	const exclude = [], released = [];
-	let only = "", claim = false, role = "", token = "", listing = false;
+	const exclude = [], released = [], only = [];
+	let claim = false, role = "", token = "", listing = false;
 	for (let i = 1; i < argv.length; i++) {
 		const a = argv[i], has = i + 1 < argv.length;
 		if (a === "--exclude" || a === "--released" || a === "--only" || a === "--run") {
 			if (!has) { stderr(a === "--run" ? "--run needs a token" : `${a} needs an id`); return 2; }
 			const v = argv[++i];
-			if (a === "--exclude") exclude.push(v); else if (a === "--released") released.push(v); else if (a === "--only") only = v; else token = v;
+			if (a === "--exclude") exclude.push(v); else if (a === "--released") released.push(v); else if (a === "--only") only.push(v); else token = v;
 		} else if (a === "--role") {
 			if (argv[i + 1] !== "generator" && argv[i + 1] !== "evaluator") { stderr("--role needs generator or evaluator"); return 2; }
 			role = argv[++i];

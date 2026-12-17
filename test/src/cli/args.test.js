@@ -38,6 +38,19 @@ describe("args", () => {
 		// every refusal still ends with the usage
 		expect(parseArgs(["--nope"]).error).toEndWith(usage);
 	});
+	test("a Run: --issue or --epic once, --workers only with --epic (default 1), neither with --slots", () => {
+		expect(parseArgs(["run", "--session", "T", "--issue", "a1"])).toMatchObject({ issue: "a1", epic: false, workers: null });
+		expect(parseArgs(["run", "--session", "T", "--epic", "w1"])).toMatchObject({ issue: "w1", epic: true, workers: 1 });
+		expect(parseArgs(["run", "--session", "T", "--epic", "w1", "--workers", "2"])).toMatchObject({ issue: "w1", epic: true, workers: 2 });
+		refused([
+			[["run", "--session", "T", "--issue", "a1", "--workers", "2"], "--workers goes with --epic"],
+			[["run", "--session", "T", "--epic", "w1", "--workers", "0"], '--workers takes a whole number, 1 or more, not "0".'],
+			[["run", "--session", "T", "--epic", "w1", "--issue", "a1"], "one Run at a time"],
+			[["run", "--session", "T", "--epic", "W-1"], '--epic takes an issue id, not "W-1".'],
+			[["run", "--session", "T", "--epic", "w1", "--slots", "2"], "--epic takes no --slots"],
+			[["--epic", "w1"], "--epic goes with run"],
+		]);
+	});
 });
 
 describe("help text and the command-line docs", () => {

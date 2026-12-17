@@ -151,6 +151,25 @@ decision("a check that fails leaves the epic's branch where it was: nothing inte
 	expect([w.refs.get("epic/E"), w.refs.get("main"), existsSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`))]).toEqual([main, main, false]);
 });
 
+decision("an issue moved out of its epic after its plan was frozen is never integrated: refused before the check, or after it when it leaves during the check; the epic's branch and main stay put", async () => {
+	const { w, issues } = epicWorld(), main = w.refs.get("main");
+	w.onCheck = (c) => c.exit(1); // a first try freezes c1's plan into E
+	expect((await w.publish(["feat", "--verified", w.sha])).code).toBe(1);
+	expect(plan(w, "c1")).toMatchObject({ integration: "epic", epic: "E", base: "epic/E" });
+	w.onCheck = (c) => c.exit(0);
+	issues.c1.parent = null;
+	const m = await w.publish(["feat", "--verified", w.sha]);
+	expect([m.code, w.checks.length]).toEqual([1, 1]);
+	expect(m.stdout).toBe("Stopping: c1 is no longer under epic E: integrating it into epic/E would publish it outside that epic. Nothing integrated; epic/E untouched. Move it back under E, or settle its branch feat by hand.\n");
+	// back under E, then moved out while its check runs: the check passes, and still nothing moves
+	issues.c1.parent = "E";
+	w.onCheck = (c) => { issues.c1.parent = null; c.exit(0); };
+	const late = await w.publish(["feat", "--verified", w.sha]);
+	expect([late.code, w.checks.length]).toEqual([1, 2]);
+	expect(late.stdout).toContain("Stopping: c1 is no longer under epic E");
+	expect([w.refs.get("epic/E"), w.refs.get("main"), w.pushes, existsSync(join(w.common, "roundhouse/integrated", `${w.sha}.json`))]).toEqual([main, main, [], false]);
+});
+
 decision('epic + merge: once every issue is closed and integrated, the assembled epic is checked and main fast-forwards to it once; a rerun after the remote took it but before it was recorded publishes nothing more', async () => {
 	const { w } = epicWorld();
 	const tip = await w.integrated();

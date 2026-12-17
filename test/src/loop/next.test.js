@@ -91,6 +91,10 @@ test("selector skips owned, building/reviewing, blocked, approved, acceptance an
   expect((await f.next()).out).toBe("generator rej\n");
   for (const id of ["owned", "gen", "evl", "blk", "apr", "acc", "new", "bare"]) expect((await f.next("--only", id)).out).toBe("");
   expect((await f.next("--only", "free")).out).toBe("generator free\n");
+  // --only repeated (an epic Run's issues): the first pick among them, the issues outside never
+  expect((await f.next("--only", "free", "--only", "gen", "--only", "rej")).out).toBe("generator rej\n");
+  expect((await f.next("--only", "free", "--only", "gen")).out).toBe("generator free\n");
+  expect((await f.next("--only", "owned", "--only", "gen")).out).toBe("");
 });
 
 test("within a priority and lane, the oldest created_at comes first, whatever the order kata lists them in", () => {

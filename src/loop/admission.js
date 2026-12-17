@@ -4,7 +4,7 @@ import { budgetReason, readBudgets } from "./budget.js";
 import { applyClears } from "./counters.js";
 import { guardedFiles, guardedSpecs } from "../publish/guarded.js";
 import { publishedWork } from "../publish/published.js";
-import { rootPlans } from "../publish/plan.js";
+import { issueChain, rootPlans } from "../publish/plan.js";
 import { lockProbe, lockState } from "../runtime/platform.js";
 import { localTime } from "../runtime/time.js";
 import { readReported, retryLabel, usageLimitOf } from "../status/reported.js";
@@ -133,9 +133,11 @@ export function claimState(shown, role, token) {
 // launches held for a failing provider and the screen's lock state are its own. It returns fill, refreshQueue(seen),
 // releaseHolds, checkLock, lockNow, lockHeld(), queue(), clashes (the latest fill's waits, read-only to the loop but
 // cleared by it before each fill) and held() (the issues held for a failing provider).
-// The Runs (src/loop/scopes.js): runIssues() is their issues, which the loop's own fill never picks, and fillScope(scope)
-// admits one Run's issue on its own (one session at a time, in none of the loop's slots) through the same checks,
-// claim and launch, on the Run's models (a role with none: the loop's, routed as usual).
+// The Runs (src/loop/scopes.js): runIssues() is their issues and members, which the loop's own fill never picks, and
+// fillScope(scope, work) admits one Run's work on its own (in none of the loop's slots: an issue Run one session at a time,
+// an epic Run up to its workers) through the same checks, claim and launch, on the Run's models (a role with none: the
+// loop's, routed as usual). work: an epic Run's issues a session builds, as its round read them (src/loop/scopes.js
+// membership); each is read again just before its claim, and one no longer under the Run's parent is skipped.
 export function makeAdmission({ config, env, platform, features, statusDir, logFile, counters, checks, landings, running, models, presets, routeFor, pinned, routed, router, judge,
 	slots, occupied, ids, runIssues = () => [], time, run, must, kataDo, escalate, showIssue, next, worktree, submittedHead, adoptMerging, followPulls, checkLandings, reserve, unreserve, launch,
 	say, clock, red, yellow, green, blue, dim, bold, draining, checkPause, windowWait, stopping }) {
@@ -369,13 +371,14 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		nextIssue: ({ exclude, only }) => next(...exclude.flatMap((id) => ["--exclude", id]), ...(only ? ["--only", only] : [])),
 		allowed,
 	});
-	// One fill per Run, made once (each is single-flight): one session at a time, counted apart from the loop's slots. A
-	// failing main admits only its repair issue, a Run's too: the Run waits, said once.
-	const scoped = new Map(), toldGate = new Set();
-	function fillScope(scope) {
+	// One fill per Run, made once (each is single-flight), counted apart from the loop's slots. A failing main admits only
+	// its repair issue, a Run's too: the Run waits, said once. latest: each Run's scope and work as its last round gave them.
+	const scoped = new Map(), latest = new Map(), toldGate = new Set(), toldLeft = new Set();
+	function fillScope(scope, work = null) {
+		latest.set(scope.id, { scope, work });
 		if (!scoped.has(scope.id)) scoped.set(scope.id, makeFill({
 			...shared,
-			slots: () => 1,
+			slots: () => latest.get(scope.id).scope.workers ?? 1,
 			occupied: () => [...running.values()].filter((r) => r.scope === scope.id).length,
 			gate: () => {
 				const g = checks.gate();
@@ -384,8 +387,19 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 				toldGate.add(scope.id);
 				return { block: true };
 			},
-			nextIssue: ({ exclude }) => next(...exclude.flatMap((id) => ["--exclude", id]), "--only", scope.issue),
-			allowed: (role, id) => allowed(role, id, scope),
+			nextIssue: async ({ exclude }) => {
+				const only = latest.get(scope.id).work ?? [scope.issue];
+				return only.length ? next(...exclude.flatMap((id) => ["--exclude", id]), ...only.flatMap((id) => ["--only", id])) : "";
+			},
+			allowed: async (role, id) => {
+				const s = latest.get(scope.id).scope;
+				if (s.kind === "epic" && !(await issueChain(showIssue, id)).some((c) => c.id === s.issue)) {
+					if (!toldLeft.has(`${s.id} ${id}`)) say(`${clock()}  ${dim("⏸")} ${bold(id)}  ${dim(`is no longer under ${s.issue}: its Run doesn't take it`)}`);
+					toldLeft.add(`${s.id} ${id}`);
+					return false;
+				}
+				return allowed(role, id, s);
+			},
 		}));
 		return scoped.get(scope.id)();
 	}

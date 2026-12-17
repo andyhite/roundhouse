@@ -2,8 +2,8 @@
 // called once by the loop, which passes what it uses: statusDir, root, wtDir, tool and env; the commands (run, must,
 // kataDo, escalate, showIssue); makeTree(wt, branch) (a worktree with branch checked out, made as a session's);
 // submittedHead and followPulls (src/publish/pulls.js); landings and checkLandings; the feed (say, clock and its colours);
-// and draining() and gone() as getters. It returns checkEpics, run each round beside admission, and publishing() (a
-// publication in flight, which the drain waits for).
+// and draining() and gone() as getters. It returns checkEpics(only), run each round beside admission (only: a Set of the
+// roots to look at, null for every one), and publishing() (a publication in flight, which the drain waits for).
 //
 // Each round, for every kept epic root that is open, unowned and not held for you: while any of its descendants is open
 // (read live: one added since the epic started counts, one moved away doesn't) it waits, said once. Once all are closed
@@ -30,9 +30,10 @@ export function makeEpics({ statusDir, root, wtDir, tool, env, run, must, kataDo
 	const git = (a) => run(["git", ...a]);
 	const inMain = async (sha) => (await git(["merge-base", "--is-ancestor", sha, "refs/heads/main"])).code === 0;
 
-	async function checkEpics() {
+	async function checkEpics(only = null) {
 		if (draining() || gone()) return;
 		for (const { id, plan } of rootPlans(statusDir)) {
+			if (only && !only.has(id)) continue;
 			if (publishing.has(id)) continue;
 			try { await checkEpic(id, plan); } catch (e) { once(id, e.message, (t) => say(red(`${clock()}  ✗ ${bold(id)}  epic: ${t}; tried again next round`))); }
 		}
