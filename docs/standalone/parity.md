@@ -1,6 +1,6 @@
 # Standalone parity matrix
 
-Planning only. Maps what the Tern block does today to the CLI and the two OpenTUI views of the standalone client. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
+The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands and both OpenTUI views are design targets, not installed features. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
 
 **Rule:** every operational action has a CLI path. Clients use the same daemon. Native layout and focus are [Tern extras](#native-only-tern-extras).
 
@@ -19,11 +19,11 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Restart | Block composes stop and start | `restart` preserves host, slots, pause and Run state | Restart… dialog |
 | Pause / Resume | `roundhouse --pause`, `--resume` | None | Project menu |
 | Retry after failed start | `run --session <name> --slots N` (reads `start-error.json`) | Failure state in `projects status --json` | Quick control **Retry** and the full error under the row |
-| Set up | `roundhouse init [--check] [--project] [--worktrees]` | None | Set up… dialog with files and Next steps |
+| Set up and recover | `init [--check <cmd>] [--project <name>] [--worktrees <path>]`; `init --reconnect <uuid>` or `--new`; `state-dir`; `upgrade` | Reuse checkout validation; keep diagnostics read-only and migration explicit | Set up… dialog with files and recovery instructions |
 | Sync now | `roundhouse sync [--json]` | None | Project menu (only with a `source`) |
 | All loops: start / restart / stop active | Loop over projects | `start\|restart\|stop --all` with exact target preview and confirmation | All loops menu; show per-project results |
 | Update available | Block compares running and installed code | `version`, `update --check`, `update`, `projects status --json` | Distinguish install from restarting outdated loops |
-| Needs you / Activity | `roundhouse waiting`; feed `.git/roundhouse/feed.jsonl` | Aggregated across projects by the daemon | Right panel; Enter opens the request in `project` |
+| Needs you / Activity | `roundhouse waiting`; `$(roundhouse state-dir)/feed.jsonl` | Aggregated across projects by the daemon | Right panel; Enter opens the request in `project` |
 | Stale / offline / Reconnect | None | Daemon connection state in the status stream | Banner, disabled controls, Reconnect |
 | Quick find (project, sessions, queued, held) | `roundhouse next --queue` per project | None; the TUI filters the aggregate | Find picker |
 | Status line, toasts, sidebar, indicator | See native-only | Live updates through `projects status --json --watch` | Footer and in-app notices; no second OS notifier |
@@ -67,6 +67,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Tern action | CLI today | CLI proposed | TUI |
 |---|---|---|---|
 | List sessions, state, cost | `status --json`; `history --json`; `costs --json` | None | Dashboard session list; Project History |
+| Session handoff | `handoff <run-id> --json` with stdin outside managed OMP; native tool inside | Preserve shared validation and managed-shell refusal | Display the recorded result; never act as the agent |
 | Live or historical session | Native OMP pane, session metadata | `agent list`, `agent transcript <attempt> [--follow]`, `agent open <attempt>` on supported hosts | Read transcript; reveal native session where available |
 | Steer, permit or deny | Native OMP interactions | `agent steer <attempt> -m <text>`; `agent permission <attempt> --request <id> --allow-once\|--deny` | Separate actions scoped to capability and exact request, never ordinary answers |
 | Next waiting agent | Tern focus API | Filter `agent list` by waiting state | Jump to waiting session, distinct from Kata decisions |
@@ -97,7 +98,7 @@ The standalone client doesn't replicate these (Tern UI affordances):
 
 ## Notable gaps
 
-- **Project registry:** list, add, remove, display name and persisted slot count exist only in the plugin. They need CLI form (`projects …`).
+- **Project registry:** the internal `project` helpers already discover, bind, validate relocation and set up checkouts. Membership, ordering, display names and saved slots still need shared `projects` operations.
 - **`tower`:** the aggregate read is undocumented and plugin-bound. It needs a documented, daemon-served schema before clients depend on it.
 - **Restart, Update available, All loops:** no CLI form; the block composes them.
 - **Live session view:** no way to read or attach to a session's output outside Tern.

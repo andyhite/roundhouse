@@ -1,14 +1,14 @@
 # Standalone Roundhouse — implementation backlog
 
-**Unfiled draft.** S01–S28 are planning IDs, not Kata references. No issues, assignments or priorities have been created. [Specification](README.md) · [Parity matrix](parity.md)
+**Filed under `roundhouse#k1av`.** S01–S28 are stable planning IDs. Kata owns live status and dependencies. [Specification](README.md) · [Interface parity](parity.md)
 
-**Proposed parent:** Operate Roundhouse from the CLI, OpenTUI and native Tern against one supervised runtime. The parent tracks delivery, not implementation. Completion requires the same checkout, agents and decisions to survive client changes, and a standalone install that works without Tern.
+**Parent:** Operate Roundhouse from the CLI, OpenTUI and native Tern against one supervised runtime. The parent tracks delivery, not implementation. Completion requires the same checkout, agents and decisions to survive client changes, and a standalone install that works without Tern.
 
-## Before filing
+## Activation
 
-1. Wait for **roundhouse#d549** and the separate OMP extension restructuring. Record their landed revisions and reconcile command names, existing parked-worker work, protected files and any work already delivered. Neither prerequisite belongs in this backlog.
-2. Review the proposed CLI spellings, migration policy and release gates. S01 is a human change. S02–S05 are bounded investigations; evidence may change later drafts. Do not queue a speculative implementation when its experiment fails.
-3. When authorized separately, use the parent for grouping and only the table's predecessors for blocking. Replace planning IDs with real refs. Each child gets its section plus the common contract and relevant spec or parity section. No dependency on a sibling merely for sharing a parent.
+1. The [cutover baseline](README.md#cutover-baseline) records the merged XDG and OMP prerequisites. The workstream epics are `e887`, `ccrv`, `vfjh`, `vctz` and `80sv`, in section order. They track delivery; parent links do not gate workers.
+2. Keep the human gate S01 (`roundhouse#g665`) on Someday through redesign acceptance (`roundhouse#k7jz`, including `roundhouse#33ns`). Review the final integration against the baseline before closing S01 manually. Closing it releases S02–S06; do not dispatch a generator for S01.
+3. S02–S05 are bounded investigations. If an experiment fails, record its blocker and revise the dependent task before releasing it. The table describes internal dependencies only.
 
 ## Dependency table
 
@@ -56,7 +56,7 @@ The investigations and workspace foundation can proceed together after S01. Use 
 
 ### S01 — Record the architecture rules and cutover baseline
 
-**Human-owned.** Incorporate the [proposed rules](README.md#proposed-agentsmd-rules) into guarded `AGENTS.md` without describing future paths as current. Capture the post-prerequisite command surface, version discovery, packaging assumptions, registry keys, supervision owner, extension guards and current release recovery procedure. Reconcile [parity](parity.md) with that baseline.
+**Human-owned.** Keep the [architecture rules](../../AGENTS.md#standalone-architecture-rules) distinct from the current repository map. Capture the post-prerequisite command surface, version discovery, packaging assumptions, registry keys, supervision owner, extension guards and current release recovery procedure. Reconcile [parity](parity.md) with that baseline.
 
 **Accept:** identify existing work to reuse or drop, including parking and extension changes. Identify current CLI consumers of `project`, `run`, `tower`, `supervise` and managed-agent commands. Name each intentional compatibility break and its migration. Record who applies future guarded map changes.
 

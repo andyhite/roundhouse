@@ -1,6 +1,6 @@
 # roundhouse
 
-Bun scripts in strict TypeScript (`src/`, `omp/extensions/`), which Bun runs directly: no build step. The only dependencies are
+Bun scripts in strict TypeScript (`src/`, `omp/extensions/`, `omp/internal/`), which Bun runs directly: no build step. The only dependencies are
 development ones, TypeScript and Bun's types, pinned in `package.json`/`bun.lock` and installed by the typecheck (`bun test/typecheck.js`:
 `tsc --noEmit` on `tsconfig.json`, part of the check and the precheck). Shipped code adds no `.js`, no explicit `any` and no `@ts-` suppression;
 outside data (JSON files, command output) is `unknown` until narrowed. Tests stay JavaScript.
@@ -10,7 +10,7 @@ outside data (JSON files, command output) is `unknown` until narrowed. Tests sta
 - `src/publish/verify.ts`: `roundhouse verify`, the same way: `startVerify(deps)` takes its git, lock, spawns, clock, pid and signals. `src/status/status.ts`, `src/tower/tower.ts`, `src/issues/reply.ts` and `src/loop/dry-run.ts` each export `main(deps)`, which returns the exit code; `bin/roundhouse` passes the real ones.
 - `src/publish/merge.ts`: `roundhouse merge`, the same way: `startMerge(deps)` takes its git and kata, the publish lock, verify, the push, clock, pid and signals. `src/loop/next.ts`: `roundhouse next` (`main(deps)`); its pick order is what the loop and `--dry-run` call in-process.
 - `src/projects/init.ts`, `src/projects/doctor.ts`, `src/publish/approve.ts`, `src/projects/project.ts` and `src/projects/supervise.ts`: `roundhouse init` (binds kata, writes `.roundhouse/config.json` and the checkout's identity; `--reconnect`/`--new` recover it), `upgrade` (moves a project from `.roundhouse.json` and `.git/roundhouse/` to the current layout), `doctor` (read-only setup report), `approve` (applies a session's proposed change to the guarded files), `project` (what the Tern block runs to list and set up projects) and `supervise` (what the plugin does about each project it keeps running). Each runs as a script from `bin/roundhouse`.
-- `omp/prompts/roundhouse-next.md`: the session prompt. `omp/extensions/`: omp extensions (kata contract, one-shot, the generator's `verify` tool); `omp/prompts/`: every slash command. The root `.omp/` is this repo's guarded development setup, not shipped code.
+- `omp/prompts/roundhouse-next.md`: the session prompt. `omp/extensions/roundhouse.ts` restores the managed environment before registering tools, guards and lifecycle hooks from `omp/internal/`. The native `handoff` tool and `src/issues/handoff-command.ts` share `src/issues/record-handoff.ts`; managed sessions MUST use the tool, not shell `handoff`. The optional global `omp/extensions/kata.ts` is independent. NEVER install it into projects or worktrees. The root `.omp/` is guarded development setup, not shipped code.
 - `tern/` and `plugin.toml`: the Tern plugin, one package (id `roundhouse`) whose root is the whole repo so an installed copy carries its tool
   (`roundhouse.loops` block, Roundhouse palette command, status-line segment, toasts for the loops' notices). The host half is
   `tern/host/main.luau` and its modules (`tern/host/`); the window half is `tern/window/main.luau` (+ `block.luau`, `surfaces.luau`).
@@ -21,6 +21,18 @@ outside data (JSON files, command output) is `unknown` until narrowed. Tests sta
   `src/`, where `bun test` covers it: the plugin draws what `roundhouse tower` (`src/tower/tower.ts`,
   `towerView` in `src/tower/tower-view.ts`) returns. The sidebar's Luau cases are `test/tern/ui/sidebar/sidebar.cases.luau`, which run in
   roundhouse's own world.
+
+## Standalone architecture rules
+
+Apply these boundaries as each part moves. The map above describes today's implementation, not the target.
+See [the cutover baseline](docs/standalone/README.md#cutover-baseline) and [interface parity](docs/standalone/parity.md).
+
+- Every Roundhouse operation MUST have a CLI path. Standalone CLI use MUST require neither Tern nor a loaded TUI. Keep Kata authoritative for issues.
+- The daemon MUST own registration and supervision after cutover. Clients NEVER independently claim, restart or recover work. NEVER run both supervisors against one checkout.
+- Resolve checkout identity and private state through `src/runtime/project-state.ts`. Preserve checkout exclusion, one loop per checkout and one owner per attempt. NEVER relaunch on uncertain liveness or silently switch hosts.
+- Core owns workflow decisions and validation. Hosts own process lifetime; harnesses own agent protocols. Keep concrete hosts, harnesses and UI libraries out of core. Extensions MUST contain only behavior requiring the agent runtime.
+- Share action eligibility and view semantics. Keep Dashboard and Project independently launchable. Preserve native Tern interactions and Dojo without requiring them elsewhere.
+- Test CLI-only operation without Tern, host lifecycle and recovery, concurrent clients and interrupted updates in isolation. NEVER use the live development project, personal daemon or installed plugin as a fixture.
 
 ## Check
 

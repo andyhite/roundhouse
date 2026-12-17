@@ -1,6 +1,6 @@
 # Roundhouse without a required terminal host
 
-Design proposal · not shipped · no tickets filed. [Implementation backlog](backlog.md) · [Interface parity](parity.md)
+Target design, not shipped · Kata epic `roundhouse#k1av` · [Implementation backlog](backlog.md) · [Interface parity](parity.md)
 
 A user can install Roundhouse on a machine without Tern, manage Kata issues with Kata, and operate the entire workflow from the CLI. Another user can spend the day in Tern, open a parked worker in the native OMP interface, steer it, and return it to the background. The same user can do both at once against the same running project.
 
@@ -8,12 +8,46 @@ A user can install Roundhouse on a machine without Tern, manage Kata issues with
 
 This release supports one harness (OMP), two execution hosts (headless and Tern), and three clients (CLI, OpenTUI and Tern). Tern remains the flagship integration. No Herdr implementation, additional harness, generic plugin SDK, remote network service, terminal emulator, or replacement for Kata. SSH means running a local client on the same machine as the daemon.
 
-Start implementation only after these independent changes land. Review the resulting interfaces, not their pre-migration filenames:
+These prerequisites are on `main`. Build on their interfaces:
 
 - **roundhouse#d549:** use its platform resolver, committed `.roundhouse/config.json`, ignored main-checkout identity and private state under `$XDG_STATE_HOME/roundhouse/projects/<uuid>/` or the platform equivalent. Preserve its checkout validation, migration, locks and recovery. No second identity scheme or state migration.
 - **OMP restructuring:** consume the unified `roundhouse.ts` entry, native tool wrappers and shared `roundhouse handoff` and verification logic. Do not repeat the extraction. The independent, optional global Kata extension ignores non-Kata and managed sessions. Roundhouse neither installs nor updates it, and never restores per-worktree links.
 
-Reconcile parked-worker work against the landed implementation. Tracking a parked pane and revealing it are not proof that launch, restoration and exit reporting all work while parked.
+## Cutover baseline
+
+S01 (`roundhouse#g665`) records `main` at `66541b04`. XDG landed in `80f5e498` through `a4d0d52d` (`roundhouse#d549`); the checkout config moved in `66541b04`. The OMP change on main is `1f8f7f22`, not the branch SHA. The Dashboard accent fixes are `9dda2865` and `3af9d523`. Before releasing S02–S06, reconcile any subsequent changes from `roundhouse#33ns` and final acceptance `roundhouse#k7jz` against this snapshot. Do not start a second supervisor.
+
+### Current commands and consumers
+
+`bin/roundhouse` dispatches through `src/cli/main.ts`. The [CLI reference](../cli.md) covers the public commands. These are the boundaries that move; the rest of this specification describes the target.
+
+| Surface today | Current consumer and contract | Cutover |
+| --- | --- | --- |
+| `project candidates`, `add`, `relocate`, `setup` | `tern/host/projects.luau` calls `src/projects/project.ts` for picker, binding, relocation checks and in-process init. These helpers do not own membership. | S15 moves all internal callers and fixtures to plural `projects` operations before S19 assigns `project [name]` to the TUI. Do not interpret an old setup invocation as a project selection. |
+| `supervise --projects JSON` | `tern/host/supervisor.luau` polls `src/projects/supervise.ts`, applies its bookkeeping, launches children, tracks exits and adopts live owners. | S13 reuses the policy. S18 retires plugin polling and private supervision arguments when the daemon takes over. Quiesce the old writer first. |
+| `run --session <name>` | The supervisor launches the returned argv; `tern/host/project.luau` requests `--issue` or `--epic`. Operators and scripts also use `--runs`, model overrides, signals and control flags. The loop runs without a pane, but its agents need Tern. | S15 keeps explicit `--session` as a Tern request, adds a standalone host choice and follows daemon-owned work. Test foreground exit and interrupt semantics. Client disconnect alone no longer controls loop lifetime. |
+| `tower --watch`, `--outage`, `--forget` | `tern/host/watcher.luau` sends project and window inputs, consumes the stream and requests stale views; `projects.luau` forgets a snapshot on removal. | S14 reuses TypeScript projections and watch behavior. S18 switches the private plugin stream to the versioned bridge; use `projects status --json --watch` for scripts. Never import a stale snapshot as intent. |
+| `next`, `verify`, `handoff`, `merge` | `omp/prompts/roundhouse-next.md` distinguishes manual `next --claim` from an assigned session. Managed generators use native `verify` → `src/publish/session-verify.ts` → `verify --pre`. Managed handoffs use the native tool, not shell `handoff`. A passing evaluator invokes `merge <branch> --verified <sha>`. | Preserve role, claim, verification, guarded-file and publication checks. Keep `handoff <run-id> --json` on stdin for eligible non-managed callers. No automatic claim or privileged fallback through the daemon. |
+| `plan`, `unblock`, `answer`, `reply`, `approve` | `plan` and `unblock` open interactive OMP tabs. Live answers name an ask; durable replies name a hold; proposal decisions can pin the patch digest. | S16–S17 add foreground conversations outside Tern. Keep these targets separate from tool permissions and preserve native Tern interaction. |
+
+### State and migration inventory
+
+- `src/runtime/project-state.ts` resolves the main checkout for linked worktrees. Use `state-dir` for read-only discovery, `init --reconnect <uuid>` for lost identity and `init --new` for a copy. Never derive identity from the display name or a worktree file. Keep `loop.lock` in resolved state and `roundhouse-merge.lock` in the Git common directory. A per-user daemon alone cannot prove cross-user exclusion; exercise both roots in S13.
+- `tern/host/base.luau` and `supervisor.luau` use the ordered KV `projects` list. Export `path`, `name`, `slots` and explicit `run` intent. Reconcile `since`, `restart` and `pid` with live locks; never replay them as commands. Process handles, exits and retry bookkeeping in the VM are not a durable registry. If reading KV fails, abort import rather than replacing the list with an empty one.
+- Keep `views`, `shown` and `indicator` as presentation preferences. `tower` and `summary` are projections; `agents`, `asked`, `interactive` and `discuss` carry native interaction data. None establishes checkout identity or loop ownership. Preserve the KV data until the UUID mappings and stopped states have been verified.
+- R12 (`roundhouse#mq3e`, `2e682cf`) retained visible tabs after seven failed parking cases. `src/integrations/tern-view.ts` recognizes parked blocks and `tern/window/block.luau` can reveal one. S03 should rerun the existing isolated cases for parked launch, session naming, CLI reveal and window-close synchronization before introducing new machinery. Do not report parked launch as shipped.
+
+### OMP integration to preserve
+
+`omp/extensions/roundhouse.ts` restores the overlay's environment **before** registering guards, verification and session events. `omp/internal/guards.ts` intercepts bash before execution, supplies compaction context and checks main-agent completion. The native handoff tool and CLI share `src/issues/record-handoff.ts`; `src/issues/handoff-command.ts` validates the running record, token, role and worktree and rejects managed shells. Reuse `src/issues/session-context.ts`, `src/loop/inbox.ts` and `src/status/reported.ts`. Do not reintroduce the old two-entry installation or the Kata worktree exception.
+
+S02 compares transports against `runs/<run>` sidecars: `.config.yml` and `.env` for restoration, `.omp.json` for session and transcript identity, `.state.json` for activity and usage, `.inbox.jsonl` with `.offset` and `.answers` for delivery and receipts. Keep subagent costs without replacing main-agent state. Pending messages, retries and usage limits affect idle completion. Replace each channel only after proving equivalent behavior; observing a command after execution cannot replace a guard.
+
+### Release and recovery today
+
+The root `plugin.toml` supplies `--version` and Tern installs the whole repository. `tern/host/base.luau` constructs PATH and invokes Bun on `tern.plugin.dir/bin/roundhouse`. `src/runtime/tool-root.ts` resolves prompts and the managed extension, and hashes `bin`, `src` and `omp` for loop update notices, not the plugin UI. S06 must move version discovery and digest coverage with the code. S24–S25 replace plugin-relative launchers and shell links with one stable installation; export legacy KV **before** replacing the old plugin. Keep linked development installs untouched.
+
+Today, follow [Update](../setup.md#update): replace the installed copy, restart outdated loops and reload the plugin or restart Tern if host and window disagree. There is no coordinated binary rollback. For a failed release, stop writers and restore the known-good compatible package. `upgrade` migrates **project state**, not binaries: retry an interrupted migration with the same command. Crossing back to a pre-XDG version requires the separate [state rollback procedure](../files.md#upgrading) with writers stopped. Never downgrade by switching the plugin alone across that boundary.
 
 ## One owner for each decision
 
@@ -123,12 +157,6 @@ Install Roundhouse first. `roundhouse tern install` installs the bundled plugin 
 
 Stage separately, verify authenticity and compatibility, then switch a stable launcher. Pin live work to its original assets until safe retirement. Defer incompatible changes until drained. Record progress across daemon restart and plugin replacement; these are not one atomic filesystem operation. Verify loaded plugin and daemon after activation, restore the prior compatible set on failure or report exact recovery when rollback is unsafe. Never roll state backward blindly. Tern plugin changes can reload other plugins; surface this before applying them. Prove packaging, platform support and rollback in isolation before choosing the installer format.
 
-## Proposed AGENTS.md rules
+## Repository rules
 
-Human-approved cutover text, not a change to the guarded file in this draft. Update the repository map, commands and verification guidance alongside the relevant moves.
-
-- Every Roundhouse operation MUST have a CLI path. CLI-only operation MUST work without Tern or a loaded TUI. Keep Kata authoritative for issues.
-- The daemon MUST own registration and supervision. Clients NEVER claim, restart or recover work independently. Preserve checkout exclusion and one owner per attempt.
-- Core MUST own workflow decisions and validation. Hosts own processes; harnesses own agent protocols. Extensions MUST contain only behavior requiring execution inside the harness.
-- Clients MUST share action availability and view semantics. Preserve native Tern enhancements. Keep Dashboard and Project independently launchable.
-- Test standalone operation without Tern, common host lifecycle cases, concurrent clients and interrupted updates. NEVER exercise a live development project, user daemon or installed plugin in tests.
+[AGENTS.md](../../AGENTS.md#standalone-architecture-rules) is authoritative. Andy applies future guarded map, command and verification changes on main after reviewing the proposal from the ticket that moves each boundary. Managed branches do not edit guarded files. S28 reconciles the final map.
