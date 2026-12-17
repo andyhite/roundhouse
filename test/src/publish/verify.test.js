@@ -1082,6 +1082,8 @@ test("a verify process killed alone doesn't free the lock while its command live
 	const trap = `trap 'echo term-a >> order.log; until [ -e go-a ]; do sleep 0.02; done; echo exit-a >> order.log; kill $!; exit 7' TERM; echo $$ > a.pid; echo enter-a >> order.log; sleep 30 & wait`;
 	const a = verify(r, "a", { body: trap });
 	await until("a to hold", () => r.order().includes("enter-a"));
+	// enter-a can print before verify rewrites its holder record with the guard's pid; killed in that gap its record names only the dead verify
+	await until("the holder record to name its guard", () => { try { return Number.isInteger(JSON.parse(readFileSync(join(r.vdir, "holder.0.json"), "utf8")).guard); } catch { return false; } });
 	const cmdPid = Number(readFileSync(join(r.dir, "a.pid"), "utf8"));
 	a.p.kill("SIGKILL"); // the verify process only, not its command or guard
 	expect(await a.done).toBe(137);
