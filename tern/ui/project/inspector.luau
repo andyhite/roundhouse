@@ -120,7 +120,8 @@ end
 -- to: Issues when nil), need (decide.luau's need for this issue, or nil), queue (its place: { rank, role } while it's a
 -- pick, { held = { kind, why, with } } while it's held back, else nil), stopped (the loop is stopped), title (id -> a
 -- listed issue's title), dialogKey (where the caller draws Decide.dialog), send (ui, key, ev, value), needSend (ui, key,
--- op, id, extra), render (ui) }. Returns the inspector's node.
+-- op, id, extra), render (ui), link (ui: the Graph's Link from this issue, while the Graph shows it; nil elsewhere) }.
+-- Returns the inspector's node.
 function Inspector.draw(parent: any, s: any): any
 	local r, d = s.row, s.detail
 	local id = r.issue
@@ -172,6 +173,13 @@ function Inspector.draw(parent: any, s: any): any
 		elseif st and type(st.why) == "string" then st.why else ""
 	Discuss.button(nav, { dir = s.dir, id = id, ref = s.ref, title = title, status = if #status > 0 then table.concat(status, " · ") else "Open",
 		why = if #why > 200 then string.sub(why, 1, (utf8.offset(why, 198) or 199) - 1) .. "…" else why, render = s.render })
+	if s.link then
+		kit.button(nav, "link", { class = "rhd-button rhq-link-b", title = "Link this issue to another: choose it in the graph", on = {
+			click = function(ui: PaneUI, _ev: PaneEvent)
+				s.link(ui)
+			end,
+		} }, nil, "Link")
+	end
 	local n = if type(r.priority) == "string" then tonumber(string.sub(r.priority, 2)) else nil
 	if n and PRI[n + 1] then
 		local p = kit.el(line, "prio", "span", { class = "rhq-prio", ["data-urgent"] = n == 0 })

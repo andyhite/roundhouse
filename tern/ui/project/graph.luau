@@ -11,10 +11,13 @@
 -- muted dash and naming their parent with Go to; arrows prerequisite -> dependent, solid when the link joins the two cards
 -- themselves, dashed through a child, both when both are true. A search dims the cards with no match in or under them.
 -- Each card is a hit region: a click inspects (the one inspector beside, as the other layouts), a double-click or Open
--- drills into a parent, Go to shows an External card where it lives, selected. Keys on the drawing: arrows move between
--- cards by place, ↵ inspects, o opens a parent, Esc (or ⌫) goes back a level, = / - / 0 zoom. Narrow (the stylesheet's
--- container query, below 600px) the same level is a stacked list instead, each card with its Blocks and Blocked by lines
--- (dashed: through a child), no scope picker and no sideways pan.
+-- drills into a parent, Go to shows an External card where it lives, selected; the selected card has Link, and each edge
+-- is a hit region too (links.luau, g.links: the dependency editing, its prompt drawn under the bar while a link is being
+-- made, when a card chosen is its second endpoint). Keys on the drawing: arrows move between cards by place, ↵ inspects
+-- (choosing, it picks), o opens a parent, l links, d removes a dependency of the card, Esc (or ⌫) ends a choosing, else
+-- goes back a level, = / - / 0 zoom. Narrow (the stylesheet's container query, below 600px) the same level is a stacked
+-- list instead, each card with its Blocks and Blocked by lines (dashed: through a child; a press opens their removal),
+-- no scope picker and no sideways pan.
 -- What it keeps is the caller's (browser.luau's per-project state u): the levels drilled into (u.gpath, ids from the top)
 -- and the zoom (u.zoom); a refresh keeps both, a level that no longer exists is left.
 local kit = tern.kit
@@ -61,6 +64,7 @@ local ICONS: { [string]: string } = {
 	flag = "M5 21L5 4M5 4L17 4L15 8L17 12L5 12",
 	external = "M7 17L17 7M8 7L17 7L17 16",
 	chev = "M9 6L15 12L9 18",
+	link = circle(8, 16, 4.5) .. circle(16, 8, 4.5) .. "M10 14L14 10",
 }
 local SHAPES: { [string]: { { { number } } } } = {}
 for k, d in ICONS do
@@ -350,8 +354,9 @@ local function look(c: any, g: any, roll: any): any
 	return { fill = "--bg-3", ink = "--t1", sub = "--t2", kind = "plain" }
 end
 
--- One card's drawing items (its hit regions included) at its place.
-local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [number]: boolean }?, selected: boolean)
+-- One card's drawing items (its hit regions included) at its place. linkable: Link in its foot (the selected card, while
+-- no link is being made), a hit region "l\t<key>".
+local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [number]: boolean }?, selected: boolean, linkable: boolean?)
 	local x, y = c.x, c.y
 	local r = c.row
 	local L = look(c, g, roll)
@@ -452,15 +457,23 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 		end
 	end
 	ty += 22
+	local linkW = if linkable then 17 + textW("Link", 12, true) else 0
 	if c.ext and r then
 		local to = if c.up then c.up.title else g.project
-		local label = cut(`Go to {to}`, 12, false, w)
+		local label = cut(`Go to {to}`, 12, false, w - (if linkable then linkW + 12 else 0))
 		table.insert(items, { "text", left, ty, label, size = 12, ink = if L.kind == "closed" or L.kind == "plain" then "--accent-ink" else L.ink })
 		table.insert(items, { "rect", left - 2, ty - 13, textW(label, 12) + 4, 18, hit = `g\t{c.key}` })
 	elseif parent then
 		table.insert(items, { "text", left, ty, "Open", size = 12, weight = 600, ink = if L.kind == "plain" then "--accent-ink" else L.ink })
 		icon(items, "chev", left + 34, ty - 10, 12, if L.kind == "plain" then "--accent-ink" else L.ink)
 		table.insert(items, { "rect", left - 2, ty - 13, 52, 18, hit = `o\t{c.key}` })
+	end
+	if linkable then
+		local ink = if L.kind == "plain" or L.kind == "closed" then "--accent-ink" else L.ink
+		local lx = x + CW - 12 - linkW
+		icon(items, "link", lx, ty - 11, 13, ink)
+		table.insert(items, { "text", lx + 17, ty, "Link", size = 12, weight = 600, ink = ink })
+		table.insert(items, { "rect", lx - 2, ty - 13, linkW + 4, 18, hit = `l\t{c.key}` })
 	end
 end
 
@@ -527,22 +540,32 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 		return -span / 2 + span * (i - 1) / (#sorted - 1)
 	end
 	local inner: { any } = {}
+	-- an edge's hit region: small squares along its curve, under the cards (a card wins where they meet)
+	local function hits(pts: { { number } }, name: string)
+		for i = 2, #pts - 1 do
+			table.insert(inner, { "rect", pts[i][1] - 7, pts[i][2] - 7, 14, 14, hit = name })
+		end
+	end
 	for _, x in edges do
 		local ao, bo = offset(outs[x.a.key], x.b), offset(ins[x.b.key], x.a)
 		local ink = "--t3"
+		local name = `e\t{x.a.key}\t{x.b.key}`
 		if x.e.direct then
 			local pts = curve(x.a, x.b, ao - (if x.e.indirect then 4 else 0), bo - (if x.e.indirect then 4 else 0))
 			stroke(inner, pts, 1.5, ink)
 			arrow(inner, pts, ink)
+			hits(pts, name)
 		end
 		if x.e.indirect then
 			local pts = curve(x.a, x.b, ao + (if x.e.direct then 4 else 0), bo + (if x.e.direct then 4 else 0))
 			stroke(inner, pts, 1.5, ink, 5, 4)
 			arrow(inner, pts, ink)
+			hits(pts, name)
 		end
 	end
+	local u = g.u
 	for _, c in cards do
-		drawCard(inner, c, g, roll, lit, c.key == g.u.sel)
+		drawCard(inner, c, g, roll, lit, c.key == u.sel or c.key == u.link, c.key == u.sel and not u.link and c.row ~= nil)
 	end
 	local z = (g.u.zoom or 100) / 100
 	return { { "transform", { z, 0, 0, z, 0, 0 }, inner } }, cards
@@ -619,7 +642,8 @@ function Graph.pathTo(view: any, id: string, rowsByIssue: { [string]: number }):
 	return out
 end
 
--- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, indirect }.
+-- The relations a narrow card lists: Blocks (its edges out) and Blocked by (in), each { dir, title, direct, indirect,
+-- from, to (the edge's cards' keys) }.
 function Graph.relations(level: any, g: any, key: string): { any }
 	local out = {}
 	local function name(k: any): string
@@ -633,12 +657,12 @@ function Graph.relations(level: any, g: any, key: string): { any }
 	end
 	for _, e in level.edges do
 		if keyOf(e.from) == key then
-			table.insert(out, { dir = "Blocks", title = name(e.to), direct = e.direct, indirect = e.indirect })
+			table.insert(out, { dir = "Blocks", title = name(e.to), direct = e.direct, indirect = e.indirect, from = key, to = keyOf(e.to) })
 		end
 	end
 	for _, e in level.edges do
 		if keyOf(e.to) == key then
-			table.insert(out, { dir = "Blocked by", title = name(e.from), direct = e.direct, indirect = e.indirect })
+			table.insert(out, { dir = "Blocked by", title = name(e.from), direct = e.direct, indirect = e.indirect, from = keyOf(e.from), to = key })
 		end
 	end
 	return out
@@ -760,6 +784,9 @@ function Graph.draw(main: any, g: any)
 			end,
 		} }, nil, "Inspect epic")
 	end
+	g.level, g.drawKey = level, drawKey
+	local links = g.links
+	links.prompt(main, g)
 	if not level then
 		kit.el(main, "gnone", "div", { class = "rhp-empty", role = "status", text = "No issues at this level" })
 		return
@@ -771,15 +798,31 @@ function Graph.draw(main: any, g: any)
 	local function act(ui: PaneUI, a: string, from: string?)
 		local cur = from or u.sel
 		if a == "inspect" then
-			if cur and g.rowsByIssue[cur] then
+			if u.link and cur then
+				links.choose(ui, g, cur)
+			elseif cur and g.rowsByIssue[cur] then
 				g.select(ui, drawKey, cur, true)
+			end
+		elseif a == "link" then
+			if u.link and cur then
+				links.choose(ui, g, cur)
+			elseif cur and g.rowsByIssue[cur] then
+				links.start(ui, g, cur)
+			end
+		elseif a == "unlink" then
+			if cur and g.rowsByIssue[cur] then
+				links.card(ui, g, cur)
 			end
 		elseif a == "open" then
 			if cur then
 				drill(ui, cur)
 			end
 		elseif a == "back" then
-			back(ui)
+			if u.link then
+				links.cancel(ui, g)
+			else
+				back(ui)
+			end
 		elseif a == "in" or a == "out" or a == "reset" then
 			zoomBy(ui, if a == "in" then 1 elseif a == "out" then -1 else nil)
 		else
@@ -792,20 +835,30 @@ function Graph.draw(main: any, g: any)
 	end
 	local function hit(ui: PaneUI, value: string)
 		local kind, key = string.match(value, "^(%a)\t(.+)$")
-		if not key or not g.rowsByIssue[key] then
+		if kind == "e" and key then
+			local a, b = string.match(key, "^([^\t]+)\t([^\t]+)$")
+			if a and b then
+				links.edge(ui, g, a, b)
+			end
+			return
+		elseif not key or not g.rowsByIssue[key] then
 			return
 		end
 		if kind == "o" then
 			drill(ui, key)
 		elseif kind == "g" then
-			goPath(ui, Graph.pathTo(g.view, key, g.rowsByIssue), key, true)
+			goPath(ui, Graph.pathTo(g.view, key, g.rowsByIssue), key, not u.link)
+		elseif kind == "l" then
+			links.start(ui, g, key)
+		elseif u.link then
+			links.choose(ui, g, key)
 		else
 			g.select(ui, drawKey, key, true)
 		end
 	end
 	local keys = { left = "left", right = "right", up = "up", down = "down", home = "first", ["end"] = "last", enter = "inspect", o = "open",
-		escape = "back", backspace = "back", ["="] = "in", ["-"] = "out", ["0"] = "reset" }
-	local box = kit.el(main, "glevel", "div", { class = "rhg-level", keys = keys, on = {
+		escape = "back", backspace = "back", ["="] = "in", ["-"] = "out", ["0"] = "reset", l = "link", d = "unlink" }
+	local box = kit.el(main, "glevel", "div", { class = "rhg-level", ["data-linking"] = u.link ~= nil, keys = keys, on = {
 		shortcut = function(ui: PaneUI, ev: PaneEvent)
 			act(ui, ev.value, g.issueAt[ev.target])
 		end,
@@ -838,19 +891,26 @@ function Graph.draw(main: any, g: any)
 				end
 			end,
 		} })
-	-- narrow: the same cards stacked, each with what it blocks and what blocks it
+	-- narrow: the same cards stacked, each with what it blocks and what blocks it (each a press: remove that dependency)
 	local list = kit.el(box, "narrow", "div", { class = "rhg-narrow", role = "listbox", ["aria-label"] = label })
 	for _, c in cards do
 		local r = c.row
 		local L = look(c, g, roll)
 		local picked = c.key == u.sel
+		local rels = Graph.relations(level, g, c.key)
 		local item = kit.el(list, c.key, "div", { class = "rhg-item", role = "option", tabindex = if picked then "0" else "-1", ["aria-selected"] = if picked then "true" else "false",
-			["data-look"] = L.kind, ["data-ext"] = c.ext, ["data-dim"] = lit ~= nil and c.at ~= nil and not lit[c.at], ["aria-label"] = about(c, g, level), on = {
+			["data-look"] = L.kind, ["data-ext"] = c.ext, ["data-dim"] = lit ~= nil and c.at ~= nil and not lit[c.at], ["data-pointed"] = c.key == u.link,
+			["aria-label"] = about(c, g, level), on = {
 				click = function(ui: PaneUI, ev: PaneEvent)
-					if string.match(ev.target, "/go$") or string.match(ev.target, "/go/") then
+					local n = tonumber(string.match(ev.target, "/r(%d+)$") or string.match(ev.target, "/r(%d+)/") or "")
+					if n and rels[n] then
+						return -- its own press: the relation's removal
+					elseif string.match(ev.target, "/go$") or string.match(ev.target, "/go/") then
 						hit(ui, `g\t{c.key}`)
 					elseif string.match(ev.target, "/open$") or string.match(ev.target, "/open/") then
 						drill(ui, c.key)
+					elseif r and u.link then
+						links.choose(ui, g, c.key)
 					elseif r then
 						g.select(ui, ev.key, c.key, true)
 					end
@@ -864,48 +924,19 @@ function Graph.draw(main: any, g: any)
 			g.issueAt[item.key] = c.key
 			table.insert(g.nav, c.key)
 		end
-		if c.ext then
-			local ext = kit.el(item, "ext", "span", { class = "rhg-ext" })
-			kit.glyph(ext, "ico", "open", "rhg-ext-ico")
-			kit.el(ext, "t", "span", { text = `External · {if c.up then c.up.title elseif r then g.project else (string.match(c.key, "^([^#]+)#") or "")}` })
-		end
-		local head = kit.el(item, "head", "span", { class = "rhg-head" })
-		if c.at and g.P.parent[c.at] then
-			kit.glyph(head, "ico", "layers", "rhg-ico")
-		end
-		kit.el(head, "title", "span", { class = "rhg-title", text = if r then r.title else c.key })
-		if r and r.children and g.P.parent[c.at] then
-			kit.el(head, "pill", "span", { class = "rhp-pill", text = r.children })
-		end
-		local s = if r then g.state(r) else nil
-		local meta = kit.el(item, "meta", "span", { class = "rhg-meta" })
-		if c.at and g.P.parent[c.at] and not r.closed then
-			local x = roll[c.at]
-			for n, b in (if x then x.busy else {}) do
-				if n <= 2 then
-					kit.glyph(meta, `b{n}`, b.icon, "rhg-sym")
-					kit.el(meta, `l{n}`, "span", { text = b.label })
-				end
-			end
-			if x and x.needs > 0 then
-				kit.el(meta, "needs", "span", { class = "rhg-chip", text = `{x.needs} needs you` })
-			end
-		elseif s then
-			if s.icon ~= "ring" then
-				kit.glyph(meta, "sym", s.icon, "rhg-sym")
-			end
-			kit.el(meta, "state", "span", { text = s.label })
-			if r.elapsed then
-				kit.el(meta, "time", "span", { class = "rhg-time", text = r.elapsed })
-			end
-		end
+		Graph.cardBody(item, c, g, roll)
 		if c.ext and r then
 			kit.el(item, "go", "button", { class = "rhg-link", type = "button", tabindex = "-1", text = `Go to {if c.up then c.up.title else g.project}` })
 		elseif c.at and g.P.parent[c.at] then
 			kit.el(item, "open", "button", { class = "rhg-link", type = "button", tabindex = "-1", text = "Open" })
 		end
-		for n, x in Graph.relations(level, g, c.key) do
-			local rel = kit.el(item, `r{n}`, "span", { class = "rhg-rel", ["data-indirect"] = not x.direct })
+		for n, x in rels do
+			local rel = kit.el(item, `r{n}`, "button", { class = "rhg-rel", type = "button", tabindex = "-1", ["data-indirect"] = not x.direct,
+				title = "Remove this dependency…", on = {
+					click = function(ui: PaneUI, _ev: PaneEvent)
+						links.edge(ui, g, x.from, x.to)
+					end,
+				} })
 			kit.el(rel, "mark", "i", { class = "rhg-mark", ["aria-hidden"] = "true" })
 			kit.el(rel, "t", "span", { text = `{x.dir} {x.title}` })
 		end
@@ -919,6 +950,57 @@ function Graph.draw(main: any, g: any)
 	kit.el(ind, "mark", "i", { class = "rhg-mark" })
 	kit.el(ind, "t", "span", { text = "Indirect" })
 	kit.el(legend, "hint", "span", { class = "rhg-hint", text = "Prerequisite → dependent · Double-click a parent to open" })
+end
+
+-- A card's text as the narrow list and the link dialogs draw it, into item: External and where (an outside card), the
+-- title (a parent's layers mark and closed/total), then a parent's work under it or the issue's own state and time.
+-- c: { key, at?, row?, up?, ext } (cardsOf's or Graph.cardOf's), roll: rollup's.
+function Graph.cardBody(item: any, c: any, g: any, roll: any)
+	local r = c.row
+	if c.ext then
+		local ext = kit.el(item, "ext", "span", { class = "rhg-ext" })
+		kit.glyph(ext, "ico", "open", "rhg-ext-ico")
+		kit.el(ext, "t", "span", { text = `External · {if c.up then c.up.title elseif r then g.project else (string.match(c.key, "^([^#]+)#") or "")}` })
+	end
+	local head = kit.el(item, "head", "span", { class = "rhg-head" })
+	if c.at and g.P.parent[c.at] then
+		kit.glyph(head, "ico", "layers", "rhg-ico")
+	end
+	kit.el(head, "title", "span", { class = "rhg-title", text = if r then r.title else c.key })
+	if r and r.children and g.P.parent[c.at] then
+		kit.el(head, "pill", "span", { class = "rhp-pill", text = r.children })
+	end
+	local s = if r then g.state(r) else nil
+	local meta = kit.el(item, "meta", "span", { class = "rhg-meta" })
+	if c.at and g.P.parent[c.at] and not r.closed then
+		local x = roll[c.at]
+		for n, b in (if x then x.busy else {}) do
+			if n <= 2 then
+				kit.glyph(meta, `b{n}`, b.icon, "rhg-sym")
+				kit.el(meta, `l{n}`, "span", { text = b.label })
+			end
+		end
+		if x and x.needs > 0 then
+			kit.el(meta, "needs", "span", { class = "rhg-chip", text = `{x.needs} needs you` })
+		end
+	elseif s then
+		if s.icon ~= "ring" then
+			kit.glyph(meta, "sym", s.icon, "rhg-sym")
+		end
+		kit.el(meta, "state", "span", { text = s.label })
+		if r.elapsed then
+			kit.el(meta, "time", "span", { class = "rhg-time", text = r.elapsed })
+		end
+	end
+end
+
+-- The card of issue (or unlisted ref) key as the link dialogs show it: External when it isn't a card of the level shown.
+function Graph.cardOf(g: any, key: string): any
+	local at = g.rowsByIssue[key]
+	local r = if at then g.view.rows[at] else nil
+	local levelAt = if g.level then g.level.at else 0
+	return { key = key, at = at, ref = if at then nil else key, row = r, up = if r and r.up then g.view.rows[r.up] else nil,
+		ext = not r or (r.up or 0) ~= levelAt }
 end
 
 Graph.CW, Graph.CH, Graph.PX, Graph.PY, Graph.PAD = CW, CH, PX, PY, PAD

@@ -169,3 +169,58 @@ test("issue label adds and removes a label, refuses acceptance and source with n
 	expect([labels.code, JSON.parse(labels.out[0])]).toEqual([0, ["bug", "enhancement"]]);
 	expect((await issue(["kid", "label", "toggle", "bug"], run)).code).toBe(2);
 });
+
+// kata list --status all as the link check reads it: epic over a and b, c and d unparented, d closed, b after a, c after b
+// (so c after a, transitively) and x after another project's open issue
+const LISTED = [
+	{ short_id: "epic", status: "open" },
+	{ short_id: "a", status: "open", parent: ref("epic") },
+	{ short_id: "b", status: "open", parent: ref("epic"), blocked_by: [ref("a")] },
+	{ short_id: "c", status: "open", blocked_by: [ref("b")] },
+	{ short_id: "d", status: "closed" },
+	{ short_id: "x", status: "open", blocked_by: [{ short_id: "d12", project: "docs", qualified_id: "docs#d12", status: "open" }] },
+];
+const linking = () => {
+	const runs = [];
+	return { runs, run: (cmd) => { runs.push(cmd); return cmd[1] === "list" ? { code: 0, out: JSON.stringify({ issues: LISTED }), err: "" } : { code: 0, out: "", err: "" }; } };
+};
+
+test("issue blocked-by adds or removes exactly the one kata link, after kata's own read of the project", async () => {
+	const { runs, run } = linking();
+	expect(await issue(["c", "blocked-by", "add", "epic"], run)).toEqual({ code: 0, out: ["epic now blocks c."], err: [] });
+	expect(await issue(["b", "blocked-by", "rm", "a"], run)).toEqual({ code: 0, out: ["a no longer blocks b."], err: [] });
+	// another project's blocker, removed as kata lists it
+	expect((await issue(["x", "blocked-by", "rm", "docs#d12"], run)).code).toBe(0);
+	const list = ["kata", "list", "--status", "all", "--limit", "0", "--json"];
+	expect(runs).toEqual([list, ["kata", "edit", "c", "--blocked-by", "epic"], list, ["kata", "edit", "b", "--remove-blocked-by", "a"],
+		list, ["kata", "edit", "x", "--remove-blocked-by", "docs#d12"]]);
+});
+
+test("issue blocked-by refuses self, containment, a closed end, a duplicate, a cycle and a stale pair, with no edit run", async () => {
+	const cases = [
+		[["a", "add", "a"], "An issue can't block itself."],
+		[["a", "add", "epic"], "A parent and its own child can't be linked"],
+		[["epic", "add", "b"], "A parent and its own child can't be linked"],
+		[["c", "add", "d"], "d is closed"],
+		[["d", "add", "c"], "d is closed"],
+		[["b", "add", "a"], "a already blocks b."],
+		[["a", "add", "c"], "That would make a cycle: a already comes before c."],
+		[["c", "rm", "a"], "a no longer blocks c."],
+		[["nope", "add", "a"], "nope isn't an issue of this project."],
+		[["a", "add", "nope"], "nope isn't an issue of this project."],
+	];
+	for (const [[dependent, op, blocker], why] of cases) {
+		const { runs, run } = linking();
+		const r = await issue([dependent, "blocked-by", op, blocker], run);
+		expect([dependent, blocker, r.code, r.out, r.err[0].startsWith(why), r.err[0].endsWith("Nothing changed.")]).toEqual([dependent, blocker, 1, [], true, true]);
+		expect(runs.map((c) => c[1])).toEqual(["list"]);
+	}
+	// usage: a bad op, a qualified blocker to add, a missing argument: nothing read or run
+	for (const argv of [["a", "blocked-by", "toggle", "b"], ["a", "blocked-by", "add", "docs#d12"], ["a", "blocked-by", "add"], ["a#b", "blocked-by", "add", "c"]]) {
+		const r = await issue(argv, () => { throw new Error("ran"); });
+		expect(r.code).toBe(2);
+	}
+	// a failed edit fails the command
+	const failed = await issue(["c", "blocked-by", "add", "epic"], (cmd) => (cmd[1] === "edit" ? { code: 1, out: "", err: "edit refused" } : linking().run(cmd)));
+	expect([failed.code, failed.err[0]]).toEqual([1, "roundhouse issue: kata edit c: edit refused"]);
+});

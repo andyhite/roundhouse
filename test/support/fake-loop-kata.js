@@ -340,7 +340,7 @@ export async function kataCall(argv, env) {
 // - $HOME/fail-kata-init: `init` fails (exit 1) and writes nothing.
 // - $HOME/fake-kata-docbank: the daemon has a Docbank: `docbank attachments link` (doctor's probe, of a path that isn't there)
 //   answers docbank_not_found; without it, docbank_not_configured.
-// `ui <ref>` prints the web UI address it would open. An issue given a `revision` keeps it as kata does: meta set, meta
+// `ui <ref>` prints the web UI address it would open; `edit --blocked-by|--remove-blocked-by` adds or drops one blocked_by ref. An issue given a `revision` keeps it as kata does: meta set, meta
 // unset and close move it (a comment doesn't), and their --if-match <N|rev-N> refuses another (exit 6, revision_conflict).
 // Its argv, filters, output and not-found failure are kataArgs's
 // (above). Run as a program (the plugin tests put a symlink to this file on PATH), or in-process:
@@ -379,6 +379,12 @@ export function fakeKata(argv, { cwd = process.cwd(), home = homedir() } = {}) {
 		case "comment": issue.comments.push({ author: "human", body: opt("-m") ?? opt("--body"), created_at: new Date().toISOString() }); save(); break;
 		case "meta set": { const g = metaGuard(issue.metadata, pos[1], flags); if (g) return done(g.code, g.err); issue.metadata = { ...issue.metadata, [pos[1]]: pos[2] }; save(); break; }
 		case "meta unset": if (issue.metadata) delete issue.metadata[pos[1]]; save(); break;
+		// the Project block's Graph: one blocked-by link added or removed, kept as kata list gives them
+		case "edit":
+			if ("--blocked-by" in flags) issue.blocked_by = [...(issue.blocked_by ?? []).filter((b) => b.short_id !== opt("--blocked-by")),
+				{ short_id: opt("--blocked-by"), status: s.issues[opt("--blocked-by")]?.status ?? "open" }];
+			if ("--remove-blocked-by" in flags) issue.blocked_by = (issue.blocked_by ?? []).filter((b) => b.short_id !== opt("--remove-blocked-by"));
+			save(); break;
 		case "label rm":
 			if (existsSync(join(dir, "fail-label-rm"))) return done(1, "kata: label rm failed");
 			issue.labels = issue.labels.filter((l) => l !== pos[1]); save(); break;

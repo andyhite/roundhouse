@@ -3,7 +3,8 @@
 // change of status, activity or priority never moves a card (positions come from membership, links and creation order).
 //
 // graphOf(rows, list): rows are issueView's (up: the parent's place, 1 the first; acceptance), list issueTree's in the same
-// order (project, id, created, prereqs: every blocked_by link as { ref, id, closed }). -> { levels }, one level for the
+// order (project, id, created, prereqs: every blocked_by link as { ref, id, closed }). -> { levels, links }: links every
+// [blocker, dependent] link between two listed issues (places), open or closed, containment too; one level for the
 // top (at 0) and one for each row with children that are work (at: its place), each { at, w, h, cards, edges }:
 // - cards: the level's immediate children that are work (no acceptance criteria), then its External cards: the outside
 //   endpoint of a link that crosses the level's edge, the concrete issue itself (key: its place; an issue the read didn't
@@ -102,7 +103,8 @@ export function graphOf(rows, list) {
 		const level = { at: L, ...layout(cards, [...edges.values()]), edges: [...edges.values()] };
 		levels.push(level);
 	}
-	return { levels };
+	// every link between two listed issues, containment too: what the Graph's link editing checks a new one against
+	return { levels, links: pairs.filter(([b]) => typeof b === "number") };
 }
 
 // Places cards (each with at or ref) on a grid: { w, h, cards } with x, y set and cards in reading order.

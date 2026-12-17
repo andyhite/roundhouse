@@ -38,13 +38,22 @@
 -- - discuss-cancel "<dir>\n<id>\n<seq>": the dialog closed while that Send waits for the window: its entry goes.
 -- - copy-ref "<dir>\n<id>": the issue's qualified reference to the clipboard; dojo "<dir>": the project's Dojo
 --   (roundhouse://dojo/<dir>). Neither sends anything to an agent.
+-- And the Graph's dependency editing (tern/ui/project/graph.luau), a write:
+-- - link "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>": the one kata link "<blocker> blocks <dependent>" added or
+--   removed by `roundhouse issue <dependent> blocked-by add|rm <blocker>` (src/issues/issue.js, which checks kata's own
+--   read again: self, a parent and its own child, closed, duplicate, cycle, stale). One change at a time per block (a
+--   second while one runs, a double click's too, is refused, nothing run). Refused here first: an issue this project
+--   doesn't list (add: either end; rm: the dependent), add on one issue twice, a closed end or an acceptance criterion,
+--   rm of a pair the graph shown no longer has. The model's issues.link { seq, op, state (busy, done, failed), error }
+--   says how it went (an envelope refused also ends it failed); once it ran, the watcher polls at once (the Graph, the
+--   Queue's eligibility) and both ends' details are read again (the inspector).
 local Base = require("./base")
 local Watcher = require("./watcher")
 local Dashboard = require("./dashboard")
 local projectBlocks = Base.projectBlocks
 
 local PROTOCOL = 1 -- tern/ui/project/main.luau's PROTOCOL says the same
-local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true }
+local WRITES = { comment = true, reply = true, label = true, ["issue-act"] = true, need = true, link = true }
 local DISCUSS = { discuss = true, ["discuss-cancel"] = true, ["copy-ref"] = true, dojo = true }
 local DISCUSS_MAX = 8000
 local DISCUSS_MS = 15000 * Base.SCALE
@@ -198,6 +207,71 @@ Dashboard.projectAction = function(state: any, act: string, value: string, cx: B
 	end
 end
 
+-- The link event (see the header), rest its value after the envelope.
+local function link(state: any, rest: string, cx: BlockCx)
+	local dir, n, op, blocker, dependent = string.match(rest, "^([^\n]*)\n(%d+)\n(%a+)\n([^\n]+)\n([^\n]+)$")
+	if not (dir and (op == "add" or op == "rm")) then
+		return
+	end
+	local s = tonumber(n)
+	if state.link and state.link.state == "busy" then
+		cx:toast("info", "Nothing changed: another dependency change is on its way", "Try again once it's done")
+		return
+	end
+	local function fail(why: string)
+		state.link = { seq = s, op = op, state = "failed", error = why }
+	end
+	local d, view = rowIn(state, dependent)
+	local b = rowIn(state, blocker)
+	local paired = false
+	for _, l in (if view and view.graph then view.graph.levels else {}) do
+		for _, e in l.edges do
+			for _, p in e.pairs do
+				local pb = if type(p[1]) == "number" then (view.rows[p[1]] or {}).issue else p[1]
+				paired = paired or (pb == blocker and (view.rows[p[2]] or {}).issue == dependent)
+			end
+		end
+	end
+	if dir ~= state.dir then
+		fail("Nothing changed: that was for another project")
+	elseif not d or (op == "add" and not b) then
+		fail("Nothing changed: this project no longer lists that issue")
+	elseif op == "add" and blocker == dependent then
+		fail("Nothing changed: an issue can't block itself")
+	elseif op == "add" and (d.closed or b.closed) then
+		fail(`Nothing changed: {if d.closed then dependent else blocker} is closed`)
+	elseif op == "add" and (d.acceptance or b.acceptance) then
+		fail("Nothing changed: an acceptance criterion isn't work to link")
+	elseif op == "rm" and not paired then
+		fail("Nothing changed: that dependency is no longer shown here")
+	else
+		state.link = { seq = s, op = op, state = "busy" }
+		local here = state.dir
+		local ok, err = pcall(Base.roundhouse, { "issue", dependent, "blocked-by", op, blocker }, here, 30000, function(res: any)
+			if res.status == 0 then
+				state.link = { seq = s, op = op, state = "done" }
+				cx:toast("success", if op == "add" then "Added the dependency" else "Removed the dependency",
+					`{(b or {}).title or blocker} {if op == "add" then "blocks" else "no longer blocks"} {d.title or dependent}`)
+			else
+				state.link = { seq = s, op = op, state = "failed", error = Base.failureText(res, "roundhouse issue", 30000) }
+			end
+			-- what the change touched, read again: both ends' details and, through a poll, the graph and the Queue
+			for _, id in { blocker, dependent } do
+				state.details[here .. "\n" .. id] = nil
+			end
+			Watcher.pollNow()
+			if projectBlocks[cx] then
+				Dashboard.wantDetail(state, cx, here)
+				cx:render()
+			end
+		end)
+		if not ok then
+			fail(Base.errorLine(err))
+		end
+	end
+	cx:render()
+end
+
 tern.block.define("project", {
 	init = function(cx, args, saved)
 		seq += 1
@@ -236,7 +310,8 @@ tern.block.define("project", {
 	end,
 	-- { v, mount, rev, state ("missing" before the first answer, "stale", "live"), age (a stale one's), error, dir,
 	-- project (its shell entry's name, path, detail, tone, badge, meter, sessions and listed; nil when not listed),
-	-- issues (dashboard.luau's issuesPart on this block's store: the Issues and Queue tabs), needs (its needsPart: the
+	-- issues (dashboard.luau's issuesPart on this block's store: the Issues and Queue tabs, with link: the Graph's last
+	-- dependency change, { seq, op, state, error }, see link), needs (its needsPart: the
 	-- Needs you tab), dojo ({ agents: its conversations, send: the last Discuss Send's { seq, issue, pane, state, error } }),
 	-- choose (the listed projects, while its own isn't), keep, go (the one-shot: see above) }
 	model = function(state, _cx)
@@ -247,6 +322,9 @@ tern.block.define("project", {
 			issues = Dashboard.issuesPart(state, r.shell, state.dir), needs = if p then Dashboard.needsPart(p.dir) else nil, choose = if r.shell and not p then listed(r.shell) else nil,
 			dojo = if p then { agents = agentsOf(p.dir), send = if state.discuss then { seq = state.discuss.seq, issue = state.discuss.issue, pane = state.discuss.pane,
 				state = state.discuss.state, error = state.discuss.error } else nil } else nil }
+		if m.issues and state.link then
+			m.issues.link = { seq = state.link.seq, op = state.link.op, state = state.link.state, error = state.link.error }
+		end
 		local text = tern.json.encode(m)
 		if text ~= state.sent then
 			state.sent = text
@@ -259,7 +337,7 @@ tern.block.define("project", {
 		local v = if type(ev.value) == "string" then ev.value else ""
 		local mount, dir, rev, rest = string.match(v, "^([^\n]*)\n([^\n]*)\n(%d*)\n(.*)$")
 		local name = ev.ev
-		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
+		if not (mount and dir and rev and rest) or not (name == "keep" or name == "followed" or name == "choose" or name == "need" or name == "link" or DISCUSS[name] or Dashboard.ISSUE_EVENTS[name]) then
 			return
 		end
 		local why, sub = refusal(state, name, mount, dir, rev)
@@ -271,6 +349,11 @@ tern.block.define("project", {
 			elseif mount == state.mount and name == "discuss" and not (state.discuss and state.discuss.state == "busy") then
 				local id, s = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)\n")
 				state.discuss = { seq = tonumber(s), issue = id, state = "failed", error = "Nothing sent: that was for another project" }
+				cx:render()
+			elseif mount == state.mount and name == "link" and not (state.link and state.link.state == "busy") then
+				local s, op = string.match(rest, "^[^\n]*\n(%d+)\n(%a+)\n")
+				state.link = { seq = tonumber(s), op = op, state = "failed", error = if dir ~= (state.dir or "") then "Nothing changed: that was for another project"
+					else "Nothing changed: the graph changed before your click. Check it and confirm again" }
 				cx:render()
 			end
 			return
@@ -298,6 +381,8 @@ tern.block.define("project", {
 			end
 		elseif name == "discuss" then
 			discuss(state, rest, cx)
+		elseif name == "link" then
+			link(state, rest, cx)
 		elseif name == "discuss-cancel" then
 			local id, n = string.match(rest, "^[^\n]*\n([^\n]*)\n(%d+)$")
 			local d = state.discuss

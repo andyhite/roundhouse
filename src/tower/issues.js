@@ -249,6 +249,7 @@ export function shellIssuesOf(view) {
 // graph (graphOf's) with only what the first n rows draw: their levels, cards and edges, each edge's pairs between them.
 function keepGraph(graph, n) {
 	const ok = (k) => typeof k !== "number" || k <= n;
-	return { levels: graph.levels.filter((l) => l.at <= n).map((l) => ({ ...l, cards: l.cards.filter((c) => ok(c.at ?? c.ref)),
-		edges: l.edges.filter((e) => ok(e.from) && ok(e.to)).map((e) => ({ ...e, pairs: e.pairs.filter(([b, d]) => ok(b) && ok(d)) })) })) };
+	return { links: graph.links.filter(([b, d]) => b <= n && d <= n),
+		levels: graph.levels.filter((l) => l.at <= n).map((l) => ({ ...l, cards: l.cards.filter((c) => ok(c.at ?? c.ref)),
+			edges: l.edges.filter((e) => ok(e.from) && ok(e.to)).map((e) => ({ ...e, pairs: e.pairs.filter(([b, d]) => ok(b) && ok(d)) })) })) };
 }

@@ -38,6 +38,7 @@ local Inspector = require("inspector")
 local Decide = require("decide")
 local View = require("view")
 local Graph = require("graph")
+local Links = require("links")
 
 local Browser = {}
 
@@ -443,6 +444,7 @@ function Browser.draw(parent: any, c: any)
 			end,
 		} })
 	local mainKey = `{box.key}/body/main`
+	local gs: any = nil -- the Graph's (graph.luau's g), while it's the layout
 
 	local function pick(ui: PaneUI, key: string, id: string, focus: boolean?)
 		if u.sel ~= id then
@@ -826,8 +828,12 @@ function Browser.draw(parent: any, c: any)
 			end
 		end
 	elseif layout == "graph" then
-		Graph.draw(main, { view = view, P = P, u = u, project = if c.project then c.project.name else dir, state = Browser.state, rowsByIssue = rowsByIssue,
-			keyOf = keyOf, issueAt = issueAt, nav = nav, render = c.render,
+		gs = { view = view, P = P, u = u, project = if c.project then c.project.name else dir, state = Browser.state, rowsByIssue = rowsByIssue,
+			keyOf = keyOf, issueAt = issueAt, nav = nav, render = c.render, links = Links, dir = dir, send = c.send, linkState = m.link,
+			dialogKey = `{box.key}/veil/link`,
+			after = function(f: (PaneUI) -> ())
+				pending = f
+			end,
 			about = function(i: number): string
 				return about(P, i)
 			end,
@@ -838,7 +844,8 @@ function Browser.draw(parent: any, c: any)
 					c.send(ui, key, "issue", `{dir}\n{id}`)
 				end
 				c.render(ui)
-			end })
+			end }
+		Graph.draw(main, gs)
 	else
 		for _, x in groups(P, g, true) do
 			local inc, closed = include(P, u, x.items, x.key, function(i: number): boolean
@@ -977,6 +984,10 @@ function Browser.draw(parent: any, c: any)
 			stopped = c.stopped,
 			title = c.title,
 			dialogKey = `{box.key}/veil/decide`,
+			-- in the Graph, Link from this issue (narrow, the way in: the cards' own Link is drawn wide)
+			link = if gs and not r.closed then function(ui: PaneUI)
+				Links.start(ui, gs, r.issue)
+			end else nil,
 			needSend = c.needSend,
 			send = c.send,
 			render = c.render,
@@ -1041,6 +1052,9 @@ function Browser.draw(parent: any, c: any)
 				end
 			end,
 		})
+	end
+	if gs then
+		Links.dialog(box, gs)
 	end
 	Decide.dialog(box, c.needAt, { render = c.render, send = c.needSend })
 

@@ -1348,7 +1348,8 @@
 	border-radius: 50%;
 	border: 1.5px solid var(--t3, currentColor);
 }
-.rhq-option[aria-checked="true"] > .rhq-radio {
+.rhq-option[aria-checked="true"] > .rhq-radio,
+.rhg-pair[aria-checked="true"] > .rhq-radio {
 	border: 4px solid var(--accent, currentColor);
 }
 .rhq-option-text {
@@ -1555,6 +1556,254 @@
 	text-align: right;
 }
 
+/* a card as text: the narrow list's items and the link dialogs' cards, filled as the drawing fills them */
+.rhg-item {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 9px 12px 10px;
+	border-radius: var(--r-ctl, 8px);
+	border: 1px solid var(--l3, rgba(128, 128, 128, 0.3));
+	background: var(--bg-3, transparent);
+	color: var(--t1, inherit);
+	font-size: 13px;
+	cursor: pointer;
+}
+.rhg-item:focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhg-item[aria-selected="true"],
+.rhg-item[data-pointed] {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhg-item[data-look="busy"] {
+	border-color: transparent;
+	background: var(--accent-fill, var(--accent));
+	color: #fff;
+}
+.rhg-item[data-look="needs"] {
+	border-color: transparent;
+	background: var(--warn-fill, var(--warn));
+	color: #fff;
+}
+.rhg-item[data-look="closed"] {
+	border-color: transparent;
+	background: var(--l2, rgba(128, 128, 128, 0.15));
+	color: var(--t2, inherit);
+}
+.rhg-item[data-ext] {
+	border: 1px dashed var(--t4, rgba(128, 128, 128, 0.5));
+}
+.rhg-item[data-dim] {
+	border-color: transparent;
+	background: var(--fill-1, transparent);
+	color: var(--t4, inherit);
+}
+.rhg-ext {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11px;
+	opacity: 0.75;
+}
+.rhg-ext-ico,
+.rhg-ico,
+.rhg-sym {
+	flex: none;
+	width: 13px;
+	height: 13px;
+}
+.rhg-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	font-weight: 600;
+}
+.rhg-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rhg-meta {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	font-size: 12px;
+}
+.rhg-chip {
+	padding: 0 4px;
+	border-radius: 3px;
+	background: #fff;
+	color: var(--warn-ink, var(--warn));
+}
+.rhg-time {
+	margin-left: auto;
+}
+.rhg-link {
+	all: unset;
+	align-self: flex-start;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--accent-ink, var(--accent));
+	cursor: pointer;
+}
+.rhg-item[data-look="busy"] .rhg-link,
+.rhg-item[data-look="needs"] .rhg-link {
+	color: inherit;
+}
+.rhg-item[data-look="busy"] .rhp-pill,
+.rhg-item[data-look="needs"] .rhp-pill {
+	color: inherit;
+	background: rgba(255, 255, 255, 0.22);
+}
+/* a relation: a press opens its removal */
+.rhg-rel {
+	all: unset;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding-top: 2px;
+	font-size: 11px;
+	opacity: 0.8;
+	cursor: pointer;
+}
+.rhg-rel:hover > span {
+	text-decoration: underline;
+}
+.rhg-rel > span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* linking: the prompt under the bar, then the dialogs (Add dependency, Remove dependency) */
+.rhg-prompt {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0 0 8px;
+	padding: 6px 6px 6px 10px;
+	border-radius: var(--r-ctl, 8px);
+	background: var(--fill-2, rgba(128, 128, 128, 0.1));
+	font-size: 13px;
+}
+.rhg-prompt-text {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.rhg-prompt-note {
+	flex: none;
+	color: var(--warn-ink, var(--sf-c-warning, currentColor));
+	font-size: 12px;
+}
+.rhg-prompt > .rhd-button {
+	flex: none;
+}
+.rhg-dialog[data-pairs="true"] {
+	width: 680px;
+}
+.rhg-preview {
+	cursor: default;
+	padding: 10px 12px 11px;
+}
+.rhg-seg {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 2px;
+	padding: 2px;
+	border-radius: var(--r-ctl, 8px);
+	background: var(--fill-2, rgba(128, 128, 128, 0.1));
+}
+.rhg-seg-b {
+	all: unset;
+	padding: 5px 8px;
+	border-radius: 6px;
+	border: 1px solid transparent;
+	text-align: center;
+	font-size: 13px;
+	cursor: pointer;
+}
+.rhg-seg-b[aria-checked="true"] {
+	border-color: var(--accent, currentColor);
+	background: var(--bg-6, var(--bg-4, Canvas));
+	font-weight: 600;
+}
+.rhg-seg-b:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhg-say {
+	margin: 0;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+.rhg-say[data-tone="warning"] {
+	color: var(--warn-ink, var(--sf-c-warning, currentColor));
+}
+.rhg-pairs {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.rhg-pair {
+	display: block;
+}
+button.rhg-pair {
+	all: unset;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: 12px;
+	padding: 12px;
+	border-radius: var(--r-card, 10px);
+	border: 1px solid var(--l2, rgba(128, 128, 128, 0.25));
+	background: var(--fill-1, rgba(128, 128, 128, 0.06));
+	cursor: pointer;
+}
+button.rhg-pair[aria-checked="true"] {
+	border-color: var(--accent, currentColor);
+}
+button.rhg-pair:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.rhg-pair-cards {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 5px;
+	min-width: 0;
+}
+button.rhg-pair .rhg-pair-cards {
+	grid-template-columns: minmax(0, 1fr) 46px minmax(0, 1fr);
+	align-items: center;
+	gap: 9px;
+}
+.rhg-pair-dir {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	font-size: 12px;
+	color: var(--t3, currentColor);
+}
+button.rhg-pair .rhg-pair-dir {
+	flex-direction: column;
+}
+.rhg-pair-ico {
+	width: 14px;
+	height: 14px;
+	transform: rotate(90deg);
+}
+button.rhg-pair .rhg-pair-ico {
+	transform: none;
+}
+
 /* a narrow browser: the sheet in the issues' place, with Back; the Board's lanes as stacked groups of two-line rows */
 @container rhpb (width < 600px) {
 	/* the Graph narrow: no drawing, the same level stacked, each card with its Blocks and Blocked by */
@@ -1580,122 +1829,16 @@
 		flex-direction: column;
 		gap: 6px;
 	}
-	.rhg-item {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		padding: 9px 12px 10px;
-		border-radius: var(--r-ctl, 8px);
-		border: 1px solid var(--l3, rgba(128, 128, 128, 0.3));
-		background: var(--bg-3, transparent);
-		color: var(--t1, inherit);
-		font-size: 13px;
-		cursor: pointer;
-	}
-	.rhg-item:focus-visible {
-		outline: none;
-		box-shadow: 0 0 0 2px var(--accent);
-	}
-	.rhg-item[aria-selected="true"] {
-		box-shadow: 0 0 0 2px var(--accent);
-	}
-	.rhg-item[data-look="busy"] {
-		border-color: transparent;
-		background: var(--accent-fill, var(--accent));
-		color: #fff;
-	}
-	.rhg-item[data-look="needs"] {
-		border-color: transparent;
-		background: var(--warn-fill, var(--warn));
-		color: #fff;
-	}
-	.rhg-item[data-look="closed"] {
-		border-color: transparent;
-		background: var(--l2, rgba(128, 128, 128, 0.15));
-		color: var(--t2, inherit);
-	}
-	.rhg-item[data-ext] {
-		border: 1px dashed var(--t4, rgba(128, 128, 128, 0.5));
-	}
-	.rhg-item[data-dim] {
-		border-color: transparent;
-		background: var(--fill-1, transparent);
-		color: var(--t4, inherit);
-	}
-	.rhg-ext {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		font-size: 11px;
-		opacity: 0.75;
-	}
-	.rhg-ext-ico,
-	.rhg-ico,
-	.rhg-sym {
-		flex: none;
-		width: 13px;
-		height: 13px;
-	}
-	.rhg-head {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
-		font-weight: 600;
-	}
-	.rhg-title {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.rhg-meta {
-		display: flex;
-		align-items: center;
+	/* the pairs stacked: the second card under the first */
+	button.rhg-pair .rhg-pair-cards {
+		grid-template-columns: minmax(0, 1fr);
 		gap: 5px;
-		min-width: 0;
-		font-size: 12px;
 	}
-	.rhg-chip {
-		padding: 0 4px;
-		border-radius: 3px;
-		background: #fff;
-		color: var(--warn-ink, var(--warn));
+	button.rhg-pair .rhg-pair-dir {
+		flex-direction: row;
 	}
-	.rhg-time {
-		margin-left: auto;
-	}
-	.rhg-link {
-		all: unset;
-		align-self: flex-start;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--accent-ink, var(--accent));
-		cursor: pointer;
-	}
-	.rhg-item[data-look="busy"] .rhg-link,
-	.rhg-item[data-look="needs"] .rhg-link {
-		color: inherit;
-	}
-	.rhg-item[data-look="busy"] .rhp-pill,
-	.rhg-item[data-look="needs"] .rhp-pill {
-		color: inherit;
-		background: rgba(255, 255, 255, 0.22);
-	}
-	.rhg-rel {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-		padding-top: 2px;
-		font-size: 11px;
-		opacity: 0.8;
-	}
-	.rhg-rel > span {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	button.rhg-pair .rhg-pair-ico {
+		transform: rotate(90deg);
 	}
 	.rhp-browser[data-open="true"] .rhp-split,
 	.rhp-browser[data-layout="board"][data-open="true"] .rhp-split,

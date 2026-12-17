@@ -14,6 +14,11 @@
 //     when --reply names one: one no longer on the issue is refused, nothing posted. Only `kata comment` runs: a comment,
 //     reply or not, never changes the issue's status or releases a hold (`roundhouse reply` is that, apart).
 //   issue <id> label add|rm <label> attaches or detaches a label (never `acceptance` or `source`: roundhouse sets those).
+//   issue <id> blocked-by add|rm <blocker> adds or removes the one kata link "<blocker> blocks <id>" (`kata edit <id>
+//     --blocked-by|--remove-blocked-by <blocker>`), the Project block's Graph's dependency editing. kata's own read of the
+//     project (`kata list --status all`) is checked first (links.js's linkRefusal: self, a parent and its own child, a
+//     closed end, a duplicate, a cycle, a pair no longer linked): a refusal exits 1 with why and runs no edit. rm's blocker
+//     may be another project's qualified id, as kata lists it.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
@@ -24,8 +29,9 @@ import { runCommand, commands } from "../runtime/command.js";
 import { modelShown } from "../config/models.js";
 import { loadRecords, outcomeOf } from "../loop/records.js";
 import { closureOf, normalizeShow, reworkLabel } from "./status.js";
+import { linkRefusal } from "./links.js";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue --labels";
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
 const LOCKED_LABELS = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
 const QUOTE = 200;
@@ -102,6 +108,18 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 	}
 	const [id, verb, ...rest] = args;
+	if (id && !id.startsWith("-") && !id.includes("#") && verb === "blocked-by") {
+		const [op, blocker] = rest;
+		if (rest.length !== 2 || !(op === "add" || op === "rm") || !/^([\w.-]+#)?[\w-]+$/.test(blocker ?? "") || (op === "add" && blocker.includes("#"))) { stderr(usage); return 2; }
+		try {
+			const listed = await kata("list", "--status", "all", "--limit", "0");
+			const why = linkRefusal(Array.isArray(listed) ? listed : listed.issues ?? [], op, blocker, id);
+			if (why) { stderr(`${why} Nothing changed.`); return 1; }
+			await must(["kata", "edit", id, op === "add" ? "--blocked-by" : "--remove-blocked-by", blocker]);
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+		stdout(op === "add" ? `${blocker} now blocks ${id}.` : `${blocker} no longer blocks ${id}.`);
+		return 0;
+	}
 	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "comment" || verb === "label")) {
 		const comment = verb === "comment";
 		// comment: -m <text>, then optionally --reply <ref>

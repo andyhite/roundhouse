@@ -45,6 +45,10 @@ test("each level holds its immediate children: solid where both ends are the car
 		expect(v.rows[d - 1].path ?? []).not.toContain(v.rows[b - 1].issue);
 		expect(v.rows[b - 1].path ?? []).not.toContain(v.rows[d - 1].issue);
 	}
+	// links: every link between listed issues, containment too (lay blocks win, rel blocks sign), what link editing checks
+	const id = (k) => v.rows[k - 1].issue;
+	expect(v.graph.links.map(([b, d]) => `${id(b)}>${id(d)}`).toSorted()).toEqual(["appr>w1", "disp>ratio", "disp>tab", "keys>rel", "kn1>notes", "lay>win",
+		"n601>recov", "recov>sign", "rel>sign", "save>n601", "save>split", "split>recov", "tab>recov", "w3>w4"]);
 });
 
 test("a progress refresh moves no card: status, activity and priority changes give the same graph", () => {

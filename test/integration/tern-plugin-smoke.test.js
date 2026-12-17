@@ -787,8 +787,11 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 // Won't fix), a running loop. In a Project pane beside a terminal, at a wide and a narrow window (about 900 and 430 px of
 // pane), light then dark, it draws a shot each of: the Tree, the View dialog, List grouped by ticket status, the Tree with
 // two-line titles and priority bars, the Board, the Board with a card's sheet, the Graph (its top level, a card inspected,
-// Window restoration opened by a double-click, then Session layout inside it: wide the native drawing, a card clicked
-// where the tower's layout places it; narrow the stacked list, opened by its Open), the Tree with an issue's sheet and its
+// Link from it and Add dependency (wide the card's Link, narrow the inspector's), Window restoration opened, its dashed
+// edge's pairs and a solid edge's confirmation (narrow from a Blocks / Blocked by line), the solid one removed and added
+// again for real once (light, wide: the fake kata's link edited and the graph following), then Session layout inside it:
+// wide the native drawing, a card or an edge clicked where the tower's layout places it; narrow the stacked list, opened
+// by its Open), the Tree with an issue's sheet and its
 // Discuss dialog with no conversation to send to (`browser-<theme>-<width>-<state>.png`), with no button outside the pane
 // at its sides; then Open Dojo from the terminal (a new tab: omp beside a Project pane, `browser-dojo-new`) and that
 // pane's Discuss naming it (`browser-discuss-agent`), nothing sent; then a search that finds nothing (with Clear search)
@@ -854,9 +857,12 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	];
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(list.map((i) => [i.short_id, i])) }));
 	// where the tower lays out each level's cards (src/tower/graph.js, deterministic on the same issues): a wide click
-	// lands on a card by its place in the drawing
-	const g = issueView(a.dir, issueTree(list.filter((i) => i.status !== "closed"), list.filter((i) => i.status === "closed"), { ready: [], notReady: [] }, Date.now(), BOARD.doneDays),
+	// lands on a card by its place in the drawing; cut: as it lays them out while the Graph's round trip has n601 > p08c
+	// removed
+	const layoutOf = (issues) => issueView(a.dir, issueTree(issues.filter((i) => i.status !== "closed"), issues.filter((i) => i.status === "closed"), { ready: [], notReady: [] }, Date.now(), BOARD.doneDays),
 		null, () => null, BOARD, Date.now());
+	const full = layoutOf(list), cut = layoutOf(list.map((i) => (i.short_id === "p08c" ? { ...i, blocked_by: i.blocked_by.filter((b) => b.short_id !== "n601") } : i)));
+	let g = full;
 	const levelOf = (id) => g.graph.levels.find((l) => (id ? g.rows[l.at - 1]?.issue === id : l.at === 0));
 	const cardAt = (level, id) => {
 		const d = under(".rhg-draw")[0], c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
@@ -866,6 +872,32 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 	const crumbs = () => under(".rhg-crumb").map((n) => n.text).join(" > ");
 	const item = (title) => { const t = under(".rhg-item .rhg-title").find((n) => n.text === title); return t && under(".rhg-item").find((n) => inside(t.rect, n.rect)); };
 	const openOf = (title) => { const it = item(title); return under(".rhg-item .rhg-link").find((n) => it && inside(n.rect, it.rect)); };
+	// the Graph's dependency editing: the selected card's Link and an edge's middle (graph.luau's places: a card's foot,
+	// and the curve's middle, where its hit squares sit), the link dialog and its buttons
+	const linkAt = (level, id) => {
+		const d = under(".rhg-draw")[0], c = levelOf(level).cards.find((x) => x.at && g.rows[x.at - 1].issue === id);
+		if (!d || !c) throw new Error(`no ${id} drawn at ${level || "the top"}`);
+		return [String(d.rect[0] + 24 + c.x * 256 + 200), String(d.rect[1] + 24 + c.y * 148 + 60)];
+	};
+	const edgeAt = (level, from, to) => {
+		const d = under(".rhg-draw")[0], l = levelOf(level), id = (k) => (typeof k === "number" ? g.rows[k - 1].issue : k);
+		const card = (k) => l.cards.find((x) => id(x.at ?? x.ref) === k);
+		const a = card(from), b = card(to), e = l.edges.find((x) => id(x.from) === from && id(x.to) === to);
+		if (!d || !a || !b || !e) throw new Error(`no edge ${from} > ${to} drawn at ${level || "the top"}`);
+		const ends = (list) => list.map((k) => card(id(k))).sort((p, q) => p.x - q.x || p.y - q.y);
+		const off = (list, other) => (list.length < 2 ? 0 : -Math.min(116, 28 * (list.length - 1)) / 2 + Math.min(116, 28 * (list.length - 1)) * list.indexOf(other) / (list.length - 1));
+		const both = e.direct && e.indirect ? -4 : 0; // the solid one of a pair of arrows
+		const x0 = 24 + a.x * 256 + 116 + off(ends(l.edges.filter((x) => x.from === e.from).map((x) => x.to)), b) + both, y0 = 24 + a.y * 148 + 100;
+		const x3 = 24 + b.x * 256 + 116 + off(ends(l.edges.filter((x) => x.to === e.to).map((x) => x.from)), a) + both, y3 = 24 + b.y * 148 - 3;
+		return [String(d.rect[0] + (x0 + x3) / 2), String(d.rect[1] + (y0 + y3) / 2)];
+	};
+	const linkDialog = () => under(".rhg-dialog");
+	const linkButton = (label) => under(".rhg-dialog .rhp-actions .rhd-button").find((n) => n.text === label);
+	const rel = (title, text) => {
+		const it = item(title), t = under(".rhg-rel > span").find((n) => it && inside(n.rect, it.rect) && (n.text ?? "").startsWith(text));
+		return t && under(".rhg-rel").find((n) => inside(t.rect, n.rect));
+	};
+	const kataNow = () => JSON.parse(readFileSync(join(a.dir, "fake-kata.json"), "utf8")).issues;
 	setProjects(a.dir);
 	ctl("plugins", "fixtures");
 	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";
@@ -969,13 +1001,51 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			if (width === "wide") {
 				await clickUntil(() => ctl("click", ...cardAt(null, "win")), `Window restoration inspected in the Graph at the ${width} width`,
 					() => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Window restoration")), 10_000, { why: pwhy });
-				settle();
 				whole(name("graph-inspect"));
 				shot(name("graph-inspect"));
+				// Link on the selected card, then the other card: Add dependency, then Cancel twice (nothing written)
+				await clickUntil(() => ctl("click", ...linkAt(null, "win")), `Link from Window restoration at the ${width} width`, () => under(".rhg-prompt").length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-link-prompt"));
+				shot(name("graph-link-prompt"));
+				await clickUntil(() => ctl("click", ...cardAt(null, "k9")), `Add dependency at the ${width} width`, () => linkDialog().length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-link"));
+				shot(name("graph-link"));
+				await clickUntil(() => press(linkButton("Cancel"), "Add dependency's Cancel"), "Add dependency cancelled", () => linkDialog().length === 0, 10_000, { why: pwhy });
+				await clickUntil(() => press(under(".rhg-prompt .rhd-button")[0], "the prompt's Cancel"), "linking cancelled", () => under(".rhg-prompt").length === 0, 10_000, { why: pwhy });
 				await clickUntil(() => ctl("dblclick", ...cardAt(null, "win")), `Window restoration opened at the ${width} width`, () => crumbs() === "ballast > Window restoration", 10_000, { why: pwhy });
 				settle();
 				whole(name("graph-epic"));
 				shot(name("graph-epic"));
+				// an edge clicked: a dashed one of two pairs (one choice each), then a solid one (one confirmation)
+				await clickUntil(() => ctl("click", ...edgeAt("win", "lay", "p08c")), `Session layout's dashed edge at the ${width} width`, () => linkDialog().length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-remove"));
+				shot(name("graph-remove"));
+				await clickUntil(() => press(linkButton("Cancel"), "Remove's Cancel"), "Remove cancelled", () => linkDialog().length === 0, 10_000, { why: pwhy });
+				await clickUntil(() => ctl("click", ...edgeAt("win", "n601", "p08c")), `n601's solid edge at the ${width} width`, () => linkDialog().length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-direct"));
+				shot(name("graph-direct"));
+				if (theme === "light") {
+					// confirmed for real, once: kata edits that one link and the graph follows it (n601 and p08c clicked where the
+					// tower lays them out without that link, then with it again); then it's linked again from n601
+					await clickUntil(() => press(linkButton("Remove dependency"), "Remove dependency"), "n601 > p08c removed",
+						() => !kataNow().p08c.blocked_by.some((b) => b.short_id === "n601") && linkDialog().length === 0, 30_000, { why: pwhy });
+					g = cut;
+					await clickUntil(() => ctl("click", ...cardAt("win", "n601")), "n601 selected where it sits now", () => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Restore windows after a crash")), 30_000, { why: pwhy });
+					settle();
+					shot(name("graph-removed"));
+					await clickUntil(() => press(under(".rhq-link-b")[0], "the inspector's Link"), "Link from n601", () => under(".rhg-prompt").length === 1, 10_000, { why: pwhy });
+					await clickUntil(() => ctl("click", ...cardAt("win", "p08c")), "Add dependency n601 > p08c", () => linkDialog().length === 1, 10_000, { why: pwhy });
+					await clickUntil(() => press(linkButton("Add dependency"), "Add dependency"), "n601 > p08c added again",
+						() => kataNow().p08c.blocked_by.some((b) => b.short_id === "n601") && linkDialog().length === 0 && under(".rhg-prompt").length === 0, 30_000, { why: pwhy });
+					g = full;
+					await closeSheet();
+				} else {
+					await clickUntil(() => press(linkButton("Cancel"), "Remove's Cancel"), "Remove cancelled", () => linkDialog().length === 0, 10_000, { why: pwhy });
+				}
 				await clickUntil(() => ctl("dblclick", ...cardAt("win", "lay")), `Session layout opened at the ${width} width`, () => crumbs().endsWith("Session layout"), 10_000, { why: pwhy });
 			} else {
 				await clickUntil(() => press(item("Window restoration"), "Window restoration's card"), `Window restoration inspected in the Graph at the ${width} width`,
@@ -983,11 +1053,36 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 				settle();
 				whole(name("graph-inspect"));
 				shot(name("graph-inspect"));
-				await clickUntil(() => press(under(".rhp-back")[0], "Back"), "Back to the Graph", () => under(".rhg-item").length > 0, 10_000, { why: pwhy });
+				// narrow, Link is the inspector's: the list comes back with the prompt; another card chosen: Add dependency
+				await clickUntil(() => press(under(".rhq-link-b")[0], "the inspector's Link"), `Link from the inspector at the ${width} width`, () => under(".rhg-prompt").length === 1 && under(".rhg-item").length > 0, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-link-prompt"));
+				shot(name("graph-link-prompt"));
+				await clickUntil(() => press(item("Refresh the troubleshooting guide"), "the guide's card"), `Add dependency at the ${width} width`, () => linkDialog().length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-link"));
+				for (const d of linkDialog()) if (!inside(d.rect, panes()[0].rect)) seen.push(`${name("graph-link")}: the dialog at ${d.rect} leaves its pane ${panes()[0].rect}`);
+				shot(name("graph-link"));
+				await clickUntil(() => press(linkButton("Cancel"), "Add dependency's Cancel"), "Add dependency cancelled", () => linkDialog().length === 0, 10_000, { why: pwhy });
+				await clickUntil(() => press(under(".rhg-prompt .rhd-button")[0], "the prompt's Cancel"), "linking cancelled", () => under(".rhg-prompt").length === 0, 10_000, { why: pwhy });
 				await clickUntil(() => press(openOf("Window restoration"), "Window restoration's Open"), `Window restoration opened at the ${width} width`, () => crumbs() === "ballast > Window restoration", 10_000, { why: pwhy });
 				settle();
 				whole(name("graph-epic"));
 				shot(name("graph-epic"));
+				// a relation pressed: its edge's removal, the pairs stacked (Session layout's dashed one, in view)
+				await clickUntil(() => press(rel("Session layout", "Blocks Recover unsaved"), "Session layout's Blocks Recover unsaved documents"),
+					`Session layout's dashed edge at the ${width} width`, () => linkDialog().length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-remove"));
+				for (const d of linkDialog()) if (!inside(d.rect, panes()[0].rect)) seen.push(`${name("graph-remove")}: the dialog at ${d.rect} leaves its pane ${panes()[0].rect}`);
+				shot(name("graph-remove"));
+				await clickUntil(() => press(linkButton("Cancel"), "Remove's Cancel"), "Remove cancelled", () => linkDialog().length === 0, 10_000, { why: pwhy });
+				await clickUntil(() => press(rel("Restore windows after a crash without reopening the last active window twice", "Blocks Recover unsaved"), "n601's Blocks"),
+					`n601's solid edge at the ${width} width`, () => linkDialog().length === 1, 10_000, { why: pwhy });
+				settle();
+				whole(name("graph-direct"));
+				shot(name("graph-direct"));
+				await clickUntil(() => press(linkButton("Cancel"), "Remove's Cancel"), "Remove cancelled", () => linkDialog().length === 0, 10_000, { why: pwhy });
 				await clickUntil(() => press(openOf("Session layout"), "Session layout's Open"), `Session layout opened at the ${width} width`, () => crumbs().endsWith("Session layout"), 10_000, { why: pwhy });
 			}
 			settle();
