@@ -6,9 +6,11 @@ export interface Live {
 	tools: Map<unknown, { name: string | undefined; since: string }>; // the main agent's running tools by call id, oldest first
 	usageLimit: UsageLimit | null;
 	rewrite: () => void; // rewrites the state file; a no-op without ROUNDHOUSE_STATE
+	unread: () => boolean; // the inbox has a complete line not yet taken; false without ROUNDHOUSE_INBOX
+	closing: boolean; // the idle rule asked omp to end: the inbox takes nothing more, so a later line stays unread, never half-delivered
 }
 
-export const newLive = (): Live => ({ tools: new Map(), usageLimit: null, rewrite: () => {} });
+export const newLive = (): Live => ({ tools: new Map(), usageLimit: null, rewrite: () => {}, unread: () => false, closing: false });
 
 // The main agent's oldest running `ask` tool call.
 export const openAsk = (live: Live) => { for (const [id, t] of live.tools) if (t.name === "ask") return { id, since: t.since }; return null; };

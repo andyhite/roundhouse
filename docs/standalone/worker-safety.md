@@ -1,0 +1,178 @@
+# S07a: RPC-UI worker safety
+
+Safety proof for `roundhouse#j9wk`, required before S08. It closes the five [S02 gaps](transport.md#missing-guarantees-block-s08)
+with an isolated probe and states the contract S08 and S10 build on. The probe is an experiment, not the S10 host: its
+owner lives under `test/`, and nothing in the loop runs it.
+
+## Recommendation
+
+**S08 may build on `omp --mode rpc-ui`, provided S10 keeps the contract below.** Every guarantee the issue names held on
+omp 19.8.2 with the real managed extension. Two gaps needed production changes, made with this proof:
+
+- The idle rule ended a session while the inbox still held a line omp had not read. That line was then lost.
+- `roundhouse answer` reported a missing receipt as a refusal. The outcome is unknown.
+
+Both are below, under [Changes made](#changes-made). Two limits remain, and neither blocks S08:
+
+- **macOS attribution.** It holds only while the owner lives.
+- **The rpc-ui shutdown latch.** omp acts on the extension's shutdown request only when another stdin frame arrives.
+
+## How it was measured
+
+`bun test/integration/worker-safety-probe.js [--keep] [scenario…]` prints one JSON report: a pass or fail for each
+guarantee, with the process identities and execution counts behind it. Its exit status is 1 if any guarantee fails. A full
+run takes about five minutes. The redacted report from the run for this issue is attached to `roundhouse#j9wk`.
+
+- **Versions:** omp 19.8.2 (the build Tern ships), Bun 1.4.5, macOS 27.0.1 on arm64.
+- **Isolation:** as in [S02](transport.md#how-it-was-measured). The probe uses a temporary HOME, omp agent dir and git
+  repo with a roundhouse identity, plus a fake `kata`. It drops every `PI_`, `OMP_`, `ROUNDHOUSE_`, `KATA_`, `TERN_` and `XDG_`
+  variable. The model is a scripted OpenAI-compatible server on 127.0.0.1, so the probe uses no account, credentials or
+  paid traffic. An `omp` shim answers `omp usage --json`. The probe uses neither the live project, the user's omp, a
+  daemon nor Tern.
+- **Real parts:** the installed omp in `--mode rpc-ui`, `omp/extensions/roundhouse.ts` unchanged except for the changes
+  below, and real processes, signals and files.
+- **Participants:** a supervisor starts a loop. The loop starts the attempt's owner detached, in a session of its own,
+  then attaches as a client. A separate client also attaches. Each is a separate process
+  (`test/integration/worker-safety/participant.js`), so the probe can kill any one of them alone.
+- **Owner:** `test/integration/worker-safety/owner.js`, one per attempt; see the contract.
+- **Identity:** a process is its pid plus its start time (`ps -o lstart`). A reused pid is never the same process.
+- **Counts:** the scripted server counts every model request. Commands append to a counter file when they start and end.
+  Cost is read from the extension's state file.
+
+## Results
+
+| # | Guarantee | Result | Evidence (from the report) |
+| --- | --- | --- | --- |
+| 1 | omp, its command and the owner survive killing the client, then the loop, then the supervisor | pass | the same pid and start time after each kill |
+| 1 | A client reconnects by attempt and gets the journal it missed, then the live turn | pass | `attach` names the same omp; `tool_execution_start`, then `prompt_result` |
+| 1 | The live command ran once and its result reached the model once | pass | counter `run`,`done`; one request carried the tool result |
+| 1 | One worker: a second owner for a live attempt and an attach naming another attempt are refused | pass | exit 3, "is owned by live owner"; "this owner runs attempt …" |
+| 1 | Owner killed alone: recovery is blocked, and what remains is reported | pass | omp exited after about 0.1 s, but its command **survived**; a new owner was refused ("lost its owner … needs a person"); the last lineage sample lists the command, alive |
+| 2 | Idle: exit 10.1 to 10.8 s after the turn in every case, with only the scripted requests | pass | the bound is 9.5 to 13.5 s: the 10 s idle rule plus a 1 s heartbeat |
+| 2 | A question open 15 s, a permission pending 15 s, a usage limit held 15 s: still running | pass | answered or denied or lifted, then exit within the bound; requests equal the script |
+| 2 | Usage limit lifted: the loop's message runs exactly one turn, then a bounded exit | pass | one request after the reset |
+| 2 | Retries: alive through omp's session retries (about 30 s of them), then a bounded exit | pass | three session retries after provider 503s; every request was scripted |
+| 2 | A message sent while the last reply streams is delivered before the exit | pass | its turn ran, then exit |
+| 2 | Lines written 9.4 and 9.8 s after a turn are delivered; one written at 10.2 s stays unread | pass | before the change, the 9.8 s line was left unread at exit |
+| 3 | omp killed mid-command: the command, a `nohup` child and an escaped child are killed | pass | the escaped child had its own session and group, parent launchd |
+| 3 | A registered service and an unrelated process survive | pass | the same pid and start time afterwards |
+| 3 | Replacement only after proof; unattributable process: refused, reported, not harmed | pass | `replaceable` when proven; `blocked` with the suspect listed, still alive, attempt still claimed |
+| 4 | Reopen needs `ack: "uncertain"`; it runs no turn | pass | refused without it; zero requests in 6 s; status `reopened`, outcome `uncertain` |
+| 4 | No replayed side effect, prompt or usage | pass | counter still `run` only; cost unchanged; the transcript came back |
+| 4 | Recovery is explicit and single | pass | `continue` refused without who decided; then exactly one request |
+| 5 | A queued message the crash interrupted appears once, in the transcript, and the recovery turn carries it once | pass | `BEFORE-CRASH` ×1 |
+| 5 | Lines taken in the offset-to-delivery window: no receipt, not delivered later, classified indeterminate | pass | text and answer: 0 requests, no receipt |
+| 5 | An `ok` receipt followed by a kill: the answer is in the reopened transcript | pass | the receipt was true |
+| 5 | Pending permission: the owner refuses a steer and a transport answer; the extension refuses the inbox answer; an inbox text neither runs the command nor clears the permission | pass | `waiting_approval` throughout; `PERM_RAN` absent |
+
+## Contract for S08 and S10
+
+### Ownership
+
+- **One owner per attempt.** One process holds omp's stdin and stdout for the attempt's whole life. It does not belong to
+  any client, loop, supervisor or daemon. It starts detached, in a session of its own, ignores SIGHUP, SIGINT, SIGTERM and
+  SIGPIPE, and ends only after omp ends.
+- **Lock.** `<attempt>.owner.lock` holds the owner's pid and start time. A live owner refuses a second owner. A lock whose
+  owner died refuses every new owner until a person acts, because nothing can attribute the attempt's processes any more.
+  The owner removes the lock only when it ends cleanly. A blocked attempt keeps its lock.
+- **Record and journal.** The owner writes a record (`<attempt>.owner.json`): the identities of the owner and each omp
+  launch, each exit, the status (`running`, `finished`, `interrupted`, `replaceable`, `blocked` or `reopened`), the
+  outcome and the cleanup. The journal numbers every omp frame and every owner event. A client attaches by attempt id over
+  a private socket and names the last sequence number it saw. The owner checks the attempt id, replays what the client
+  missed, then streams live frames. A saved pid never stands in for the pipe.
+- **What clients may send.** The owner forwards `abort`, `get_state` and `get_messages`, and the answer to a pending
+  permission (the human's). It refuses `prompt`, `steer` and `follow_up` ("messages go through the inbox"), saying so
+  while a permission is pending. It also refuses a transport answer to a question. The owner sends the launch prompt
+  itself, once.
+
+### Completion
+
+- **The extension decides when a session is finished** (`omp/internal/idle.ts`). It waits while omp retries, while a
+  usage limit is held, while messages are pending in omp or unread in the inbox, and while a turn is running (including
+  an open question or permission). After 10 s idle it calls `ctx.shutdown()`.
+- **The owner never ends omp.** rpc-ui acts on `ctx.shutdown()` only when the next stdin frame arrives. The owner sends a
+  `get_state` heartbeat every second, so omp exits within a second of the decision. The owner never closes stdin and never
+  signals omp to finish it. `session_settled` and `prompt_result` are observations only.
+- **Exit evidence.** The owner records the exit code and time, whether a turn or tool was running, and how many tools were.
+  A zero exit with no turn running is `finished`. Anything else leaves the outcome `uncertain`.
+
+### Cleanup and replacement
+
+- **Owned processes.** On macOS, a process belongs to the attempt if its responsible process is the owner. The owner is
+  started through `posix_spawn` with responsibility disclaimed (`worker-safety/proc.c`). Everything omp starts then
+  reports the owner as responsible, at any depth, through `setsid`, `setpgid` and reparenting to launchd. omp's own
+  per-user daemon disclaims itself, so it is not the attempt's and it survived. The owner's own short-lived queries
+  (`ps`, `lsof`) are excluded.
+- **Services.** A process the session started on purpose, and meant to outlive the attempt, is registered with its pid in
+  the attempt's services registry. Cleanup keeps it and everything below it.
+- **Kill, then prove.** When omp exits uncertain, the owner SIGKILLs every owned process that is not a service. It repeats
+  this for up to 5 s, until a scan finds none. It then looks for suspects: launchd children of this user, started after
+  the launch, whose working directory is in the checkout and which the owner can't attribute. Replacement is allowed
+  (`replaceable`) only when no owned process survived and no suspect exists. Otherwise the attempt is `blocked`, with the
+  survivors and suspects listed. Suspects are never killed.
+
+### Recovery
+
+- **Reopening needs an explicit request.** A client sends `recover` with `ack: "uncertain"`, and only a `replaceable`
+  attempt accepts it. The owner relaunches `--resume <session>` with no prompt, and the status becomes `reopened`. The
+  outcome stays `uncertain`: a reopened transcript is not a resumed turn.
+- **Continuing needs a named decision.** `continue` must name who decided and carry the text for the agent. It sends one
+  prompt. It is never automatic, never a replay of the launch prompt, and refused while a turn runs.
+- **Owner lost.** If the owner dies, omp loses its stdin and exits. Its running command can survive. Nobody can attribute
+  processes any more: the kernel answers a process's own pid once its responsible process is gone. The attempt is blocked
+  until a person acts. The owner's last lineage sample (`<attempt>.lineage.json`, at most 250 ms old) lists the processes
+  to check. A listed process whose pid and start time still match is the attempt's, but a process started after that
+  sample can't be ruled out.
+
+### Delivery
+
+- **The inbox is the only way messages reach the agent** (`src/loop/inbox.ts`, `omp/internal/inbox.ts`). The transport
+  carries observation, permissions and cancellation.
+- **A line is in one of four states.** The loop and S08 must classify each inbox line as exactly one:
+  - **delivered:** it is in the session transcript.
+  - **refused:** a receipt says why.
+  - **indeterminate:** the offset is past it, but there is no receipt and no trace in the transcript.
+  - **unread:** the offset is short of it.
+- **Only the transcript proves delivery.** A text message has no receipt. An answer's `ok` receipt means omp took it; in
+  the probe, the answer was in the transcript. An indeterminate line is never retried and never reported as delivered.
+  The next turn is a person's decision.
+- **The extension refuses a live answer while a permission is pending.** The owner refuses a steer then too. A plain
+  inbox message neither approves nor denies the permission.
+
+## Changes made
+
+- **`omp/internal/idle.ts`, `inbox.ts`, `live.ts`.** The idle rule also waits while the inbox has a complete line past the
+  offset. Once it calls `ctx.shutdown()`, the inbox takes nothing more until another turn starts. A line written after
+  the decision therefore stays unread and visible to the loop; omp never takes it only to lose it. Covered by
+  `test/omp/extensions/roundhouse-idle.test.js`.
+- **`roundhouse answer`.** With no receipt within about 12 s it now says whether the agent got the answer is unknown,
+  instead of "didn't take the answer". The exit status is still 1, and the answer is still never delivered later.
+
+## Platform limits
+
+- **macOS only.** Responsibility is private libsystem API: `responsibility_spawnattrs_setdisclaim` and
+  `responsibility_get_pid_responsible_for_pid`. It is not measured anywhere else. macOS 27 also hides other processes'
+  environment (`ps -E` and `KERN_PROCARGS2` return only argv), so an inherited marker variable such as `ROUNDHOUSE_LAUNCH`
+  can't be read back to attribute a process.
+- **Attribution ends with the owner.** After the owner dies, nothing attributes the attempt's processes (see
+  [Owner lost](#recovery)).
+- **Escapes nobody can attribute.** A process handed to launchd (`open`, `launchctl submit`) or started with
+  responsibility disclaimed is not the attempt's. It is a suspect, which blocks replacement, only if its working directory
+  is in the checkout. Elsewhere, it is invisible.
+- **Linux and Windows (not measured).** On Linux, use a cgroup v2 per attempt (`systemd-run --user --scope`, or a
+  delegated cgroup) and `PR_SET_CHILD_SUBREAPER` on the owner. On Windows, use a job object. S10 must prove whichever
+  it ships before relying on it.
+- **Start-time resolution.** `ps -o lstart` has one-second resolution. A pid reused within the same second would pass as
+  the same process.
+- **The rpc-ui shutdown latch.** omp acts on the extension's shutdown only at the next stdin frame. The heartbeat bounds
+  the exit at the idle rule plus one heartbeat. If omp acted on shutdown at once, the heartbeat could go. While the latch
+  is pending, the inbox takes nothing; a host with no heartbeat would hold such a session open.
+
+## Not covered
+
+- A real model or provider, and a real `kata`.
+- Compaction, and subagents' own processes. Subagents run inside omp, so their commands are attributed like the main
+  agent's.
+- The production host (S10), the daemon (S11) and the loop's use of the owner. None of them exists yet.
+- Several attempts sharing one checkout. Each attempt is attributed through its own owner, but a suspect in a shared
+  checkout would block every attempt there.

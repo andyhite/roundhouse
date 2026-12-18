@@ -3,7 +3,8 @@
 // idle, and a queued message would keep the idle shutdown from ever ending the session. The offset read so far is
 // kept in <inbox>.offset, written before the lines are sent, so a relaunched omp of the same run delivers only what
 // came after. A live answer (src/loop/inbox.ts answerRefusal decides) is sent as a "steer" message, which omp takes as
-// the answer; each gets one receipt line {id, ok, why?} in <inbox>.answers.
+// the answer; each gets one receipt line {id, ok, why?} in <inbox>.answers. live.unread tells the idle rule
+// (omp/internal/idle.ts) a line is waiting; once that rule has asked omp to end (live.closing), nothing more is taken.
 import { appendFileSync, readFileSync } from "node:fs";
 import type { OmpApi } from "./api.ts";
 import { answerRefusal, readInbox } from "../../src/loop/inbox.ts";
@@ -18,8 +19,10 @@ export function registerInbox(pi: OmpApi, live: Live) {
 		const kept = `${inbox}.offset`;
 		let offset = 0;
 		try { offset = Number(readFileSync(kept, "utf8")) || 0; } catch {} // none yet: this run's first omp
+		live.unread = () => readInbox(inbox, offset).offset !== offset;
 		// ctx.setInterval: a throw in a raw timer would end the session
 		ctx.setInterval(() => {
+			if (live.closing) return;
 			const got = readInbox(inbox, offset);
 			if (got.offset === offset) return;
 			atomicWrite(kept, String(got.offset));

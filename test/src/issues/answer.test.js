@@ -94,7 +94,7 @@ test("omp's refusal is reported with its why; no receipt within the deadline and
 	} finally { w.done(); }
 	const slow = world(asking);
 	try {
-		expect(await slow.result(["answer", "r1", "--ask", "c1", "-m", "x"])).toEqual({ code: 1, out: [], err: ["a1's agent didn't take the answer within 10 s (is its omp running?). It won't get it later."] });
+		expect(await slow.result(["answer", "r1", "--ask", "c1", "-m", "x"])).toEqual({ code: 1, out: [], err: ["a1's agent sent no receipt within 10 s (is its omp running?): whether it got the answer is unknown. It won't get it later."] });
 		expect(slow.slept).toBeGreaterThanOrEqual(12_000);
 		expect(slow.slept).toBeLessThan(12_400);
 	} finally { slow.done(); }

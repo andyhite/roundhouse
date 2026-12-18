@@ -3,7 +3,9 @@
 // It sends only while the session's reported state (its ROUNDHOUSE_STATE file, omp/extensions/roundhouse.ts) is waiting_input on that very ask
 // id, appends the answer to the run's inbox (tellAnswer in src/loop/inbox.ts, valid for 10 s) and waits for omp's receipt in <inbox>.answers, which
 // re-checks everything at the moment it delivers (the question changed, an approval pending, the deadline). Exit 0: "Answered
-// <issue>'s agent."; 1: nothing was sent, or the agent didn't take it (why on stderr; it is never delivered later); 2: usage.
+// <issue>'s agent."; 1: nothing was sent, the agent refused it, or no receipt came: then whether it got the answer is unknown
+// (omp can stop between taking the line and writing the receipt), never reported as taken or refused, and it is never
+// delivered later (why on stderr); 2: usage.
 // It never interrupts or approves anything, and never posts to kata (an issue's reply is `roundhouse reply`).
 import { join } from "node:path";
 import { runCommand } from "../runtime/command.ts";
@@ -54,7 +56,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const got = (await Bun.file(receipts).text().catch(() => "")).split("\n").map((l) => { try { const r: unknown = JSON.parse(l); return isObject(r) ? r : null; } catch { return null; } }).find((r) => r?.id === id);
 		if (got?.ok) { stdout(`Answered ${who}.`); return 0; }
 		if (got) { stderr(`${who} didn't take the answer: ${got.why}.`); return 1; }
-		if (now() > until + GRACE) { stderr(`${who} didn't take the answer within 10 s (is its omp running?). It won't get it later.`); return 1; }
+		if (now() > until + GRACE) { stderr(`${who} sent no receipt within 10 s (is its omp running?): whether it got the answer is unknown. It won't get it later.`); return 1; }
 		await sleep(POLL);
 	}
 }

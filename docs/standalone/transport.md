@@ -188,6 +188,8 @@ to the human. Using them for Roundhouse policy would turn one interaction channe
 
 ## Missing guarantees (block S08)
 
+[S07a](worker-safety.md) resolves all five with a per-attempt stdio owner and states the contract S08 and S10 keep.
+
 1. **Durable stdio owner.** In rpc-ui, losing the stdio owner ends the worker. The S11 headless host must own the
    pipe outside clients and the project loop, or omp must offer a transport a new owner can reattach to. A saved PID
    cannot reconstruct a pipe.

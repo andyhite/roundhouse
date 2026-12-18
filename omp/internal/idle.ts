@@ -1,7 +1,10 @@
 // Ends the session once the agent has finished and stayed idle. A session omp is retrying isn't finished, nor is one
 // the provider's usage limit stopped, when `omp usage --json` says when the limit resets (src/status/reported.ts
 // usageResetAt): it stays open until the loop's message starts its next turn. No reset known, it ends as any finished
-// session does.
+// session does. Nor is one whose inbox holds a line it hasn't taken yet (it polls once a second): that line starts the
+// next turn. Once it asks omp to end, the inbox takes nothing more (omp/internal/inbox.ts), so a line the loop writes
+// after that stays unread, never taken and lost; a turn that starts anyway (rpc-ui acts on the request only at its next
+// stdin frame) lifts that.
 import type { OmpApi, OmpContext } from "./api.ts";
 import { isObject } from "../../src/config/load.ts";
 import { usageResetAt } from "../../src/status/reported.ts";
@@ -15,7 +18,7 @@ export function registerIdle(pi: OmpApi, live: Live) {
 	const pause = (ctx: OmpContext) => {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
-			if (!retrying && !live.usageLimit && !looking && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
+			if (!retrying && !live.usageLimit && !looking && ctx.isIdle() && !ctx.hasPendingMessages() && !live.unread()) { live.closing = true; ctx.shutdown(); }
 			else pause(ctx);
 		}, 10_000);
 	};
@@ -37,7 +40,7 @@ export function registerIdle(pi: OmpApi, live: Live) {
 		live.rewrite();
 		pause(ctx);
 	});
-	pi.on("agent_start", (_event, ctx) => { if (ctx.agent?.kind !== "sub") live.usageLimit = null; }); // the loop's nudge, or anyone's prompt: working again
+	pi.on("agent_start", (_event, ctx) => { if (ctx.agent?.kind !== "sub") { live.usageLimit = null; live.closing = false; } }); // the loop's nudge, or anyone's prompt: working again
 	pi.on("auto_retry_start", (_event, ctx) => { if (ctx.agent?.kind !== "sub") retrying = true; });
 	pi.on("auto_retry_end", (_event, ctx) => { if (ctx.agent?.kind !== "sub") { retrying = false; pause(ctx); } });
 }
