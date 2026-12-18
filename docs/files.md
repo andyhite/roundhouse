@@ -55,7 +55,7 @@ The whole `.roundhouse/` tree is a [guarded path](trust.md#guarded-paths) (a ses
 | File | What it is |
 |---|---|
 | `daemon.lock` | Held by the running daemon for its whole life. Only the holder serves, and only the holder may remove a socket left behind by a daemon that died. |
-| `daemon.json` | `{ pid, instance, release, protocol, endpoint, token, started }`, `0600`, written by the holder before it listens and removed when it stops. The token is the connection secret: never print or share it. |
+| `daemon.json` | `{ pid, instance, release, protocol, endpoint, token, started }`, `0600`, published once the endpoint is ready and private, removed when the daemon stops. The token is the connection secret: never print or share it. |
 | `daemon.sock` | The Unix socket, `0600`. On Windows the endpoint is a named pipe `\\.\pipe\roundhouse-<instance>`, named in `daemon.json`. |
 | `daemon.log`, `daemon.log.1` | What the daemon did, redacted (no tokens, request contents or answers). Kept under 1 MiB: the full log becomes `daemon.log.1`, replacing the previous one. |
 

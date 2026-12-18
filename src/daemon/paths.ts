@@ -2,7 +2,7 @@
 // user and state home. The folder is private (0700, the user's own); the socket (macOS, Linux) and daemon.json, which
 // holds the endpoint and the connection token, live in it, so reaching either already needs the user's access.
 // - daemon.lock: held by the running daemon for its whole life (the singleton: only the holder binds or removes the socket).
-// - daemon.json: { pid, instance, release, protocol, endpoint, token, started }, written by the holder before it listens.
+// - daemon.json: { pid, instance, release, protocol, endpoint, token, started }, published once the endpoint is private.
 // - daemon.sock: the Unix socket. Windows has a named pipe instead, its name random per instance (in daemon.json), so
 //   another user can't take the name first.
 // - daemon.log (and daemon.log.1, the previous one): what the daemon did, redacted.

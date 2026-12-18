@@ -2,9 +2,9 @@
 // own behaviour is the point): hello and negotiation, malformed and oversized input, a wrong token, an endpoint that
 // isn't private, the singleton lock, redacted logs, and `roundhouse daemon status|logs` read offline. Spawned daemons
 // (lazy start, concurrent first clients, a killed daemon's stale socket) are in test/integration/daemon.test.js.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { connect as netConnect } from "node:net";
+import { connect as netConnect, Server } from "node:net";
 import { join } from "node:path";
 import { DaemonError, connect } from "../../../src/daemon/client.ts";
 import { main } from "../../../src/daemon/daemon.ts";
@@ -58,6 +58,27 @@ describe("the daemon and its client", () => {
 		const env = home(), d = await daemon(env), p = daemonPaths(env);
 		for (const [f, mode] of [[p.dir, 0o700], [p.socket, 0o600], [p.info, 0o600]]) expect([f, statSync(f).mode & 0o777]).toEqual([f, mode]);
 		expect(readInfo(p.info)).toEqual(d.info);
+	});
+
+	test.skipIf(!posix)("a first client during bind sees an unavailable daemon, not an unsafe socket", async () => {
+		const env = home(), paths = daemonPaths(env);
+		// Observe the real socket before the daemon's listen callback secures it, regardless of umask.
+		let during;
+		const listen = Server.prototype.listen;
+		const hook = spyOn(Server.prototype, "listen").mockImplementation(function (...args) {
+			if (args[0] === paths.socket) this.once("listening", () => {
+				chmodSync(paths.socket, 0o755);
+				during = refusal(client(env));
+			});
+			return listen.apply(this, args);
+		});
+		try {
+			await daemon(env);
+		} finally {
+			hook.mockRestore();
+		}
+		expect(await during).toBe("unavailable");
+		(await client(env)).close();
 	});
 
 	test("a writer on another release is refused; a reader on it, and a writer on the daemon's own, connect", async () => {

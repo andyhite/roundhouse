@@ -28,7 +28,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 
 test.skipIf(!posix)("concurrent first clients elect one daemon; a killed one's socket is reported and replaced; a live one isn't displaced; stop ends it", async () => {
 	const starts = await Promise.all(Array.from({ length: 6 }, () => rh("daemon", "start")));
-	expect(starts.map((r) => r.code)).toEqual([0, 0, 0, 0, 0, 0]);
+	expect(starts.filter((r) => r.code !== 0)).toEqual([]);
 	const pids = new Set(starts.map((r) => r.out.match(/pid (\d+)/)?.[1]));
 	expect(pids.size).toBe(1);
 	const first = Number([...pids][0]);
@@ -62,7 +62,7 @@ test.skipIf(!posix)("concurrent first clients elect one daemon; a killed one's s
 
 test.skipIf(posix)("Windows: the daemon serves a named pipe of a random name; concurrent starts share it; a second daemon exits 75; stop ends it (Windows only, skipped elsewhere)", async () => {
 	const starts = await Promise.all(Array.from({ length: 3 }, () => rh("daemon", "start")));
-	expect(starts.map((r) => r.code)).toEqual([0, 0, 0]);
+	expect(starts.filter((r) => r.code !== 0)).toEqual([]);
 	const info = readInfo(paths.info);
 	expect(info.endpoint).toMatch(/^\\\\\.\\pipe\\roundhouse-[0-9a-f-]{36}$/);
 	expect(new Set(starts.map((r) => r.out.match(/pid (\d+)/)?.[1]))).toEqual(new Set([String(info.pid)]));

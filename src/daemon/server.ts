@@ -1,7 +1,7 @@
 // The per-user daemon (`roundhouse daemon run`, which the shared client starts on demand): it takes daemon.lock, which
 // it holds for its life, so of any number started at once one serves and the rest exit; only the holder removes a socket
-// left by a dead daemon, so a live one is never displaced. It then writes daemon.json (endpoint and a fresh token) and
-// listens on the private socket (a named pipe on Windows), answering the protocol in ./protocol.ts. A connection that
+// left by a dead daemon, so a live one is never displaced. It publishes daemon.json (endpoint and a fresh token) only
+// once the private socket (a named pipe on Windows) is ready, answering the protocol in ./protocol.ts. A connection that
 // gives no valid hello in time, sends a frame over the limit or one that isn't JSON-RPC is answered with the error and,
 // for the first two and a bad hello, closed. It never runs a command a client names or takes an executable or environment
 // from one (a checkout path is data: the registry resolves it with git). It serves its own lifecycle (daemon.status, daemon.stop) and what
@@ -65,10 +65,9 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 		return { code: 1, error: `the socket path ${endpoint} is over ${socketMax(platform)} bytes: set XDG_STATE_HOME to a shorter absolute path` };
 	}
 	// Holding the lock proves no daemon serves: what's at the socket's path is a dead one's.
+	rmSync(paths.info, { force: true });
 	if (platform !== "win32") rmSync(endpoint, { force: true });
 	const info: DaemonInfo = { pid: process.pid, instance, release, protocol: { ...PROTOCOL }, endpoint, token: randomBytes(32).toString("hex"), started: new Date().toISOString() };
-	atomicWrite(paths.info, `${JSON.stringify(info, null, "\t")}\n`);
-	if (platform !== "win32") chmodSync(paths.info, 0o600);
 
 	const table: Record<string, Method> = {
 		"daemon.status": { access: "read", run: () => ({ pid: info.pid, instance, release, protocol: info.protocol, endpoint, started: info.started, clients: sockets.size }) },
@@ -129,11 +128,21 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 		server.listen(endpoint, () => { server.off("error", resolve); resolve(null); });
 	});
 	if (listening) {
-		rmSync(paths.info, { force: true });
 		lock.release();
 		return { code: 1, error: `can't listen on ${endpoint}: ${listening.message}` };
 	}
-	if (platform !== "win32") chmodSync(endpoint, 0o600);
+	// Clients reject a public socket permanently, so don't advertise it between bind and chmod.
+	try {
+		if (platform !== "win32") chmodSync(endpoint, 0o600);
+		atomicWrite(paths.info, `${JSON.stringify(info, null, "\t")}\n`);
+		if (platform !== "win32") chmodSync(paths.info, 0o600);
+	} catch (e) {
+		const closed = Promise.withResolvers<void>();
+		server.close(() => closed.resolve());
+		await closed.promise;
+		try { rmSync(paths.info, { force: true }); } finally { lock.release(); }
+		return { code: 1, error: `can't publish daemon endpoint: ${e instanceof Error ? e.message : e}` };
+	}
 	log(`started: pid ${info.pid}, release ${release}, protocol ${PROTOCOL.min}-${PROTOCOL.max}, ${endpoint}`);
 
 	const { promise: stopped, resolve: done } = Promise.withResolvers<void>();
