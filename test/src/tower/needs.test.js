@@ -47,7 +47,7 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	const patch = "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n";
 	const proposal = (id, files, at) => a.put(`proposals/${id}.json`, { id, files, patch, branch: `roundhouse/${id}`, by: "generator", at: new Date(now - at).toISOString() });
 	proposal("p1", ["AGENTS.md"], 5 * 60_000);
-	proposal("h1", [".roundhouse.json", "AGENTS.md"], 2 * 60_000);
+	proposal("h1", [".roundhouse/config.json", "AGENTS.md"], 2 * 60_000);
 	const issue = (id, metadata, comments) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], created_at: "2026-01-01T00:00:00Z", metadata, comments });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
 		p1: issue("p1", [], []),
@@ -61,7 +61,7 @@ test("an issue with a pending proposed change is a proposal row in Needs you; it
 	expect(v.targets[`ask ${a.dir}#h1`].unblock).toBe(1);
 	expect(v.targets[`ask ${a.dir}#p1`].detail.facts).toContainEqual(["Proposes", [{ t: "AGENTS.md", s: "mono" }]]);
 	// an issue that also asks keeps its question beside the proposal
-	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse.json", "AGENTS.md"], parts: [{ path: "AGENTS.md", text: patch }] } });
+	expect(v.targets[`ask ${a.dir}#h1`]).toMatchObject({ question: "Which name?", proposal: { files: [".roundhouse/config.json", "AGENTS.md"], parts: [{ path: "AGENTS.md", text: patch }] } });
 	// the inbox's answer controls on each target: a proposal alone is decided (Approve primary, ⌘↵; Reject needs a reason),
 	// one that also asks is replied to (Reply primary, Approve without a key)
 	const reject = { key: "reject", act: "reject", label: "Reject", variant: "danger", primary: false, keys: null, needs: "Type the reason first" };
@@ -241,7 +241,7 @@ test("a project's requests: typed, with their decision, reason and context, olde
 		{ id: "v91s", title: "Choose a shortcut for search", why: "The agent timed out waiting for an answer.", question: { author: "generator", at: iso(7), body: question }, reason: null, ask },
 		{ id: "n601", title: "Restore windows after a crash", why: "Three reviews flagged the same duplicate window.", question: { author: "roundhouse", at: iso(42), body: "roundhouse: 3 reviews sent it back, so it isn't launched again." }, reason: null, ask: null },
 		{ id: "wacz", title: "Document the release checks", why: null, question: null, reason: null, ask: null,
-			proposal: { files: ["AGENTS.md", ".roundhouse.json"], diff: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", at: iso(18), digest: "d".repeat(64), by: "generator", branch: "roundhouse/wacz" } },
+			proposal: { files: ["AGENTS.md", ".roundhouse/config.json"], diff: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", at: iso(18), digest: "d".repeat(64), by: "generator", branch: "roundhouse/wacz" } },
 	];
 	const repo = (dir, w) => ({ dir, name: dir.slice(3), listed: true, status: goodStatus(), last: null, error: null, waiting: w, issues: issueTree(open, [], { ready: [], notReady: [] }, now, 3) });
 	// kite-2's own n601: another issue under the same id (one with the same title and question would be a clone of kite's)
@@ -252,7 +252,7 @@ test("a project's requests: typed, with their decision, reason and context, olde
 	expect(mine.order).toEqual(["ask /x/kite#n601", "ask /x/kite#wacz", "ask /x/kite#v91s"]);
 	expect(mine.order.map((id) => { const i = rows[id]; return [i.type, i.head, i.why, i.context, i.value]; })).toEqual([
 		["blocked", "Retry limit reached", "Three reviews flagged the same duplicate window.", ["Window restoration", "Restore windows after a crash"], "42m"],
-		["proposal", "Review changes to 2 restricted files", "AGENTS.md and .roundhouse.json", ["Release preparation", "Document the release checks"], "18m"],
+		["proposal", "Review changes to 2 restricted files", "AGENTS.md and .roundhouse/config.json", ["Release preparation", "Document the release checks"], "18m"],
 		["question", "Which shortcut should open project search?", "The agent timed out waiting for an answer.", ["Choose a shortcut for search"], "7m"]]);
 	expect(mine.types.map((t) => `${t.id} ${t.count}`)).toEqual(["all 3", "question 1", "proposal 1", "blocked 1"]);
 	// the same id in kite-2 is kite-2's own row, in its own order

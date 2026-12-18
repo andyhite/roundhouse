@@ -1136,7 +1136,7 @@ case("Settings: a switch, a stepper, a choice and a text field each run config s
 end)
 
 case("Settings: a refused value shows the loop's message on its row and the row keeps the file's value", function(w)
-	local why = ".roundhouse.json: check must be a command. Nothing changed."
+	local why = ".roundhouse/config.json: check must be a command. Nothing changed."
 	settings(w, function(call)
 		return if table.find(call.argv, "check") then { status = 1, stderr = why } else nil
 	end)

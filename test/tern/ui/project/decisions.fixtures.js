@@ -3,7 +3,7 @@
 //   dec:          kite's queue: vs (urgent) and a1 up next to implement, rn up next to revise; long picked but held back
 //                 (it may change y7hp's files); a2 held behind a1 (kata blocked-by) and k9 waiting for intake; y7hp
 //                 reviewing for 4m, qjvn fixing for 9m. Its Needs you, oldest first: n601 (a retry limit, 42m), wacz
-//                 (restricted edits to AGENTS.md and .roundhouse.json, 18m), v91s (a timed-out structured question, 7m).
+//                 (restricted edits to AGENTS.md and .roundhouse/config.json, 18m), v91s (a timed-out structured question, 7m).
 //                 kite-2: its own n601 waiting on a question
 //   dec-asked:    v91s's question asked again, worded otherwise (what a reply was typed against changed)
 //   dec-replaced: wacz's proposal replaced by another patch (its digest changed)
@@ -24,10 +24,10 @@ const issue = (project, id, title, meta = {}, extra = {}) => ({ short_id: id, qu
 const held = (reason) => ({ "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.status_reason": reason });
 
 const PATCH = "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-Check the archive.\n+Verify the signature before uploading the archive.\n"
-	+ "diff --git a/.roundhouse.json b/.roundhouse.json\n--- a/.roundhouse.json\n+++ b/.roundhouse.json\n@@ -1 +1 @@\n-\"check\": \"bun test\"\n+\"check\": \"bun test && bun run verify-signature\"\n";
+	+ "diff --git a/.roundhouse/config.json b/.roundhouse/config.json\n--- a/.roundhouse/config.json\n+++ b/.roundhouse/config.json\n@@ -1 +1 @@\n-\"check\": \"bun test\"\n+\"check\": \"bun test && bun run verify-signature\"\n";
 const proposal = (text) => {
 	const v = previewPatch(text);
-	return { files: ["AGENTS.md", ".roundhouse.json"], diff: v.diff, branch: "roundhouse/wacz", by: "generator", at: iso(18 * MIN), commit: "0123456789abcdef", digest: v.digest,
+	return { files: ["AGENTS.md", ".roundhouse/config.json"], diff: v.diff, branch: "roundhouse/wacz", by: "generator", at: iso(18 * MIN), commit: "0123456789abcdef", digest: v.digest,
 		path: "/r/kite/.git/roundhouse/proposals/wacz.json", bytes: v.bytes, lines: v.lines, truncated: v.truncated, stats: v.stats };
 };
 const ASK = { decision: "Which shortcut should open project search?", options: [{ answer: "Use ⇧⌘F", consequence: "Keeps the system search shortcut free." },

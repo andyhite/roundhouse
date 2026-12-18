@@ -367,10 +367,10 @@ case("a preview says why it can't tell what the loop would launch: dry-run's err
 	end
 	has(ask().error, "can't reach the kata daemon", "dry-run's error")
 	S.dry = function()
-		return { status = 1, stdout = encode({ error = "~/r/alpha/.roundhouse.json isn't valid JSON: bad" }) }
+		return { status = 1, stdout = encode({ error = "~/r/alpha/.roundhouse/config.json isn't valid JSON: bad" }) }
 	end
 	local p = ask()
-	has(p.error, ".roundhouse.json isn't valid JSON", "the config's error")
+	has(p.error, ".roundhouse/config.json isn't valid JSON", "the config's error")
 	lacks(p.error, "can't reach the kata daemon", "the config's error replaces kata's")
 	S.dry = function()
 		return { status = 2, stderr = "bun: crashed\n" }
