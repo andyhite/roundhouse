@@ -4,7 +4,7 @@
 // that keeps writers off for shared projects. test/probes/plans.js proves the same protocol on the real kata.
 import { describe, expect, test } from "bun:test";
 import { planKata } from "../../support/fake-plan-kata.js";
-import { readPlans, writePlan, PlanError, planKey, createKey } from "../../../src/issues/plans.ts";
+import { readPlans, writePlan, PlanError, planKey, createKey, unsettled } from "../../../src/issues/plans.ts";
 import { main } from "../../../src/issues/issue.ts";
 
 const ENV = { ROUNDHOUSE_PLAN_WRITES: "isolated" };
@@ -81,6 +81,54 @@ describe("plan operations", () => {
 		const all = (await plans()).tasks;
 		expect(all.map((t) => [t.id, t.role, t.lineage])).toEqual([[e, "evaluator", 1], [g, "generator", 1]]);
 		expect((await plans("evaluator")).tasks.map((t) => t.id)).toEqual([e]);
+	});
+
+	test("review rounds: each evaluator attempt starts a new round, earlier rounds stay inspectable and settle only by retire; a sent-back generator keeps its plan", async () => {
+		const { w, write, record, plans, lead } = world();
+		const g1 = (await write("g-1", append("Store tokens"))).task;
+		await write("g-2", { kind: "complete", task: g1, message: FINDINGS, evidence: ["commit:abc123"] });
+		const g2 = (await write("g-3", append("Redeem links"))).task;
+		// round 1: the evaluator finds the race and fails, leaving its reproduction step open
+		lead("evaluator", "run-2");
+		const e1 = (await write("e-1", append("Reproduce the race"), { role: "evaluator", attempt: "run-2" })).task;
+		expect(record("evaluator")).toMatchObject({ lineage: 1, writer: "run-2" });
+		// rejection: the replacement generator finds its whole plan, completed and unfinished, and adds a corrective step
+		lead("generator", "run-3");
+		expect((await plans("generator")).tasks.map((t) => [t.id, t.state])).toEqual([[g1, "completed"], [g2, "pending"]]);
+		const g3 = (await write("g-4", append("Redeem atomically"), { attempt: "run-3" })).task;
+		await write("g-5", { kind: "retire", task: g2, message: "superseded by the atomic redemption step", supersededBy: g3 }, { attempt: "run-3" });
+		expect(record()).toMatchObject({ lineage: 1, writer: "run-3" });
+		// round 2: a new evaluator attempt; its first write opens lineage 2, round 1 stays as it ended
+		lead("evaluator", "run-4");
+		const e2 = (await write("e-2", append("Race two sessions"), { role: "evaluator", attempt: "run-4" })).task;
+		expect(record("evaluator")).toMatchObject({ lineage: 2, writer: "run-4", rev: 2 });
+		expect((await plans("evaluator")).tasks.map((t) => [t.id, t.lineage, t.state])).toEqual([[e1, 1, "pending"], [e2, 2, "pending"]]);
+		// an earlier round's task can't be completed, renamed or started in this round: only a truthful retire settles it
+		for (const req of [{ kind: "complete", task: e1, message: FINDINGS, evidence: ["test:bun test"] }, { kind: "rename", task: e1, title: "Mine now" }, { kind: "start", task: e1, worker: "w" }])
+			expect((await refused(write(`x-${req.kind}`, req, { role: "evaluator", attempt: "run-4" }))).message).toMatch(/earlier round: only retire settles it/);
+		await write("e-3", { kind: "retire", task: e1, message: WHY }, { role: "evaluator", attempt: "run-4" });
+		expect(w.issues[e1]).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+		// the round-1 evaluator resuming late is no lead, and can't reach either plan
+		await refused(write("e-late", append("Late"), { role: "evaluator", attempt: "run-2" }));
+		expect(record("evaluator")).toMatchObject({ lineage: 2, rev: 3, writer: "run-4" });
+		// the same attempt writing again stays in its round
+		await write("e-4", append("Check reuse"), { role: "evaluator", attempt: "run-4" });
+		expect(record("evaluator").lineage).toBe(2);
+	});
+
+	test("unsettled names every open task of the roles asked, an interrupted write and a broken marker; a closed plan is settled", async () => {
+		const { w, write, lead } = world();
+		const g = (await write("g-1", append("Implement"))).task;
+		lead("evaluator", "run-2");
+		await write("e-1", append("Verify"), { role: "evaluator", attempt: "run-2" });
+		const shown = () => ({ issue: w.issues.a1, children: Object.values(w.issues).filter((i) => i.parent === "a1") });
+		expect(unsettled("a1", shown(), ["generator"])).toEqual([`generator task ${g} (Implement) is open`]);
+		expect(unsettled("a1", shown(), ["generator", "evaluator"])).toHaveLength(2);
+		w.issues[g].status = "closed";
+		expect(unsettled("a1", shown(), ["generator"])).toEqual([]);
+		w.add({ short_id: "m1", title: "Half a task", parent: "a1", labels: ["task"] });
+		expect(unsettled("a1", shown(), ["generator"])).toEqual([expect.stringMatching(/^m1 carries task markers/)]);
+		expect(unsettled("b1", { issue: w.issues.b1, children: [] }, ["generator", "evaluator"])).toEqual([]);
 	});
 
 	test("a stale expected revision is a conflict with nothing written", async () => {

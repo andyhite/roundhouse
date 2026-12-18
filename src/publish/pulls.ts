@@ -210,6 +210,17 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		const ids = vouched ? vouched.ids : shown.children.flatMap((c) => (c.status !== "closed" && isCriterion(c) && c.short_id ? [c.short_id] : []));
 		for (const cid of ids)
 			await kataDo(["close", cid, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
+		// the remote merged already: an open Task (reopened, or added by hand, after the pass) or any other open child
+		// holds the issue for you, named, and is never closed for it; a retry closes nothing twice (the record says merged)
+		const open = (await showIssue(id)).children.filter((c) => c.status !== "closed");
+		if (open.length) {
+			const why = `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), but ${open.map((c) => c.short_id).join(", ")} ${open.length === 1 ? "is" : "are"} still open, so ${id} can't close. Nothing else is closed for it: finish or retire ${open.length === 1 ? "it" : "them"}, then close ${id}.`;
+			await moveStatus(kataDo, id, shown.issue, "approved", "blocked", { comment: why, as: "roundhouse", before: "review", attention: "needs-human", reason: holdReason(why) });
+			saveRecord(pub, { push: "merged", merged: tip, outcome: "held" });
+			merging.delete(id);
+			if (landings.add(id, pub.sha)) void checkLandings();
+			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} merged, but ${open.map((c) => c.short_id).join(", ")} still open: main is at ${tip.slice(0, 8)}, needs you`);
+		}
 		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
 		saveRecord(pub, { push: "merged", merged: tip });
 		merging.delete(id);

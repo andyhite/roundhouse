@@ -3,6 +3,7 @@ import { activeCriteria, criteriaView } from "./criteria.ts";
 import { buildManifest, manifestWrites, verificationRequired } from "./verification.ts";
 import type { Manifest } from "./verification.ts";
 import { classify } from "./kind.ts";
+import { unsettled } from "./plans.ts";
 import { isQuestion, questionProblems, questionWrites } from "./questions.ts";
 import { CAUSES, issueStatus, statusWrites } from "./status.ts";
 import type { KataComment, KataIssue, KataLabel } from "./status.ts";
@@ -176,6 +177,11 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	if (proposal?.error) bad.push(`proposal ${input.proposal}: ${proposal.error}`);
 	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
+	// a successful transition (a generator's with no blocker or question, an evaluator's pass) settles the role's plan
+	// first; a blocked, questioned or failed one reports its outcome with the plan as it is (docs/agent-plans.md)
+	const succeeds = role === "generator" ? !blocker && !question : role === "evaluator" && verdict === "pass";
+	const open = succeeds ? unsettled(id, shown, [role === "evaluator" ? "evaluator" : "generator"]) : [];
+	if (open.length) bad.push(`${role === "evaluator" ? "a pass" : "a successful handoff"} settles ${role === "evaluator" ? "this round's and earlier rounds'" : "the generator's"} tasks first:\n  ${open.join("\n  ")}\n  Complete each with its findings and evidence, or retire it with a truthful reason (roundhouse issue ${id} task complete|retire); nothing is closed for you. A handoff with a \`blocker\`${role === "evaluator" ? " or a fail" : " or a `question`"} may leave them open`);
 	let manifest: Manifest | null = null;
 	if (role === "evaluator" && verdict === "pass") {
 		// the active Criteria (criteriaView: a retired one is no requirement); none: the issue's own text is the contract

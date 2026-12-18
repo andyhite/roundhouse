@@ -802,6 +802,25 @@ describe("pull requests", () => {
 		expect(fx.issue().comments.at(-1).body).toContain("but its approval was stale: criterion a1's round 1 can't support a pass");
 	}, 60_000);
 
+	test("a pull request merged while a plan task is open: the criteria close, the task stays open and the issue is held, never closed or merged again", async () => {
+		const fx = await fixture();
+		const { sha, gh } = await submitted(fx, "approved", { children: ["a1"] });
+		setKata(fx, (s) => { // a person reopened the generator's step after the pass
+			s.issues.t1 = { short_id: "t1", title: "Redeem atomically", status: "open", labels: ["task"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "roundhouse.kind": "task", "roundhouse.role": "generator", "roundhouse.version": "1" } };
+		});
+		const m = merged(fx, sha, gh);
+		let loop = startLoop(fx);
+		await waitFor(fx, "g1 held", () => fx.issue().metadata["work.status"] === "blocked");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(await gitIn(fx, "rev-parse", "main")).toBe(m);
+		expect(record(fx, sha)).toMatchObject({ push: "merged", merged: m, outcome: "held" });
+		expect(fx.lines("kata.log").filter((l) => l.startsWith("close ")).map((l) => l.split(" ")[1])).toEqual(["a1"]);
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.attention": "needs-human" } });
+		expect(fx.issue().comments.at(-1).body).toContain(`merged roundhouse/g1 at ${sha} into main (${m.slice(0, 12)}), but t1 is still open, so g1 can't close. Nothing else is closed for it`);
+		expect(fx.count("gh.log", /^pr merge/)).toBe(0);
+	}, 60_000);
+
 	test("a merged pull request whose branch moved on after it was submitted keeps the branch: git branch -d refuses what main lacks", async () => {
 		const fx = await fixture();
 		const { sha, gh } = await submitted(fx, "approved");

@@ -14,6 +14,10 @@
 //
 // Only the role's lead writes: the Issue's kata owner is the role and its work.run is the caller's attempt. There is no
 // replace or delete: an empty client never removes a Task; a Task leaves the plan only by retire, with a reason.
+// Rounds (docs/agent-plans.md#rounds-and-settlement-shipped): a generator's plan has one lineage, so a replacement after
+// a rejection continues it with every Task as it was; each new evaluator attempt starts the next review round (lineage
+// + 1) on its first write, and an earlier round's Tasks stay as they ended, writable only by retire. unsettled is the
+// check a successful handoff, a pass and a publication make: it never closes anything itself.
 // Writers stay off unless ROUNDHOUSE_PLAN_WRITES=isolated, and always off inside a managed session (writesRefusal).
 import { createHash } from "node:crypto";
 import { classify, isObj, labelsOf, metaOf, KIND_KEY, ROLE_KEY, TASK_LABEL, VERSION_KEY } from "./kind.ts";
@@ -113,10 +117,31 @@ export async function readPlans(kata: Kata, id: string, role?: Role): Promise<Pl
 		.sort((a, b) => a.role.localeCompare(b.role) || a.lineage - b.lineage || (a.order ?? Infinity) - (b.order ?? Infinity) || a.id.localeCompare(b.id));
 	const problems = r.children.flatMap((c) => {
 		const k = classify(c, { parent: r.id });
-		const marked = labelsOf(c).includes(TASK_LABEL) || [KIND_KEY, ROLE_KEY, VERSION_KEY].some((x) => metaOf(c)[x] !== undefined);
-		return k.kind === "malformed" && marked ? [{ id: c.short_id ?? "", problem: k.problem ?? "conflicting kind markers" }] : [];
+		return k.kind === "malformed" && taskMarked(c) ? [{ id: c.short_id ?? "", problem: k.problem ?? "conflicting kind markers" }] : [];
 	});
 	return { issue: r.id, plans, tasks, problems };
+}
+const taskMarked = (c: KataIssue) => labelsOf(c).includes(TASK_LABEL) || [KIND_KEY, ROLE_KEY, VERSION_KEY].some((x) => metaOf(c)[x] !== undefined);
+
+// Why roles' plans aren't settled on Issue id as shown (empty: they are): every Task of those roles closed, completed or
+// retired, in every round; no open child whose Task markers don't hold together (its role can't be told); and each
+// role's record readable with no operation pending (an interrupted write: retrying its --op finishes it). A show
+// without children is a leaf (kata omits them); one whose children aren't a list never gets here (normalizeShow).
+export function unsettled(id: string, shown: { issue?: KataIssue; children?: KataIssue[] }, roles: readonly Role[]): string[] {
+	const meta = metaOf(shown.issue ?? {}), out: string[] = [];
+	for (const role of roles) {
+		try {
+			const p = recordOf(meta, role).record?.pending;
+			if (p) out.push(`the ${role} plan's operation ${p.op} was interrupted: retry it with the same --op to finish it`);
+		} catch (e) { out.push(messageOf(e)); }
+	}
+	for (const c of shown.children ?? []) {
+		if (c.status === "closed") continue;
+		const k = classify(c, { parent: id }), role: Role = metaOf(c)[ROLE_KEY] === "evaluator" ? "evaluator" : "generator";
+		if (k.kind === "task" && roles.includes(role)) out.push(`${role} task ${c.short_id ?? "?"} (${c.title ?? ""}) is open`);
+		else if (k.kind === "malformed" && taskMarked(c)) out.push(`${c.short_id ?? "?"} carries task markers that don't hold together (${k.problem ?? "conflicting kind markers"}): repair or close it`);
+	}
+	return out;
 }
 
 // kata's typed close evidence (`kata close --help`)
@@ -127,7 +152,8 @@ export const OP_ID = /^[\w.:-]{1,100}$/;
 // Criterion UIDs). Everything kata would refuse later is refused here: a pending operation kata refuses would hold
 // the plan until it is abandoned.
 function resolve(r: Read, role: Role, lineage: number, req: Request): Action {
-	const tasks = r.children.filter((c) => taskOf(r, c) && metaOf(c)[ROLE_KEY] === role && (num(metaOf(c)[LINEAGE_KEY]) ?? 1) === lineage);
+	const ours = (c: KataIssue) => taskOf(r, c) && metaOf(c)[ROLE_KEY] === role;
+	const tasks = r.children.filter((c) => ours(c) && (num(metaOf(c)[LINEAGE_KEY]) ?? 1) === lineage);
 	if (req.kind === "append") {
 		const title = req.title.trim();
 		if (!title) throw refuse("a task needs a title");
@@ -143,7 +169,9 @@ function resolve(r: Read, role: Role, lineage: number, req: Request): Action {
 	if (!t) throw refuse(`${req.task} is no child of ${r.id}`);
 	const k = classify(t, { parent: r.id });
 	if (k.kind !== "task") throw refuse(`${req.task} is ${k.kind === "malformed" ? `malformed (${k.problem}): repair its markers first` : `a ${k.kind}, not a task`}`);
-	if (!tasks.includes(t)) throw refuse(`${req.task} belongs to another plan (${String(metaOf(t)[ROLE_KEY])}, lineage ${num(metaOf(t)[LINEAGE_KEY]) ?? 1})`);
+	// an earlier round's Task is settled only by retire: its round is over, so nothing else of it changes
+	const earlier = !tasks.includes(t) && ours(t) && (num(metaOf(t)[LINEAGE_KEY]) ?? 1) < lineage;
+	if (!tasks.includes(t) && !(earlier && req.kind === "retire")) throw refuse(`${req.task} belongs to ${earlier ? "an earlier round: only retire settles it" : `another plan (${String(metaOf(t)[ROLE_KEY])}, lineage ${num(metaOf(t)[LINEAGE_KEY]) ?? 1})`}`);
 	const task = t.short_id ?? req.task, open = t.status !== "closed";
 	switch (req.kind) {
 		case "start": if (!open) throw refuse(`${task} is closed: reopen it first`); return { ...req, task };
@@ -213,6 +241,8 @@ export async function writePlan(kata: Kata, id: string, { role, attempt, rev, op
 	if (!r.open) throw refuse(`${r.id} is closed`);
 	if (r.owner !== role || r.run !== attempt) throw refuse(`${attempt} isn't ${r.id}'s ${role} lead (owner ${r.owner ?? "none"}, run ${r.run ?? "none"}): only the active attempt writes its role's plan`);
 	let { record, raw } = recordOf(r.meta, role);
+	// a new evaluator attempt starts the next review round; a generator's replacement continues the one plan
+	const round = role === "evaluator" && record !== null && record.writer !== attempt;
 
 	// compare-and-swap the record; a failed guard is a lost race
 	const cas = async (from: string | undefined, to: PlanRecord): Promise<string> => {
@@ -259,7 +289,7 @@ export async function writePlan(kata: Kata, id: string, { role, attempt, rev, op
 	if (made) return { applied: false, rev: record?.rev ?? 0, task: made.short_id ?? "" };
 	const at = record?.rev ?? 0;
 	if (rev !== at) throw conflict(`${r.id}'s ${role} plan is at revision ${at}, not ${rev}: reload it`);
-	const base: PlanRecord = record ?? { version: 1, lineage: 1, rev: 0, writer: null, pending: null, last: null };
+	const base: PlanRecord = record ? { ...record, lineage: record.lineage + (round ? 1 : 0) } : { version: 1, lineage: 1, rev: 0, writer: null, pending: null, last: null };
 	const action = resolve(r, role, base.lineage, request);
 	const intent: PlanRecord = { ...base, writer: attempt, pending: { op, attempt, action } };
 	const [done] = await settle(intent, await cas(raw, intent));

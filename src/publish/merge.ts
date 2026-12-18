@@ -97,7 +97,8 @@
 // and, once the issue carries verification records, whose stored work.verification manifest still holds (manifestProblems in
 // src/issues/verification.ts: rebuilt from live kata, for this exact sha, by the run that holds the issue, with the issue
 // still approved): read before the lock, under it before the check, again just before main or the epic's branch moves (for
-// each managed member a train lands: its queue file names its issue), and just before a merge-request push,
+// each managed member a train lands: its queue file names its issue), and just before a merge-request push; at each of
+// those reads, records or none, every Task of both roles' plans settled (unsettled in src/issues/plans.ts),
 // with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (GUARDED in src/publish/guarded.ts, any
 // case); a human's run has none of these checks and refuses only a change to .roundhouse/config.json (any case).
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
@@ -132,6 +133,7 @@ import { epicState, type EpicState } from "./epic.ts";
 import { sessionRunId } from "../integrations/session-guard.ts";
 import { discrepancyOf } from "../issues/criteria.ts";
 import { manifestProblems, verificationRequired } from "../issues/verification.ts";
+import { ROLES, unsettled } from "../issues/plans.ts";
 import { issueOf, issueStatus, normalizeShow, type KataIssue, type KataShow } from "../issues/status.ts";
 import { messageOf } from "../issues/failure.ts";
 import { PROJECT_DIR, requireState } from "../runtime/project-state.ts";
@@ -542,6 +544,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			if (e === STOPPED) throw e;
 			return `can't read ${id} to check its verification: ${messageOf(e)}; ${keep}. Merge again once kata answers.`;
 		}
+		// every plan settled before anything irreversible, records or none: kata closes no issue with an open Task
+		const open = unsettled(id, shown, ROLES);
+		if (open.length) return `${id}'s plans aren't settled: ${open.join("; ")}; ${keep}. Complete or retire each (roundhouse issue ${id} task), then hand off a new pass.`;
 		if (!verificationRequired(shown)) return null;
 		const status = issueStatus(shown.issue), run = shown.issue.metadata?.["work.run"];
 		if (status !== "approved") return `${id} is ${status ?? "not approved"} now, not approved; ${keep}.`;

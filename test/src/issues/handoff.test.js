@@ -94,6 +94,29 @@ describe("handoffPlan refusals", () => {
 		expect(plan("evaluator", {}, { ...env, guarded }).writes).toBeDefined();
 		expect(plan("generator", {}, { ...env, guarded: [] }).writes).toBeDefined();
 	});
+	test("a successful handoff or a pass settles its role's tasks first; a blocked, questioned or failed one reports with them open", () => {
+		const task = (short_id, role, status = "open", lineage = "1") => ({ short_id, title: `${role} step`, status, closed_reason: status === "closed" ? "done" : null, labels: [{ label: "task" }], metadata: { "roundhouse.kind": "task", "roundhouse.role": role, "roundhouse.version": "1", "roundhouse.lineage": lineage } });
+		const withTasks = (...tasks) => ({ ...env, shown: { ...shown, children: [...shown.children, ...tasks] } });
+		const question = { decision: "Which name?", options: [{ answer: "a", consequence: "short" }, { answer: "b", consequence: "long" }], recommended: "a", why: "shorter" };
+		const g = withTasks(task("t1", "generator"), task("t2", "generator", "closed"), task("t3", "evaluator", "open", "1"));
+		const r = plan("generator", {}, g);
+		expect(r.error).toMatch(/a successful handoff settles the generator's tasks first:\n {2}generator task t1 \(generator step\) is open\n/);
+		expect(r.error).not.toMatch(/t2|t3/); // a closed one is settled; the evaluator's plan isn't the generator's to settle
+		expect(r.writes).toBeUndefined();
+		accepted(plan("generator", { acceptance: [], evidence: [], blocker: "the login service is down" }, g));
+		accepted(plan("generator", { question, attention: "needs-human" }, g));
+		// an earlier review round's open task holds a pass too; a fail reports with it open
+		const e = withTasks(task("t3", "evaluator", "open", "1"), task("t4", "evaluator", "closed", "2"));
+		expect(plan("evaluator", {}, e).error).toMatch(/a pass settles this round's and earlier rounds' tasks first:\n {2}evaluator task t3/);
+		accepted(plan("evaluator", { verdict: "fail" }, e));
+		accepted(plan("evaluator", {}, withTasks(task("t3", "evaluator", "closed"), task("t1", "generator"))));
+		// an interrupted plan write, an unreadable record and a broken task marker all hold it: nothing is read as settled
+		const meta = (v) => ({ ...env, shown: { ...shown, issue: { metadata: { ...shown.issue.metadata, "roundhouse.plan.generator": v } } } });
+		expect(plan("generator", {}, meta(JSON.stringify({ version: 1, lineage: 1, rev: 3, writer: "run-1", pending: { op: "op-9", attempt: "run-1", action: { kind: "complete" } }, last: null }))).error).toMatch(/operation op-9 was interrupted: retry it with the same --op/);
+		expect(plan("generator", {}, meta("{not json")).error).toMatch(/roundhouse.plan.generator can't be read/);
+		const broken = { short_id: "m1", status: "open", labels: [{ label: "task" }], metadata: {} };
+		expect(plan("generator", {}, withTasks(broken)).error).toMatch(/m1 carries task markers that don't hold together/);
+	});
 });
 
 describe("handoffPlan branches", () => {

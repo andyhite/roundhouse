@@ -235,9 +235,22 @@ P09 ships the writer, off for every shared project. `src/issues/plans.ts` holds 
 | Plan record | One metadata value per role on the Issue, `roundhouse.plan.generator` or `roundhouse.plan.evaluator`: `{ version, lineage, rev, writer, pending, last }`. |
 | State | Pending (open), active (open and started), completed (closed done), retired (closed any other way). |
 
-The writer is the role's lead: the Issue's kata owner is the role, and its `work.run` is the caller's `--attempt`. Each write names the expected plan revision (`--rev`) and an operation id (`--op`). It compare-and-swaps the record to hold the pending operation (a new attempt takes the plan over here), performs one kata effect, then compare-and-swaps the record to `rev + 1` with a receipt. Every effect replays safely, so the next write finishes an interrupted one first. A retried `--op` answers its receipt, or for an append the Task it created. A stale revision or a lost compare-and-swap is a conflict (exit 3) with nothing written. Kata refusing an effect outright abandons the pending operation and leaves the plan unchanged. An unreadable record stops writes. There is no replace or delete: a Task leaves a plan only by `retire`, with a reason. Both roles start at lineage 1; separate evaluator rounds are P10's.
+The writer is the role's lead: the Issue's kata owner is the role, and its `work.run` is the caller's `--attempt`. Each write names the expected plan revision (`--rev`) and an operation id (`--op`). It compare-and-swaps the record to hold the pending operation (a new attempt takes the plan over here), performs one kata effect, then compare-and-swaps the record to `rev + 1` with a receipt. Every effect replays safely, so the next write finishes an interrupted one first. A retried `--op` answers its receipt, or for an append the Task it created. A stale revision or a lost compare-and-swap is a conflict (exit 3) with nothing written. Kata refusing an effect outright abandons the pending operation and leaves the plan unchanged. An unreadable record stops writes. There is no replace or delete: a Task leaves a plan only by `retire`, with a reason. Lineage follows [rounds](#rounds-and-settlement-shipped).
 
 A person's edits in Kata stay authoritative: each write targets one Task and re-reads it, so a hand rename or close is kept, a correctly marked Task added by hand joins the plan, and a Task whose markers were broken is listed under `problems` and never written. A stale worker can still land an unconditional kata write late (K6), but it cannot advance the plan. `bun test/probes/plans.js` proves these guarantees on the real Kata from two checkouts.
+
+#### Rounds and settlement (shipped)
+
+P10 carries plans across rounds and settles them before every successful transition. Writers stay off for shared projects, as in P09, so a live project has no Tasks to settle yet.
+
+| Case | What happens |
+| --- | --- |
+| Rejection | The generator's plan has one lineage. A replacement attempt takes it over on its first write and finds every Task as it ended: completed ones stay completed, unfinished ones stay open, and it reopens or appends as the new round needs. The previous attempt is no longer the lead and its compare-and-swap fails, so it can't advance the plan. |
+| Review round | Each new evaluator attempt starts the next round: its first write advances the evaluator record's `lineage`. Earlier rounds' Tasks keep their lineage and state, readable through `tasks --json`. The new lead can only `retire` them, with a truthful reason; it can't complete, rename, start or reorder them. |
+| Successful handoff | A generator's handoff with no `blocker` and no `question` is refused while any generator Task is open. An evaluator's pass is refused while any evaluator Task of any round is open. A pending (interrupted) plan write, an unreadable plan record or an open child with broken Task markers also refuses, because none of them can be read as settled. The refusal names each one; nothing is closed for the session. |
+| Blocked or failed handoff | A handoff with a `blocker` or a `question`, or an evaluator's fail, is written with the plan as it is. |
+| Publication | A managed `roundhouse merge` refuses while a Task of either role is open, whether or not the Issue has verification records. It checks each time it reads the manifest, so a Task reopened during the check stops the publish. |
+| Remote merge | When a pull request merges while a Task or another child is open, the loop records the merge, closes the Criteria the pass vouches for and holds the Issue for a person, naming the open children. It never closes them, and never merges or pushes again. A closure that fails part way is finished on the next round. |
 
 ### OMP integration
 

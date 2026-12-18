@@ -1333,7 +1333,7 @@ const runWorld = ({ config = {}, outerMeta = {}, github = null } = {}) => {
 		P2: { meta: {}, parent: "E" },
 		c1: { meta: { "work.branch": "feat", "work.status": "approved" }, parent: "P1" },
 	};
-	const row = (id) => ({ short_id: id, uid: `uid-${id}`, title: issues[id].title ?? `Issue ${id}`, body: issues[id].body ?? "", labels: issues[id].labels ?? [], status: "open", metadata: issues[id].meta });
+	const row = (id) => ({ short_id: id, uid: `uid-${id}`, title: issues[id].title ?? `Issue ${id}`, body: issues[id].body ?? "", labels: issues[id].labels ?? [], status: issues[id].status ?? "open", metadata: issues[id].meta });
 	w.kata = (args) => {
 		if (args.join(" ") === "list --limit 0 --json") return answer(0, JSON.stringify(Object.keys(issues).map(row)));
 		if (args[0] === "comment") return answer(0);
@@ -1526,6 +1526,24 @@ decision("verification, deferred publication (merge-request): a pass gone stale 
 	w.remotes.get("origin").onRead = null;
 	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
 	expect([ok.code, g.prs.length, w.pub(w.sha).push]).toEqual([0, 1, "submitted"]);
+});
+
+decision("plans at publication: an open task of either role, before the merge or reopened during its check, publishes nothing, records or none", async () => {
+	const { w, issues } = runWorld(), main = w.refs.get("main");
+	const task = (role) => ({ meta: { "roundhouse.kind": "task", "roundhouse.role": role, "roundhouse.version": "1" }, parent: "c1", labels: ["task"], title: `${role} step`, status: "open" });
+	const held = (t) => `Stopping: c1's plans aren't settled: ${t}; nothing published; main untouched and feat kept at ${w.sha}. Complete or retire each (roundhouse issue c1 task), then hand off a new pass.\n`;
+	issues.t1 = task("generator");
+	const early = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([early.code, early.stdout, w.checks.length]).toEqual([1, held("generator task t1 (generator step) is open"), 0]);
+	issues.t1.status = "closed";
+	issues.t2 = { ...task("evaluator"), status: "closed" };
+	w.onCheck = (c) => { issues.t2.status = "open"; c.exit(0); }; // a person reopens the evaluator's step while it checks
+	const during = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([during.code, during.stdout, w.refs.get("main"), existsSync(join(w.state, "published", `${w.sha}.json`))]).toEqual([1, held("evaluator task t2 (evaluator step) is open"), main, false]);
+	issues.t2.status = "closed";
+	w.onCheck = (c) => c.exit(0);
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, w.refs.get("main")]).toEqual([0, w.sha]);
 });
 
 // ── 2. what only a process shows ────────────────────────────────────────────────────────────
