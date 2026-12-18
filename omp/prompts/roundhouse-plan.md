@@ -20,7 +20,7 @@ If it is a single word that `kata show <it> --json` answers with an open issue l
 One coding session of work, written to the standard `/roundhouse-issue` uses:
 
 - **Title**: the outcome as a statement that is true when done.
-- **`## Problem`**, **`## Wanted`** (numbered behavior, product questions decided), **`## Acceptance`** (bullets an evaluator checks by running the program as a user would, pass or fail).
+- **`## Problem`**, **`## Wanted`** (numbered behavior, product questions decided), **`## Acceptance`** (a flat list of one-line `- [ ]` items an evaluator checks by running the program as a user would, pass or fail; intake turns each into an acceptance criterion, which is the requirement from then on).
 - A line naming the spec and the section it comes from, so a session can read the source.
 - A slice a user can see or a test can prove on its own. Cut by behavior ("import reads a CSV and lists its rows"), not by layer ("add the models"). Groundwork several slices need (a schema, a harness, a shared type) is its own first issue, with acceptance of its own.
 - No two issues that edit the same code at once without an order between them: sessions run in parallel, and unordered overlap means merge conflicts. Add `--blocked-by`, or redraw the slices.

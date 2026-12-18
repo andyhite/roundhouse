@@ -8,6 +8,9 @@
 //   other reason kata gave: the explicit retirement, history kept) or malformed (conflicting kind markers: never active).
 //   A child closed with no reason kata names stays active: only an explicit reason retires a requirement.
 // - A record an earlier handoff named that is no longer a child is departed (moved, missing or unreadable), never retired.
+// - Discrepancy: a description's `## Acceptance` checklist that differs from the baseline intake recorded (CHECKLIST_KEY):
+//   Markdown is an intake format only, so one written after intake is never merged into the requirements; the workflow
+//   holds review and publication on it until a person converts or removes it. No baseline is legacy text: never held.
 import { createHash } from "node:crypto";
 import { classify, isObj, labelsOf, pick } from "./kind.ts";
 import { closureOf } from "./status.ts";
@@ -34,17 +37,34 @@ export const criterionDigest = (title: string, body: string) => digest("roundhou
 export const requirementsDigest = (title: string, body: string) => digest("roundhouse.requirements", title, body);
 
 // The items of a top-level `## Acceptance` checklist in the body (outside fenced code; the section ends at the next heading
-// of level one or two): with active Criteria beside it the input is mixed, and the records stay the contract.
-export function bodyChecklist(body: string): number {
-	let fence = false, inSection = false, items = 0;
+// of level one or two), each with its checkmark cleared: with active Criteria beside it the input is mixed, and the records
+// stay the contract.
+export function checklistItems(body: string): string[] {
+	let fence = false, inSection = false;
+	const items: string[] = [];
 	for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
 		if (/^ {0,3}(`{3,}|~{3,})/.test(line)) { fence = !fence; continue; }
 		if (fence) continue;
 		const h = /^(#{1,2})\s+(.*?)\s*#*\s*$/.exec(line);
 		if (h) { inSection = h[1] === "##" && h[2].toLowerCase() === "acceptance"; continue; }
-		if (inSection && /^[-*+] \[[ xX]\] \S/.test(line)) items++;
+		if (inSection && /^[-*+] \[[ xX]\] \S/.test(line)) items.push(line.replace(/^([-*+]) \[[xX]\]/, "$1 [ ]").trimEnd());
 	}
 	return items;
+}
+export const bodyChecklist = (body: string): number => checklistItems(body).length;
+
+// The baseline: the checklist's digest ("none" without one) as intake admitted the Issue, or as the loop first found a
+// legacy admitted one. Ticking a box changes nothing; adding, removing or rewording an item does.
+export const CHECKLIST_KEY = "roundhouse.checklist";
+export function checklistDigest(body: string): string {
+	const items = checklistItems(body);
+	return items.length ? `sha256:${createHash("sha256").update(JSON.stringify([`roundhouse.checklist/${CRITERIA_VERSION}`, ...items])).digest("hex")}` : "none";
+}
+// Why an admitted Issue's description holds a checklist intake never took (null: none, unchanged, or no baseline yet).
+export function discrepancyOf(issue: KataIssue): string | null {
+	const m = issue.metadata ?? {}, body = issue.body ?? "", base = m[CHECKLIST_KEY], n = bodyChecklist(body), id = issue.short_id ?? "the issue";
+	if (!n || m["intake.done"] == null || typeof base !== "string" || base === checklistDigest(body)) return null;
+	return `${id}'s description has a ## Acceptance checklist (${n} ${n === 1 ? "item" : "items"}) that intake never imported: Markdown is read only at intake, so it isn't part of the requirements and isn't merged into them. Put the requirements in its acceptance children (edit, add or retire them) and remove the checklist, or convert it explicitly (roundhouse issue ${id} criteria convert, then --apply)`;
 }
 
 export type CriterionState = "active" | "retired" | "malformed";
@@ -58,9 +78,11 @@ export interface Departed { id: string; state: "moved" | "missing" | "unreadable
 export interface CriteriaView {
 	version: number;
 	issue: Revisions & { id: string | null; uid: string | null; project: string | null; title: string };
-	source: "criteria" | "body"; requirementsDigest: string; mixed: boolean; bodyChecklist: number;
+	source: "criteria" | "body"; requirementsDigest: string; mixed: boolean; bodyChecklist: number; discrepancy: string | null;
 	criteria: CriterionView[]; active: { uid: string; digest: string }[]; departed: Departed[];
 }
+// The requirements every reader takes: the active Criteria (retired and malformed ones never), else the Issue's own text.
+export const activeCriteria = (v: CriteriaView): CriterionView[] => v.criteria.filter((c) => c.state === "active");
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const revisions = (r: KataIssue): Revisions => { const c = pick(r, "content_revision"); return { revision: r.revision ?? null, contentRevision: typeof c === "number" ? c : null }; };
@@ -111,6 +133,6 @@ export function criteriaView(shown: KataShow, departed: Departed[] = []): Criter
 		version: CRITERIA_VERSION,
 		issue: { id: i.short_id ?? null, uid: i.uid ?? null, project: str(pick(i, "project_uid")), ...revisions(i), title },
 		source: active.length ? "criteria" : "body", requirementsDigest: requirementsDigest(title, body),
-		mixed: active.length > 0 && checklist > 0, bodyChecklist: checklist, criteria, active, departed,
+		mixed: active.length > 0 && checklist > 0, bodyChecklist: checklist, discrepancy: discrepancyOf(i), criteria, active, departed,
 	};
 }

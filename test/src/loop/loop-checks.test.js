@@ -1126,6 +1126,24 @@ describe("after a landing", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);
 
+	test("a tied issue's requirements reach the model as its active criteria only, and an update that writes a checklist into its body is not applied", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [
+			dep("d1"), dep("da", { parent: "d1", labels: ["acceptance"], title: "bun test passes", body: "Run bun test." }),
+			dep("dr", { parent: "d1", labels: ["acceptance"], title: "Old rule", status: "closed", closed_reason: "superseded" }),
+		], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "d1" }] }));
+		answer(fx, [{ id: "d1", verdict: "update", why: "g1 changed the check.", body: "The plan for d1.\n\n## Acceptance\n- [ ] bun test/check.js passes\n" }]);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(asked(fx)[0].dependents[0].acceptance.map((e) => e.id)).toEqual(["da"]);
+		expect(fed(loop, sha)[0]).toEndWith(`g1 landed at ${sha.slice(0, 8)}: checked d1 · updated none · not applied: d1 refused (writes an ## Acceptance checklist into its body)`);
+		expect(kataIssue(fx, "d1").body).toBe("The plan for d1.");
+		expect(fx.count("kata.log", /^(edit|comment) d1\b/)).toBe(0);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
 	test("a tied issue a session is generating keeps its text: its session is told through its inbox and the issue gets the note", async () => {
 		const fx = await fixture();
 		const sha = await landing(fx, [dep("d1", { priority: 2 })], (s) => Object.assign(s.issues.g1, { related: ["d1"] }));

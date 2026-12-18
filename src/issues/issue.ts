@@ -36,6 +36,13 @@
 //   issue <id> criteria --json   read-only: the issue's requirements as src/issues/criteria.ts's criteriaView types them (its
 //     source, digests, revisions, each acceptance child's state, the departed records its handoffs once named). A failed read
 //     of the issue or its children exits 1 with nothing on stdout: never an empty list.
+//   issue <id> criteria convert [--apply]   the explicit conversion of an older Issue's `## Acceptance` checklist (or one
+//     written after intake, a discrepancy) into Criterion records, through intake's own import (src/issues/criteria-import.ts):
+//     without --apply a read-only preview ({ id, state (none, held, ready), reason and how when held, create (the titles
+//     it would create), reuse (the existing children it would keep, bodies untouched), body (the description after it) });
+//     with --apply it converts, then records the converted description as the checklist baseline. A body-only Issue
+//     without a checklist stays as it is. Refused (exit 1, nothing written) in a loop's session, on a claimed issue, on
+//     anything but a deliverable Issue and on a held import.
 //   issue <id> tasks [--role generator|evaluator] --json   read-only: the issue's agent plans (src/issues/plans.ts readPlans):
 //     { issue, plans ({ generator, evaluator }: each role's fencing record, null before its first write, { error } when
 //     unreadable), tasks ([{ id, uid, title, role, lineage, phase, order, criteria [{ uid, id }], state (pending, active,
@@ -60,7 +67,7 @@ import { loadRecords, outcomeOf } from "../loop/records.ts";
 import type { LogRecord, RunRecord } from "../loop/records.ts";
 import { activityOf, causeOf, closureOf, issueOf, issuesOf, normalizeShow, reworkLabel, ticketOf } from "./status.ts";
 import type { KataIssue } from "./status.ts";
-import { isCriterion } from "./kind.ts";
+import { classify, isCriterion } from "./kind.ts";
 import { linkRefusal } from "./links.ts";
 import { SAVE_CHOICE, readPlan } from "../publish/plan.ts";
 import type { Plan } from "../publish/plan.ts";
@@ -71,11 +78,12 @@ import { errCode } from "../runtime/files.ts";
 import { PlanError, readPlans, writePlan } from "./plans.ts";
 import type { Kata, Request } from "./plans.ts";
 import { messageOf, statusOf } from "./failure.ts";
-import { criteriaView, departedOf, namedIds } from "./criteria.ts";
+import { CHECKLIST_KEY, checklistDigest, criteriaView, departedOf, namedIds } from "./criteria.ts";
+import { checkImport, importCriteria } from "./criteria-import.ts";
 import type { DepartedRead } from "./criteria.ts";
 import { findingsView, recordFinding } from "./findings.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> criteria convert [--apply] | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
 const taskUsage = `usage: roundhouse issue <id> task <op> [<task>] --role generator|evaluator --attempt <run> --rev <n> --op <id> [--json], where <op> is
   append --title <text> [--body <text>] [--phase <name>] [--order <n>] [--criterion <criterion>]...
   start <task> [--worker <name>]
@@ -373,6 +381,31 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		stdout(`Saved ${id}'s publication.`);
 		return 0;
 	}
+	if (id && !id.startsWith("-") && !id.includes("#") && verb === "criteria" && rest[0] === "convert") {
+		const apply = rest.includes("--apply");
+		if (rest.slice(1).some((a) => a !== "--apply" && a !== "--json") || rest.length > 3) { stderr(usage); return 2; }
+		if (apply && processEnv.ROUNDHOUSE_MANAGED === "1") { stderr("roundhouse issue: converting an issue's requirements is a person's decision, never a loop session's: nothing written."); return 1; }
+		const show = async (ref: string) => normalizeShow(await kata("show", ref));
+		try {
+			const shown = await show(id), i = shown.issue;
+			const kind = classify(i).kind;
+			if (kind !== "issue" || shown.labels.some((l) => l.label === "source")) { stderr(`roundhouse issue: ${id} is ${kind === "issue" ? "a tracker ticket's mirror" : `a ${kind}`}, not an issue with requirements of its own: nothing ${apply ? "written" : "to convert"}.`); return 1; }
+			const check = checkImport(shown);
+			const preview = { id, state: check.state, ...(check.state === "held" ? { reason: check.reason, how: check.how } : {}),
+				create: check.state === "ready" ? check.missing.map((m) => m.title) : [], reuse: check.state === "ready" ? check.reused : [],
+				body: check.state === "ready" ? check.stripped : null };
+			if (!apply) { stdout(JSON.stringify(preview)); return 0; }
+			if (check.state === "held") { stderr(`roundhouse issue: ${check.reason}. ${check.how}: nothing written.`); return 1; }
+			if (check.state === "none") { stdout(JSON.stringify({ ...preview, converted: false })); return 0; }
+			if (i.owner) { stderr(`roundhouse issue: ${id} is claimed by ${i.owner}, whose session works from its text: nothing written. Convert it once that session ends.`); return 1; }
+			const done = await importCriteria(id, { show, write: (args) => must(["kata", ...args]) });
+			if (done.state === "held") { stderr(`roundhouse issue: ${done.reason}. ${done.how}.`); return 1; }
+			// the description as converted is the new baseline: unchanged from here on, it holds nothing
+			await must(["kata", "meta", "set", id, CHECKLIST_KEY, checklistDigest((await show(id)).issue.body ?? "")]);
+			stdout(JSON.stringify({ ...preview, converted: done.state === "imported", ...(done.state === "imported" ? { created: done.created, reused: done.reused } : {}) }));
+		} catch (e) { stderr(`roundhouse issue: ${statusOf(e) === 4 ? `kata doesn't know ${id} in this project` : line(e)}`); return 1; }
+		return 0;
+	}
 	if (id && !id.startsWith("-") && !id.includes("#") && verb === "criteria") {
 		if (rest.length !== 1 || rest[0] !== "--json") { stderr(usage); return 2; }
 		let raw: unknown;
@@ -380,8 +413,6 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			stderr(statusOf(e) === 4 ? `roundhouse issue: kata doesn't know ${id} in this project` : `roundhouse issue: ${line(e)}`);
 			return 1;
 		}
-		// kata omits children for a leaf (none); anything else that isn't a list is a read that failed, never an empty list
-		if (isObject(raw) && raw.children != null && !Array.isArray(raw.children)) { stderr(`roundhouse issue: kata show ${id} gave unreadable children: nothing shown.`); return 1; }
 		try {
 			const shown = normalizeShow(raw), records = await recordsOf(run, cwd, env, shown.issue.short_id ?? id);
 			const departed = await Promise.all(namedIds(shown, records?.logged ?? []).map(async (ref) => departedOf(ref,

@@ -89,7 +89,7 @@ test("acceptance: a Task neither moves the counters nor satisfies acceptance; th
 	const input = { commit: sha, evidence: ["bun test"], blocker: null, message: "done" };
 	const env = async (status) => ({ shown: await held(after, status), commit: sha, head: sha, exists: () => true });
 	expect(handoffPlan("generator", "in", { ...input, acceptance: ["t1"] }, await env("building")).error).toContain("acceptance t1 is a task of in, not an acceptance criterion: it can't satisfy acceptance");
-	expect(handoffPlan("evaluator", "in", { ...input, acceptance: ["t1"], verdict: "pass" }, await env("reviewing")).error).toContain("a passing evaluator must list every acceptance child; missing: inc");
+	expect(handoffPlan("evaluator", "in", { ...input, acceptance: ["t1"], verdict: "pass" }, await env("reviewing")).error).toContain("a passing evaluator must list every active acceptance criterion; missing: inc");
 	expect(handoffPlan("evaluator", "in", { ...input, acceptance: ["inc"], verdict: "pass" }, await env("reviewing")).writes).toBeDefined();
 });
 

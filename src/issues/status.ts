@@ -322,9 +322,11 @@ export function sourceWhy(children: { status?: unknown }[] = []): string {
 }
 
 // `kata show --json` omits children (and may omit the others) for a leaf issue; absent or null
-// collections are empty everywhere past this point. The issue itself must be there.
+// collections are empty everywhere past this point. The issue itself must be there, and children that are there but
+// aren't a list are a read that failed: never an empty list (no Criteria would make the Issue text the contract).
 export function normalizeShow(shown: unknown): KataShow {
 	if (!isObj(shown) || !isObj(shown.issue)) throw new Error("kata show returned no issue");
+	if (shown.children != null && !Array.isArray(shown.children)) throw new Error("kata show gave unreadable children");
 	const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 	// a plain-name label reads as { label }: show's own are objects
 	const labels = labelEntries(shown.labels)?.map((l) => (typeof l === "string" ? { label: l } : l)) ?? [];

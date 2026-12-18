@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { creationKey, importCriteria, parseAcceptance } from "../../../src/issues/criteria-import.ts";
+import { CHECKLIST_KEY, checklistDigest } from "../../../src/issues/criteria.ts";
+import { main as issueMain } from "../../../src/issues/issue.ts";
 import { normalizeShow } from "../../../src/issues/status.ts";
 import { kataCall } from "../../support/fake-loop-kata.js";
 
@@ -85,7 +87,7 @@ function world(body = BODY, children = []) {
 	const state = () => JSON.parse(readFileSync(join(dir, "kata.json"), "utf8")).issues;
 	const edit = (fn) => { const s = JSON.parse(readFileSync(join(dir, "kata.json"), "utf8")); fn(s.issues); writeFileSync(join(dir, "kata.json"), JSON.stringify(s)); };
 	const writes = () => readFileSync(join(dir, "kata.log"), "utf8").split("\n").filter((l) => /^(create|edit) /.test(l));
-	return { call, state, edit, writes, show: async (id) => normalizeShow(JSON.parse(await call(["show", id, "--json"]))), write: (args) => call(args) };
+	return { dir, call, state, edit, writes, show: async (id) => normalizeShow(JSON.parse(await call(["show", id, "--json"]))), write: (args) => call(args) };
 }
 const kids = (w) => Object.values(w.state()).filter((i) => i.parent === "p1");
 const titles = (w) => kids(w).map((c) => c.title).sort();
@@ -197,4 +199,53 @@ test("a failed read is never an empty list: the import throws and writes nothing
 	v.edit((s) => { delete s.p1.uid; });
 	await expect(importCriteria("p1", v)).rejects.toThrow("kata gave p1 no uid");
 	expect(v.writes()).toEqual([]);
+});
+
+// ── roundhouse issue <id> criteria convert: the explicit, previewable conversion of an older Issue ────────────────────
+const convert = async (w, argv, env = {}) => {
+	const out = [], err = [];
+	const run = async (cmd, opts) => (cmd[0] === "kata" ? kataCall(cmd.slice(1), { ...opts?.env, FAKE_DIR: w.dir }) : { code: 1, out: "", err: "no git here" });
+	const code = await issueMain({ argv: ["issue", "p1", "criteria", "convert", ...argv], env, run, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+	return { code, out: out.map((o) => JSON.parse(o)), err };
+};
+const LEGACY = { "intake.done": "done", [CHECKLIST_KEY]: checklistDigest(BODY), "work.handoff": { commit: "a".repeat(40), acceptance: ["d1"], evidence: ["ran it"], blocker: null } };
+
+test("convert previews without writing; --apply imports through intake's own path, keeps child ids, bodies and handoffs, and records the baseline", async () => {
+	const w = world(BODY, [{ short_id: "d1", title: "A valid link signs the user in.", body: "Cases: expired, wrong user." }]);
+	w.edit((s) => { s.p1.metadata = { ...LEGACY }; });
+	const before = w.state();
+	const preview = await convert(w, []);
+	expect([preview.code, preview.err]).toEqual([0, []]);
+	expect(preview.out[0]).toEqual({ id: "p1", state: "ready", create: ["A link cannot be reused."], reuse: ["d1"], body: STRIPPED });
+	expect([w.writes(), w.state()]).toEqual([[], before]); // read-only: nothing at all changed
+	const applied = await convert(w, ["--apply"]);
+	expect([applied.code, applied.out[0].converted, applied.out[0].reused]).toEqual([0, true, ["d1"]]);
+	const s = w.state();
+	expect(s.p1.body).toBe(STRIPPED);
+	expect(s.d1.body).toBe("Cases: expired, wrong user.");
+	expect(s.p1.metadata["work.handoff"]).toEqual(LEGACY["work.handoff"]);
+	expect(s.p1.metadata[CHECKLIST_KEY]).toBe("none");
+	expect(kids(w).map((c) => [c.short_id === "d1", c.title]).sort()).toEqual([[false, "A link cannot be reused."], [true, "A valid link signs the user in."]]);
+	// done: nothing more to convert, and a second --apply writes nothing
+	const n = w.writes().length;
+	expect((await convert(w, [])).out[0]).toMatchObject({ state: "none", create: [], reuse: [] });
+	expect((await convert(w, ["--apply"])).out[0]).toMatchObject({ state: "none", converted: false });
+	expect(w.writes()).toHaveLength(n);
+});
+
+test("convert --apply is refused in a loop's session, on a claimed issue and on a held import; a body-only issue stays as it is", async () => {
+	const w = world(BODY);
+	const managed = await convert(w, ["--apply"], { ROUNDHOUSE_MANAGED: "1" });
+	expect([managed.code, managed.out]).toEqual([1, []]);
+	expect(managed.err[0]).toContain("never a loop session's");
+	w.edit((s) => { s.p1.owner = "generator"; });
+	const owned = await convert(w, ["--apply"]);
+	expect([owned.code, owned.err[0]]).toEqual([1, expect.stringContaining("claimed by generator")]);
+	expect((await convert(w, [])).out[0].state).toBe("ready"); // a preview is still fine
+	w.edit((s) => { delete s.p1.owner; s.p1.body = "## Acceptance\n- [ ] Signs in\n  - [ ] nested\n"; });
+	const ambiguous = await convert(w, ["--apply"]);
+	expect([ambiguous.code, ambiguous.err[0]]).toEqual([1, expect.stringContaining("nested or continued item")]);
+	w.edit((s) => { s.p1.body = "Just prose: its own text is the contract."; });
+	expect((await convert(w, ["--apply"])).out[0]).toMatchObject({ state: "none", converted: false });
+	expect([w.writes(), w.state().p1.body, w.state().p1.metadata]).toEqual([[], "Just prose: its own text is the contract.", {}]);
 });

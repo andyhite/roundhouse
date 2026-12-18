@@ -4,6 +4,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { checklistDigest } from "../../../src/issues/criteria.ts";
 import { startLoop as start } from "../../../src/loop/loop.ts";
 import { runEnvFile } from "../../../src/loop/sessions.ts";
 import { GUARDED } from "../../../src/publish/guarded.ts";
@@ -592,21 +593,24 @@ describe("intake", () => {
 		const fx = await fixture({ ...judged });
 		const body = "Build login.\n\n## Acceptance\n\n- [ ] A valid link signs the user in.\n- [x] A link cannot be reused.\n\n## Notes\nKeep this.\n";
 		seed(fx, [fresh("n1", { priority: 2, uid: "01N1", project_uid: "01PROJ", body }),
-			fresh("d1", { parent: "n1", labels: ["acceptance"], title: "A valid link signs the user in.", body: "Expired and wrong-user links too." })]);
+			fresh("d1", { parent: "n1", labels: ["acceptance"], title: "A valid link signs the user in.", body: "Expired and wrong-user links too." }),
+			fresh("dz", { parent: "n1", labels: ["acceptance"], title: "An old rule", status: "closed", closed_reason: "superseded" })]);
 		const seen = intakeServer(fx, answers());
 		try {
 			const loop = startLoop(fx);
 			await waitFor(fx, "n1's session", () => launched(fx, "n1"));
-			const now = issues(fx), kids = Object.values(now).filter((i) => i.parent === "n1");
+			const now = issues(fx), kids = Object.values(now).filter((i) => i.parent === "n1" && i.status === "open");
 			expect(now.n1.body).toBe("Build login.\n\n## Notes\nKeep this.\n");
 			expect(kids.map((c) => [c.title, c.status, c.labels]).sort()).toEqual([["A link cannot be reused.", "open", ["acceptance"]], ["A valid link signs the user in.", "open", ["acceptance"]]]);
 			expect(now.d1.body).toBe("Expired and wrong-user links too.");
-			// the judge saw the records and the stripped body, not the checklist
+			// the judge saw the active records and the stripped body: not the checklist, not the retired criterion
 			const asked = seen.find((b) => b.state.title === "Issue n1").state;
 			expect([asked.body, asked.acceptance.map((a) => a.title).sort()]).toEqual(["Build login.\n\n## Notes\nKeep this.\n", ["A link cannot be reused.", "A valid link signs the user in."]]);
 			const log = fx.lines("kata.log");
 			expect(log.findIndex((l) => l.startsWith("edit n1 --body="))).toBeLessThan(log.findIndex((l) => l.startsWith("meta set n1 intake.done done")));
 			expect(now.n1.comments.map((c) => c.body)).toEqual([expect.stringContaining("roundhouse intake: Imported the description's ## Acceptance checklist as 2 acceptance criteria (1 created, 1 already there)")]);
+			// the description as admitted is the baseline: no checklist left in it
+			expect([now.n1.metadata["roundhouse.checklist"], log.findIndex((l) => l.startsWith("meta set n1 roundhouse.checklist none")) < log.findIndex((l) => l.startsWith("meta set n1 intake.done done"))]).toEqual(["none", true]);
 			expect(loop.out).toContain("intake n1: imported 2 criteria · priority 2 (kept)");
 			await finish(fx, loop, ["n1"]);
 		} finally { fx.stopServer(); }
@@ -1081,6 +1085,33 @@ describe("evaluator guard", () => {
 		await launches(fx);
 		expect(fx.issue().metadata["work.status"]).not.toBe("blocked");
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+	}, 60_000);
+
+	test("a checklist written into the description after intake gets no evaluator and needs you, naming how to resolve it", async () => {
+		const fx = await fixture();
+		await review(fx, { "src/ok.txt": "fine\n" });
+		setKata(fx, (s) => { s.issues.g1.body = "Do it.\n\n## Acceptance\n- [ ] Also this\n"; s.issues.g1.metadata["roundhouse.checklist"] = "none"; });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the hold", () => fx.issue().metadata["work.status"] === "blocked");
+		const body = fx.issue().comments.at(-1).body;
+		expect(body).toContain("g1's description has a ## Acceptance checklist (1 item) that intake never imported");
+		expect(body).toContain("roundhouse issue g1 criteria convert");
+		expect([fx.issue().metadata["work.attention"], fx.issue().body]).toEqual(["needs-human", "Do it.\n\n## Acceptance\n- [ ] Also this\n"]); // nothing merged or erased
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 60_000);
+
+	test("an issue admitted before baselines gets its description's as the baseline once, and its unchanged legacy checklist is evaluated", async () => {
+		const fx = await fixture();
+		await review(fx, { "src/ok.txt": "fine\n" });
+		const legacy = "Do it.\n\n## Acceptance\n- [x] It works\n";
+		setKata(fx, (s) => { s.issues.g1.body = legacy; });
+		await launches(fx);
+		expect(fx.issue().metadata["roundhouse.checklist"]).toBe(checklistDigest(legacy));
+		expect(fx.issue().metadata["work.status"]).not.toBe("blocked");
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		expect(fx.count("kata.log", /^meta set g1 roundhouse\.checklist /)).toBe(1);
 	}, 60_000);
 });
 

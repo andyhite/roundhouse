@@ -1,6 +1,7 @@
 // Admission: which issues the loop claims next, what holds one back, and what parallel work would collide.
 import { isObject } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
+import { discrepancyOf } from "../issues/criteria.ts";
 import { classify, edgeName, kindWhy } from "../issues/kind.ts";
 import { issueStatus, sourceWhy, waitsOnYou } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
@@ -420,9 +421,19 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  changes ${list}: no evaluator, needs you`);
 		return false;
 	}
+	// A checklist written into the description after intake (discrepancyOf) is no requirement and never merged into them:
+	// no evaluator reviews against requirements a person may have meant to change. Held for you; reply once it's resolved.
+	async function guardRequirements(id: string) {
+		const why = discrepancyOf((await showIssue(id)).issue);
+		if (!why) return true;
+		await escalate(id, `roundhouse: ${why}. No evaluator is launched until it's resolved; then reply and it goes back for review.`, { cause: "question" });
+		say(`${clock()}  ${yellow("⚑")} ${bold(id)}  its description has a checklist intake never imported: no evaluator, needs you`);
+		return false;
+	}
 	async function allowed(role: Role, id: string, scope: AdmissionScope | null = null): Promise<LaunchPlan | false> {
 		if (role === "evaluator" && (await settlePublished(id))) return false;
 		if (role === "evaluator" && !(await guardEvaluator(id))) return false;
+		if (role === "evaluator" && !(await guardRequirements(id))) return false;
 		const over = budgetReason(config.budget, logFile, id, readBudgets(statusDir)[id]);
 		if (over) {
 			await escalate(id, `roundhouse: ${over}, so it isn't launched again; to let it go on, reply with \`roundhouse reply ${id} --budget <usd>\` (more than it has spent), which raises the limit for this issue alone with no restart.`, { cause: "budget" });

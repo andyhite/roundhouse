@@ -1,5 +1,6 @@
 // Handoffs: what a session leaves (snapshot, work.handoff), and what the handoff tool checks and writes.
-import { classify, isCriterion } from "./kind.ts";
+import { activeCriteria, criteriaView } from "./criteria.ts";
+import { classify } from "./kind.ts";
 import { isQuestion, questionProblems, questionWrites } from "./questions.ts";
 import { CAUSES, issueStatus, statusWrites } from "./status.ts";
 import type { KataComment, KataIssue, KataLabel } from "./status.ts";
@@ -174,10 +175,12 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
 	if (role === "evaluator" && verdict === "pass") {
-		// the acceptance children (Criteria alone); none: the issue's own text is the contract
-		const required = (shown.children ?? []).filter(isCriterion).map((c) => String(c.short_id ?? c.title));
+		// the active Criteria (criteriaView: a retired one is no requirement); none: the issue's own text is the contract
+		const view = criteriaView({ issue: shown.issue ?? {}, children: shown.children ?? [], links: [], comments: [], labels: [] });
+		const required = activeCriteria(view).map((c) => c.id ?? c.title);
 		const missing = required.filter((c) => !acceptance.some((a) => bare(a) === bare(c)));
-		if (missing.length) bad.push(`a passing evaluator must list every acceptance child; missing: ${missing.join(", ")}`);
+		if (missing.length) bad.push(`a passing evaluator must list every active acceptance criterion; missing: ${missing.join(", ")}`);
+		if (view.discrepancy) bad.push(`a pass is held: ${view.discrepancy}. Finish with verdict fail and a \`blocker\` naming it, so a person resolves it before anything is published`);
 	}
 	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
 	const writes: string[][] = [

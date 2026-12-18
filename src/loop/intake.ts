@@ -5,7 +5,8 @@
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
 import { importCriteria } from "../issues/criteria-import.ts";
-import { classify, isCriterion } from "../issues/kind.ts";
+import { CHECKLIST_KEY, activeCriteria, checklistDigest, criteriaView } from "../issues/criteria.ts";
+import { classify, labelsOf } from "../issues/kind.ts";
 import { issueStatus, issuesOf, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { pruneBudgets } from "./budget.ts";
@@ -89,6 +90,15 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 			const rows = issuesOf(listed).filter(hasId);
 			pruneBudgets(statusDir, rows.map((i) => i.short_id)); // a closed issue's own budget ends with it
 			await migrateStatuses(kataDo, rows); // a new issue's first status: triage
+			// The checklist baseline (CHECKLIST_KEY in src/issues/criteria.ts) of an issue admitted before intake recorded one: its
+			// description as it stands is legacy text, which never holds; only a checklist that differs from it later does.
+			const baselined = (i: KataIssue) => classify(i).kind === "issue" && !labelsOf(i).includes("source"); // only a deliverable has requirements
+			for (const i of rows.filter((i) => i.metadata?.["intake.done"] != null && i.metadata?.[CHECKLIST_KEY] == null && baselined(i))) {
+				try { await kataDo(["meta", "set", i.short_id, CHECKLIST_KEY, checklistDigest(i.body ?? "")], "roundhouse"); } catch (e) {
+					if (!intakeWarned.has(i.short_id)) say(red(`${clock()}  intake ${i.short_id}: ${messageOf(e)}; its checklist baseline waits for the next pass.`));
+					intakeWarned.add(i.short_id);
+				}
+			}
 			const now = time.now(), seen = JSON.stringify([listed, rows.filter((i) => typeof i.scheduled_on === "string" && Date.parse(i.scheduled_on) <= now).map((i) => i.short_id)]);
 			let judgeDown = false;
 			for (const i of rows.filter((i) => i.metadata?.["intake.done"] == null)) {
@@ -99,6 +109,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					if (kind === "wait") continue;
 					if (kind === "exempt") {
 						if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
+						if (baselined(i)) await kataDo(["meta", "set", id, CHECKLIST_KEY, checklistDigest(i.body ?? "")], "roundhouse"); // work in flight: its text as it stands
 						await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue;
 					}
 					// The description's acceptance checklist becomes Criterion records before anything judges or admits the
@@ -136,10 +147,13 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					}
 					if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
 					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
-					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
+					const fresh = await showIssue(id);
+					if (o.notes.length && !fresh.comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
 					// asked: held, waiting on you, and admitted (ready) once you reply
 					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse", before: "ready", attention: "needs-human", reason: o.reason, cause: "question" });
 					else if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
+					// the description as admitted (its checklist, if any, imported and removed) is the baseline a later checklist differs from
+					await kataDo(["meta", "set", id, CHECKLIST_KEY, checklistDigest(fresh.issue.body ?? "")], "roundhouse");
 					await kataDo(["meta", "set", id, "intake.done", o.ask ? "asked" : "done"], "roundhouse");
 					intakeWarned.delete(id);
 					say(`${clock()}  intake ${bold(id)}: ${o.feed.join(" · ")}`);
@@ -162,7 +176,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 		const candidates = results.map((r) => (isObject(r) ? r.issue : undefined)).filter((c): c is IntakeCandidate => isObject(c) && typeof c.short_id === "string" && c.short_id !== "" && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
 		const state: IntakeState = {
 			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
-			acceptance: shown.children.filter(isCriterion).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
+			acceptance: activeCriteria(criteriaView(shown)).map((c) => ({ title: c.title, body: c.body.slice(0, 1000) })),
 		};
 		return judgeIntake(gateway, judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
 	}

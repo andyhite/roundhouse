@@ -5,7 +5,7 @@
 //   and one-line `- [ ]`, `- [x]` or `- [X]` items. Anything else in it (nested or continued items, prose, code, other bullets),
 //   a second such section, an empty or a repeated title makes it ambiguous: nothing is imported. A section with no items
 //   is ordinary text. A ticked box is no verification: every item becomes an open Criterion.
-// - importCriteria: validates the whole import before writing; reuses one direct acceptance child of the same normalized
+// - importCriteria: validates the whole import before writing (checkImport, pure: also the explicit conversion's preview); reuses one direct acceptance child of the same normalized
 //   title (its body untouched), holds on a repeated or retired match or on an item imported earlier that the list no longer
 //   holds, creates the rest with parent, label and an idempotency key from project UID, Issue UID and normalized title in one
 //   create, checks parent, kind and title on read-back, then removes the section only if the description is still the one it
@@ -77,7 +77,7 @@ export const creationKey = (project: string, issue: string, norm: string): strin
 export type ImportResult =
 	| { state: "none" }
 	| { state: "imported"; created: string[]; reused: string[] }
-	| { state: "held"; reason: string; note: string };
+	| { state: "held"; reason: string; how: string; note: string };
 
 export interface ImportDeps {
 	show: (id: string) => Promise<KataShow>;
@@ -86,42 +86,56 @@ export interface ImportDeps {
 }
 
 const held = (id: string, reason: string, how: string, extra = ""): ImportResult => ({
-	state: "held", reason: `acceptance checklist not imported: ${reason}`,
+	state: "held", reason: `acceptance checklist not imported: ${reason}`, how,
 	note: `The description's ## Acceptance checklist wasn't imported: ${reason}. ${how}, then reply (roundhouse reply ${id}) and intake tries again.${extra}`,
 });
 // body in a fence longer than any backtick run inside it
 const quoted = (body: string) => { const f = "`".repeat(Math.max(4, ...[...body.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `\n\n${f}markdown\n${body}\n${f}`; };
+
+// What an import of shown (its show, children read) would do, writing nothing: none (no checklist), held (why, and how
+// to fix it), or ready: the items to create and the existing children each other item reuses. What importCriteria runs
+// before every write, and what `roundhouse issue <id> criteria convert` previews.
+export type ImportCheck =
+	| { state: "none" }
+	| { state: "held"; reason: string; how: string }
+	| { state: "ready"; items: ImportItem[]; stripped: string; missing: ImportItem[]; reused: string[]; project: string; uid: string };
+export function checkImport(shown: KataShow): ImportCheck {
+	const issue = shown.issue, plan = parseAcceptance(issue.body ?? "");
+	if (plan.state === "none") return plan;
+	if (plan.state === "ambiguous") return { state: "held", reason: plan.reason, how: "The description is unchanged. Make the section one flat list of one-line `- [ ]` items with distinct titles (move other text out of it), or create the requirements as children labelled acceptance and remove the section" };
+	const project = typeof issue.project_uid === "string" ? issue.project_uid : null;
+	if (!issue.uid || !project) throw new Error(`kata gave ${issue.short_id} no ${issue.uid ? "project_uid" : "uid"}, which the import's keys need`);
+	const criteria = shown.children.filter((c) => labelsOf(c).includes("acceptance"));
+	const wanted = new Set(plan.items.map((i) => i.norm));
+	const dropped = criteria.find((c) => metaOf(c)[IMPORT_KEY] != null && c.status !== "closed" && !wanted.has(normalizeTitle(c.title ?? "")));
+	if (dropped) return { state: "held", reason: `${dropped.short_id} ("${dropped.title}") was imported from an earlier version of this checklist, which no longer lists it`, how: "The description is unchanged. Put the item back, or retire that criterion (kata close --reason superseded), or reword it to the new item" };
+	const missing: ImportItem[] = [], reused: string[] = [];
+	for (const item of plan.items) {
+		const m = criteria.filter((c) => normalizeTitle(c.title ?? "") === item.norm);
+		if (m.length > 1) return { state: "held", reason: `"${item.title}" matches ${m.length} acceptance children (${m.map((c) => c.short_id).join(", ")})`, how: "The description is unchanged. Retitle or retire all but one of them" };
+		const c = m[0];
+		if (!c) { missing.push(item); continue; }
+		const bad = classify(c, { parent: issue.short_id });
+		if (bad.kind !== "criterion") return { state: "held", reason: `"${item.title}" matches ${c.short_id}, a malformed record (${bad.problem})`, how: "The description is unchanged. Repair that record's labels or metadata" };
+		const closure = closureOf(c);
+		if (closure?.delivered === false) return { state: "held", reason: `"${item.title}" matches ${c.short_id}, retired (${closure.reason})`, how: "The description is unchanged. Remove the item, or reopen that criterion" };
+		reused.push(c.short_id ?? "");
+	}
+	return { state: "ready", items: plan.items, stripped: plan.stripped, missing, reused, project, uid: issue.uid };
+}
 
 // id's checklist as Criterion records, or why it is held, or none (nothing to import). Throws on a failed read or write:
 // the caller tries again on its next pass, which picks up whatever landed.
 export async function importCriteria(id: string, { show, write }: ImportDeps): Promise<ImportResult> {
 	const created: string[] = [];
 	for (let round = 0; round < 3; round++) {
-		const shown = await show(id), issue = shown.issue, body = issue.body ?? "", reused = new Set<string>();
-		const plan = parseAcceptance(body);
-		if (plan.state === "none") return created.length ? { state: "imported", created, reused: [] } : { state: "none" };
-		if (plan.state === "ambiguous") return held(id, plan.reason, "The description is unchanged. Make the section one flat list of one-line `- [ ]` items with distinct titles (move other text out of it), or create the requirements as children labelled acceptance and remove the section");
-		const project = typeof issue.project_uid === "string" ? issue.project_uid : null;
-		if (!issue.uid || !project) throw new Error(`kata gave ${id} no ${issue.uid ? "project_uid" : "uid"}, which the import's keys need`);
-		const criteria = shown.children.filter((c) => labelsOf(c).includes("acceptance"));
+		const shown = await show(id), body = shown.issue.body ?? "";
 		// validate the whole import before any write
-		const wanted = new Set(plan.items.map((i) => i.norm));
-		const dropped = criteria.find((c) => metaOf(c)[IMPORT_KEY] != null && c.status !== "closed" && !wanted.has(normalizeTitle(c.title ?? "")));
-		if (dropped) return held(id, `${dropped.short_id} ("${dropped.title}") was imported from an earlier version of this checklist, which no longer lists it`, "The description is unchanged. Put the item back, or retire that criterion (kata close --reason superseded), or reword it to the new item");
-		const missing: ImportItem[] = [];
-		for (const item of plan.items) {
-			const m = criteria.filter((c) => normalizeTitle(c.title ?? "") === item.norm);
-			if (m.length > 1) return held(id, `"${item.title}" matches ${m.length} acceptance children (${m.map((c) => c.short_id).join(", ")})`, "The description is unchanged. Retitle or retire all but one of them");
-			const c = m[0];
-			if (!c) { missing.push(item); continue; }
-			const bad = classify(c, { parent: issue.short_id });
-			if (bad.kind !== "criterion") return held(id, `"${item.title}" matches ${c.short_id}, a malformed record (${bad.problem})`, "The description is unchanged. Repair that record's labels or metadata");
-			const closure = closureOf(c);
-			if (closure?.delivered === false) return held(id, `"${item.title}" matches ${c.short_id}, retired (${closure.reason})`, "The description is unchanged. Remove the item, or reopen that criterion");
-			reused.add(c.short_id ?? "");
-		}
-		for (const item of missing) {
-			const key = creationKey(project, issue.uid, item.norm);
+		const plan = checkImport(shown);
+		if (plan.state === "none") return created.length ? { state: "imported", created, reused: [] } : { state: "none" };
+		if (plan.state === "held") return held(id, plan.reason, plan.how);
+		for (const item of plan.missing) {
+			const key = creationKey(plan.project, plan.uid, item.norm);
 			let out: unknown;
 			try {
 				out = await write(["create", "--parent", id, "--label", "acceptance", "--meta", `${IMPORT_KEY}=${key}`, "--idempotency-key", key, "--force-new", "--json", "--", item.title]);
@@ -147,7 +161,7 @@ export async function importCriteria(id: string, { show, write }: ImportDeps): P
 		const after = await show(id), now = after.issue.content_revision;
 		const raced = (after.issue.body ?? "") !== plan.stripped || (typeof before === "number" && typeof now === "number" && now !== before + 1);
 		if (raced) return held(id, "the description was edited while roundhouse removed the imported section", "Check the description: the criteria exist as acceptance children", ` The description before the import's edit:${quoted(body)}`);
-		return { state: "imported", created, reused: [...reused].filter((r) => !created.includes(r)) };
+		return { state: "imported", created, reused: plan.reused.filter((r) => !created.includes(r)) };
 	}
 	throw new Error(`${id}'s description kept changing during the import`);
 }

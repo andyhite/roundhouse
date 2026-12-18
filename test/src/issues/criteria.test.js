@@ -1,6 +1,6 @@
 // The Criterion contract (src/issues/criteria.ts) and its CLI read, `roundhouse issue <id> criteria --json`, on a fake kata.
 import { expect, test } from "bun:test";
-import { bodyChecklist, criteriaView, criterionDigest, requirementsDigest } from "../../../src/issues/criteria.ts";
+import { CHECKLIST_KEY, activeCriteria, bodyChecklist, checklistDigest, criteriaView, criterionDigest, discrepancyOf, requirementsDigest } from "../../../src/issues/criteria.ts";
 import { normalizeShow } from "../../../src/issues/status.ts";
 import { main } from "../../../src/issues/issue.ts";
 
@@ -55,6 +55,36 @@ test("bodyChecklist reads only a top-level ## Acceptance checklist, not fenced e
 	expect(bodyChecklist("## Acceptance\n- [ ] a\n- [x] b\n  - [ ] nested\n## Notes\n- [ ] not one\n")).toBe(2);
 	expect(bodyChecklist("```md\n## Acceptance\n- [ ] example\n```\n")).toBe(0);
 	expect(bodyChecklist("## Acceptance\n\nProse only.\n")).toBe(0);
+});
+
+test("a checklist after intake is a discrepancy against the recorded baseline; legacy text, ticked boxes and pre-intake text never are", () => {
+	const list = "Build it.\n\n## Acceptance\n- [ ] Signs in\n- [ ] No reuse\n";
+	const issue = (body, metadata) => ({ short_id: "iss1", body, metadata });
+	// the digest ignores checkmarks and line endings, and changes when an item is added, removed or reworded
+	expect(checklistDigest(list.replace("- [ ] Signs in", "- [x] Signs in").replace(/\n/g, "\r\n"))).toBe(checklistDigest(list));
+	for (const b of [`${list}- [ ] Third\n`, list.replace("- [ ] No reuse\n", ""), list.replace("No reuse", "No reuse ever")]) expect(checklistDigest(b)).not.toBe(checklistDigest(list));
+	expect(checklistDigest("No list.\n\n```\n## Acceptance\n- [ ] example\n```\n")).toBe("none");
+	// admitted with none, then a checklist written in: held, naming the remedy
+	const added = discrepancyOf(issue(list, { "intake.done": "done", [CHECKLIST_KEY]: "none" }));
+	expect(added).toContain("iss1's description has a ## Acceptance checklist (2 items) that intake never imported");
+	expect(added).toContain("roundhouse issue iss1 criteria convert");
+	// legacy: the baseline is the checklist as it was found, so the same text (ticked or not) holds nothing
+	const legacy = { "intake.done": "done", [CHECKLIST_KEY]: checklistDigest(list) };
+	expect(discrepancyOf(issue(list.replace("- [ ] Signs in", "- [x] Signs in"), legacy))).toBeNull();
+	expect(discrepancyOf(issue(`${list}- [ ] Third\n`, legacy))).toContain("(3 items)");
+	// no baseline yet (the loop records it on its next pass), not admitted yet (intake imports it), or no checklist: nothing held
+	expect(discrepancyOf(issue(list, { "intake.done": "done" }))).toBeNull();
+	expect(discrepancyOf(issue(list, { [CHECKLIST_KEY]: "none" }))).toBeNull();
+	expect(discrepancyOf(issue("Prose.", { "intake.done": "done", [CHECKLIST_KEY]: checklistDigest(list) }))).toBeNull();
+	// the view carries it, and its requirements stay the active records
+	const v = criteriaView(show([crit("01A", "Signs in"), crit("01B", "Old", { status: "closed", closed_reason: "superseded" })], { body: list, metadata: { "intake.done": "done", [CHECKLIST_KEY]: "none" } }));
+	expect([v.discrepancy, activeCriteria(v).map((c) => c.uid)]).toEqual([added, ["01A"]]);
+});
+
+test("children kata failed to read are a failed show, never no children; children kata left out are none", () => {
+	expect(() => normalizeShow({ issue: { short_id: "iss1" }, children: { error: "partial" } })).toThrow("unreadable children");
+	expect(() => normalizeShow({ issue: { short_id: "iss1" }, children: "a1,a2" })).toThrow("unreadable children");
+	for (const shown of [{ issue: { short_id: "iss1" } }, { issue: { short_id: "iss1" }, children: null }]) expect(normalizeShow(shown).children).toEqual([]);
 });
 
 // the CLI: kata show answers from SHOWN; a missing id answers kata's not-found (exit 4)

@@ -1555,7 +1555,8 @@ describe("status migration", () => {
 		await fx.rounds("admit", 2);
 		again.stop();
 		expect(await exited(fx, again, "the loop to exit")).toBe(0);
-		expect(writes(fx).slice(first)).toEqual([]);
+		// intake's one-time checklist baseline of these already-admitted issues (once it runs) is no migration write
+		expect(writes(fx).slice(first).filter((l) => !/^meta set \w+ roundhouse\.checklist /.test(l))).toEqual([]);
 	}, 60_000);
 
 	test("a migration whose second write fails stops that start; the next start completes it", async () => {

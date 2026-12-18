@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, sy
 import { basename, delimiter, dirname, join } from "node:path";
 import { runCommand } from "../../../src/runtime/command.ts";
 import { LOCK_TOOLS } from "../../../src/runtime/platform.ts";
+import { checklistDigest } from "../../../src/issues/criteria.ts";
 import { startMerge } from "../../../src/publish/merge.ts";
 import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { fakeClock } from "../../support/loop-harness.js";
@@ -129,6 +130,15 @@ decision("managed: the evaluator is refused for a branch no approved issue owns 
 	expect(ok.code).toBe(0);
 	expect(ok.out).toContain(`Published feat at ${w.sha} to main.`);
 	expect(w.refs.get("main")).toBe(w.sha);
+});
+
+decision("managed: an approved issue whose description gained a checklist after intake is held, main untouched; one whose legacy checklist is unchanged merges", async () => {
+	const w = quiet();
+	const body = "Do it.\n\n## Acceptance\n- [ ] Also this\n";
+	const issue = (baseline) => [{ ...owns("approved")[0], body, metadata: { ...owns("approved")[0].metadata, "intake.done": "done", "roundhouse.checklist": baseline } }];
+	refused(w, await managed(w, "evaluator", issue("none")), "Stopping: x's description has a ## Acceptance checklist (1 item) that intake never imported: Markdown is read only at intake, so it isn't part of the requirements and isn't merged into them. Put the requirements in its acceptance children (edit, add or retire them) and remove the checklist, or convert it explicitly (roundhouse issue x criteria convert, then --apply). main untouched.\n");
+	const ok = await managed(w, "evaluator", issue(checklistDigest(body)));
+	expect([ok.code, w.refs.get("main")]).toEqual([0, w.sha]);
 });
 
 decision("a verified candidate: main's check through roundhouse verify in the branch's worktree, under the publish lock, then main fast-forwards where it's checked out", async () => {

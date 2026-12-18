@@ -92,7 +92,8 @@
 // kept, and the refusal names how to reconcile it.
 // Under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses unless KATA_AUTHOR is evaluator, ROUNDHOUSE_SESSION names a
 // run record (<project state dir>/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
-// evaluator hands off with verdict pass before it merges)
+// evaluator hands off with verdict pass before it merges) and whose description holds no checklist intake never imported
+// (discrepancyOf in src/issues/criteria.ts)
 // with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (GUARDED in src/publish/guarded.ts, any
 // case); a human's run has none of these checks and refuses only a change to .roundhouse/config.json (any case).
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
@@ -125,6 +126,7 @@ import { prFindings, type PublishFinding } from "./github.ts";
 import { freezePlan, isRootPlan, issueChain, resolvePlan, type ChainEntry, type PlanResult, type RootPlan } from "./plan.ts";
 import { epicState, type EpicState } from "./epic.ts";
 import { sessionRunId } from "../integrations/session-guard.ts";
+import { discrepancyOf } from "../issues/criteria.ts";
 import { issueOf, issueStatus, normalizeShow, type KataIssue, type KataShow } from "../issues/status.ts";
 import { messageOf } from "../issues/failure.ts";
 import { PROJECT_DIR, requireState } from "../runtime/project-state.ts";
@@ -358,6 +360,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		listed = issues.out;
 		if (!owner) { stderr(`Stopping: no issue with work.status approved has work.branch ${branch}: an evaluator hands off with verdict pass (the handoff tool) before it merges; main untouched.`); quit(1); }
 		if (owner !== rec.id) { stderr(`Stopping: the run record for ${session} is for issue ${rec.id}, but ${branch} belongs to ${owner}; main untouched.`); quit(1); }
+		// requirements a person changed in Markdown after intake hold publication until they're resolved (discrepancyOf)
+		const changed = discrepancyOf(rowsOf(issues.out)?.find((i) => i.short_id === owner) ?? {});
+		if (changed) { stderr(`Stopping: ${changed}. main untouched.`); quit(1); }
 		if (rec.scope != null) bound = { issue: owner, scope: String(rec.scope) }; // owner is rec.id: checked above
 	}
 

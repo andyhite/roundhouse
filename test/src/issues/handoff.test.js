@@ -1,5 +1,6 @@
 // issues/handoff.js: buildHandoff, parseHandoff and handoffPlan's refusals and branches.
 import { describe, expect } from "bun:test";
+import { checklistDigest } from "../../../src/issues/criteria.ts";
 import { buildHandoff, handoffPlan, parseHandoff, snapshot } from "../../../src/issues/handoff.ts";
 import { parseNext } from "../../../src/loop/admission.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
@@ -57,6 +58,20 @@ describe("handoffPlan refusals", () => {
 		accepted(plan("evaluator", { acceptance: ["a1", "b2"] }));
 		accepted(plan("evaluator", { acceptance: ["a1"], verdict: "fail" }));
 		accepted(plan("evaluator", { acceptance: [], evidence: ["read the issue"] }, { ...env, shown: { ...shown, children: [] } }));
+	});
+	test("a pass needs the active criteria only, and is held while the description has a checklist intake never imported", () => {
+		const retired = { short_id: "r9", status: "closed", closed_reason: "superseded", labels: [{ label: "acceptance" }] };
+		const issue = (body, more = {}) => ({ short_id: "x1", body, metadata: { "work.branch": "feat", "work.status": "reviewing", "intake.done": "done", "roundhouse.checklist": "none", ...more } });
+		const e = (i) => ({ ...env, shown: { ...shown, issue: i, children: [...shown.children, retired] } });
+		// a retired criterion is no requirement: the pass needs a1 and b2, not r9
+		accepted(handoffPlan("evaluator", "x1", input, e(issue("Do it."))));
+		const list = "Do it.\n\n## Acceptance\n- [ ] Also a new thing\n";
+		const r = handoffPlan("evaluator", "x1", input, e(issue(list)));
+		expect(r.error).toContain("a pass is held: x1's description has a ## Acceptance checklist (1 item) that intake never imported");
+		expect(r.writes).toBeUndefined();
+		// a fail still records, so the issue goes back with the hold named; a legacy checklist unchanged holds nothing
+		accepted(handoffPlan("evaluator", "x1", { ...input, verdict: "fail", blocker: "a new checklist" }, e(issue(list))));
+		accepted(handoffPlan("evaluator", "x1", input, e(issue(list, { "roundhouse.checklist": checklistDigest(list) }))));
 	});
 	test("a missing .evidence path with spaces is refused", () => {
 		const r = plan("generator", { evidence: [".evidence/x1/screen shot.png"] }, { ...env, exists: () => false });

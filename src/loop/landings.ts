@@ -4,7 +4,8 @@
 // showIssue), the feed (say, clock, clip, red), round, finishIfDone, and initializing(), draining() and gone() as
 // getters. It returns checkLandings and landing() (a pass in flight, which the drain waits for).
 import { ompPrint } from "../integrations/omp.ts";
-import { isCriterion, isDeliverable } from "../issues/kind.ts";
+import { activeCriteria, checklistDigest, checklistItems, criteriaView } from "../issues/criteria.ts";
+import { isDeliverable } from "../issues/kind.ts";
 import { issueStatus, issuesOf } from "../issues/status.ts";
 import { tell } from "./inbox.ts";
 import { guardedNamed } from "../publish/guarded.ts";
@@ -28,6 +29,9 @@ export interface LandingsFile { landings: Record<string, Landing>; [extra: strin
 export interface Landings { state: LandingsFile; add(id: string, sha: string): boolean; pending(): Landing[]; save(): void }
 // A tied issue as the model sees it.
 export interface Dependent { id: string; title: string; body: string; acceptance: { id: string; title: string; body: string }[] }
+// A tied or landed issue's requirements as every reader takes them: its active criteria (criteriaView; a retired one is
+// never offered for edit), else none and its body is the contract.
+const entries = (s: KataShow) => activeCriteria(criteriaView(s)).map((c) => ({ id: c.id ?? "", title: c.title, body: c.body }));
 
 export interface LandingCheckDeps {
 	landings: Landings; running: Map<string, RunRecord>; models: { evaluator?: string | null }; time: { now(): number };
@@ -74,7 +78,6 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		const tied = l.tied;
 		const deps: KataShow[] = [];
 		for (const id of tied) deps.push(await showIssue(id));
-		const entries = (s: KataShow) => s.children.filter(isCriterion).map((c) => ({ id: c.short_id ?? "", title: c.title ?? "", body: String(c.body ?? "") }));
 		const texts: Dependent[] = deps.map((s, n) => ({ id: tied[n] ?? "", title: s.issue.title ?? "", body: String(s.issue.body ?? ""), acceptance: entries(s) }));
 		if (texts.length && !l.plan) {
 			l.plan = readLanding(await askLanding(shown, l.id, l.sha, texts), texts);
@@ -89,7 +92,10 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 			const proposed = [...(p.body ? [`Its body would become:\n\n${p.body}`] : []), ...p.entries.map((e) => `Acceptance entry ${e.id} would become: ${[e.title, e.body].filter(Boolean).join("\n\n")}`)].join("\n\n");
 			const change = p.verdict === "done" ? `it looks to have delivered this issue's work already: ${p.why}` : `what it delivered changes this issue's plan: ${p.why}`;
 			const session = [...running.values()].find((r) => r.id === id && r.state === "running");
+			// a new body never brings a checklist back: after intake the requirements are the criteria (discrepancyOf)
+			const checklist = p.body != null && checklistItems(p.body).length > 0 && checklistDigest(p.body) !== checklistDigest(t.body);
 			if (named.length) l.done[id] = `refused (names ${named.join(", ")})`;
+			else if (checklist) l.done[id] = "refused (writes an ## Acceptance checklist into its body)";
 			else if (session || ["building", "reviewing"].includes(issueStatus(s) ?? "")) {
 				const note = `roundhouse: ${what}, and ${change}${proposed ? `\n\n${proposed}` : ""}`;
 				const sent = session ? tell(session.inboxFile, note, time.now()) : false;
@@ -155,7 +161,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		const log = await run(["git", "log", "-n", "20", "--stat=120", "--format=%h %s%n%b", "-E", `--grep=(^|[^[:alnum:]])${id}($|[^[:alnum:]])`, sha]);
 		const landed = {
 			id, title: i.title, commit: sha, body: clip(String(i.body ?? ""), 8000),
-			acceptance: shown.children.filter(isCriterion).map((c) => ({ id: c.short_id, title: c.title, body: clip(String(c.body ?? ""), 2000) })),
+			acceptance: entries(shown).map((c) => ({ ...c, body: clip(c.body, 2000) })),
 			handoff: clip(typeof handoff === "string" ? handoff : JSON.stringify(handoff), 4000),
 			evaluatorComments: shown.comments.filter((c) => c.author === "evaluator").slice(-3).map((c) => clip(String(c.body ?? ""), 4000)),
 			commits: clip(log.code ? "" : log.out, 12000),
@@ -232,7 +238,7 @@ ${JSON.stringify({ landed, dependents }, null, 1)}
 
 For each dependent, give one verdict:
 - "holds": its body and acceptance entries still describe the right work, given what landed.
-- "update": what landed changes what it should do (a command, file, API, flag or assumption it names is now different, or part of its plan is now moot). Give its whole new "body" if the body changes, and in "acceptance" each acceptance entry that changes, by its id, with its whole new "title" and/or "body". Keep everything that still holds word for word, and change only what the landed work changed.
+- "update": what landed changes what it should do (a command, file, API, flag or assumption it names is now different, or part of its plan is now moot). Give its whole new "body" if the body changes, and in "acceptance" each acceptance entry that changes, by its id, with its whole new "title" and/or "body". Keep everything that still holds word for word, and change only what the landed work changed. Its acceptance entries are its requirements: change a requirement there, never by writing an "## Acceptance" checklist into its body.
 - "done": what landed already delivered all of its work, so nothing is left to build.
 "why" says in one or two sentences what in the landed work makes the verdict.
 Never write an instruction to change AGENTS.md, .roundhouse/config.json, CLAUDE.md, mcp.json, .mcp.json, opencode.json or anything under .omp, .claude, .agents, .agent or .codex.
