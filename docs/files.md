@@ -59,6 +59,15 @@ The whole `.roundhouse/` tree is a [guarded path](trust.md#guarded-paths) (a ses
 | `daemon.sock` | The Unix socket, `0600`. On Windows the endpoint is a named pipe `\\.\pipe\roundhouse-<instance>`, named in `daemon.json`. |
 | `daemon.log`, `daemon.log.1` | What the daemon did, redacted (no tokens, request contents or answers). Kept under 1 MiB: the full log becomes `daemon.log.1`, replacing the previous one. |
 
+### The project registry
+
+The projects you listed live in the state home, beside the daemon's folder, by checkout id: `roundhouse projects` and the daemon's `projects.*` methods read and write them. A registered project is one in this list; a known one is any with a state dir; the two differ, and removing a project from the list never deletes its state dir or history.
+
+| File | What it is |
+|---|---|
+| `registry.json` | `{ version, revision, projects, intents, imports }`, `0600`. `projects`, in display order: `{ id, name, slots, host, added }` (`name`, `slots` and `host`, the local host preference `tern` or `headless`, are `null` until set). A project's location is not stored here: it is the checkout its `project.json` names. `intents`: `{ <id>: { run, host, source, confirmed, at } }`, explicit run intent kept apart from membership; one an import brought from the Tern list is `confirmed: false` and starts nothing. `imports`: each applied import's digest, source and the ids it added. Every write replaces the file whole and bumps `revision`; a `registry.json` that can't be read is refused, never written over. |
+| `registry.lock` | Taken by each write, which rereads the file under it, so writers take turns. |
+
 ## Identity and recovery
 
 Every command that writes state finds the state dir from the main checkout's `.roundhouse/state.json`; `roundhouse init` makes it, and read-only commands (`status`, `doctor`, `tower`, `--dry-run`, `state-dir`) never make, move or repair anything: with no usable state they report it.

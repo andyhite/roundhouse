@@ -10,6 +10,8 @@ import { DaemonError, connect, type ConnectOptions, type SpawnDaemon } from "./c
 import { daemonPaths, readInfo } from "./paths.ts";
 import { isRecord } from "../runtime/files.ts";
 import { logger, startDaemon } from "./server.ts";
+import { registryMethods } from "../projects/registry-methods.ts";
+import { runCommand } from "../runtime/command.ts";
 
 export const USAGE = "usage: roundhouse daemon status [--json] | start | stop | restart | logs [--lines N] | run";
 
@@ -92,7 +94,7 @@ export async function main({ argv, env = process.env, platform = process.platfor
 	}
 	if (rest.length) return bad();
 	if (sub === "run") {
-		const d = await startDaemon({ env, platform, signals: true });
+		const d = await startDaemon({ env, platform, signals: true, methods: registryMethods({ env, platform, run: runCommand }) });
 		if ("error" in d) {
 			if (d.code !== 75 && existsSync(paths.dir)) logger(paths.log)(`didn't start: ${d.error}`);
 			stderr(`roundhouse daemon: ${d.error}`);

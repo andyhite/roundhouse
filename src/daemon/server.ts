@@ -3,8 +3,10 @@
 // left by a dead daemon, so a live one is never displaced. It then writes daemon.json (endpoint and a fresh token) and
 // listens on the private socket (a named pipe on Windows), answering the protocol in ./protocol.ts. A connection that
 // gives no valid hello in time, sends a frame over the limit or one that isn't JSON-RPC is answered with the error and,
-// for the first two and a bad hello, closed. It never runs a command or takes a path or environment from a client.
-// What it serves today is its own lifecycle (daemon.status, daemon.stop); later services add methods through `methods`.
+// for the first two and a bad hello, closed. It never runs a command a client names or takes an executable or environment
+// from one (a checkout path is data: the registry resolves it with git). It serves its own lifecycle (daemon.status, daemon.stop) and what
+// `methods` adds (the project registry's projects.*, src/projects/registry-methods.ts); a method throws MethodError to
+// answer with a kind of its own (refused, stale, …), anything else is internal.
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, renameSync, rmSync, statSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -13,7 +15,7 @@ import { fileLock } from "../runtime/file-lock.ts";
 import { redact } from "../runtime/redact.ts";
 import { TOOL, toolVersion } from "../runtime/tool-root.ts";
 import { daemonPaths, ensurePrivateDir, pipeName, readInfo, socketMax, type DaemonInfo } from "./paths.ts";
-import { MAX_FRAME, PROTOCOL, encode, errorResponse, frameReader, negotiate, parseHello, parseRequest, rpcError, type Hello, type Id, type Response, type RpcError } from "./protocol.ts";
+import { MAX_FRAME, PROTOCOL, MethodError, encode, errorResponse, frameReader, negotiate, parseHello, parseRequest, rpcError, type Hello, type Id, type Response, type RpcError } from "./protocol.ts";
 
 // read: any client; write: a writer on the daemon's release; lifecycle: any client, so a newer CLI can stop an older daemon.
 export type Access = "read" | "write" | "lifecycle";
@@ -112,6 +114,7 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 			if (!m) { fail(id, rpcError("method", `no method ${method}`)); return; }
 			if (m.access === "write" && session.hello.role !== "writer") { fail(id, rpcError("refused", `${method} changes state: connect as a writer`)); return; }
 			try { write({ jsonrpc: "2.0", id, result: await m.run(params, session) }); } catch (e) {
+				if (e instanceof MethodError) { log(`${method} refused: ${e.error.data.kind}`); fail(id, e.error); return; }
 				log(`${method} failed: ${e instanceof Error ? e.message : String(e)}`);
 				fail(id, rpcError("internal", `${method} failed`, "See roundhouse daemon logs."));
 			}

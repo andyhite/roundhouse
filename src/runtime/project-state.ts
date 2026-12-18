@@ -84,7 +84,7 @@ function identityAt(root: string): { id: string } | { bad: string; unsafe: boole
 }
 
 // The record of a state dir: its checkout, or why it can't be trusted.
-function recordAt(dir: string, id: string): { checkout: string } | { bad: string } | null {
+export function recordAt(dir: string, id: string): { checkout: string } | { bad: string } | null {
 	const st = lstatOf(dir);
 	if (!st) return null;
 	if (!st.isDirectory()) return { bad: `${dir} is ${st.isSymbolicLink() ? "a symlink" : "not a directory"}` };
@@ -97,7 +97,7 @@ function recordAt(dir: string, id: string): { checkout: string } | { bad: string
 }
 
 // The ids whose records name root as their checkout (the histories a checkout that lost its identity could reconnect to).
-function recordsNaming(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+export function recordsNaming(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
 	let names: string[];
 	try { names = readdirSync(projectsDir(env, platform)); } catch { return []; }
 	return names.filter((id) => { if (!isUuid(id)) return false; const r = recordAt(join(projectsDir(env, platform), id), id); return r !== null && "checkout" in r && samePath(r.checkout, root, platform); }).sort();

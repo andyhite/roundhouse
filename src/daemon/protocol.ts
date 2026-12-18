@@ -10,7 +10,7 @@ export const MAX_FRAME = 1 << 20;
 // JSON-RPC's own codes, then this protocol's: each error's data says which kind it is and the next step.
 export const ERRORS = {
 	parse: -32700, invalid: -32600, method: -32601, params: -32602, internal: -32603,
-	unauthorized: -32001, incompatible: -32002, refused: -32003, "too-large": -32004, unavailable: -32005,
+	unauthorized: -32001, incompatible: -32002, refused: -32003, "too-large": -32004, unavailable: -32005, stale: -32006,
 } as const;
 export type ErrorKind = keyof typeof ERRORS;
 
@@ -21,6 +21,10 @@ export type Response = { jsonrpc: "2.0"; id: Id | null; result: unknown } | { js
 
 export const rpcError = (kind: ErrorKind, message: string, next: string | null = null): RpcError => ({ code: ERRORS[kind], message, data: { kind, next } });
 export const errorResponse = (id: Id | null, e: RpcError): Response => ({ jsonrpc: "2.0", id, error: e });
+// What a method throws to answer with that error (its kind and next step) instead of a generic internal one.
+export class MethodError extends Error {
+	constructor(readonly error: RpcError) { super(error.message); }
+}
 
 // One frame's bytes; a message too big to send is the sender's bug.
 export function encode(message: Response | (Request & { jsonrpc: "2.0" })): string {

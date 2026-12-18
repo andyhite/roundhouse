@@ -37,10 +37,7 @@ import { homePath, pathWithin } from "../runtime/platform.ts";
 import { bindKata, main as init, NAME_TAKEN } from "./init.ts";
 import { LEGACY_CONFIG, checkoutOf, legacyStateDir, projectState, type Flock } from "../runtime/project-state.ts";
 import type { InitSteps } from "./init.ts";
-import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
-import { pidAlive } from "../runtime/process.ts";
-import { loadRecords } from "../loop/records.ts";
-import { readScopes } from "../loop/scopes.ts";
+import { stateBusy } from "./registry.ts";
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
 // The temp folders the picker skips (scratch checkouts, not projects): the OS's, as env names it, and /tmp off Windows.
@@ -189,13 +186,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const c = await checkoutOf(run, dir, env);
 			if (!c) return false;
 			const s = await projectState(c, { env, ignoreLegacy: true });
-			return [legacyStateDir(c.common), ...(s.ok ? [s.dir] : [])].some((st) => {
-				if (ownerAlive(lockOwner(join(st, "loop.lock")), pidAlive)) return true;
-				try {
-					const runs = loadRecords(join(st, "runs")), sc = readScopes(st);
-					return runs.unreadable.length > 0 || runs.records.some((r) => r.state !== "blocked") || [sc.scopes, sc.starting, sc.members, sc.unreadable].some((l) => l.length > 0);
-				} catch { return true; }
-			});
+			return [legacyStateDir(c.common), ...(s.ok ? [s.dir] : [])].some(stateBusy);
 		};
 		if (await busyAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions, unreadable session records or saved Runs: stop its loop and finish them first.`);
 		if (!same && await busyAt(path)) return refuse(`A loop is running at ${path}, or it has live or recovering sessions, unreadable session records or saved Runs: stop it and finish them first.`);

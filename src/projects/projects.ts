@@ -1,0 +1,115 @@
+// roundhouse projects list|import: the project registry (./registry.ts) from the CLI. main(deps) (argv as after
+// `roundhouse`) returns the exit code.
+// - list [--json]: the registered projects in order, as the daemon answers them; when no daemon answers (list never starts
+//   one), read from registry.json and labelled offline.
+// - import [--kv FILE] [--apply] [--json]: the Tern plugin's project list (its kv.json: --kv, else
+//   $TERN_CONFIG_DIR/plugin-data/roundhouse/kv.json, else beside `tern plugin dir`; the plugin's data folder is the same for
+//   a linked and an installed copy). Without --apply it previews what each entry resolves to and writes nothing; with
+//   --apply the daemon (started if need be) applies exactly that preview. kv.json is only read. A kv.json that can't be
+//   read or parsed imports nothing (exit 1). Import starts no loop: a listed `run` becomes an unconfirmed intent.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
+import { errCode, isRecord } from "../runtime/files.ts";
+import { runCommand, type RunCommand } from "../runtime/command.ts";
+import { RegistryError, listProjects, parseTernKv, previewImport, type ImportPreview, type Listed } from "./registry.ts";
+
+export const USAGE = "usage: roundhouse projects list [--json] | import [--kv FILE] [--apply] [--json]";
+
+export interface ProjectsDeps {
+	argv: string[];
+	env?: NodeJS.ProcessEnv;
+	platform?: NodeJS.Platform;
+	run?: RunCommand;
+	stdout?: (s: string) => void;
+	stderr?: (s: string) => void;
+	connect?: (opts: ConnectOptions) => Promise<Connection>;
+}
+
+const short = (id: string) => id.slice(0, 8);
+
+function listText(source: string, projects: Listed[]): string {
+	if (!projects.length) return `No projects registered${source === "offline" ? " (offline: no daemon answers; read from registry.json)" : ""}.`;
+	return [
+		...(source === "offline" ? ["offline: no daemon answers; read from registry.json"] : []),
+		...projects.map((p) => `${p.shown}  ${short(p.id)}  ${p.path ?? "(no location)"}  ${p.status}${p.slots ? `  slots ${p.slots}` : ""}${p.host ? `  host ${p.host}` : ""}${p.intent?.run ? `  run intent (${p.intent.confirmed ? "confirmed" : `unconfirmed, from ${p.intent.source}`})` : ""}${p.why ? `\n    ${p.why}` : ""}`),
+	].join("\n");
+}
+
+function importText(p: ImportPreview, applied: boolean): string {
+	const lines = [`${applied ? "Imported" : "Preview of"} ${p.source}: ${p.entries.length} entr${p.entries.length === 1 ? "y" : "ies"}, ${p.changes} change${p.changes === 1 ? "" : "s"}.`];
+	for (const e of p.entries) {
+		lines.push(`${e.index + 1}. ${e.outcome}  ${e.path ?? "(no path)"}${e.id ? `  ${short(e.id)}` : ""}${e.name ? `  "${e.name}"` : ""}${e.intent ? "  run → unconfirmed intent" : ""}`);
+		if (e.why) lines.push(`   ${e.why}`);
+		if (e.sameName.length) lines.push(`   also shown by that name: ${e.sameName.map(short).join(", ")}`);
+		if (e.next && e.outcome !== "add" && e.outcome !== "match") lines.push(`   next: ${e.next}`);
+	}
+	if (!applied && p.changes) lines.push("Nothing was written. Run again with --apply to import exactly this.");
+	if (applied) lines.push("No loop was started.");
+	return lines.join("\n");
+}
+
+export async function main({ argv, env = process.env, platform = process.platform, run = runCommand, stdout = console.log, stderr = console.error, connect = daemonConnect }: ProjectsDeps): Promise<number> {
+	const [, sub, ...rest] = argv;
+	const deps = { env, platform, run };
+	const fail = (e: unknown) => {
+		if (e instanceof DaemonError || e instanceof RegistryError) { stderr(`roundhouse projects: ${e.message}${e.next ? `. ${e.next}` : ""}`); return 1; }
+		throw e;
+	};
+	if (sub === "--help" || sub === "-h" || rest.includes("--help")) { stdout(USAGE); return 0; }
+	if (sub === "list") {
+		if (rest.length > 1 || (rest.length === 1 && rest[0] !== "--json")) { stderr(USAGE); return 2; }
+		let out: { source: "daemon" | "offline"; revision: number; projects: Listed[] };
+		try {
+			let c: Connection | null = null;
+			try { c = await connect({ env, platform, role: "reader", timeout: 3000 }); } catch (e) { if (!(e instanceof DaemonError) || e.kind !== "unavailable") throw e; }
+			if (c) {
+				const conn = c;
+				const r = await conn.call("projects.list").finally(() => conn.close());
+				if (!isRecord(r) || typeof r.revision !== "number" || !Array.isArray(r.projects)) throw new DaemonError("invalid", "the daemon's projects.list answer isn't one");
+				out = { source: "daemon", revision: r.revision, projects: r.projects as Listed[] }; // the daemon's own listProjects
+			} else out = { source: "offline", ...(await listProjects(deps)) };
+		} catch (e) { return fail(e); }
+		stdout(rest[0] === "--json" ? JSON.stringify(out) : listText(out.source, out.projects));
+		return 0;
+	}
+	if (sub === "import") {
+		let kv: string | null = null, apply = false, json = false;
+		for (let i = 0; i < rest.length; i++) {
+			const a = rest[i];
+			if (a === "--apply") apply = true;
+			else if (a === "--json") json = true;
+			else if (a === "--kv" && rest[i + 1]) kv = rest[++i] ?? null;
+			else { stderr(USAGE); return 2; }
+		}
+		if (!kv) {
+			if (env.TERN_CONFIG_DIR) kv = join(env.TERN_CONFIG_DIR, "plugin-data", "roundhouse", "kv.json");
+			else {
+				const r = await run(["tern", "plugin", "dir"], { env, timeout: 10_000 }).catch(() => null);
+				if (!r || r.code !== 0 || !r.out.trim()) { stderr("roundhouse projects: can't find Tern's plugin data (tern plugin dir failed): pass --kv <its plugin-data/roundhouse/kv.json>."); return 1; }
+				kv = join(dirname(r.out.trim()), "plugin-data", "roundhouse", "kv.json");
+			}
+		}
+		let text: string;
+		try { text = readFileSync(kv, "utf8"); } catch (e) {
+			if (errCode(e) === "ENOENT") { stdout(json ? JSON.stringify({ source: kv, entries: [], changes: 0, applied: false }) : `No Tern project list at ${kv}: nothing to import.`); return 0; }
+			stderr(`roundhouse projects: can't read ${kv}: ${e instanceof Error ? e.message : String(e)}. Nothing was imported.`);
+			return 1;
+		}
+		const entries = parseTernKv(text);
+		if (!Array.isArray(entries)) { stderr(`roundhouse projects: can't import ${kv}: ${entries.error}. Nothing was imported; the file is left as it is.`); return 1; }
+		try {
+			const p = await previewImport(deps, entries, kv);
+			if (!apply || !p.changes) { stdout(json ? JSON.stringify({ ...p, applied: false }) : importText(p, false)); return 0; }
+			const c = await connect({ env, platform, role: "writer", start: true, timeout: 60_000 });
+			const done = await c.call("projects.import", { entries, source: kv, digest: p.digest }).finally(() => c.close());
+			if (!isRecord(done) || !Array.isArray(done.entries)) throw new DaemonError("invalid", "the daemon's projects.import answer isn't one");
+			stdout(json ? JSON.stringify(done) : importText(done as unknown as ImportPreview, true)); // the daemon's own applyImport
+			return 0;
+		} catch (e) { return fail(e); }
+	}
+	stderr(USAGE);
+	return 2;
+}
+
+if (import.meta.main) process.exit(await main({ argv: process.argv.slice(2) }));
