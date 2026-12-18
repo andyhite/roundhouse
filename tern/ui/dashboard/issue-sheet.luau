@@ -1,14 +1,14 @@
 --!strict
--- An issue's labels, attachments and actions for the Project block's inspector. It reads and runs nothing: it draws
--- the issues view's row and the host half's detail (`roundhouse issue <id> --json`, bounded) and sends data the host
--- half checks (issueEvent):
+-- An issue's labels, attachments and actions for the Project block's inspector. Reads and runs nothing: draws the
+-- issues view's row and the host half's detail (`roundhouse issue <id> --json`, bounded), sends data the host half
+-- checks (issueEvent):
 -- - label "<dir>\n<id>\n<seq>\n<add|rm>\n<name>": a chip's remove control, or Add label's ↵/Add (↑/↓ highlights a
---   suggestion, else what's typed); a locked label (LOCKED) has no remove control and typing one is refused with its
+--   suggestion, else what's typed); a locked label (LOCKED) has no remove control, typing one is refused with its
 --   reason; the field closes once the host half says that seq added it;
--- - labels "<dir>": the project's label names, asked for as Add label opens;
+-- - labels "<dir>": the project's label names, asked as Add label opens;
 -- - issue-act "<dir>\n<id>\n<act>[\n<arg>]": Show tab (while a session runs on it), Evidence (when it has a folder),
 --   Open issue, an attachment's row (arg: its id).
--- A closed issue's controls are disabled, tooltip saying why. Add label's draft is kept here per issue.
+-- A closed issue's controls are disabled, tooltip saying why. Add label's draft is kept per issue.
 local kit = tern.kit
 
 local Sheet = {}

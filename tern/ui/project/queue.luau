@@ -1,11 +1,11 @@
 --!strict
--- The Project block's Queue (main.luau draws it): what the loop schedules, never a backlog a person orders, from the
--- issues view's queue (src/tower/issues.ts's queueOf). Three folding groups: Up next (the loop's picks in order),
--- In flight, Held back (why each waits: a running session's files apart from kata's blockers); above them the capacity
--- offer or a batch's note (boost.luau). Search keeps ranks. Nothing here reorders work: that's kata's. Loop stopped:
--- Up next is its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded
--- groups, selection, inspector open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's
--- own. Keys: `/` search (Esc clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc returns to its row.
+-- Project block's Queue (main.luau draws it): what the loop schedules, never a backlog a person orders, from the issues
+-- view's queue (src/tower/issues.ts's queueOf). Three folding groups: Up next (the loop's picks in order), In flight,
+-- Held back (why each waits: a running session's files apart from kata's blockers); above them the capacity offer or a
+-- batch's note (boost.luau). Search keeps ranks. Nothing here reorders work: that's kata's. Loop stopped: Up next is
+-- its start order; nothing scheduled says so. Kept per project in this pane (Queue.saved): search, folded groups,
+-- selection, inspector open. Sends "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/`
+-- search (Esc clears, ↓ rows); ↑/↓ Home End move, ↵ inspector; Esc returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
@@ -57,7 +57,6 @@ function Queue.restore(t: any)
 	end
 end
 
--- The issue the Queue inspects, else nil.
 function Queue.inspected(dir: string): string?
 	local u = uis[dir]
 	return if u and u.open then u.sel else nil
@@ -87,7 +86,7 @@ function Queue.draw(parent: any, c: any)
 	local u = uiOf(dir)
 	local q = view.queue
 	local qtext = string.lower(u.q)
-	-- each group's entries search keeps, with the row each names
+	-- entries search keeps, with their rows
 	local kept: { [string]: { any } } = {}
 	local total, shown = 0, 0
 	for _, g in GROUPS do
@@ -258,7 +257,6 @@ function Queue.draw(parent: any, c: any)
 		end
 	end
 
-	-- inspector of selected issue, beside list or (narrow) in its place
 	if open then
 		local r = c.rowOf(u.sel)
 		local function back(ui: PaneUI)

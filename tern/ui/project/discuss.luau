@@ -1,13 +1,12 @@
 --!strict
--- The Project block's Discuss: an issue's context and your question, sent to one of the project's interactive omp
--- conversations (its Dojo) only on Send. The inspector's head draws the button (Discuss.button); main.luau the dialog
--- (Discuss.dialog) from the model's `dojo`: { agents ({ pane, cwd, state } each), send (the host's word on the last
--- Send: { seq, issue, pane, state = "busy" | "sent" | "failed", error }) }. The dialog shows the exact destination (one
--- conversation, preselected; several, your choice; none, Open Dojo), the context sent (what to read with kata, not the
--- thread) and your question. Send needs a question and a chosen conversation still listed and idle; one at a time.
--- Sent closes the dialog and drops the draft; a refusal or failure keeps both, reason under them. Opening, choosing,
--- Cancel (Escape) send nothing; Cancel while a Send waits for Tern's window withdraws it. Drafts survive a reload
--- (Discuss.saved). Sends:
+-- Project block's Discuss: an issue's context and your question, sent to one of the project's interactive omp
+-- conversations (its Dojo) only on Send. Inspector head draws the button (Discuss.button); main.luau the dialog
+-- (Discuss.dialog) from the model's `dojo`: { agents ({ pane, cwd, state } each), send (host's word on the last Send:
+-- { seq, issue, pane, state = "busy" | "sent" | "failed", error }) }. Dialog shows destination (one conversation,
+-- preselected; several, your choice; none, Open Dojo), context sent (what to read with kata, not the thread) and your
+-- question. Send needs a question and a chosen conversation still listed and idle; one at a time. Sent closes the
+-- dialog and drops the draft; refusal or failure keeps both, reason under them. Opening, choosing, Cancel (Escape) send
+-- nothing; Cancel while a Send waits for Tern's window withdraws it. Drafts survive reload (Discuss.saved). Sends:
 -- - discuss "<dir>\n<id>\n<seq>\n<pane>\n<message>": Send; discuss-cancel "<dir>\n<id>\n<seq>": withdraw it;
 -- - copy-ref "<dir>\n<id>": Copy reference (needs no conversation); dojo "<dir>": Open Dojo.
 local kit = tern.kit

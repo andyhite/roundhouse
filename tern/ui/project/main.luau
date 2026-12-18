@@ -1,18 +1,17 @@
 --!strict
 -- The `project` UI entry: one project's issues beside a conversation, drawn with tern.kit from the host's model
--- (tern/host/project.luau): { v (any but PROTOCOL draws a notice, sends nothing), mount, rev, state ("live"|"stale"|
--- "missing"), age, error, dir, project (nil unlisted), issues, needs, dojo, choose (listed projects, while its own
--- isn't), keep (what this UI kept), go (a one-shot to follow) }. Each pane is its own instance: modules keep only its
--- tab, search, folds, selection, scroll and drafts. It runs nothing: it sends data the host checks, prefixed
--- "<mount>\n<dir>\n<rev>\n":
+-- (tern/host/project.luau): { v (other than PROTOCOL: a notice, no sends), mount, rev, state ("live"|"stale"|"missing"),
+-- age, error, dir, project (nil unlisted), issues, needs, dojo, choose (listed projects, while its own isn't), keep
+-- (what this UI kept), go (a one-shot to follow) }. Each pane is its own instance: modules keep only its tab, search,
+-- folds, selection, scroll and drafts. It runs nothing; it sends host-checked data prefixed "<mount>\n<dir>\n<rev>\n":
 -- - keep "<JSON>": each module's saved, plus view ("settings" while open), after an event that changed it;
 -- - choose "<dir>": a listed project replacing one no longer listed;
--- - followed "<seq>": the go ({ seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? }) was followed
+-- - followed "<seq>": go ({ seq, tab = "issues" | "needs" | "settings", issue? | need?, followed? }) was followed
 --   (target selected and inspected), once per seq, never once the host marks it followed;
 -- - pref "<JSON>" ({ op: read | set | reset | act, id?, value?, drafts? }): settings (shared/settings.luau, loaded on
 --   first use; the model's `settings` is the host's page);
--- - issue "<dir>\n<id>" ("<dir>\n" for none) as the inspected issue changes, need (JSON { op, id, text?, digest?,
---   ask? }), boost (JSON, boost.luau's), and the browser's and inspector's own.
+-- - issue "<dir>\n<id>" ("<dir>\n": none) as the inspected issue changes, need (JSON { op, id, text?, digest?, ask? }),
+--   boost (boost.luau's JSON), and the browser's and inspector's own.
 -- The head's cog (listed projects only) opens settings in place of the body; Back (Escape) returns.
 local kit = tern.kit
 local PROTOCOL = 1 -- the model's `v` this UI speaks (tern/host/project.luau's)

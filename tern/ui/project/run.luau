@@ -1,14 +1,13 @@
 --!strict
--- The inspector's Runs, from issues.view.runs (src/tower/runs.ts): beside Discuss, Run issue… or Run epic… on what
--- may start one (dialog: scope, outside blockers, workers, models, Publication summary whose Edit returns here), else
--- Run on an active Run (Manual Run: state, workers, models, Pause or Resume, Stop Run…); progress under the status
--- line; ended Runs in History. Sends data the host rechecks (tern/host/project.luau): run-start
--- "<dir>\n<id>\n<seq>\n<JSON>" and run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word
--- (issues.runStart, runCtl) closes the dialog on done, else keeps it with the reason. The dialog and Stop's
--- confirmation stay bound to the Run id, revision, owner and workers they opened on: replaced or changed, they act on
--- nothing. A reload keeps the open dialog (R.saved) unless its word is on its way. One behind the Publication editor
--- comes back once the editor closes (Cancel, Save, or a reload's editor), focus on its Edit when the detail it has now
--- draws one, else on the dialog: the detail may not be read yet, or the plan froze meanwhile.
+-- Inspector's Runs, from issues.view.runs (src/tower/runs.ts): beside Discuss, Run issue… or Run epic… on what may
+-- start one (dialog: scope, outside blockers, workers, models, Publication summary whose Edit returns here), else Run
+-- on an active Run (Manual Run: state, workers, models, Pause/Resume, Stop Run…); progress under the status line;
+-- ended Runs in History. Sends data the host rechecks (tern/host/project.luau): run-start "<dir>\n<id>\n<seq>\n<JSON>",
+-- run-ctl "<dir>\n<run>\n<seq>\n<revision>\n<owner>\n<op>\n<workers>"; its word (issues.runStart, runCtl) closes the
+-- dialog on done, else keeps it with the reason. Dialog and Stop confirmation stay bound to the Run id, revision, owner,
+-- workers they opened on: replaced or changed, they act on nothing. A reload keeps the open dialog (R.saved) unless its
+-- word is on its way. One behind the Publication editor returns once it closes (Cancel, Save, reload), focus on its
+-- Edit if the detail now draws one, else the dialog (detail unread, or plan froze meanwhile).
 local kit = tern.kit
 local json = require("json")
 local Publication = require("publication")
@@ -22,7 +21,7 @@ local back: string? = nil -- the Run button a finished dialog hands focus back t
 local shown: string? = nil -- the Run button's key as drawn in this render (reset when the model comes, at the start of each)
 local pubs: { [string]: any } = {}
 
--- After a render: a dialog its word closed hands focus back to what opened it.
+-- After a render: a dialog its word closed returns focus to what opened it.
 function R.after(ui: PaneUI)
 	if refocus then
 		ui.focus(refocus)
@@ -62,7 +61,7 @@ function R.restore(t: any)
 	local function int(v: any, min: number): boolean
 		return type(v) == "number" and v >= min and v == math.floor(v)
 	end
-	-- a manage or stop dialog without the Run it was reviewed on is dropped: it never binds to whatever runs now
+	-- a manage or stop dialog without the Run it was reviewed on is dropped, never bound to whatever runs now
 	if type(t) == "table" and (t.kind == "start" or t.kind == "manage" or t.kind == "stop") and str(t.dir) and str(t.id) and str(t.title) and int(t.workers, 1)
 		and (t.kind == "start" or (str(t.run) and int(t.rev, 0) and int(t.base, 1))) then
 		dlg = { kind = t.kind, dir = t.dir, id = t.id, title = t.title, back = str(t.back), workers = t.workers, gen = str(t.gen), eval = str(t.eval), hidden = t.hidden == true }
@@ -72,7 +71,7 @@ function R.restore(t: any)
 	end
 end
 
--- The model's word on what this pane sent, by seq; a newer model without one: refused before it ran.
+-- The model's word on what this pane sent, by seq; a newer model without one: refused unrun.
 function R.model(dir: string, issues: any, rev: number, send: any, render: any)
 	shown = nil
 	m = { dir = dir, runs = issues.view and issues.view.runs, runStart = issues.runStart, runCtl = issues.runCtl, rev = rev, send = send, render = render }
@@ -111,14 +110,14 @@ local function line(parent: any, r: any)
 	end
 end
 
--- Beside Discuss. s: { dir, id, title, pub (the detail's publication, or nil) }.
+-- Beside Discuss. s: { dir, id, title, pub (detail's publication, or nil) }.
 function R.button(nav: any, s: any)
 	pubs[s.id] = s.pub
 	local r, o = runOf(s.id), m.runs and m.runs.offers and m.runs.offers[s.id]
 	if not (r or o) or m.dir ~= s.dir then
 		return
 	end
-	-- primary until a dialog opens: its own action is then the one primary
+	-- primary until a dialog opens: its own action is then primary
 	shown = kit.button(nav, "run", { class = if r then "rhd-button rhq-run-b" else "rhd-button", ["data-variant"] = if r or dlg then nil else "primary", ["aria-haspopup"] = "dialog",
 		title = if r then `Manage the Manual Run of {s.title}` else `Run {s.title} with workers of its own`, on = {
 			click = function(ui: PaneUI, ev: PaneEvent)

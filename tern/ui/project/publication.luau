@@ -1,11 +1,11 @@
 --!strict
--- The inspector's Publication: the summary and the editor its Edit opens (Publication.open, drawn by
--- Publication.dialog), from the detail's publication (src/publish/publication.ts words it). Integration shows only
--- for a parent, Auto-merge for a merge request, Epic branch for an epic; Save sends what differs from the issue's own
--- choices (all shown while editor.unfinished says a save stopped partway): publication
--- "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or "inherit", rechecked by tern/host/project.luau. The word
--- (issues.publication { seq, state, error }) closes it on done, else keeps the draft with the reason. Opened without a
--- back (a Run dialog's), closing it leaves focus to the caller; a reload keeps the open editor.
+-- Inspector's Publication: the summary and the editor its Edit opens (Publication.open, drawn by Publication.dialog),
+-- from the detail's publication (src/publish/publication.ts words it). Integration shows only for a parent, Auto-merge
+-- for a merge request, Epic branch for an epic; Save sends what differs from the issue's own choices (all shown while
+-- editor.unfinished says a save stopped partway): publication "<dir>\n<id>\n<seq>\n<digest>\n<JSON>", each value or
+-- "inherit", rechecked by tern/host/project.luau. The word (issues.publication { seq, state, error }) closes it on
+-- done, else keeps the draft with the reason. Opened without a back (a Run dialog's), closing leaves focus to the
+-- caller; a reload keeps the editor.
 local kit = tern.kit
 local json = require("json")
 
@@ -14,7 +14,7 @@ local open: any, saving: any, failed: string?, returned: string?, at, focusOpen,
 local NAMES = { integration = "Integration", publish = "Publish", autoMerge = "Auto-merge" }
 local CHOICES = { integration = { "issue", "epic" }, publish = { "merge", "merge-request" }, autoMerge = { "off", "on" } }
 
--- A field's choice id from the detail's value: autoMerge as off/on, "inherit" for none.
+-- A field's choice id from the detail's value: autoMerge off/on, "inherit" for none.
 local function idOf(k: string, v: any): string
 	return if v == nil then "inherit" elseif k == "autoMerge" then (if v == true then "on" else "off") else tostring(v)
 end
@@ -80,7 +80,7 @@ function P.open(_ui: PaneUI, spec: any)
 	failed, focusOpen = nil, true
 end
 
--- The host's word on the Save on its way, by seq; a newer model without one means it was refused.
+-- The host's word on the Save in flight, by seq; a newer model without one means refused.
 function P.settle(rev: number, st: any)
 	if not saving then
 		return
@@ -109,8 +109,8 @@ function P.after(ui: PaneUI)
 	end
 end
 
--- s: { dir, issue, pub (the detail's publication), render, edit ((ui, key): optional, else this editor) }. Returns its
--- Edit's key, nil when it draws none.
+-- s: { dir, issue, pub (detail's publication), render, edit ((ui, key): optional, else this editor) }. Returns its Edit's
+-- key, nil when it draws none.
 function P.summary(parent: any, s: any): string?
 	local p = s.pub
 	if type(p) ~= "table" then

@@ -1,10 +1,10 @@
 --!strict
--- The Project block's Needs you (main.luau draws it): this project's durable requests, oldest first, from the model's
--- needs (tern/host/dashboard.luau's needsPart). A live ask is its session's; a dependency wait the Queue's. Search and
--- a type filter narrow it. A press inspects (inspector.luau), decision first (decide.luau). A sent decision's row
--- leaves; selection moves on. Kept per project in this pane (Requests.saved): search, type, selection, inspector
--- open. Sends issue "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/` search (Esc
--- clears, ↓ to rows); ↑/↓ Home End move, ↵ inspector; Esc returns to its row.
+-- Project block's Needs you (main.luau draws it): this project's durable requests, oldest first, from the model's needs
+-- (tern/host/dashboard.luau's needsPart). A live ask is its session's; a dependency wait, the Queue's. Search and type
+-- filter narrow it. Press inspects (inspector.luau), decision first (decide.luau); a sent decision's row leaves,
+-- selection moves on. Kept per project in this pane (Requests.saved): search, type, selection, inspector open. Sends
+-- "<dir>\n<id>" as the inspected issue changes, and the inspector's own. Keys: `/` search (Esc clears, ↓ rows); ↑/↓
+-- Home End move, ↵ inspector; Esc returns to its row.
 local kit = tern.kit
 local Inspector = require("inspector")
 local Decide = require("decide")
@@ -62,20 +62,18 @@ function Requests.count(c: any): number
 	return #live(c)
 end
 
--- The issue the Needs you of dir inspects, else nil.
 function Requests.inspected(dir: string): string?
 	local u = uis[dir]
 	return if u and u.open then u.issue else nil
 end
 
--- Selects request id of dir with its inspector open (the go's: its row's issue, when listed, is the one inspected),
--- search and type cleared so the row isn't filtered out.
+-- Selects request id of dir, inspector open (its row's issue, when listed, is the one inspected), search/type cleared.
 function Requests.go(dir: string, id: string, issue: string?)
 	local u = uiOf(dir)
 	u.q, u.type, u.sel, u.open, u.issue = "", "all", id, true, issue
 end
 
--- What the last draw left for after the view is in place: focus the next request once a decision took its row.
+-- After a draw, once a decision took its row: focus the next request.
 local pending: string? = nil
 function Requests.after(ui: PaneUI)
 	local k = pending
@@ -109,8 +107,8 @@ function Requests.draw(parent: any, c: any)
 			byId[need.row.id] = need
 		end
 	end
-	-- selection's request gone (answered here or elsewhere, or filtered out): next one selected in its place, its
-	-- inspector closed until it's opened (its issue is read then), focus on it
+	-- selection's request gone (answered, elsewhere or filtered out): next selected, inspector closed until opened
+	-- (issue read then), focus on it
 	local focusAfter: string? = nil -- the row (or "" the list) to focus once drawn: the selection moved by an answer
 	if u.sel and not byId[u.sel] then
 		local was = table.find(u.order, u.sel)
@@ -257,11 +255,10 @@ function Requests.draw(parent: any, c: any)
 		pending = if focusAfter ~= "" and keyOf[focusAfter] then keyOf[focusAfter] else mainKey
 	end
 
-	-- inspector of selected request's issue, its decision first
 	if open and sel then
 		local it = sel.row.item
 		local issue = if type(it.issue) == "string" then it.issue else ""
-		-- issue list doesn't have (a proposal on one closed since): its decision still shows, on what request says
+		-- issue list lacks (a proposal on one since closed): its decision still shows, on what request says
 		local r = c.rowOf(issue) or { issue = issue, title = it.label or issue }
 		local function back(ui: PaneUI)
 			u.open = false
@@ -285,7 +282,7 @@ function Requests.draw(parent: any, c: any)
 			dir = dir, row = r, ref = if view and view.kata then `{view.kata}#{issue}` else issue, up = if up then { id = up.issue, title = up.title } else nil,
 			state = Inspector.state(r), rowOf = c.rowOf, detail = if m.detail and m.detail.issue == issue then m.detail else nil, session = session,
 			back = back, from = "Needs you",
-			-- a related issue is a press away while it has a request of its own here: Issues and Queue reach rest
+			-- a related issue is a press away while it has its own request here: Issues and Queue reach the rest
 			listed = function(x: string): boolean
 				local other = c.need(x)
 				return other ~= nil and byId[other.row.id] ~= nil

@@ -1,8 +1,7 @@
 --!strict
--- The Project block's decisions: what a Needs you request asks of you, atop the inspector's Issue tab, and the one
--- deliberate operation that answers it, in a dialog over the block (Decide.dialog). A plain comment never releases a
--- hold; only these do. A need n: { row (towerView's shellNeeds row), t (its target), work ({ busy }, { sent } or
--- { error }), rev }. It draws:
+-- The Project block's decisions: what a Needs you request asks, atop the inspector's Issue tab, and the one deliberate
+-- operation answering it, in a dialog over the block (Decide.dialog). Only these release a hold, never a plain comment.
+-- A need n: { row (towerView's shellNeeds row), t (its target), work ({ busy }, { sent } or { error }), rev }. It draws:
 -- - a blocked run (retry/budget limit, stuck agent, guarded files): why, Reply and unblock… (next session reads it;
 --   the issue returns to its held stage), Review attempts;
 -- - a timed-out question: decision, recommendation, Answer… (options with consequences, recommended marked, Something
@@ -11,9 +10,9 @@
 --   patch, digest named), Reject… (reason required);
 -- - a row a session holds (stuck session, unsettled run): why, and the steps that clear it. No reply: its session
 --   answers a live question.
--- Beside a question's or blocked run's answer: Unblock with agent (and Walk me through all N with two or more in the
--- project), or on a tracker ticket's mirror Plan with agent: each opens an omp tab for it (`roundhouse unblock` / `plan`),
--- answering nothing and releasing no hold.
+-- Beside a question's or blocked run's answer: Unblock with agent (Walk me through all N with two or more in the
+-- project), or on a tracker ticket's mirror Plan with agent: each opens an omp tab (`roundhouse unblock` / `plan`),
+-- answering nothing, releasing no hold.
 -- A send names what it was typed on and the host refuses another: a reply the question's asks (bound at draft start),
 -- Approve and Reject the digest shown. A changed question or patch under an open dialog disables its send, draft kept
 -- (Use this draft for the new question rebinds); a changed patch closes Approve or Reject. One answer per request at a

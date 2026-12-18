@@ -1,19 +1,19 @@
 --!strict
--- The settings page both surfaces draw (`dashboard`: Roundhouse's; `project`: one project's) with tern.kit controls
--- on the host's `settings`, the page it last read. It writes nothing: each change is a `pref` request as JSON ({ op, id?,
--- value?, drafts? }) the surface's `send` hands the host, which checks it against the page now and runs roundhouse's
--- `config` write in the right repo. S.init's ctx: st() (the host's `settings`), page() ("global" or the project's dir:
--- another page's read isn't this page's), title(), scope(), send(ui, key, req), pending(target) (a dashboard request
--- on its way; nil in the pane), render(ui), back(ui)? (the pane's).
+-- Settings page both surfaces draw (`dashboard`: Roundhouse's; `project`: one project's) with tern.kit controls on the
+-- host's `settings` (last read). Writes nothing: each change is a `pref` JSON request ({ op, id?, value?, drafts? }) the
+-- surface's `send` hands the host, which checks it against the page now and runs roundhouse's `config` write in the
+-- right repo. S.init ctx: st() (host `settings`), page() ("global" or project dir: another page's read isn't this
+-- page's), title(), scope(), send(ui, key, req), pending(target) (dashboard request in flight; nil in the pane),
+-- render(ui), back(ui)? (pane's).
 -- - Categories: sections by title, a project's `tasks` and `task.<name>` as one Tasks; Applying (what restarts the
 --   loop) is none: its button ends the lead. Filter text shows every section's matches.
--- - Filter: keeps rows whose label, hint, id or current value contains the text (case-insensitive; Esc clears).
--- - Drafts: a row keeps typed text from the first keystroke, so a model update never takes it back; submit sends it
---   and keeps it until the host's answer shows it took or why not (draft stays). Revert and Esc drop it. Checked
---   before sending: a number not whole or out of range, a value past 4096 bytes. A host refusal shows too.
--- - Inheritance: a row shows its fallback (Default or Global), also as placeholder, a Set here badge while its scope's
---   file sets it, then Reset. A choice its schema doesn't list stays an option, current.
--- All state is this instance's (saved/restore keep what a reload keeps).
+-- - Filter: rows whose label, hint, id or value contains the text (case-insensitive; Esc clears).
+-- - Drafts: a row keeps typed text from first keystroke, so a model update never takes it back; submit sends it and
+--   keeps it until the host's answer shows it took or why not (draft stays). Revert and Esc drop it. Checked before
+--   sending: number not whole or out of range, value past 4096 bytes. Host refusals show too.
+-- - Inheritance: a row shows its fallback (Default or Global), also as placeholder, a Set here badge while its
+--   scope's file sets it, then Reset. A choice the schema doesn't list stays an option, current.
+-- State is per instance (saved/restore keep what a reload keeps).
 local kit = tern.kit
 
 local S = {}
@@ -59,7 +59,7 @@ local function base(id: string): string
 	return string.match(id, "^([^@]+)@") or id
 end
 
--- The error source's error, focusing the field the first time this text is drawn.
+-- The error source's error; focuses the field when this text is first drawn.
 local function noticed(source: string, text: string?, field: string?): string?
 	if text and seen[source] ~= text and field then
 		focusField = field
@@ -68,15 +68,15 @@ local function noticed(source: string, text: string?, field: string?): string?
 	return text
 end
 
--- A labelled one-line field keyed fkey: its draft (else value), a hint, and its error (this module's check, else err)
--- as an alert. opts: { placeholder, disabled, hint, submit (↵), numeric, err }.
+-- Labelled one-line field keyed fkey: draft (else value), hint, and error (this module's check, else err) as an alert.
+-- opts: { placeholder, disabled, hint, submit (↵), numeric, err }.
 local function field(parent: any, key: string, fkey: string, label: string, value: string, opts: any): any
 	local box = kit.el(parent, key, "div", { class = "rhf-field" })
 	kit.el(box, "label", "span", { class = "rhf-label", text = label })
 	local err = errs[fkey] or opts.err
 	local input = kit.field(box, "input", { class = "rhf-input", value = drafts[fkey] or value, placeholder = opts.placeholder or "", ["aria-label"] = label,
 		["aria-invalid"] = if err then "true" else nil, disabled = opts.disabled == true, inputmode = if opts.numeric then "numeric" else nil, on = {
-			-- each keystroke draws again (the value isn't echoed back): Save and a cleared error follow the draft
+			-- each keystroke redraws (value isn't echoed back): Save and a cleared error follow the draft
 			input = function(ui: PaneUI, ev: PaneEvent)
 				drafts[fkey], errs[fkey] = ev.value, nil
 				ctx.render(ui)
@@ -133,8 +133,8 @@ function S.init(c: any)
 	ctx = c
 end
 
--- Before a render: settle the host's answers. A write is asked, then running (saving), then done: a warning keeps its
--- draft, else it goes. Without a pending map, an asked write that never started (refused) ends after its render.
+-- Before a render: settle the host's answers. A write goes asked, running (saving), done: a warning keeps its draft,
+-- else it goes. Without a pending map, an asked write that never started (refused) ends after its render.
 function S.begin()
 	focusKey = nil
 	for k, s in table.clone(sent) do
@@ -257,8 +257,8 @@ local function prefRow(list: any, r: any)
 	local k = "pref:" .. r.id
 	local c = r.control or {}
 	local busy = busyRow(r)
-	-- keyed by its key alone (id less "@<page>"), parts' names short: a project dir or long task name would run node
-	-- keys past Tern's 128 bytes (row and section keys past 48 bytes are cut to 41 by kit)
+	-- keyed by key alone (id less "@<page>"), short part names: a project dir or long task name would run node keys
+	-- past Tern's 128 bytes (row and section keys past 48 bytes are cut to 41 by kit)
 	local row = kit.el(list, base(r.id), "div", { class = "rhf-row", role = "group", ["aria-label"] = r.label })
 	local head = kit.el(row, "head", "div", { class = "rhf-row-head" })
 	kit.el(head, "name", "span", { class = "rhf-name", text = r.label })
@@ -443,8 +443,8 @@ local function drawSection(parent: any, s: any, q: string): number
 	return #kept
 end
 
--- The sections as categories (Tasks gathers `tasks` and `task.<name>`; Applying is none: it's the lead's rows), empty
--- sections left out: { { id, title, sections } }, and the Applying section.
+-- Sections as categories (Tasks gathers `tasks` and `task.<name>`; Applying is none: the lead's rows), empty ones
+-- left out: { { id, title, sections } }, plus the Applying section.
 local function categories(st: any): ({ any }, any)
 	local cats, byId, applying = {}, {}, nil
 	for _, s in st.sections do

@@ -1,10 +1,10 @@
 --!strict
--- The Project browser's View options (browser.luau): each option's values, a pane's preferences checked on reload, and
--- the View dialog editing a draft of them inside the block (a veil of its size, never over a neighbouring pane): layout
--- tiles, Organization (Group by offers None only for List, each layout keeps its grouping; Sort by, Closed issues),
--- Issue rows (Board has no Status: cards always say theirs), a live preview the caller draws from the draft, a note,
--- Cancel and Apply. Graph has only its note. It changes nothing: Cancel (Escape) drops the draft, Apply hands it to
--- the caller, for this pane alone.
+-- Project browser's View options (browser.luau): option values, a pane's preferences checked on reload, and the View
+-- dialog editing a draft of them inside the block (a veil of its size, never over a neighbouring pane): layout tiles,
+-- Organization (Group by offers None only for List, each layout keeps its grouping; Sort by, Closed issues), Issue rows
+-- (Board has no Status: cards always say theirs), live preview drawn by the caller from the draft, a note, Cancel and
+-- Apply. Graph has only its note. Changes nothing: Cancel (Escape) drops the draft, Apply hands it to the caller, for
+-- this pane alone.
 local kit = tern.kit
 
 local View = {}

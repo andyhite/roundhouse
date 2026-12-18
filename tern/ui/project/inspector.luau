@@ -11,11 +11,11 @@
 --   Neither changes the issue's status: a comment never releases a hold, and the field says so while it waits on a
 --   person;
 -- - label, labels, issue-act: see issue-sheet.luau.
--- Issue tab: its need (decide.luau), queue place or why held back, then its own sections; the checklists' (Criteria:
--- rows opening in place on their findings, src/issues/checklists.ts); Children (deliverables) use the list row's state,
--- else the detail's (Unknown if neither). Comments: oldest first, Reply on each, then the field.
--- Unknown is never drawn as zero. Kept per pane: section (per project), each issue's draft (text, caret, reply
--- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text.
+-- Issue tab: its need (decide.luau), queue place or why held back, its description (bodyMd: src/issues/markdown.ts's
+-- inert elements), checklists (Criteria rows open in place on findings, src/issues/checklists.ts), Children (the list
+-- row's state, else the detail's, else Unknown). Comments: oldest first, Reply on each, then the field. Unknown is never
+-- drawn as zero. Kept per pane: section (per project), each issue's draft (text, caret, reply target), open attempts;
+-- a reload restores them (Inspector.saved). Issue text is untrusted: only ever drawn as text.
 local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")

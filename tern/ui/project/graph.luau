@@ -1,14 +1,14 @@
 --!strict
 -- The Project browser's Graph layout (browser.luau draws it): one dependency level at a time from towerView's `graph`
--- (src/tower/graph.ts: cards with grid places, edges, concrete pairs). It moves nothing and decides no relationship
--- (places, direct vs indirect edges are the tower's); it draws and navigates.
+-- (src/tower/graph.ts: cards with grid places, edges, concrete pairs). It draws and navigates; places and direct vs
+-- indirect edges are the tower's.
 -- Wide: one native drawing (PaneUI.canvas) on the tower's grid, a card per issue filled by what happens now (accent:
 -- session on/under it; warning: needs you; muted: closed); External cards dashed; arrows prerequisite -> dependent,
 -- solid when the link joins the two cards, dashed through a child. Search dims cards with no match in or under them.
 -- Cards and edges are hit regions: click inspects, double-click or Open drills into a parent, Go to shows an External
--- card where it lives, Link (links.luau, g.links). Keys: arrows move by place, ↵ inspects (choosing: picks), o opens,
--- l links, d removes a dependency, Esc/⌫ ends choosing else goes up, = / - / 0 zoom. Narrow (<600px): a stacked list,
--- each card with Blocks and Blocked by lines (dashed: through a child; a press opens its removal), no picker or pan.
+-- card where it lives, Link (links.luau). Keys: arrows move by place, ↵ inspects (choosing: picks), o opens, l links,
+-- d removes a dependency, Esc/⌫ ends choosing else goes up, = / - / 0 zoom. Narrow (<600px): a stacked list, each card
+-- with Blocks and Blocked by lines (dashed: through a child; a press opens its removal), no picker or pan.
 -- The caller (browser.luau's u) keeps drilled levels (u.gpath, ids from the top) and zoom (u.zoom); a refresh keeps
 -- both and leaves a level that no longer exists.
 local kit = tern.kit
@@ -18,8 +18,8 @@ local Graph = {}
 Graph.ZOOMS = { 50, 75, 100, 125, 150 }
 local CW, CH, PX, PY, PAD = 232, 100, 256, 148, 24 -- card size, column and row pitch, margin (CSS px at 100%)
 
--- Icons in 24 units, as the status glyphs rows use (the canvas can't draw a host glyph), in a small path language (M,
--- L, C, Z), kept as polylines and drawn as strokes (stroke, below); cubics take six steps.
+-- Icons in 24 units as the status glyphs rows use (canvas can't draw a host glyph), in a small path language (M, L, C,
+-- Z), kept as polylines, drawn as strokes (stroke, below); cubics take six steps.
 local function n2(x: number): string
 	return string.format("%.2f", x)
 end
@@ -177,8 +177,8 @@ local function bezier(x0: number, y0: number, x1: number, y1: number, x2: number
 	end
 	return pts
 end
--- Paths: Tern's canvas reads path numbers in hundredths of a CSS px (Tern 0.9.59: 0,0 to 2400,2400 ends at 24,24;
--- rects, text, transforms and stroke widths are px), so points are whole hundredths. Draw list caps transforms.
+-- Paths: Tern's canvas reads path numbers in hundredths of a CSS px (Tern 0.9.59: 0,0 to 2400,2400 ends at 24,24; rects,
+-- text, transforms, stroke widths are px), so points are whole hundredths. Draw list caps transforms.
 local UNIT = 100
 local function pt(x: number, y: number): string
 	return `{math.round(x * UNIT)} {math.round(y * UNIT)}`
@@ -272,7 +272,7 @@ local function cardsOf(level: any, g: any): { any }
 	return out
 end
 
--- Under each parent place: busy (working activities, by label: { icon, label }), needs (how many need you); open work only.
+-- Under each parent place: busy (working activities by label: { icon, label }), needs (count needing you); open work only.
 local function rollup(g: any): any
 	local rows, P = g.view.rows, g.P
 	local out: { [number]: any } = {}
@@ -315,7 +315,7 @@ local function litOf(g: any): { [number]: boolean }?
 end
 
 -- A card's fill, ink and look: closed (muted), attention (warning), busy (accent), plain. An External card fills like
--- any card (the approved study); its dashed outline marks it.
+-- any card (approved study); its dashed outline marks it.
 local function look(c: any, g: any, roll: any): any
 	local r = c.row
 	if not r then
@@ -333,8 +333,8 @@ local function look(c: any, g: any, roll: any): any
 	return { fill = "--bg-3", ink = "--t1", sub = "--t2", kind = "plain" }
 end
 
--- One card's drawing items (hit regions included). linkable: Link in its foot (the selected card, while no link is
--- being made), hit region "l\t<key>".
+-- One card's drawing items (hit regions included). linkable: Link in its foot (selected card, no link being made), hit
+-- region "l\t<key>".
 local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [number]: boolean }?, selected: boolean, linkable: boolean?)
 	local x, y = c.x, c.y
 	local r = c.row
@@ -409,7 +409,7 @@ local function drawCard(items: { any }, c: any, g: any, roll: any, lit: { [numbe
 	elseif parent and not r.closed then
 		local roll1 = roll[c.at]
 		local said = false
-		-- the needs-you chip always shows: activities after the first give way to it when the line is full
+		-- the needs-you chip always shows: activities after the first give way to it on a full line
 		local chip = if roll1 and roll1.needs > 0 then `{roll1.needs} needs you` else nil
 		local room = CW - 24 - (if chip then textW(chip, 12) + 10 else 0)
 		for n, b in (if roll1 then roll1.busy else {}) do
@@ -490,7 +490,7 @@ function Graph.items(level: any, g: any): ({ any }, { any })
 	local roll = rollup(g)
 	local lit = litOf(g)
 	local edges = {}
-	-- spread each card's ends along its edge by the other end's place, so arrows into one card don't meet
+	-- spread each card's ends along its edge by the other end's place so arrows into one card don't meet
 	local outs, ins = {}, {}
 	local function keyOf(k: any): string
 		return if type(k) == "number" then g.view.rows[k].issue else k
@@ -663,8 +663,8 @@ local function about(c: any, g: any, level: any): string
 	return table.concat(parts, " · ")
 end
 
--- Draws level into main. g: { view, P, u (browser state), project, state, about (place -> accessible name),
--- rowsByIssue, select (ui, key, id, open): one selection, inspected when open, render (ui), keyOf, issueAt, nav }.
+-- Draws level into main. g: { view, P, u (browser state), project, state, about (place -> accessible name), rowsByIssue,
+-- select (ui, key, id, open): one selection, inspected when open, render (ui), keyOf, issueAt, nav }.
 function Graph.draw(main: any, g: any)
 	local u = g.u
 	u.zoom = if table.find(Graph.ZOOMS, u.zoom) then u.zoom else 100
@@ -867,7 +867,7 @@ function Graph.draw(main: any, g: any)
 				end
 			end,
 		} })
-	-- narrow: same cards stacked, each with what it blocks and what blocks it (a press removes that dependency)
+	-- narrow: same cards stacked, each with what it blocks and is blocked by (a press removes that dependency)
 	local list = kit.el(box, "narrow", "div", { class = "rhg-narrow", role = "listbox", ["aria-label"] = label })
 	for _, c in cards do
 		local r = c.row
@@ -925,14 +925,14 @@ function Graph.draw(main: any, g: any)
 	kit.el(ind, "mark", "i", { class = "rhg-mark" })
 	kit.el(ind, "t", "span", { text = "Indirect" })
 	kit.el(legend, "hint", "span", { class = "rhg-hint", text = "Prerequisite → dependent · Double-click a parent to open" })
-	-- links the shell cut with rows past its limit (shellIssuesOf): said, never drawn or offered as made-up pairs
+	-- links the shell cut with rows past its limit (shellIssuesOf): said, never drawn or offered as invented pairs
 	if (level.more or 0) > 0 then
 		kit.el(main, "gmore", "p", { class = "rhq-text", role = "status",
 			text = `{level.more} more dependenc{if level.more == 1 then "y here involves" else "ies here involve"} issues past this project's listing limit: not all are drawn or listed.` })
 	end
 end
 
--- A card's text as the narrow list and link dialogs draw it: External and where, the title (a parent's layers mark and
+-- A card's text for the narrow list and link dialogs: External and where, the title (a parent's layers mark and
 -- closed/total), then its work or the issue's own state and time. c: { key, at?, row?, up?, ext }, roll: rollup's.
 function Graph.cardBody(item: any, c: any, g: any, roll: any)
 	local r = c.row

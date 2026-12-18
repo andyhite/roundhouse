@@ -1,15 +1,14 @@
 --!strict
--- The Graph's dependency editing (graph.luau draws the level; browser.luau wires it as g.links): Link starts on a card,
--- its first endpoint kept through Open, Back, the breadcrumb and Go to; a second card opens Add dependency; an edge (a
--- narrow relation, or d on a card) opens Remove dependency. It decides no relationship: it sends `link
--- "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`, which the host checks against what it lists and `roundhouse issue
--- <dependent> blocked-by add|rm <blocker>` against kata before the one edit; the word returns as issues.link { seq,
--- state, error }.
--- Caller's u: link (first endpoint while choosing), lnote (why a choice was refused), edit (the dialog: { kind = "add",
--- a, b, dir = "blocks" | "blocked-by" } or { kind = "rm", from, to (an edge's cards), curve ("direct": solid,
--- "indirect": dashed, nil: both) | card (all pairs of its edges), pick ("<blocker>>dependent>") }, plus sent (seq in
--- flight), error (host's refusal)). Nothing writes on Cancel, Escape, a refused choice, a stale pair or a second click
--- while one is in flight. g: graph.luau's g plus browser.luau's dir, send, linkState (issues.link), dialogKey, after.
+-- Graph dependency editing (graph.luau draws the level; browser.luau wires it as g.links): Link starts on a card, first
+-- endpoint kept through Open, Back, breadcrumb, Go to; a second card opens Add dependency; an edge (narrow relation, or
+-- d on a card) opens Remove dependency. Decides nothing: sends `link "<dir>\n<seq>\n<add|rm>\n<blocker>\n<dependent>"`;
+-- host checks it against what it lists, kata (`roundhouse issue <dependent> blocked-by add|rm <blocker>`) before the
+-- one edit; the word returns as issues.link { seq, state, error }.
+-- u: link (first endpoint while choosing), lnote (why a choice was refused), edit (dialog: { kind = "add", a, b, dir =
+-- "blocks" | "blocked-by" } or { kind = "rm", from, to (edge's cards), curve ("direct": solid, "indirect": dashed, nil:
+-- both) | card (all pairs of its edges), pick ("<blocker>>dependent>") }, sent (seq in flight), error (host's refusal)).
+-- Nothing writes on Cancel, Escape, a refused choice, a stale pair or a second click in flight.
+-- g: graph.luau's g plus browser.luau's dir, send, linkState (issues.link), dialogKey, after.
 local kit = tern.kit
 local Graph = require("graph")
 
@@ -33,7 +32,7 @@ local function inside(g: any, a: string, b: string): boolean
 	return false
 end
 
--- Why "blocker blocks dependent" can't be added (as host and kata would refuse it), or nil: shown before you confirm.
+-- Why "blocker blocks dependent" can't be added (host and kata would refuse it), or nil: shown before confirming.
 function Links.refusal(g: any, blocker: string, dependent: string): string?
 	local b, d = g.rowsByIssue[blocker], g.rowsByIssue[dependent]
 	if not (b and d) then
@@ -59,7 +58,7 @@ function Links.refusal(g: any, blocker: string, dependent: string): string?
 		before[p[2]] = before[p[2]] or {}
 		table.insert(before[p[2]], p[1])
 	end
-	-- a cycle: dependent already comes before blocker, through any links
+	-- a cycle: dependent already precedes blocker, through any links
 	local seen, queue = { [b] = true }, { b }
 	while #queue > 0 do
 		for _, x in before[table.remove(queue, 1) :: number] or {} do
@@ -115,7 +114,7 @@ function Links.choose(ui: PaneUI, g: any, key: string)
 	g.render(ui)
 end
 
--- Remove: edge from card a to card b (one confirmation, or a choice per concrete pair), only the solid or dashed
+-- Remove: edge from card a to card b (one confirmation, or a choice per concrete pair); only the solid or dashed
 -- arrow's pairs when curve says which.
 function Links.edge(ui: PaneUI, g: any, a: string, b: string, curve: string?)
 	g.u.edit = { kind = "rm", from = a, to = b, curve = curve }
@@ -123,16 +122,15 @@ function Links.edge(ui: PaneUI, g: any, a: string, b: string, curve: string?)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- Remove: a dependency of card key, any pair of its edges on this level (the keyboard's d).
+-- Remove: a dependency of card key, any pair of its edges on this level (keyboard d).
 function Links.card(ui: PaneUI, g: any, key: string)
 	g.u.edit = { kind = "rm", card = key }
 	g.render(ui)
 	ui.focus(`{g.dialogKey}/actions/cancel`)
 end
 
--- The concrete pairs the rm dialog offers: { b, d (issue ids or a ref), direct }, and how many more its edges carry
--- that the shell cut (an edge's more: indirect pairs through issues past the listing limit, never offered: only a
--- listed pair is a link this dialog can name).
+-- Pairs the rm dialog offers: { b, d (issue ids or a ref), direct }, and how many more its edges carry that the shell
+-- cut (an edge's more: indirect pairs via issues past the listing limit; only a listed pair is nameable).
 local function pairsOf(g: any, e: any): ({ any }, number)
 	local out, more = {}, 0
 	local rows = g.view.rows
@@ -194,7 +192,7 @@ function Links.dialog(box: any, g: any)
 		if busy then
 			return
 		elseif l and l.state == "busy" then
-			-- another change (from a dialog closed while it ran) still on its way: host would refuse this one
+			-- another change (from a dialog closed mid-run) still on its way: host would refuse this one
 			e.error = "Nothing changed: another dependency change is on its way. Try again once it's done."
 			g.render(ui)
 			return
