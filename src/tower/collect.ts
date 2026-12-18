@@ -22,7 +22,7 @@ import { TOOL, toolHash } from "../runtime/tool-root.ts";
 import { BOARD, CONFIG, isObject, loadConfig } from "../config/load.ts";
 import { atomicWrite } from "../runtime/files.ts";
 import { projectState } from "../runtime/project-state.ts";
-import { pathWithin } from "../runtime/platform.ts";
+import { homePath, pathWithin } from "../runtime/platform.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { readFeed } from "../status/feed.ts";
 import { readQueue } from "../loop/next.ts";
@@ -204,7 +204,7 @@ export async function readRepos({ env = process.env, run, alive, now = Date.now,
 		if (r.code) {
 			if (!listed.has(cwd)) return;
 			const old = kept[cwd]; // a git failure keeps the last clean read and its snapshot entry
-			const error = `${cwd} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
+			const error = `${homePath(cwd, env.HOME)} isn't a git checkout: ${r.err || `git exited ${r.code}`}`;
 			if (old) next[cwd] = old;
 			const row: Repo = old ? fromSnapshot(old, error, wanted) : { dir: cwd, name: basename(cwd), listed: true, status: null, error, waiting: [] };
 			rank.set(row, order.indexOf(cwd));

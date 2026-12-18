@@ -242,14 +242,14 @@ local function edit(state: any, cx: BlockCx, s: any, req: any)
 				if type(p) == "table" and p.path == dir then
 					now = p
 				elseif type(p) == "table" and p.path == path then
-					return finish({ error = `{path} is already in the list. Pick another checkout, or remove that one first.`, field = "path" })
+					return finish({ error = `{Base.homeText(path)} is already in the list. Pick another checkout, or remove that one first.`, field = "path" })
 				end
 			end
 			if (now and now.run == true) or Supervisor.procs[dir] or liveAt(dir) then
 				return finish({ error = STOP, field = "path" })
 			end
 			if Supervisor.procs[path] or liveAt(path) then
-				return finish({ error = `A loop is running at {path}: stop it first.`, field = "path" })
+				return finish({ error = `A loop is running at {Base.homeText(path)}: stop it first.`, field = "path" })
 			end
 		end
 		if req.name ~= nil then

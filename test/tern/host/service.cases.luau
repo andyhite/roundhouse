@@ -588,17 +588,17 @@ case("Evidence on a request with no evidence folder says so; Open issue runs kat
 	eq(#w.toasts, 1, "no toast once it opened")
 end)
 
-case("Open issue: a failed kata ui toasts why and opens nothing", function(w)
+case("Open issue: a failed kata ui toasts why, home paths in it as ~, and opens nothing", function(w)
 	zeta(w, "zeta needs human")
 	local pb = projectPane(w)
 	table.clear(w.toasts)
 	w.respond(function(call)
-		return if table.find(call.argv, "ui") then { status = 4, stderr = "issue not found" } else nil
+		return if table.find(call.argv, "ui") then { status = 4, stderr = "issue not found in /home/u/kite (/home/u, /home/user/x, /mnt/home/u/y)" } else nil
 	end)
 	projectSend(pb, "need", encode({ op = "open-issue", id = `ask {ZETA}#z5` }))
 	w.flush()
 	eq(#opened(w), 0, "nothing opened")
-	same(toastTexts(w), { "error: Can't open z5 | issue not found" }, "the toast, with kata's error")
+	same(toastTexts(w), { "error: Can't open z5 | issue not found in ~/kite (~, /home/user/x, /mnt/home/u/y)" }, "the toast, with kata's error")
 end)
 
 case("Open issue runs kata by name, and finds it through the plugin's PATH: tern's folders first, then the daemon's", function(w)

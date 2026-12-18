@@ -680,6 +680,7 @@ tern.block.define("project", {
 		local r = Dashboard.read()
 		local p = projectIn(r.shell, state.dir)
 		local m: any = { v = PROTOCOL, state = r.state, age = if r.state == "stale" then Dashboard.ago(r.age) else nil, error = Dashboard.cut(r.error, 500), dir = state.dir,
+			shown = if state.dir then Base.homeText(state.dir) else nil,
 			project = if p then { dir = p.dir, name = p.name, path = p.path, detail = p.detail, tone = p.tone, badge = p.badge, meter = p.meter, sessions = p.sessions, listed = p.listed } else nil,
 			issues = Dashboard.issuesPart(state, r.shell, state.dir), needs = if p then Dashboard.needsPart(p.dir) else nil, choose = if r.shell and not p then listed(r.shell) else nil,
 			dojo = if p then { agents = agentsOf(p.dir), send = if state.discuss then { seq = state.discuss.seq, issue = state.discuss.issue, pane = state.discuss.pane,

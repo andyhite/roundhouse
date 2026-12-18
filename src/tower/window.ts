@@ -3,6 +3,7 @@
 // the facts src/tower/facts.ts decides and the sessions and sections towerView (src/tower/tower-view.ts) composes.
 import { landedOf } from "../loop/records.ts";
 import { PUSH_RETRY } from "../publish/published.ts";
+import { homeText } from "../runtime/platform.ts";
 import { cutText, inReview, mergingOf, prLine, pushOf } from "./sessions.ts";
 import type { FeedEntry } from "../status/feed.ts";
 import type { Pane, SideRow } from "./sessions.ts";
@@ -78,10 +79,10 @@ export function carlyContext(loops: { state: string }[], items: string[]): strin
 // notification announce it) is quiet: seen, never toasted, even once it resolves; one with no native coverage (its tab
 // gone, no agent listed) still toasts.
 const ALERTS = 20;
-export function alertsOf(f: Facts, agents: Agents): Notice[] {
+export function alertsOf(f: Facts, agents: Agents, home?: string): Notice[] {
 	const { dir, name, s, entries, titles } = f;
 	const native = (e: FeedEntry) => e.kind === "approval" && (s?.active ?? []).some((r) => r.id === e.issue && paneState(agents, r.tab) === "waiting_input");
-	return entries.slice(0, ALERTS).filter((e) => e.level === "alert").map((e): Notice => { const title = titles.get(e.issue ?? ""); return { key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${e.text}`,
+	return entries.slice(0, ALERTS).filter((e) => e.level === "alert").map((e): Notice => { const title = titles.get(e.issue ?? ""); return { key: `alert ${dir} ${e.time} ${e.text}`, dir, level: "error", text: `${name}: ${homeText(e.text, home)}`,
 		sub: title && !e.text.includes(title) ? title : "", ...(native(e) && { quiet: true as const }) }; });
 }
 // What else a repo with a read raises once (controls: its section's): a session whose work reached main (with its push
@@ -90,7 +91,7 @@ export function alertsOf(f: Facts, agents: Agents): Notice[] {
 // issue waiting on you (named by its title, its id and why below), and a pull request the loop follows coming to wait
 // for review, then (autoMerge off) for someone to merge it: two keys, so approval and merge each toast once.
 // Each has a key that stays the same while it's true, its repo's dir, and the toast's level, text and sub line.
-export function noticesOf(f: ReadFacts, controls: { act: string }[]): Notice[] {
+export function noticesOf(f: ReadFacts, controls: { act: string }[], home?: string): Notice[] {
 	const { dir, name, s, update, failedStart } = f, notices: Notice[] = [];
 	const runsIt = controls.some((c) => c.act === "restart") ? "Restart runs it" : "Stop, then Start, runs it";
 	for (const r of s.recent) if (landedOf(r)) notices.push({ key: `main ${dir} ${r.runId}`, dir, level: "success", text: `${name}: ${r.id} reached main, ${pushOf(r.publish)[0]}`, sub: r.title ?? "" });
@@ -98,7 +99,7 @@ export function noticesOf(f: ReadFacts, controls: { act: string }[]): Notice[] {
 		notices.push({ key: `push ${dir} ${p.sha}`, dir, level: "error", text: `${name}: ${p.sha.slice(0, 8)} is on main but its push to ${p.remote} failed`, sub: `Retry: ${PUSH_RETRY}` });
 	}
 	if (update) notices.push({ key: `update ${dir} ${s.pid}`, dir, level: "info", text: `${name}: an update is installed`, sub: runsIt });
-	if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: String(failedStart.error ?? "").split("\n")[0] });
+	if (failedStart) notices.push({ key: `start ${dir} ${failedStart.at}`, dir, level: "error", text: `${name}: the loop failed to start`, sub: homeText(String(failedStart.error ?? "").split("\n")[0], home) });
 	for (const w of s.waitingOnYou) notices.push({ key: `human ${dir} ${w.id}`, dir, level: "info", text: `${name}: ${w.title ?? w.id} needs you`, sub: [w.title && w.id, w.why].filter(Boolean).join(" · ") });
 	for (const m of mergingOf(s)) {
 		// its last known wait: a round that couldn't read the request keeps the key, so recovering repeats nothing

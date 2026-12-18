@@ -167,7 +167,7 @@ function Discuss.dialog(box: any, c: any)
 			end,
 		} }, nil, "Open Dojo")
 	elseif not choose then
-		kit.el(dlg, "to", "div", { class = "rhq-quiet", title = to.cwd, text = `To omp in {folder(to.cwd)} · {STATES[to.state] or to.state} · pane {to.pane}` })
+		kit.el(dlg, "to", "div", { class = "rhq-quiet", title = to.shown or to.cwd, text = `To omp in {folder(to.cwd)} · {STATES[to.state] or to.state} · pane {to.pane}` })
 	else
 		kit.el(dlg, "to-h", "div", { class = "rhq-quiet", text = if #agents == 1 then `The conversation you chose is gone: choose this one to send it here`
 			else `{#agents} conversations are open in {c.project}'s checkout: choose one` })
@@ -183,7 +183,7 @@ function Discuss.dialog(box: any, c: any)
 			kit.el(b, "dot", "span", { class = "rhq-radio", ["aria-hidden"] = "true" })
 			local t = kit.el(b, "t", "span", { class = "rhq-option-text" })
 			kit.el(t, "answer", "span", { class = "rhq-option-answer", text = `omp in {folder(a.cwd)}` })
-			kit.el(t, "what", "span", { class = "rhq-quiet", text = `{a.cwd} · {STATES[a.state] or a.state} · pane {a.pane}` })
+			kit.el(t, "what", "span", { class = "rhq-quiet", text = `{a.shown or a.cwd} · {STATES[a.state] or a.state} · pane {a.pane}` })
 		end
 	end
 	kit.el(dlg, "context", "div", { class = "rhq-quiet rhq-context", ["aria-label"] = "Sent before your question", text = context(o) })

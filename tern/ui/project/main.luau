@@ -310,7 +310,7 @@ local function draw(root: any, _ui: PaneUI)
 	local body = kit.el(box, "body", "div", { class = "rhp-body" })
 	if model.choose then
 		local c = kit.el(body, "choose", "div", { class = "rhp-choose", role = "group", ["aria-label"] = "Choose a project" })
-		kit.el(c, "why", "div", { text = if model.dir then `{model.dir} is no longer a listed Roundhouse project.` else "This pane shows no project yet." })
+		kit.el(c, "why", "div", { text = if model.dir then `{model.shown or model.dir} is no longer a listed Roundhouse project.` else "This pane shows no project yet." })
 		if #model.choose == 0 then
 			kit.el(c, "none", "div", { class = "rhs-more", text = "No project is listed: add one with Roundhouse: Add project…" })
 		end

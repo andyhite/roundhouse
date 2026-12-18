@@ -1,6 +1,7 @@
 // Which interactive agents each listed project's Dojo and Discuss may use (towerView's `dojo`). Pure.
 //
-// dojoOf(repos, interactive, agents, loops) -> { [listed repo's dir]: [{ pane, cwd, state, aliases? }] }, by pane.
+// dojoOf(repos, interactive, agents, loops, home) -> { [listed repo's dir]: [{ pane, cwd, shown, state, aliases? }] }, by pane;
+// shown is cwd as the UI shows it (~ for home), cwd stays absolute for matching.
 // - interactive: { [pane]: { cwd, managed, aliases? } }, the window's agents (cx.agents:list): each one's working directory,
 //   whether its command names ROUNDHOUSE_MANAGED=1 (a loop's worker: tern/window/dojo.luau decides that much, so no
 //   command line leaves the window) and the other spellings of cwd verified as that folder (src/tower/tower.ts fills them in
@@ -13,11 +14,12 @@
 //   (where workers run), one exited or with no state.
 // What a busy one (working, waiting for input) may receive is the window's and the block's call: it is listed, state and all.
 import { isObject } from "../config/load.ts";
+import { homePath } from "../runtime/platform.ts";
 import type { Agents, Repo } from "./facts.ts";
 // interactive is the window's agents as JSON (--interactive): each one's { cwd, managed, aliases? } is checked here, not trusted.
 export type Interactive = Record<string, unknown>;
-export interface DojoAgent { pane: number; cwd: string; state: string; aliases?: string[] }
-export function dojoOf(repos: Repo[], interactive: Interactive | null | undefined, agents: Agents | undefined, loops: Set<string>): Record<string, DojoAgent[]> {
+export interface DojoAgent { pane: number; cwd: string; shown: string; state: string; aliases?: string[] }
+export function dojoOf(repos: Repo[], interactive: Interactive | null | undefined, agents: Agents | undefined, loops: Set<string>, home?: string): Record<string, DojoAgent[]> {
 	const listed = repos.filter((r) => r.listed);
 	const out: Record<string, DojoAgent[]> = Object.fromEntries(listed.map((r) => [r.dir, []]));
 	const under = (path: string, d: unknown) => typeof d === "string" && d !== "" && (path === d || path.startsWith(d.endsWith("/") ? d : `${d}/`));
@@ -32,7 +34,7 @@ export function dojoOf(repos: Repo[], interactive: Interactive | null | undefine
 			else if (d && d === depth) best.push(r);
 		}
 		const aliases = Array.isArray(a.aliases) ? a.aliases.filter((x): x is string => typeof x === "string") : [];
-		for (const r of best) if (!under(cwd, r.worktrees ?? `${r.dir}/.worktrees`)) out[r.dir].push({ pane: Number(pane), cwd, state, ...(aliases.length ? { aliases } : {}) });
+		for (const r of best) if (!under(cwd, r.worktrees ?? `${r.dir}/.worktrees`)) out[r.dir].push({ pane: Number(pane), cwd, shown: homePath(cwd, home), state, ...(aliases.length ? { aliases } : {}) });
 	}
 	for (const list of Object.values(out)) list.sort((x, y) => x.pane - y.pane);
 	return out;

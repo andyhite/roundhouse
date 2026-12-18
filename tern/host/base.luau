@@ -105,13 +105,35 @@ function Names.folder(dir: string): string
 	return string.match(dir, "([^/\\]+)[/\\]*$") or dir
 end
 
+-- s with each HOME path in it shown as ~ (src/runtime/platform.ts's homeText): HOME itself or HOME/…, not inside a longer
+-- path or name. For display only: keys and argv keep the absolute path.
+local HOME = tern.getenv("HOME") or ""
+local function homeText(s: string): string
+	if HOME == "" or HOME == "/" then
+		return s
+	end
+	local out, i = {}, 1
+	while true do
+		local a, b = string.find(s, HOME, i, true)
+		if not a then
+			break
+		end
+		local before, after = if a > 1 then string.sub(s, a - 1, a - 1) else "", string.sub(s, b + 1, b + 1)
+		local whole = not string.match(before, "[%w%.~/@%+%-]") and not string.match(after, "[%w%._%-]")
+		table.insert(out, string.sub(s, i, a - 1) .. (if whole then "~" else HOME))
+		i = b + 1
+	end
+	table.insert(out, string.sub(s, i))
+	return table.concat(out)
+end
+
 -- Why process result r (what, run with a timeout of ms) failed: killed at its timeout, else its stderr, else its exit
 -- status. A killed process has no status: "exited nil" would say nothing.
 local function failureText(r: any, what: string, ms: number): string
 	if r.timed_out then
 		return `{what} timed out after {math.round(ms / 1000)} s`
 	end
-	return trim(if (r.stderr or "") ~= "" then r.stderr else `{what} exited {r.status}`)
+	return homeText(trim(if (r.stderr or "") ~= "" then r.stderr else `{what} exited {r.status}`))
 end
 
 -- A raised error's first line, without Luau's `runtime error: ` (not its traceback).
@@ -159,6 +181,7 @@ Base.trim = trim
 Base.esc = esc
 Base.Names = Names
 Base.failureText = failureText
+Base.homeText = homeText
 Base.errorLine = errorLine
 Base.roundhouse = roundhouse
 Base.blocks = blocks

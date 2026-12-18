@@ -84,7 +84,7 @@ export function towerView(repos: Repo[], now = Date.now(), agents?: Agents | nul
 		questions += repoNeeds(f, ctx, needs);
 		const sess = f.s ? sessionsOf(f, ctx) : null;
 		const section = sectionOf(f, ctx);
-		return { f, section, sess, fed: feedOf(f, now), alerts: alertsOf(f, agents), notices: f.s ? noticesOf(f, section.controls) : [] };
+		return { f, section, sess, fed: feedOf(f, now), alerts: alertsOf(f, agents, home), notices: f.s ? noticesOf(f, section.controls, home) : [] };
 	});
 	// What only the loops know about each issue (liveActivity's live, check and pull, and since: when the earliest of its
 	// active sessions started), from every whole read, keyed by
@@ -146,7 +146,7 @@ export function towerView(repos: Repo[], now = Date.now(), agents?: Agents | nul
 		blockStatus: blockStatusOf(startFailed, failing, questions), carly: { context: carlyContext(carly, sideNeeds.map((n) => `${label(n.dir)} ${n.issue}`)), loops: carly },
 		find: findOf(parts.map(({ f, section }) => ({ dir: f.dir, name: label(f.dir), detail: section.rail.detail, sessions: own(side, f.dir), issues: f.repo.issues ?? [] }))),
 		places: sections.filter((s) => s.listed).map((s) => ({ dir: s.dir, name: label(s.dir), path: s.path, dirs: (s.dirs ?? []).filter((d) => d !== s.dir) })),
-		dojo: dojoOf(repos, interactive, agents, new Set(Object.keys(panes))),
+		dojo: dojoOf(repos, interactive, agents, new Set(Object.keys(panes)), home),
 		sidebar: sidebarOf({ head, totals, label, sessions: side, needs: sideNeeds,
 			projects: sections.map((s) => ({ dir: s.dir, name: label(s.dir), detail: s.rail.detail, tone: s.rail.tone, needs: own(neededRows, s.dir).length, controls: s.controls })) }),
 		shell: shellOf({ head, totals, all, needs: sideNeeds.map((n) => ({ ...n, project: label(n.dir), age: needItem.get(n.id)?.value ?? "", type: NEED_TYPE[n.kind] ?? "Unknown" })), activity: activityOf(feedAll, label, now),
