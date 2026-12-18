@@ -11,8 +11,10 @@
 // headings, reference links, raw HTML) stays as the text it is. A parse spends at most BUDGET delimiter and bracket scans and
 // reads at most MAX_SOURCE characters, so text built to make it slow reads as plain text.
 
-// One element: its tag, classes, text, attributes (the inspector's kit props: role, aria-*, data-*, title, tabindex, icon) and children.
-export interface MdNode { t: "div" | "span" | "pre"; c?: string; x?: string; a?: Record<string, string>; k?: MdNode[] }
+// One element as the inspector draws it: its tag, the props it gives the element (class, text, role, aria-*, data-*, title, tabindex,
+// icon: a fixed set, the text only ever `text`) and its children.
+export interface MdNode { t: "div" | "span" | "pre"; a: Record<string, string>; k: MdNode[] }
+interface Raw { t: MdNode["t"]; c?: string; x?: string; a?: Record<string, string>; k?: Raw[] }
 
 export const MAX_SOURCE = 16 * 1024; // what the host keeps of a description (tern/host/dashboard.luau's DETAIL_BODY)
 const MAX_DEPTH = 4; // nesting of lists and quotes; deeper reads as text
@@ -27,8 +29,8 @@ const indentOf = (l: string) => /^ */.exec(l)![0].length;
 const alnum = (ch: string) => /^[\p{L}\p{N}]$/u.test(ch);
 const space = (ch: string) => /^\s$/.test(ch);
 const safe = (url: string) => /^(https?:\/\/\S+|mailto:\S+)$/i.test(url);
-const text = (x: string): MdNode => ({ t: "span", x });
-const el = (t: MdNode["t"], c: string | undefined, a: Record<string, string> | undefined, k: MdNode[]): MdNode => {
+const text = (x: string): Raw => ({ t: "span", x });
+const el = (t: Raw["t"], c: string | undefined, a: Record<string, string> | undefined, k: Raw[]): Raw => {
 	// one plain text child is the node's own text: no element for it
 	const lone = k.length === 1 && k[0].t === "span" && k[0].c === undefined && k[0].a === undefined && k[0].k === undefined ? k[0].x : undefined;
 	return { t, ...(c === undefined ? {} : { c }), ...(a ? { a } : {}), ...(lone === undefined ? { k } : { x: lone }) };
@@ -79,9 +81,9 @@ function parseLink(s: string, i: number, st: State): [string, string, number] | 
 	return s.charAt(k) === ")" ? [label, url, k + 1] : null;
 }
 
-function inline(s: string, depth: number, st: State): MdNode[] {
+function inline(s: string, depth: number, st: State): Raw[] {
 	if (depth >= MAX_INLINE_DEPTH) return [text(s)];
-	const out: MdNode[] = [];
+	const out: Raw[] = [];
 	let buf = "";
 	const flush = () => {
 		if (buf) out.push(text(buf));
@@ -201,7 +203,7 @@ function inline(s: string, depth: number, st: State): MdNode[] {
 }
 
 // A link is only ever drawn, never followed: a safe target is shown after its label, any other is dropped.
-function linkNode(label: string, url: string, depth: number, st: State): MdNode {
+function linkNode(label: string, url: string, depth: number, st: State): Raw {
 	const k = inline(label, depth + 1, st);
 	if (!safe(url)) return { t: "span", k };
 	if (label !== url) k.push({ t: "span", c: "rhq-md-note", x: ` (${url})` });
@@ -236,11 +238,11 @@ function startsBlock(l: string): boolean {
 }
 
 const para = (ls: string[], st: State) => el("div", "rhq-text rhq-md-p", undefined, inline(ls.join("\n"), 0, st));
-const code = (body: string, aria: string, lang?: string, extra = ""): MdNode =>
+const code = (body: string, aria: string, lang?: string, extra = ""): Raw =>
 	({ t: "pre", c: `rhq-md-code${extra}`, a: { tabindex: "0", "aria-label": aria, ...(lang ? { "data-lang": lang } : {}) }, x: body });
 
-function parse(ls: string[], depth: number, st: State): MdNode[] {
-	const out: MdNode[] = [];
+function parse(ls: string[], depth: number, st: State): Raw[] {
+	const out: Raw[] = [];
 	const nested = (inner: string[]) => (depth < MAX_DEPTH ? parse(inner, depth + 1, st) : [para(inner, st)]);
 	let i = 0;
 	while (i < ls.length) {
@@ -268,7 +270,7 @@ function parse(ls: string[], depth: number, st: State): MdNode[] {
 			out.push({ t: "div", c: "rhq-md-quote", k: nested(inner) });
 		} else if (itemStart(l)) {
 			const first = itemStart(l)!;
-			const items: MdNode[] = [];
+			const items: Raw[] = [];
 			let n = first.num;
 			while (i < ls.length) {
 				const it = itemStart(ls[i]);
@@ -294,7 +296,7 @@ function parse(ls: string[], depth: number, st: State): MdNode[] {
 				const box = /^\[([ xX])\](?:\s+(.*))?$/.exec(inner[0]);
 				if (box) inner[0] = box[2] ?? "";
 				const checked = box ? box[1] !== " " : false;
-				const mark: MdNode = box
+				const mark: Raw = box
 					? { t: "span", c: checked ? "rhp-sym rhq-md-box" : "rhp-sym rhp-ring rhq-md-box", a: { ...(checked ? { icon: "check", "data-tone": "success" } : {}), role: "checkbox",
 						"aria-checked": `${checked}`, "aria-readonly": "true", "aria-label": checked ? "Checked" : "Not checked" } }
 					: { t: "span", c: "rhq-md-mark", a: { "aria-hidden": "true" }, x: first.ordered ? `${n}.` : "•" };
@@ -324,12 +326,14 @@ function parse(ls: string[], depth: number, st: State): MdNode[] {
 	return out;
 }
 
-const size = (ns: MdNode[]): number => ns.reduce((n, x) => n + 1 + size(x.k ?? []), 0);
+const size = (ns: Raw[]): number => ns.reduce((n, x) => n + 1 + size(x.k ?? []), 0);
+// the wire form: the props the inspector hands kit.el whole (class and text among them)
+const wire = ({ t, c, x, a, k }: Raw): MdNode => ({ t, a: { ...(c === undefined ? {} : { class: c }), ...(x === undefined ? {} : { text: x }), ...a }, k: (k ?? []).map(wire) });
 
 // The description as elements for the inspector to draw; [] for none. Leading tabs count four spaces, tabs elsewhere stay. A
 // description that makes more than MAX_NODES elements is drawn as the plain text it is, so the read stays small.
 export function markdownTree(src: string): MdNode[] {
 	const read = src.slice(0, MAX_SOURCE);
 	const tree = parse(read.split("\n").map((l) => l.replace(/\r$/, "").replace(/^[ \t]+/, (lead) => lead.replace(/\t/g, "    "))), 0, { left: BUDGET });
-	return size(tree) > MAX_NODES ? [{ t: "div", c: "rhq-text rhq-md-p", x: read }] : tree;
+	return (size(tree) > MAX_NODES ? [{ t: "div", c: "rhq-text rhq-md-p", x: read } as Raw] : tree).map(wire);
 }

@@ -15,8 +15,7 @@
 -- rows opening in place on their findings, src/issues/checklists.ts); Children (deliverables) use the list row's state,
 -- else the detail's (Unknown if neither). Comments: oldest first, Reply on each, then the field.
 -- Unknown is never drawn as zero. Kept per pane: section (per project), each issue's draft (text, caret, reply
--- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text, but for the
--- description, which the issue read hands over as elements to draw (bodyMd: src/issues/markdown.ts; its text is only ever text).
+-- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text.
 local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")
@@ -126,12 +125,9 @@ local function facts(at: any, list: { any })
 	end
 end
 
--- The elements of a bodyMd (src/issues/markdown.ts): tag, class, text, attributes, children. Nothing in it acts.
-local function md(parent: any, nodes: any)
-	for i, n in nodes do
-		local p = table.clone(n.a or {})
-		p.class, p.text = n.c, n.x
-		md(kit.el(parent, `{i}`, n.t, p), n.k or {})
+local function md(at, ns)
+	for i, n in ns do
+		md(kit.el(at, i, n.t, n.a), n.k)
 	end
 end
 
@@ -369,11 +365,8 @@ function Inspector.draw(parent: any, s: any): any
 		end
 		local desc = kit.el(pane, "desc", "section", { class = "rhq-section" })
 		heading(desc, "h", "Description")
-		if type(v.bodyMd) == "table" and #v.bodyMd > 0 then
-			md(kit.el(desc, "body", "div", { class = "rhq-md" }), v.bodyMd)
-		else
-			kit.el(desc, "body", "div", { class = "rhs-more", text = "No description" })
-		end
+		local body = v.bodyMd or {}
+		md(kit.el(desc, "body", "div", if #body > 0 then { class = "rhq-md" } else { class = "rhs-more", text = "No description" }), body)
 		for _, sc in (if type(v.checklists) == "table" and type(v.checklists.sections) == "table" then v.checklists.sections else {}) do
 			local sec = kit.el(pane, sc.key, "section", { class = "rhq-section", ["aria-label"] = sc.title })
 			heading(sec, "h", text(sc.title), text(sc.count))

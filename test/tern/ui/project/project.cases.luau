@@ -30,7 +30,7 @@ local VIEW = BR .. "/veil/view"
 
 local function detail(id: string, title: string): string
 	return encode({ id = id, title = title, status = "ready", priority = 2, labels = {}, created = "2026-11-01T10:00:00Z", updated = "2026-12-01T10:00:00Z",
-		blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {id}.`, bodyMd = { { t = "div", c = "rhq-text rhq-md-p", x = `The body of {id}.` } }, comments = {} })
+		blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {id}.`, bodyMd = { { t = "div", a = { class = "rhq-text rhq-md-p", text = `The body of {id}.` }, k = {} } }, comments = {} })
 end
 
 -- The host with kite and kite-2 listed and the watcher's first answer (proj, or the one named). Reads of
