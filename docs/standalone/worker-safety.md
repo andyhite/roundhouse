@@ -23,6 +23,12 @@ Both are below, under [Changes made](#changes-made). Two limits remain, and neit
 guarantee, with the process identities and execution counts behind it. Its exit status is 1 if any guarantee fails. A full
 run takes about five minutes. The redacted report from the run for this issue is attached to `roundhouse#j9wk`.
 
+The cleanup's evidence rules (`test/integration/worker-safety/cleanup.js`) also run in-process, in
+`test/integration/worker-safety/cleanup.test.js`, part of the check. That test answers every `ps`, responsibility and
+`lsof` call and every signal from a fake process table, so each lookup failure is injected deterministically and no real
+process is signalled. The probe's `crash` and `unproven` scenarios were rerun on the fail-closed owner for `roundhouse#663f`
+(omp 19.8.2, Bun 1.4.5, macOS 27.0.1 on arm64): every guarantee passed.
+
 - **Versions:** omp 19.8.2 (the build Tern ships), Bun 1.4.5, macOS 27.0.1 on arm64.
 - **Isolation:** as in [S02](transport.md#how-it-was-measured). The probe uses a temporary HOME, omp agent dir and git
   repo with a roundhouse identity, plus a fake `kata`. It drops every `PI_`, `OMP_`, `ROUNDHOUSE_`, `KATA_`, `TERN_` and `XDG_`
@@ -57,6 +63,8 @@ run takes about five minutes. The redacted report from the run for this issue is
 | 3 | omp killed mid-command: the command, a `nohup` child and an escaped child are killed | pass | the escaped child had its own session and group, parent launchd |
 | 3 | A registered service and an unrelated process survive | pass | the same pid and start time afterwards |
 | 3 | Replacement only after proof; unattributable process: refused, reported, not harmed | pass | `replaceable` when proven; `blocked` with the suspect listed, still alive, attempt still claimed |
+| 3 | A failed or partial lookup blocks: `ps` failing or missing the owner, a responsibility answer missing or failed for a live process, a services registry gone, unreadable or malformed, a working directory unreadable for a live suspect, an owned process only the final scan finds | pass | `cleanup.test.js`: `blocked`, each reason named, nothing signalled; a blocked attempt refuses `recover` |
+| 3 | Proven cleanup still passes: owned processes killed, a service and its descendants kept, an unrelated process untouched, raced exits and a reused pid neither signalled nor blocking | pass | `cleanup.test.js`; the probe's `crash` scenario |
 | 4 | Reopen needs `ack: "uncertain"`; it runs no turn | pass | refused without it; zero requests in 6 s; status `reopened`, outcome `uncertain` |
 | 4 | No replayed side effect, prompt or usage | pass | counter still `run` only; cost unchanged; the transcript came back |
 | 4 | Recovery is explicit and single | pass | `continue` refused without who decided; then exactly one request |
@@ -104,18 +112,32 @@ run takes about five minutes. The redacted report from the run for this issue is
   per-user daemon disclaims itself, so it is not the attempt's and it survived. The owner's own short-lived queries
   (`ps`, `lsof`) are excluded.
 - **Services.** A process the session started on purpose, and meant to outlive the attempt, is registered with its pid in
-  the attempt's services registry. Cleanup keeps it and everything below it.
+  the attempt's services registry, one `{"pid":…}` line each. Cleanup keeps it and everything below it. The owner creates
+  the registry, empty, when it starts. A registry that is later gone, unreadable or holds a line that isn't
+  `{"pid":<pid>}` can't be told from an empty one, so cleanup signals nothing and blocks.
 - **Kill, then prove.** When omp exits uncertain, the owner SIGKILLs every owned process that is not a service. It repeats
-  this for up to 5 s, until a scan finds none. It then looks for suspects: launchd children of this user, started after
-  the launch, whose working directory is in the checkout and which the owner can't attribute. Replacement is allowed
-  (`replaceable`) only when no owned process survived and no suspect exists. Otherwise the attempt is `blocked`, with the
-  survivors and suspects listed. Suspects are never killed.
+  this for up to 5 s, until a complete scan finds none. Before each signal it checks the pid again: the same start time,
+  not a zombie, and still responsible to the owner. A pid that has exited or been reused is skipped as a raced exit. A
+  pid whose check fails is never signalled. The proof is one more complete scan after the kills. An owned process it
+  finds, however late it appeared, is a survivor. The owner then looks for suspects: launchd children of this user,
+  started after the launch, which the owner can't attribute, whose working directory is the checkout or below it, or
+  can't be read while they still run. Suspects are never killed.
+- **A missing proof is not evidence of absence.** Every lookup returns what it saw or an error. These are errors: `ps`
+  failing, printing a line it can't parse, or leaving out the owner; the responsibility lookup failing or leaving a live
+  process without an answer; the services registry as above. A process that has exited is valid absence: a pid `ps` no
+  longer lists, a zombie, or a pid `lsof` skips because it has gone. Replacement is allowed (`replaceable`) only when the
+  final scan is complete, no lookup failed, no owned process survived and no suspect exists. Otherwise the attempt is
+  `blocked`. The record's `cleanup.why` names each reason with the pids and commands involved, and says that nothing
+  unproven was signalled and what a person must check. A cleanup that throws is blocked the same way.
+- **Sampling.** A lineage sample whose scan failed is not written, so `<attempt>.lineage.json` keeps the last complete
+  sample.
 
 ### Recovery
 
 - **Reopening needs an explicit request.** A client sends `recover` with `ack: "uncertain"`, and only a `replaceable`
-  attempt accepts it. The owner relaunches `--resume <session>` with no prompt, and the status becomes `reopened`. The
-  outcome stays `uncertain`: a reopened transcript is not a resumed turn.
+  attempt accepts it. A `blocked` attempt refuses it with the block's reasons; no request reopens one, and a new owner
+  for it is refused while its lock stands. The owner relaunches `--resume <session>` with no prompt, and the status
+  becomes `reopened`. The outcome stays `uncertain`: a reopened transcript is not a resumed turn.
 - **Continuing needs a named decision.** `continue` must name who decided and carry the text for the agent. It sends one
   prompt. It is never automatic, never a replay of the launch prompt, and refused while a turn runs.
 - **Owner lost.** If the owner dies, omp loses its stdin and exits. Its running command can survive. Nobody can attribute
@@ -167,6 +189,19 @@ run takes about five minutes. The redacted report from the run for this issue is
 - **The rpc-ui shutdown latch.** omp acts on the extension's shutdown only at the next stdin frame. The heartbeat bounds
   the exit at the idle rule plus one heartbeat. If omp acted on shutdown at once, the heartbeat could go. While the latch
   is pending, the inbox takes nothing; a host with no heartbeat would hold such a session open.
+- **Fail-closed cleanup (measured for `roundhouse#663f`).**
+  - `responsibility_get_pid_responsible_for_pid` answers -1 for a zombie. A process the cleanup has just killed is often
+    a zombie by the time of the lookup, so a -1 is checked again with `ps`. Without that check the probe's `crash`
+    scenario blocked on its own killed processes, and an unrelated stopped `lsof` with a zombie child blocked every attempt.
+  - `ps -p` exits 1 with no output for a pid that has gone, and `lsof` exits 1 when a listed pid has gone but still prints
+    the others' rows. Any other failure of either counts as unknown.
+  - A live launchd child of this user, started after the launch, whose working directory `lsof` can't read blocks the
+    attempt, even when it has nothing to do with the checkout. On a busy machine this can block an attempt that was
+    clean. A person then checks the listed pids.
+  - The pid check before each signal narrows pid reuse to the moment between the check and the signal, plus the
+    one-second resolution of `lstart`. It does not close that window.
+  - In the probe's temporary HOME, the attempt started omp's `__omp_worker_daemon`. It was responsible to the owner and
+    was killed with the attempt.
 
 ## Not covered
 

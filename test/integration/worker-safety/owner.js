@@ -18,15 +18,17 @@
 //   follow_up is refused, and so is a reply to anything but a pending permission, which is the human's.
 // - omp exiting in a turn leaves the outcome uncertain: the owner kills the attempt's processes (responsible pid = owner,
 //   minus registered services and their descendants), then lists suspects it can't attribute (parent launchd, cwd in the
-//   checkout, started after the launch, not the owner's). Replacement is allowed only when both lists are empty, and only on
-//   an explicit `recover` with ack "uncertain"; the reopened session gets no prompt until an explicit `continue`.
+//   checkout, started after the launch, not the owner's). Replacement is allowed only when a complete final scan finds
+//   neither and no lookup failed (cleanup.js: a missing proof is not evidence of absence), and only on an explicit
+//   `recover` with ack "uncertain"; the reopened session gets no prompt until an explicit `continue`.
 import { appendFileSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, closeSync } from "node:fs";
 import { join } from "node:path";
+import { makeCleanup, refuseRecover } from "./cleanup.js";
 
 const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const file = (ext) => join(spec.dir, `${spec.attempt}.${ext}`);
-const sh = (argv) => { const r = Bun.spawnSync(argv, { stdout: "pipe", stderr: "ignore" }); return r.stdout.toString(); };
-const startOf = (pid) => sh(["ps", "-o", "lstart=", "-p", String(pid)]).trim() || null;
+const run = (argv) => { try { const r = Bun.spawnSync(argv, { stdout: "pipe", stderr: "ignore" }); return { code: r.exitCode, stdout: r.stdout.toString() }; } catch { return { code: null, stdout: "" }; } };
+const startOf = (pid) => run(["ps", "-o", "lstart=", "-p", String(pid)]).stdout.trim() || null;
 const now = () => new Date().toISOString();
 const writeJson = (f, o) => { writeFileSync(`${f}.tmp`, JSON.stringify(o, null, 1)); renameSync(`${f}.tmp`, f); };
 const me = { pid: process.pid, start: startOf(process.pid) };
@@ -35,9 +37,15 @@ const me = { pid: process.pid, start: startOf(process.pid) };
 try { closeSync(openSync(file("owner.lock"), "wx")); writeFileSync(file("owner.lock"), `${me.pid} ${me.start}`); } catch {
 	const [pid, ...start] = readFileSync(file("owner.lock"), "utf8").split(" ");
 	const alive = startOf(Number(pid)) === start.join(" ");
-	process.stderr.write(`attempt ${spec.attempt} ${alive ? `is owned by live owner ${pid}` : `lost its owner ${pid}: recovery is uncertain and needs a person`}; not starting\n`);
+	let last = null; try { last = JSON.parse(readFileSync(file("owner.json"), "utf8")); } catch {}
+	const why = alive ? `is owned by live owner ${pid}`
+		: last?.status === "blocked" ? `is blocked (${last.cleanup?.why?.join("; ")}): it needs a person`
+		: `lost its owner ${pid}: recovery is uncertain and needs a person`;
+	process.stderr.write(`attempt ${spec.attempt} ${why}; not starting\n`);
 	process.exit(3);
 }
+// The registry exists from here on, so cleanup can tell a lost registry from an empty one.
+appendFileSync(spec.services, "");
 
 let seq = 0;
 const journal = (o) => { const f = { seq: ++seq, at: now(), ...o }; appendFileSync(file("journal.jsonl"), `${JSON.stringify(f)}\n`); for (const c of clients) out(c, `${JSON.stringify(f)}\n`); return f; };
@@ -96,64 +104,23 @@ async function exited(l, code) {
 	turn = null; tools.clear(); pendingUi.clear();
 	if (!uncertain) { record.status = "finished"; save(); return finish(); }
 	record.status = "interrupted"; record.outcome = "uncertain"; save();
-	record.cleanup = await cleanup(Date.parse(record.launches[0].at));
+	try { record.cleanup = await attribution.cleanup(Date.parse(record.launches[0].at)); } catch (e) {
+		record.cleanup = { at: now(), killed: [], survivors: [], suspects: [], services: [], errors: [`cleanup failed: ${e}`], why: [`cleanup failed (${e}): what the attempt left running is unknown; check by hand`], proven: false };
+	}
 	record.status = record.cleanup.proven ? "replaceable" : "blocked"; save();
 	journal({ owner: "cleanup", ...record.cleanup });
 	lingerTimer = setTimeout(finish, spec.lingerMs);
 }
 
-// ── the attempt's processes ────────────────────────────────────────────────────────────────
-// Every process of this user: pid, ppid, pgid, start, command.
-function table() {
-	const out = [];
-	for (const line of sh(["ps", "-U", String(process.getuid()), "-o", "pid=,ppid=,pgid=,lstart=,command="]).split("\n")) {
-		const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/);
-		if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4], command: m[5].slice(0, 160) });
-	}
-	return out;
-}
-const responsible = (pids) => {
-	const r = new Map();
-	for (let i = 0; i < pids.length; i += 400) for (const l of sh([spec.helper, "responsible", ...pids.slice(i, i + 400).map(String)]).split("\n")) { const [p, q] = l.split(" ").map(Number); if (p) r.set(p, q); }
-	return r;
-};
-const services = () => { try { return readFileSync(spec.services, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).pid); } catch { return []; } };
-// The attempt's processes now: responsible to this owner, not one of the owner's own queries (its children other than omp),
-// and not a registered service or a service's descendant.
-function owned(rows = table()) {
-	const resp = responsible(rows.map((r) => r.pid)), byPid = new Map(rows.map((r) => [r.pid, r]));
-	const svc = new Set(services()), ompPid = omp?.exitCode === null ? omp.pid : null;
-	const underService = (r) => { for (let p = r, i = 0; p && i < 64; p = byPid.get(p.ppid), i++) if (svc.has(p.pid)) return true; return false; };
-	const mine = rows.filter((r) => r.pid !== me.pid && resp.get(r.pid) === me.pid && !(r.ppid === me.pid && r.pid !== ompPid));
-	return { mine: mine.filter((r) => !underService(r)), kept: mine.filter(underService), rows, resp };
-}
-const sample = () => { const o = owned(); writeJson(file("lineage.json"), { at: now(), owner: me, processes: o.mine, services: o.kept }); };
+// ── the attempt's processes (cleanup.js) ───────────────────────────────────────────────────
+const attribution = makeCleanup({
+	me, uid: process.getuid(), cwd: spec.cwd, helper: spec.helper, registry: spec.services, run,
+	kill: (pid) => process.kill(pid, "SIGKILL"), readFile: (f) => readFileSync(f, "utf8"),
+	ompPid: () => (omp?.exitCode === null ? omp.pid : null), sleep: (ms) => Bun.sleep(ms), now: Date.now,
+});
+// A failed scan keeps the last complete sample: an empty list written in its place would claim the attempt had no processes.
+const sample = () => { const o = attribution.owned(); if (!o.error) writeJson(file("lineage.json"), { at: now(), owner: me, processes: o.mine, services: o.kept }); };
 const sampler = setInterval(sample, spec.sampleMs);
-
-const cwdOf = (pids) => {
-	const out = new Map();
-	if (!pids.length) return out;
-	let pid = 0;
-	for (const l of sh(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")]).split("\n")) { if (l[0] === "p") pid = Number(l.slice(1)); else if (l[0] === "n") out.set(pid, l.slice(1)); }
-	return out;
-};
-async function cleanup(launchedAt) {
-	const killed = [];
-	const deadline = Date.now() + 5000;
-	let left = [];
-	for (;;) {
-		left = owned().mine;
-		if (!left.length || Date.now() > deadline) break;
-		for (const r of left) { try { process.kill(r.pid, "SIGKILL"); killed.push({ pid: r.pid, start: r.start, pgid: r.pgid, command: r.command }); } catch {} }
-		await Bun.sleep(100);
-	}
-	// What this owner can't attribute: launchd's children, in the checkout, started after the launch, not its own.
-	const { rows, resp, kept } = owned();
-	const orphans = rows.filter((r) => r.ppid === 1 && Date.parse(r.start) >= Math.floor(launchedAt / 1000) * 1000 && resp.get(r.pid) !== me.pid);
-	const cwd = cwdOf(orphans.map((r) => r.pid));
-	const suspects = orphans.filter((r) => (cwd.get(r.pid) ?? "").startsWith(spec.cwd));
-	return { at: now(), killed: [...new Map(killed.map((k) => [k.pid, k])).values()], survivors: left, suspects, services: kept, proven: !left.length && !suspects.length };
-}
 
 function finish() {
 	clearInterval(sampler); clearTimeout(lingerTimer);
@@ -196,7 +163,7 @@ function command(s, m) {
 		return reply(s, { op: "send", ok: true });
 	}
 	if (m.op === "recover") {
-		const why = record.status !== "replaceable" ? `the attempt is ${record.status}, not replaceable` : m.ack !== "uncertain" ? "recovery reopens an uncertain outcome: ack \"uncertain\"" : null;
+		const why = refuseRecover(record, m.ack);
 		if (why) { journal({ owner: "refused", op: "recover", why }); return reply(s, { op: "recover", ok: false, why }); }
 		clearTimeout(lingerTimer);
 		journal({ owner: "recover", by: m.by ?? null });
