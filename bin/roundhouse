@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 // roundhouse: the public entry. Usage: roundhouse --help
-// It only finds this checkout through the ~/.local/bin symlink and runs its dispatch (src/cli/main.ts), which says what
-// each command does.
+// It only finds this checkout through the ~/.local/bin symlink and runs its dispatch (apps/cli/main.ts, the CLI
+// workspace), which says what each command does.
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-await import(join(dirname(dirname(realpathSync(import.meta.path))), "src/cli/main.ts"));
+await import(join(dirname(dirname(realpathSync(import.meta.path))), "apps/cli/main.ts"));

@@ -17,7 +17,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import type { Stats } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { checkoutOf, projectState } from "../runtime/project-state.ts";
-import { PROMPTS, TOOL, toolVersion } from "../runtime/tool-root.ts";
+import { BIN, PROMPTS, TOOL, toolVersion } from "../runtime/tool-root.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { CommandOptions } from "../runtime/command.ts";
 import { CONFIG, TIERS, isObject, heldWithoutDetection, readConfig, judgeTypeOf, routeRoles, userConfigFile } from "../config/load.ts";
@@ -391,7 +391,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		let real: string | null = null;
 		try { real = onPath ? realpathSync(onPath) : null; } catch {}
 		// one copy whatever the spelling: on Windows the launcher PATH finds is bin\roundhouse.cmd, in any case or separator
-		const same = ["roundhouse", ...(platform === "win32" ? ["roundhouse.cmd"] : [])].some((n) => samePath(real, join(tool, "bin", n), platform));
+		const same = ["roundhouse", ...(platform === "win32" ? ["roundhouse.cmd"] : [])].some((n) => samePath(real, join(tool, BIN, n), platform));
 		if (!onPath) add("tool", "unknown", "roundhouse isn't on PATH in this shell; the loop's sessions get its bin/ anyway.", null, { onPath: null });
 		else add("tool", "ok", `roundhouse on PATH: ${onPath}${same ? "" : ` → ${real ?? "nowhere"} (a different copy from this one)`}`, null, { onPath, real });
 		add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");

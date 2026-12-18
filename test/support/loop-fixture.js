@@ -16,6 +16,7 @@ export { backstop, patient, slack };
 import { gitIn, noFsmonitor } from "./git.js";
 import { identify, ignoreFile } from "./identity.js";
 import { runCommand, zombieWatch } from "../../src/runtime/command.ts";
+import { TOOL_DIRS } from "../../src/runtime/tool-root.ts";
 
 const bun = process.execPath;
 const windows = process.platform === "win32";
@@ -347,7 +348,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		linkExe(`${path}.exe`);
 	};
 	const tool = ownTool ? join(dir, "tool") : join(import.meta.dir, "../..");
-	if (ownTool) { for (const d of ["bin", "src", "omp"]) cpSync(join(import.meta.dir, "../..", d), join(tool, d), { recursive: true }); cpSync(join(import.meta.dir, "../../plugin.toml"), join(tool, "plugin.toml")); }
+	if (ownTool) { for (const d of [...TOOL_DIRS, "package.json", "plugin.toml"]) cpSync(join(import.meta.dir, "../..", d), join(tool, d), { recursive: true }); }
 	put(join(bin, "kata"), fakeKata);
 	put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);

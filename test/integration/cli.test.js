@@ -554,7 +554,7 @@ test("an installed copy run through a symlink elsewhere resolves itself: version
 	mkdirSync(join(fx.dir, "local-bin"));
 	symlinkSync(join(fx.tool, "bin/roundhouse"), link);
 	const rh = (...args) => runCommand([bun, link, ...args], { cwd: fx.repo, env: fx.env });
-	const version = readFileSync(join(fx.tool, "plugin.toml"), "utf8").match(/^version = "(.+)"$/m)[1];
+	const version = JSON.parse(readFileSync(join(fx.tool, "package.json"), "utf8")).version;
 	expect(await rh("--version")).toMatchObject({ code: 0, out: version });
 	expect((await rh("--help")).out).toEndWith(`roundhouse ${version}`);
 	writeFileSync(join(fx.repo, ".kata.toml"), `[project]\nname = "repo"\n`); // bound already: this fake kata has no init

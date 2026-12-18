@@ -9,13 +9,23 @@ export const TOOL = resolve(import.meta.dir, "../..");
 export const PROMPTS = "omp/prompts";
 // The only extension the loop loads. The optional global Kata hook is independent.
 export const MANAGED_EXTENSION = "omp/extensions/roundhouse.ts";
-// What the loop runs, so what its digest (toolHash in src/runtime/tool-root.ts) covers, recursively. The Tern plugin's files (plugin.toml and
-// tern/) are left out: Tern reloads the plugin itself.
-export const TOOL_DIRS = ["bin", "src", "omp"];
+// The launchers (roundhouse, roundhouse.cmd): the folder the loop puts first on its sessions' PATH and doctor looks for.
+export const BIN = "bin";
+// What the loop runs, so what its digest (toolHash below) covers, recursively: the launchers, the core, omp's files and the
+// Bun workspaces (apps/*, the CLI dispatch among them). The Tern plugin's files (plugin.toml and tern/) are left out:
+// Tern reloads the plugin itself.
+export const TOOL_DIRS = [BIN, "src", "omp", "apps"];
+// The one release version: the root package.json's, independent of plugin.toml's (the Tern package's own).
+export const VERSION_FILE = "package.json";
 
-// roundhouse's version, plugin.toml's (the package Tern installs; tool is its root), null when unreadable: doctor and
+// roundhouse's version (VERSION_FILE's `version`; tool is the checkout's root), null when unreadable: doctor and
 // `roundhouse --version` print it.
-export const toolVersion = (tool: string): string | null => { try { const t = Bun.TOML.parse(readFileSync(join(tool, "plugin.toml"), "utf8")); return "version" in t && typeof t.version === "string" ? t.version : null; } catch { return null; } };
+export const toolVersion = (tool: string): string | null => {
+	try {
+		const p: unknown = JSON.parse(readFileSync(join(tool, VERSION_FILE), "utf8"));
+		return p && typeof p === "object" && "version" in p && typeof p.version === "string" ? p.version : null;
+	} catch { return null; }
+};
 
 // One digest of the tool's own files (names and contents): a loop records the one it started with (owner.json
 // hash), and `roundhouse tower` tells an installed update from it. Only what the loop runs counts (TOOL_DIRS, every

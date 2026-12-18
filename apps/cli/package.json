@@ -1,0 +1,5 @@
+{
+	"name": "@roundhouse/cli",
+	"private": true,
+	"type": "module"
+}

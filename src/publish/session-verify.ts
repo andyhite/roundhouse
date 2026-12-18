@@ -7,13 +7,13 @@ import { closeSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onExit } from "../runtime/command.ts";
-import { TOOL } from "../runtime/tool-root.ts";
+import { BIN, TOOL } from "../runtime/tool-root.ts";
 
 const TAIL = 8000;
 const POLL = 250;
 
 export async function verifySession(cwd: string, fresh: boolean, signal?: AbortSignal, progress?: (line: string) => void,
-	{ bin = join(TOOL, "bin/roundhouse"), grace = 10_000 }: { bin?: string; grace?: number } = {}) {
+	{ bin = join(TOOL, BIN, "roundhouse"), grace = 10_000 }: { bin?: string; grace?: number } = {}) {
 	if (signal?.aborted) throw new Error("cancelled before roundhouse verify started; nothing ran");
 	const dir = mkdtempSync(join(tmpdir(), "roundhouse-verify-out-"));
 	const fd = openSync(join(dir, "out"), "w+");

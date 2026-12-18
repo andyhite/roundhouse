@@ -1,5 +1,6 @@
 {
-	// The typecheck test/check.js runs (`tsc --noEmit -p .`, TypeScript pinned in package.json): every shipped module.
+	// The typecheck test/check.js runs (`tsc --noEmit -p .`, TypeScript pinned in package.json): every shipped module, the
+	// Bun workspaces (package.json's `workspaces`, apps/*) among them.
 	// Bun runs the .ts files directly; nothing is emitted.
 	"compilerOptions": {
 		"strict": true,
@@ -15,5 +16,5 @@
 		"lib": ["esnext"],
 		"types": ["bun"]
 	},
-	"include": ["src/**/*", "omp/**/*"]
+	"include": ["src/**/*", "omp/**/*", "apps/**/*"]
 }

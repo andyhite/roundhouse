@@ -803,7 +803,7 @@ concurrent("doctor reports the tool's commit only for its own checkout, never th
 	const dots = w.repo(join(w.base, "dotfiles"));
 	const copy = join(dots.dir, "plugins/roundhouse");
 	mkdirSync(copy, { recursive: true });
-	writeFileSync(join(copy, "plugin.toml"), `version = "9.9.9"\n`);
+	writeFileSync(join(copy, "package.json"), JSON.stringify({ version: "9.9.9" }));
 	const { report } = await doctor(w, undefined, { tool: copy });
 	expect(report.findings.find((f) => f.area === "tool" && f.data?.path === copy)).toMatchObject({ text: `roundhouse 9.9.9 at ${copy}`, data: { version: "9.9.9", sha: null } });
 });

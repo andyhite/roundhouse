@@ -1,6 +1,6 @@
 # Tern's manifest schema 1 takes only the keys below: an unknown one (author, license, repository or a minimum Tern
-# version among them) fails the whole manifest, so none of those is here. version is the plugin's one version, the
-# one `roundhouse doctor` reports. The plugin's Luau lives under tern/: the host half (tern/host/main.luau and the modules
+# version among them) fails the whole manifest, so none of those is here. version is the Tern package's; roundhouse's own release version, the
+# one `roundhouse doctor` and `--version` report, is package.json's. The plugin's Luau lives under tern/: the host half (tern/host/main.luau and the modules
 # it requires), the window half (tern/window/main.luau and its modules) and one folder per UI surface under tern/ui/.
 schema = 1
 id = "roundhouse"
