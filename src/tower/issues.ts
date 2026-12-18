@@ -55,8 +55,8 @@ export type LoopOf = (id: string) => LiveInfo & { since?: number };
 // activity (activityOf, read from kata alone: { key, label, waiting } while in progress, else null), cause (causeOf's
 // { hold, returned } while either is set, else null), attention ({ state, message } while work.attention isn't ok, else
 // null: durable, whatever the status), owner, priority, labels, parent (its id or null), path (its ancestors' ids in the
-// tree, outermost first), children ({ open, closed } counts of its issues and criteria: closed counts every resolved child, shipped or not; a
-// Task or malformed record under it is no child here, src/issues/kind.ts),
+// tree, outermost first), children ({ open, closed } counts of its deliverable children: closed counts every resolved one,
+// shipped or not; a Criterion, Task or malformed record under it is no child here, src/issues/kind.ts; a Task is no row either),
 // blockedBy (the open blockers' ids), prereqs (every blocked_by link, open or closed: { id, ref (its qualified id), closed }: the
 // Graph's, graph.ts), updated (updated_at), created (created_at), closed ({ at, reason, label,
 // delivered }: closureOf's, for a closed issue, else null), queue (an open issue's place in the picks, 1 the next, else
@@ -64,17 +64,19 @@ export type LoopOf = (id: string) => LiveInfo & { since?: number };
 // --queue's notReady, why }) on an open issue the loop holds back.
 // Never a body or a comment.
 export function issueTree(open: KataIssue[], closed: KataIssue[], queue: QueueAnswer, now: number, doneDays: number = BOARD.doneDays, context: KataIssue[] = []): IssueRow[] {
-	const { all: listed, ctx } = treeIssues(open, closed, now, doneDays, context);
+	// a Task is a step of its parent's plan, never a row (the parent's plans --json shows it)
+	const notTask = (i: KataIssue) => classify(i).kind !== "task";
+	const { all: listed, ctx } = treeIssues(open.filter(notTask), closed.filter(notTask), now, doneDays, context);
 	const aside = new Set(ctx), all = [...listed, ...ctx];
 	const key = issueKey, has = new Set(all.map(key));
 	const pos = new Map(queue.ready.map((p, n): [string, { at: number; role: string | null }] => [p.id, { at: n + 1, role: p.role ?? null }]));
 	const held = new Map((queue.notReady ?? []).map((p, n): [string, { at: number; why: string }] => [p.id, { at: n + 1, why: p.why }]));
 	const order = (a: KataIssue, b: KataIssue) => Number(a.status === "closed") - Number(b.status === "closed") || (numberOf(a.priority) ?? 1e9) - (numberOf(b.priority) ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
-	// kata's child_counts count children of every kind: the Tasks and malformed records listed under an issue come off them,
-	// so its first Task changes no count. shortcut: one closed before the closed list's newest 200 stays in closed; read
-	// each parent's children if that skews a count.
-	const steps = Map.groupBy([...open, ...closed].filter((i) => i.parent && ["task", "malformed"].includes(classify(i).kind)), (i) => key(i.parent ?? {}));
+	// kata's child_counts count children of every kind: the Criteria, Tasks and malformed records listed under an issue come
+	// off them, so the counts are deliverables alone and its first Task or Criterion changes none. shortcut: one closed
+	// before the closed list's newest 200 stays in closed; read each parent's children if that skews a count.
+	const steps = Map.groupBy([...open, ...closed].filter((i) => i.parent && ["task", "criterion", "malformed"].includes(classify(i).kind)), (i) => key(i.parent ?? {}));
 	const rows: IssueRow[] = [], reached = new Set<string>();
 	const add = (i: KataIssue, depth: number, path: string[]) => {
 		if (reached.has(key(i))) return;

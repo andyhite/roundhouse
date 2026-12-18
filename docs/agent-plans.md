@@ -252,6 +252,21 @@ P10 carries plans across rounds and settles them before every successful transit
 | Publication | A managed `roundhouse merge` refuses while a Task of either role is open, whether or not the Issue has verification records. It checks each time it reads the manifest, so a Task reopened during the check stops the publish. |
 | Remote merge | When a pull request merges while a Task or another child is open, the loop records the merge, closes the Criteria the pass vouches for and holds the Issue for a person, naming the open children. It never closes them, and never merges or pushes again. A closure that fails part way is finished on the next round. |
 
+#### Plan and verification projection (shipped)
+
+P11 gives every client one read of an Issue's plans and proof. `plansView` in `src/issues/projection.ts` is the projection and `roundhouse issue <id> plans --json` prints it ([CLI](cli.md)). It reads kata and the loop's records only, so a CLI with no running loop or session shows everything persisted. `tasks --json`, `criteria --json` and `findings --json` stay as they were; the projection composes the same reads.
+
+| Data | What it shows |
+| --- | --- |
+| Presence | Kata's owner and `work.run` (who holds the Issue) beside the loop's running sessions. A claim without a live session is not activity. Unread records are `null`, never an empty list. |
+| Plans | Per role: the record, whether its writer still leads (the owner is the role and the writer is `work.run`), its Tasks by round (lineage; the current one flagged, earlier review rounds kept) with per-state counts, and its delegates (Tasks a worker started). |
+| Criteria and findings | The Criteria read and every owner's findings by round, each marked stale once its owner's digest moved. |
+| Verification | `work.verification` as `none`, `current` (a rebuild from live kata is the same bytes), `stale` (with why) or `unreadable`, and the archived earlier passes. |
+| History | Past and running attempts, newest first, from the loop's log. |
+| Direct lookup | `plans --json` on a Task, Criterion or malformed child answers its parent's projection with `focus` on that child; `issue <child> --json` carries its `kind` and that `context`. |
+
+Lists stay about deliverables: the tower lists no Task as a row (the block's Tree, List, Board and Graph), and a parent's or an Epic's child counts leave out Criteria, Tasks and malformed records. `test/support/plan-fixtures.js` runs the [example](#example) through the real writers for the later clients to reuse.
+
 ### OMP integration
 
 Use the consolidated `omp/extensions/roundhouse.ts` and focused internals, or their relocated equivalents. Register a Roundhouse backend through OMP's native `registerTodoBackend` API for managed sessions only. Preserve the familiar todo tool, HUD and reminders. Bind the Issue and role from the validated run, never a guessed claim or optional global plugin. Do not install `kata-plugin`, change global settings, create projects or enable a second writer. The optional standalone contract hook remains independent and skips managed sessions.

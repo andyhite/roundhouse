@@ -22,7 +22,7 @@
 import { createHash } from "node:crypto";
 import { classify, isObj, labelsOf, metaOf, KIND_KEY, ROLE_KEY, TASK_LABEL, VERSION_KEY } from "./kind.ts";
 import { normalizeShow } from "./status.ts";
-import type { KataIssue } from "./status.ts";
+import type { KataIssue, KataShow } from "./status.ts";
 import { messageOf, statusOf } from "./failure.ts";
 
 export type Kata = (...args: string[]) => Promise<unknown>;
@@ -108,18 +108,23 @@ export interface Plans {
 	problems: { id: string; problem: string }[]; // children carrying Task markers that don't hold together (kind.ts: malformed)
 }
 // Every Task child of the Issue (role, then lineage, then order, then id), each role's plan record, and the children
-// whose Task markers are malformed. role filters the tasks.
-export async function readPlans(kata: Kata, id: string, role?: Role): Promise<Plans> {
-	const r = await readIssue(kata, id);
-	const byUid = new Map(r.children.flatMap((c) => (c.uid && c.short_id ? [[c.uid, c.short_id] as [string, string]] : [])));
-	const plans = Object.fromEntries(ROLES.map((ro) => { try { return [ro, recordOf(r.meta, ro).record]; } catch (e) { return [ro, { error: messageOf(e) }]; } })) as Plans["plans"];
-	const tasks = r.children.filter((c) => taskOf(r, c)).map((c) => taskView(c, byUid)).filter((t) => !role || t.role === role)
+// whose Task markers are malformed. role filters the tasks. plansOf is the pure read of a show; readPlans reads it.
+export function plansOf(shown: KataShow, role?: Role): Plans {
+	const id = shown.issue.short_id ?? "", meta = metaOf(shown.issue);
+	const byUid = new Map(shown.children.flatMap((c) => (c.uid && c.short_id ? [[c.uid, c.short_id] as [string, string]] : [])));
+	const plans = Object.fromEntries(ROLES.map((ro) => { try { return [ro, recordOf(meta, ro).record]; } catch (e) { return [ro, { error: messageOf(e) }]; } })) as Plans["plans"];
+	const tasks = shown.children.filter((c) => classify(c, { parent: id }).kind === "task").map((c) => taskView(c, byUid)).filter((t) => !role || t.role === role)
 		.sort((a, b) => a.role.localeCompare(b.role) || a.lineage - b.lineage || (a.order ?? Infinity) - (b.order ?? Infinity) || a.id.localeCompare(b.id));
-	const problems = r.children.flatMap((c) => {
-		const k = classify(c, { parent: r.id });
+	const problems = shown.children.flatMap((c) => {
+		const k = classify(c, { parent: id });
 		return k.kind === "malformed" && taskMarked(c) ? [{ id: c.short_id ?? "", problem: k.problem ?? "conflicting kind markers" }] : [];
 	});
-	return { issue: r.id, plans, tasks, problems };
+	return { issue: id, plans, tasks, problems };
+}
+export async function readPlans(kata: Kata, id: string, role?: Role): Promise<Plans> {
+	const shown = normalizeShow(await kata("show", id));
+	if (!shown.issue.uid) throw new Error(`kata gave no uid for ${id}`);
+	return plansOf({ ...shown, issue: { ...shown.issue, short_id: shown.issue.short_id ?? id } }, role);
 }
 const taskMarked = (c: KataIssue) => labelsOf(c).includes(TASK_LABEL) || [KIND_KEY, ROLE_KEY, VERSION_KEY].some((x) => metaOf(c)[x] !== undefined);
 

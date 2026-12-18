@@ -4,7 +4,8 @@
 //     blocks, for their titles, `kata docbank attachments ls` for its files and the loop's own records (log.jsonl and the
 //     running sessions' records under the project's state dir) for its attempts. Prints { id, title, status
 //     (work.status), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created,
-//     updated, closed ({ at, reason } once closed, else null), branch (work.branch or null), parent ({ id, title } or null),
+//     updated, closed ({ at, reason } once closed, else null), branch (work.branch or null), kind (src/issues/kind.ts's), parent ({ id, title } or null),
+//     context (a Task's, Criterion's or malformed child's place in its parent's plans: plansView's focus; else null),
 //     children (childOf's: [{ id, title, and the fields the Issues list draws a status from }]), criteria (the children
 //     labelled acceptance: [{ id, title,
 //     state, label }], criteriaOf), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
@@ -53,6 +54,9 @@
 //     pending upload; { error } when unreadable), owners ([{ id, uid, kind (issue, criterion), state, digest, rounds (each
 //     finding with stale: its owner's digest moved since), error? }]) }.
 //   issue <id> finding … the evaluator's write of one round's finding (recordFinding; findingUsage below), exit codes as task's.
+//   issue <id> plans --json   read-only: plansView (src/issues/projection.ts), the one projection of the issue's plans and
+//     verification from kata and the loop's records, no live session needed; on a Task, Criterion or malformed child, its
+//     parent's, with focus on that child. A failed read of the issue exits 1 with nothing on stdout.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
@@ -66,8 +70,9 @@ import { modelShown } from "../config/models.ts";
 import { loadRecords, outcomeOf } from "../loop/records.ts";
 import type { LogRecord, RunRecord } from "../loop/records.ts";
 import { activityOf, causeOf, closureOf, issueOf, issuesOf, normalizeShow, reworkLabel, ticketOf } from "./status.ts";
-import type { KataIssue } from "./status.ts";
+import type { KataIssue, KataShow } from "./status.ts";
 import { classify, isCriterion } from "./kind.ts";
+import type { Kind } from "./kind.ts";
 import { linkRefusal } from "./links.ts";
 import { SAVE_CHOICE, readPlan } from "../publish/plan.ts";
 import type { Plan } from "../publish/plan.ts";
@@ -82,8 +87,12 @@ import { CHECKLIST_KEY, checklistDigest, criteriaView, departedOf, namedIds } fr
 import { checkImport, importCriteria } from "./criteria-import.ts";
 import type { DepartedRead } from "./criteria.ts";
 import { findingsView, recordFinding } from "./findings.ts";
+import { plansView } from "./projection.ts";
+import type { Focus } from "./projection.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> criteria convert [--apply] | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
+// the kinds a direct lookup opens in their parent's context: never deliverables of their own
+const CHILD_KINDS: readonly Kind[] = ["task", "criterion", "malformed"];
+const usage = "usage: roundhouse issue <id> --json | issue <id> plans --json | issue <id> criteria --json | issue <id> criteria convert [--apply] | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
 const taskUsage = `usage: roundhouse issue <id> task <op> [<task>] --role generator|evaluator --attempt <run> --rev <n> --op <id> [--json], where <op> is
   append --title <text> [--body <text>] [--phase <name>] [--order <n>] [--criterion <criterion>]...
   start <task> [--worker <name>]
@@ -406,7 +415,10 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		} catch (e) { stderr(`roundhouse issue: ${statusOf(e) === 4 ? `kata doesn't know ${id} in this project` : line(e)}`); return 1; }
 		return 0;
 	}
-	if (id && !id.startsWith("-") && !id.includes("#") && verb === "criteria") {
+	// the criteria read's departed records: the ids the issue's handoffs named that are no longer its children
+	const departedFor = (shown: KataShow, logged: LogRecord[]) => Promise.all(namedIds(shown, logged).map(async (ref) => departedOf(ref,
+		await kata("show", ref).then((s): DepartedRead => ({ shown: normalizeShow(s) }), (e: unknown): DepartedRead => (statusOf(e) === 4 ? { missing: true } : { error: line(e) })))));
+	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "criteria" || verb === "plans")) {
 		if (rest.length !== 1 || rest[0] !== "--json") { stderr(usage); return 2; }
 		let raw: unknown;
 		try { raw = await kata("show", id); } catch (e) {
@@ -414,10 +426,15 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			return 1;
 		}
 		try {
-			const shown = normalizeShow(raw), records = await recordsOf(run, cwd, env, shown.issue.short_id ?? id);
-			const departed = await Promise.all(namedIds(shown, records?.logged ?? []).map(async (ref) => departedOf(ref,
-				await kata("show", ref).then((s): DepartedRead => ({ shown: normalizeShow(s) }), (e: unknown): DepartedRead => (statusOf(e) === 4 ? { missing: true } : { error: line(e) })))));
-			stdout(JSON.stringify(criteriaView(shown, departed)));
+			let shown = normalizeShow(raw), focus: string | null = null;
+			// a direct lookup of a Task, Criterion or malformed child answers its parent's plans, at that child
+			if (verb === "plans" && CHILD_KINDS.includes(classify(shown.issue).kind) && shown.issue.parent?.short_id) {
+				focus = shown.issue.short_id ?? id;
+				shown = normalizeShow(await kata("show", shown.issue.parent.short_id));
+			}
+			const records = await recordsOf(run, cwd, env, shown.issue.short_id ?? id), departed = await departedFor(shown, records?.logged ?? []);
+			stdout(JSON.stringify(verb === "criteria" ? criteriaView(shown, departed)
+				: plansView(shown, { history: records ? attemptsOf(records.logged, records.running).attempts : null, departed, focus })));
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 		return 0;
 	}
@@ -442,26 +459,33 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		const listed = isObject(r) && isObject(r.attachments) ? r.attachments : {};
 		return Object.entries(listed).map(([id, a]) => { const f = isObject(a) ? a : {}; return { id, name: f.name ?? id, size: f.size ?? null }; });
 	}, (e: unknown) => (messageOf(e).includes("docbank_not_configured") ? [] : Promise.reject(e)));
-	let titles: Map<string, string | null>, attachments: { id: string; name: unknown; size: unknown }[], records: IssueRecords | null, publication: unknown;
+	let shows: Map<string, unknown>, attachments: { id: string; name: unknown; size: unknown }[], records: IssueRecords | null, publication: unknown;
 	try {
-		[titles, attachments, records, publication] = await Promise.all([
+		[shows, attachments, records, publication] = await Promise.all([
 			Promise.all([...new Set([i.parent?.short_id, ...blockedBy.map((b) => b.short_id), ...blocking.map((b) => b.short_id)].filter((ref): ref is string => Boolean(ref)))]
-				.map(async (ref): Promise<[string, string | null]> => [ref, await kata("show", ref).then((s) => (isObject(s) && isObject(s.issue) && typeof s.issue.title === "string" ? s.issue.title : null), () => null)])).then((e) => new Map(e)),
+				.map(async (ref): Promise<[string, unknown]> => [ref, await kata("show", ref).catch(() => null)])).then((e) => new Map(e)),
 			files(),
 			recordsOf(run, cwd, env, i.short_id ?? ids[0]),
 			planning(run, cwd, env).then(async (p) => (!p || "error" in p ? p
 				: publicationOf(p.defaults, issuesOf(await kata("list", "--status", "all", "--limit", "0")), p.kept, i.short_id ?? ids[0]))).catch((e: unknown) => ({ error: line(e) })),
 		]);
 	} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
-	const rel = (b: KataIssue) => ({ id: b.short_id, title: titles.get(b.short_id ?? "") ?? null, open: b.status !== "closed" });
-	const closed = i.status === "closed";
+	const titleOf = (ref: string | undefined) => { const s = shows.get(ref ?? ""); return isObject(s) && isObject(s.issue) && typeof s.issue.title === "string" ? s.issue.title : null; };
+	const rel = (b: KataIssue) => ({ id: b.short_id, title: titleOf(b.short_id), open: b.status !== "closed" });
+	const closed = i.status === "closed", kind = classify(i, { children: shown.children }).kind;
+	// a Task, Criterion or malformed child keeps its parent's context: where it sits in the parent's plans (null when the
+	// parent can't be read)
+	let context: Focus | null = null;
+	if (CHILD_KINDS.includes(kind) && i.parent?.short_id && shows.get(i.parent.short_id)) {
+		try { context = plansView(normalizeShow(shows.get(i.parent.short_id)), { focus: i.short_id ?? ids[0] }).focus; } catch { /* unreadable parent: no context */ }
+	}
 	stdout(JSON.stringify({
-		id: i.short_id, title: i.title ?? null, status: m["work.status"] ?? null,
+		id: i.short_id, kind, title: i.title ?? null, status: m["work.status"] ?? null,
 		attention: m["work.attention"] && m["work.attention"] !== "ok" ? { state: m["work.attention"], message: m["work.attention_msg"] ?? null } : null,
 		owner: i.owner ?? null, priority: i.priority ?? null, labels: shown.labels.map((l) => l.label),
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
 		branch: m["work.branch"] ?? null,
-		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id ?? "") ?? null } : null,
+		parent: i.parent ? { id: i.parent.short_id, title: titleOf(i.parent.short_id) } : null, context,
 		children: shown.children.map(childOf),
 		criteria: criteriaOf(shown.children, records?.logged ?? []),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,

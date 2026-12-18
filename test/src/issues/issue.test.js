@@ -42,9 +42,9 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 	const r = await issue(["kid", "--json"]);
 	expect([r.code, r.err]).toEqual([0, []]);
 	expect(JSON.parse(r.out.join(""))).toEqual({
-		id: "kid", title: "Split the lexer", status: "building", attention: { state: "needs-human", message: "which lexer?" }, owner: "generator", priority: 1, labels: ["enhancement"],
+		id: "kid", kind: "epic", title: "Split the lexer", status: "building", attention: { state: "needs-human", message: "which lexer?" }, owner: "generator", priority: 1, labels: ["enhancement"],
 		created: "2026-01-01T00:00:00Z", updated: "2026-01-02T00:00:00Z", closed: null, branch: null,
-		parent: { id: "par", title: "Rework the parser" },
+		parent: { id: "par", title: "Rework the parser" }, context: null,
 		children: [{ id: "c1", title: "Tokens", ticket: "todo" }, { id: "c2", title: "Spans", closed: true, note: "Closed" }], criteria: [],
 		blockedBy: [{ id: "blk", title: "Fix the grammar", open: true }], blocks: [{ id: "later", title: "Ship it", open: true }],
 		attachments: [{ id: "01B", name: "shot.png", size: 2048 }, { id: "01A", name: "notes", size: 12 }],
