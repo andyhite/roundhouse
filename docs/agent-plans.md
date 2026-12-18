@@ -1,6 +1,6 @@
 # Agent-managed implementation plans
 
-**Design proposal, not shipped.** [Delivery sequence](#delivery-sequence) · [Standalone boundaries](standalone/README.md#agent-managed-implementation-plans) · [Coordination gates](standalone/backlog.md#coordination-with-agent-managed-plans) · [Interface parity](standalone/parity.md#implementation-plan-visibility)
+**Design proposal, not shipped.** [Delivery sequence](#delivery-sequence) · [Capability matrix (P01)](agent-plans-capabilities.md) · [Standalone boundaries](standalone/README.md#agent-managed-implementation-plans) · [Coordination gates](standalone/backlog.md#coordination-with-agent-managed-plans) · [Interface parity](standalone/parity.md#implementation-plan-visibility)
 
 A human should be able to describe one deliverable and its acceptance requirements, start a Run, and inspect how the agent is doing the work and how the evaluator proved it. Nobody should have to file a ticket for each implementation step. A replacement agent should be able to continue the same plan without the previous conversation.
 
@@ -107,7 +107,7 @@ Kata does not offer a single transaction spanning a parent, children, artifacts 
 
 A plan is identified by project, Issue UID, role and durable lineage, not by a checkout, process, tab or OMP session. A generator's implementation plan survives replacement attempts. An evaluator has a separate verification plan for each review round. A failed round stays inspectable. A new evaluator cannot overwrite the generator's checklist.
 
-Use a reserved `task` label plus validated, versioned Roundhouse metadata and direct parentage at creation. Keep the existing `acceptance` and `source` meanings. Decide exact keys in the compatibility investigation; do not adopt arbitrary third-party `kata-plan` children as Roundhouse work. An ambiguous marker, missing parent or conflicting kind must be visible but ineligible for dispatch. Guard kind markers against ordinary label edits. Do not rely on a second label write or a later intake pass for safety.
+Use a reserved `task` label plus validated, versioned Roundhouse metadata and direct parentage at creation. Keep the existing `acceptance` and `source` meanings. Decide exact keys in the compatibility investigation; do not adopt arbitrary third-party `kata-plan` children as Roundhouse work. An ambiguous marker, missing parent or conflicting kind must be visible but ineligible for dispatch. Guard kind markers against ordinary label edits. Do not rely on a second label write or a later intake pass for safety. Kata creates all three atomically but protects none of them afterwards, and neither ownership nor the parent's revision fences a writer: see the [capability matrix](agent-plans-capabilities.md#hard-stops-and-revised-dependent-work).
 
 | Data | Authority |
 | --- | --- |
