@@ -66,9 +66,10 @@ const empty = (): Registry => ({ version: 1, revision: 0, projects: [], intents:
 // registry.json, validated: an empty registry when there is none; RegistryError unreadable when it isn't one.
 export function readRegistry(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Registry {
 	const { file } = files(env, platform);
+	const absent = Symbol("absent");
 	let v: unknown;
-	try { v = readJson(file); } catch (e) { throw unreadable(file, e instanceof Error ? e.message : String(e)); }
-	if (v === null) return empty();
+	try { v = readJson(file, absent); } catch (e) { throw unreadable(file, e instanceof Error ? e.message : String(e)); }
+	if (v === absent) return empty();
 	const bad = (why: string) => unreadable(file, why);
 	if (!isRecord(v) || v.version !== 1 || typeof v.revision !== "number" || !Number.isSafeInteger(v.revision) || !Array.isArray(v.projects) || !isRecord(v.intents) || !Array.isArray(v.imports)) throw bad("not a version 1 registry");
 	const seen = new Set<string>();

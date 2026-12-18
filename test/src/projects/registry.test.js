@@ -195,6 +195,18 @@ describe("importing the Tern list", () => {
 		expect(readFileSync(w.registryFile, "utf8")).toBe(torn);
 	});
 
+	test("a registry.json holding literal null is refused like a torn one, while a missing file is an empty registry", async () => {
+		const w = world();
+		const a = await w.repo("a");
+		expect(readRegistry(w.env).revision).toBe(0);
+		await addProject(w.deps, { path: a });
+		writeFileSync(w.registryFile, "null");
+		expect(await rejection(listProjects(w.deps))).toBe("unreadable");
+		expect(await rejection(previewImport(w.deps, [{ path: a }], "kv"))).toBe("unreadable");
+		expect(await rejection(addProject(w.deps, { path: a }))).toBe("unreadable");
+		expect(readFileSync(w.registryFile, "utf8")).toBe("null");
+	});
+
 	test("a preview applied after the registry changed is stale and does nothing", async () => {
 		const w = world();
 		const a = await w.repo("a"), b = await w.repo("b");
