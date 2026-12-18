@@ -20,6 +20,7 @@ import { LOCK_TOOL_NEXT, LOCK_TOOLS, NO_LOCK_TOOL, NO_SHELL, SHELL_NEXT } from "
 import { pidAlive } from "../../../src/runtime/process.ts";
 import { startVerify } from "../../../src/publish/verify.ts";
 import { fileLock } from "../../../src/runtime/file-lock.ts";
+import { runCommand } from "../../../src/runtime/command.ts";
 import { main as statusMain } from "../../../src/status/status.ts";
 import { git as realGit } from "../../support/git.js";
 import { concurrent as test, exitOf, isolatedEnv, needs, onCleanup, scratchDir, until as poll, within } from "../../support/loop-fixture.js";
@@ -927,11 +928,16 @@ async function repo(config = { check: bodyCheck }) {
 	const order = () => (existsSync(join(dir, "order.log")) ? readFileSync(join(dir, "order.log"), "utf8").split("\n").filter(Boolean) : []);
 	// status in-process (its git through runCommand, liveness pidAlive): a status process per read could sit out its whole
 	// 60 s deadline under the check's load with nothing printed (main at 587b6f9f), and what status says is the point here,
-	// not that it runs as a process.
+	// not that it runs as a process. Its own git can still fail under that load (main at 40e7aae1: a read failed about 60 s
+	// in and printed only {"error"}), so each git call gets 10 s and a failed read is read again, twice at most.
+	const run = (cmd, opts) => runCommand(cmd, { ...opts, timeout: 10_000 });
 	const statusText = async (args) => {
-		let out = "";
-		await statusMain({ argv: ["status", ...args], cwd: dir, env: base, stdout: (t) => { out += t; }, stderr: () => {} });
-		return out;
+		for (let tries = 1; ; tries++) {
+			let out = "", err = "";
+			const code = await statusMain({ argv: ["status", ...args], cwd: dir, env: base, run, stdout: (t) => { out += t; }, stderr: (t) => { err += t; } });
+			if (!code) return out;
+			if (tries === 3) throw new Error(`status ${args.join(" ")} exited ${code}: ${err || out}`);
+		}
 	};
 	const status = async () => JSON.parse(await statusText(["--json"]));
 	const vdir = join(state, "verify");
