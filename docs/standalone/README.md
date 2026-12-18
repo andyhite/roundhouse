@@ -13,6 +13,8 @@ These prerequisites are on `main`. Build on their interfaces:
 - **roundhouse#d549:** use its platform resolver, committed `.roundhouse/config.json`, ignored main-checkout identity and private state under `$XDG_STATE_HOME/roundhouse/projects/<uuid>/` or the platform equivalent. Preserve its checkout validation, migration, locks and recovery. No second identity scheme or state migration.
 - **OMP restructuring:** consume the unified `roundhouse.ts` entry, native tool wrappers and shared `roundhouse handoff` and verification logic. Do not repeat the extraction. The independent, optional global Kata extension ignores non-Kata and managed sessions. Roundhouse neither installs nor updates it, and never restores per-worktree links.
 
+The separate [agent-managed plans initiative](#agent-managed-implementation-plans) consumes these boundaries. Its features are not standalone release requirements.
+
 ## Cutover baseline
 
 S01 (`roundhouse#g665`) records `main` at `66541b04`. XDG landed in `80f5e498` through `a4d0d52d` (`roundhouse#d549`); the checkout config moved in `66541b04`. The OMP change on main is `1f8f7f22`, not the branch SHA. The Dashboard accent fixes are `9dda2865` and `3af9d523`. Before releasing S02–S06, reconcile any subsequent changes from `roundhouse#33ns` and final acceptance `roundhouse#k7jz` against this snapshot. Do not start a second supervisor.
@@ -115,9 +117,42 @@ Record a Roundhouse attempt ID before launch, distinct from a manual Run ID, hos
 
 Roundhouse specifies the work and its guarantees. OMP prepares native invocation, maps events, exposes supported interactions and loads only the in-process hooks required for that mode. A host manages the resulting process. Keep transport choices inside the OMP package, not in workflow policy or a user-facing provider matrix.
 
-Each normalized event identifies checkout, attempt, source generation, sequence and time. Capture lifecycle, activity/tool progress, question opened/resolved, permission requested/resolved, usage, completion and failure. Preserve unknown usage as unknown. Do not count restored history as fresh usage. Derive capability flags per running session, not from the client viewing it. Distinguish view transcript, reveal pane, steer, cancel, answer, approve and resume. Return unsupported rather than simulating a native action.
+Each normalized **session** event identifies checkout, attempt, source generation, sequence and time. Capture lifecycle, activity/tool progress, question opened/resolved, permission requested/resolved, usage, completion and failure. Preserve unknown usage as unknown. Do not count restored history as fresh usage. Derive capability flags per running session, not from the client viewing it. Distinguish view transcript, reveal pane, steer, cancel, answer, approve and resume. Return unsupported rather than simulating a native action.
 
 One authoritative interaction channel per request. An answer targets a live question, a reply targets a durable Kata decision, a permission targets a specific tool request, and guarded-file approval targets a reviewed patch. Never translate one into another. Competing native and remote answers require a receipt from the actual runtime; a stale, duplicate, expired or superseded response must not become a steer or satisfy a later request. If a transport cannot guarantee that, disable that route pending a safe implementation. No implicit approvals on disconnect or timeout.
+
+### Agent-managed implementation plans
+
+**Design dependency only.** Humans define what to deliver and how to verify it. Agents plan how to do the work. Roundhouse owns plan persistence, reconciliation, attribution, evidence and recovery through its existing workflow operations. Kata preserves the history. The plans initiative owns the implementation; it adds no execution host, harness framework, protocol, daemon or supervisor.
+
+| Domain term | Meaning in shared views | Scheduling and completion |
+| --- | --- | --- |
+| Epic | Group of related deliverables; roll up Issues, not every Kata descendant | Selects a scope of Issues. Keep existing grouped integration and publication policy distinct from the grouping itself. |
+| Issue | Deliverable with its own Criteria, attempts and role-specific plans | Unit of scheduling, evaluation and publication. A policy may combine delivery into an Epic publication. Adding a Task never changes the Issue's role or publication target. |
+| Criterion | Individually verifiable requirement of one Issue | Never dispatched. Record coverage, evaluation result, evidence and verification history separately from author checkmarks and Task progress. |
+| Task | Agent-managed step within one Issue's plan, persisted as a specifically identified Kata child | Never independently admitted, claimed by the loop, assigned a slot or worktree, evaluated as a deliverable or published. A subagent assignment is not an Issue claim. |
+
+Use explicit domain kinds in shared reads, not raw child counts or the presence of a checkbox. Preserve tracker mirrors as non-dispatchable source records. Existing nested groups and actionable parent Issues need a compatibility rule before changing their behavior; represent any actual integration work as an Issue rather than silently dropping it. An Epic Run is not a plan, and the publication plan is not an agent todo list.
+
+**Plan identity survives sessions.** Resolve a durable plan by Kata project and Issue identity, role (generator implementation or evaluator verification) and plan lineage, not by checkout path, attempt, pane or OMP session. Keep stable Task identities and version changes; record the originating checkout, attempt, review round and commit where relevant. The same Issue seen from two checkouts must not acquire two independent writers. Use the existing claim and attempt checks plus an expected plan revision. An obsolete writer cannot change the replacement's plan.
+
+On interruption or replacement, reconcile the last durable revision and outstanding assignments before exposing the plan or accepting a native todo update. Distinguish no plan from a failed read or an empty newly attached client. Never clear durable work on reconnect. On rejection, retain prior findings and verification history, resume or revise the generator plan, and start the next verification round against the new candidate. Do not carry a passing result across changed requirements or commits. Preserve completed, superseded and unfinished work with reasons; losing an agent is not a completion event.
+
+**Criteria migration is undecided.** If structured Markdown is adopted, parse only a defined Criteria section, not arbitrary checklists. Normalize legacy `acceptance` children and Markdown into one Issue-scoped view. Preserve stable identity across reorder and checkbox toggles; version substantive edits. Resolve duplicates and mixed representations explicitly rather than matching by list position or silently counting both. Keep historical handoff references resolvable. A generator's coverage claim, an evaluator's result on a specific revision and commit, and the checkbox state are separate facts. A Task may supply evidence for several Criteria without proving any of them.
+
+**Optional harness capabilities.** Advertise native todo integration, native plan restoration and delegation attribution independently for each session and mode. OMP's proposed `registerTodoBackend` binding belongs in the consolidated managed extension; subagent hooks report observations. Use `Dangerboi/kata-plugin` as a reference only, not a dependency or second writer. Check for competing registrations before enabling a backend. A harness without those hooks can still read the saved plan through Roundhouse. Restoring a plan does not require conversation resume. Missing attribution stays unknown; never infer an assignment from concurrent activity.
+
+**Events use the existing stream.** The following are candidate meanings, not new required protocol methods. Keep the existing session envelope for observations. A durable plan update may happen without a live session: identify the Issue, role, plan and revision, with the originating attempt only when known. Do not fabricate a session to render history.
+
+| Event | Meaning |
+| --- | --- |
+| Plan changed | A committed revision added, reordered, revised or superseded steps. A native todo edit is a request, not confirmation of persistence. |
+| Task progressed | A stable Task changed state or reported progress, with optional findings and evidence references. |
+| Delegation assigned / ended | Associate a delegation ID, Task, parent attempt and known agent with assignment, outcome, findings and remaining work. Reassignment preserves prior attempts. Ending delegation does not automatically finish the Task. |
+| Criterion evaluated | An evaluator recorded a result against a Criterion revision and candidate commit with evidence. Not an Issue verdict. |
+
+Deduplicate by operation or source event identity. Do not apply a stale event to a newer generation. On gaps, re-read authoritative state rather than replaying delegation, counting usage again or manufacturing a result. Where the runtime cannot identify the Task, retain the observation at attempt level. See [CLI and view projections](parity.md#implementation-plan-visibility) and [sequencing gates](backlog.md#coordination-with-agent-managed-plans).
+
 
 ### Evidence required before transport selection
 

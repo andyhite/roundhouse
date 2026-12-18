@@ -8,7 +8,7 @@
 
 1. The [cutover baseline](README.md#cutover-baseline) records the merged XDG and OMP prerequisites. The workstream epics are `e887`, `ccrv`, `vfjh`, `vctz` and `80sv`, in section order. They track delivery; parent links do not gate workers.
 2. Keep the human gate S01 (`roundhouse#g665`) on Someday through redesign acceptance (`roundhouse#k7jz`, including `roundhouse#33ns`). Review the final integration against the baseline before closing S01 manually. Closing it releases S02–S06; do not dispatch a generator for S01.
-3. S02–S05 are bounded investigations. If an experiment fails, record its blocker and revise the dependent task before releasing it. The table describes internal dependencies only.
+3. S02–S05 are bounded investigations. If an experiment fails, record its blocker and revise the dependent Issue before releasing it. The table describes internal dependencies only.
 
 ## Dependency table
 
@@ -44,6 +44,26 @@
 | S28 | Rehearse migration, release and rollback | S26, S27 |
 
 The investigations and workspace foundation can proceed together after S01. Use isolated copies for investigations so path moves cannot invalidate the results. Stage the new supervisor and clients in isolated environments until S18; never enable old and new supervision against one checkout. S24 proves packaging against the two entry points, not a public release. S28 is the release gate.
+
+## Coordination with agent-managed plans
+
+S01–S28 are separately tracked **Issues**, not agent-managed Tasks. Preserve their existing dependencies. The separate [plans initiative](README.md#agent-managed-implementation-plans) owns all plan features and migration. The following are coordination points, not new acceptance criteria, ticket dependencies or permission to enable Task creation.
+
+| Standalone work | Coordinate before the corresponding plans work |
+| --- | --- |
+| S02, S07–S10 · transport and sessions | Note which OMP modes can register a native backend, restore a plan and identify delegates. Keep those capabilities optional, distinct from session resume. Coordinate moves of `omp/internal/` with the plans owner. Missing todo support alone does not disqualify a transport for standalone. |
+| S11–S14 · service and models | Agree on stable Issue/attempt identity, role, revision checks and event ordering before connecting writes. Let persistent projections outlive attempts. Do not create a second event bus or require daemon delivery to preserve Kata history. |
+| S15–S18 · CLI and Tern | Preserve command namespaces and the shared operations boundary. Reconcile the [proposed reads](parity.md#implementation-plan-visibility) before exposing plan data in either interface. |
+| S19–S23, S27 · views and parity | Keep the Issue inspector extensible and aggregate only deliverables. If plans land first, reuse their projections and fixtures; otherwise the plans initiative adds both clients and parity tests later. |
+
+**Before writing the first Task to a shared Kata project**, the plans initiative must resolve these conflicts across every active reader, including older loops and restored sessions:
+
+1. **Dispatch and classification.** `src/issues/status.ts` currently excludes `acceptance` and `source` from pipeline status. `src/loop/intake.ts` scans open issues, not just the ready queue. Create Task identity and parentage together, with a reserved marker and validated metadata. Apply one classification rule before intake, status migration, automatic and manual claims, direct Runs, admission, worktree allocation and recovery. Reject inconsistent Task markers; a later label write, Someday alone or a UI filter leaves a dispatch race. Guard the marker against ordinary label edits. Do not enable writers while an incompatible scheduler can see these children.
+2. **Hierarchy and publication.** `src/loop/scopes.ts` traverses non-acceptance descendants and can schedule a parent after its children. `src/publish/publication.ts` uses non-acceptance children to infer parenthood. Exclude Tasks and Criteria from membership, reservations, blocking, dependency checks, capacity, delivery counts and publication resolution. Test a standalone Issue acquiring its first Task during a live Run and inside an Epic. Neither its eligibility nor its publication policy may change.
+3. **Handoff and Criteria.** `src/issues/handoff.ts` snapshots all children and checks acceptance IDs against them. Task changes must not count as acceptance progress or satisfy coverage. Before Markdown migration, agree on durable Criterion IDs, mixed-source deduplication and stale-result rules. Update intake, compaction, handoff, landing checks, verification, evidence and history together. Preserve old handoffs and acceptance children; no automatic conversion in standalone.
+4. **Closure and recovery.** Kata refuses parent closure with open children. Define a recoverable settlement step for both roles before irreversible publication, including deferred merge requests and retry after a partial write. Resolve completed steps with evidence and superseded steps with a truthful reason. Surface unresolved work for reconciliation; never silently mark it done or let a Task become a second publication gate. Test interruption between child settlement, publication and Issue closure without replaying a merge.
+
+The plans initiative can develop classification and persistence against current core operations before the daemon exists. Native todo writes depend on the safety checks above, not on completion of the TUI. Coordinate any rollout that spans S18 so the old plugin and new service never both write the same plan.
 
 ## Common contract
 
@@ -194,9 +214,9 @@ Show launch eligibility, holds, active work, capacity recommendations, issue/epi
 
 ### S23 — Complete both views and deep links
 
-Add project/user settings, tasks, model routing, restart notices, agent details, transcript, steer and request dialogs. Wire exact destinations from Dashboard activity, decisions and sessions. Suspend and restore for foreground planning. Apply the shared fixture matrix to both presentations.
+Add project/user settings, configured automation, model routing, restart notices, agent details, transcript, steer and request dialogs. Wire exact destinations from Dashboard activity, decisions and sessions. Suspend and restore for foreground planning. Apply the shared fixture matrix to both presentations.
 
-**Accept:** every non-native parity row has a tested path. Resizing or reconnecting preserves local navigation without retargeting an action. An unavailable destination explains why. A direct Project invocation exits independently. Restore terminal state after a failed foreground interaction.
+**Accept:** every non-native row in parity sections 1–4 has a tested path. The separate plan visibility proposal is excluded. Resizing or reconnecting preserves local navigation without retargeting an action. An unavailable destination explains why. A direct Project invocation exits independently. Restore terminal state after a failed foreground interaction.
 
 ## Distribution and release gates
 

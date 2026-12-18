@@ -48,7 +48,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Guided unblock / plan | `unblock <id>… \| --all`; `plan <id>` open an OMP tab | Same commands without Tern: run interactive OMP in the caller's terminal | Suspend the TUI for the foreground conversation; restore it afterward |
 | Discuss / Dojo | None (Tern-only: sends through Tern's agents API) | None | Native-only |
 | Project settings page | `roundhouse config view <dir> --json`; `config set\|unset --project` | None | Settings page: categories, filter, drafts, Reset |
-| Tasks: add, edit, run now, remove | `config set tasks.<name>.*`; `roundhouse task run <name> [--force]` | None | Tasks section |
+| Configured automation: add, edit, run now, remove | `config set tasks.<name>.*`; `roundhouse task run <name> [--force]` | None | Existing Tasks settings section, not an Issue's implementation steps |
 | Per-session details (host, cost, history) | `history --json`; `status --json` | `agent show <attempt>` | Details dialog; reveal only on capable hosts |
 
 ## 3. Settings
@@ -95,6 +95,22 @@ The standalone client doesn't replicate these (Tern UI affordances):
 7. **Registry.** `projects add` from the CLI lists the project in the dashboard. A rename in the TUI changes what Tern calls it and moves no checkout.
 8. **Daemon down.** Kill the daemon. Each client shows its stale state with controls disabled. Reconnect restores the same rows; no loop is stopped.
 9. **Proposal digest.** Approve in the TUI with a stale digest. The command refuses and keeps the proposal, as `approve --patch` does.
+
+## Implementation plan visibility
+
+Separate initiative, not a standalone acceptance requirement. These are candidate **read** operations, not shipped commands. Preserve `roundhouse plan <id>` for tracker planning and `roundhouse task run` for configured automation. Never route a Task to a command that starts work.
+
+| Proposed CLI (prefix `roundhouse`) | Shared projection and Project interaction |
+| --- | --- |
+| `issue <id> plans --json` | Issue inspector: implementation and verification plans separately, with role, revision, current round, progress and outstanding work. Prior rounds remain inspectable. |
+| `issue <id> tasks --role generator --json` | List stable Task IDs, status, owner, active delegates, progress, findings, evidence and unfinished work. Support evaluator filtering too. Distinguish last known owner from live presence. |
+| `issue <id> criteria --json` | Show each requirement's source, revision, claimed coverage, verification results, evaluated commits and evidence history. Show unchecked, unverified and failed as different facts. |
+
+Serve persisted detail even without a connected harness or native todo support. Explicitly distinguish unavailable, stale, empty and unsupported live detail. The CLI, Tern and OpenTUI read the same projection. Keep edits agent-managed; any future operational UI action needs an equivalent authorized CLI path.
+
+Dashboard may summarize current step or verification progress on the existing Issue/session row. Never add Task workers to slot counts, count Task children as deliverables, or equate a completion fraction with readiness to publish. Keep Queue, Board, Tree, Graph, dependency edges and Epic totals about deliverables. Link summaries to the specific Issue, role and round in Project.
+
+**Future parity checks:** after a generator replacement, show the same Task IDs and outstanding work from CLI and Project. After rejection, keep the evaluator's findings separate from the generator's revisions. A checkbox toggle cannot turn a failed result into a pass; a disconnected delegate cannot appear active from persisted ownership alone.
 
 ## Notable gaps
 
