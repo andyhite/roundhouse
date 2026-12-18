@@ -2,7 +2,9 @@
 // memory, each with its folder, its session, the command it runs (args, as tern inspect lists it), its exit status and
 // whether it was closed. `tern inspect --json`, `new`, `close` and `rename` are answered in-process; each `tern wait` and
 // `tern events` is a child with Bun.spawn's shape. lose() is Tern gone (every command fails, the events children end),
-// restore() Tern back; reuse(block) gives the block another launch's command, as a restarted Tern reusing an id would.
+// restore() Tern back; reuse(block) gives the block another launch's command, as a restarted Tern reusing an id would,
+// shellIn(block) a shell's (no launch token), respawn(block) a shell in a reused id announced only by pane_closed and
+// pane_spawned events, and restoreBare(block) its own command without the env prefix (a Tern restoring it without its env).
 // Beyond the lifecycle suite's: ternHostWorld(session, { session: false }) starts with the session not made yet;
 // shell(cwd) opens a tab with no launch token (a shell you opened) in the session; refuseNext({ made, shellAt, exists })
 // has the next `tern new` fail after making made blocks with its command (0, 1 or more), opening a shell at shellAt
@@ -22,7 +24,7 @@ export function ternHostWorld(session = "loop", { session: made = true } = {}) {
 	let next = 101, lost = false, timeout = null, refusal = null, inspectFails = 0, sessionMade = made;
 	const emit = (e) => { for (const c of events) c.write(`${JSON.stringify(e)}\n`); };
 	const recheck = () => { for (const w of [...waits]) w(); };
-	const add = (cwd, s, args) => { const id = String(next++); blocks.set(id, { cwd, session: s, args, exited: null, closed: false }); emit({ event: "pane_spawned", pane: Number(id) }); return id; };
+	const add = (cwd, s, args) => { const id = String(next++); blocks.set(id, { cwd, session: s, args, launched: args[0] === "-c", exited: null, closed: false }); emit({ event: "pane_spawned", pane: Number(id) }); return id; };
 	const listing = () => {
 		const sessions = [...new Set([...(sessionMade ? [session] : []), ...[...blocks.values()].filter((b) => b.session !== session).map((b) => b.session)])];
 		const shown = (s) => [...blocks].filter(([, b]) => !b.closed && b.session === s).map(([id, b]) => ({ id: Number(id), cwd: b.cwd, exited: b.exited, program: "/bin/zsh", args: b.args }));
@@ -79,7 +81,7 @@ export function ternHostWorld(session = "loop", { session: made = true } = {}) {
 		return { stdout: out.stdout, stderr: err.stdout, exited, kill: child.end };
 	}
 	return {
-		launches: () => [...blocks.values()].filter((b) => b.args[0] === "-c").length,
+		launches: () => [...blocks.values()].filter((b) => b.launched).length,
 		closed: () => [...blocks].filter(([, b]) => b.closed).map(([id]) => id),
 		timeoutNext: (created) => { timeout = { created }; },
 		refuseNext: ({ made = 0, shellAt = null, exists = false } = {}) => { refusal = { made, shellAt, exists }; },
@@ -91,6 +93,9 @@ export function ternHostWorld(session = "loop", { session: made = true } = {}) {
 		restore: () => { lost = false; },
 		exit: (id, status) => { blocks.get(String(id)).exited = status; emit({ event: "pane_exited", pane: Number(id), status }); recheck(); },
 		reuse: (id) => { const b = blocks.get(String(id)); b.args = ["-c", "env ROUNDHOUSE_LAUNCH=another-launch omp"]; },
+		shellIn: (id) => { blocks.get(String(id)).args = ["-l"]; },
+		respawn: (id) => { const b = blocks.get(String(id)); emit({ event: "pane_closed", pane: Number(id) }); Object.assign(b, { args: ["-l"], exited: null }); emit({ event: "pane_spawned", pane: Number(id) }); },
+		restoreBare: (id) => { const b = blocks.get(String(id)); b.args = ["-c", b.args[1].replace(/^env (\S+=\S* )+/, "")]; },
 		host({ dir, time, after, gone, alert }) {
 			const cleanups = [];
 			const run = async (cmd) => { if (cmd[0] !== "tern") throw new Error(`unexpected ${cmd.join(" ")}`); return tern(cmd.slice(1)); };

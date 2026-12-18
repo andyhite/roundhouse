@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { isObject } from "../config/load.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
-import type { ExecutionHost, Presence } from "../loop/host.ts";
+import type { ExecutionHost, Identity, Presence } from "../loop/host.ts";
 import type { RunRecord } from "../loop/records.ts";
 import { tabProgram } from "../loop/sessions.ts";
 import { flagOf, messageOf } from "../loop/types.ts";
@@ -16,9 +16,9 @@ import type { LoopTime, Must, Run } from "../loop/types.ts";
 import { makeTernView } from "./tern-view.ts";
 import type { TernSpawn, TernView } from "./tern-view.ts";
 
-// A block of a tern inspect listing: its id, the folder it runs in, the session it is in (null: parked, in no tab) and
-// the launch token its command carries (null: none, or a command tern doesn't show).
-export interface SessionBlock { id: string; cwd: string; session: string | null; token: string | null }
+// A block of a tern inspect listing: its id, the folder it runs in, the session it is in (null: parked, in no tab), its
+// command (args joined: "" when tern lists none) and the launch token that carries (null: none, or a command tern doesn't show).
+export interface SessionBlock { id: string; cwd: string; session: string | null; command: string; token: string | null }
 // The child `tern wait` runs as: bun's subprocess, or a test's stand-in.
 export interface WaitChild { stdout: ReadableStream<Uint8Array>; exited: Promise<unknown>; kill(): unknown }
 export type SpawnWait = (cmd: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stdin: "ignore"; stdout: "pipe"; stderr: "ignore" }) => WaitChild;
@@ -31,16 +31,17 @@ export interface TernHostDeps {
 }
 export interface TernHost extends ExecutionHost { start(): Promise<void>; view(): TernView }
 
-// The launch token a block's command carries (its args, as tern inspect lists them: `env … ROUNDHOUSE_LAUNCH=<token> … omp …`).
+// A block's command, its args as tern inspect lists them (`env … ROUNDHOUSE_LAUNCH=<token> … omp …`), and the launch token in it.
 // shortcut: on Windows the variables are in the launcher's env file, not the command, so no block carries one; read the file if that matters
-const tokenIn = (args: unknown): string | null => (Array.isArray(args) ? new RegExp(`(?:^|\\s)${LAUNCH_VAR}=([\\w-]+)`).exec(args.map(String).join(" "))?.[1] ?? null : null);
+const commandOf = (args: unknown): string => (Array.isArray(args) ? args.map(String).join(" ") : "");
+const tokenIn = (command: string): string | null => new RegExp(`(?:^|\\s)${LAUNCH_VAR}=([\\w-]+)`).exec(command)?.[1] ?? null;
 
 // `tern inspect --json`: its sessions' names, and its blocks: those in a session's tabs, and the parked ones (detached, in
 // no tab), alive all the same.
 function inspected(text: string): { names: string[]; blocks: SessionBlock[] } {
 	const r: unknown = JSON.parse(text);
 	if (!isObject(r) || !Array.isArray(r.sessions)) throw new Error("tern inspect printed no sessions");
-	const block = (session: string | null) => (b: unknown): SessionBlock[] => (isObject(b) ? [{ id: String(b.id), cwd: typeof b.cwd === "string" ? b.cwd : "", session, token: tokenIn(b.args) }] : []);
+	const block = (session: string | null) => (b: unknown): SessionBlock[] => { if (!isObject(b)) return []; const command = commandOf(b.args); return [{ id: String(b.id), cwd: typeof b.cwd === "string" ? b.cwd : "", session, command, token: tokenIn(command) }]; };
 	const sessions = r.sessions.flatMap((s) => (isObject(s) && typeof s.name === "string" ? [{ name: s.name, tabs: Array.isArray(s.tabs) ? s.tabs : [] }] : []));
 	const inTabs = sessions.flatMap((s) => s.tabs.flatMap((t): unknown[] => (isObject(t) && Array.isArray(t.blocks) ? t.blocks : [])).flatMap(block(s.name)));
 	return { names: sessions.map((s) => s.name), blocks: [...inTabs, ...(Array.isArray(r.detached) ? r.detached.flatMap(block(null)) : [])] };
@@ -127,14 +128,26 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 		return found.map((b) => b.id);
 	}
 	const at = async (dirs: string[]) => (await sessionBlocks()).filter((b) => dirs.includes(b.cwd)).map((b) => b.id);
-	// A tab that's there, running or exited (kept open, its status still to be had), is the launch's unless its command
-	// carries another launch's token.
-	function presence(tab: string, token: string | null): Presence {
+	// A tab that's there, running or exited (kept open, its status still to be had), is a record from before attempts'
+	// (no token: its tab is all it has). A token-bearing attempt's tab is its own only on positive evidence: its command
+	// carries the token or, without one (a Tern that restored it without its env, or Windows), every mark; another
+	// launch's token or neither (a shell, another program in a reused id) is other. The view's block shows its command
+	// once a read listed it; a block it knows nothing of, or only as a pane_spawned event or add() left it, is asked of
+	// tern inspect afresh.
+	async function presence(tab: string, { token, marks }: Identity): Promise<Presence> {
 		const b = view().block(tab);
-		if (b === null) return "unknown";
 		if (b === undefined) return "gone";
-		const has = tokenIn(b.args);
-		return token && has && has !== token ? "other" : "there";
+		if (!token) return b === null ? "unknown" : "there";
+		let command: string;
+		if (b !== null && Array.isArray(b.args)) command = commandOf(b.args);
+		else {
+			let fresh: SessionBlock | undefined;
+			try { fresh = (await listing()).blocks.find((x) => x.id === tab); } catch { return "unknown"; }
+			if (!fresh) return "gone";
+			command = fresh.command;
+		}
+		const has = tokenIn(command);
+		return (has ? has === token : marks.length > 0 && marks.every((m) => command.includes(m))) ? "there" : "other";
 	}
 	// Abandoning a launch: a tab that won't close is reported with its id, never dropped.
 	async function abandon(tab: string, id: string): Promise<void> {

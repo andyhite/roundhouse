@@ -8,6 +8,7 @@
 //   world.exit(handle, status)                  the session's process exits
 //   world.lose() / world.restore()              the host can't be asked / answers again
 //   world.reuse(handle)                         the handle now runs another launch
+//   world.shellIn(handle)                       the handle now runs a shell: no launch token, none of the run's marks
 //   world.launches()                            how many processes the host made
 //   world.closed()                              the handles closed
 //
@@ -53,6 +54,7 @@ export function memoryHostWorld() {
 		restore: () => { lost = false; changed(); },
 		exit: (h, status) => { procs.get(h).exited = status; changed(); },
 		reuse: (h) => { procs.get(h).token = "another-launch"; },
+		shellIn: (h) => { procs.get(h).token = null; },
 		host() {
 			let dead = false;
 			const change = () => { const { promise, resolve } = Promise.withResolvers(); listeners.add(resolve); return promise.finally(() => listeners.delete(resolve)); };
@@ -67,7 +69,7 @@ export function memoryHostWorld() {
 				},
 				async carrying(token) { ask(); return [...procs].filter(([, p]) => !p.closed && p.token === token).map(([h]) => h); },
 				async at(dirs) { ask(); return [...procs].filter(([, p]) => !p.closed && dirs.includes(p.cwd)).map(([h]) => h); },
-				presence(h, token) {
+				async presence(h, { token }) {
 					if (lost) return "unknown";
 					const p = procs.get(h);
 					if (!p || p.closed) return "gone";
@@ -148,8 +150,8 @@ export function lifecycleWorld(hostWorld) {
 			const alert = (t) => alerts.push(t);
 			const { host, start, stop } = hostWorld.host({ dir, time, after, gone: () => dead, alert });
 			const harness = {
-				kind: "fake", adoptsLegacy: false, resolve: async () => {}, usage: () => null,
-				invocation: (rec) => ({ argv: ["agent", rec.id], vars: { ROUNDHOUSE_SESSION: rec.session, [LAUNCH_VAR]: rec.attempt.launchToken }, envFile: "" }),
+				kind: "fake", adoptsLegacy: false, resolve: async () => {}, usage: () => null, marks: (rec) => [`--run ${rec.runId}`],
+				invocation: (rec) => ({ argv: ["agent", rec.id, "--run", rec.runId], vars: { ROUNDHOUSE_SESSION: rec.session, [LAUNCH_VAR]: rec.attempt.launchToken }, envFile: "" }),
 			};
 			const paint = (t) => t;
 			const records = makeRecords(join(dir, "runs")), save = records.save.bind(records);
@@ -288,6 +290,25 @@ export function lifecycleSuite(name, makeHostWorld) {
 			for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); }
 			expect([w.claims(), w.hostWorld.launches(), w.releases(), w.hostWorld.closed().length, w.removals(), w.landings.length, w.logged().length]).toEqual([1, 1, 0, 0, 0, 0, 0]);
 			next.stop();
+		});
+
+		test("a saved handle that now runs a tokenless shell is blocked, running or launching: its exit never finalizes the run, nothing is closed, released or launched again", async () => {
+			for (const state of ["running", "launching"]) {
+				const w = lifecycleWorld(makeHostWorld()), first = w.loop();
+				await first.start();
+				const { rec } = await claimAndLaunch(first);
+				first.stop();
+				if (state === "launching") rewrite(w, { ...saved(first), state });
+				w.hostWorld.shellIn(rec.tab);
+				const next = await restart(w);
+				expect(saved(next)).toMatchObject({ state: "blocked", reason: expect.stringContaining("doesn't show this run's launch token") });
+				w.kata.handOff(true);
+				w.hostWorld.exit(rec.tab, 0);
+				for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); }
+				expect([w.claims(), w.hostWorld.launches(), w.releases(), w.hostWorld.closed().length, w.removals(), w.landings.length, w.logged().length, next.running.size]).toEqual([1, 1, 0, 0, 0, 0, 0, 0]);
+				expect(w.kata.issue.owner).toBe("generator");
+				next.stop();
+			}
 		});
 
 		test("two saved records naming one handle are both blocked: neither is adopted", async () => {

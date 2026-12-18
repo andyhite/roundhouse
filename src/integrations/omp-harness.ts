@@ -74,5 +74,9 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 			return { argv, vars, envFile };
 		},
 		usage: (rec) => ompUsage(rec, sessions),
+		// The run's overlay (its path names the run) and its omp session id: both stay in the command a Tern restart runs
+		// again (the reopen filter swaps --session-id for Tern's --restore <session>), and the Windows launcher's command
+		// shows them where it shows no token. Together, not one alone.
+		marks: (rec) => (rec.configFile && rec.ompSession ? [rec.configFile, rec.ompSession] : []),
 	};
 }

@@ -74,6 +74,7 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 	say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining, checkPause, drain, onReserve, launched }: RunsDeps): Runs {
 	const finalizing = new Set<string>();
 	const retries = new Set<string>(); // runIds with the one pending finalization retry: other callers leave it to that timer
+	const unidentified = new Set<string>(); // recovered runIds waiting for the host to show their handle is theirs (follow)
 	const lockCommand = config.lock;
 	const ctx: FinalizeCtx = {
 		run, must, kataDo, escalate, records, counters, logFile, keepEvidence, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, usage: (rec) => harness.usage(rec), host,
@@ -407,8 +408,8 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 	}
 	// What an earlier loop left (saved: its run records, loaded by the loop before it started the host): each record is
 	// registered, released, blocked or watched again, as its state says. One that may have launched is adopted only when
-	// this loop's host and harness are the ones it launched on (adoption) and its handle is its own: a handle another saved
-	// record holds too, or that the host shows running another launch, is blocked, never watched, cleaned up or released.
+	// this loop's host and harness are the ones it launched on (adoption) and its handle is its own (follow): a handle
+	// another saved record holds too is blocked, never watched, cleaned up or released.
 	async function recover(saved: RunRecord[]): Promise<void> {
 	const holders = new Map<string, number>();
 	for (const r of saved) if (r.tab) holders.set(r.tab, (holders.get(r.tab) ?? 0) + 1);
@@ -420,10 +421,25 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 		const refused = adoption(rec, host, harness);
 		if (refused) { block(rec, `this loop can't adopt it: ${refused}. Nothing of it was released or cleaned up`); continue; }
 		if (rec.tab && (holders.get(rec.tab) ?? 0) > 1) { block(rec, `its ${host.noun} ${rec.tab} is another saved run's too, so it can't tell whose session runs there`); continue; }
-		const presence = rec.tab ? host.presence(rec.tab, rec.attempt?.launchToken ?? null) : null;
-		if (presence === "other") { block(rec, `its ${host.noun} ${rec.tab} now runs another launch (the launch token it carries isn't this run's)`); continue; }
+		await follow(rec, saved);
+	}
+	}
+	// A recovered record's handle is waited on, renamed or closed only once the host shows it is the attempt's (presence
+	// there; gone leaves nothing to act on). One showing another launch, or none of this attempt's identity (a shell or
+	// another program in a reused handle), is blocked. While the host can't tell, a record that launched holds its slot
+	// and claim, untouched, and is asked about again; one still launching is blocked (it may be no one's yet).
+	async function follow(rec: RunRecord, saved: RunRecord[]): Promise<void> {
+		const presence = rec.tab ? await host.presence(rec.tab, { token: rec.attempt?.launchToken ?? null, marks: harness.marks(rec) }) : null;
+		if (presence === "other") { block(rec, `its ${host.noun} ${rec.tab} now runs another launch or something else (it doesn't show this run's launch token or identity: a shell, another program or another run's session may run there), so it isn't followed, renamed or closed. Look at ${host.noun} ${rec.tab} in ${host.place} before clearing this run`); return; }
 		running.set(rec.runId, rec);
-		if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
+		if (presence === "unknown" && rec.state !== "launching" && rec.attempt?.launchToken) {
+			if (!unidentified.has(rec.runId)) say(yellow(`${clock()}  … ${rec.id}: ${host.kind} can't be asked whether ${host.noun} ${rec.tab} is still its session's; it isn't followed until ${host.kind} shows it (claim and slot kept)`));
+			unidentified.add(rec.runId);
+			after(() => void follow(rec, saved), ms(5000));
+			return;
+		}
+		unidentified.delete(rec.runId);
+		if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); return; }
 		if (rec.state === "launching") {
 			// A handle that's there, running or exited (kept open, its status still to be had), is the run's; with none saved,
 			// the one carrying its launch token is.
@@ -433,12 +449,11 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 				const found = await byToken(rec);
 				if (typeof found === "string") rec.tab = found; else why = await unrecordedTab(rec, saved);
 			}
-			if (why) { block(rec, why); continue; }
+			if (why) { block(rec, why); return; }
 			rec.state = "running"; rec.notes.push(`launch was interrupted: adopted its running ${host.noun}`); records.save(rec);
 		}
 		say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
 		watchExit(rec);
-	}
 	}
 	// A loop that died between the launch and saving its handle left its session running in a handle no record names, and
 	// none carries its launch token (an older loop's run, or a host that can't show one). Handles in this loop's place at

@@ -19,9 +19,14 @@ export const LAUNCH_VAR = "ROUNDHOUSE_LAUNCH";
 // host that can't set variables on a command line, as on Windows, has the program read them there).
 export interface Invocation { argv: string[]; vars: Record<string, string>; envFile: string }
 
-// What a host knows of a handle now: there (running, or exited with its status still to be had), gone (closed, no
-// status), other (the handle runs another launch: it was reused) or unknown (the host can't be asked).
+// What a host knows of a handle now: there (running, or exited with its status still to be had, and shown to be the
+// attempt's), gone (closed, no status), other (the handle runs something else: another launch, or nothing that shows the
+// attempt's identity, as a shell reusing the handle) or unknown (the host can't be asked).
 export type Presence = "there" | "gone" | "other" | "unknown";
+// What names an attempt in its handle's command: its launch token (null: a record from before attempts, whose handle
+// alone is all there is), and marks, words only this attempt's invocation carries (Harness.marks), which identify it
+// when the token doesn't show (a host that restored it without its env, or one whose commands never show it).
+export interface Identity { token: string | null; marks: string[] }
 
 export interface ExecutionHost {
 	kind: string;
@@ -40,7 +45,9 @@ export interface ExecutionHost {
 	carrying(token: string): Promise<string[]>;
 	// The handles running in one of these folders. Throws when the host can't be asked.
 	at(dirs: string[]): Promise<string[]>;
-	presence(handle: string, token: string | null): Presence;
+	// Whether handle is still the attempt's. A token-bearing attempt is there only on positive evidence: the handle's
+	// command shows its token, or every mark; the host asks afresh when what it holds can't show the command.
+	presence(handle: string, identity: Identity): Promise<Presence>;
 	// The status the session's process exited with, -1 once its handle is gone with none. Waits while the host can't
 	// be asked: an exit is only ever evidence.
 	exit(rec: Pick<RunRecord, "tab" | "statusFile">): Promise<number>;
@@ -65,6 +72,8 @@ export interface Harness {
 	invocation(rec: RunRecord, o: { project: string | null; sentBack: boolean }): Invocation;
 	// What the session spent, once it ended.
 	usage(rec: RunRecord): OmpUsage | null;
+	// The words only this attempt's invocation carries besides its launch token (Identity.marks); [] when none can tell.
+	marks(rec: RunRecord): string[];
 }
 
 // The release a loop runs: its version and the digest of its files (src/runtime/tool-root.ts).

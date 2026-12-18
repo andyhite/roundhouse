@@ -3,6 +3,7 @@
 // followed, and a launch whose outcome is unknown (a timeout, a failed inspect, a tab that won't close, several tabs
 // carrying the token) is never launched again or given back.
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claimAndLaunch, lifecycleWorld } from "../../support/host-lifecycle.js";
 import { ternHostWorld } from "../../support/tern-host-world.js";
@@ -99,5 +100,110 @@ describe("Tern host launch recovery", () => {
 		expect(rec).toMatchObject({ state: "running", tab: "101" });
 		expect([news(tern), tern.launches(), tern.closed(), w.releases()]).toEqual([1, 1, [], 0]);
 		loop.stop();
+	});
+});
+
+// A loop that stopped with g1's session in tab 101: the next loop's world, before it starts. state rewrites the saved
+// record (running, or launching: stopped before it saved running).
+async function stopped(state = "running") {
+	const { tern, w, loop } = await setup();
+	const { rec } = await claimAndLaunch(loop);
+	loop.stop();
+	if (state === "launching") writeFileSync(join(w.dir, "runs", `${rec.runId}.json`), JSON.stringify({ ...loop.records()[0], state }));
+	return { tern, w, rec };
+}
+const recovered = async (w, next) => { await next.runs.recover(next.records()); return next.records().find((r) => r.id === "g1"); };
+const rounds = async (w) => { for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); } };
+// Every close, rename or wait on block id since the first n tern commands.
+const touchedSince = (tern, n, id) => tern.commands().slice(n).filter((c) => ["close", "rename", "wait"].includes(c[0]) && c[1] === id);
+
+describe("Tern host recovery of a saved tab", () => {
+	test("a reused id the view knows only from pane_spawned is read afresh: a shell there blocks the run, running or launching, never waited on, closed or finalized", async () => {
+		for (const state of ["running", "launching"]) {
+			const { tern, w, rec } = await stopped(state);
+			const next = w.loop();
+			await next.start();
+			tern.respawn(rec.tab);
+			await w.until(() => next.host.view().block(rec.tab) && !("args" in next.host.view().block(rec.tab)), "the view's pane_spawned stub");
+			const n = tern.commands().length;
+			expect(await recovered(w, next)).toMatchObject({ state: "blocked", reason: expect.stringContaining("doesn't show this run's launch token") });
+			expect(tern.commands().slice(n).some((c) => c[0] === "inspect")).toBe(true);
+			w.kata.handOff(true);
+			tern.exit(rec.tab, 0);
+			await rounds(w);
+			expect(touchedSince(tern, n, rec.tab)).toEqual([]);
+			expect([news(tern), w.releases(), w.logged().length, next.running.size, w.kata.issue.owner]).toEqual([1, 0, 0, 0, "generator"]);
+			next.stop();
+		}
+	});
+
+	test("with the view lost (its read failed), recovery asks tern afresh: a tokenless shell is blocked, the run's own tab followed and finalized once, running or launching", async () => {
+		for (const [state, shell] of [["running", true], ["running", false], ["launching", true], ["launching", false]]) {
+			const { tern, w, rec } = await stopped(state);
+			if (shell) tern.shellIn(rec.tab);
+			tern.failInspect(1);
+			const next = w.loop();
+			await next.start();
+			expect(next.host.view().known()).toBe(false);
+			const n = tern.commands().length;
+			const left = await recovered(w, next);
+			w.kata.handOff();
+			tern.exit(rec.tab, 0);
+			if (shell) {
+				expect(left).toMatchObject({ state: "blocked", reason: expect.stringContaining("doesn't show this run's launch token") });
+				await rounds(w);
+				expect(touchedSince(tern, n, rec.tab)).toEqual([]);
+				expect([w.releases(), w.logged().length]).toEqual([0, 0]);
+			} else {
+				await w.until(() => w.logged().length === 1, "the run's finalization");
+				expect([w.releases(), tern.closed()]).toEqual([1, [rec.tab]]);
+			}
+			expect(news(tern)).toBe(1);
+			next.stop();
+		}
+	});
+
+	test("while tern can't be asked a running run holds its claim and is never waited on; once tern answers, a shell in its tab is blocked and its own tab finalized once", async () => {
+		for (const shell of [true, false]) {
+			const { tern, w, rec } = await stopped();
+			tern.lose();
+			const next = w.loop();
+			await next.start();
+			const n = tern.commands().length;
+			await next.runs.recover(next.records());
+			await rounds(w);
+			expect(next.running.get(rec.runId)?.state).toBe("running");
+			expect(next.feed.filter((l) => l.includes("isn't followed until tern shows it"))).toHaveLength(1);
+			expect(touchedSince(tern, n, rec.tab)).toEqual([]);
+			if (shell) tern.shellIn(rec.tab);
+			w.kata.handOff();
+			tern.exit(rec.tab, 0);
+			tern.restore();
+			if (shell) {
+				await w.until(() => next.records()[0]?.state === "blocked", "the run blocked");
+				await rounds(w);
+				expect(touchedSince(tern, n, rec.tab)).toEqual([]);
+				expect([w.releases(), w.logged().length, next.running.size]).toEqual([0, 0, 0]);
+			} else {
+				await w.until(() => w.logged().length === 1, "the run's finalization");
+				expect(w.releases()).toBe(1);
+			}
+			expect(news(tern)).toBe(1);
+			next.stop();
+		}
+	});
+
+	test("a tab Tern restored without its env is the run's by its harness's marks (omp: overlay and session): followed, and its exit finalizes once", async () => {
+		const { tern, w, rec } = await stopped();
+		tern.restoreBare(rec.tab);
+		const next = w.loop();
+		await next.start();
+		await next.runs.recover(next.records());
+		expect(next.running.get(rec.runId)?.state).toBe("running");
+		w.kata.handOff();
+		tern.exit(rec.tab, 0);
+		await w.until(() => w.logged().length === 1, "the run's finalization");
+		expect([news(tern), w.releases(), tern.closed()]).toEqual([1, 1, [rec.tab]]);
+		next.stop();
 	});
 });
