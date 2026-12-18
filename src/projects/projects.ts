@@ -2,19 +2,23 @@
 // `roundhouse`) returns the exit code.
 // - list [--json]: the registered projects in order, as the daemon answers them; when no daemon answers (list never starts
 //   one), read from registry.json and labelled offline.
-// - import [--kv FILE] [--apply] [--json]: the Tern plugin's project list (its kv.json: --kv, else
+// - import [--kv FILE] [--apply DIGEST] [--json]: the Tern plugin's project list (its kv.json: --kv, else
 //   $TERN_CONFIG_DIR/plugin-data/roundhouse/kv.json, else beside `tern plugin dir`; the plugin's data folder is the same for
-//   a linked and an installed copy). Without --apply it previews what each entry resolves to and writes nothing; with
-//   --apply the daemon (started if need be) applies exactly that preview. kv.json is only read. A kv.json that can't be
-//   read or parsed imports nothing (exit 1). Import starts no loop: a listed `run` becomes an unconfirmed intent.
+//   a linked and an installed copy). Without --apply it previews what each entry resolves to, writes nothing and prints the
+//   command that applies it, carrying the preview's digest. --apply DIGEST imports only the preview the operator reviewed:
+//   the preview is made again (offline, before any no-op path) and a different digest is stale, so nothing is written and
+//   no daemon is started; a digest the registry already records as imported is a finished retry. The daemon (started if
+//   need be) then checks the same digest again under its lock. kv.json is only read; under --apply a missing one is the
+//   empty list. A kv.json that can't be read or parsed imports nothing (exit 1). Import starts no loop: a listed `run`
+//   becomes an unconfirmed intent.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
 import { errCode, isRecord } from "../runtime/files.ts";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
-import { RegistryError, listProjects, parseTernKv, previewImport, type ImportPreview, type Listed } from "./registry.ts";
+import { RegistryError, listProjects, parseTernKv, previewImport, readRegistry, type ImportPreview, type Listed } from "./registry.ts";
 
-export const USAGE = "usage: roundhouse projects list [--json] | import [--kv FILE] [--apply] [--json]";
+export const USAGE = "usage: roundhouse projects list [--json] | import [--kv FILE] [--apply DIGEST] [--json]";
 
 export interface ProjectsDeps {
 	argv: string[];
@@ -36,6 +40,9 @@ function listText(source: string, projects: Listed[]): string {
 	].join("\n");
 }
 
+const quote = (s: string) => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+const applyCommand = (p: ImportPreview) => `roundhouse projects import --kv ${quote(p.source)} --apply ${p.digest}`;
+
 function importText(p: ImportPreview, applied: boolean): string {
 	const lines = [`${applied ? "Imported" : "Preview of"} ${p.source}: ${p.entries.length} entr${p.entries.length === 1 ? "y" : "ies"}, ${p.changes} change${p.changes === 1 ? "" : "s"}.`];
 	for (const e of p.entries) {
@@ -44,7 +51,7 @@ function importText(p: ImportPreview, applied: boolean): string {
 		if (e.sameName.length) lines.push(`   also shown by that name: ${e.sameName.map(short).join(", ")}`);
 		if (e.next && e.outcome !== "add" && e.outcome !== "match") lines.push(`   next: ${e.next}`);
 	}
-	if (!applied && p.changes) lines.push("Nothing was written. Run again with --apply to import exactly this.");
+	if (!applied && p.changes) lines.push(`Nothing was written. To import exactly this preview, run:\n  ${applyCommand(p)}`);
 	if (applied) lines.push("No loop was started.");
 	return lines.join("\n");
 }
@@ -74,11 +81,13 @@ export async function main({ argv, env = process.env, platform = process.platfor
 		return 0;
 	}
 	if (sub === "import") {
-		let kv: string | null = null, apply = false, json = false;
+		let kv: string | null = null, apply: string | null = null, json = false;
 		for (let i = 0; i < rest.length; i++) {
 			const a = rest[i];
-			if (a === "--apply") apply = true;
-			else if (a === "--json") json = true;
+			if (a === "--apply") {
+				apply = rest[++i] ?? "";
+				if (!/^[0-9a-f]{64}$/.test(apply)) { stderr(`roundhouse projects: --apply takes the digest of the preview you reviewed: run \`roundhouse projects import\` first and use the command it prints.\n${USAGE}`); return 2; }
+			} else if (a === "--json") json = true;
 			else if (a === "--kv" && rest[i + 1]) kv = rest[++i] ?? null;
 			else { stderr(USAGE); return 2; }
 		}
@@ -92,17 +101,27 @@ export async function main({ argv, env = process.env, platform = process.platfor
 		}
 		let text: string;
 		try { text = readFileSync(kv, "utf8"); } catch (e) {
-			if (errCode(e) === "ENOENT") { stdout(json ? JSON.stringify({ source: kv, entries: [], changes: 0, applied: false }) : `No Tern project list at ${kv}: nothing to import.`); return 0; }
-			stderr(`roundhouse projects: can't read ${kv}: ${e instanceof Error ? e.message : String(e)}. Nothing was imported.`);
-			return 1;
+			if (errCode(e) !== "ENOENT") { stderr(`roundhouse projects: can't read ${kv}: ${e instanceof Error ? e.message : String(e)}. Nothing was imported.`); return 1; }
+			if (!apply) { stdout(json ? JSON.stringify({ source: kv, entries: [], changes: 0, applied: false }) : `No Tern project list at ${kv}: nothing to import.`); return 0; }
+			text = '{"projects":[]}'; // a list gone since the preview is the empty one: compared below like any other change
 		}
 		const entries = parseTernKv(text);
 		if (!Array.isArray(entries)) { stderr(`roundhouse projects: can't import ${kv}: ${entries.error}. Nothing was imported; the file is left as it is.`); return 1; }
 		try {
 			const p = await previewImport(deps, entries, kv);
-			if (!apply || !p.changes) { stdout(json ? JSON.stringify({ ...p, applied: false }) : importText(p, false)); return 0; }
+			if (!apply) { stdout(json ? JSON.stringify({ ...p, applied: false, ...(p.changes ? { apply: applyCommand(p) } : {}) }) : importText(p, false)); return 0; }
+			if (p.digest !== apply) {
+				const done = readRegistry(env, platform).imports.find((r) => r.digest === apply);
+				if (done) {
+					stdout(json ? JSON.stringify({ source: kv, applied: false, already: done }) : `That preview was already imported at ${done.at} (${done.added.length} added). Nothing was written.`);
+					return 0;
+				}
+				stderr(`roundhouse projects: the Tern list, a checkout or the registry changed since the preview you reviewed (${apply.slice(0, 12)}, now ${p.digest.slice(0, 12)}). Nothing was imported. Preview again: roundhouse projects import --kv ${quote(kv)}`);
+				return 1;
+			}
+			if (!p.changes) { stdout(json ? JSON.stringify({ ...p, applied: false }) : importText(p, false)); return 0; }
 			const c = await connect({ env, platform, role: "writer", start: true, timeout: 60_000 });
-			const done = await c.call("projects.import", { entries, source: kv, digest: p.digest }).finally(() => c.close());
+			const done = await c.call("projects.import", { entries, source: kv, digest: apply }).finally(() => c.close());
 			if (!isRecord(done) || !Array.isArray(done.entries)) throw new DaemonError("invalid", "the daemon's projects.import answer isn't one");
 			stdout(json ? JSON.stringify(done) : importText(done as unknown as ImportPreview, true)); // the daemon's own applyImport
 			return 0;

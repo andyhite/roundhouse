@@ -284,18 +284,98 @@ describe("through the daemon and the CLI", () => {
 		const out = [], err = [];
 		const cli = (...argv) => projects({ argv: ["projects", ...argv], env: w.env, run: w.run, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
 		expect(await cli("import", "--kv", kv)).toBe(0);
-		expect(out.pop()).toContain("Nothing was written. Run again with --apply");
+		const shown = out.pop();
+		expect(shown).toContain("Nothing was written. To import exactly this preview, run:");
 		expect(existsSync(w.registryFile)).toBe(false);
-		expect(await cli("import", "--kv", kv, "--apply", "--json")).toBe(0);
+		expect(await cli("import", "--kv", kv, "--apply")).toBe(2);
+		expect(err.pop()).toContain("--apply takes the digest of the preview you reviewed");
+		const command = shown.split("\n").pop().trim().split(" ");
+		expect(command.slice(0, 5)).toEqual(["roundhouse", "projects", "import", "--kv", kv]);
+		expect(await cli(...command.slice(2), "--json")).toBe(0);
 		expect(JSON.parse(out.pop())).toMatchObject({ applied: true, changes: 3 });
 		expect(readFileSync(kv, "utf8")).toBe(text);
 		expect(await cli("list", "--json")).toBe(0);
 		expect(JSON.parse(out.pop())).toMatchObject({ source: "daemon", projects: [{ shown: "A", intent: { confirmed: false } }, { shown: "b" }] });
 		writeFileSync(kv, text.slice(0, 30));
 		const rev = readRegistry(w.env).revision;
-		expect(await cli("import", "--kv", kv, "--apply")).toBe(1);
+		expect(await cli("import", "--kv", kv, "--apply", "0".repeat(64))).toBe(1);
 		expect(err.pop()).toContain("Nothing was imported");
 		expect(readRegistry(w.env).revision).toBe(rev);
+	});
+
+	// The preview the operator reviewed, then a change of one input before the apply: each is stale, writes nothing and
+	// starts no daemon (connect throws if reached).
+	async function reviewed(w, list) {
+		const kv = join(w.root, "kv.json");
+		writeFileSync(kv, JSON.stringify({ projects: list }));
+		const out = [], err = [], connects = [];
+		const cli = (...argv) => projects({ argv: ["projects", ...argv], env: w.env, run: w.run, stdout: (s) => out.push(s), stderr: (s) => err.push(s), connect: (o) => { connects.push(o); throw new Error("no daemon may be reached"); } });
+		expect(await cli("import", "--kv", kv, "--json")).toBe(0);
+		const preview = JSON.parse(out.pop());
+		expect(preview.apply).toBe(preview.changes ? `roundhouse projects import --kv ${kv} --apply ${preview.digest}` : undefined);
+		return { kv, out, err, connects, cli, preview, apply: () => cli("import", "--kv", kv, "--apply", preview.digest) };
+	}
+	const snapshot = (w) => (existsSync(w.registryFile) ? readFileSync(w.registryFile, "utf8") : null);
+
+	test.each([
+		["the list gains an entry the preview didn't show", async (w, r, { b }) => writeFileSync(r.kv, JSON.stringify({ projects: [{ path: r.preview.entries[0].path }, { path: b }] }))],
+		["the list is changed to empty", async (w, r) => writeFileSync(r.kv, JSON.stringify({ projects: [] }))],
+		["the list is deleted", async (w, r) => rmSync(r.kv)],
+		["the checkout at the listed path carries another identity", async (w, r, { a }) => { rmSync(a, { recursive: true, force: true }); await w.repo("a"); }],
+		["the registry changed", async (w, r, { b }) => { await addProject(w.deps, { path: b }); }],
+	])("an apply after %s is stale: nothing is written and no daemon is started", async (_, change) => {
+		const w = world();
+		const a = await w.repo("a"), b = await w.repo("b");
+		const r = await reviewed(w, [{ path: a, run: true }]);
+		expect(r.preview.changes).toBe(2);
+		await change(w, r, { a, b });
+		const before = snapshot(w);
+		expect(await r.apply()).toBe(1);
+		expect(r.err.pop()).toContain("changed since the preview you reviewed");
+		expect(snapshot(w)).toBe(before);
+		expect(r.connects).toEqual([]);
+	});
+
+	test("a preview with nothing to import can't be applied to a list that gained an entry since", async () => {
+		const w = world();
+		const a = await w.repo("a"), b = await w.repo("b");
+		await addProject(w.deps, { path: a });
+		const r = await reviewed(w, [{ path: a }]);
+		expect(r.preview).toMatchObject({ changes: 0 });
+		expect(r.preview.apply).toBeUndefined();
+		writeFileSync(r.kv, JSON.stringify({ projects: [{ path: a }, { path: b }] }));
+		const before = snapshot(w);
+		expect(await r.apply()).toBe(1);
+		expect(snapshot(w)).toBe(before);
+		expect(r.connects).toEqual([]);
+	});
+
+	test("the reviewed preview imports exactly once, as an unconfirmed intent with no loop; a retry writes nothing and keeps later changes", async () => {
+		const w = world();
+		await daemon(w);
+		const a = await w.repo("a"), b = await w.repo("b"), id = w.idOf(a);
+		const kv = join(w.root, "kv.json");
+		writeFileSync(kv, JSON.stringify({ projects: [{ path: a, run: true }] }));
+		const out = [], err = [];
+		const cli = (...argv) => projects({ argv: ["projects", ...argv], env: w.env, run: w.run, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+		expect(await cli("import", "--kv", kv)).toBe(0);
+		const apply = out.pop().split("\n").pop().trim().split(" ").slice(2);
+		expect(await cli(...apply)).toBe(0);
+		expect(out.pop()).toContain("No loop was started.");
+		const reg = readRegistry(w.env);
+		expect(reg.projects.map((m) => m.id)).toEqual([id]);
+		expect(reg.intents[id]).toMatchObject({ run: true, source: "import", confirmed: false });
+		expect(reg.imports).toHaveLength(1);
+		expect(existsSync(join(projectsDir(w.env), id, "loop.lock"))).toBe(false);
+		await setProject(w.deps, { id, name: "later" });
+		writeFileSync(kv, JSON.stringify({ projects: [{ path: a, run: true }, { path: b }] }));
+		const before = readFileSync(w.registryFile, "utf8");
+		expect(await cli(...apply)).toBe(0);
+		expect(out.pop()).toContain("already imported");
+		expect(await cli(...apply, "--json")).toBe(0);
+		expect(JSON.parse(out.pop())).toMatchObject({ applied: false, already: { added: [id] } });
+		expect(readFileSync(w.registryFile, "utf8")).toBe(before);
+		expect(err).toEqual([]);
 	});
 
 	test("projects list reads offline, labelled, when no daemon answers", async () => {
