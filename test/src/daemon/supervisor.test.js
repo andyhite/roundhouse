@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { LAUNCH_GRACE, makeSupervisor } from "../../../src/daemon/supervisor.ts";
+import { LAUNCH_GRACE, OPS_KEEP, makeSupervisor } from "../../../src/daemon/supervisor.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { connect } from "../../../src/daemon/client.ts";
 import { identify } from "../../support/identity.js";
@@ -286,7 +286,7 @@ describe("interrupted and undelivered actions", () => {
 		for (const k of ["drain", "detach", "restart"]) {
 			const w = world(), a = w.project("alpha"), s1 = w.sup({ signal: never });
 			const pid = await running(w, s1, a);
-			void s1.act(k, { id: a.id, op: "x", ...w.client() });
+			void s1.act(k, { id: a.id, op: "x", revision: 1, ...w.client() });
 			await Bun.sleep(0);
 			s1.close();
 			expect(w.loops()[a.id].effects).toEqual([{ kind: k, token: `t${pid}`, launch: null }]);
@@ -296,7 +296,7 @@ describe("interrupted and undelivered actions", () => {
 			expect(w.signals).toEqual([{ pid, name: k === "drain" ? "SIGTERM" : "SIGUSR1", wanted: k === "restart" }]);
 			expect(w.loops()[a.id].effects).toEqual([]);
 			// a client retrying its op gets the known answer and nothing is sent twice
-			expect(await s2.act(k, { id: a.id, op: "x", ...w.client() })).toMatchObject({ did: { drain: "draining", detach: "detached", restart: "restarting" }[k] });
+			expect(await s2.act(k, { id: a.id, op: "x", revision: 1, ...w.client() })).toMatchObject({ did: { drain: "draining", detach: "detached", restart: "restarting" }[k] });
 			expect(w.signals).toHaveLength(1);
 			if (k === "restart") { // not stuck restarting: the old loop goes, a new one starts
 				w.exitLoop(a, pid, 0, { stopped: true });
@@ -650,7 +650,7 @@ describe("daemon restart, stop and stale data", () => {
 		expect(d.code).toBe(0);
 		cleanup.push(() => d.stop());
 		const c = await connect({ env: w.env, release: "1.0.0", role: "writer", client: "tern", timeout: 2000 });
-		const [x, y] = await Promise.all([c.call("loops.start", { id: b.id, op: "op-1" }), c.call("loops.start", { id: b.id, op: "op-1" })]);
+		const [x, y] = await Promise.all([c.call("loops.start", { id: b.id, op: "op-1", revision: 0 }), c.call("loops.start", { id: b.id, op: "op-1", revision: 0 })]);
 		expect(x).toEqual(y);
 		const stop = await c.call("daemon.stop").catch((e) => e);
 		expect([stop.kind, stop.next]).toEqual(["refused", expect.stringContaining("loops.drain")]);
@@ -664,15 +664,62 @@ describe("daemon restart, stop and stale data", () => {
 		r.close();
 	});
 
-	test("op ids: the same op returns its known result; the id reused for another action is refused; a stale revision is refused", async () => {
-		const w = world(), a = w.project("alpha"), s = w.sup();
-		const first = await s.act("start", { id: a.id, op: "o1", ...w.client() });
-		await s.act("pause", { id: a.id, op: "o2", ...w.client() });
-		expect(await s.act("start", { id: a.id, op: "o2", ...w.client() }).catch((e) => e.error.data.kind)).toBe("refused");
-		expect(await s.act("pause", { id: a.id, op: "o2", ...w.client() })).toMatchObject({ did: "paused", revision: 2 });
-		expect(await kind(s.act("resume", { id: a.id, revision: 1, ...w.client() }))).toBe("stale");
+	test("op receipts bind the whole action: a retry after later actions and a daemon restart returns its result and changes nothing; reuse on another action is refused", async () => {
+		const w = world(), a = w.project("alpha"), b = w.project("beta"), s = w.sup();
+		const first = await s.act("start", { id: a.id, op: "o1", revision: 0, ...w.client() });
 		expect(first).toMatchObject({ revision: 1, did: "started" });
-		expect(w.loops()[a.id]).toMatchObject({ paused: true, revision: 2 });
+		const paused = await s.act("pause", { id: a.id, op: "o2", revision: 1, ...w.client() });
+		expect(await s.act("resume", { id: a.id, op: "o3", revision: 2, ...w.client() })).toMatchObject({ did: "resumed", revision: 3 });
+		// the delayed retry of the pause: its first answer, and the resume after it stands
+		expect(await s.act("pause", { id: a.id, op: "o2", revision: 1, ...w.client() })).toEqual(paused);
+		expect(w.loops()[a.id]).toMatchObject({ paused: false, revision: 3 });
+		// the same id on another verb, input or project: refused, nothing changed
+		expect(await kind(s.act("start", { id: a.id, op: "o2", revision: 1, ...w.client() }))).toBe("refused");
+		expect(await kind(s.act("pause", { id: a.id, op: "o2", revision: 3, ...w.client() }))).toBe("refused");
+		expect(await kind(s.act("start", { id: b.id, op: "o1", revision: 0, ...w.client() }))).toBe("refused");
+		expect(b.id in w.loops()).toBe(false);
+		// a start's id reused with another host, mode or pause: refused, never the first start's success
+		for (const other of [{ host: "headless" }, { mode: "runs" }, { paused: true }]) expect(await kind(s.act("start", { id: a.id, op: "o1", revision: 0, ...other, ...w.client() }))).toBe("refused");
+		expect(await kind(s.act("start", { id: a.id, op: "o1", revision: 0, ...w.client("cli") }))).toBe("refused"); // another client picks another default host
+		// a new daemon keeps the receipts
+		s.close();
+		const s2 = w.sup();
+		expect(await s2.act("pause", { id: a.id, op: "o2", revision: 1, ...w.client() })).toEqual(paused);
+		expect(await s2.act("start", { id: a.id, op: "o1", revision: 0, ...w.client() })).toEqual(first);
+		expect(await kind(s2.act("pause", { id: a.id, op: "o2", revision: 1, host: "tern", ...w.client() }))).toBe("refused");
+		expect(w.loops()[a.id]).toMatchObject({ paused: false, revision: 3 });
+		expect(w.launches).toHaveLength(1);
+		// revisions still hold, and an op must carry one
+		expect(await kind(s2.act("resume", { id: a.id, revision: 1, ...w.client() }))).toBe("stale");
+		expect(await kind(s2.act("pause", { id: a.id, op: "o4", ...w.client() }))).toBe("params");
+	});
+
+	test("a no-op leaves a receipt even with no entry: no-op drain, start, then the delayed drain retry doesn't stop the loop", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		const noop = await s.act("drain", { id: a.id, op: "d1", revision: 0, ...w.client() });
+		expect(noop).toEqual({ id: a.id, did: "already", revision: 0, desired: null });
+		expect(a.id in w.loops()).toBe(false); // no entry made for it
+		await s.act("start", { id: a.id, op: "s1", revision: 0, ...w.client() });
+		expect(await s.act("drain", { id: a.id, op: "d1", revision: 0, ...w.client() })).toEqual(noop);
+		s.close();
+		expect(await w.sup().act("drain", { id: a.id, op: "d1", revision: 0, ...w.client() })).toEqual(noop);
+		expect(w.loops()[a.id]).toMatchObject({ run: true, revision: 1 });
+		expect(w.signals).toHaveLength(0);
+	});
+
+	test(`receipts are bounded to the newest ${OPS_KEEP}: a retry whose receipt has gone is stale, never run again`, async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await s.act("start", { id: a.id, op: "s1", revision: 0, ...w.client() });
+		await s.act("pause", { id: a.id, op: "p1", revision: 1, ...w.client() });
+		await s.act("resume", { id: a.id, op: "r1", revision: 2, ...w.client() });
+		for (let i = 0; i < OPS_KEEP - 3; i++) await s.act("resume", { id: a.id, op: `n${i}`, revision: 3, ...w.client() }); // no-ops
+		expect(await s.act("start", { id: a.id, op: "s1", revision: 0, ...w.client() })).toMatchObject({ did: "started", revision: 1 }); // the oldest still kept
+		await s.act("resume", { id: a.id, op: "last", revision: 3, ...w.client() });
+		const ops = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8")).ops;
+		expect(ops).toHaveLength(OPS_KEEP);
+		expect(ops.some((r) => r.op === "s1")).toBe(false);
+		expect(await kind(s.act("start", { id: a.id, op: "s1", revision: 0, ...w.client() }))).toBe("stale");
+		expect(w.loops()[a.id]).toMatchObject({ run: true, paused: false, revision: 3 });
 	});
 
 	test("a loops.json that can't be read is never written over: actions and lists refuse, stop refuses", async () => {

@@ -23,7 +23,10 @@
 //   pid, or with none recorded an owner that took the lock after it). Reconcile delivers what is owed to that owner, keeps
 //   what didn't take (a signal answered false or a throw) for the next round, and drops one whose owner is gone or was
 //   replaced: a replacement is never signalled. Delivering twice is safe (a second drain or detach, the same paused file).
-// An action may carry an op id: the same op again returns its known result; the id reused for another action is refused.
+// An action may carry an op id, with the revision it was decided on. Its receipt binds the id to the whole action (verb,
+// checkout, client and every input): the same action again returns its first result, after any later action and across
+// a daemon restart; the id on any other action is refused. Receipts are kept in loops.json, the newest OPS_KEEP; a retry
+// whose receipt has gone meets its revision check (stale) instead of running again, which is why an op needs a revision.
 // Its result is the state after delivery: desired.effects lists any effect still owed.
 import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
@@ -44,6 +47,7 @@ import type { Method } from "./server.ts";
 
 export const LOOPS_LOCK = "loops.lock";
 export const LAUNCH_GRACE = 30_000; // a loop takes its lock in its first seconds; one launched longer ago without a pid is gone
+export const OPS_KEEP = 256; // op receipts kept, oldest dropped first
 const BACKSTOP = 10_000; // a round for every wanted loop, as the Tern plugin's: catches a loop this daemon didn't start ending
 const STDERR_KEEP = 4000;
 
@@ -68,10 +72,10 @@ export interface Desired {
 	effects: Effect[]; // what actions owe a loop and haven't delivered yet, oldest first
 	stop: "drain" | "detach" | "stopped" | "failed" | null; // why run is false
 	error: string | null; // a failed start's
-	op: { id: string; kind: OpKind; result: unknown } | null;
 	at: number;
 }
-interface Store { version: 1; loops: Record<string, Desired> }
+interface Receipt { op: string; key: string; result: unknown; at: number }
+interface Store { version: 1; loops: Record<string, Desired>; ops: Receipt[] }
 
 export interface Exit { status: number | null; ms: number; stderr: string; timedOut: boolean }
 export interface Observed { reconciled: boolean; alive: boolean; pid: number | null; act: string | null; error: string | null; at: number | null; child: number | null; exit: Exit | null; keep: Record<string, number> }
@@ -110,13 +114,18 @@ function parseDesired(v: unknown): Desired {
 		const { pending, ...rest } = v;
 		v = { ...rest, effects: pending === "SIGTERM" || pending === "SIGUSR1" ? [{ kind: pending === "SIGTERM" ? "drain" : "detach", token: null, launch: v.launch ?? null }] : [] };
 	}
+	// an earlier release's single receipt, bound to its verb alone: dropped (its retry meets its revision check)
+	if (isRecord(v)) delete v.op;
 	const ok = isRecord(v) && int(v.revision) && typeof v.run === "boolean" && MODES.includes(String(v.mode)) && typeof v.paused === "boolean" && validHost(v.host)
 		&& int(v.slots) && typeof v.session === "string" && intOrNull(v.since) && intOrNull(v.restart) && STOPS.includes(v.stop) && strOrNull(v.error) && int(v.at) && launchOk(v.launch)
 		&& Array.isArray(v.effects) && v.effects.every((e) => isRecord(e) && KINDS.includes(String(e.kind)) && e.kind !== "start" && strOrNull(e.token) && launchOk(e.launch))
-		&& (v.op === null || (isRecord(v.op) && typeof v.op.id === "string" && KINDS.includes(String(v.op.kind))));
-	if (!ok) throw new Unreadable("a loop entry is malformed");
+	if (!ok || !isRecord(v)) throw new Unreadable("a loop entry is malformed");
 	return v as unknown as Desired; // every field checked above
 }
+const parseReceipt = (v: unknown): Receipt => {
+	if (!isRecord(v) || typeof v.op !== "string" || typeof v.key !== "string" || !int(v.at) || !("result" in v)) throw new Unreadable("an op receipt is malformed");
+	return { op: v.op, key: v.key, result: v.result, at: v.at };
+};
 
 // The supervisor: start() reconciles every checkout in loops.json and keeps the backstop round; methods are loops.*;
 // refuseStop is the daemon's daemon.stop guard; close() stops its timers and leaves every loop running.
@@ -137,26 +146,38 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	const read = (): Store => {
 		let v: unknown;
 		try { v = readJson(file, { version: 1, loops: {} }); } catch (e) { throw new Unreadable(`can't read ${file}: ${e instanceof Error ? e.message : String(e)}`); }
-		if (!isRecord(v) || v.version !== 1 || !isRecord(v.loops)) throw new Unreadable(`${file} isn't a version 1 loops file`);
+		const ops: unknown = isRecord(v) ? v.ops ?? [] : null;
+		if (!isRecord(v) || v.version !== 1 || !isRecord(v.loops) || !Array.isArray(ops)) throw new Unreadable(`${file} isn't a version 1 loops file`);
 		const loops: Record<string, Desired> = {};
 		for (const [id, d] of Object.entries(v.loops)) { if (!isUuid(id)) throw new Unreadable("a loop entry isn't a checkout's uuid"); loops[id] = parseDesired(d); }
-		return { version: 1, loops };
+		return { version: 1, loops, ops: ops.map(parseReceipt) };
 	};
-	// Changes id's entry under loops.lock (the file reread under it, replaced whole); bump: a new revision.
-	const save = async (id: string, patch: Partial<Desired> | ((d: Desired | undefined) => Desired), bump = false): Promise<Desired> => {
+	// Changes the store under loops.lock (the file reread under it, replaced whole).
+	const update = async <T>(fn: (s: Store) => T): Promise<T> => {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		let held = await flock(lockFile);
 		for (let i = 0; held.code === 75 && i < 400; i++) { await Bun.sleep(25); held = await flock(lockFile); }
 		if (held.code !== 0 && held.code !== 127) throw new Error(`can't take ${lockFile}: ${"error" in held ? held.error : `exit ${held.code}`}`);
 		try {
-			const s = read(), was = s.loops[id];
-			const next = typeof patch === "function" ? patch(was) : { ...(was as Desired), ...patch };
-			s.loops[id] = { ...next, revision: (was?.revision ?? 0) + (bump ? 1 : 0), at: now() };
+			const s = read(), r = fn(s);
 			atomicWrite(file, `${JSON.stringify(s, null, "\t")}\n`);
 			if (platform !== "win32") chmodSync(file, 0o600);
-			return s.loops[id];
+			return r;
 		} finally { if ("release" in held) held.release(); }
 	};
+	// Records an op's receipt; checked again under the lock, so two checkouts' queues can't both take one id.
+	const receipt = (s: Store, r: Omit<Receipt, "at">) => {
+		const had = s.ops.find((x) => x.op === r.op);
+		if (had && had.key !== r.key) throw reused(r.op);
+		s.ops = [...s.ops.filter((x) => x !== had), { ...r, at: now() }].slice(-OPS_KEEP);
+	};
+	// Changes id's entry (and records op's receipt in the same write); bump: a new revision.
+	const save = (id: string, patch: Partial<Desired> | ((d: Desired | undefined) => Desired), bump = false, op?: Omit<Receipt, "at">): Promise<Desired> => update((s) => {
+		if (op) receipt(s, op);
+		const was = s.loops[id];
+		const next = typeof patch === "function" ? patch(was) : { ...(was as Desired), ...patch };
+		return s.loops[id] = { ...next, revision: (was?.revision ?? 0) + (bump ? 1 : 0), at: now() };
+	});
 
 	const observed = new Map<string, Observed>();
 	const obs = (id: string): Observed => {
@@ -303,14 +324,18 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 
 	// ── actions ───────────────────────────────────────────────────────────────────────────────
 	const refused = (msg: string, next: string | null = null) => new MethodError(rpcError("refused", msg, next));
-	const publicOf = (d: Desired) => { const { op, ...rest } = d; return rest; };
+	const reused = (op: string) => refused(`op ${op} was another action: its verb, project or inputs differ`, "Use a new op id for a new action.");
 	const act = (kind: OpKind, ask: Ask) => serial(ask.id, async () => {
 		const { id } = ask, o = obs(id);
+		if (ask.op !== undefined && ask.revision === undefined) throw new MethodError(rpcError("params", "an op needs the revision it was decided on", "List the loops and send the project's revision with the op."));
 		if (!o.reconciled) try { await reconcile(id); } catch (e) { throw new MethodError(rpcError("unavailable", `can't reconcile ${id}'s loop yet: ${message(e)}`, "Try again in a moment; until its loop's owner is known, nothing is changed.")); }
-		const was = read().loops[id];
-		if (ask.op !== undefined && was?.op?.id === ask.op) {
-			if (was.op.kind === kind) return was.op.result;
-			throw refused(`op ${ask.op} was a ${was.op.kind}, not a ${kind}`, "Use a new op id for a new action.");
+		const store = read(), was = store.loops[id];
+		// the action as asked, every input that decides what it does: a receipt answers only this action again
+		const key = JSON.stringify([kind, id, ask.client, ask.revision ?? null, ask.mode ?? null, ask.host ?? null, ask.paused ?? null]);
+		const had = ask.op === undefined ? undefined : store.ops.find((r) => r.op === ask.op);
+		if (had) {
+			if (had.key === key) return had.result;
+			throw reused(had.op);
 		}
 		if (ask.revision !== undefined && (was?.revision ?? 0) !== ask.revision) throw new MethodError(rpcError("stale", `${id}'s loop is at revision ${was?.revision ?? 0}, not ${ask.revision}`, "List the loops again and retry with the new revision."));
 		const { owner, pid } = ownerOf(id);
@@ -335,7 +360,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 				const where = launchCheckout(id, env, platform);
 				if ("why" in where) throw refused(`${id} can't be started: ${where.why}`, where.next);
 				did = owner ? "adopted" : "started";
-				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), since: null, launch: was?.launch ?? null, restart: null, effects: [], stop: null, error: null, op: null, at: 0 };
+				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), since: null, launch: was?.launch ?? null, restart: null, effects: [], stop: null, error: null, at: 0 };
 				o.exit = null;
 				o.keep = {};
 			}
@@ -360,32 +385,33 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			}
 		}
 		let result: unknown;
+		const op = ask.op === undefined ? undefined : { op: ask.op, key, result: null as unknown };
 		if (next) {
 			const revision = (was?.revision ?? 0) + 1;
 			let desired: Desired = { ...next, revision };
-			const opOf = (d: Desired) => (ask.op === undefined ? null : { id: ask.op, kind, result: { id, did, revision, desired: publicOf(d) } });
-			await save(id, () => ({ ...desired, op: opOf(desired) }), true);
+			const opOf = (d: Desired) => op && { ...op, result: { id, did, revision, desired: d } };
+			await save(id, () => desired, true, opOf(desired));
 			// delivered after the intent and its effects are saved: a crash from here on leaves them for the next reconcile
 			if (desired.effects.length) {
 				desired = { ...desired, effects: await deliver(id, desired.effects, owner, desired.launch, starting) };
-				await save(id, { effects: desired.effects, op: opOf(desired) });
+				await save(id, { effects: desired.effects }, false, opOf(desired)); // the receipt answers with the state after delivery
 			}
-			result = { id, did, revision, desired: publicOf(desired) };
+			result = { id, did, revision, desired };
 		} else {
-			result = { id, did, revision: was?.revision ?? 0, desired: was ? publicOf(was) : null };
-			if (ask.op !== undefined && was) await save(id, { op: { id: ask.op, kind, result } });
+			result = { id, did, revision: was?.revision ?? 0, desired: was ?? null };
+			if (op) await update((s) => receipt(s, { ...op, result })); // a no-op's receipt too, with or without an entry
 		}
 		void kick(id);
 		return result;
 	});
-	const defaults = (): Desired => ({ revision: 0, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "", since: null, launch: null, restart: null, effects: [], stop: null, error: null, op: null, at: 0 });
+	const defaults = (): Desired => ({ revision: 0, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "", since: null, launch: null, restart: null, effects: [], stop: null, error: null, at: 0 });
 
 	const list = async () => {
 		let s: Store;
 		try { s = read(); } catch (e) { throw refused(message(e), "Restore it from a backup or move it aside; the daemon never writes over a loops file it can't read."); }
 		return { loops: Object.entries(s.loops).map(([id, d]) => {
 			const o = obs(id);
-			return { id, desired: publicOf(d), observed: { stale: !o.reconciled, act: o.act, alive: o.alive, pid: o.pid, error: o.error, at: o.at, child: o.child } };
+			return { id, desired: d, observed: { stale: !o.reconciled, act: o.act, alive: o.alive, pid: o.pid, error: o.error, at: o.at, child: o.child } };
 		}) };
 	};
 
@@ -442,7 +468,7 @@ const realSpawn: Spawn = (argv, { cwd, env, stderr }) => {
 
 // loops.* for the daemon. Every param is validated here (the socket's input is untrusted); actions need a writer.
 //   loops.list {}                                                    → { loops: [{ id, desired, observed }] }
-//   loops.start { id, mode?, host?, paused?, op?, revision? }         → { id, did, revision, desired }
+//   loops.start { id, mode?, host?, paused?, op?, revision? }         → { id, did, revision, desired } (op needs revision)
 //   loops.pause|resume|drain|detach|restart { id, op?, revision? }    → the same
 function loopMethods(list: () => Promise<unknown>, act: (kind: OpKind, ask: Ask) => Promise<unknown>): Record<string, Method> {
 	const bad = (why: string) => new MethodError(rpcError("params", why));
