@@ -177,10 +177,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const path = real(c.main) ?? c.main, oldReal = real(oldDir) ?? oldDir, same = path === oldReal;
 		const listed = rest.flatMap((a, i) => (rest[i - 1] === "--listed" ? [real(a) ?? a] : [])).filter((d) => d !== oldReal);
 		if (listed.includes(path)) return refuse(`${path} is already in the list. Pick another checkout, or remove that one first.`);
-		// What still acts or waits at a checkout: the loop's owner lock (as status reads it), its run records (only a blocked one
-		// can't act; a recovery one still holds its claim, worktree and lock), and its saved Runs (src/loop/scopes.ts), which
-		// outlive their owner (a paused Run, one handed to a stopped loop). A record or Run file it can't read counts too:
-		// repointing the entry past either would strand its recovery, or attach supervision to work that isn't the project's.
+		// What still acts or waits at a checkout: the loop's owner lock (as status reads it), its run records (a blocked one too:
+		// its outcome is unknown until the human clears it; a recovery one still holds its claim, worktree and lock), and its saved
+		// Runs (src/loop/scopes.ts), which outlive their owner (a paused Run, one handed to a stopped loop). A record or Run file
+		// it can't read counts too: repointing the entry past either would strand its recovery, or attach supervision to work that isn't the project's.
 		// Both stores count: an old loop still holds its lock in <git dir>/roundhouse until roundhouse upgrade moves it.
 		const busyAt = async (dir: string) => {
 			const c = await checkoutOf(run, dir, env);
@@ -188,8 +188,8 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			const s = await projectState(c, { env, ignoreLegacy: true });
 			return [legacyStateDir(c.common), ...(s.ok ? [s.dir] : [])].some(stateBusy);
 		};
-		if (await busyAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live or recovering sessions, unreadable session records or saved Runs: stop its loop and finish them first.`);
-		if (!same && await busyAt(path)) return refuse(`A loop is running at ${path}, or it has live or recovering sessions, unreadable session records or saved Runs: stop it and finish them first.`);
+		if (await busyAt(oldReal)) return refuse(`The loop at ${oldReal} is running or has live, recovering or blocked sessions, unreadable session records or saved Runs: stop its loop and finish or clear them first.`);
+		if (!same && await busyAt(path)) return refuse(`A loop is running at ${path}, or it has live, recovering or blocked sessions, unreadable session records or saved Runs: stop it and finish or clear them first.`);
 		const nameOf = (dir: string) => { try { return tomlProjectName(readFileSync(join(dir, ".kata.toml"), "utf8")); } catch { return null; } };
 		const kata = nameOf(path);
 		if (!kata) return refuse(`${path} has no .kata.toml binding. Add the project from the Add project picker first, or bind it with kata init.`);

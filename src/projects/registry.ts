@@ -21,7 +21,7 @@ import { pidAlive } from "../runtime/process.ts";
 import { samePath, stateDir } from "../runtime/platform.ts";
 import { checkoutOf, isUuid, projectState, projectsDir, recordAt, recordsNaming, requireState, type Flock } from "../runtime/project-state.ts";
 import type { RunCommand } from "../runtime/command.ts";
-import { loadRecords } from "../loop/records.ts";
+import { clearSteps, loadRecords, stepLines } from "../loop/records.ts";
 import { readScopes } from "../loop/scopes.ts";
 
 export const REGISTRY_FILE = "registry.json";
@@ -139,15 +139,24 @@ export async function resolvePath(deps: RegistryDeps, path: string): Promise<Res
 	return { ok: false, outcome, id: s.id, root: s.root, candidates: s.candidates, why: s.why, next: s.next };
 }
 
-// Whether the state dir holds work that removing or repointing its project would strand: a live loop (its owner lock),
-// a run record that isn't blocked or can't be read, or a saved Run (src/loop/scopes.ts). Unreadable counts as busy.
-export function stateBusy(st: string): boolean {
-	if (ownerAlive(lockOwner(join(st, "loop.lock")), pidAlive)) return true;
+// What in the state dir removing or repointing its project would strand, and the next step; null: nothing. A live loop
+// (its owner lock), a run record (a blocked one too: its launch or finalizing may still have an outcome, so only the
+// human's clearing steps settle it), a record that can't be read, or a saved Run (src/loop/scopes.ts). Unreadable counts.
+export function unresolvedWork(st: string): { why: string; next: string } | null {
+	const stop = "Stop its loop and finish or resolve that work first; removing it would strand it.";
+	if (ownerAlive(lockOwner(join(st, "loop.lock")), pidAlive)) return { why: "a running loop", next: stop };
 	try {
 		const runs = loadRecords(join(st, "runs")), sc = readScopes(st);
-		return runs.unreadable.length > 0 || runs.records.some((r) => r.state !== "blocked") || [sc.scopes, sc.starting, sc.members, sc.unreadable].some((l) => l.length > 0);
-	} catch { return true; }
+		const blocked = runs.records.filter((r) => r.state === "blocked");
+		if (runs.unreadable.length > 0 || runs.records.length > blocked.length || [sc.scopes, sc.starting, sc.members, sc.unreadable].some((l) => l.length > 0)) return { why: "live or recovering sessions, unreadable session records or saved Runs", next: stop };
+		if (!blocked.length) return null;
+		return {
+			why: `blocked sessions whose outcome is unknown: ${blocked.map((r) => `${r.role} ${r.id} (run ${r.runId})`).join(", ")}`,
+			next: blocked.map((r) => [`${r.role} ${r.id} (run ${r.runId}):`, ...stepLines(clearSteps(r, join(st, "runs", `${r.runId}.json`)))].join("\n")).join("\n\n"),
+		};
+	} catch { return { why: "state that can't be read", next: stop }; }
 }
+export const stateBusy = (st: string): boolean => unresolvedWork(st) !== null;
 
 // Where a member's checkout is, as its state record says, and whether it is there: ok, missing (the folder is gone),
 // elsewhere (the folder holds another identity or none: the checkout moved somewhere unknown), forgotten (no state dir:
@@ -203,7 +212,8 @@ export function removeProject(deps: RegistryDeps, req: { id: string; revision?: 
 	return update(deps, req.revision, async (reg) => {
 		const { i } = member(reg, req.id);
 		const st = join(projectsDir(deps.env, deps.platform), req.id);
-		if (existsSync(st) && stateBusy(st)) throw new RegistryError("refused", `${req.id} has a running loop, live or recovering sessions, unreadable session records or saved Runs`, "Stop its loop and finish or resolve that work first; removing it would strand it.");
+		const work = existsSync(st) ? unresolvedWork(st) : null;
+		if (work) throw new RegistryError("refused", `${req.id} has ${work.why}`, work.next);
 		reg.projects.splice(i, 1);
 		delete reg.intents[req.id];
 		return { result: { removed: req.id }, changed: true };

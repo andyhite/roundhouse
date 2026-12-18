@@ -222,6 +222,31 @@ describe("registry operations", () => {
 		expect(readFileSync(join(st, "log.jsonl"), "utf8")).toBe("{}\n");
 		expect(existsSync(join(a, ".roundhouse/state.json"))).toBe(true);
 	});
+
+	test("a blocked attempt with no loop keeps the project listed until it is cleared, giving its clearing steps", async () => {
+		const w = world();
+		const a = await w.repo("a"), id = w.idOf(a), st = join(projectsDir(w.env), id);
+		writeFileSync(join(st, "log.jsonl"), "{}\n");
+		await imported(w.deps, [{ path: a, slots: 2, run: true }]); // membership and a run intent
+		expect(readRegistry(w.env).intents[id]).toMatchObject({ run: true });
+		const rec = { runId: "r1", id: "g1", role: "generator", state: "blocked", session: "g1-r1", tab: 7, token: "tok", wt: "/tmp/wt", reason: "launch state unknown and its tab is gone" };
+		const file = join(st, "runs", "r1.json");
+		mkdirSync(join(st, "runs"), { recursive: true });
+		writeFileSync(file, JSON.stringify(rec));
+		const before = readFileSync(w.registryFile, "utf8");
+		const e = await removeProject(w.deps, { id }).then(() => null, (x) => x);
+		expect(e.kind).toBe("refused");
+		expect(e.message).toContain("generator g1 (run r1)");
+		expect(e.next).toContain("kata show g1");
+		expect(e.next).toContain(`rm '${file}'`);
+		expect(readFileSync(w.registryFile, "utf8")).toBe(before); // revision, membership and intent
+		expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(rec);
+		expect(readFileSync(join(st, "log.jsonl"), "utf8")).toBe("{}\n");
+		rmSync(file); // the clearing steps' last step, once the claim is settled
+		await removeProject(w.deps, { id });
+		expect(readRegistry(w.env)).toMatchObject({ projects: [], intents: {} });
+		expect(readFileSync(join(st, "log.jsonl"), "utf8")).toBe("{}\n");
+	});
 });
 
 describe("through the daemon and the CLI", () => {

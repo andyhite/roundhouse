@@ -299,23 +299,21 @@ test("relocate: each refusal names the path field and writes nothing in either c
 	const run = (state) => writeFileSync(join(old, `.git/roundhouse/runs/${state}.json`), JSON.stringify({ runId: state, id: "x-1", state }));
 	run("running"); await no("stop its loop", dest); unlock(old);
 	mkdirSync(join(old, ".git/roundhouse/runs"), { recursive: true });
-	run("recovery"); await no("recovering sessions", dest); unlock(old);
+	run("recovery"); await no("recovering or blocked sessions", dest); unlock(old);
 	mkdirSync(join(old, ".git/roundhouse/runs"), { recursive: true });
-	run("blocked"); // a blocked record can't act: it doesn't stop a move
-	expect((await project("relocate", old, dest)).code).toBe(0);
-	unlock(old);
+	run("blocked"); await no("recovering or blocked sessions", dest); unlock(old); // its outcome is unknown: it isn't inert
 	// with no loop alive: a record it can't read, or a saved Run (a paused one, one handed to a stopped loop, an epic
 	// Run's member, one it can't read), at either end
 	const put = (dir, rel, text) => { mkdirSync(dirname(join(dir, ".git/roundhouse", rel)), { recursive: true }); writeFileSync(join(dir, ".git/roundhouse", rel), text); };
 	const scope = JSON.stringify({ id: "s1", kind: "issue", issue: "ab12", models: {}, plan: {}, at: "2026-01-01T00:00:00Z" });
 	for (const [rel, text] of [["runs/torn.json", "{"], ["scopes/ab12.json", scope], ["scopes/cd34.json", JSON.stringify({ id: "s1", kind: "member", issue: "cd34", of: "ab12" })], ["scopes/ef56.json", "{"]]) {
-		put(old, rel, text); await no("stop its loop and finish them", dest); unlock(old);
-		put(dest, rel, text); await no(`A loop is running at ${dest}, or it has live or recovering sessions, unreadable session records or saved Runs`, dest); unlock(dest);
+		put(old, rel, text); await no("stop its loop and finish or clear them", dest); unlock(old);
+		put(dest, rel, text); await no(`A loop is running at ${dest}, or it has live, recovering or blocked sessions, unreadable session records or saved Runs`, dest); unlock(dest);
 	}
 	put(old, "scopes/ab12.json", scope); put(old, "scopes/s1.control.1", JSON.stringify({ revision: 1, paused: true }));
 	await no("saved Runs", dest); unlock(old);
 	put(dest, "runs/r.json", JSON.stringify({ runId: "r", id: "x-1", state: "running" }));
-	await no("live or recovering sessions", dest); unlock(dest);
+	await no("live, recovering or blocked sessions", dest); unlock(dest);
 	expect((await project("relocate", old, dest)).code).toBe(0); // all of it gone: the move is allowed again
 	expect(snap()).toEqual(before);
 });

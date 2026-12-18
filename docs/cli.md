@@ -288,7 +288,7 @@ One daemon serves each user and state home. It listens on a Unix socket in its p
 | `daemon logs [--lines N]` | The last N lines (default 50) of `daemon.log` and the log before it, redacted again as they are printed. Works with no daemon running. |
 | `daemon run` | The daemon in the foreground, which `start` spawns detached. Exits 75 when another daemon already holds the lock; a live daemon's socket and token are never touched. Stops on SIGTERM, SIGINT or SIGHUP, or when a client asks. |
 
-The daemon also serves the [project registry](files.md#the-project-registry) as `projects.list` (any client) and `projects.add`, `projects.remove`, `projects.move`, `projects.set`, `projects.relocate` and `projects.import` (writers). Each write can name the `revision` it saw; another answers `stale`. A target that can't be used (no validated identity, a copy, live work) answers `refused` with the next step.
+The daemon also serves the [project registry](files.md#the-project-registry) as `projects.list` (any client) and `projects.add`, `projects.remove`, `projects.move`, `projects.set`, `projects.relocate` and `projects.import` (writers). Each write can name the `revision` it saw; another answers `stale`. A target that can't be used (no validated identity, a copy, live or unresolved work, a blocked session included) answers `refused` with the next step.
 
 ### `roundhouse projects`
 

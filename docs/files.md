@@ -61,7 +61,7 @@ The whole `.roundhouse/` tree is a [guarded path](trust.md#guarded-paths) (a ses
 
 ### The project registry
 
-The projects you listed live in the state home, beside the daemon's folder, by checkout id: `roundhouse projects` and the daemon's `projects.*` methods read and write them. A registered project is one in this list; a known one is any with a state dir; the two differ, and removing a project from the list never deletes its state dir or history.
+The projects you listed live in the state home, beside the daemon's folder, by checkout id: `roundhouse projects` and the daemon's `projects.*` methods read and write them. A registered project is one in this list; a known one is any with a state dir; the two differ, and removing a project from the list never deletes its state dir or history. Removal is refused while that state holds a running loop, a live, recovering or blocked session, a session record it can't read or a saved Run. A blocked session's outcome is unknown, so its refusal gives the steps `roundhouse status` shows to clear it; once its record is gone the project can be removed.
 
 | File | What it is |
 |---|---|
