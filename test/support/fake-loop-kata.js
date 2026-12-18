@@ -220,11 +220,13 @@ export async function kataCall(argv, env) {
 			case "list": print({ issues: kataFilter(all, flags, { limit: 200 }).map((x) => ({ author: "human", ...x })) }); break;
 			// search: the issues the filters keep, whatever the query (the tests pick the candidates)
 			case "search": print({ results: kataFilter(all, flags, { status: "all", limit: 20 }).map((issue) => ({ issue, score: 1 })) }); break;
-			// edit: --priority, --related (symmetric), and --title and --body (a landing's check of the issues tied to it)
+			// edit: --priority, --related (symmetric), and --title and --body (a landing's check of the issues tied to it; intake's
+			// import), which advance content_revision as kata's do
 			case "edit":
 				if ("--priority" in flags) i.priority = Number(opt("--priority"));
 				if ("--title" in flags) i.title = opt("--title");
 				if ("--body" in flags) i.body = opt("--body");
+				if ("--title" in flags || "--body" in flags) i.content_revision = (i.content_revision ?? 1) + 1;
 				if ("--related" in flags) {
 					const o = opt("--related");
 					i.related = [...new Set([...(i.related ?? []), o])];

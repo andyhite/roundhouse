@@ -4,6 +4,7 @@
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
+import { importCriteria } from "../issues/criteria-import.ts";
 import { classify, isCriterion } from "../issues/kind.ts";
 import { issueStatus, issuesOf, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
@@ -71,7 +72,8 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
 	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held (blocked, waiting on you), unjudged.
-	// Intake never edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an
+	// Intake never edits a title, closes an issue or changes a priority it didn't set; its one body edit removes an imported
+	// ## Acceptance checklist (src/issues/criteria-import.ts). One pass at a time: an
 	// admission that finds one running admits without waiting for it. A write that fails for one issue is warned once per
 	// issue and leaves it for the next pass; the others still go through.
 	let intaking = false, intakeFailing = false;
@@ -99,6 +101,16 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 						if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
 						await kataDo(["meta", "set", id, "intake.done", "exempt"], "roundhouse"); intakeWarned.delete(id); continue;
 					}
+					// The description's acceptance checklist becomes Criterion records before anything judges or admits the
+					// issue, judge or not. A held import leaves it blocked for you with no intake.done; a reply returns it to
+					// triage, and the next pass imports again.
+					const imported = await importCriteria(id, { show: showIssue, write: (args) => kataDo(args, "roundhouse") });
+					if (imported.state === "held") {
+						await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse", before: "triage", attention: "needs-human", reason: imported.reason, cause: "question", comment: `roundhouse import: ${imported.note}` });
+						intakeWarned.delete(id);
+						say(`${clock()}  intake ${bold(id)}: held: ${imported.reason}`);
+						continue;
+					}
 					const stranger = typeof i.author !== "string" || !trusted.has(i.author);
 					if (judgeDown && !stranger) continue;
 					let judged: IntakeJudgement | null = null;
@@ -113,6 +125,11 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 						}
 					}
 					const o = intakeOutcome(i, judged, config.intake.defaultPriority, stranger);
+					if (imported.state === "imported") {
+						const n = imported.created.length + imported.reused.length;
+						o.notes.unshift(`Imported the description's ## Acceptance checklist as ${n} acceptance ${n === 1 ? "criterion" : "criteria"} (${imported.created.length} created${imported.reused.length ? `, ${imported.reused.length} already there` : ""}) and removed it from the description: the criteria are the requirements now, and a ticked box was imported unverified.`);
+						o.feed.unshift(`imported ${n} ${n === 1 ? "criterion" : "criteria"}`);
+					}
 					if (o.priority != null && o.source != null) {
 						await kataDo(["edit", id, "--priority", String(o.priority)], "roundhouse");
 						await kataDo(["meta", "set", id, "priority.source", o.source], "roundhouse");

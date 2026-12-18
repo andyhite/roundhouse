@@ -588,6 +588,52 @@ describe("intake", () => {
 		} finally { fx.stopServer(); }
 	}, 60_000);
 
+	test("a new issue's ## Acceptance checklist becomes criteria before the judge reads it: a detailed child is reused, ticked items start open, the list leaves the body", async () => {
+		const fx = await fixture({ ...judged });
+		const body = "Build login.\n\n## Acceptance\n\n- [ ] A valid link signs the user in.\n- [x] A link cannot be reused.\n\n## Notes\nKeep this.\n";
+		seed(fx, [fresh("n1", { priority: 2, uid: "01N1", project_uid: "01PROJ", body }),
+			fresh("d1", { parent: "n1", labels: ["acceptance"], title: "A valid link signs the user in.", body: "Expired and wrong-user links too." })]);
+		const seen = intakeServer(fx, answers());
+		try {
+			const loop = startLoop(fx);
+			await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+			const now = issues(fx), kids = Object.values(now).filter((i) => i.parent === "n1");
+			expect(now.n1.body).toBe("Build login.\n\n## Notes\nKeep this.\n");
+			expect(kids.map((c) => [c.title, c.status, c.labels]).sort()).toEqual([["A link cannot be reused.", "open", ["acceptance"]], ["A valid link signs the user in.", "open", ["acceptance"]]]);
+			expect(now.d1.body).toBe("Expired and wrong-user links too.");
+			// the judge saw the records and the stripped body, not the checklist
+			const asked = seen.find((b) => b.state.title === "Issue n1").state;
+			expect([asked.body, asked.acceptance.map((a) => a.title).sort()]).toEqual(["Build login.\n\n## Notes\nKeep this.\n", ["A link cannot be reused.", "A valid link signs the user in."]]);
+			const log = fx.lines("kata.log");
+			expect(log.findIndex((l) => l.startsWith("edit n1 --body="))).toBeLessThan(log.findIndex((l) => l.startsWith("meta set n1 intake.done done")));
+			expect(now.n1.comments.map((c) => c.body)).toEqual([expect.stringContaining("roundhouse intake: Imported the description's ## Acceptance checklist as 2 acceptance criteria (1 created, 1 already there)")]);
+			expect(loop.out).toContain("intake n1: imported 2 criteria · priority 2 (kept)");
+			await finish(fx, loop, ["n1"]);
+		} finally { fx.stopServer(); }
+	}, 60_000);
+
+	test("an ambiguous checklist holds the issue for you with its body intact and no intake.done; fixed and replied, the next pass imports it and admits it", async () => {
+		const fx = await fixture();
+		const body = "## Acceptance\n- [ ] Signs in\n  - [ ] with a nested case\n";
+		seed(fx, [fresh("n1", { priority: 2, uid: "01N1", project_uid: "01PROJ", body })]);
+		const loop = startLoop(fx);
+		await waitFor(fx, "intake to hold n1", () => issues(fx).n1.metadata["work.status"] === "blocked");
+		let n1 = issues(fx).n1;
+		expect([n1.body, n1.metadata["work.status_before"], n1.metadata["work.attention"], n1.metadata["work.attention_msg"], n1.metadata["intake.done"]])
+			.toEqual([body, "triage", "needs-human", "acceptance checklist not imported: its ## Acceptance section holds a nested or continued item", undefined]);
+		expect(n1.comments.map((c) => c.body)).toEqual([expect.stringContaining("roundhouse import: The description's ## Acceptance checklist wasn't imported")]);
+		expect(loop.out).toContain("intake n1: held: acceptance checklist not imported");
+		await fx.rounds("admit", 2, fx.mark());
+		expect(fx.count("kata.log", /\bclaim n1\b/)).toBe(0);
+		setKata(fx, (s) => { s.issues.n1.body = "## Acceptance\n- [ ] Signs in\n- [ ] With a nested case\n"; });
+		expect((await cli(fx, ["reply", "n1", "-m", "Flattened the list."])).code).toBe(0);
+		await waitFor(fx, "n1's session", () => launched(fx, "n1"));
+		n1 = issues(fx).n1;
+		expect([n1.body, n1.metadata["intake.done"]]).toEqual(["", "done"]);
+		expect(Object.values(issues(fx)).filter((i) => i.parent === "n1").map((c) => c.title).sort()).toEqual(["Signs in", "With a nested case"]);
+		await finish(fx, loop, ["n1"]);
+	}, 60_000);
+
 	test("an issue the judge finds unbuildable gets one comment on what's missing and is held blocked (needs-human); after a reply it's admitted without asking again", async () => {
 		const fx = await fixture({ ...judged });
 		seed(fx, [fresh("n1", { priority: 2 })]);

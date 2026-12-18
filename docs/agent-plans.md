@@ -56,7 +56,7 @@ For Issues with no Criteria, the Issue text remains the contract. A missing chil
 
 ### Criteria read model (shipped)
 
-P04 ships the reader; nothing imports or writes Criteria yet. `criteriaView` in `src/issues/criteria.ts` is the one view, and `roundhouse issue <id> criteria --json` prints it.
+P04 ships the reader; P05's [import](#import-shipped) is the only writer of Criteria so far. `criteriaView` in `src/issues/criteria.ts` is the one view, and `roundhouse issue <id> criteria --json` prints it.
 
 | Input | Semantics |
 | --- | --- |
@@ -68,6 +68,10 @@ P04 ships the reader; nothing imports or writes Criteria yet. `criteriaView` in 
 | Failed reads | A failed read of the Issue, or children that aren't a list, exits 1 with nothing on stdout: never an empty list. |
 
 Digests are `sha256:` over a JSON array of a version tag (`roundhouse.criterion/1`, or `roundhouse.requirements/1` for the parent's own title and body), the title and the body. Only line endings (CRLF and CR to LF) and list checkmarks outside fenced code (`[x]`, `[X]` to `[ ]`) are normalized. Comments, attachments, labels, metadata and kata's order are not in them. `active` is the sorted set of active Criterion UIDs and digests. The Issue and each Criterion carry kata's current `revision` (what `meta set` and `close --if-match` take; a title or body edit leaves it) and `contentRevision` (kata's `content_revision`, which a title or body edit advances).
+
+### Import (shipped)
+
+P05 ships the import of a new Issue's checklist at intake: `importCriteria` in `src/issues/criteria-import.ts`, run by `src/loop/intake.ts` for every Issue intake checks (not sources, Criteria, Tasks, malformed records or work in flight), before the judge and the move to `ready`; [the loop](loop.md#acceptance-checklists) says what a user sees. Each created Criterion carries `roundhouse.import`, its creation key (`roundhouse-criterion-` and 40 hex of a SHA-256 over the version tag, project UID, Issue UID and normalized title), which is also its `--idempotency-key`. An import kata can't take exactly holds the Issue (`blocked`, `needs-human`, `work.status_before` `triage`, no `intake.done`), so a reply runs it again. `kata edit` takes no expected revision (K5): the body is compared with the original right before the edit and checked after it (body and `content_revision`); an edit that raced another holds the Issue, quoting the text it replaced. Legacy previews, explicit conversion of admitted Issues and later discrepancy holds remain P06.
 
 ## Verification and evidence
 
