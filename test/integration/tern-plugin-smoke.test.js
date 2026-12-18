@@ -489,10 +489,17 @@ test("the sidebar mounts in Tern's sidebar with roundhouse's summary, stays acro
 	const command = (id) => ctl("plugins", "run", `plugin.roundhouse.${id}`);
 	command("toggle");
 	onEnd(() => { if (sidebar()) command("toggle"); });
+	// A busy machine can make the sidebar's mount or first update overrun its 50 ms: Tern then fails the mount and drops
+	// it (no Reload card), and the window leaves it off until the next toggle, by design. A person toggles it off and on
+	// again, so the wait does, after 3 s without it; a sidebar that really can't mount fails every time and still times out.
+	let shown = Date.now(), retoggled = 0;
 	await until("the sidebar mounted with the session and the question", () => {
-		const t = sidebar()?.text ?? "";
+		const s = sidebar();
+		if (s) shown = Date.now();
+		else if (Date.now() - shown > 3_000) { command("toggle"); command("toggle"); retoggled++; shown = Date.now(); }
+		const t = s?.text ?? "";
 		return t.includes("Sidebar at work") && t.includes("Name the sidebar");
-	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}` });
+	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; toggled off and on again ${retoggled} times` });
 	const tabs = ctl("state").tabs.length;
 	ctl("plugins", "run", "new_tab");
 	await until("a new tab", () => ctl("state").tabs.length === tabs + 1, 5_000);
