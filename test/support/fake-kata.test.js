@@ -3,18 +3,18 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runCommand } from "../../src/runtime/command.ts";
-import { kataCall } from "./fake-loop-kata.js";
+import { fakeKata, kataCall } from "./fake-loop-kata.js";
 
 const issue = (short_id, over = {}) => ({ short_id, title: `Issue ${short_id}`, status: "open", labels: [], owner: null, metadata: {}, comments: [], ...over });
 const issues = { a1: issue("a1", { labels: ["x", "y"] }), b2: issue("b2", { labels: ["x"], owner: "generator" }), c3: issue("c3", { status: "closed", labels: ["x", "y"] }) };
 
 // Each fake as a function of argv → { code, out, err }, on the same three issues.
 const fakes = {
+	// in-process, not a spawned bun per call: 40-odd spawns under the full check's load lost a refusal's stderr (33ns's merge check)
 	fakeKata: () => {
 		const dir = mkdtempSync("/tmp/roundhouse-fake-kata-");
 		writeFileSync(join(dir, "fake-kata.json"), JSON.stringify({ issues }));
-		return { dir, call: (argv) => runCommand([process.execPath, join(import.meta.dir, "fake-loop-kata.js"), ...argv], { cwd: dir }) };
+		return { dir, call: async (argv) => fakeKata(argv, { cwd: dir }) };
 	},
 	kataCall: () => {
 		const dir = mkdtempSync("/tmp/roundhouse-fake-kata-");
