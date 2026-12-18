@@ -67,6 +67,8 @@ The projects you listed live in the state home, beside the daemon's folder, by c
 |---|---|
 | `registry.json` | `{ version, revision, projects, intents, imports }`, `0600`. `projects`, in display order: `{ id, name, slots, host, added }` (`name`, `slots` and `host`, the local host preference `tern` or `headless`, are `null` until set). A project's location is not stored here: it is the checkout its `project.json` names. `intents`: `{ <id>: { run, host, source, confirmed, at } }`, explicit run intent kept apart from membership; one an import brought from the Tern list is `confirmed: false` and starts nothing. `imports`: each applied import's digest, source and the ids it added. Every write replaces the file whole and bumps `revision`; a `registry.json` that can't be read (torn, a literal `null`, not a version 1 registry) is refused, never written over; only a missing file is an empty registry. |
 | `registry.lock` | Taken by each write, which rereads the file under it, so writers take turns. |
+| `loops.json` | `{ version, loops }`, `0600`: what the daemon's [loop supervision](cli.md#roundhouse-daemon) wants for each project, by id: `{ revision, run, mode, paused, host, slots, session, since, launch, restart, pending, stop, error, op, at }`. `launch` (`{ at, pid }`) is written before a loop is spawned and its pid after, until the loop holds its lock or ends; `stop` says why `run` is false (`drain`, `detach`, `stopped`, `failed`, with `error`). What the daemon observes is not stored. A `loops.json` that can't be read is refused, never written over. |
+| `loops.lock` | Taken by each write of `loops.json`. |
 
 ## Identity and recovery
 
@@ -100,6 +102,7 @@ The loop's state lives in the project's state dir, `$XDG_STATE_HOME/roundhouse/p
 | `landings.json` | Each landed issue's check of the open issues tied to it (see [After a landing](loop.md#after-a-landing)): the tied issues, the model's answer and what was done to each, by issue and commit. | Safe to delete; a landing still pending then goes unchecked, and none checked already is checked again. |
 | `stopped.json` | Written when the loop drains or detaches, so a supervisor can tell a stop you asked for from a crash. | Safe to delete. |
 | `start-error.json` | Why the last start failed (`retryable` when only a model probe's timeout, connection error or provider 5xx failed it: the plugin starts it again); the next loop that runs removes it. | Safe to delete once you've read it. |
+| `loop.stderr` | What the loop the daemon last launched printed on stderr, read when it exits to judge a failed start. Replaced by each launch. | Safe to delete. |
 | `paused`, `slots` | `--pause` and `--slots N`, each naming the run it applies to; a later run ignores them. | Safe to delete. |
 | `feed.jsonl` | The event feed the block shows. Past 1 MiB an append cuts it to its newest 256 KiB. | Safe to delete; the block's feed starts empty. |
 | `log.jsonl` | One line per finished session, with its handoff, model, cost and omp session id (the `--session-id` the loop started it with, kept even when omp reported no cost), and one per [worktree task](tasks.md#worktree-tasks-commit-on-a-branch) landing (`role` `task`, `id` `task:<name>`, the landed commit as `handoff.commit`). | **Keep** while you use a `budget`: spend is counted from it. |

@@ -10,7 +10,7 @@ export const MAX_FRAME = 1 << 20;
 // JSON-RPC's own codes, then this protocol's: each error's data says which kind it is and the next step.
 export const ERRORS = {
 	parse: -32700, invalid: -32600, method: -32601, params: -32602, internal: -32603,
-	unauthorized: -32001, incompatible: -32002, refused: -32003, "too-large": -32004, unavailable: -32005, stale: -32006,
+	unauthorized: -32001, incompatible: -32002, refused: -32003, "too-large": -32004, unavailable: -32005, stale: -32006, unsupported: -32007,
 } as const;
 export type ErrorKind = keyof typeof ERRORS;
 

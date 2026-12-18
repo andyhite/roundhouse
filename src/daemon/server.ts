@@ -27,6 +27,9 @@ export interface DaemonDeps {
 	release?: string;
 	methods?: Record<string, Method>;
 	signals?: boolean; // stop on SIGTERM, SIGINT and SIGHUP (the real process; tests stop it themselves)
+	// Why a client's daemon.stop is refused now (what the daemon is still responsible for), or null; restart: the client
+	// starts the next daemon at once, which adopts what this one leaves running.
+	refuseStop?: (restart: boolean) => RpcError | null;
 	helloTimeout?: number;
 	maxClients?: number;
 }
@@ -49,7 +52,7 @@ export function logger(file: string): (line: string) => void {
 
 const sameSecret = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-export async function startDaemon({ env = process.env, platform = process.platform, release = toolVersion(TOOL) ?? "unknown", methods = {}, signals = false, helloTimeout = 5000, maxClients = 64 }: DaemonDeps = {}): Promise<Started> {
+export async function startDaemon({ env = process.env, platform = process.platform, release = toolVersion(TOOL) ?? "unknown", methods = {}, signals = false, refuseStop, helloTimeout = 5000, maxClients = 64 }: DaemonDeps = {}): Promise<Started> {
 	const paths = daemonPaths(env, platform);
 	const unsafe = ensurePrivateDir(paths.dir, platform);
 	if (unsafe) return { code: 1, error: `the daemon's folder isn't private: ${unsafe}` };
@@ -71,7 +74,12 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 
 	const table: Record<string, Method> = {
 		"daemon.status": { access: "read", run: () => ({ pid: info.pid, instance, release, protocol: info.protocol, endpoint, started: info.started, clients: sockets.size }) },
-		"daemon.stop": { access: "lifecycle", run: () => { setTimeout(() => void stop("asked by a client"), 0); return { stopping: true }; } },
+		"daemon.stop": { access: "lifecycle", run: (p) => {
+			const no = refuseStop?.(p.restart === true);
+			if (no) throw new MethodError(no);
+			setTimeout(() => void stop("asked by a client"), 0);
+			return { stopping: true };
+		} },
 		...methods,
 	};
 	const sockets = new Set<Socket>();

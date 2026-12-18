@@ -24,15 +24,18 @@ describe("args", () => {
 		expect(parseArgs(["--generator-model", "g", "--evaluator-model", "e", "--judge-model", "j"])).toMatchObject({ generatorModel: "g", evaluatorModel: "e", judgeModel: "j" });
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"])
 			refused([[[flag], `${flag} takes a model selector.\n`], [[flag, ""], `${flag} takes a model selector, not "".`], [[flag, " "], `${flag} takes a model selector, not " ".`], [[flag, "--slots"], `${flag} takes a model selector, not "--slots".`], [[flag, "-x"], `${flag} takes a model selector, not "-x".`]]);
-		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2 });
+		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2, paused: false });
+		expect(parseArgs(["run", "--session", "T", "--pause"])).toMatchObject({ session: "T", paused: true, pause: false }); // starts paused: not the control
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
 			[["run"], "run needs --session <name>."],
 			[["run", "--session"], "--session takes a session name.\n"],
 			[["run", "--session", "--slots"], '--session takes a session name, not "--slots".'],
 			[["--session", "T"], "--session goes with run"],
-			[["run", "--session", "T", "--stop"], "run takes no --stop, --pause, --resume or --dry-run."],
-			[["run", "--session", "T", "--dry-run"], "run takes no --stop, --pause, --resume or --dry-run."],
+			[["run", "--session", "T", "--stop"], "run takes no --stop, --resume or --dry-run."],
+			[["run", "--session", "T", "--dry-run"], "run takes no --stop, --resume or --dry-run."],
+			[["run", "--session", "T", "--runs", "--pause"], "run --pause starts the loop's own scheduling paused"],
+			[["run", "--session", "T", "--issue", "a1", "--pause"], "run --pause starts the loop's own scheduling paused"],
 			[["--slots", "1", "run", "--session", "T"], "run comes first"],
 		]);
 		// every refusal still ends with the usage

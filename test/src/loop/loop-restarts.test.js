@@ -645,6 +645,19 @@ describe("controls of a running loop", () => {
 		expect(await exited(fx, next, "the next loop to exit")).toBe(0);
 	}, 90_000);
 
+	test("run --pause starts paused (what a supervisor's restart of a paused loop passes): nothing launches until --resume", async () => {
+		const fx = await fixture();
+		const loop = startLoop(fx, ["--pause"]);
+		await until(fx, "the loop to run paused", (s) => s.running && s.paused === true);
+		await fx.rounds("admit", 1, fx.mark());
+		expect(runs(fx)).toHaveLength(0);
+		expect((await cli(fx, ["--resume"])).code).toBe(0);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 90_000);
+
 	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing to launch

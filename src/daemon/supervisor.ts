@@ -1,0 +1,414 @@
+// The daemon's loop supervisor (docs/standalone/README.md#state-and-supervision): which registered checkouts' loops the
+// daemon keeps running, and how. Desired state is persisted per checkout UUID in <state home>/loops.json, apart from
+// what is observed (liveness, a child's exit, backoff), which lives in memory and is reported beside it. The rules of
+// exit classification and backoff are supervise's (supervision() and bookkeeping() in src/projects/supervise.ts), unchanged.
+// - Every action on a checkout runs in its own queue: one at a time per checkout, never waiting on another checkout's
+//   (a hung git or a broken record stalls only its own). Nothing in a queue waits on a loop or worker: a signal is sent
+//   and the queue moves on; a loop's exit, a timer or the backstop round only queue the next reconcile.
+// - Reconcile, before any action on a checkout and for each one at startup: a loop holding loop.lock is adopted, never
+//   started twice; a launch recorded before a crash whose process may still be coming up (its recorded pid lives, or no
+//   pid was recorded and it is younger than LAUNCH_GRACE) is waited on; only confirmed absence with run intent starts one.
+// - A launch publishes its intent (launch.at, since) before the spawn and its pid after; the loop runs detached, its
+//   stderr in the state dir's loop.stderr, so it outlives this daemon and the next one adopts it.
+// - The host is chosen at start (explicit, else the member's preference, else the client's interface: tern for the
+//   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused, a
+//   headless one unsupported (the loop has no headless host yet).
+// - pause/resume act on the loop's admission (its paused file, as roundhouse --pause writes it) and persist, so a
+//   relaunch or restart starts paused (run --pause). drain and detach persist stopped intent before their signal
+//   (SIGTERM, SIGUSR1); restart detaches and starts again at once, keeping host, mode and pause. A Runs-only loop
+//   (mode runs: run --runs) has no scheduling to pause; its Runs keep their own controls.
+// An action may carry an op id: the same op again returns its known result; the id reused for another action is refused.
+import { spawn as nodeSpawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
+import { basename, join } from "node:path";
+import { atomicWrite, isRecord, readJson, readJsonSafe } from "../runtime/files.ts";
+import { fileLock } from "../runtime/file-lock.ts";
+import { lockOwner, ownerAlive, type LockOwner } from "../runtime/owner-lock.ts";
+import { pidAlive } from "../runtime/process.ts";
+import { stateDir } from "../runtime/platform.ts";
+import { isUuid, projectsDir, recordAt, type Flock } from "../runtime/project-state.ts";
+import { runCommand, type RunCommand } from "../runtime/command.ts";
+import { TOOL } from "../runtime/tool-root.ts";
+import { loopRunning, signalLoop } from "../loop/signals.ts";
+import { bookkeeping, supervision, type PluginProject } from "../projects/supervise.ts";
+import { readRegistry, unresolvedWork, validHost, type Host } from "../projects/registry.ts";
+import { MethodError, rpcError, type Hello, type RpcError } from "./protocol.ts";
+import type { Method } from "./server.ts";
+
+export const LOOPS_FILE = "loops.json";
+export const LOOPS_LOCK = "loops.lock";
+export const LAUNCH_GRACE = 30_000; // a loop takes its lock in its first seconds; one launched longer ago without a pid is gone
+const BACKSTOP = 10_000; // a round for every wanted loop, as the Tern plugin's: catches a loop this daemon didn't start ending
+const STDERR_KEEP = 4000;
+
+export type Mode = "continuous" | "runs";
+export type OpKind = "start" | "pause" | "resume" | "drain" | "detach" | "restart";
+type Signal = "SIGTERM" | "SIGUSR1";
+
+export interface Desired {
+	revision: number; // one on with every accepted action and every change of run
+	run: boolean; // the daemon keeps this checkout's loop running
+	mode: Mode;
+	paused: boolean;
+	host: Host;
+	slots: number;
+	session: string;
+	since: number | null; // supervision's since: when its loop was last launched or first adopted
+	launch: { at: number; pid: number | null } | null; // a launch published before its spawn, until its loop holds the lock or it ends
+	restart: number | null; // the pid of the loop a restart detached, until it's gone
+	pending: Signal | null; // a drain or detach asked while its launch hadn't taken the lock yet: sent once it has
+	stop: "drain" | "detach" | "stopped" | "failed" | null; // why run is false
+	error: string | null; // a failed start's
+	op: { id: string; kind: OpKind; result: unknown } | null;
+	at: number;
+}
+interface Store { version: 1; loops: Record<string, Desired> }
+
+export interface Exit { status: number | null; ms: number; stderr: string; timedOut: boolean }
+export interface Observed { reconciled: boolean; alive: boolean; pid: number | null; act: string | null; error: string | null; at: number | null; child: number | null; exit: Exit | null; keep: Record<string, number> }
+
+// A launched loop: its pid, and its exit status once it ends (null: unknown).
+export interface Launched { pid: number; exited: Promise<number | null> }
+export type Spawn = (argv: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stderr: string }) => Launched;
+// An action as a client asked it (validated); client: the hello's, whose interface picks a start's default host.
+export interface Ask { id: string; op?: string; revision?: number; mode?: Mode; host?: Host; paused?: boolean; client: string }
+export interface SupervisorDeps {
+	env?: NodeJS.ProcessEnv;
+	platform?: NodeJS.Platform;
+	run?: RunCommand;
+	now?: () => number;
+	timer?: (ms: number, fn: () => void) => () => void; // returns its cancel
+	spawn?: Spawn;
+	alive?: (pid: unknown) => boolean;
+	signal?: (state: string, owner: LockOwner, name: Signal) => Promise<boolean>; // false: no loop of ours to signal
+	flock?: Flock;
+	roundhouse?: string[]; // the argv that runs bin/roundhouse
+	log?: (line: string) => void;
+}
+
+const MODES: readonly string[] = ["continuous", "runs"];
+const KINDS: readonly string[] = ["start", "pause", "resume", "drain", "detach", "restart"];
+const STOPS: readonly unknown[] = ["drain", "detach", "stopped", "failed", null];
+const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
+const intOrNull = (v: unknown) => v === null || int(v);
+const strOrNull = (v: unknown) => v === null || typeof v === "string";
+
+class Unreadable extends Error {}
+function parseDesired(v: unknown): Desired {
+	const ok = isRecord(v) && int(v.revision) && typeof v.run === "boolean" && MODES.includes(String(v.mode)) && typeof v.paused === "boolean" && validHost(v.host)
+		&& int(v.slots) && typeof v.session === "string" && intOrNull(v.since) && intOrNull(v.restart) && (v.pending === null || v.pending === "SIGTERM" || v.pending === "SIGUSR1")
+		&& STOPS.includes(v.stop) && strOrNull(v.error) && int(v.at)
+		&& (v.launch === null || (isRecord(v.launch) && int(v.launch.at) && intOrNull(v.launch.pid)))
+		&& (v.op === null || (isRecord(v.op) && typeof v.op.id === "string" && KINDS.includes(String(v.op.kind))));
+	if (!ok) throw new Unreadable("a loop entry is malformed");
+	return v as unknown as Desired; // every field checked above
+}
+
+// The supervisor: start() reconciles every checkout in loops.json and keeps the backstop round; methods are loops.*;
+// refuseStop is the daemon's daemon.stop guard; close() stops its timers and leaves every loop running.
+export function makeSupervisor(deps: SupervisorDeps = {}) {
+	const { env = process.env, platform = process.platform, run = runCommand, now = Date.now, alive = pidAlive, log = () => {} } = deps;
+	const timer = deps.timer ?? ((ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
+	const spawn = deps.spawn ?? realSpawn;
+	const flock = deps.flock ?? ((f: string) => fileLock(f, Bun.which, platform));
+	const roundhouse = deps.roundhouse ?? [process.execPath, join(TOOL, "bin/roundhouse")];
+	const signal = deps.signal ?? (async (state, owner, name) => {
+		if (typeof owner.pid !== "number" || !(await loopRunning({ ...owner, pid: owner.pid, protocol: typeof owner.protocol === "number" ? owner.protocol : undefined }, run, { platform, alive }))) return false;
+		signalLoop(state, { pid: owner.pid, run: owner.run }, name, { platform });
+		return true;
+	});
+	const home = stateDir(env, platform), file = join(home, LOOPS_FILE), lockFile = join(home, LOOPS_LOCK);
+	const stateOf = (id: string) => join(projectsDir(env, platform), id);
+
+	const read = (): Store => {
+		let v: unknown;
+		try { v = readJson(file, { version: 1, loops: {} }); } catch (e) { throw new Unreadable(`can't read ${file}: ${e instanceof Error ? e.message : String(e)}`); }
+		if (!isRecord(v) || v.version !== 1 || !isRecord(v.loops)) throw new Unreadable(`${file} isn't a version 1 loops file`);
+		const loops: Record<string, Desired> = {};
+		for (const [id, d] of Object.entries(v.loops)) { if (!isUuid(id)) throw new Unreadable("a loop entry isn't a checkout's uuid"); loops[id] = parseDesired(d); }
+		return { version: 1, loops };
+	};
+	// Changes id's entry under loops.lock (the file reread under it, replaced whole); bump: a new revision.
+	const save = async (id: string, patch: Partial<Desired> | ((d: Desired | undefined) => Desired), bump = false): Promise<Desired> => {
+		mkdirSync(home, { recursive: true, mode: 0o700 });
+		let held = await flock(lockFile);
+		for (let i = 0; held.code === 75 && i < 400; i++) { await Bun.sleep(25); held = await flock(lockFile); }
+		if (held.code !== 0 && held.code !== 127) throw new Error(`can't take ${lockFile}: ${"error" in held ? held.error : `exit ${held.code}`}`);
+		try {
+			const s = read(), was = s.loops[id];
+			const next = typeof patch === "function" ? patch(was) : { ...(was as Desired), ...patch };
+			s.loops[id] = { ...next, revision: (was?.revision ?? 0) + (bump ? 1 : 0), at: now() };
+			atomicWrite(file, `${JSON.stringify(s, null, "\t")}\n`);
+			if (platform !== "win32") chmodSync(file, 0o600);
+			return s.loops[id];
+		} finally { if ("release" in held) held.release(); }
+	};
+
+	const observed = new Map<string, Observed>();
+	const obs = (id: string): Observed => {
+		let o = observed.get(id);
+		if (!o) observed.set(id, o = { reconciled: false, alive: false, pid: null, act: null, error: null, at: null, child: null, exit: null, keep: {} });
+		return o;
+	};
+	const chains = new Map<string, Promise<unknown>>();
+	const serial = <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+		const next = (chains.get(id) ?? Promise.resolve()).then(fn);
+		chains.set(id, next.catch(() => {}));
+		return next;
+	};
+	const timers = new Map<string, () => void>();
+	let closed = false;
+	// a closed supervisor (its daemon stopping) acts no more: the next daemon reconciles what it left
+	const kick = (id: string) => (closed ? Promise.resolve() : serial(id, () => reconcile(id)).catch((e) => { obs(id).error = message(e); log(`${id}: reconcile failed: ${message(e)}`); }));
+	const wake = (id: string, ms: number) => { if (closed) return; timers.get(id)?.(); timers.set(id, timer(ms, () => { timers.delete(id); void kick(id); })); };
+
+	const ownerOf = (id: string) => {
+		const owner = lockOwner(join(stateOf(id), "loop.lock"));
+		const live = ownerAlive(owner, alive);
+		return { owner: live ? owner : null, pid: live && typeof owner?.pid === "number" ? owner.pid : null };
+	};
+	const pauseFile = (id: string) => join(stateOf(id), "paused"); // the loop's own (src/loop/loop.ts pauseFile)
+	const pausedFor = (id: string, loopRun: unknown) => { const p = readJsonSafe(pauseFile(id), null); return isRecord(p) && p.run === loopRun; };
+	const setPaused = (id: string, owner: LockOwner, paused: boolean) => {
+		if (owner.run == null) return; // a loop that predates --pause: Stop and Start it
+		if (paused) atomicWrite(pauseFile(id), JSON.stringify({ run: owner.run }));
+		else rmSync(pauseFile(id), { force: true });
+	};
+
+	// What supervision decides about id now, applied: the one place a loop is launched.
+	async function reconcile(id: string): Promise<void> {
+		const o = obs(id), d = read().loops[id], st = stateOf(id), t = now();
+		const { owner, pid } = ownerOf(id);
+		Object.assign(o, { alive: owner !== null, pid, at: t, error: null });
+		if (!d) { o.act = owner ? "running" : null; o.reconciled = true; return; }
+		const patch: Partial<Desired> = {};
+		const launch = d.launch;
+		// a launch from before this daemon whose loop may still be coming up: its owner is uncertain, so wait
+		const uncertain = !owner && o.child === null && launch !== null && (launch.pid !== null ? alive(launch.pid) : t - launch.at < LAUNCH_GRACE);
+		if (launch && (owner || (o.child === null && !uncertain))) patch.launch = null;
+		if (owner && d.pending) {
+			if (await signal(st, owner, d.pending)) log(`${id}: sent the ${d.pending === "SIGTERM" ? "drain" : "detach"} asked while it started`);
+			patch.pending = null;
+		} else if (d.pending && !owner && !uncertain && o.child === null) patch.pending = null; // it ended without taking the lock
+		if (!d.run) {
+			o.act = owner ? (d.stop === "drain" ? "draining" : "running") : uncertain || o.child !== null ? "starting" : "stopped";
+			o.reconciled = true;
+			if (Object.keys(patch).length) await save(id, patch);
+			return;
+		}
+		const p: PluginProject = { own: o.child !== null || uncertain, exit: o.exit, since: d.since, restart: d.restart, ...o.keep };
+		const json = (f: string) => { const v = readJsonSafe(join(st, f), null); return isRecord(v) ? v : null; };
+		const decision = supervision(p, { alive: owner !== null, pid, stopped: json("stopped.json"), startError: json("start-error.json") });
+		if (decision.save) atomicWrite(join(st, "start-error.json"), JSON.stringify({ at: t, error: decision.error }));
+		const a = bookkeeping(p, decision, t);
+		o.keep = Object.fromEntries(Object.entries(a.keep ?? {}).filter((e): e is [string, number] => typeof e[1] === "number"));
+		o.act = a.act;
+		o.error = a.error ?? null;
+		let bump = false;
+		if (a.set?.run === false) {
+			Object.assign(patch, { run: false, stop: a.act === "failed" ? "failed" : "stopped", error: a.act === "failed" ? a.error ?? null : null });
+			o.exit = null;
+			bump = true;
+			if (a.warn) log(`${id}: ${a.warn}`);
+		}
+		if (a.set?.since !== undefined) patch.since = a.set.since;
+		if (a.set?.restart === false) patch.restart = null;
+		if (owner && d.paused && !pausedFor(id, owner.run)) setPaused(id, owner, true); // adopted unpaused: keep it paused
+		o.reconciled = true;
+		const saved = Object.keys(patch).length ? await save(id, patch, bump) : d;
+		if (a.wake) wake(id, a.wake);
+		if (a.launch) await start(id, saved);
+	}
+
+	async function start(id: string, d: Desired): Promise<void> {
+		const o = obs(id), st = stateOf(id), rec = recordAt(st, id), at = now();
+		if (rec === null || "bad" in rec) {
+			await save(id, { run: false, stop: "failed", error: rec === null ? `no state for ${id}` : rec.bad }, true);
+			o.act = "failed";
+			return;
+		}
+		await save(id, { launch: { at, pid: null }, since: at }); // intent first: a crash from here on is reconciled, not repeated
+		const argv = [...roundhouse, "run", "--session", d.session, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
+		const stderrFile = join(st, "loop.stderr");
+		let child: Launched;
+		try { child = spawn(argv, { cwd: rec.checkout, env, stderr: stderrFile }); } catch (e) {
+			o.exit = { status: 127, ms: 0, stderr: message(e), timedOut: false };
+			await save(id, { launch: null });
+			wake(id, 0);
+			return;
+		}
+		o.child = child.pid;
+		o.exit = null;
+		log(`${id}: launched loop ${child.pid} (${d.mode}${d.paused ? ", paused" : ""}, host ${d.host})`);
+		await save(id, { launch: { at, pid: child.pid } });
+		void child.exited.then((status) => {
+			let said = "";
+			try { said = readFileSync(stderrFile, "utf8").slice(-STDERR_KEEP); } catch {}
+			o.child = null;
+			o.exit = { status, ms: now() - at, stderr: said, timedOut: false };
+			log(`${id}: loop ${child.pid} exited ${status}`);
+			void kick(id);
+		});
+	}
+
+	// ── actions ───────────────────────────────────────────────────────────────────────────────
+	const refused = (msg: string, next: string | null = null) => new MethodError(rpcError("refused", msg, next));
+	const publicOf = (d: Desired) => { const { op, ...rest } = d; return rest; };
+	const act = (kind: OpKind, ask: Ask) => serial(ask.id, async () => {
+		const { id } = ask, o = obs(id);
+		if (!o.reconciled) try { await reconcile(id); } catch (e) { throw new MethodError(rpcError("unavailable", `can't reconcile ${id}'s loop yet: ${message(e)}`, "Try again in a moment; until its loop's owner is known, nothing is changed.")); }
+		const was = read().loops[id];
+		if (ask.op !== undefined && was?.op?.id === ask.op) {
+			if (was.op.kind === kind) return was.op.result;
+			throw refused(`op ${ask.op} was a ${was.op.kind}, not a ${kind}`, "Use a new op id for a new action.");
+		}
+		if (ask.revision !== undefined && (was?.revision ?? 0) !== ask.revision) throw new MethodError(rpcError("stale", `${id}'s loop is at revision ${was?.revision ?? 0}, not ${ask.revision}`, "List the loops again and retry with the new revision."));
+		const { owner, pid } = ownerOf(id);
+		let next: Desired | null = null, did: string, effect: (() => Promise<void>) | null = null;
+		if (kind === "start") {
+			const member = readRegistry(env, platform).projects.find((m) => m.id === id);
+			if (!member) throw refused(`${id} isn't a registered project`, "Add it with projects.add first.");
+			const host = ask.host ?? member.host ?? (ask.client === "tern" ? "tern" : "headless");
+			const mode = ask.mode ?? "continuous";
+			if (mode === "runs" && ask.paused) throw refused("a Runs-only loop has no scheduling to pause", "Pause a Run with roundhouse --run <run id> --pause.");
+			const running = owner ? "tern" : null; // every loop today is a Tern request (run --session)
+			if (was?.run && was.host !== host) throw refused(`${id}'s loop is wanted on host ${was.host}, not ${host}`, `Drain it (loops.drain), then start it on ${host}; a host never changes under a running loop.`);
+			if (running && running !== host) throw refused(`loop ${pid} already runs ${id} on host ${running}`, `Drain it (loops.drain), then start it on ${host}.`);
+			if (host === "headless") throw new MethodError(rpcError("unsupported", "the headless host isn't available yet: a loop's sessions run in Tern", "Start it with host tern, or set the project's host preference to tern."));
+			if (was?.run && was.mode !== mode) throw refused(`${id}'s loop runs ${was.mode === "runs" ? "its saved Runs alone" : "continuously"}`, "Drain it, then start it in the other mode.");
+			if (owner && !was?.run && was?.stop === "drain") throw refused(`loop ${pid} of ${id} is draining`, "Start it again once it has exited.");
+			if (was?.run) did = "already";
+			else {
+				const rec = recordAt(stateOf(id), id);
+				if (rec === null || "bad" in rec) throw refused(`${id} has no usable state: ${rec === null ? "no state dir" : rec.bad}`, "Run roundhouse doctor in its checkout.");
+				did = owner ? "adopted" : "started";
+				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(rec.checkout), since: null, launch: was?.launch ?? null, restart: null, pending: null, stop: null, error: null, op: null, at: 0 };
+				o.exit = null;
+				o.keep = {};
+			}
+		} else {
+			if (!was?.run && !(kind === "drain" || kind === "detach")) throw refused(`the daemon doesn't keep ${id}'s loop running`, "Start it with loops.start first.");
+			if (kind === "pause" || kind === "resume") {
+				if (was!.mode === "runs") throw refused("a Runs-only loop has no scheduling to pause", "Pause a Run with roundhouse --run <run id> --pause.");
+				const paused = kind === "pause";
+				did = was!.paused === paused ? "already" : kind === "pause" ? "paused" : "resumed";
+				if (did !== "already") {
+					next = { ...was!, paused };
+					if (owner) effect = async () => setPaused(id, owner, paused);
+				}
+			} else if (kind === "drain" || kind === "detach") {
+				const sig: Signal = kind === "drain" ? "SIGTERM" : "SIGUSR1";
+				const starting = !owner && (o.child !== null || was?.launch != null);
+				if (!was?.run && !owner && !starting) did = "already";
+				else {
+					did = kind === "drain" ? "draining" : "detached";
+					next = { ...(was ?? defaults()), run: false, stop: kind, restart: null, pending: starting ? sig : null, error: null };
+					if (owner) effect = async () => { if (!(await signal(stateOf(id), owner, sig))) log(`${id}: loop ${pid} wasn't there to ${kind}`); };
+				}
+			} else { // restart
+				did = "restarting";
+				next = { ...was!, since: null, restart: owner ? pid : null };
+				o.exit = null;
+				o.keep = {};
+				if (owner) effect = async () => { if (!(await signal(stateOf(id), owner, "SIGUSR1"))) log(`${id}: loop ${pid} wasn't there to restart`); };
+			}
+		}
+		let result: unknown;
+		if (next) {
+			const revision = (was?.revision ?? 0) + 1, desired = { ...next, revision };
+			result = { id, did, revision, desired: publicOf(desired) };
+			await save(id, () => ({ ...desired, op: ask.op === undefined ? null : { id: ask.op, kind, result } }), true);
+			await effect?.(); // after the intent is saved: a crash between leaves intent the next reconcile acts on
+		} else {
+			result = { id, did, revision: was?.revision ?? 0, desired: was ? publicOf(was) : null };
+			if (ask.op !== undefined && was) await save(id, { op: { id: ask.op, kind, result } });
+		}
+		void kick(id);
+		return result;
+	});
+	const defaults = (): Desired => ({ revision: 0, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "", since: null, launch: null, restart: null, pending: null, stop: null, error: null, op: null, at: 0 });
+
+	const list = async () => {
+		let s: Store;
+		try { s = read(); } catch (e) { throw refused(message(e), "Restore it from a backup or move it aside; the daemon never writes over a loops file it can't read."); }
+		return { loops: Object.entries(s.loops).map(([id, d]) => {
+			const o = obs(id);
+			return { id, desired: publicOf(d), observed: { stale: !o.reconciled, act: o.act, alive: o.alive, pid: o.pid, error: o.error, at: o.at, child: o.child } };
+		}) };
+	};
+
+	// What the daemon is still responsible for, which a plain daemon.stop refuses: wanted loops, running ones, launches
+	// not yet resolved, and work a detach left running. A restart leaves them to the next daemon, which adopts them.
+	const refuseStop = (restart: boolean): RpcError | null => {
+		if (restart) return null;
+		let loops: Record<string, Desired>;
+		try { loops = read().loops; } catch (e) { return rpcError("refused", `the daemon can't tell which loops it is responsible for: ${message(e)}`, "Restore loops.json, or restart the daemon instead."); }
+		const busy = Object.entries(loops).flatMap(([id, d]) => {
+			const why = d.run ? "its loop is wanted" : d.launch ? "a launch is unresolved" : ownerOf(id).owner ? "its loop is still running" : d.stop === "detach" && unresolvedWork(stateOf(id)) ? "a detached loop left work running" : null;
+			return why ? [`${id} (${why})`] : [];
+		});
+		return busy.length ? rpcError("refused", `the daemon is responsible for ${busy.join(", ")}`, "Drain each loop (loops.drain) and let its work finish, or restart the daemon instead: a restart adopts them.") : null;
+	};
+
+	const startAll = async () => {
+		let ids: string[] = [];
+		try { ids = Object.keys(read().loops); } catch (e) { log(`loops: ${message(e)}`); }
+		await Promise.all(ids.map((id) => kick(id)));
+		const round = () => {
+			if (closed) return;
+			backstop = timer(BACKSTOP, () => {
+				let wanted: string[] = [];
+				try { wanted = Object.entries(read().loops).filter(([, d]) => d.run || d.launch || d.pending).map(([id]) => id); } catch {}
+				for (const id of wanted) void kick(id);
+				round();
+			});
+		};
+		round();
+	};
+	let backstop: (() => void) | null = null;
+	const close = () => { closed = true; backstop?.(); for (const c of timers.values()) c(); timers.clear(); };
+
+	return { start: startAll, close, refuseStop, list, act, observed: obs, reconcile: kick, methods: loopMethods(list, act) };
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// The loop as a detached process of its own group with its stderr in a file, so neither this daemon's exit nor a
+// closed pipe ends it.
+const realSpawn: Spawn = (argv, { cwd, env, stderr }) => {
+	const fd = openSync(stderr, "w", 0o600);
+	try {
+		const child = nodeSpawn(argv[0] ?? "", argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", "ignore", fd], windowsHide: true });
+		const { promise: exited, resolve } = Promise.withResolvers<number | null>();
+		child.once("exit", (code, sig) => resolve(code ?? (sig ? 128 : null)));
+		child.once("error", () => resolve(127)); // before the pid check: a spawn that failed emits it after this returns
+		if (child.pid === undefined) throw new Error(`couldn't start ${argv[0]} in ${cwd}`);
+		child.unref();
+		return { pid: child.pid, exited };
+	} finally { closeSync(fd); }
+};
+
+// loops.* for the daemon. Every param is validated here (the socket's input is untrusted); actions need a writer.
+//   loops.list {}                                                    → { loops: [{ id, desired, observed }] }
+//   loops.start { id, mode?, host?, paused?, op?, revision? }         → { id, did, revision, desired }
+//   loops.pause|resume|drain|detach|restart { id, op?, revision? }    → the same
+function loopMethods(list: () => Promise<unknown>, act: (kind: OpKind, ask: Ask) => Promise<unknown>): Record<string, Method> {
+	const bad = (why: string) => new MethodError(rpcError("params", why));
+	const ask = (p: Record<string, unknown>, hello: Hello, start: boolean): Ask => {
+		const { id, op, revision, mode, host, paused } = p;
+		if (!isUuid(id)) throw bad("id must be a project's uuid");
+		if (op !== undefined && (typeof op !== "string" || !/^[\x21-\x7e]{1,128}$/.test(op))) throw bad("op must be an id of 1 to 128 printable characters");
+		if (revision !== undefined && (!int(revision) || revision < 0)) throw bad("revision must be a whole number");
+		if (!start && (mode !== undefined || host !== undefined || paused !== undefined)) throw bad("mode, host and paused go with loops.start");
+		if (mode !== undefined && mode !== "continuous" && mode !== "runs") throw bad("mode must be continuous or runs");
+		if (host !== undefined && !validHost(host)) throw bad("host must be tern or headless");
+		if (paused !== undefined && typeof paused !== "boolean") throw bad("paused must be true or false");
+		return { id, op, revision, mode, host, paused, client: hello.client };
+	};
+	const action = (kind: OpKind): Method => ({ access: "write", run: (p, s) => act(kind, ask(p, s.hello, kind === "start")) });
+	return {
+		"loops.list": { access: "read", run: () => list() },
+		"loops.start": action("start"), "loops.pause": action("pause"), "loops.resume": action("resume"),
+		"loops.drain": action("drain"), "loops.detach": action("detach"), "loops.restart": action("restart"),
+	};
+}

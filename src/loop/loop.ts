@@ -655,7 +655,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const stoppedFile = join(statusDir, "stopped.json");
 	const stopped = (how: string) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: time.now(), how })); } catch {} };
 	const pausedNow = () => { try { const p = readJson(pauseFile); return isObject(p) && p.run === runStart; } catch { return false; } };
-	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
+	if (args.paused) try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); } // run --pause: paused from its first round
+	else if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
 	// a boost an earlier loop took or answered is nobody's now; one it never took is answered (refused: another run's) below
 	try { for (const n of readdirSync(join(statusDir, "boosts"))) if (!n.endsWith(".json")) rmSync(join(statusDir, "boosts", n), { force: true }); } catch {}

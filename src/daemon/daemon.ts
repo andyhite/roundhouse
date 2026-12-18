@@ -11,6 +11,7 @@ import { daemonPaths, readInfo } from "./paths.ts";
 import { isRecord } from "../runtime/files.ts";
 import { logger, startDaemon } from "./server.ts";
 import { registryMethods } from "../projects/registry-methods.ts";
+import { makeSupervisor } from "./supervisor.ts";
 import { runCommand } from "../runtime/command.ts";
 
 export const USAGE = "usage: roundhouse daemon status [--json] | start | stop | restart | logs [--lines N] | run";
@@ -94,14 +95,17 @@ export async function main({ argv, env = process.env, platform = process.platfor
 	}
 	if (rest.length) return bad();
 	if (sub === "run") {
-		const d = await startDaemon({ env, platform, signals: true, methods: registryMethods({ env, platform, run: runCommand }) });
+		const sup = makeSupervisor({ env, platform, log: logger(paths.log) });
+		const d = await startDaemon({ env, platform, signals: true, methods: { ...registryMethods({ env, platform, run: runCommand }), ...sup.methods }, refuseStop: sup.refuseStop });
 		if ("error" in d) {
 			if (d.code !== 75 && existsSync(paths.dir)) logger(paths.log)(`didn't start: ${d.error}`);
 			stderr(`roundhouse daemon: ${d.error}`);
 			return d.code;
 		}
 		stdout(`roundhouse daemon: pid ${d.info.pid} serving ${d.info.endpoint}`);
+		void sup.start(); // after the lock: one supervisor per user; it reconciles every loop before acting on one
 		await d.stopped;
+		sup.close(); // the loops keep running; the next daemon adopts them
 		return 0;
 	}
 	if (sub === "start" || sub === "stop" || sub === "restart") {
@@ -116,7 +120,7 @@ export async function main({ argv, env = process.env, platform = process.platfor
 				}
 				if (c) {
 					const pid = c.hello.pid;
-					await c.call("daemon.stop").finally(c.close);
+					await c.call("daemon.stop", sub === "restart" ? { restart: true } : {}).finally(c.close);
 					if (!(await waitUnlocked(paths.lock, platform, timeout))) { stderr(`roundhouse daemon: pid ${pid} was asked to stop but still holds daemon.lock; see roundhouse daemon logs.`); return 1; }
 					stdout(`daemon: stopped pid ${pid}`);
 				}

@@ -1,0 +1,133 @@
+// src/daemon/supervisor.ts with real loop processes, real loop.lock and real signals: what only processes show. A fake
+// loop (a script at <tmp>/src/loop/loop.ts, so the signals' command-line check takes it for a loop) records its pid,
+// takes the real loop.lock (src/runtime/owner-lock.ts) after an optional delay, and on SIGTERM or SIGUSR1 writes
+// stopped.json and exits 0, as the loop does. A daemon that crashes after recording a launch doesn't duplicate it; two
+// clients racing to start over the real socket produce one loop; a SIGKILLed loop is started again, its dead lock taken
+// over; a drain reaches the real process; a checkout that can't launch doesn't hold up another. The decisions themselves
+// are in test/src/daemon/supervisor.test.js on a fake clock.
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeSupervisor } from "../../src/daemon/supervisor.ts";
+import { startDaemon } from "../../src/daemon/server.ts";
+import { connect } from "../../src/daemon/client.ts";
+import { identify } from "../support/identity.js";
+
+const posix = process.platform !== "win32";
+const src = join(import.meta.dir, "../../src");
+let cleanup = [];
+afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = []; });
+
+const FAKE_LOOP = `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { acquireLock, releaseLock } from ${JSON.stringify(join(src, "runtime/owner-lock.ts"))};
+import { projectsDir } from ${JSON.stringify(join(src, "runtime/project-state.ts"))};
+const st = join(projectsDir(), JSON.parse(readFileSync(".roundhouse/state.json", "utf8")).id);
+appendFileSync(join(st, "pids"), process.pid + " " + process.argv.slice(2).join(" ") + "\\n");
+const delay = existsSync(join(st, "delay")) ? Number(readFileSync(join(st, "delay"), "utf8")) : 0;
+await Bun.sleep(delay);
+const got = acquireLock(join(st, "loop.lock"), { info: { run: Date.now() } });
+if (!got.ok) { console.error("another loop holds loop.lock"); process.exit(1); }
+for (const s of ["SIGTERM", "SIGUSR1"]) process.on(s, () => {
+	writeFileSync(join(st, "stopped.json"), JSON.stringify({ at: Date.now(), how: s }));
+	releaseLock(join(st, "loop.lock"), got.token);
+	process.exit(0);
+});
+setInterval(() => {}, 1000);
+`;
+
+function world() {
+	const root = realpathSync(mkdtempSync(join(posix ? "/tmp" : process.env.TEMP, "rhl-")));
+	const env = { HOME: root, XDG_STATE_HOME: join(root, "state"), LOCALAPPDATA: join(root, "state"), PATH: process.env.PATH };
+	mkdirSync(join(root, "tool/src/loop"), { recursive: true });
+	const loopScript = join(root, "tool/src/loop/loop.ts");
+	writeFileSync(loopScript, FAKE_LOOP);
+	const home = join(env.XDG_STATE_HOME, "roundhouse"), members = [];
+	const projects = [];
+	cleanup.push(() => {
+		for (const p of projects) for (const pid of pidsOf(p)) try { process.kill(pid, "SIGKILL"); } catch {}
+		rmSync(root, { recursive: true, force: true });
+	});
+	const project = (name, { delay = 0 } = {}) => {
+		const dir = join(root, name);
+		mkdirSync(dir, { recursive: true });
+		const st = identify(dir, env), id = JSON.parse(readFileSync(join(dir, ".roundhouse/state.json"), "utf8")).id;
+		if (delay) writeFileSync(join(st, "delay"), String(delay));
+		members.push({ id, name, slots: null, host: "tern", added: "2026-12-18T00:00:00Z" });
+		writeFileSync(join(home, "registry.json"), JSON.stringify({ version: 1, revision: members.length, projects: members, intents: {}, imports: [] }));
+		const p = { id, dir, st };
+		projects.push(p);
+		return p;
+	};
+	const sup = () => { const s = makeSupervisor({ env, roundhouse: [process.execPath, loopScript] }); cleanup.push(() => s.close()); return s; };
+	return { env, project, sup };
+}
+const pidsOf = (p) => (existsSync(join(p.st, "pids")) ? readFileSync(join(p.st, "pids"), "utf8").trim().split("\n").filter(Boolean).map((l) => Number(l.split(" ")[0])) : []);
+const holder = (p) => { try { return JSON.parse(readFileSync(join(p.st, "loop.lock/owner.json"), "utf8")).pid; } catch { return null; } };
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function until(what, ok, ms = 8000) {
+	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (await ok()) return;
+	throw new Error(`timed out waiting for ${what}`);
+}
+
+test.skipIf(!posix)("a daemon that crashes after recording a launch doesn't duplicate it; a SIGKILLed loop is started again over its dead lock", async () => {
+	const w = world(), a = w.project("alpha", { delay: 1500 }), s1 = w.sup();
+	await s1.act("start", { id: a.id, client: "tern" });
+	await s1.reconcile(a.id);
+	await until("the first loop to start", () => pidsOf(a).length === 1);
+	s1.close(); // crashed: its loop is still coming up, without the lock
+	const s2 = w.sup();
+	await s2.start();
+	expect(holder(a)).toBeNull();
+	await until("the first loop's lock", () => holder(a) !== null);
+	await s2.reconcile(a.id);
+	await Bun.sleep(1000);
+	await s2.reconcile(a.id);
+	expect(pidsOf(a)).toHaveLength(1);
+	expect((await s2.list()).loops[0].observed).toMatchObject({ act: "running", pid: pidsOf(a)[0] });
+
+	const first = pidsOf(a)[0];
+	process.kill(first, "SIGKILL");
+	await until("the killed loop to go", () => !alive(first));
+	await s2.reconcile(a.id); // the backstop round's, sooner
+	await until("a second loop holding the lock", () => pidsOf(a).length === 2 && holder(a) === pidsOf(a)[1]);
+	expect(alive(pidsOf(a)[1])).toBe(true);
+	await Bun.sleep(1500); // the closed first daemon saw its child die too: it must not have launched one
+	expect(pidsOf(a)).toHaveLength(2);
+}, 20_000);
+
+test.skipIf(!posix)("two clients racing to start over the socket produce one loop; a drain's SIGTERM reaches it and it stays stopped", async () => {
+	const w = world(), a = w.project("alpha"), s = w.sup();
+	const d = await startDaemon({ env: w.env, release: "1.0.0", methods: s.methods, refuseStop: s.refuseStop });
+	expect(d.code).toBe(0);
+	cleanup.push(() => d.stop());
+	const [c1, c2] = await Promise.all([1, 2].map(() => connect({ env: w.env, release: "1.0.0", role: "writer", client: "tern", timeout: 5000 })));
+	const answers = await Promise.all([c1.call("loops.start", { id: a.id }), c2.call("loops.start", { id: a.id })]);
+	expect(answers.map((r) => r.did).sort()).toEqual(["already", "started"]);
+	await until("the loop's lock", () => holder(a) !== null);
+	await Bun.sleep(500);
+	expect(pidsOf(a)).toHaveLength(1);
+	expect(await c1.call("daemon.stop").catch((e) => e.kind)).toBe("refused");
+
+	const pid = pidsOf(a)[0];
+	expect((await c2.call("loops.drain", { id: a.id })).did).toBe("draining");
+	await until("the drained loop to exit", () => !alive(pid));
+	await until("its exit reconciled", async () => (await c1.call("loops.list")).loops[0].observed.act === "stopped");
+	await Bun.sleep(1500);
+	expect(pidsOf(a)).toHaveLength(1);
+	expect(JSON.parse(readFileSync(join(a.st, "stopped.json"), "utf8")).how).toBe("SIGTERM");
+	expect(await c1.call("daemon.stop")).toEqual({ stopping: true });
+	c1.close(); c2.close();
+}, 20_000);
+
+test.skipIf(!posix)("a checkout that can't launch fails alone: the other starts and holds its lock", async () => {
+	const w = world(), a = w.project("alpha"), b = w.project("beta"), s = w.sup();
+	rmSync(a.dir, { recursive: true, force: true }); // its record names a checkout that's gone
+	await Promise.all([s.act("start", { id: a.id, client: "tern" }), s.act("start", { id: b.id, client: "tern" })]);
+	await Promise.all([s.reconcile(a.id), s.reconcile(b.id)]);
+	await until("beta's lock", () => holder(b) !== null);
+	await until("alpha failed", async () => { await s.reconcile(a.id); return (await s.list()).loops.find((l) => l.id === a.id).desired.stop === "failed"; });
+	expect(pidsOf(a)).toHaveLength(0);
+	expect(pidsOf(b)).toHaveLength(1);
+}, 20_000);
