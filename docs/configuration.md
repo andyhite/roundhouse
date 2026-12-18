@@ -20,7 +20,7 @@ Every key except `check` is optional. A key not in this table stops the loop at 
 | `clone` | ✓ | `true` | `true`: each new worktree (and the loop's `.main-check`) is made by `omp worktree add` as a copy-on-write clone of the main checkout, so ignored files such as `node_modules` and build folders come along. `false`: plain checkouts, with no ignored files carried. [Details](#clone). |
 | `lock` | no | `null` | Executable guarding a resource only one session may use at a time, such as an app and its settings. It's called with `acquire`, `release`, `recover` or `holder`, with `ROUNDHOUSE_SESSION` set. A value with no path separator is a command on `PATH`; name a file in the repo by its path (`./scripts/lock`, `scripts/lock`). |
 | `push` | ✓ | `true` | Push `main` to `main`'s upstream remote (`origin` without one) after publishing. `false` records the push as disabled, never as failed. |
-| `integration` | no | `"issue"` | What a piece of work integrates as: `"issue"` (each issue lands by itself) or `"epic"` (an issue with children is an [epic](#epics): its issues integrate into its branch, which publishes once). The project's default; an [issue's choice](#publish) overrides it. |
+| `integration` | no | `"issue"` | What a piece of work integrates as: `"issue"` (each issue lands by itself) or `"epic"` (an issue with issue children is an [epic](#epics): its issues integrate into its branch, which publishes once). The project's default; an [issue's choice](#publish) overrides it. |
 | `publish` | no | `"merge"` | How `roundhouse merge` publishes: `"merge"` (the default) runs the full check and fast-forwards `main`, then pushes; `"merge-request"` opens a pull request and leaves `main` to CI. `"local"` and `"pr"` are retired and refused, as is the `publishMethod` key. [Details](#publish). |
 | `autoMerge` | no | `false` | Whether a `"merge-request"` merges itself once approved and green. `false`: Roundhouse never asks GitHub to merge; the request waits for a person to approve and merge it. [Details](#publish). |
 | `holdWhenLocked` | ✓ | `false` | `true` holds new sessions while the screen is locked (macOS and Linux), for repos whose sessions drive an app on screen (a locked screen blinds them, and each wasted session counts toward `limits.noProgress`). [Details](#holdwhenlocked). |
@@ -85,7 +85,7 @@ With `"merge-request"` the loop also keeps local `main` fast-forwarded to the re
 
 #### Epics
 
-With integration `"epic"` (the project's default, or `publication.integration epic` on an issue), an issue with children (acceptance entries aside) is an epic. Its descendants integrate into the epic's branch and reach `main` only with the epic, once. The outermost such ancestor wins: an epic inside another is a group of the outer one's work.
+With integration `"epic"` (the project's default, or `publication.integration epic` on an issue), an issue with issue children (acceptance criteria and agent Tasks aside: they never make it a parent) is an epic. Its descendants integrate into the epic's branch and reach `main` only with the epic, once. The outermost such ancestor wins: an epic inside another is a group of the outer one's work.
 
 | integration | publish | Effect |
 | --- | --- | --- |

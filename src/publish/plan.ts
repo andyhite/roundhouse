@@ -10,8 +10,8 @@
 // then integrates into that epic's branch (plan { integration: "epic", epic, base: the epic's branch }) and publishes with
 // it (the epic's publish and autoMerge), never by itself: a choice below the epic that differs from the epic's (a child
 // choosing "issue", another publish, autoMerge or branch) is refused, as is an inner epic that has already started a
-// branch of its own. An issue with no such ancestor whose own integration resolves to "epic" and that has children (other
-// than acceptance entries) is an epic root: plan { integration: "epic", epic: its id, root: true, branch, epicBase,
+// branch of its own. An issue with no such ancestor whose own integration resolves to "epic" and that has deliverable
+// children (an issue among them: src/issues/kind.ts, never a criterion, task or malformed record) is an epic root: plan { integration: "epic", epic: its id, root: true, branch, epicBase,
 // created, base: "main" }. It is never built; the loop publishes its branch once every descendant is closed
 // (src/loop/epics.ts). A root's plan is kept the first time it or any descendant is planned, its branch (publication.branch,
 // else epic/<id>) made then at main's tip (epicBase): a branch of that name roundhouse didn't make is someone else's, so the
@@ -21,7 +21,8 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { publishProblem, type Config } from "../config/load.ts";
 import { validBranch } from "../issues/handoff.ts";
-import type { KataIssue, KataShow, Meta } from "../issues/status.ts";
+import { isDeliverable } from "../issues/kind.ts";
+import type { KataShow, Meta } from "../issues/status.ts";
 import { atomicWrite, isRecord, readJsonSafe } from "../runtime/files.ts";
 
 // A kept plan (plans/<id>.json). root, branch, epicBase and created belong to an epic root's (see above); at is when it was kept.
@@ -149,7 +150,7 @@ const checked = (c: Chosen, push: unknown): Plan | string => {
 };
 
 // The plan from defaults (the project's config) and chain (the issue, then each ancestor: { id, metadata, parent }, parent
-// whether it has children other than acceptance entries), or why it can't be made: { plan } or { problem }. A problem names
+// whether it has deliverable children: a task or criterion never makes it a parent), or why it can't be made: { plan } or { problem }. A problem names
 // the issue whose choice is refused. kept(id): an issue's kept plan or null; an epic root's kept plan is its frozen target.
 // An epic child's plan is returned with root, the epic's plan to keep first if it isn't kept yet ({ id, plan, metadata }).
 export function resolvePlan(defaults: PlanDefaults, chain: ChainEntry[] = [], kept: (id: string) => Plan | null = () => null): PlanResult {
@@ -191,18 +192,14 @@ export function resolvePlan(defaults: PlanDefaults, chain: ChainEntry[] = [], ke
 	return { plan, ...(keptRoot ? {} : { root: { id: E.id, plan: rootPlan } }) };
 }
 
-// An acceptance entry of an epic: it is checked, never built, so it is no work of the epic's.
-export const isAcceptance = (i: Pick<KataIssue, "labels">) => (i.labels ?? []).some((l) => (typeof l === "string" ? l : l.label) === "acceptance");
-
 // The issue and its ancestors, nearest first, as resolvePlan's chain: show(ref) is `kata show <ref> --json`, parsed.
 export async function issueChain(show: ShowIssue, id: string): Promise<ChainEntry[]> {
 	const chain: ChainEntry[] = [];
 	for (let ref: string | undefined = id, seen = new Set<string>(); ref && !seen.has(ref); ) {
 		seen.add(ref);
 		const s = await show(ref);
-		const work = (s.children ?? []).filter((c) => !isAcceptance(c));
-		chain.push({ id: ref, metadata: choicesOf(s.issue?.metadata ?? {}), parent: work.length > 0 });
 		const self: string = ref;
+		chain.push({ id: ref, metadata: choicesOf(s.issue?.metadata ?? {}), parent: (s.children ?? []).some((c) => isDeliverable(c, { parent: self })) });
 		ref = (s.links ?? []).find((l) => l.type === "parent" && l.from?.short_id === self)?.to?.short_id;
 	}
 	return chain;

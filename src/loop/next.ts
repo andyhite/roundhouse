@@ -30,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import { isObject } from "../config/load.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { CommandResult, RunCommand } from "../runtime/command.ts";
-import { classify, kindWhy } from "../issues/kind.ts";
+import { classify, edgeName, kindWhy } from "../issues/kind.ts";
 import { issueStatus, releasedRow, sourceWhy, statusWrites, waitsOnYou } from "../issues/status.ts";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>]... [--claim [--role <role>] [--run <token>] | --queue]";
@@ -90,7 +90,7 @@ export function picks(ready: unknown, { exclude = [], released = [], only = [] }
 // kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC); children: Map of a
 // source issue's id -> its children (kata show's, closed ones too).
 export function queue(ready: unknown, open: unknown, { today, children = new Map(), ...opts }: PickOptions & { today: string; children?: Map<string, { status?: unknown }[]> }): QueueAnswer {
-	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id));
+	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id)), byId = new Map(issues(open).map((i) => [i.short_id, i]));
 	const why = (i: Issue) => {
 		const kind = kindWhy(i);
 		if (kind) return kind;
@@ -100,7 +100,7 @@ export function queue(ready: unknown, open: unknown, { today, children = new Map
 		const scheduled = (i.scheduled_on ?? "").slice(0, 10);
 		if (scheduled > today) return `scheduled for ${scheduled}`;
 		if (i.metadata?.someday === true) return "someday";
-		const by = (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id);
+		const by = (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => edgeName(b.short_id, byId.get(b.short_id)));
 		return by.length ? `blocked by ${by.join(", ")}` : "blocked";
 	};
 	const notReady = issues(open)

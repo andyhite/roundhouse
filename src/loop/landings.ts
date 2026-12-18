@@ -4,6 +4,7 @@
 // showIssue), the feed (say, clock, clip, red), round, finishIfDone, and initializing(), draining() and gone() as
 // getters. It returns checkLandings and landing() (a pass in flight, which the drain waits for).
 import { ompPrint } from "../integrations/omp.ts";
+import { isCriterion, isDeliverable } from "../issues/kind.ts";
 import { issueStatus, issuesOf } from "../issues/status.ts";
 import { tell } from "./inbox.ts";
 import { guardedNamed } from "../publish/guarded.ts";
@@ -73,7 +74,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		const tied = l.tied;
 		const deps: KataShow[] = [];
 		for (const id of tied) deps.push(await showIssue(id));
-		const entries = (s: KataShow) => s.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ id: c.short_id ?? "", title: c.title ?? "", body: String(c.body ?? "") }));
+		const entries = (s: KataShow) => s.children.filter(isCriterion).map((c) => ({ id: c.short_id ?? "", title: c.title ?? "", body: String(c.body ?? "") }));
 		const texts: Dependent[] = deps.map((s, n) => ({ id: tied[n] ?? "", title: s.issue.title ?? "", body: String(s.issue.body ?? ""), acceptance: entries(s) }));
 		if (texts.length && !l.plan) {
 			l.plan = readLanding(await askLanding(shown, l.id, l.sha, texts), texts);
@@ -114,8 +115,8 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 			+ (told.length ? ` · told the sessions on ${told.join(", ")}` : "") + (asked.length ? ` · asks you whether ${asked.join(", ")} ${asked.length === 1 ? "is" : "are"} done` : "") + (refused.length ? ` · not applied: ${refused.join(", ")}` : ""));
 	}
 	// The open issues tied to a landed issue (shown): blocked by it, related to it, under its parent, or naming its id in
-	// their own title or body or in an acceptance entry's (the entry stands for the issue it belongs to). Its own entries,
-	// acceptance entries, closed issues and other projects' issues are left out. Their ids, sorted.
+	// their own title or body or in a child's (a criterion or task stands for the issue it belongs to). Its own children,
+	// any record that is no deliverable (src/issues/kind.ts), closed issues and other projects' issues are left out. Their ids, sorted.
 	async function tiedTo(shown: KataShow, id: string): Promise<string[]> {
 		const me = (end: { short_id?: string } | undefined) => end?.short_id === id;
 		const project = shown.links.flatMap((l) => [l.from, l.to]).find(me)?.project;
@@ -133,7 +134,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		for (const i of open) {
 			if (!names.test(`${i.title}\n${i.body ?? ""}`)) continue;
 			if (i.short_id === undefined) continue;
-			if (!(i.labels ?? []).includes("acceptance")) { ids.add(i.short_id); continue; }
+			if (isDeliverable(i)) { ids.add(i.short_id); continue; }
 			const issueId = i.short_id;
 			const parent = (await showIssue(issueId)).links.find((l) => l.type === "parent" && l.from.short_id === issueId)?.to.short_id;
 			add(parent);
@@ -143,7 +144,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		const tied: string[] = [];
 		for (const t of [...ids].sort()) {
 			const s = await showIssue(t);
-			if (s.issue.status === "open" && !s.labels.some((x) => x.label === "acceptance")) tied.push(t);
+			if (s.issue.status === "open" && isDeliverable(s)) tied.push(t);
 		}
 		return tied;
 	}
@@ -154,7 +155,7 @@ export function makeLandingCheck({ landings, running, models, time, run, kata, k
 		const log = await run(["git", "log", "-n", "20", "--stat=120", "--format=%h %s%n%b", "-E", `--grep=(^|[^[:alnum:]])${id}($|[^[:alnum:]])`, sha]);
 		const landed = {
 			id, title: i.title, commit: sha, body: clip(String(i.body ?? ""), 8000),
-			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ id: c.short_id, title: c.title, body: clip(String(c.body ?? ""), 2000) })),
+			acceptance: shown.children.filter(isCriterion).map((c) => ({ id: c.short_id, title: c.title, body: clip(String(c.body ?? ""), 2000) })),
 			handoff: clip(typeof handoff === "string" ? handoff : JSON.stringify(handoff), 4000),
 			evaluatorComments: shown.comments.filter((c) => c.author === "evaluator").slice(-3).map((c) => clip(String(c.body ?? ""), 4000)),
 			commits: clip(log.code ? "" : log.out, 12000),

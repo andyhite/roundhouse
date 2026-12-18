@@ -1,7 +1,7 @@
 // Admission: which issues the loop claims next, what holds one back, and what parallel work would collide.
 import { isObject } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
-import { kindWhy } from "../issues/kind.ts";
+import { classify, edgeName, kindWhy } from "../issues/kind.ts";
 import { issueStatus, sourceWhy, waitsOnYou } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { budgetReason, readBudgets } from "./budget.ts";
@@ -39,11 +39,13 @@ const CLASH_QUESTION = "Two coding agents would build these two pieces of work a
 // An issue as the collision judge sees it: kata's show and the files its branch changes so far.
 export interface Described { shown: ShownIssue; files: string[] }
 // Everything a pair's judgment stands on (a: the work in progress, b: the work that would start): both issues' text,
-// their acceptance entries, their kata links, the files their branches change, and the judging policy (the question and
-// the judge's model). A change to any is a new key, so a kept score never outlives what it was judged on.
+// their children but Tasks (a plan's steps change as the agent works and are no part of what the work is), their kata
+// links, the files their branches change, and the judging policy (the question and the judge's model). A change to any
+// is a new key, so a kept score never outlives what it was judged on.
+const planWork = (shown: ShownIssue) => shown.children.filter((c) => classify(c, { parent: shown.issue.short_id }).kind !== "task");
 export function clashKey(a: Described, b: Described, judgeModel: string | null | undefined): string {
 	const inputs = ({ shown, files }: Described) => [shown.issue.title ?? "", shown.issue.body ?? "",
-		shown.children.map((c) => [c.short_id ?? "", c.title ?? "", c.body ?? "", c.status ?? ""]),
+		planWork(shown).map((c) => [c.short_id ?? "", c.title ?? "", c.body ?? "", c.status ?? ""]),
 		shown.links.map((l) => JSON.stringify([l.type ?? "", l.from.short_id ?? "", l.to.short_id ?? ""])).sort(), files];
 	return createHash("sha256").update(JSON.stringify([CLASH_QUESTION, judgeModel ?? null, inputs(a), inputs(b)])).digest("hex");
 }
@@ -249,7 +251,7 @@ export function skipReason(issue: KataIssue, c: SkipContext): string {
 	if (s === "approved") return `approved: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
 	if (s === "triage") return "waiting for intake";
 	if (!c.ready.has(id)) {
-		const by = c.open.filter((o) => Array.isArray(o.blocks) && o.blocks.some((b: unknown) => isObject(b) && b.short_id === id)).map((o) => o.short_id);
+		const by = c.open.filter((o) => Array.isArray(o.blocks) && o.blocks.some((b: unknown) => isObject(b) && b.short_id === id)).map((o) => edgeName(o.short_id ?? "", o));
 		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "blocked"}`;
 	}
 	if (c.gate?.block) return "main fails the check and its repair issue isn't filed yet";
@@ -331,7 +333,7 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 		const shown = await showIssue(id);
 		return { shown, files: await branchFiles(shown.issue.metadata?.["work.branch"]) };
 	}
-	const clashWork = ({ shown, files }: Described) => ({ title: shown.issue.title, entries: shown.children.map((c) => c.title), "files changed so far": files });
+	const clashWork = ({ shown, files }: Described) => ({ title: shown.issue.title, entries: planWork(shown).map((c) => c.title), "files changed so far": files });
 	// Whether id would collide with any of others ([{ id, title }]: work running or about to), the first that does. The
 	// deterministic evidence (a kata link, shared files) is read every time, so a new link or file counts at once. The
 	// model's score is kept by everything it was judged on (clashKey) and reused by the fill, a boost's preview and its
@@ -381,10 +383,14 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 			void followPulls();
 			return true;
 		}
-		const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
+		// kata closes no issue with an open child, so every open one holds it; a Task (or malformed record) is named as a step
+		// of the plan, never as acceptance
+		const open = shown.children.filter((c) => c.status !== "closed"), step = (c: KataIssue) => ["task", "malformed"].includes(classify(c, { parent: id }).kind);
+		const crit = open.filter((c) => !step(c)), rest = open.filter(step);
 		const { was } = pub;
 		if (open.length) {
-			const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
+			const held = [crit.length ? `acceptance ${crit.map((c) => c.short_id).join(", ")}` : "", rest.length ? `plan step ${rest.map((c) => c.short_id).join(", ")}` : ""];
+			const why = `${was}, but ${held.filter(Boolean).join(" and ")} ${open.length === 1 ? "is" : "are"} still open`;
 			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or reply with what is missing: it goes back to the generator.`, { before: "rejected", returned: "review" });
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		} else {

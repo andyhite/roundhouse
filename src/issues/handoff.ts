@@ -1,4 +1,5 @@
 // Handoffs: what a session leaves (snapshot, work.handoff), and what the handoff tool checks and writes.
+import { classify, isCriterion } from "./kind.ts";
 import { isQuestion, questionProblems, questionWrites } from "./questions.ts";
 import { CAUSES, issueStatus, statusWrites } from "./status.ts";
 import type { KataComment, KataIssue, KataLabel } from "./status.ts";
@@ -12,7 +13,11 @@ import { isObject } from "../config/load.ts";
 export const validBranch = (b: unknown): b is string => typeof b === "string" && /^[A-Za-z0-9][\w./-]*$/.test(b) && b.toLowerCase() !== "main"
 	&& !/\.\.|\/\/|[/.]$|\.lock(\/|$)|(^|\/)\./.test(b);
 
-// What "progress" compares: the branch HEAD, the acceptance entries' states, the issue's state and labels.
+// What "progress" compares: the branch HEAD, the acceptance entries' states, the issue's state and labels. children holds
+// the issue's children but its plan's (src/issues/kind.ts: a Task, or a malformed record that may be one): those never
+// count as acceptance progress, in the counters, or as an id a handoff may claim. Issue children stay, as they always were.
+// A show's children carry no parent, so the caller names it (the issue shown).
+const planned = (c: KataIssue, parent?: string) => { const k = classify(c, { parent }).kind; return k === "task" || k === "malformed"; };
 export interface Snapshot {
 	head: string | null; status: string; labels: string[]; work: unknown; before: unknown; children: Record<string, string>; branch: unknown;
 	meta: { handoff: unknown; evidence: unknown; attention: unknown; message: unknown };
@@ -27,7 +32,7 @@ export function snapshot(shown: ShownIssue, head?: string | null): Snapshot {
 		status: issue.status ?? "?",
 		labels: (shown.labels ?? []).map((l) => l.label).sort(),
 		work: issue.metadata?.["work.status"] ?? null, before: issue.metadata?.["work.status_before"] ?? null,
-		children: Object.fromEntries((shown.children ?? []).map((c) => [String(c.short_id ?? c.title), c.status ?? "?"])),
+		children: Object.fromEntries((shown.children ?? []).filter((c) => !planned(c, issue.short_id)).map((c) => [String(c.short_id ?? c.title), c.status ?? "?"])),
 		branch: issue.metadata?.["work.branch"] ?? "",
 		meta: { handoff: issue.metadata?.["work.handoff"] ?? null, evidence: issue.metadata?.["work.evidence"] ?? null, attention: issue.metadata?.["work.attention"] ?? null, message: issue.metadata?.["work.attention_msg"] ?? null },
 		comment: last ? { author: last.author, at: last.created_at, body: String(last.body ?? "").slice(0, 1000) } : null,
@@ -154,7 +159,11 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	else if (!head) bad.push(`work.branch ${snap.branch ? `(${snap.branch}) names no branch` : "is not set"}`);
 	else if (commit !== head) bad.push(`commit ${commit} is not the head of work.branch ${snap.branch} (${head})`);
 	const bare = (s: string) => s.replace(/^.*#/, "");
-	for (const a of acceptance) if (!Object.keys(snap.children).some((c) => bare(c) === bare(a))) bad.push(`acceptance ${a} is not a child of ${id}`);
+	for (const a of acceptance) {
+		if (Object.keys(snap.children).some((c) => bare(c) === bare(a))) continue;
+		const step = (shown.children ?? []).find((c) => planned(c, id) && bare(String(c.short_id ?? "")) === bare(a));
+		bad.push(step ? `acceptance ${a} is a ${classify(step, { parent: id }).kind === "task" ? "task" : "malformed record"} of ${id}, not an acceptance criterion: it can't satisfy acceptance` : `acceptance ${a} is not a child of ${id}`);
+	}
 	for (const e of evidence) if (/^\.evidence\/[^\n]+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
 	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
@@ -165,8 +174,8 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
 	if (role === "evaluator" && verdict === "pass") {
-		// the acceptance children, from the raw show (snapshot keeps only their status); none: the issue's own text is the contract
-		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (typeof l === "string" ? l : l.label) === "acceptance")).map((c) => String(c.short_id ?? c.title));
+		// the acceptance children (Criteria alone); none: the issue's own text is the contract
+		const required = (shown.children ?? []).filter(isCriterion).map((c) => String(c.short_id ?? c.title));
 		const missing = required.filter((c) => !acceptance.some((a) => bare(a) === bare(c)));
 		if (missing.length) bad.push(`a passing evaluator must list every acceptance child; missing: ${missing.join(", ")}`);
 	}

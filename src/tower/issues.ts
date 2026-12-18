@@ -3,6 +3,7 @@
 // (shellIssuesOf, under issuesKey). Pure; towerView (src/tower/tower-view.ts) composes it.
 import { createHash } from "node:crypto";
 import { BOARD, isObject } from "../config/load.ts";
+import { classify } from "../issues/kind.ts";
 import { activityOf, causeOf, closureOf, liveActivity, STATUSES, TICKETS, ticketOf } from "../issues/status.ts";
 import type { Activity, KataIssue, LiveInfo, Ticket } from "../issues/status.ts";
 import type { QueueAnswer } from "../loop/next.ts";
@@ -54,7 +55,8 @@ export type LoopOf = (id: string) => LiveInfo & { since?: number };
 // activity (activityOf, read from kata alone: { key, label, waiting } while in progress, else null), cause (causeOf's
 // { hold, returned } while either is set, else null), attention ({ state, message } while work.attention isn't ok, else
 // null: durable, whatever the status), owner, priority, labels, parent (its id or null), path (its ancestors' ids in the
-// tree, outermost first), children ({ open, closed } counts: closed counts every resolved child, shipped or not),
+// tree, outermost first), children ({ open, closed } counts of its issues and criteria: closed counts every resolved child, shipped or not; a
+// Task or malformed record under it is no child here, src/issues/kind.ts),
 // blockedBy (the open blockers' ids), prereqs (every blocked_by link, open or closed: { id, ref (its qualified id), closed }: the
 // Graph's, graph.ts), updated (updated_at), created (created_at), closed ({ at, reason, label,
 // delivered }: closureOf's, for a closed issue, else null), queue (an open issue's place in the picks, 1 the next, else
@@ -69,16 +71,22 @@ export function issueTree(open: KataIssue[], closed: KataIssue[], queue: QueueAn
 	const held = new Map((queue.notReady ?? []).map((p, n): [string, { at: number; why: string }] => [p.id, { at: n + 1, why: p.why }]));
 	const order = (a: KataIssue, b: KataIssue) => Number(a.status === "closed") - Number(b.status === "closed") || (numberOf(a.priority) ?? 1e9) - (numberOf(b.priority) ?? 1e9) || (a.created_at ?? "").localeCompare(b.created_at ?? "");
 	const kids = Map.groupBy(all.toSorted(order), (i) => (i.parent && has.has(key(i.parent)) ? key(i.parent) : null));
+	// kata's child_counts count children of every kind: the Tasks and malformed records listed under an issue come off them,
+	// so its first Task changes no count. shortcut: one closed before the closed list's newest 200 stays in closed; read
+	// each parent's children if that skews a count.
+	const steps = Map.groupBy([...open, ...closed].filter((i) => i.parent && ["task", "malformed"].includes(classify(i).kind)), (i) => key(i.parent ?? {}));
 	const rows: IssueRow[] = [], reached = new Set<string>();
 	const add = (i: KataIssue, depth: number, path: string[]) => {
 		if (reached.has(key(i))) return;
 		reached.add(key(i));
-		const id = i.short_id ?? "", m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", c = countsOf(i), cause = causeOf(i);
+		const id = i.short_id ?? "", m = i.metadata ?? {}, att = m["work.attention"], isOpen = i.status !== "closed", cause = causeOf(i);
+		const k = countsOf(i), mine = steps.get(key(i)) ?? [], shut = mine.filter((s) => s.status === "closed").length;
+		const c = { open: Math.max(0, k.open - (mine.length - shut)), closed: Math.max(0, k.total - k.open - shut) };
 		const place = pos.get(id), hold = held.get(id);
 		rows.push({ id, project: projectOf(i), title: i.title ?? null, state: i.status, status: textOf(m["work.status"]), ticket: ticketOf(i), activity: activityOf(i),
 			cause: cause.hold || cause.returned ? cause : null, attention: typeof att === "string" && att && att !== "ok" ? { state: att, message: textOf(m["work.attention_msg"]) } : null,
 			owner: i.owner ?? null, priority: numberOf(i.priority), labels: (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.label)), parent: i.parent?.short_id ?? null, path, depth,
-			children: { open: c.open, closed: c.total - c.open }, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id ?? ""),
+			children: c, blockedBy: (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id ?? ""),
 			prereqs: (i.blocked_by ?? []).map((b) => ({ id: b.short_id ?? "", ref: b.qualified_id ?? `${b.project ?? projectOf(i) ?? ""}#${b.short_id}`, closed: b.status === "closed" })),
 			updated: i.updated_at ?? null, created: i.created_at ?? null, closed: isOpen ? null : { at: i.closed_at ?? null, ...closureOf(i) },
 			queue: isOpen ? place?.at ?? null : null, ...(isOpen && place?.role ? { pick: place.role } : {}),

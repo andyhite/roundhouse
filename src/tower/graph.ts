@@ -6,7 +6,7 @@
 // order (project, id, created, prereqs: every blocked_by link as { ref, id, closed }). -> { levels, links }: links every
 // [blocker, dependent] link between two listed issues (places), open or closed, containment too; one level for the
 // top (at 0) and one for each row with children that are work (at: its place), each { at, w, h, cards, edges }:
-// - cards: the level's immediate children that are work (no acceptance criteria), then its External cards: the outside
+// - cards: the level's immediate children that are work (no acceptance criteria or tasks), then its External cards: the outside
 //   endpoint of a link that crosses the level's edge, the concrete issue itself (key: its place; an issue the read didn't
 //   list: { ref, closed: false }, only while it is open, since an old closed prerequisite is satisfied and not listed).
 //   Each card { at | ref, x, y, ext? }: x the column (a half when its row is centered on an odd count), y the row,
@@ -42,7 +42,7 @@ const cmpKey = (a: Key, b: Key) => (typeof a === typeof b ? (a < b ? -1 : a > b 
 export function graphOf(rows: ViewRow[], list: IssueRow[]): Graph {
 	const byRef = new Map(list.map((i, n): [string, number] => [refOf(i), n + 1]));
 	const up = (k: number) => rows[k - 1].up ?? 0;
-	const isWork = (k: number) => !rows[k - 1].acceptance;
+	const isWork = (k: number) => !rows[k - 1].acceptance && !list[k - 1].labels.includes("task");
 	// every concrete link once: [blocker (place, or { ref } unlisted and open), dependent (place)]
 	const pairs: [End, number][] = [];
 	list.forEach((i, n) => {

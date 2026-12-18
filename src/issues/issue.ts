@@ -47,6 +47,7 @@ import { loadRecords, outcomeOf } from "../loop/records.ts";
 import type { LogRecord, RunRecord } from "../loop/records.ts";
 import { activityOf, causeOf, closureOf, issueOf, issuesOf, normalizeShow, reworkLabel, ticketOf } from "./status.ts";
 import type { KataIssue } from "./status.ts";
+import { isCriterion } from "./kind.ts";
 import { linkRefusal } from "./links.ts";
 import { SAVE_CHOICE, readPlan } from "../publish/plan.ts";
 import type { Plan } from "../publish/plan.ts";
@@ -66,16 +67,15 @@ const changedOf = (r: LogRecord) => {
 	const a = r.handoff?.acceptance, changed = isObject(a) ? a.changed : undefined;
 	return Array.isArray(changed) ? changed.filter(isObject) : [];
 };
-const isAcceptance = (l: string | { label: string }) => (typeof l === "string" ? l : l.label) === "acceptance";
 const CRITERIA_LABELS: Record<string, string> = { passed: "Passed", "needs-work": "Needs work", "not-reviewed": "Not yet reviewed" };
 
-// The acceptance criteria among kata show's children, each { id, title, state, label }: passed (closed as done), closed
+// The acceptance criteria among kata show's children (src/issues/kind.ts: never a task), each { id, title, state, label }: passed (closed as done), closed
 // (closed any other way: label says how), needs-work (open after an evaluator reviewed the issue since the criterion
 // existed, or reopened by one), else not-reviewed. logged: the issue's log.jsonl records.
 export function criteriaOf(children: KataIssue[], logged: LogRecord[]) {
 	const reviews = logged.filter((r) => r.role === "evaluator").map((r) => Date.parse(r.end ?? r.start ?? ""));
 	const reopened = new Set(logged.flatMap((r) => changedOf(r).filter((c) => c.from === "closed").map((c) => c.id)));
-	return children.filter((c) => (c.labels ?? []).some(isAcceptance)).map((c) => {
+	return children.filter(isCriterion).map((c) => {
 		const closure = closureOf(c), made = Date.parse(c.created_at ?? "");
 		const state = closure ? (closure.delivered ? "passed" : "closed")
 			: reopened.has(c.short_id) || reviews.some((t) => !(t < made)) ? "needs-work" : "not-reviewed";

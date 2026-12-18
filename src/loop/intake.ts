@@ -4,7 +4,7 @@
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
-import { classify } from "../issues/kind.ts";
+import { classify, isCriterion } from "../issues/kind.ts";
 import { issueStatus, issuesOf, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { pruneBudgets } from "./budget.ts";
@@ -145,7 +145,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 		const candidates = results.map((r) => (isObject(r) ? r.issue : undefined)).filter((c): c is IntakeCandidate => isObject(c) && typeof c.short_id === "string" && c.short_id !== "" && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
 		const state: IntakeState = {
 			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
-			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
+			acceptance: shown.children.filter(isCriterion).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
 		};
 		return judgeIntake(gateway, judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
 	}

@@ -28,8 +28,9 @@
 // brings the per-key choices to it.
 import { createHash } from "node:crypto";
 import { validBranch } from "../issues/handoff.ts";
+import { isDeliverable } from "../issues/kind.ts";
 import type { KataIssue } from "../issues/status.ts";
-import { BRANCH_CHOICE, CHOICES, SAVE_CHOICE, VALUES, choiceValue, choicesOf, chosenPlan, isAcceptance, resolvePlan, saveDecision, type ChainEntry, type Plan, type PlanDefaults } from "./plan.ts";
+import { BRANCH_CHOICE, CHOICES, SAVE_CHOICE, VALUES, choiceValue, choicesOf, chosenPlan, resolvePlan, saveDecision, type ChainEntry, type Plan, type PlanDefaults } from "./plan.ts";
 
 const KEYS: Record<string, string> = { ...CHOICES, branch: BRANCH_CHOICE };
 const parentOf = (i: KataIssue) => i.parent?.short_id ?? null;
@@ -47,13 +48,13 @@ export interface PublicationView {
 
 interface Index { byId: Map<string, KataIssue>; kids: Map<string, string[]> }
 
-// The list as lookups: byId, and each issue's work children (acceptance entries aside).
+// The list as lookups: byId, and each issue's work children (deliverables: never a criterion, task or malformed record).
 function index(issues: KataIssue[]): Index {
 	const byId = new Map(issues.flatMap((i): [string, KataIssue][] => (i.short_id ? [[i.short_id, i]] : [])));
 	const kids = new Map<string, string[]>();
 	for (const i of issues) {
 		const p = parentOf(i);
-		if (p && i.short_id && !isAcceptance(i)) kids.set(p, [...(kids.get(p) ?? []), i.short_id]);
+		if (p && i.short_id && isDeliverable(i)) kids.set(p, [...(kids.get(p) ?? []), i.short_id]);
 	}
 	return { byId, kids };
 }

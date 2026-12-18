@@ -14,7 +14,7 @@ import type { Counters } from "../loop/counters.ts";
 import type { KataDo, Must, Paint, Run, Say, ShowIssue } from "../loop/types.ts";
 import { atomicWrite, isRecord } from "../runtime/files.ts";
 import { PR_FIELDS, prState, type PrState } from "./github.ts";
-import { isAcceptance } from "./plan.ts";
+import { isCriterion } from "../issues/kind.ts";
 import { submittedWork, type SubmittedWork } from "./published.ts";
 
 // What the board shows of a followed issue (merging: its text, wait "approval" or "merge" while it waits on a person, and kind and
@@ -182,7 +182,7 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		if ((await run(["git", "merge-base", "--is-ancestor", pub.sha, tip])).code !== 0) throw new Error(`${prWords(pub)} merged, but ${remote}'s main (${tip.slice(0, 8)}) doesn't contain ${pub.sha.slice(0, 8)}`);
 		await fastForward(tip);
 		const shown = await showIssue(id);
-		for (const cid of shown.children.flatMap((c) => (c.status !== "closed" && isAcceptance(c) && c.short_id ? [c.short_id] : [])))
+		for (const cid of shown.children.flatMap((c) => (c.status !== "closed" && isCriterion(c) && c.short_id ? [c.short_id] : [])))
 			await kataDo(["close", cid, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
 		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
 		saveRecord(pub, { push: "merged", merged: tip });

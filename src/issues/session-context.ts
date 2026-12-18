@@ -1,11 +1,12 @@
 // What a compaction summary must keep of the prompt's start: the issue, role and branch, the acceptance criteria
 // verbatim as kata has them now (the acceptance children, else the issue's own text), and the handoff rule. `show` is
 // `kata show --json`'s parsed output, or null when kata failed: then only the ids, from the last read, are named.
+import { isCriterion } from "./kind.ts";
 import type { KataIssue, KataShow } from "./status.ts";
 
 export function compactionContext(id: string, role: string, show: KataShow | null, lastIds: string[] = []) {
 	const issue = show?.issue ?? {};
-	const kids = (show?.children ?? []).filter((c) => (c.labels ?? []).includes("acceptance"));
+	const kids = (show?.children ?? []).filter(isCriterion);
 	const ids = show ? kids.flatMap((c) => c.short_id ?? []) : lastIds;
 	const text = (c: KataIssue) => `${c.short_id ?? id}: ${c.title ?? ""}${c.body ? `\n${c.body}` : ""}`;
 	const criteria = !show
