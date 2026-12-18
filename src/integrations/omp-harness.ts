@@ -1,25 +1,52 @@
-// The omp harness (src/loop/host.ts's Harness): what a loop session's omp runs on and with, and what it spent.
-// makeOmpHarness(deps) is called once by the loop, which passes config, env, platform and tool, dir (the run records'
-// folder, where each run's overlay, env, sidecar, state and inbox files go), subagentTier and run (commands).
+// The omp harness (src/loop/host.ts's Harness): what a loop session's omp runs on and with, the prompts it starts with,
+// the model probe, and what it spent and did. makeOmpHarness(deps) is called once by the loop, which passes config, env,
+// platform and tool, dir (the run records' folder, where each run's overlay, env, sidecar, state and inbox files go),
+// subagentTier, run (commands) and symlink (how prompts are linked). ompReaders(env) are its readers of what a session
+// spent and did, for the reports that read sessions without running a loop (roundhouse status). What a host observes of
+// a session maps to the normalized events in src/integrations/omp-events.ts, and the headless transport's gate is
+// src/integrations/omp-rpc.ts.
 import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, type symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Config, Tier } from "../config/load.ts";
 import { presetRoles, readOmpModels, resolveModel, selectorRole } from "../config/models.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
 import type { Harness } from "../loop/host.ts";
 import { runEnvFile, sessionPath } from "../loop/sessions.ts";
-import type { Run } from "../loop/types.ts";
+import { messageOf, type Run } from "../loop/types.ts";
+import type { UsageRecord } from "./omp-usage.ts";
 import { atomicWrite } from "../runtime/files.ts";
-import { MANAGED_EXTENSION } from "../runtime/tool-root.ts";
-import { ompSessionsDir } from "./omp.ts";
-import { ompUsage } from "./omp-usage.ts";
+import { MANAGED_EXTENSION, PROMPTS } from "../runtime/tool-root.ts";
+import { linkTool } from "./links.ts";
+import { ompAgentDir, ompProbe, ompSessionsDir } from "./omp.ts";
+import { ompSteps, ompUsage, runUsage } from "./omp-usage.ts";
 
-export interface OmpHarnessDeps { config: Config; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; tool: string; dir: string; subagentTier: Tier | null | undefined; run: Run }
+export interface OmpHarnessDeps { config: Config; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; tool: string; dir: string; subagentTier: Tier | null | undefined; run: Run; symlink: typeof symlinkSync }
 
-export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier, run }: OmpHarnessDeps): Harness {
+// A session's spend and steps, read from what omp and the managed extension leave (src/integrations/omp-usage.ts):
+// usage once it ended (its transcripts), spent while it runs (the state file's running total) and its tool steps.
+export function ompReaders(env: NodeJS.ProcessEnv) {
 	const sessions = ompSessionsDir(env);
+	return { usage: (rec: UsageRecord) => ompUsage(rec, sessions), spent: (rec: UsageRecord) => runUsage(rec, sessions), steps: (rec: UsageRecord) => ompSteps(rec, sessions) };
+}
+
+export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier, run, symlink }: OmpHarnessDeps): Harness {
+	const { usage, spent } = ompReaders(env);
 	return {
 		kind: "omp", adoptsLegacy: true,
+		// The prompts every session starts with (/roundhouse-next) are user-level links only init makes: on another machine or
+		// a teammate's clone nothing made them, so the loop links each one a project doesn't override, as init does.
+		install(root) {
+			const said: string[] = [];
+			for (const file of readdirSync(join(tool, PROMPTS)).filter((n) => n.endsWith(".md")).sort()) {
+				if (existsSync(join(root, ".omp/commands", file))) continue;
+				let did: string;
+				try { did = linkTool(join(tool, PROMPTS, file), join(ompAgentDir(env), "prompts", file), { platform, env, symlink }); } catch (e) { throw new Error(`Couldn't link the prompt ${file}: ${messageOf(e)}`); }
+				if (!did.startsWith("kept ")) said.push(`${did[0].toUpperCase()}${did.slice(1)} (the prompt ${file.slice(0, -3)} sessions run)`);
+			}
+			return said;
+		},
+		probe: (selector) => ompProbe(selector, 60_000, run),
 		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), rec.preset, the omp
 		// preset it starts on (null: omp's default preset), and the concrete model omp's roles under that preset map it to in
 		// the worktree, once now so the record (and log.jsonl) keep what ran if the roles or presets change later.
@@ -73,7 +100,7 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 			const argv = ["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, MANAGED_EXTENSION), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`];
 			return { argv, vars, envFile };
 		},
-		usage: (rec) => ompUsage(rec, sessions),
+		usage, spent,
 		// The run's overlay (its path names the run) and its omp session id: both stay in the command a Tern restart runs
 		// again (the reopen filter swaps --session-id for Tern's --restore <session>), and the Windows launcher's command
 		// shows them where it shows no token. Together, not one alone.

@@ -115,6 +115,31 @@ test("an ask that turns into an approval is refused, the main agent's or a subag
 	} finally { f.done(); }
 });
 
+test("a loop message is never an answer or an approval: held while an ask is open or an approval pending, sent once neither is", () => {
+	const f = fixture();
+	try {
+		const o = omp(f.dir);
+		const text = (t) => writeFileSync(f.inbox, `${readFileSync(f.inbox, "utf8")}${JSON.stringify({ at: new Date().toISOString(), text: t })}\n`);
+		o.ask("c1");
+		text("budget: stop here");
+		f.answer("a1", "c1", "b");
+		o.poll();
+		// the answer goes to the question; the message waits: omp would take it into the ask, which then took no answer
+		expect(o.sent).toEqual([{ text: "b", opts: { deliverAs: "steer" } }]);
+		o.poll();
+		expect(o.sent).toHaveLength(1);
+		o.answered("c1");
+		o.emit("tool_approval_requested", { approvalId: "p1" });
+		o.poll();
+		expect(o.sent).toHaveLength(1); // a pending approval holds it too
+		o.emit("tool_approval_resolved", { approvalId: "p1" });
+		o.poll();
+		expect(o.sent).toEqual([{ text: "b", opts: { deliverAs: "steer" } }, { text: "budget: stop here", opts: { attribution: "agent" } }]);
+		o.poll();
+		expect(o.sent).toHaveLength(2);
+	} finally { f.done(); }
+});
+
 test("a relaunched omp delivers nothing it delivered before, and an answer read by a fresh process is refused", () => {
 	const f = fixture();
 	try {

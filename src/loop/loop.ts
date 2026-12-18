@@ -71,8 +71,7 @@ import { paneless, parseArgs, usage } from "../cli/args.ts";
 import { CONFIG, heldWithoutDetection, judgeTypeOf, userConfigFile, readConfig, routeRoles } from "../config/load.ts";
 import { readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../config/models.ts";
 import { checkJudges, gatewayModels, makeGateway, selectorListed } from "../integrations/gateway.ts";
-import { runUsage } from "../integrations/omp-usage.ts";
-import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
+import { OMP_LOGIN, OMP_MISSING, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
 import { makeOmpHarness } from "../integrations/omp-harness.ts";
 import { makeTernHost } from "../integrations/tern-host.ts";
 
@@ -101,7 +100,6 @@ import { bunProblem, featureLine, lockTool, inhibitorCommand, platformFeatures, 
 
 import { appendFeed } from "../status/feed.ts";
 import { readReported, sessionAlert, usageLimitOf } from "../status/reported.ts";
-import { linkTool } from "../integrations/links.ts";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { requireState } from "../runtime/project-state.ts";
 import { createHash } from "node:crypto";
@@ -125,7 +123,7 @@ import { isObject } from "../config/load.ts";
 
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { PROMPTS, TOOL, toolHash, toolVersion } from "../runtime/tool-root.ts";
+import { TOOL, toolHash, toolVersion } from "../runtime/tool-root.ts";
 import { runCommand, commandOut, commands } from "../runtime/command.ts";
 import { makeEvidence } from "./evidence.ts";
 import { makeIntake } from "./intake.ts";
@@ -643,14 +641,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		releaseLock(lockDir, lockToken);
 		if (!initializing) rmSync(startErrorFile, { force: true }); // a loop that ran: an earlier failed start's error is stale
 	});
-	// The prompts every session starts with (/roundhouse-next) are user-level links only init makes: on another machine or
-	// a teammate's clone nothing made them, so the loop links each one a project doesn't override, as init does.
-	for (const file of readdirSync(join(tool, PROMPTS)).filter((n) => n.endsWith(".md")).sort()) {
-		if (existsSync(join(root, ".omp/commands", file))) continue;
-		let did: string;
-		try { did = linkTool(join(tool, PROMPTS, file), join(ompAgentDir(env), "prompts", file), { platform, env, symlink }); } catch (e) { fail(`Couldn't link the prompt ${file}: ${messageOf(e)}. Run roundhouse init, then start again. Nothing was claimed.`); }
-		if (!did.startsWith("kept ")) say(`${clock()}  ${did[0].toUpperCase()}${did.slice(1)} (the prompt ${file.slice(0, -3)} sessions run)`);
-	}
+	// What sessions run, the omp harness (src/integrations/omp-harness.ts): the prompts they start with are installed now,
+	// and every model they would run on is probed through it below.
+	const harness = makeOmpHarness({ config, env, platform, tool, dir: join(statusDir, "runs"), subagentTier, run, symlink });
+	try { for (const line of harness.install(root)) say(`${clock()}  ${line}`); } catch (e) { fail(`${messageOf(e)}. Run roundhouse init, then start again. Nothing was claimed.`); }
 	// Draining to the end or detaching is a stop someone asked for (or a budget or limit): a supervisor
 	// (roundhouse supervise) tells it from a crash by this, written as the loop exits.
 	const stoppedFile = join(statusDir, "stopped.json");
@@ -723,7 +717,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 			const l = await listed;
 			if (l?.m && selectorListed(l.m, model) === false) throw Object.assign(new Error("is not in the gateway's model list: check its spelling (omp models find <pattern> lists what omp serves)"), { notListed: true });
 			await gatewayProbe(s1.gateway, model, { timeoutMs: 60_000 });
-		} : (model: string) => ompProbe(model, 60_000, run);
+		} : (model: string) => harness.probe(model);
 		// A role the route launches (judged or pinned) never runs its own model: only the others are probed.
 		// a Run's own models (run --issue): probed as the roles' are, under "run <role>"
 		const roles: Role[] = ["generator", "evaluator"];
@@ -859,11 +853,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const occupied = () => [...running.values()].filter((r) => !r.scope).length; // the loop's slots: a Run's sessions hold none
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
 	// Where sessions run, the Tern host (src/integrations/tern-host.ts: tabs in that session, its view started just before
-	// recovery), and what they run, the omp harness (src/integrations/omp-harness.ts); the runs: claim, launch, finalization
+	// recovery), and what they run, the omp harness (above); the runs: claim, launch, finalization
 	// and recovery (src/loop/runs.ts), and what each fill may claim (src/loop/admission.ts) are parts of their own too.
 	const host = makeTernHost({ session: ternSession, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, cleanups: handle.cleanups,
 		broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)) });
-	const harness = makeOmpHarness({ config, env, platform, tool, dir: records.dir, subagentTier, run });
 	const { reserve, unreserve, launch, block, finalizeRun, recover, finalizing, windowWait, checkWindow } = makeRuns({
 		config, env, root, statusDir, wtDir, host, harness, release: { version: toolVersion(tool), hash: startHash }, records, counters, landings, logFile, runStart, running, pending, finished,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
@@ -1274,7 +1267,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	function overBudget(rec: RunRecord) {
 		const own = readBudgets(statusDir)[rec.id], limit = own ?? config.budget?.issue;
 		if (limit == null || rec.budgetTold) return;
-		const spent = loggedSpend(logFile, { id: rec.id }) + (runUsage(rec, ompSessionsDir(env))?.cost ?? 0);
+		const spent = loggedSpend(logFile, { id: rec.id }) + (harness.spent(rec)?.cost ?? 0);
 		if (spent < limit) return;
 		const why = `${rec.id}'s sessions spent ${usd(spent)} of its ${usd(limit)} budget (${own == null ? "budget.issue" : "its own limit, set with roundhouse reply --budget"})`;
 		const told = tell(rec.inboxFile, `roundhouse: ${why}. Stop here: commit your work, record work.handoff with what remains, and finish.`, time.now());

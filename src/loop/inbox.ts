@@ -1,6 +1,7 @@
 // A session's inbox: lines the loop writes for the main agent to read (omp/extensions/roundhouse.ts delivers them).
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { isObject } from "../config/load.ts";
+import { interactionRefusal, REFUSALS, type Waiting } from "./interaction.ts";
 
 // A person's answer to a live question (roundhouse answer): all four are strings.
 export interface InboxAnswer { id: string; ask: string; text: string; until: string }
@@ -45,11 +46,11 @@ export function readInbox(file: string, offset = 0): { texts: string[]; answers:
 }
 
 // Why a live answer can't be delivered now, or null when it can: its deadline passed, that ask was answered already,
-// a tool approval is pending (an answer is never an approval), no ask is running, or the running one isn't it.
-export function answerRefusal(a: InboxAnswer, at: number, delivered: ReadonlySet<unknown>, approvalsPending: boolean, open: { id: unknown } | null): string | null {
+// or what the session waits on doesn't take it (interactionRefusal: an approval is pending, no ask is running, or the
+// running one isn't it).
+export function answerRefusal(a: InboxAnswer, at: number, delivered: ReadonlySet<unknown>, waiting: Waiting): string | null {
 	if (!(at <= Date.parse(a.until))) return "it came after its deadline";
 	if (delivered.has(a.ask)) return "that question was already answered";
-	if (approvalsPending) return "the agent is waiting for an approval, not a question";
-	if (!open) return "it isn't asking anything now";
-	return open.id !== a.ask ? "its question changed" : null;
+	const why = interactionRefusal({ kind: "answer", question: a.ask }, waiting);
+	return why && REFUSALS[why];
 }

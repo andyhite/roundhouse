@@ -15,7 +15,8 @@
 // - Completion is omp's: the extension's idle rule decides (omp/internal/idle.ts), and rpc-ui acts on its ctx.shutdown() only
 //   when a stdin frame arrives, so the owner sends a get_state heartbeat. It never closes stdin or signals omp to finish.
 // - One delivery path: messages reach the agent only through the inbox (src/loop/inbox.ts). A client's prompt, steer or
-//   follow_up is refused, and so is a reply to anything but a pending permission, which is the human's.
+//   follow_up is refused, and so is a reply to anything but a pending permission, which is the human's: the omp harness's
+//   gate decides (rpcFrameRefusal in src/integrations/omp-rpc.ts).
 // - omp exiting in a turn leaves the outcome uncertain: the owner kills the attempt's processes (responsible pid = owner,
 //   minus registered services and their descendants), then lists suspects it can't attribute (parent launchd, cwd in the
 //   checkout, started after the launch, not the owner's). Replacement is allowed only when a complete final scan finds
@@ -24,6 +25,7 @@
 import { appendFileSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { makeCleanup, refuseRecover } from "./cleanup.js";
+import { rpcFrameRefusal } from "../../../src/integrations/omp-rpc.ts";
 
 const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const file = (ext) => join(spec.dir, `${spec.attempt}.${ext}`);
@@ -151,12 +153,7 @@ function command(s, m) {
 	if (m.op === "status") return reply(s, { op: "status", ok: true, record, pendingUi: [...pendingUi], tools: tools.size, turn });
 	if (m.op === "send") {
 		const f = m.frame ?? {};
-		const permission = [...pendingUi.values()].some((u) => u.approval);
-		let why = null;
-		if (["prompt", "steer", "follow_up"].includes(f.type)) why = permission ? "a permission is pending: answer it first; messages go through the inbox" : "messages go through the inbox, the one delivery path";
-		else if (f.type === "extension_ui_response" && !pendingUi.get(f.id)?.approval) why = "only a pending permission is answered here; questions are answered through the inbox";
-		else if (!["abort", "get_state", "get_messages", "extension_ui_response"].includes(f.type)) why = `${f.type} isn't forwarded`;
-		else if (omp?.exitCode !== null) why = "omp isn't running";
+		const why = rpcFrameRefusal(f, [...pendingUi].map(([id, u]) => ({ id, approval: u.approval })), omp?.exitCode === null);
 		if (why) { journal({ owner: "refused", frame: f, why }); return reply(s, { op: "send", ok: false, why }); }
 		if (f.type === "extension_ui_response") pendingUi.delete(f.id);
 		send(f); journal({ owner: "forwarded", frame: f });

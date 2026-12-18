@@ -220,6 +220,28 @@ request id and superseded-request cancels. That move is S08's decision, made one
 steer must then keep the inbox's refusal while an approval is pending. Todo hooks are optional and not a transport
 requirement.
 
+## What S08 selected
+
+`roundhouse#3814` builds on this report. One source per responsibility and mode (`SOURCES` in `src/integrations/omp-events.ts`):
+
+| Responsibility | Native (Tern pane) | rpc-ui |
+| --- | --- | --- |
+| Start and exit | the host | the host (the stdio owner) |
+| Activity, tools, questions, permissions, retries | the state file | the frames: they name a permission's request; the state file only says one is pending |
+| Usage and the usage-limit hold | the state file | the state file: the frames carry the main agent's messages alone and miss every subagent's spend; only the extension decides a hold |
+| Messages and answers to the agent | the inbox | the inbox |
+| A person's answer to a permission | the pane | the transport (`rpcFrameRefusal` in `src/integrations/omp-rpc.ts`) |
+
+Both map into the normalized events of `src/loop/session-events.ts`; `test/src/integrations/omp-events.test.js` replays
+recordings of both modes (`transport-probe.js --record`). The state file's cost is the attempt's running total across
+relaunches, and a frame is never usage, so a relaunch that restores history counts nothing again, nor does rpc-ui's
+`get_messages`, which returns that history with its usage.
+
+Recording a loop message written while a question was open showed omp taking it into the open `ask`: the message
+vanished, and the inbox answer that followed got an `ok` receipt yet never reached the question, which stayed open. The
+extension now holds a loop message while a question is open or an approval is pending (`src/loop/interaction.ts`), in
+both modes.
+
 ## Not covered
 
 - A real model or provider and a real `kata`. Both are stand-ins, as described above.

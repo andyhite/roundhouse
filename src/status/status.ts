@@ -9,8 +9,7 @@ import { CONFIG, CHECKS, committedChecks, isObject, loadConfig, readConfig } fro
 import type { ChecksConfig } from "../config/load.ts";
 import { modelShown } from "../config/models.ts";
 import type { ModelRecord } from "../config/models.ts";
-import { ompSteps, runUsage } from "../integrations/omp-usage.ts";
-import { ompSessionsDir } from "../integrations/omp.ts";
+import { ompReaders } from "../integrations/omp-harness.ts";
 import { budgetSummary, logRecords, readBudgets, tally } from "../loop/budget.ts";
 import { clearSteps, landedOf, loadRecords, outcomeOf, stepLines } from "../loop/records.ts";
 import type { LogRecord } from "../loop/records.ts";
@@ -204,7 +203,8 @@ async function status(exec: Exec, cwd: string, json: boolean, env: NodeJS.Proces
 	};
 	const ownerFile = join(dir, "loop.lock/owner.json"), ownerRaw = stateJson(ownerFile), owner = isObject(ownerRaw) ? ownerRaw : null;
 	const running = unreadable.includes(ownerFile) ? null : ownerAlive(owner);
-	const sessions = records.sort((a, b) => a.start - b.start).map((r) => { const steps = ompSteps(r, ompSessionsDir(env)); return { ...r, omp: runUsage(r, ompSessionsDir(env)), reported: readReported(r.stateFile), ...(steps && { steps }) }; });
+	const omp = ompReaders(env);
+	const sessions = records.sort((a, b) => a.start - b.start).map((r) => { const steps = omp.steps(r); return { ...r, omp: omp.spent(r), reported: readReported(r.stateFile), ...(steps && { steps }) }; });
 	const ref = await exec(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
 	if (ref.code && ref.code !== 1) throw new Error(ref.err || "Cannot read main.");
 	const checksRaw = stateJson(join(dir, "checks.json"), {});

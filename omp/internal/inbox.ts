@@ -3,38 +3,51 @@
 // idle, and a queued message would keep the idle shutdown from ever ending the session. The offset read so far is
 // kept in <inbox>.offset, written before the lines are sent, so a relaunched omp of the same run delivers only what
 // came after. A live answer (src/loop/inbox.ts answerRefusal decides) is sent as a "steer" message, which omp takes as
-// the answer; each gets one receipt line {id, ok, why?} in <inbox>.answers. live.unread tells the idle rule
-// (omp/internal/idle.ts) a line is waiting; once that rule has asked omp to end (live.closing), nothing more is taken.
+// the answer; each gets one receipt line {id, ok, why?} in <inbox>.answers. A loop message is never an answer or an
+// approval (src/loop/interaction.ts): while a question is open or a tool approval pending it is held here and sent once
+// neither is (omp would otherwise take it into the open question, which then took no answer). A held message the
+// process dies with is past the offset and never sent: indeterminate, as any line taken and not yet delivered.
+// live.unread tells the idle rule (omp/internal/idle.ts) a line is waiting, held or unread; once that rule has asked
+// omp to end (live.closing), nothing more is taken.
 import { appendFileSync, readFileSync } from "node:fs";
 import type { OmpApi } from "./api.ts";
 import { answerRefusal, readInbox } from "../../src/loop/inbox.ts";
+import { interactionRefusal, type Waiting } from "../../src/loop/interaction.ts";
 import { atomicWrite } from "../../src/runtime/files.ts";
 import { openAsk, pendingApprovals, type Live } from "./live.ts";
 
 export function registerInbox(pi: OmpApi, live: Live) {
 	const delivered = new Set<unknown>(); // ask ids this process already delivered an answer to
+	const held: string[] = []; // loop messages taken while a question or approval was open, in order
 	const inbox = process.env.ROUNDHOUSE_INBOX;
+	const waiting = (): Waiting => {
+		const ask = openAsk(live);
+		return { questions: ask ? [String(ask.id)] : [], permissions: [...pendingApprovals].map((id) => (id == null ? null : String(id))), hold: null };
+	};
 	if (inbox) pi.on("session_start", (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return; // a subagent's copy shares the env: only the main session reads it
 		const kept = `${inbox}.offset`;
 		let offset = 0;
 		try { offset = Number(readFileSync(kept, "utf8")) || 0; } catch {} // none yet: this run's first omp
-		live.unread = () => readInbox(inbox, offset).offset !== offset;
+		live.unread = () => held.length > 0 || readInbox(inbox, offset).offset !== offset;
 		// ctx.setInterval: a throw in a raw timer would end the session
 		ctx.setInterval(() => {
 			if (live.closing) return;
 			const got = readInbox(inbox, offset);
-			if (got.offset === offset) return;
-			atomicWrite(kept, String(got.offset));
-			offset = got.offset;
-			for (const text of got.texts) pi.sendUserMessage(text, { attribution: "agent" });
-			for (const a of got.answers) {
-				let why = answerRefusal(a, Date.now(), delivered, pendingApprovals.size > 0, openAsk(live));
-				if (!why) {
-					try { pi.sendUserMessage(a.text, { deliverAs: "steer" }); delivered.add(a.ask); } catch { why = "omp wouldn't take it"; }
+			if (got.offset !== offset) {
+				atomicWrite(kept, String(got.offset));
+				offset = got.offset;
+				held.push(...got.texts);
+				for (const a of got.answers) {
+					let why = answerRefusal(a, Date.now(), delivered, waiting());
+					if (!why) {
+						try { pi.sendUserMessage(a.text, { deliverAs: "steer" }); delivered.add(a.ask); } catch { why = "omp wouldn't take it"; }
+					}
+					try { appendFileSync(`${inbox}.answers`, `${JSON.stringify(why ? { id: a.id, ok: false, why } : { id: a.id, ok: true })}\n`); } catch {}
 				}
-				try { appendFileSync(`${inbox}.answers`, `${JSON.stringify(why ? { id: a.id, ok: false, why } : { id: a.id, ok: true })}\n`); } catch {}
 			}
+			// an answer sent above ends its ask only once omp takes it: the messages wait for a later tick
+			if (held.length && interactionRefusal({ kind: "steer" }, waiting()) === null) for (const text of held.splice(0)) pi.sendUserMessage(text, { attribution: "agent" });
 		}, 1_000);
 	});
 }

@@ -43,6 +43,7 @@ import type { KataIssue } from "./status.ts";
 import { loggedSpend, setBudget } from "../loop/budget.ts";
 import { requestClear } from "../loop/counters.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
+import { interactionRefusal, NOTHING_WAITS } from "../loop/interaction.ts";
 import { readStateDir, requireState } from "../runtime/project-state.ts";
 import { proposalsDir } from "../publish/guarded.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
@@ -142,9 +143,10 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const short = shown.issue.short_id ?? id;
 			// waiting on you, or held some other way (blocked whatever its work.attention says): a reply is what takes a hold off
 			if (!waitsOnYou(shown.issue) && issueStatus(shown) !== "blocked") fail(`${short} isn't waiting on you (its work.attention is ${shown.issue.metadata?.["work.attention"] ?? "unset"}): nothing posted.`);
-			// the hold this reply answers: the one it was typed against, else the one read now
+			// the hold this reply answers: the one it was typed against, else the one read now (a reply takes off a Kata hold,
+			// never a live question or approval: interactionRefusal in src/loop/interaction.ts)
 			const hold = holdOf(shown, human);
-			if (held !== null && held !== hold) fail(`${short} asks something else now than what you replied to (a new question, or the same one asked again): nothing posted. Read what it asks now, then reply.`, 2);
+			if (held !== null && interactionRefusal({ kind: "reply", hold: held }, { ...NOTHING_WAITS, hold }) !== null) fail(`${short} asks something else now than what you replied to (a new question, or the same one asked again): nothing posted. Read what it asks now, then reply.`, 2);
 			// a tracker ticket's mirror (src/issues/sources.ts) is never built: a reply to it posts and answers, nothing else
 			const source = shown.labels.some((l) => l.label === "source");
 			if (source && budget !== null) fail(`${short} is a tracker ticket's mirror, which is never built: no budget to set, nothing posted.`, 2);

@@ -1,7 +1,8 @@
 // roundhouse answer <run id> --ask <ask id> [-m <text>]: answers a live omp question (the `ask` tool) of a running session, from any
 // terminal (the Roundhouse block's Send and its Answer waiting agent… palette command run it). The text comes from -m, else stdin.
-// It sends only while the session's reported state (its ROUNDHOUSE_STATE file, omp/extensions/roundhouse.ts) is waiting_input on that very ask
-// id, appends the answer to the run's inbox (tellAnswer in src/loop/inbox.ts, valid for 10 s) and waits for omp's receipt in <inbox>.answers, which
+// It sends only while the session's reported state (its ROUNDHOUSE_STATE file, omp/extensions/roundhouse.ts) has that very ask
+// open and no approval pending (interactionRefusal in src/loop/interaction.ts: an answer satisfies a live question, nothing
+// else), appends the answer to the run's inbox (tellAnswer in src/loop/inbox.ts, valid for 10 s) and waits for omp's receipt in <inbox>.answers, which
 // re-checks everything at the moment it delivers (the question changed, an approval pending, the deadline). Exit 0: "Answered
 // <issue>'s agent."; 1: nothing was sent, the agent refused it, or no receipt came: then whether it got the answer is unknown
 // (omp can stop between taking the line and writing the receipt), never reported as taken or refused, and it is never
@@ -12,6 +13,7 @@ import { runCommand } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { isObject } from "../config/load.ts";
 import { tellAnswer } from "../loop/inbox.ts";
+import { interactionRefusal } from "../loop/interaction.ts";
 import { requireState } from "../runtime/project-state.ts";
 import { loadRecords } from "../loop/records.ts";
 import { readReported } from "../status/reported.ts";
@@ -43,10 +45,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	try { dir = (await requireState(run, cwd, { env })).dir; } catch (e) { stderr(e instanceof Error ? e.message : String(e)); return 1; }
 	const rec = loadRecords(join(dir, "runs")).records.find((r) => r.runId === runId);
 	if (!rec) { stderr(gone); return 1; }
-	const who = `${rec.id}'s agent`, reported = readReported(rec.stateFile), asking = isObject(reported?.ask) ? reported.ask.id : undefined;
-	const refusal = reported?.state === "waiting_input" && asking === ask ? null
-		: reported?.state === "waiting_approval" ? `${who} is waiting for an approval, not a question: answer it in its tab. Nothing was sent.`
-		: reported?.state === "waiting_input" && asking ? `${who} asks something else now: read its new question first. Nothing was sent.`
+	const who = `${rec.id}'s agent`, reported = readReported(rec.stateFile), asking = isObject(reported?.ask) && reported.state === "waiting_input" ? reported.ask.id : undefined;
+	const why = interactionRefusal({ kind: "answer", question: ask }, { questions: typeof asking === "string" ? [asking] : [], permissions: reported?.state === "waiting_approval" ? [null] : [], hold: null });
+	const refusal = why === null ? null
+		: why === "approval-pending" ? `${who} is waiting for an approval, not a question: answer it in its tab. Nothing was sent.`
+		: why === "question-changed" ? `${who} asks something else now: read its new question first. Nothing was sent.`
 		: `${who} isn't asking anything now. Nothing was sent.`;
 	if (refusal) { stderr(refusal); return 1; }
 	const id = crypto.randomUUID(), start = now(), until = start + WAIT;

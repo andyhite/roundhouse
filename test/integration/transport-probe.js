@@ -4,7 +4,13 @@
 // in a pseudo-terminal, with the argv the loop gives a Tern tab). Not a test file: it runs the real installed omp,
 // and prints one JSON report to stdout. Run it by hand:
 //
-//   bun test/integration/transport-probe.js [--keep] [--modes=native,rpc-ui,acp] [scenario…]     # --keep leaves the temp dir and prints its path
+//   bun test/integration/transport-probe.js [--keep] [--modes=native,rpc-ui,acp] [--record=<dir>] [scenario…]     # --keep leaves the temp dir and prints its path
+//
+// --record=<dir> also writes each scenario's recording, <dir>/<scenario>.<mode>.jsonl: one line per thing the host could
+// observe, in order ({t, src, run, …}): every rpc-ui frame (src frame, message bodies cut to their role and usage), each
+// distinct state file the extension wrote (state), each answer receipt (receipt) and inbox line (inbox), each launch and
+// exit, and at the end the run's omp transcripts cut to their assistant usage (transcript). Temp paths read <tmp>. The
+// harness's event contract replays these (test/src/integrations/omp-events.test.js).
 //
 // Isolation: a temp dir holds HOME, omp's agent dir (PI_CODING_AGENT_DIR: its config, models.yml and the
 // /roundhouse-next prompt, linked as `roundhouse init` links it), a git repo whose committed .roundhouse/config.json
@@ -22,6 +28,7 @@ import { randomUUID } from "node:crypto";
 const repoRoot = resolve(import.meta.dir, "../..");
 const argv = process.argv.slice(2), keep = argv.includes("--keep"), only = argv.filter((a) => !a.startsWith("--"));
 const modes = argv.find((a) => a.startsWith("--modes="))?.slice(8).split(",") ?? ["native", "rpc-ui", "acp"];
+const recordDir = argv.find((a) => a.startsWith("--record="))?.slice(9) ?? null;
 const tmp = realpathSync(mkdtempSync("/var/tmp/roundhouse-transport-probe-"));
 const dirs = { home: join(tmp, "home"), agent: join(tmp, "agent"), repo: join(tmp, "repo"), bin: join(tmp, "bin"), fake: join(tmp, "fake"), runs: join(tmp, "runs") };
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
@@ -127,7 +134,54 @@ function newRun(role = "generator") {
 	writeFileSync(run.config, JSON.stringify({ ask: { timeout: 600 }, compaction: { methodOrder: ["soft"] } }));
 	writeFileSync(run.env, JSON.stringify(run.vars));
 	writeFileSync(run.inbox, "");
+	tapeRuns.add(run);
 	return run;
+}
+
+// ── the recording (--record) ────────────────────────────────────────────────────────────────
+// tape: the running scenario's lines, null when not recording; tapeRuns: its runs, whose sidecars the recorder polls.
+let tape = null;
+const tapeRuns = new Set();
+const cutMessage = (m) => (m && typeof m === "object" ? { role: m.role, ...(m.usage && { usage: m.usage }), ...(m.stopReason && { stopReason: m.stopReason }), ...(m.errorMessage && { errorMessage: String(m.errorMessage).slice(0, 200) }) } : m);
+// A frame as recorded: streaming deltas dropped (null), message bodies cut to role and usage, long strings cut.
+function cutFrame(f) {
+	if (f.type === "message_update" || f.type === "tool_execution_update") return null;
+	const { _t, ...o } = f;
+	if (o.message) o.message = cutMessage(o.message);
+	if (Array.isArray(o.messages)) o.messages = o.messages.map(cutMessage);
+	if (Array.isArray(o.data?.messages)) o.data = { ...o.data, messages: o.data.messages.map(cutMessage) };
+	if (o.result !== undefined) o.result = "[result]";
+	if (Array.isArray(o.toolResults)) o.toolResults = o.toolResults.length;
+	if (Array.isArray(o.commands)) o.commands = o.commands.length;
+	return JSON.parse(JSON.stringify(o, (_k, v) => (typeof v === "string" && v.length > 400 ? `${v.slice(0, 400)}…` : v)));
+}
+const STATE_KEYS = ["state", "since", "activity", "tool", "cost", "ask", "retry", "usageLimit", "fallback"]; // a state file as recorded: no context or subagent details
+const record = (src, run, o = {}) => { if (tape) tape.push({ t: Date.now(), src, run: run.runId, ...o }); };
+const seenOf = new Map(); // run → { state: last state text, receipts: lines recorded, inbox: lines recorded }
+function pollTape() {
+	for (const run of tapeRuns) {
+		const s = seenOf.get(run) ?? { state: null, receipts: 0, inbox: 0 };
+		seenOf.set(run, s);
+		let text = null; try { text = readFileSync(run.state, "utf8"); } catch {}
+		if (text && text !== s.state) { s.state = text; try { const st = JSON.parse(text); record("state", run, { state: Object.fromEntries(STATE_KEYS.filter((k) => k in st).map((k) => [k, st[k]])) }); } catch {} }
+		const receipts = lines(`${run.inbox}.answers`), inbox = lines(run.inbox);
+		for (const r of receipts.slice(s.receipts)) record("receipt", run, { receipt: r });
+		for (const l of inbox.slice(s.inbox)) record("inbox", run, { line: l });
+		s.receipts = receipts.length; s.inbox = inbox.length;
+	}
+}
+// The run's omp transcripts at the end, each cut to its assistant messages' usage: the main session's and its subagents'.
+function recordTranscripts() {
+	for (const run of tapeRuns) {
+		const side = readJson(run.omp);
+		if (!side?.file || !existsSync(side.file)) continue;
+		const dir = side.file.replace(/\.jsonl$/, "");
+		const files = [side.file, ...(existsSync(dir) ? [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: dir, absolute: true })] : [])];
+		for (const f of files) {
+			const entries = lines(f).filter((e) => e.type === "message").map((e) => ({ type: e.type, message: cutMessage(e.message) }));
+			record("transcript", run, { file: f === side.file ? "main" : f.slice(dir.length + 1), entries });
+		}
+	}
 }
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };
 const lines = (f) => (existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -177,7 +231,8 @@ function launchNative(run, { fullEnv, base, resume }) {
 	const start = (initial) => {
 		p = Bun.spawn([OMP, ...base, ...(resume ? ["--restore", resume] : ["--session-id", run.ompSession]), ...(initial ? [initial] : [])],
 			{ cwd: dirs.repo, env: { ...fullEnv, TERM: "xterm-256color" }, terminal: { cols: 160, rows: 50, data(_t, d) { screen = (screen + new TextDecoder().decode(d)).slice(-100_000); } } });
-		p.exited.then((code) => done({ code, at: Date.now() }));
+		record("launch", run, { mode: "native", resume: !!resume });
+		p.exited.then((code) => { record("exit", run, { code }); done({ code, at: Date.now() }); });
 	};
 	const type = async (text) => { p.terminal.write(text); await sleep(300); p.terminal.write("\r"); };
 	const plain = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>]/g, "");
@@ -211,8 +266,14 @@ function launch(mode, run, { env = run.vars, ext = true, args = [], ui = () => u
 	if (mode === "native") return launchNative(run, { fullEnv, base, resume });
 	if (mode === "rpc-ui") {
 		const o = spawnOmp(["--mode", "rpc-ui", ...base, ...(resume ? ["--resume", resume] : ["--session-id", run.ompSession])], fullEnv);
+		record("launch", run, { mode: "rpc-ui", resume: !!resume });
+		o.exited.then(({ code }) => record("exit", run, { code }));
 		let n = 0;
-		o.reader((f) => { if (f.type === "extension_ui_request" && ["form", "select", "confirm", "input", "editor", "ask"].includes(f.method)) Promise.resolve(ui(f)).then((a) => a != null && o.send({ type: "extension_ui_response", id: f.id, ...a })); });
+		o.reader((f) => {
+			const cut = tape && cutFrame(f);
+			if (cut) record("frame", run, { frame: cut });
+			if (f.type === "extension_ui_request" && ["form", "select", "confirm", "input", "editor", "ask"].includes(f.method)) Promise.resolve(ui(f)).then((a) => a != null && o.send({ type: "extension_ui_response", id: f.id, ...a }));
+		});
 		const ready = o.waitFor((f) => f.type === "ready");
 		return {
 			...o, mode, ready,
@@ -585,6 +646,29 @@ const scenarios = {
 		}
 	},
 
+	// A loop message while a question is open: the inbox holds the text until the question is answered (src/loop/interaction.ts:
+	// a steer is never an answer), then the inbox's answer ends the ask and the text reaches the next request.
+	async asktext(mode) {
+		resetKata();
+		const run = newRun();
+		model.steps.push({ tool: "ask", args: { html: `<form><label><input type="radio" name="pick" value="a" checked> A</label><label><input type="radio" name="pick" value="b"> B</label></form>` } }, { text: "answered" }, { text: "after text" });
+		const before = model.requests.length;
+		const d = launch(mode, run, { ui: () => null, clientCaps: { elicitation: { form: {} } } });
+		await d.ready;
+		const done = d.prompt("ask me");
+		let s = null;
+		for (let i = 0; i < 300 && !s?.ask; i++) { await sleep(100); s = readJson(run.state); }
+		appendFileSync(run.inbox, `${JSON.stringify({ at: new Date().toISOString(), text: "TEXT-MARK" })}\n`);
+		await sleep(3000);
+		const whileOpen = { state: readJson(run.state)?.state, askStillOpen: readJson(run.state)?.ask?.id === s?.ask?.id, textReached: model.requests.slice(before).some((q) => userTexts(q).some((t) => t.includes("TEXT-MARK"))) };
+		appendFileSync(run.inbox, `${JSON.stringify({ at: new Date().toISOString(), answer: { id: "ans-1", ask: s?.ask?.id ?? "none", text: "b", until: new Date(Date.now() + 60_000).toISOString() } })}\n`);
+		const r = await Promise.race([done, sleep(30_000).then(() => "prompt still open 30 s after the answer")]);
+		await sleep(4000);
+		const reqs = model.requests.slice(before);
+		await ended(d);
+		return { whileOpen, receipts: lines(`${run.inbox}.answers`), promptEnded: r, answerResult: toolResults(before).map((t) => t.slice(0, 140)), textReachedLater: reqs.some((q) => userTexts(q).some((t) => t.includes("TEXT-MARK"))) };
+	},
+
 	// A live ask id never authorizes a permission: one message calls ask and an approval-gated bash. While both wait
 	// (the host holds every request), the loop answers the live ask through the inbox with its id from the state file:
 	// the extension must refuse it (an approval is pending) and the command must not run. Then the host's own steer,
@@ -669,8 +753,17 @@ try {
 			model.steps.length = 0; model.sub.length = 0;
 			const key = `${name}/${mode}`;
 			process.stderr.write(`${key} …\n`);
+			tapeRuns.clear(); seenOf.clear();
+			if (recordDir) tape = [];
+			const poller = recordDir ? setInterval(pollTape, 50) : null;
 			try { report.scenarios[key] = await fn(mode); } catch (e) { report.scenarios[key] = { error: String(e?.stack ?? e).slice(0, 800) }; }
 			report.scenarios[key].unscriptedSoFar = model.unscripted;
+			if (recordDir) {
+				clearInterval(poller); pollTape(); recordTranscripts();
+				mkdirSync(recordDir, { recursive: true });
+				writeFileSync(join(recordDir, `${name}.${mode}.jsonl`), tape.map((l) => JSON.stringify(l).replaceAll(tmp, "<tmp>")).join("\n") + "\n");
+				tape = null;
+			}
 		}
 	}
 } finally {

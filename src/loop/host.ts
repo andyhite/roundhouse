@@ -65,6 +65,11 @@ export interface ExecutionHost {
 export interface Harness {
 	kind: string;
 	adoptsLegacy: boolean;
+	// Installs what sessions start with for the checkout at root (omp: the user-level prompts); the lines worth saying.
+	// Throws why it couldn't.
+	install(root: string): string[];
+	// Tries a model selector a session would run on; throws why it didn't answer.
+	probe(selector: string): Promise<void>;
 	// Fixes the model the session runs (rec.model, rec.preset, rec.modelRole, rec.resolved) as it is now, in the worktree.
 	resolve(rec: RunRecord): Promise<void>;
 	// Writes the session's files and returns what to launch. project: the kata project; sentBack: a generator the
@@ -74,6 +79,8 @@ export interface Harness {
 	usage(rec: RunRecord): OmpUsage | null;
 	// The words only this attempt's invocation carries besides its launch token (Identity.marks); [] when none can tell.
 	marks(rec: RunRecord): string[];
+	// What the session has spent so far while it runs (cheap enough to poll).
+	spent(rec: RunRecord): OmpUsage | null;
 }
 
 // The release a loop runs: its version and the digest of its files (src/runtime/tool-root.ts).
