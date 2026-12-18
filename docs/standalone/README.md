@@ -55,6 +55,8 @@ The root `plugin.toml` supplies `--version` and Tern installs the whole reposito
 
 Today, follow [Update](../setup.md#update): replace the installed copy, restart outdated loops and reload the plugin or restart Tern if host and window disagree. There is no coordinated binary rollback. For a failed release, stop writers and restore the known-good compatible package. `upgrade` migrates **project state**, not binaries: retry an interrupted migration with the same command. Crossing back to a pre-XDG version requires the separate [state rollback procedure](../files.md#upgrading) with writers stopped. Never downgrade by switching the plugin alone across that boundary.
 
+S05's comparison, rehearsal and recommended layout are in [distribution.md](distribution.md), for review in `roundhouse#dwar`.
+
 ## One owner for each decision
 
 | Owner | Writes or decides | Does not own |

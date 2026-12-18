@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# S05 rehearsal only, not shipped: the versioned Bun distribution's installer, to show its staged install, interrupted
+# switch, recovery, rollback and plugin handling in disposable roots.
+#
+# Layout under RH_ROOT (would be $XDG_DATA_HOME/roundhouse):
+#   releases/<version>/        immutable release trees (bin, src, omp, tern, plugin.toml) + RELEASE (version, sha256)
+#   releases/.staging.<pid>/   an install in progress; never run, removed by recover
+#   current, previous          symlinks into releases/, each replaced only by rename(2), never rewritten in place
+#   bun                        the absolute Bun the launcher runs (pinned at install: non-login shells lack mise/~/.bun)
+# RH_BIN/roundhouse is a version-independent sh launcher: exec <bun> RH_ROOT/current/bin/roundhouse "$@". bin/roundhouse
+# realpaths itself, so each process pins the release it started in.
+#
+# Usage: rhinstall install <tarball> <sha256> | recover | rollback | gc | status
+# RH_CRASH_AT=<point> kills the installer with SIGKILL at that point (the interrupted-switch rehearsal).
+# RH_TERN=1: also link the Tern plugin to the current release (relinked on each switch) and reload it; a link or an
+# installed copy that isn't ours is kept.
+set -uo pipefail
+ROOT=${RH_ROOT:?set RH_ROOT}; BIN=${RH_BIN:?set RH_BIN}
+REL=$ROOT/releases
+die() { echo "rhinstall: $*" >&2; exit 1; }
+crash() { if [ "${RH_CRASH_AT:-}" = "$1" ]; then echo "rhinstall: CRASH at $1" >&2; kill -9 $$; fi; }
+bun_path() { if [ -f "$ROOT/bun" ]; then head -n1 "$ROOT/bun"; else command -v bun || die "bun not found"; fi; }
+# rename(2) of a fresh symlink over the old one: readers see the old target or the new, never none.
+# (ln -sfn unlinks then creates: a reader can see no link in between; BSD mv has no -T to rename onto a dir link.)
+point() { local name=$1 target=$2
+	rm -f "$ROOT/.$name.new"; ln -s "$target" "$ROOT/.$name.new"; crash "$name-link-made"
+	perl -e 'rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"' "$ROOT/.$name.new" "$ROOT/$name" || die "couldn't point $name"; }
+target() { [ -L "$ROOT/$1" ] && basename "$(readlink "$ROOT/$1")"; }
+# A release is healthy when complete (RELEASE written last before promotion) and its own --version names it.
+healthy() { local v=$1; [ -n "$v" ] && [ -f "$REL/$v/RELEASE" ] && [ "$(env -i PATH=/usr/bin:/bin HOME="${HOME}" "$(bun_path)" "$REL/$v/bin/roundhouse" --version 2>/dev/null)" = "$v" ]; }
+write_launcher() { mkdir -p "$BIN"
+	printf '#!/bin/sh\n# roundhouse launcher: the release under current, run by the Bun pinned at install (no login shell needed)\nexec "%s" "%s/current/bin/roundhouse" "$@"\n' "$(bun_path)" "$ROOT" > "$BIN/.roundhouse.new"
+	chmod +x "$BIN/.roundhouse.new"; mv -f "$BIN/.roundhouse.new" "$BIN/roundhouse"; }
+# Tern stores a link's real path (tern 0.9.60), so a link to current would stay on the release it named: the plugin is
+# relinked to the new release on every switch. A link outside our releases (a developer checkout) or an installed copy
+# is the user's: kept, and said.
+tern_plugin() { [ "${RH_TERN:-}" = 1 ] || return 0
+	local dir linked want real; dir=$(tern plugin dir) || die "tern plugin dir failed"
+	real=$(cd "$ROOT" && pwd -P); want=$(cd "$ROOT/current" && pwd -P)
+	if [ -f "$dir/roundhouse.path" ]; then
+		linked=$(head -n1 "$dir/roundhouse.path")
+		case $linked in "$real/releases/"*) ;; *) echo "tern: kept the user's linked plugin ($linked)"; return 0 ;; esac
+		if [ "$linked" = "$want" ]; then tern plugin reload roundhouse >/dev/null && echo "tern: reloaded roundhouse"; return 0; fi
+		if tern plugin link "$want" >/dev/null 2>&1; then echo "tern: relinked roundhouse -> $want (link over link)"
+		else tern plugin unlink roundhouse >/dev/null && tern plugin link "$want" >/dev/null && echo "tern: relinked roundhouse -> $want (unlink, link)"; fi
+	elif [ -e "$dir/roundhouse" ]; then echo "tern: kept the installed copy at $dir/roundhouse (not ours to replace)"
+	else tern plugin link "$want" >/dev/null && echo "tern: linked roundhouse -> $want"; fi; }
+
+cmd=${1:-status}; shift || true
+case $cmd in
+install)
+	tarball=${1:?tarball}; want=${2:?sha256}
+	have=$(shasum -a 256 "$tarball" | cut -d' ' -f1)
+	[ "$have" = "$want" ] || die "refused: $tarball has sha256 $have, the release manifest says $want; nothing changed"
+	mkdir -p "$REL"; [ -f "$ROOT/bun" ] || command -v bun > "$ROOT/bun"
+	stage=$REL/.staging.$$; mkdir "$stage"
+	tar -xzf "$tarball" -C "$stage" --strip-components 1 || { rm -rf "$stage"; die "couldn't unpack"; }
+	v=$(env -i PATH=/usr/bin:/bin HOME="$HOME" "$(bun_path)" "$stage/bin/roundhouse" --version 2>/dev/null) || { rm -rf "$stage"; die "refused: the release's own roundhouse --version fails; nothing changed"; }
+	crash after-extract
+	printf 'version=%s\nsha256=%s\n' "$v" "$have" > "$stage/RELEASE"
+	if [ -d "$REL/$v" ]; then
+		rm -rf "$stage"
+		grep -qx "sha256=$have" "$REL/$v/RELEASE" 2>/dev/null || die "refused: $v is installed with other contents; releases are immutable"
+		echo "release $v already staged"
+	else mv "$stage" "$REL/$v"; fi
+	crash after-promote
+	healthy "$v" || die "refused: $v failed its smoke test; current unchanged"
+	cur=$(target current || true)
+	if [ "$cur" = "$v" ]; then echo "current is already $v"; else
+		if [ -n "$cur" ]; then point previous "releases/$cur"; fi
+		crash after-previous
+		point current "releases/$v"
+		crash after-current
+	fi
+	write_launcher; tern_plugin
+	echo "installed $v (current $v, previous $(target previous || echo none))" ;;
+recover)
+	for s in "$REL"/.staging.*; do [ -e "$s" ] && { rm -rf "$s"; echo "removed unfinished $(basename "$s")"; }; done
+	rm -f "$ROOT/.current.new" "$ROOT/.previous.new"
+	cur=$(target current || true); prev=$(target previous || true)
+	if healthy "$cur"; then echo "current $cur is healthy"
+	elif healthy "$prev"; then point current "releases/$prev"; echo "current ${cur:-missing} unhealthy: back to previous $prev"
+	else die "no healthy release: reinstall"; fi ;;
+rollback)
+	cur=$(target current || true); prev=$(target previous || true)
+	healthy "$prev" || die "refused: no healthy previous release to roll back to"
+	point previous "releases/$cur"; point current "releases/$prev"; tern_plugin
+	echo "rolled back: current $prev, previous $cur" ;;
+gc)
+	cur=$(target current || true); prev=$(target previous || true)
+	for d in "$REL"/*/; do v=$(basename "$d")
+		if [ "$v" = "$cur" ] || [ "$v" = "$prev" ]; then echo "kept $v (${cur:+$([ "$v" = "$cur" ] && echo current || echo previous)})"; continue; fi
+		live=""; for p in "$d".pins/*; do [ -e "$p" ] && kill -0 "$(basename "$p")" 2>/dev/null && live="$live $(basename "$p")"; done
+		if [ -n "$live" ] && [ "${RH_GC_IGNORE_PINS:-}" != 1 ]; then echo "kept $v (running:$live)"; continue; fi
+		rm -rf "$d"; echo "removed $v"
+	done ;;
+status) echo "current=$(target current || echo none) previous=$(target previous || echo none) releases=$(ls "$REL" 2>/dev/null | tr '\n' ' ')" ;;
+*) die "unknown command $cmd" ;;
+esac
