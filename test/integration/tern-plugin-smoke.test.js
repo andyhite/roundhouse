@@ -1677,9 +1677,9 @@ test("the Project's Queue and Needs you draw their lists, a held-back issue and 
 	];
 	const kata = (issues) => writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	kata(list);
-	a.put("proposals/wacz.json", { id: "wacz", files: ["AGENTS.md", ".roundhouse.json"], branch: "roundhouse/wacz", by: "generator", at: ago(18), commit: "0123456789abcdef",
+	a.put("proposals/wacz.json", { id: "wacz", files: ["AGENTS.md", ".roundhouse/config.json"], branch: "roundhouse/wacz", by: "generator", at: ago(18), commit: "0123456789abcdef",
 		patch: "diff --git a/AGENTS.md b/AGENTS.md\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-Check the archive.\n+Verify the signature before uploading the archive.\n"
-			+ "diff --git a/.roundhouse.json b/.roundhouse.json\n--- a/.roundhouse.json\n+++ b/.roundhouse.json\n@@ -1 +1 @@\n-\"check\": \"bun test\"\n+\"check\": \"bun test && bun run verify-signature\"\n" });
+			+ "diff --git a/.roundhouse/config.json b/.roundhouse/config.json\n--- a/.roundhouse/config.json\n+++ b/.roundhouse/config.json\n@@ -1 +1 @@\n-\"check\": \"bun test\"\n+\"check\": \"bun test && bun run verify-signature\"\n" });
 	setProjects(a.dir);
 	ctl("plugins", "fixtures");
 	const PSEL = "[data-plugin='roundhouse'][data-ui='project']";

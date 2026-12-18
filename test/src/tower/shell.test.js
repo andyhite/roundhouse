@@ -134,7 +134,7 @@ test("shellNeeds: every project's durable Needs you rows in order with their pro
 	expect(n.inbox["/r/kite-2"].filters[0].count).toBe(1);
 	const t = n.targets;
 	expect(t["ask /r/kite#v91s"]).toMatchObject({ issue: "v91s", ask: { recommended: "Use ⇧⌘F" } });
-	expect(t["ask /r/kite#wacz"].proposal).toMatchObject({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), parts: [{ path: "AGENTS.md" }, { path: ".roundhouse.json" }] });
+	expect(t["ask /r/kite#wacz"].proposal).toMatchObject({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), parts: [{ path: "AGENTS.md" }, { path: ".roundhouse/config.json" }] });
 	expect(t["ask /r/kite#n601"]).toMatchObject({ issue: "n601" });
 	expect(n.more).toBe(0);
 	for (const r of n.rows) expect(Object.keys(r).filter((k) => k === "cells" || k === "menu")).toEqual([]);

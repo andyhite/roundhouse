@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// `bun test/linux.js [bun test arguments]`: the tests the configured precheck runs (.roundhouse.json: every test file but the
+// `bun test/linux.js [bun test arguments]`: the tests the configured precheck runs (.roundhouse/config.json: every test file but the
 // Tern smoke test) in a Linux container, on this checkout's files as they are now, uncommitted changes included. The
 // checkout is mounted read-only and copied inside the container, so a run changes nothing in it. The image is Bun at
 // MIN_BUN plus git and procps (util-linux is already in it): no Tern, kata or omp, the tests bring their own fakes. The
@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { MIN_BUN } from "../src/runtime/platform.ts";
 
 const root = join(import.meta.dir, "..");
-const precheck = JSON.parse(readFileSync(join(root, ".roundhouse.json"), "utf8")).precheck;
+const precheck = JSON.parse(readFileSync(join(root, ".roundhouse/config.json"), "utf8")).precheck;
 const dockerfile = `FROM oven/bun:${MIN_BUN}
 RUN apt-get update && apt-get install -y --no-install-recommends git procps && rm -rf /var/lib/apt/lists/* \\
  && mkdir /work && chown bun /work

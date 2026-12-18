@@ -179,7 +179,7 @@ test("a running loop's section has Pause or Resume and one Stop, whose confirm o
 		"It starts nothing new, lets them finish first, then exits.",
 	]);
 	expect([proj(v0, b.dir).badge.text, proj(v0, b.dir).needs]).toEqual(["paused", 0]);
-	// beta has no .roundhouse.json: Set up stays its card's primary while its loop runs
+	// beta has no .roundhouse/config.json: Set up stays its card's primary while its loop runs
 	expect(sb.buttons.map((b) => [b.label, b.variant])).toEqual([["Set up", "primary"], ["Resume", "default"], ["Stop", "danger"]]);
 	expect(sb.controls.map((c) => c.act)).toEqual(["resume", "stop"]);
 	expect(sb.controls[1].confirm.lead).toBe("No session is running.");
@@ -233,7 +233,7 @@ test("Restart carries the pid and slots; Start all, Stop all and Restart all lis
 });
 
 // --project DIRs are the block's listed projects: each gets a section, stopped or never run; one without
-// .roundhouse.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
+// .roundhouse/config.json isn't set up (Set up suggests scripts/check when it exists). A set-up one whose loop is
 // stopped offers Start. A repo the block doesn't list shows only as the repo of a --keep DIR, with Add.
 test("listed projects show stopped, not set up or lost, with Start, Set up and Remove; a kept unlisted repo offers Add; positional DIRs are refused", async () => {
 	const r = root();

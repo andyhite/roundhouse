@@ -81,7 +81,7 @@ function vig({ quiet = false } = {}) {
 }
 
 const brainforge = () => repo("brainforge", idle(), tree([]), {
-	waiting: [{ id: "f1", uid: "u-f1", title: "Review the new verification instructions", proposal: { files: ["AGENTS.md", ".roundhouse.json"], diff: "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", at: iso(27 * MIN), by: "generator" } }] });
+	waiting: [{ id: "f1", uid: "u-f1", title: "Review the new verification instructions", proposal: { files: ["AGENTS.md", ".roundhouse/config.json"], diff: "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", at: iso(27 * MIN), by: "generator" } }] });
 const audit = () => repo("audit-toolkit", idle({ paused: true }), tree(readyIssues("audit-toolkit", 7)));
 const atlas = () => repo("atlas", { running: false, slots: null, main: { status: "ok" }, pending: [], active: [], recent: [] }, tree(readyIssues("atlas", 8)), {
 	feed: [{ time: iso(8 * MIN), level: "error", text: "main fails the check at def5678", issue: null }] });

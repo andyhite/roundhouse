@@ -354,7 +354,7 @@ case("a text draft outlives a model update and a poll; Save runs the row's write
 	eq(set.cwd, ALPHA, "in its repo")
 	has(textOf(m.node(check)), "Saving…", "saving")
 	eq(m.node(check .. "/c/a/save").attrs["aria-busy"], "true", "Save busy")
-	w.reply(set, { status = 1, stderr = ".roundhouse.json has local changes on main: permission denied\n" })
+	w.reply(set, { status = 1, stderr = ".roundhouse/config.json has local changes on main: permission denied\n" })
 	w.flush()
 	has(textOf(m.node(check)), "permission denied", "why")
 	eq(m.node(check .. "/c/f/error").attrs.role, "alert", "announced")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// The project's check (.roundhouse.json). A full check runs the Tern plugin's smoke test (test/integration/tern-plugin-smoke.test.js,
+// The project's check (.roundhouse/config.json). A full check runs the Tern plugin's smoke test (test/integration/tern-plugin-smoke.test.js,
 // the check's one real Tern: test/integration/tern-harness.js) in a bun test process of its own (a real Tern shares the machine
 // badly with others in one worker pool), the Luau plugin cases (test/tern/run.js: tern/host/main.luau and tern/window/main.luau on a fake
 // Tern SDK, no Tern) as a group of their own, both beside one `bun test --parallel=N` of every other file: N workers,

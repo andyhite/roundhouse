@@ -273,7 +273,7 @@ function viewsFixtures() {
 
 // ── settings…: what `roundhouse config view` answers on the Settings page ───────────────────────────────────────────
 //   the user config sets limits.rounds 5
-//   ralpha (/r/ralpha): its loop runs; its .roundhouse.json sets check, push false, shared and limits.infra 4, and two
+//   ralpha (/r/ralpha): its loop runs; its .roundhouse/config.json sets check, push false, shared and limits.infra 4, and two
 //                       tasks: nightly (daily at 02:00, a worktree command) and triage (every hour, an issue), never run
 //   rbeta (/r/rbeta):   stopped; sets check alone
 //   rcarol (/r/rcarol): not set up
@@ -284,7 +284,7 @@ function viewsFixtures() {
 // tower answer beside it: ralpha's loop runs with a pid and session, so its card offers Restart.
 function settingsFixtures() {
 	const NOW = 1_800_000_000_000;
-	const merged = (user, project) => mergeConfig(project, user, { projectFile: ".roundhouse.json", userFile: "config.json" }).config;
+	const merged = (user, project) => mergeConfig(project, user, { projectFile: ".roundhouse/config.json", userFile: "config.json" }).config;
 	const keys = (user, project) => reportKeys(user, project, merged(user, project), !project);
 	const USER = { limits: { rounds: 5 } };
 	const ROUTE = { tiers: { light: "l/m", standard: "s/m", heavy: "h/m" }, subagents: "light" };
