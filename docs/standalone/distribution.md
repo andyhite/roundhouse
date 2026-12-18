@@ -122,13 +122,16 @@ $XDG_DATA_HOME/roundhouse/            # %LOCALAPPDATA%\roundhouse on Windows
 
 ## Windows launcher
 
-`%LOCALAPPDATA%\roundhouse\bin\roundhouse.cmd` reads the version from a pointer file instead of a `current` link: a
-directory junction cannot be replaced atomically, while a file can (`MoveFileEx` with `MOVEFILE_REPLACE_EXISTING`).
+Today's `bin\roundhouse.cmd` runs `bun "%~dp0roundhouse" %*`: it needs `bun` on PATH, the same weakness the non-login
+shell case shows on macOS. The proposed launcher, `%LOCALAPPDATA%\roundhouse\bin\roundhouse.cmd`, runs the release's own Bun
+and reads the version from a pointer file instead of a `current` link: a directory junction cannot be replaced atomically,
+while a file can (`MoveFileEx` with `MOVEFILE_REPLACE_EXISTING`).
 
 ```bat
 @echo off
 set /p RH_V=<"%LOCALAPPDATA%\roundhouse\current.txt"
 "%LOCALAPPDATA%\roundhouse\releases\%RH_V%\runtime\bun.exe" "%LOCALAPPDATA%\roundhouse\releases\%RH_V%\bin\roundhouse" %*
+exit /b %ERRORLEVEL%
 ```
 
 The prompt links already fall back to junctions or copies on Windows (`place` in `src/integrations/links.ts`).
