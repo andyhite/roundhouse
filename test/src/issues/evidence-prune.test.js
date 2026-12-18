@@ -88,6 +88,21 @@ test("--run unlinks and trashes the two recorded files, leaves a person's file, 
 	expect(r.out).toContain("removed");
 });
 
+test("an attachment a verification finding cites stays in place and in the record; an unreadable ledger keeps every file", async () => {
+	const w = world();
+	const receipt = { kind: "attachment", owner: "UID-old1", ownerId: "old1", attachment: "a2", version: "v-2", sha256: "sha256:x", name: "run.txt", size: 2000 };
+	w.issues.old1.metadata["roundhouse.evidence"] = JSON.stringify({ version: 1, receipts: [receipt], pending: null });
+	const r = await w.prune("--older-than", "90d", "--run");
+	expect(r.code).toBe(0);
+	expect(w.changing()).toEqual(["docbank document remove id:11 --json", "kata docbank attachments rm old1 a1", 'kata meta set old1 evidence.attachments ["a2"] --json-value']);
+	expect(w.issues.old1.metadata["attachment.a2"]).toBeDefined();
+	expect(w.docs["v-2"].trashed).toBe(false);
+	const again = world();
+	again.issues.old1.metadata["roundhouse.evidence"] = "{not json";
+	expect((await again.prune("--older-than", "90d", "--run")).out).toContain("No kept evidence");
+	expect(again.changing()).toEqual([]);
+});
+
 test("an open issue with recorded attachments is skipped even when kata lists it", async () => {
 	const w = world();
 	w.issues.old1.status = "open"; // the fake's list filters on status, so make kata answer it anyway

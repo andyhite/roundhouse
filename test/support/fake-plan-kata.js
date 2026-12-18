@@ -7,6 +7,8 @@
 // reasons and message lengths, 3; a closed one answers unchanged), reopen and comment.
 // world.before(args) runs before each call and may throw (a crash or a lost connection) or write (another client).
 // world.calls lists every call; world.issues the records by short id; world.add(fields) files one directly (a person).
+import { readFileSync } from "node:fs";
+
 const CLOSE_MIN = { done: 40, wontfix: 60, superseded: 20 };
 
 export function planKata() {
@@ -23,7 +25,7 @@ export function planKata() {
 		const pos = [], f = {};
 		for (let k = 0; k < args.length; k++) {
 			const a = args[k];
-			if (a === "--json" || a === "--force-new" || a === "--if-absent" || a === "--done" || a === "--wontfix") { f[a] = [true]; continue; }
+			if (a === "--json" || a === "--force-new" || a === "--if-absent" || a === "--done" || a === "--wontfix" || a === "--reuse-existing") { f[a] = [true]; continue; }
 			if (a.startsWith("-")) { (f[a] ??= []).push(args[++k]); continue; }
 			pos.push(a);
 		}
@@ -32,7 +34,7 @@ export function planKata() {
 	const view = (i) => ({ ...i, parent: i.parent ? { short_id: i.parent, uid: issues[i.parent].uid } : null, metadata: { ...i.metadata }, labels: [...i.labels] });
 	const get = (ref) => issues[ref] ?? Object.values(issues).find((i) => i.uid === ref) ?? fail(4, "issue_not_found");
 	const world = {
-		issues, calls: [], add, before: null,
+		issues, calls: [], add, before: null, docbank: true, uploads: 0,
 		async kata(...args) {
 			world.calls.push(args);
 			await world.before?.(args);
@@ -82,6 +84,22 @@ export function planKata() {
 			}
 			if (cmd === "reopen") { const i = get(args[1]); if (i.status === "closed") { Object.assign(i, { status: "open", closed_reason: null }); i.revision++; } return { issue: view(i) }; }
 			if (cmd === "comment") { get(args[1]); return {}; }
+			// docbank attachments add <owner> <file>... [--reuse-existing], as fake-loop-kata.js answers it: each file an attachment.<id>
+			// reference on its owner ({ name, size, docbank_version }: a digest of the bytes); --reuse-existing hands back the id
+			// already naming that name and version. world.docbank false: kata has no Docbank (docbank_not_configured, 1).
+			if (cmd === "docbank" && sub === "attachments" && args[2] === "add") {
+				if (!world.docbank) fail(1, "docbank_not_configured");
+				const { pos, f } = flags(args.slice(3)), i = get(pos[0]);
+				const results = pos.slice(1).map((file) => {
+					const bytes = readFileSync(file), ref = { name: file.split("/").pop(), size: bytes.length, docbank_version: new Bun.CryptoHasher("sha1").update(bytes).digest("hex") };
+					const made = Object.entries(i.metadata).filter(([k]) => k.startsWith("attachment."));
+					const same = f["--reuse-existing"] && made.find(([, v]) => v.name === ref.name && v.docbank_version === ref.docbank_version);
+					const att = same ? same[0].slice("attachment.".length) : `att${String(++world.uploads).padStart(4, "0")}`;
+					if (!same) i.metadata[`attachment.${att}`] = ref;
+					return { file, attachment_id: att };
+				});
+				return { results };
+			}
 			throw new Error(`fake plan kata: ${args.join(" ")} is not faked`);
 		},
 	};

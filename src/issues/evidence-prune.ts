@@ -1,6 +1,7 @@
 // roundhouse evidence prune --older-than <N>d [--run] [--json]: removes the evidence the loop kept (src/loop/evidence.ts) from
 // issues that closed longer ago than that. Only the attachment ids in an issue's meta key evidence.attachments are
-// touched, so a file a person attached stays, and only closed issues are read. For each id, in this order:
+// touched, so a file a person attached stays, and only closed issues are read. An attachment a verification finding cites
+// (the issue's roundhouse.evidence ledger, src/issues/findings.ts) stays too: it is the history of a review. For each id, in this order:
 //   1. docbank document versions show <the reference's docbank_version>  -> the Docbank document it is a version of,
 //   2. docbank document remove id:<node>                                -> its trash, which is recoverable,
 //   3. kata docbank attachments rm <issue> <id>                         -> the reference is unlinked,
@@ -15,6 +16,7 @@
 import { runCommand } from "../runtime/command.ts";
 import type { CommandResult, RunCommand } from "../runtime/command.ts";
 import { isObject } from "../config/load.ts";
+import { LEDGER_KEY, ledgerIn } from "./findings.ts";
 
 export const META_KEY = "evidence.attachments";
 const UNITS: Record<string, number> = { h: 3_600_000, d: 86_400_000, w: 604_800_000 };
@@ -64,8 +66,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (issue.status !== "closed" || !(closed < cutoff)) continue;
 		const meta = isObject(issue.metadata) ? issue.metadata : {}, had = meta[META_KEY], listedIds: unknown = typeof had === "string" ? tryJson(had) : had;
 		const ids = Array.isArray(listedIds) ? listedIds.filter((id): id is string => typeof id === "string") : [];
-		if (!ids.length) continue;
-		const files = ids.map((id): PruneFile => {
+		// an attachment a finding cites (src/issues/findings.ts's ledger) is history: never pruned, nor any while that ledger is unreadable
+		const ledger = ledgerIn(meta);
+		if (meta[LEDGER_KEY] !== undefined && !ledger) continue;
+		const cited = new Set(ledger?.receipts.map((r) => r.attachment));
+		if (!ids.some((id) => !cited.has(id))) continue;
+		const files = ids.filter((id) => !cited.has(id)).map((id): PruneFile => {
 			const found = meta[id] ?? meta[`attachment.${id}`], ref = isObject(found) ? found : {};
 			return { id, name: typeof ref.name === "string" ? ref.name : null, size: Number(ref.size) || 0, version: typeof ref.docbank_version === "string" ? ref.docbank_version : null, outcome: doRun ? "pending" : "would" };
 		});
@@ -92,7 +98,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			}
 			f.outcome = "done";
 		}
-		const left = r.record.filter((id) => r.files.find((f) => f.id === id)?.outcome === "failed");
+		const left = r.record.filter((id) => { const f = r.files.find((x) => x.id === id); return !f || f.outcome === "failed"; });
 		if (left.length === r.record.length) continue;
 		const set = left.length ? await exec(["kata", "meta", "set", r.issue, META_KEY, JSON.stringify(left), "--json-value"]) : await exec(["kata", "meta", "unset", r.issue, META_KEY]);
 		if (set.code) for (const f of r.files) if (f.outcome === "done") { f.outcome = "failed"; f.error = `pruned, but the record of ${r.issue} couldn't be updated (run it again): ${said(set)}`; }

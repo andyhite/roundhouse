@@ -6,6 +6,7 @@
 // Cited means: an entry of the `evidence` list of a recorded handoff of the issue (generator and evaluator, every round:
 // the log's, plus the handoff the issue holds now, which the session that just ended hasn't logged yet) that is a path
 // under .evidence/ and still exists. A cited folder counts as every file in it; nothing else in .evidence/ is read.
+// While the issue's evidence ledger names a finding whose uploads are outstanding (src/issues/findings.ts), the worktree stays.
 // A file is attached under one flat name (kata attachments have no folders): the path below .evidence/<id>/ with its
 // folders joined by "-", told apart from another that flattens alike by a counter before the extension. kata uploads a
 // file under its own name, so each goes to kata from a staging folder under its flat name.
@@ -17,6 +18,7 @@ import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { isObject } from "../config/load.ts";
 import { parseHandoff } from "../issues/handoff.ts";
+import { ledgerIn } from "../issues/findings.ts";
 import { logRecords } from "./budget.ts";
 import { messageOf } from "./types.ts";
 import type { Paint, Say, ShowIssue } from "./types.ts";
@@ -92,6 +94,9 @@ export function makeEvidence({ logFile, show, kata, say, clock, yellow }: Eviden
 	async function keep(id: string, wt: string, handoff: unknown): Promise<string | null> {
 		let stage: string | null = null;
 		try {
+			// a finding's upload still outstanding (src/issues/findings.ts): its artifacts exist only here
+			const pending = ledgerIn((await show(id)).issue.metadata ?? {})?.pending;
+			if (pending) return `its finding ${pending.op} still has evidence to upload (${pending.files.join(", ")}): retry that finding to finish it`;
 			const files = citedFiles(entries(id, handoff), wt);
 			if (!files.length) return null;
 			const names = flatNames(files, id);

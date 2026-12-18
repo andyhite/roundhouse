@@ -42,6 +42,10 @@
 //     completed, retired), closedReason, attempt, worker, op }]), problems ([{ id, problem }]: children with broken Task markers) }.
 //   issue <id> task <op> … the plan writes (writePlan; taskUsage below): the role's lead, at the expected revision, under an
 //     operation id. Exit 1 refused or interrupted (the same --op finishes it), 3 a conflict (reload), nothing else written.
+//   issue <id> findings --json   read-only: findingsView (src/issues/findings.ts): { issue, ledger (the evidence receipts and the
+//     pending upload; { error } when unreadable), owners ([{ id, uid, kind (issue, criterion), state, digest, rounds (each
+//     finding with stale: its owner's digest moved since), error? }]) }.
+//   issue <id> finding … the evaluator's write of one round's finding (recordFinding; findingUsage below), exit codes as task's.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
@@ -69,8 +73,9 @@ import type { Kata, Request } from "./plans.ts";
 import { messageOf, statusOf } from "./failure.ts";
 import { criteriaView, departedOf, namedIds } from "./criteria.ts";
 import type { DepartedRead } from "./criteria.ts";
+import { findingsView, recordFinding } from "./findings.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
 const taskUsage = `usage: roundhouse issue <id> task <op> [<task>] --role generator|evaluator --attempt <run> --rev <n> --op <id> [--json], where <op> is
   append --title <text> [--body <text>] [--phase <name>] [--order <n>] [--criterion <criterion>]...
   start <task> [--worker <name>]
@@ -80,6 +85,10 @@ const taskUsage = `usage: roundhouse issue <id> task <op> [<task>] --role genera
   retire <task> -m <reason> [--superseded-by <ref>]
   reopen <task> -m <why>
 Exit 0 written (or already written by this --op), 1 refused or interrupted (retry the same --op), 2 usage, 3 conflict (reload with tasks --json).`;
+const findingUsage = `usage: roundhouse issue <id> finding (--criterion <criterion> | --issue) --result passed|failed -m <reason> --commit <sha> --round <n>
+  --attempt <run> --op <id> [--artifact <.evidence/file>]... [--command <cmd> --exit <code>]... [--json]
+Record the evaluator's finding for one round, on a criterion or on the issue (cross-cutting proof), with at least one piece of
+evidence. Exit 0 written (or already written by this --op), 1 refused or interrupted (retry the same --op), 2 usage, 3 conflict.`;
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror, a plan write a task
 const LOCKED_LABELS: Record<string, string> = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it", task: "task marks a step of its parent's plan: a plan write sets it" };
 const QUOTE = 200;
@@ -127,6 +136,39 @@ async function planCommand(kata: Kata, id: string, verb: string, rest: string[],
 	} catch (e) {
 		if (e instanceof PlanError) { stderr(`roundhouse issue: ${e.message}${e.code === "refused" ? ": nothing written" : ""}`); return e.code === "conflict" ? 3 : 1; }
 		stderr(`roundhouse issue: ${op} interrupted (${line(e)}): retry it with the same --op to finish it`);
+		return 1;
+	}
+}
+
+// roundhouse issue <id> findings|finding: src/issues/findings.ts's read and write, exit codes as planCommand's.
+const FINDING_FLAGS: Record<string, string> = { "--criterion": "criterion", "--result": "result", "-m": "reason", "--commit": "commit", "--round": "round", "--attempt": "attempt", "--op": "op" };
+async function findingCommand(kata: Kata, id: string, verb: string, rest: string[], env: NodeJS.ProcessEnv, cwd: string, stdout: (t: string) => void, stderr: (t: string) => void, line: (e: unknown) => string): Promise<number> {
+	const json = rest.includes("--json"), words = rest.filter((w) => w !== "--json");
+	if (verb === "findings") {
+		if (words.length || !json) { stderr(usage); return 2; }
+		try { stdout(JSON.stringify(findingsView(normalizeShow(await kata("show", id))))); return 0; } catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+	}
+	const one: Record<string, string> = {}, artifacts: string[] = [], commands: string[] = [], exits: string[] = [];
+	let issue = false;
+	for (let k = 0; k < words.length; k++) {
+		const w = words[k], v = words[k + 1];
+		if (w === "--issue") { issue = true; continue; }
+		const list = w === "--artifact" ? artifacts : w === "--command" ? commands : w === "--exit" ? exits : null, f = FINDING_FLAGS[w];
+		if (v === undefined || (!list && (!f || f in one))) { stderr(findingUsage); return 2; }
+		if (list) list.push(v); else one[f] = v;
+		k++;
+	}
+	const round = /^\d+$/.test(one.round ?? "") ? Number(one.round) : NaN;
+	if (issue === ("criterion" in one) || !one.result || one.reason === undefined || !one.commit || Number.isNaN(round) || !one.attempt || !one.op
+		|| commands.length !== exits.length || exits.some((x) => !/^-?\d+$/.test(x))) { stderr(findingUsage); return 2; }
+	try {
+		const r = await recordFinding(kata, id, { attempt: one.attempt, op: one.op, round, criterion: issue ? null : one.criterion, result: one.result, reason: one.reason, commit: one.commit,
+			artifacts, commands: commands.map((command, n) => ({ command, exit: Number(exits[n]) })) }, env, { root: cwd });
+		stdout(json ? JSON.stringify(r) : `${r.applied ? "Recorded" : "Already recorded"} ${one.op}: round ${r.round} on ${r.owner}, ${r.evidence.length} piece${r.evidence.length === 1 ? "" : "s"} of evidence.`);
+		return 0;
+	} catch (e) {
+		if (e instanceof PlanError) { stderr(`roundhouse issue: ${e.message}${e.code === "refused" ? ": nothing written" : ""}`); return e.code === "conflict" ? 3 : 1; }
+		stderr(`roundhouse issue: finding ${one.op} interrupted (${line(e)}): retry it with the same --op to finish it`);
 		return 1;
 	}
 }
@@ -349,6 +391,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		return 0;
 	}
 	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "tasks" || verb === "task")) return planCommand(kata, id, verb, rest, processEnv, stdout, stderr, line);
+	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "findings" || verb === "finding")) return findingCommand(kata, id, verb, rest, processEnv, cwd, stdout, stderr, line);
 	const ids = args.filter((a) => a !== "--json");
 	if (ids.length !== 1 || ids[0].startsWith("-") || ids[0].includes("#") || !argv.includes("--json")) { stderr(usage); return 2; }
 	let shown;

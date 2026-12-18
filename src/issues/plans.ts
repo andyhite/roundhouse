@@ -121,7 +121,7 @@ export async function readPlans(kata: Kata, id: string, role?: Role): Promise<Pl
 
 // kata's typed close evidence (`kata close --help`)
 const EVIDENCE = /^(commit|pr|test|reviewed-paths|external|no-change-audit|attachment):\S/;
-const OP_ID = /^[\w.:-]{1,100}$/;
+export const OP_ID = /^[\w.:-]{1,100}$/;
 
 // The request, checked against the Issue as read, as the action a write records (an append gets its order, lineage and
 // Criterion UIDs). Everything kata would refuse later is refused here: a pending operation kata refuses would hold

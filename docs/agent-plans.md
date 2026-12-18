@@ -111,6 +111,18 @@ A generator may **claim coverage**. Only the evaluator can record a verification
 
 Today `src/loop/evidence.ts` retains cited paths after landing. A manifest must not claim those are already uploaded. Stage and verify required artifacts before approval, reuse upload receipts on retry, and keep the worktree while evidence is outstanding. Preserve existing path containment, secret handling, attachment retention and pruning rules for both owners. Never prune evidence still referenced by a historical review. A failed upload or unreadable manifest is a visible hold, not a pass. Prove how command-only evidence works when attachments are unavailable.
 
+### Findings and evidence (shipped, writers off)
+
+P07 persists findings and their evidence; nothing reads them for a verdict yet (P08 builds the manifest on them). `src/issues/findings.ts` holds the read and the write; `roundhouse issue <id> findings --json` reads them and `roundhouse issue <id> finding …` records one ([CLI](cli.md)). Writes share the Task writers' gate: `ROUNDHOUSE_PLAN_WRITES=isolated`, never in a managed session, and only the Issue's evaluator (kata owner `evaluator`, `work.run` the caller's `--attempt`).
+
+| Data | Where |
+| --- | --- |
+| Finding | Appended to its owner's metadata `roundhouse.findings` (`{ version, rounds }`): an active Criterion, or the Issue for cross-cutting proof. Each round keeps `op`, `round`, `attempt`, `commit`, `result` (passed or failed), `reason`, `subject` (the owner's kind, UID, short id, digest and kata revisions as reviewed), the Issue's `requirementsDigest`, `evidence` and `at`. |
+| Evidence | An attachment reference `{ owner, ownerId, attachment, version, sha256, name, size }` (kata's attachment id and Docbank version) or a command `{ command, exit }`. Never a local path. |
+| Ledger | The Issue's metadata `roundhouse.evidence` (`{ version, receipts, pending }`): one receipt per uploaded content (sha256), and the operation whose uploads are outstanding. |
+
+A round is never replaced: a later round takes a higher number, and a retried `--op` answers what it wrote. The read marks a round `stale` once its owner's digest has moved on, and keeps retired Criteria's rounds. An artifact must be a regular file under the checkout's `.evidence/` by its real path (a link never leads out), and text holding a credential's shape is refused; the reason and command text are redacted. Before uploading, the write sets the ledger's `pending`, then uploads to the owner with `--reuse-existing` (K11), so a retry after a crash gets the first attachment ids back. It records the receipts, then the finding, then clears `pending`. Bytes the ledger already holds, from any owner, are referenced and never uploaded again: the full check's log, attached to the Issue, can back every Criterion's finding. Without Docbank an artifact is refused with nothing written and command evidence still records. While `pending` is set the loop keeps the worktree after landing. `roundhouse evidence prune` never removes an attachment a receipt names, nor any file of an Issue whose ledger can't be read.
+
 ### Publication order
 
 1. Re-read the current attempt, candidate, requirements, child membership and plan revisions. Reconcile unfinished delegations and Tasks for both roles before successful handoff or approval. A blocked, failed or interrupted attempt can still report its outcome without pretending its work is done.
