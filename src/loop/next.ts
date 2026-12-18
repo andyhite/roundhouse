@@ -20,7 +20,8 @@
 // --queue prints every pick in order instead, as JSON, for the loop's status (the block's Queue column):
 // {"ready": [{role, id, title, priority}], "notReady": [{id, title, priority, why}]}. ready is the order the picks
 // above come from (picks); notReady, in the same order, is the open issues no role would pick yet and why
-// (queue): blocked by open issues, scheduled for later, someday, waiting for intake, or a source issue (sourceWhy). It claims nothing, so it
+// (queue): blocked by open issues, scheduled for later, someday, waiting for intake, a source issue (sourceWhy), or a
+// malformed record (conflicting kind markers: kindWhy in src/issues/kind.ts, never picked). It claims nothing, so it
 // takes no --claim, --role or --run; nor do --role and --run come without --claim. Both are usage errors (exit 2).
 //
 // main(deps) runs it in this process, its kata calls through run (src/status/status.ts's deps), so the tests give it a
@@ -29,6 +30,7 @@ import { randomUUID } from "node:crypto";
 import { isObject } from "../config/load.ts";
 import { runCommand } from "../runtime/command.ts";
 import type { CommandResult, RunCommand } from "../runtime/command.ts";
+import { classify, edgeName, kindWhy } from "../issues/kind.ts";
 import { issueStatus, releasedRow, sourceWhy, statusWrites, waitsOnYou } from "../issues/status.ts";
 
 export const usage = "usage: roundhouse next [--exclude <id>]... [--released <id>]... [--only <id>]... [--claim [--role <role>] [--run <token>] | --queue]";
@@ -88,20 +90,23 @@ export function picks(ready: unknown, { exclude = [], released = [], only = [] }
 // kata ready's and kata list's issues -> --queue's {ready, notReady}; today is YYYY-MM-DD (UTC); children: Map of a
 // source issue's id -> its children (kata show's, closed ones too).
 export function queue(ready: unknown, open: unknown, { today, children = new Map(), ...opts }: PickOptions & { today: string; children?: Map<string, { status?: unknown }[]> }): QueueAnswer {
-	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id));
+	const q = picks(ready, opts), picked = new Set(q.map((p) => p.id)), readyIds = new Set(issues(ready).map((i) => i.short_id)), byId = new Map(issues(open).map((i) => [i.short_id, i]));
 	const why = (i: Issue) => {
+		const kind = kindWhy(i);
+		if (kind) return kind;
 		if (lab(i, "source")) return sourceWhy(children.get(i.short_id));
 		if (waitsOnYou(i)) return "waiting on you";
 		if (readyIds.has(i.short_id)) return "waits for intake";
 		const scheduled = (i.scheduled_on ?? "").slice(0, 10);
 		if (scheduled > today) return `scheduled for ${scheduled}`;
 		if (i.metadata?.someday === true) return "someday";
-		const by = (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => b.short_id);
+		const by = (i.blocked_by ?? []).filter((b) => b.status !== "closed").map((b) => edgeName(b.short_id, byId.get(b.short_id)));
 		return by.length ? `blocked by ${by.join(", ")}` : "blocked";
 	};
 	const notReady = issues(open)
-		// a source issue has no status (it's never built): it waits on you while its work.attention says so
-		.filter((i) => !picked.has(i.short_id) && i.owner == null && (lab(i, "source") ? i.metadata?.["work.attention"] !== "needs-human" : statusIn(i, ["triage", "ready", "review", "rejected"])))
+		// a source issue has no status (it's never built): it waits on you while its work.attention says so. A malformed
+		// record has none either, and is listed whoever owns it, so its markers get repaired.
+		.filter((i) => classify(i).kind === "malformed" || (!picked.has(i.short_id) && i.owner == null && (lab(i, "source") ? i.metadata?.["work.attention"] !== "needs-human" : statusIn(i, ["triage", "ready", "review", "rejected"]))))
 		.sort(rank)
 		.map((i): NotReady => ({ id: i.short_id, title: i.title ?? null, priority: i.priority ?? null, why: why(i) }));
 	return { ready: q, notReady };

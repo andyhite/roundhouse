@@ -19,8 +19,9 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWrite, isRecord, readJsonSafe } from "../runtime/files.ts";
+import { classify } from "../issues/kind.ts";
 import type { KataIssue } from "../issues/status.ts";
-import { isAcceptance, type RootPlan, type ShowIssue } from "./plan.ts";
+import type { RootPlan, ShowIssue } from "./plan.ts";
 
 const jsonNames = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5));
 
@@ -62,16 +63,20 @@ type Presence = { state: "all" } | { state: "none" } | { state: "partial"; have:
 // What an integration record says of one done issue's work (the rest of the file is merge's own).
 interface Integrated { sha: string; issue: string; onto: string | null }
 
-// { open, problems, found, members }: open the descendants still open (the epic waits for them), problems why publishing
+// { open, problems, found, members }: open the descendants still open (the epic waits for them: its deliverables, and an
+// open malformed record, which may be a deliverable whose markers broke, without its descendants), problems why publishing
 // now would be unsafe and no person has accepted (each needs a person), found every problem found now, accepted or not
-// ({ key, epic, branch, tip, kind, record, issue, text }), members every descendant. show(ref): `kata show <ref> --json`,
+// ({ key, epic, branch, tip, kind, record, issue, text }), members every deliverable descendant (never a criterion:
+// src/issues/kind.ts). show(ref): `kata show <ref> --json`,
 // parsed (throws on a failure); git(args): { code, out } in the repo; tip: the epic branch's head.
 export async function epicState({ id, plan, statusDir, show, git, tip }: { id: string; plan: RootPlan; statusDir: string; show: ShowIssue; git: Git; tip: string }): Promise<EpicState> {
 	const members = new Map<string, KataIssue>(), todo = [id], open: string[] = [], found: EpicProblem[] = [];
 	for (let ref = todo.shift(); ref !== undefined; ref = todo.shift()) {
 		for (const c of (await show(ref)).children ?? []) {
-			const sid = c.short_id;
-			if (!sid || isAcceptance(c) || members.has(sid) || sid === id) continue;
+			const sid = c.short_id, kind = classify(c, { parent: ref }).kind;
+			if (!sid || members.has(sid) || sid === id) continue;
+			if (kind === "malformed" && c.status !== "closed" && !open.includes(sid)) open.push(sid);
+			if (kind !== "issue" && kind !== "epic") continue;
 			members.set(sid, c);
 			if (c.status !== "closed") open.push(sid);
 			todo.push(sid);

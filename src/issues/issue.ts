@@ -33,9 +33,16 @@
 //     publication.save is cleared, each also on the revision the write before left. Any write to the issue since the read
 //     refuses the next one: before the decision, a stale save that changed nothing; after it, the decision stands whole and
 //     the error says to save again, which finishes it (publicationEdit then writes what the per-key choices still lack).
+//   issue <id> criteria --json   read-only: the issue's requirements as src/issues/criteria.ts's criteriaView types them (its
+//     source, digests, revisions, each acceptance child's state, the departed records its handoffs once named). A failed read
+//     of the issue or its children exits 1 with nothing on stdout: never an empty list.
+//   issue <id> findings --json   read-only: findingsView (src/issues/findings.ts): { issue, ledger (the evidence receipts and the
+//     pending upload; { error } when unreadable), owners ([{ id, uid, kind (issue, criterion), state, digest, rounds (each
+//     finding with stale: its owner's digest moved since), error? }]) }.
+//   issue <id> finding … the evaluator's write of one round's finding (recordFinding; findingUsage below), exit codes below.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
-// stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
+// stderr and nothing on stdout. Except for evaluator findings, the writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
 // may run in a session's pane, and a comment must never be signed with a loop role.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,6 +54,7 @@ import { loadRecords, outcomeOf } from "../loop/records.ts";
 import type { LogRecord, RunRecord } from "../loop/records.ts";
 import { activityOf, causeOf, closureOf, issueOf, issuesOf, normalizeShow, reworkLabel, ticketOf } from "./status.ts";
 import type { KataIssue } from "./status.ts";
+import { isCriterion, isDeliverable } from "./kind.ts";
 import { linkRefusal } from "./links.ts";
 import { SAVE_CHOICE, readPlan } from "../publish/plan.ts";
 import type { Plan } from "../publish/plan.ts";
@@ -54,19 +62,68 @@ import { publicationEdit, publicationOf } from "../publish/publication.ts";
 import { isObject, readConfig } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
 import { errCode } from "../runtime/files.ts";
+import { checklistsOf } from "./checklists.ts";
+import type { Kata } from "./findings.ts";
 import { messageOf, statusOf } from "./failure.ts";
+import { criteriaView, departedOf, namedIds } from "./criteria.ts";
+import { verificationOf } from "./projection.ts";
+import type { DepartedRead } from "./criteria.ts";
+import { FindingError, findingsView, recordFinding } from "./findings.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
+const findingUsage = `usage: roundhouse issue <id> finding (--criterion <criterion> | --issue) --result passed|failed -m <reason> --commit <sha> --round <n>
+  --attempt <run> --op <id> [--artifact <.evidence/file>]... [--command <cmd> --exit <code>]... [--json]
+Record the evaluator's finding for one round, on a criterion or on the issue (cross-cutting proof), with at least one piece of
+evidence. Exit 0 written (or already written by this --op), 1 refused or interrupted (retry the same --op), 2 usage, 3 conflict.`;
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
 const LOCKED_LABELS: Record<string, string> = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
 const QUOTE = 200;
+
+const FINDING_FLAGS: Record<string, string> = { "--criterion": "criterion", "--result": "result", "-m": "reason", "--commit": "commit", "--round": "round", "--attempt": "attempt", "--op": "op" };
+async function findingCommand(kata: Kata, id: string, verb: string, rest: string[], env: NodeJS.ProcessEnv, cwd: string, stdout: (t: string) => void, stderr: (t: string) => void, line: (e: unknown) => string): Promise<number> {
+	const json = rest.includes("--json"), words = rest.filter((w) => w !== "--json");
+	if (verb === "findings") {
+		if (words.length || !json) { stderr(usage); return 2; }
+		try {
+			const shown = normalizeShow(await kata("show", id));
+			stdout(JSON.stringify({ ...findingsView(shown), verification: verificationOf(shown) }));
+			return 0;
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+	}
+	const one: Record<string, string> = {}, artifacts: string[] = [], commands: string[] = [], exits: string[] = [];
+	let issue = false;
+	for (let k = 0; k < words.length; k++) {
+		const w = words[k], v = words[k + 1];
+		if (w === "--issue") { issue = true; continue; }
+		const list = w === "--artifact" ? artifacts : w === "--command" ? commands : w === "--exit" ? exits : null, f = FINDING_FLAGS[w];
+		if (v === undefined || (!list && (!f || f in one))) { stderr(findingUsage); return 2; }
+		if (list) list.push(v); else one[f] = v;
+		k++;
+	}
+	const round = /^\d+$/.test(one.round ?? "") ? Number(one.round) : NaN;
+	if (issue === ("criterion" in one) || !one.result || one.reason === undefined || !one.commit || Number.isNaN(round) || !one.attempt || !one.op
+		|| commands.length !== exits.length || exits.some((x) => !/^-?\d+$/.test(x))) { stderr(findingUsage); return 2; }
+	if (env.KATA_AUTHOR !== "evaluator" || env.ROUNDHOUSE_SESSION !== `${id}-${one.attempt}` || (env.ROUNDHOUSE_MANAGED === "1" && env.ROUNDHOUSE_ISSUE !== id)) {
+		stderr(`roundhouse issue: only ${id}'s evaluator session for attempt ${one.attempt} can record a finding`);
+		return 1;
+	}
+	try {
+		const r = await recordFinding(kata, id, { attempt: one.attempt, op: one.op, round, criterion: issue ? null : one.criterion, result: one.result, reason: one.reason, commit: one.commit,
+			artifacts, commands: commands.map((command, n) => ({ command, exit: Number(exits[n]) })) }, { root: cwd });
+		stdout(json ? JSON.stringify(r) : `${r.applied ? "Recorded" : "Already recorded"} ${one.op}: round ${r.round} on ${r.owner}, ${r.evidence.length} piece${r.evidence.length === 1 ? "" : "s"} of evidence.`);
+		return 0;
+	} catch (e) {
+		if (e instanceof FindingError) { stderr(`roundhouse issue: ${e.message}${e.code === "refused" ? ": nothing written" : ""}`); return e.code === "conflict" ? 3 : 1; }
+		stderr(`roundhouse issue: finding ${one.op} interrupted (${line(e)}): retry it with the same --op to finish it`);
+		return 1;
+	}
+}
 
 // what a record says an attempt changed among the acceptance entries: { id, from, to } each
 const changedOf = (r: LogRecord) => {
 	const a = r.handoff?.acceptance, changed = isObject(a) ? a.changed : undefined;
 	return Array.isArray(changed) ? changed.filter(isObject) : [];
 };
-const isAcceptance = (l: string | { label: string }) => (typeof l === "string" ? l : l.label) === "acceptance";
 const CRITERIA_LABELS: Record<string, string> = { passed: "Passed", "needs-work": "Needs work", "not-reviewed": "Not yet reviewed" };
 
 // The acceptance criteria among kata show's children, each { id, title, state, label }: passed (closed as done), closed
@@ -75,7 +132,7 @@ const CRITERIA_LABELS: Record<string, string> = { passed: "Passed", "needs-work"
 export function criteriaOf(children: KataIssue[], logged: LogRecord[]) {
 	const reviews = logged.filter((r) => r.role === "evaluator").map((r) => Date.parse(r.end ?? r.start ?? ""));
 	const reopened = new Set(logged.flatMap((r) => changedOf(r).filter((c) => c.from === "closed").map((c) => c.id)));
-	return children.filter((c) => (c.labels ?? []).some(isAcceptance)).map((c) => {
+	return children.filter(isCriterion).map((c) => {
 		const closure = closureOf(c), made = Date.parse(c.created_at ?? "");
 		const state = closure ? (closure.delivered ? "passed" : "closed")
 			: reopened.has(c.short_id) || reviews.some((t) => !(t < made)) ? "needs-work" : "not-reviewed";
@@ -262,6 +319,22 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		stdout(`Saved ${id}'s publication.`);
 		return 0;
 	}
+	if (id && !id.startsWith("-") && !id.includes("#") && verb === "criteria") {
+		if (rest.length !== 1 || rest[0] !== "--json") { stderr(usage); return 2; }
+		let raw: unknown;
+		try { raw = await kata("show", id); } catch (e) {
+			stderr(statusOf(e) === 4 ? `roundhouse issue: kata doesn't know ${id} in this project` : `roundhouse issue: ${line(e)}`);
+			return 1;
+		}
+		try {
+			const shown = normalizeShow(raw), records = await recordsOf(run, cwd, env, shown.issue.short_id ?? id);
+			const departed = await Promise.all(namedIds(shown, records?.logged ?? []).map(async (ref) => departedOf(ref,
+				await kata("show", ref).then((s): DepartedRead => ({ shown: normalizeShow(s) }), (e: unknown): DepartedRead => (statusOf(e) === 4 ? { missing: true } : { error: line(e) })))));
+			stdout(JSON.stringify(criteriaView(shown, departed)));
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+		return 0;
+	}
+	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "findings" || verb === "finding")) return findingCommand(verb === "finding" ? commands(run, { cwd, env: processEnv, timeout: 20_000 }).kata : kata, id, verb, rest, processEnv, cwd, stdout, stderr, line);
 	const ids = args.filter((a) => a !== "--json");
 	if (ids.length !== 1 || ids[0].startsWith("-") || ids[0].includes("#") || !argv.includes("--json")) { stderr(usage); return 2; }
 	let shown;
@@ -293,7 +366,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		]);
 	} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 	const rel = (b: KataIssue) => ({ id: b.short_id, title: titles.get(b.short_id ?? "") ?? null, open: b.status !== "closed" });
-	const closed = i.status === "closed";
+	const closed = i.status === "closed", criteria = criteriaOf(shown.children, records?.logged ?? []);
 	stdout(JSON.stringify({
 		id: i.short_id, title: i.title ?? null, status: m["work.status"] ?? null,
 		attention: m["work.attention"] && m["work.attention"] !== "ok" ? { state: m["work.attention"], message: m["work.attention_msg"] ?? null } : null,
@@ -301,8 +374,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
 		branch: m["work.branch"] ?? null,
 		parent: i.parent ? { id: i.parent.short_id, title: titles.get(i.parent.short_id ?? "") ?? null } : null,
-		children: shown.children.map(childOf),
-		criteria: criteriaOf(shown.children, records?.logged ?? []),
+		children: shown.children.filter((c) => isDeliverable(c)).map(childOf),
+		criteria, checklists: checklistsOf(shown, criteria),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
 		body: i.body ?? "",
 		comments: shown.comments.toSorted((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "")).map((c) => ({

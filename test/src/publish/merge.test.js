@@ -11,6 +11,7 @@ import { concurrent as test, exitOf, fakeOmpBin, isolatedEnv, needs, onCleanup, 
 import { identify } from "../../support/identity.js";
 import { mergeWorld } from "../../support/merge-harness.js";
 import { bothPlatforms } from "../../support/verify-harness.js";
+import { passRecords } from "../../support/verification-fixture.js";
 
 // 1. What merge decides: startMerge in-process on a fake git, lock, verify, push and clock (test/support/merge-harness.js).
 //    These start no process and wait on no real time. Each runs twice: as on macOS and Linux, and with the platform
@@ -1322,7 +1323,7 @@ const runWorld = ({ config = {}, outerMeta = {}, github = null } = {}) => {
 		P2: { meta: {}, parent: "E" },
 		c1: { meta: { "work.branch": "feat", "work.status": "approved" }, parent: "P1" },
 	};
-	const row = (id) => ({ short_id: id, title: `Issue ${id}`, body: "", labels: [], status: "open", metadata: issues[id].meta });
+	const row = (id) => ({ short_id: id, uid: `uid-${id}`, title: issues[id].title ?? `Issue ${id}`, body: issues[id].body ?? "", labels: issues[id].labels ?? [], status: "open", metadata: issues[id].meta });
 	w.kata = (args) => {
 		if (args.join(" ") === "list --limit 0 --json") return answer(0, JSON.stringify(Object.keys(issues).map(row)));
 		if (args[0] === "comment") return answer(0);
@@ -1445,6 +1446,76 @@ decision("a train: of two of a Run's merges stacked behind another, the one move
 	expect([m0.code, m1.code, m2.code, w.checks.length]).toEqual([0, 0, 1, 3]); // other, the stack, feat alone
 	expect(m2.stdout).toContain(`Stopping: ${left(w, "c2", "feat2", two.sha)}`);
 	expect([w.carries(tip, other.sha), w.carries(tip, w.sha), w.carries(tip, two.sha), w.refs.get("feat2"), tip !== main]).toEqual([true, true, false, two.sha, true]);
+});
+
+// Verification at publication: c1's criteria k1 and k2, and the records a pass of candidate by c1's evaluator run (UUID(1))
+// leaves (test/support/verification-fixture.js). The manifest is read again before the lock, under it, just before the
+// target moves and just before a merge-request push: a change at any of those points publishes nothing.
+const verifiedWorld = (opts) => {
+	const r = runWorld(opts), { w, issues } = r;
+	issues.k1 = { meta: {}, parent: "c1", labels: ["acceptance"], title: "A valid link signs in" };
+	issues.k2 = { meta: {}, parent: "c1", labels: ["acceptance"], title: "A link can't be reused" };
+	issues.c1.meta["work.run"] = UUID(1);
+	const rec = passRecords(JSON.parse(w.kata(["show", "c1", "--json"]).out), { candidate: w.sha, attempt: UUID(1) });
+	Object.assign(issues.c1.meta, rec.issue);
+	for (const [id, m] of Object.entries(rec.children)) Object.assign(issues[id].meta, m);
+	return r;
+};
+const stale = (w, why, target = "main") => `Stopping: c1's verification doesn't hold for ${w.sha}: ${why}; nothing published; ${target} untouched and feat kept at ${w.sha}. Verify it again and hand off a new pass.\n`;
+
+decision("verification, local merge: a manifest that still holds publishes; an edited criterion, another attempt holding the issue or a criterion added since is refused before any check", async () => {
+	const { w, issues } = verifiedWorld(), main = w.refs.get("main");
+	issues.k2.title = "A link can be used twice";
+	const edited = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([edited.code, edited.stdout]).toEqual([1, stale(w, "criterion k2's round 1 can't support a pass: it reviewed an earlier version of the criterion")]);
+	issues.k2.title = "A link can't be reused";
+	issues.c1.meta["work.run"] = UUID(2);
+	const other = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect(other.stdout).toBe(stale(w, `the pass was recorded by attempt ${UUID(1)}, but ${UUID(2)} holds the issue now`));
+	issues.c1.meta["work.run"] = UUID(1);
+	issues.k3 = { meta: {}, parent: "c1", labels: ["acceptance"], title: "Links expire" };
+	const added = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect(added.stdout).toBe(stale(w, `criterion k3 has no finding: record one for ${w.sha.slice(0, 12)} before passing`));
+	expect([w.checks.length, w.refs.get("main")]).toEqual([0, main]);
+	delete issues.k3;
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, w.refs.get("main"), w.pub(w.sha).push]).toEqual([0, w.sha, "pushed"]);
+});
+
+decision("verification, local merge: requirements changed or the approval withdrawn during the check publishes nothing, the branch kept", async () => {
+	const { w, issues } = verifiedWorld(), main = w.refs.get("main");
+	w.onCheck = (c) => { issues.c1.body = "Links must also expire."; c.exit(0); };
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([m.code, m.stdout]).toEqual([1, stale(w, "criterion k1's round 1 can't support a pass: it reviewed earlier issue requirements; criterion k2's round 1 can't support a pass: it reviewed earlier issue requirements")]);
+	expect([w.checks.length, w.refs.get("main"), w.refs.get("feat"), existsSync(join(w.state, "published", `${w.sha}.json`))]).toEqual([1, main, w.sha, false]);
+	issues.c1.body = "";
+	w.onCheck = (c) => { issues.c1.meta["work.status"] = "rejected"; c.exit(0); };
+	const back = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([back.code, back.stdout, w.refs.get("main")]).toEqual([1, `Stopping: c1 is rejected now, not approved; nothing published; main untouched and feat kept at ${w.sha}.\n`, main]);
+});
+
+decision("verification, epic integration: a criterion changed during the check integrates nothing; a pass that holds integrates into the epic's branch", async () => {
+	const { w, issues } = verifiedWorld({ outerMeta: { "publication.integration": "epic" } }), main = w.refs.get("main");
+	w.onCheck = (c) => { issues.k1.title = "A valid link signs in within a second"; c.exit(0); };
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([m.code, m.stdout]).toEqual([1, stale(w, "criterion k1's round 1 can't support a pass: it reviewed an earlier version of the criterion", "epic/E")]);
+	expect([w.refs.get("epic/E"), w.refs.get("main"), existsSync(join(w.state, "integrated", `${w.sha}.json`))]).toEqual([main, main, false]);
+	issues.k1.title = "A valid link signs in";
+	w.onCheck = (c) => c.exit(0);
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, w.refs.get("epic/E"), w.integ(w.sha).push]).toEqual([0, w.sha, "integrated"]);
+});
+
+decision("verification, deferred publication (merge-request): a pass gone stale during the remote preflight pushes nothing and opens no request", async () => {
+	const { w, g, issues } = verifiedWorld({ config: { publish: "merge-request" }, github: {} }), main = w.refs.get("main");
+	w.remotes.get("origin").onRead = () => { issues.k2.title = "A link can be used twice"; };
+	const m = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([m.code, m.stdout]).toEqual([1, stale(w, "criterion k2's round 1 can't support a pass: it reviewed an earlier version of the criterion")]);
+	expect([w.remotes.get("origin").branches.has("feat"), w.pushes, g.prs, w.refs.get("main")]).toEqual([false, [], [], main]);
+	issues.k2.title = "A link can't be reused";
+	w.remotes.get("origin").onRead = null;
+	const ok = await w.publish(["feat", "--verified", w.sha], w.evaluator("c1"));
+	expect([ok.code, g.prs.length, w.pub(w.sha).push]).toEqual([0, 1, "submitted"]);
 });
 
 // ── 2. what only a process shows ────────────────────────────────────────────────────────────

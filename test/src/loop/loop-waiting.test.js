@@ -197,7 +197,7 @@ describe("waiting and reply from another terminal", () => {
 		const h1 = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.h1;
 		expect(h1.metadata).toMatchObject({ "work.status": "blocked", "work.attention": "needs-human" });
 		expect(h1.comments.map((x) => x.author)).toEqual(["generator"]);
-		expect(fx.count("kata.log", /^(--as \S+ )?(comment|meta set) h1/)).toBe(0);
+		expect(fx.count("kata.log", /^(--as \S+ )?(comment|meta set) h1 /)).toBe(0);
 		expect(loop.out).not.toContain("question sent back to the agent");
 	}, 60_000);
 

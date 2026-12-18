@@ -8,6 +8,7 @@ import { isRecord, readJson } from "../runtime/files.ts";
 // rewrite push): push is pending, pushed, failed, disabled, already, requesting or submitted.
 export interface PublishedRecord {
 	sha: string;
+	verified?: string; // the commit the evaluator verified, when the train rebased it to sha
 	at: string;
 	branch?: string;
 	remote?: string;
@@ -24,6 +25,7 @@ export interface PublishedRecord {
 	notified?: string;
 	merged?: string;
 	outcome?: string;
+	stale?: string; // why a submitted request's approval went stale while it waited (src/publish/pulls.ts)
 }
 // A record whose pull request is still to follow (push "submitted"), with file, its path.
 export interface SubmittedWork extends PublishedRecord {
@@ -52,7 +54,7 @@ export async function publishedWork(statusDir: string, branch: unknown, git: Git
 	if (!pub) return null;
 	const head = (await git(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).out;
 	if (!head || (await git(["git", "merge-base", "--is-ancestor", head, "main"])).code !== 0) return null;
-	return { sha: pub.sha, at: pub.at, was: `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})` };
+	return { sha: pub.sha, verified: pub.verified ?? pub.sha, at: pub.at, was: `${branch} is in main, published at ${pub.sha.slice(0, 8)} (${pub.at})` };
 }
 
 // The newest record roundhouse merge left for branch whose pull request is still to follow (push "submitted", publish

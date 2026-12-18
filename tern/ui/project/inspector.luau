@@ -11,8 +11,9 @@
 --   Neither changes the issue's status: a comment never releases a hold, and the field says so while it waits on a
 --   person;
 -- - label, labels, issue-act: see issue-sheet.luau.
--- Issue tab: its need (decide.luau), queue place or why held back, then the issue's own sections; children use the
--- list row's state, else the detail's (Unknown if neither). Comments: oldest first, Reply on each, then the field.
+-- Issue tab: its need (decide.luau), queue place or why held back, then its own sections; the checklists' (Criteria:
+-- rows opening in place on their findings, src/issues/checklists.ts); Children (deliverables) use the list row's state,
+-- else the detail's (Unknown if neither). Comments: oldest first, Reply on each, then the field.
 -- Unknown is never drawn as zero. Kept per pane: section (per project), each issue's draft (text, caret, reply
 -- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text.
 local kit = tern.kit
@@ -29,7 +30,6 @@ local TICKETS = { backlog = "Backlog", todo = "To do", ["in-progress"] = "In pro
 local TABS = { { id = "issue", label = "Issue" }, { id = "comments", label = "Comments" }, { id = "history", label = "History" } }
 local RETURNED = { review = "Review asked for changes", verification = "A check failed", conflict = "Its branch had a merge conflict" }
 local KINDS = { reply = "Replying to", supersede = "Superseding", refute = "Refuting", confirm = "Confirming" }
-local CRITERIA = { passed = { "check", "success" }, ["needs-work"] = { "wrench", "warning" }, ["not-reviewed"] = { "ring", "muted" }, closed = { "minus", "muted" } }
 -- An activity's symbol and tone: working accent, waiting muted.
 local ACTIVITY = {
 	implementing = { "code", "accent" },
@@ -85,7 +85,7 @@ end
 local tabs: { [string]: string } = {} -- the section shown, by project
 local drafts: { [string]: any } = {} -- each issue's draft { text, caret, to (the c:handle it answers) }, by dir .. "\n" .. id
 local sent: { [string]: number } = {} -- each issue's post on its way: its seq
-local folds: { [string]: boolean } = {} -- an attempt opened (true) or folded (false), by dir\nid\nrun
+local folds: { [string]: boolean } = {} -- a row opened or folded, by dir\nid\nrun or dir\nid\nsection\nrow
 local seq = 0
 
 local function trim(s: string): string
@@ -94,6 +94,35 @@ end
 
 local function text(s: any): string
 	return if type(s) == "string" or type(s) == "number" then tostring(s) else ""
+end
+
+-- A row opening in place: its head button and, open, its body.
+local function fold(at: any, key: string, fk: string, open: boolean, s: any): (any, any)
+	local item = kit.el(at, key, "div", { class = "rhq-attempt" })
+	local b = kit.el(item, "head", "button", { class = "rhq-attempt-head", type = "button", ["aria-expanded"] = tostring(open), on = {
+		click = function(ui: PaneUI, _ev: PaneEvent)
+			folds[fk] = not open
+			s.render(ui)
+		end,
+	} })
+	kit.glyph(b, "chev", "chev-r", if open then "rhp-chev open" else "rhp-chev")
+	return b, if open then kit.el(item, "body", "div", { class = "rhq-attempt-body" }) else nil
+end
+
+-- a glyph, or "ring": Ready's open circle
+local function sym(at: any, icon: string, tone: string)
+	kit.el(at, "sym", "span", { class = if icon == "ring" then "rhp-sym rhp-ring" else "rhp-sym", icon = if icon == "ring" then nil else icon, ["data-tone"] = tone, ["aria-hidden"] = "true" })
+end
+
+-- { label, value, mono? } facts; empty ones left out.
+local function facts(at: any, list: { any })
+	local dl = kit.el(at, "facts", "dl", { class = "rhq-facts" })
+	for i, f in list do
+		if text(f[2]) ~= "" then
+			kit.el(dl, `{i}-l`, "dt", { text = text(f[1]) })
+			kit.el(dl, `{i}`, "dd", { class = if f[3] then "rhq-mono" else nil, text = f[2] })
+		end
+	end
 end
 
 -- What a reload keeps: sections and each draft, including one on its way (host half drops it once it posted).
@@ -310,8 +339,7 @@ function Inspector.draw(parent: any, s: any): any
 				end,
 			} })
 		if st then
-			kit.el(b, "sym", "span", { class = if st.icon == "ring" then "rhp-sym rhp-ring" else "rhp-sym", icon = if st.icon == "ring" then nil else st.icon,
-				["data-tone"] = st.tone, ["aria-hidden"] = "true" })
+			sym(b, st.icon, st.tone)
 		end
 		kit.el(b, "title", "span", { class = "rhq-rel-title", text = title })
 		if status ~= "" then
@@ -336,30 +364,31 @@ function Inspector.draw(parent: any, s: any): any
 		else
 			kit.el(desc, "body", "div", { class = "rhs-more", text = "No description" })
 		end
-		local crit = if type(v.criteria) == "table" then v.criteria else {}
-		local isCriterion = {}
-		if #crit > 0 then
-			local sec = kit.el(pane, "criteria", "section", { class = "rhq-section", role = "list", ["aria-label"] = "Acceptance criteria" })
-			heading(sec, "h", "Acceptance criteria")
-			for _, c in crit do
-				if type(c) == "table" and type(c.id) == "string" then
-					isCriterion[c.id] = true
-					local look = CRITERIA[c.state] or CRITERIA["not-reviewed"]
-					local row = kit.el(sec, c.id, "div", { class = "rhq-crit", role = "listitem" })
-					if look[1] == "ring" then
-						kit.el(row, "sym", "span", { class = "rhp-sym rhp-ring", ["data-tone"] = look[2], ["aria-hidden"] = "true" })
-					else
-						kit.el(row, "sym", "span", { class = "rhp-sym", icon = look[1], ["data-tone"] = look[2], ["aria-hidden"] = "true" })
+		for _, sc in (if type(v.checklists) == "table" and type(v.checklists.sections) == "table" then v.checklists.sections else {}) do
+			local sec = kit.el(pane, sc.key, "section", { class = "rhq-section", ["aria-label"] = sc.title })
+			heading(sec, "h", text(sc.title), text(sc.count))
+			if sc.note then
+				kit.el(sec, "note", "div", { class = "rhq-quiet", text = sc.note })
+			end
+			for _, x in sc.rows or {} do
+				local fk = `{k}\n{sc.key}\n{x.id}`
+				local b, body = fold(sec, x.id, fk, folds[fk] == true, s)
+				sym(b, x.icon, x.tone)
+				local l = kit.el(b, "l", "span", { class = "rhq-crit-text" })
+				kit.el(l, "title", "span", { text = text(x.title) })
+				kit.el(l, "state", "span", { class = "rhq-quiet", text = text(x.label) })
+				for i, g in (if body then x.detail or {} else {}) do
+					local gr = kit.el(body, `{i}`, "div", { class = "rhq-section" })
+					if g.head then
+						kit.el(gr, "h", "div", { class = "rhq-attempt-label", text = g.head })
 					end
-					local txt = kit.el(row, "t", "div", { class = "rhq-crit-text" })
-					kit.el(txt, "title", "div", { text = text(c.title) })
-					kit.el(txt, "state", "div", { class = "rhq-quiet", text = text(c.label) })
+					facts(gr, g.facts or {})
 				end
 			end
 		end
 		local kids, closed = {}, 0
 		for _, c in (if type(v.children) == "table" then v.children else {}) do
-			if type(c) == "table" and type(c.id) == "string" and not isCriterion[c.id] then
+			if type(c) == "table" and type(c.id) == "string" then
 				table.insert(kids, c)
 				closed += if c.closed then 1 else 0
 			end
@@ -524,48 +553,26 @@ function Inspector.draw(parent: any, s: any): any
 		for i, a in attempts do
 			local key = if type(a.run) == "string" then a.run else `{i}`
 			local fk = `{k}\n{key}`
-			local open = if folds[fk] == nil then i == 1 else folds[fk]
-			local item = kit.el(list, key, "div", { class = "rhq-attempt" })
-			local b = kit.el(item, "head", "button", { class = "rhq-attempt-head", type = "button", ["aria-expanded"] = if open then "true" else "false", on = {
-				click = function(ui: PaneUI, _ev: PaneEvent)
-					folds[fk] = not open
-					s.render(ui)
-				end,
-			} })
-			kit.glyph(b, "chev", "chev-r", if open then "rhp-chev open" else "rhp-chev")
+			local b, body = fold(list, key, fk, if folds[fk] == nil then i == 1 else folds[fk], s)
 			local l = kit.el(b, "l", "span", { class = "rhq-attempt-l" })
 			kit.el(l, "label", "span", { class = "rhq-attempt-label", text = text(a.label) })
 			kit.el(l, "outcome", "span", { class = "rhq-quiet", text = text(a.outcome) })
 			local rt = kit.el(b, "r", "span", { class = "rhq-attempt-r" })
 			kit.el(rt, "ran", "span", { class = "rhq-attempt-label", text = if a.running then "running" elseif type(a.ran) == "number" then span(a.ran) else "time unknown" })
 			kit.el(rt, "cost", "span", { class = "rhq-quiet", text = if type(a.cost) == "number" then money(a.cost) else "cost unknown" })
-			if open then
-				local body = kit.el(item, "body", "div", { class = "rhq-attempt-body" })
+			if body then
 				if text(a.message) ~= "" then
 					kit.el(body, "message", "div", { class = "rhq-text", text = a.message })
 				end
-				local facts = kit.el(body, "facts", "dl", { class = "rhq-facts" })
-				local function fact(key2: string, label2: string, value: string, mono: boolean?)
-					if value ~= "" then
-						kit.el(facts, key2 .. "-l", "dt", { text = label2 })
-						kit.el(facts, key2, "dd", { class = if mono then "rhq-mono" else nil, text = value })
-					end
-				end
-				fact("model", "Model", if text(a.model) ~= "" then a.model else "not recorded", text(a.model) ~= "")
-				fact("returned", "Sent back", RETURNED[a.cause or ""] or "")
-				fact("blocker", "Blocker", text(a.blocker))
-				fact("started", "Started", when(a.start))
 				local verified = {}
 				for _, c in (if type(a.criteria) == "table" then a.criteria else {}) do
 					table.insert(verified, `{c.id} {if c.result == "passed" then "passed" else "failed"}`)
 				end
-				fact("criteria", "Criteria", table.concat(verified, ", "))
-				fact("evidence", "Evidence", table.concat(if type(a.evidence) == "table" then a.evidence else {}, "\n"), true)
-				fact("commit", "Commit", string.sub(text(a.commit), 1, 12), true)
-				fact("branch", "Branch", text(v.branch), true)
-				fact("worktree", "Worktree", text(a.worktree), true)
-				fact("run", "Run", text(a.run), true)
-				fact("notes", "Diagnostics", table.concat(if type(a.notes) == "table" then a.notes else {}, "\n"))
+				facts(body, { { "Model", if text(a.model) ~= "" then a.model else "not recorded", text(a.model) ~= "" }, { "Sent back", RETURNED[a.cause or ""] or "" },
+					{ "Blocker", text(a.blocker) }, { "Started", when(a.start) }, { "Criteria", table.concat(verified, ", ") },
+					{ "Evidence", table.concat(if type(a.evidence) == "table" then a.evidence else {}, "\n"), true }, { "Commit", string.sub(text(a.commit), 1, 12), true },
+					{ "Branch", text(v.branch), true }, { "Worktree", text(a.worktree), true }, { "Run", text(a.run), true },
+					{ "Diagnostics", table.concat(if type(a.notes) == "table" then a.notes else {}, "\n") } })
 			end
 		end
 		if (tonumber(h.more) or 0) > 0 then

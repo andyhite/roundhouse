@@ -1,8 +1,9 @@
 // An issue's one status (work.status), its moves and holds, and kata show's shape: the rules every writer of a status follows.
 
 // kata's JSON is untrusted: rows and shows come in as unknown and are narrowed here, once (issueOf, normalizeShow). Not config/load.ts's
-// isObject: that module imports STATUSES from here, so this one imports nothing back.
-const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+// isObject: that module imports STATUSES from here, so this one imports nothing back. A record's kind (src/issues/kind.ts, which
+// imports nothing) decides whether it has a status at all.
+import { isDeliverable, isObj, labelsOf, metaOf, pick } from "./kind.ts";
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
 export type Meta = Record<string, unknown>;
@@ -61,7 +62,8 @@ export const issuesOf = (listed: unknown): KataIssue[] => {
 // for a generator), building (a generator session holds it), review (handed off, waiting for an evaluator), reviewing
 // (an evaluator session holds it), rejected (sent back: the evaluator's verdict was fail, or its pull request can't
 // merge), approved (the evaluator's verdict was pass and it is publishing: the merge check runs, or its pull request is
-// open) or blocked (held until something outside the loop changes). Issues labelled acceptance or source carry none.
+// open) or blocked (held until something outside the loop changes). Only a deliverable has one (isDeliverable in
+// src/issues/kind.ts): acceptance criteria and malformed records carry none, nor do source mirrors.
 // work.status_before is what a blocked issue returns to (and what a building one was claimed from: ready or rejected);
 // work.status_by is who set the current status; work.attention says who must act (needs-human, stuck or ok), never where
 // the issue is. The loop, roundhouse reply and the handoff tool are its only writers, each move one conditional write.
@@ -72,24 +74,15 @@ const isStatus = (v: unknown): v is Status => STATUSES.some((s) => s === v);
 // The labels statuses lived in before work.status: statusMigration is the one reader, and it removes them.
 const LANE_LABELS = ["needs-human", "generating", "evaluating", "needs-review", "needs-work", "merging"];
 
-// A row is whatever the loop holds of an issue: a list row, a show (its issue under .issue), a normalized one; read loosely, as unknown.
+// A row is whatever the loop holds of an issue: a list row, a show (its issue under .issue), a normalized one; read
+// loosely, as unknown (pick, metaOf, labelsOf: src/issues/kind.ts).
 const rowIssue = (row: unknown): Record<string, unknown> => (isObj(row) ? (isObj(row.issue) ? row.issue : row) : {});
 
-// the row's own field, else its issue's
-const pick = (row: unknown, key: string): unknown => (isObj(row) ? row[key] : undefined) ?? rowIssue(row)[key];
+const statusless = (row: unknown) => pick(row, "status") === "closed" || !isDeliverable(row) || labelsOf(row).includes("source");
 
-const metaOf = (row: unknown): Meta => { const m = pick(row, "metadata"); return isObj(m) ? m : {}; };
-
-const labelsOf = (row: unknown): string[] => {
-	const labels = pick(row, "labels");
-	return Array.isArray(labels) ? labels.flatMap((l: unknown) => { const v = isObj(l) && l.label != null ? l.label : l; return typeof v === "string" ? [v] : []; }) : [];
-};
-
-const statusless = (row: unknown) => pick(row, "status") === "closed" || labelsOf(row).some((l) => l === "acceptance" || l === "source");
-
-// row: a kata issue row (list's, or show's with its label objects). Null for what is no pipeline item (closed, or
-// labelled acceptance or source); an open one with no work.status yet (filed since intake's last pass) reads as
-// triage, or ready once intake.done is set.
+// row: a kata issue row (list's, or show's with its label objects). Null for what is no pipeline item (closed, a source
+// mirror, or no deliverable: a criterion or a malformed record); an open one with no work.status yet (filed
+// since intake's last pass) reads as triage, or ready once intake.done is set.
 export function issueStatus(row: unknown): Status | null {
 	if (statusless(row)) return null;
 	const m = metaOf(row), s = m["work.status"];
@@ -283,7 +276,7 @@ export const answerWrites = (id: string, row: unknown, by: string): string[][] =
 export const holdReason = (text: unknown): string => { const l = String(text).replace(/^roundhouse:\s*/, "").split("\n")[0]; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
 
 // The status an open issue from before work.status gets from its lane labels, with the writes that record it and take
-// those labels off; null for one that needs none (a work.status and no lane label, closed, or labelled acceptance or source).
+// those labels off; null for one that needs none (a work.status and no lane label, closed, a source mirror, or no deliverable).
 // evaluating → reviewing, generating → building (claimed from rejected with needs-work, else ready), merging →
 // approved, needs-review → review, needs-work → rejected, none: triage without intake.done, else ready; needs-human over
 // any of them → blocked, returning to that status, work.attention needs-human. Written --if-absent, as roundhouse: a
@@ -329,9 +322,11 @@ export function sourceWhy(children: { status?: unknown }[] = []): string {
 }
 
 // `kata show --json` omits children (and may omit the others) for a leaf issue; absent or null
-// collections are empty everywhere past this point. The issue itself must be there.
+// collections are empty everywhere past this point. The issue itself must be there, and children that are there but
+// aren't a list are a read that failed: never an empty list (no Criteria would make the Issue text the contract).
 export function normalizeShow(shown: unknown): KataShow {
 	if (!isObj(shown) || !isObj(shown.issue)) throw new Error("kata show returned no issue");
+	if (shown.children != null && !Array.isArray(shown.children)) throw new Error("kata show gave unreadable children");
 	const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 	// a plain-name label reads as { label }: show's own are objects
 	const labels = labelEntries(shown.labels)?.map((l) => (typeof l === "string" ? { label: l } : l)) ?? [];

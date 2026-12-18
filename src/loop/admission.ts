@@ -1,6 +1,8 @@
 // Admission: which issues the loop claims next, what holds one back, and what parallel work would collide.
 import { isObject } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
+import { closable, verificationRequired } from "../issues/verification.ts";
+import { isCriterion, edgeName, kindWhy } from "../issues/kind.ts";
 import { issueStatus, sourceWhy, waitsOnYou } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { budgetReason, readBudgets } from "./budget.ts";
@@ -38,8 +40,9 @@ const CLASH_QUESTION = "Two coding agents would build these two pieces of work a
 // An issue as the collision judge sees it: kata's show and the files its branch changes so far.
 export interface Described { shown: ShownIssue; files: string[] }
 // Everything a pair's judgment stands on (a: the work in progress, b: the work that would start): both issues' text,
-// their acceptance entries, their kata links, the files their branches change, and the judging policy (the question and
-// the judge's model). A change to any is a new key, so a kept score never outlives what it was judged on.
+// their children, their kata
+// links, the files their branches change, and the judging policy (the question and the judge's model). A change to any
+// is a new key, so a kept score never outlives what it was judged on.
 export function clashKey(a: Described, b: Described, judgeModel: string | null | undefined): string {
 	const inputs = ({ shown, files }: Described) => [shown.issue.title ?? "", shown.issue.body ?? "",
 		shown.children.map((c) => [c.short_id ?? "", c.title ?? "", c.body ?? "", c.status ?? ""]),
@@ -238,16 +241,17 @@ export interface SkipContext {
 }
 export function skipReason(issue: KataIssue, c: SkipContext): string {
 	const id = issue.short_id ?? "", has = (l: string) => (issue.labels ?? []).includes(l), s = issueStatus(issue), claim = s === "building" || s === "reviewing";
+	const kind = kindWhy(issue);
+	if (kind) return kind;
 	if (issue.owner) return `owned by ${issue.owner}${claim ? ` (${s})` : ""}`;
 	if (claim) return `${s} with no owner`;
 	if (s === "blocked") return "blocked: waiting on you";
 	if (waitsOnYou(issue) && !has("source")) return "waiting on you";
 	if (has("source")) return sourceWhy(c.children?.get(id));
 	if (s === "approved") return `approved: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
-	if (has("acceptance")) return "acceptance criterion: its parent's evaluator checks it";
 	if (s === "triage") return "waiting for intake";
 	if (!c.ready.has(id)) {
-		const by = c.open.filter((o) => Array.isArray(o.blocks) && o.blocks.some((b: unknown) => isObject(b) && b.short_id === id)).map((o) => o.short_id);
+		const by = c.open.filter((o) => Array.isArray(o.blocks) && o.blocks.some((b: unknown) => isObject(b) && b.short_id === id)).map((o) => edgeName(o.short_id ?? "", o));
 		return `not ready: ${by.length ? `blocked by ${by.join(", ")}` : issue.metadata?.someday ? "someday" : "blocked"}`;
 	}
 	if (c.gate?.block) return "main fails the check and its repair issue isn't filed yet";
@@ -366,8 +370,12 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
 	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
 	// code on main. It's finalized here instead: closed when every acceptance entry is, else held (blocked) naming
-	// the open ones. One whose branch head roundhouse merge submitted as a pull request goes to merging instead
-	// (followPulls). Returns whether it was settled (the claim then goes back through unreserve).
+	// the open ones. An issue with verification records whose stored pass still holds for what was published (the
+	// commit, or the one the train rebased it from: src/issues/verification.ts) gets the Criteria it vouches for closed
+	// first, with the publication as evidence: a session that published and died before closing them is recovered
+	// here, never by publishing again, and a closure that fails part way is finished on the next try. One whose branch
+	// head roundhouse merge submitted as a pull request goes to merging instead (followPulls). Returns whether it was
+	// settled (the claim then goes back through unreserve).
 	async function settlePublished(id: string) {
 		const shown = await showIssue(id);
 		const meta = shown.issue.metadata?.["work.branch"], branch = typeof meta === "string" ? meta : "";
@@ -379,10 +387,20 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 			void followPulls();
 			return true;
 		}
-		const open = shown.children.filter((c) => c.status !== "closed").map((c) => c.short_id);
 		const { was } = pub;
-		if (open.length) {
-			const why = `${was}, but acceptance ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open`;
+		let stale = "";
+		if (verificationRequired(shown)) {
+			const vouched = closable(shown, [pub.verified, pub.sha]);
+			if ("problems" in vouched) stale = `; its verification doesn't vouch for it: ${vouched.problems.join("; ")}`;
+			else for (const cid of vouched.ids) await kataDo(["close", cid, "--done", "--commit", pub.sha, "-m", `roundhouse: the evaluator's pass verified this at ${pub.verified.slice(0, 12)}, and ${was}.`], "roundhouse");
+		}
+		// Even with no open children, a stale approval cannot close a published Issue.
+		const after = stale || !verificationRequired(shown) ? shown : await showIssue(id);
+		const open = after.children.filter((c) => c.status !== "closed");
+		const crit = open.filter(isCriterion), rest = open.filter((c) => !isCriterion(c));
+		if (open.length || stale) {
+			const held = [crit.length ? `acceptance ${crit.map((c) => c.short_id).join(", ")}` : "", rest.length ? `child ${rest.map((c) => c.short_id).join(", ")}` : ""];
+			const why = open.length ? `${was}, but ${held.filter(Boolean).join(" and ")} ${open.length === 1 ? "is" : "are"} still open${stale}` : `${was}${stale}`;
 			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or reply with what is missing: it goes back to the generator.`, { before: "rejected", returned: "review" });
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		} else {

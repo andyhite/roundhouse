@@ -1158,7 +1158,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			await closeSheet();
 			const tab = (label) => under(".rhq-tab").find((n) => n.text.startsWith(label));
 			await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Restore windows after a crash"))), `n601's inspector at the ${width} width`,
-				() => under(".rhq-crit").length === 3 && under(".rhq-tab").some((n) => n.text.includes("History") && n.text.includes("6")), 30_000, { why: pwhy });
+				() => under("[aria-label='Criteria'] .rhq-attempt-head").length === 3 && under(".rhq-tab").some((n) => n.text.includes("History") && n.text.includes("6")), 30_000, { why: pwhy });
 			settle();
 			whole(name("inspector"));
 			shot(name("inspector"));
@@ -1184,7 +1184,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			if (!under(".rhq-sum").some((n) => n.text.includes("+ 1 unknown"))) seen.push(`${name("history")}: the unknown cost isn't said apart`);
 			whole(name("history"));
 			shot(name("history"));
-			await clickUntil(() => press(tab("Issue")), `n601's Issue again at the ${width} width`, () => under(".rhq-crit").length === 3, 10_000, { why: pwhy });
+			await clickUntil(() => press(tab("Issue")), `n601's Issue again at the ${width} width`, () => under("[aria-label='Criteria'] .rhq-attempt-head").length === 3, 10_000, { why: pwhy });
 		}
 		ctl("prefs", "close");
 		ctl("wait", "400");

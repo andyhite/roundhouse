@@ -10,6 +10,7 @@ import { kataCall } from "../../support/fake-loop-kata.js";
 import { cli, fixture, gitIn, NOTIFY_LOG, startLoop, status } from "../../support/loop-harness.js";
 import { feed, toasts, until } from "../../support/loop-helpers.js";
 import { checksFile, cleanup, exited, concurrent as test, readRecord, setKata, waitFor } from "../../support/loop-fixture.js";
+import { passRecords } from "../../support/verification-fixture.js";
 
 afterAll(() => cleanup());
 const harnessFixture = fixture; // the main check tests' fixture adds their checks' effects to it
@@ -641,7 +642,7 @@ describe("published", () => {
 
 	test("with every acceptance entry closed it's closed with the published commit, no evaluator launched", async () => {
 		const fx = await fixture();
-		const sha = await published(fx, [{ short_id: "a1", status: "closed" }]);
+		const sha = await published(fx, [{ short_id: "a1", labels: ["acceptance"], status: "closed" }]);
 		const loop = startLoop(fx);
 		await waitFor(fx, "g1 closed and released", () => fx.issue().status === "closed" && fx.issue().owner === null);
 		await waitFor(fx, "the reason in the loop's output", () => loop.out.includes(`roundhouse/g1 is in main, published at ${sha.slice(0, 8)} (2026-01-02T00:00:00Z): closed without another evaluator`));
@@ -654,7 +655,7 @@ describe("published", () => {
 
 	test("with an acceptance entry open it asks you, naming it, launches no evaluator, and keeps the review cause through the hold and your reply", async () => {
 		const fx = await fixture();
-		await published(fx, [{ short_id: "a1", status: "closed" }, { short_id: "a2", status: "open" }]);
+		await published(fx, [{ short_id: "a1", labels: ["acceptance"], status: "closed" }, { short_id: "a2", labels: ["acceptance"], status: "open" }]);
 		const loop = startLoop(fx);
 		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked" && fx.issue().owner === null);
 		expect(fx.issue().comments.at(-1).body).toContain("roundhouse/g1 is in main, published at");
@@ -665,6 +666,60 @@ describe("published", () => {
 		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.status": "blocked", "work.status_before": "rejected", "work.status_reason": "review", "work.attention": "needs-human" } });
 		expect((await cli(fx, ["reply", "g1", "-m", "a2 still needs the second window."])).code).toBe(0);
 		expect(fx.issue().metadata).toMatchObject({ "work.status": "rejected", "work.status_reason": "review", "work.attention": "ok" }); // the generator's next attempt is Revising
+	}, 60_000);
+
+	// g1's criteria a1 and a2, open, and the records a pass of sha by run eval-1 leaves (test/support/verification-fixture.js)
+	const verified = (fx, sha) => setKata(fx, (s) => {
+		s.issues.g1.uid = "uid-g1";
+		for (const id of ["a1", "a2"]) s.issues[id] = { short_id: id, uid: `uid-${id}`, title: `Entry ${id}`, body: "", status: "open", labels: ["acceptance"], owner: null, parent: "g1", created_at: "2026-01-01T00:00:00Z", metadata: { "intake.done": "exempt" } };
+		const rec = passRecords({ issue: s.issues.g1, children: [s.issues.a1, s.issues.a2] }, { candidate: sha });
+		Object.assign(s.issues.g1.metadata, rec.issue);
+		for (const [id, m] of Object.entries(rec.children)) Object.assign(s.issues[id].metadata, m);
+	});
+
+	test("a pass that still holds for the published commit recovers the closure: its criteria, then the issue, closed with the publication; a close that fails is finished on the next try, nothing published again", async () => {
+		const fx = await fixture();
+		const sha = await published(fx, undefined);
+		verified(fx, sha);
+		writeFileSync(fx.f("fail-close-a2"), "");
+		const loop = startLoop(fx);
+		await waitFor(fx, "a1 closed and a2's close refused", () => fx.count("kata.log", /^close a2 /) >= 1 && JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.a1.status === "closed");
+		expect(JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.g1.status).toBe("open");
+		rmSync(fx.f("fail-close-a2"));
+		await waitFor(fx, "g1 closed", () => fx.issue().status === "closed");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.lines("kata.log").filter((l) => /^close a[12] /.test(l)).map((l) => l.split(" -m ")[0])).toEqual([`close a1 --done --commit ${sha}`, `close a2 --done --commit ${sha}`, `close a2 --done --commit ${sha}`]);
+		expect(fx.lines("kata.log").find((l) => l.startsWith("close a1"))).toContain(`roundhouse: the evaluator's pass verified this at ${sha.slice(0, 12)}, and roundhouse/g1 is in main`);
+		expect([JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues.a2.status, fx.count("tern.log", /^tern new /), existsSync(join(fx.state, "merge-queue"))]).toEqual(["closed", 0, false]);
+	}, 60_000);
+
+	test("stale approval cannot close a published issue even when all criteria were already closed", async () => {
+		const fx = await fixture();
+		verified(fx, await published(fx, undefined));
+		setKata(fx, (s) => {
+			for (const id of ["a1", "a2"]) Object.assign(s.issues[id], { status: "closed", closed_reason: "done" });
+			s.issues.g1.body = "Changed requirements";
+		});
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.issue().comments.at(-1).body).toContain("earlier issue requirements");
+		expect(fx.count("kata.log", /^close /)).toBe(0);
+	}, 60_000);
+
+	test("a pass that no longer holds closes nothing: the issue is held, naming why", async () => {
+		const fx = await fixture();
+		const sha = await published(fx, undefined);
+		verified(fx, sha);
+		setKata(fx, (s) => { s.issues.a2.title = "Entry a2, reworded"; });
+		const loop = startLoop(fx);
+		await waitFor(fx, "the escalation", () => fx.issue().metadata["work.status"] === "blocked");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(fx.issue().comments.at(-1).body).toContain("but acceptance a1, a2 are still open; its verification doesn't vouch for it: criterion a2's round 1 can't support a pass: it reviewed an earlier version of the criterion.");
+		expect(fx.count("kata.log", /^close /)).toBe(0);
 	}, 60_000);
 });
 
@@ -733,6 +788,33 @@ describe("pull requests", () => {
 		expect(fx.r.refs.has("roundhouse/g1")).toBe(false);
 		expect(record(fx, sha)).toMatchObject({ push: "merged", merged: m });
 		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+	}, 60_000);
+
+	test("a pass gone stale while its pull request waits is flagged once; merged anyway, main takes it and the issue is held, nothing closed as verified", async () => {
+		const fx = await fixture();
+		const { sha, gh } = await submitted(fx, "approved", { children: ["a1"] });
+		setKata(fx, (s) => {
+			s.issues.g1.uid = "uid-g1";
+			s.issues.a1.uid = "uid-a1";
+			const rec = passRecords({ issue: s.issues.g1, children: [s.issues.a1] }, { candidate: sha });
+			Object.assign(s.issues.g1.metadata, rec.issue);
+			Object.assign(s.issues.a1.metadata, rec.children.a1);
+			s.issues.a1.title = "Entry a1, reworded"; // a person changed the requirement after the pass
+		});
+		const loop = startLoop(fx);
+		await waitFor(fx, "the stale flag", () => record(fx, sha).stale);
+		expect(record(fx, sha).stale).toBe("criterion a1's round 1 can't support a pass: it reviewed an earlier version of the criterion");
+		expect(fx.issue().comments.at(-1).body).toStartWith(`roundhouse: g1's approval of pull request #7 (${URL}) is stale:`);
+		const m = merged(fx, sha, gh);
+		await waitFor(fx, "g1 held", () => fx.issue().metadata["work.status"] === "blocked");
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect(await gitIn(fx, "rev-parse", "main")).toBe(m);
+		expect(record(fx, sha)).toMatchObject({ push: "merged", merged: m, outcome: "stale" });
+		expect(fx.count("kata.log", /^close /)).toBe(0);
+		expect(fx.count("kata.log", /^comment g1 .*is stale:/)).toBe(1);
+		expect(fx.issue()).toMatchObject({ status: "open", metadata: { "work.attention": "needs-human" } });
+		expect(fx.issue().comments.at(-1).body).toContain("but its approval was stale: criterion a1's round 1 can't support a pass");
 	}, 60_000);
 
 	test("a merged pull request whose branch moved on after it was submitted keeps the branch: git branch -d refuses what main lacks", async () => {
@@ -1122,6 +1204,23 @@ describe("after a landing", () => {
 			body: `roundhouse: g1 (Issue one) landed at ${sha.slice(0, 12)}. What it delivered changes this issue's plan: g1 made the check bun test/check.js. Its body and acceptance entry da were updated to match.` })]);
 		for (const id of ["d2", "d3"]) expect(kataIssue(fx, id)).toMatchObject({ body: `The plan for ${id}.` });
 		expect(fx.count("kata.log", /^(edit|comment) (d2|d3)\b/)).toBe(0);
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+	}, 60_000);
+
+	test("a tied issue's requirements reach the model as its active criteria only", async () => {
+		const fx = await fixture();
+		const sha = await landing(fx, [
+			dep("d1"), dep("da", { parent: "d1", labels: ["acceptance"], title: "bun test passes", body: "Run bun test." }),
+			dep("dr", { parent: "d1", labels: ["acceptance"], title: "Old rule", status: "closed", closed_reason: "superseded" }),
+		], (s) => Object.assign(s.issues.g1, { blocks: [{ short_id: "d1" }] }));
+		answer(fx, [{ id: "d1", verdict: "holds" }]);
+		const loop = startLoop(fx);
+		await land(fx, loop);
+		await waitFor(fx, "the landing's feed line", () => fed(loop, sha).length === 1);
+		expect(asked(fx)[0].dependents[0].acceptance.map((e) => e.id)).toEqual(["da"]);
+		expect(kataIssue(fx, "d1").body).toBe("The plan for d1.");
+		expect(fx.count("kata.log", /^(edit|comment) d1\b/)).toBe(0);
 		loop.stop();
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 60_000);

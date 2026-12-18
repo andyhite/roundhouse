@@ -32,6 +32,7 @@ import { join } from "node:path";
 import { planFile } from "../publish/plan.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import { isObject } from "../config/load.ts";
+import { classify, kindWhy } from "../issues/kind.ts";
 import { issuesOf, waitsOnYou } from "../issues/status.ts";
 import { skipReason } from "./admission.ts";
 import { logRecords, tally } from "./budget.ts";
@@ -302,16 +303,19 @@ export function endedScopes(statusDir: string, limit = 20): EndedScope[] {
 		.sort((a, b) => b.ended.localeCompare(a.ended)).slice(0, limit);
 }
 
-// The issues under parent id, read live: { all (id -> kata's child row, every descendant but acceptance entries), work (the
-// open ones a session builds now: not a source record, and no open issue under it; a parent of others is built only once
-// they are closed, as the issue that rounds them off) }. show(ref): `kata show <ref> --json`, parsed.
+// The issues under parent id, read live: { all (id -> kata's child row, every deliverable descendant: no criterion
+// or malformed record, nor anything under one), work (the open ones a session builds now: not a source record, and no
+// open issue under it; a parent of others is built only once they are closed, as the issue that rounds them off) }. An
+// open malformed child is never work but still holds its parent back, since it may be a deliverable whose markers broke.
+// show(ref): `kata show <ref> --json`, parsed.
 export interface Membership { all: Map<string, KataIssue>; work: string[] }
 export async function membership(show: ShowIssue, id: string): Promise<Membership> {
 	const all = new Map<string, KataIssue>(), waiting = new Set<string>(), todo = [id];
 	for (let ref = todo.shift(); ref !== undefined; ref = todo.shift()) {
 		for (const c of (await show(ref)).children ?? []) {
-			const cid = c.short_id;
-			if (cid === undefined || labelled(c, "acceptance") || cid === id || all.has(cid)) continue;
+			const cid = c.short_id, kind = classify(c, { parent: ref }).kind;
+			if (kind === "malformed" && c.status !== "closed") waiting.add(ref);
+			if (cid === undefined || (kind !== "issue" && kind !== "epic") || cid === id || all.has(cid)) continue;
 			all.set(cid, c);
 			if (c.status !== "closed") waiting.add(ref);
 			todo.push(cid);
@@ -358,7 +362,8 @@ export function epicRefusal(id: string, { open, records = [] }: { open: unknown;
 	const issue = issuesOf(open).find((i) => i.short_id === id);
 	if (!issue) return `${id} isn't an open issue`;
 	if (issue.owner) return `${id} can't run now: owned by ${issue.owner}`;
-	if (labelled(issue, "acceptance")) return `${id} is an acceptance criterion: its parent's evaluator checks it`;
+	const kind = kindWhy(issue);
+	if (kind) return `${id} can't run now: ${kind}`;
 	if (labelled(issue, "source")) return `${id} is a tracker ticket's mirror: plan it into issues under a parent of its own first`;
 	if (waitsOnYou(issue)) return `${id} can't run now: waiting on you`;
 	return null;

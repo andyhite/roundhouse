@@ -1,7 +1,8 @@
 --!strict
 -- The Project block's inspector (tern/ui/project/inspector.luau, drawn by browser.luau, its events run by tern/host/project.luau
 -- and dashboard.luau's issueEvent) on the fake SDK: an issue and a parent inspected (head, criteria, relations that
--- navigate), from the Tree and from the Board; comments with kata's threaded replies, the hold note, one post at a time,
+-- navigate), criteria that open in place on their findings (a failed one, a stale one, through a refresh),
+-- from the Tree and from the Board; comments with kata's threaded replies, the hold note, one post at a time,
 -- a failed reply that keeps its draft and target, a refresh while typing, a stale reply target refused, a post refused
 -- before it ran (on its way across a new model; on a closed or unlisted issue) giving its draft back; History with
 -- several attempts and with none; the same id in two projects; keys between the tabs and back to the row. FIXTURES:
@@ -134,8 +135,9 @@ case("an issue: its head stays across the tabs, its criteria, the issue it block
 	has(issue, "Description Reopen each project window exactly once.", "the description first")
 	lacks(issue, "Retry limit", "no intervention chrome before R4c")
 	same({ textOf(m, Q .. "/issue/criteria/ac1"), textOf(m, Q .. "/issue/criteria/ac2"), textOf(m, Q .. "/issue/criteria/ac3") }, {
-		"Restore all windows after a forced quit. Passed", "Open the last active window exactly once. Needs work", "Preserve the selected document. Passed" }, "criterion-level state")
-	eq(m.node(Q .. "/issue/criteria/ac2/sym").icon, "wrench", "Needs work has its own symbol")
+		"Restore all windows after a forced quit. Passed", "Open the last active window exactly once. Failed in round 1",
+		"Preserve the selected document. Round 1 result is stale: the criterion changed since" }, "criterion-level state")
+	eq(m.node(Q .. "/issue/criteria/ac2/head/sym").icon, "warn", "a failed round has its own symbol")
 	eq(m.node(Q .. "/issue/children"), nil, "criteria aren't listed again as children")
 	has(textOf(m, Q .. "/issue/blocks"), "Blocks Retain split ratios across display changes Open", "what it blocks")
 	has(textOf(m, Q .. "/issue/more"), "restore.png", "its attachment kept")
@@ -228,6 +230,43 @@ case("children the list doesn't have say what kata alone says, Unknown where tha
 	eq(textOf(m, Q .. "/issue/children/h"), "Children 5/12", "closed/total from the detail")
 	same(childRows(m), mixWant({ [5] = "Sign the build Implementing [code accent]" }), "no loop facts: its check isn't known, and nothing is invented")
 	eq(m.node(Q .. "/issue/children/2").attrs.disabled, "true", "not in this list: no press")
+end)
+
+case("criteria: a failed one opens in place on its round and evidence, a stale one says so, kept through a refresh; no child listed twice, Back to the row", function(w)
+	scene(w)
+	local m = project(w, 11, KITE).mount
+	inspect(w, m, "n601")
+	local C = Q .. "/issue/criteria"
+	eq(textOf(m, C .. "/h"), "Criteria 1/3", "passed of the active criteria")
+	eq(m.node(C .. "/ac3/head/sym").icon, "clock", "a finding made against other text is stale")
+	eq(m.node(C .. "/ac2/head/sym").icon, "warn", "a failure in the warning tone")
+	eq(m.node(C .. "/ac2/head/sym").attrs["data-tone"], "warning", "and its tone")
+	eq(m.node(C .. "/ac2/head").attrs["aria-expanded"], "false", "folded")
+	-- the failed criterion: a native button (↵ and Space press it), focus kept on it through the redraw
+	m.focus(C .. "/ac2/head")
+	m.click(C .. "/ac2/head")
+	eq(m.node(C .. "/ac2/head").attrs["aria-expanded"], "true", "a press opens it")
+	eq(m.focused, C .. "/ac2/head", "focus stays on it")
+	local c2 = textOf(m, C .. "/ac2/body")
+	has(c2, "Round 1 · Failed", "its round and result")
+	has(c2, "Finding Two windows opened after a forced quit", "the evaluator's finding")
+	has(c2, "Commit 111111111111", "the reviewed commit")
+	has(c2, "Evaluator e1", "by which attempt")
+	has(c2, "Evidence bun test restore (exit 1)", "its evidence")
+	m.click(C .. "/ac3/head")
+	has(textOf(m, C .. "/ac3/body"), "Round 1 · Passed · stale", "the stale round, said so")
+	eq(m.node(Q .. "/issue/children"), nil, "no criterion listed again as a child")
+	-- a refresh keeps both open
+	w.say(w.children[1], FIXTURES["proj-rich-moved"])
+	w.flush()
+	eq(m.node(C .. "/ac2/head").attrs["aria-expanded"], "true", "the criterion open through a refresh")
+	yes(m.node(C .. "/ac3/body"), "the stale one too")
+	-- folded again, then Back to its row
+	m.click(C .. "/ac2/head")
+	eq(m.node(C .. "/ac2/body"), nil, "folded")
+	m.click(Q .. "/head/nav/back")
+	eq(m.node(SHEET), nil, "Back closes the inspector")
+	eq(m.focused, at(m, "n601"), "focus back on its row")
 end)
 
 case("the Board's card opens the same inspector, beside the lanes", function(w)

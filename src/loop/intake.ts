@@ -4,6 +4,8 @@
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
+import { activeCriteria, criteriaView } from "../issues/criteria.ts";
+import { classify } from "../issues/kind.ts";
 import { issueStatus, issuesOf, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { pruneBudgets } from "./budget.ts";
@@ -70,7 +72,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 	// per issue through the gateway; without it, only a priority for an issue that has none. A failed request leaves the
 	// issue for the next pass and skips this pass's other judged issues; it warns once per run of failures. An issue whose
 	// author isn't trusted (you, generator, evaluator, roundhouse or config.authors) is held (blocked, waiting on you), unjudged.
-	// Intake never edits a title or body, closes an issue or changes a priority it didn't set. One pass at a time: an
+	// Intake never edits a title, body, or closes an issue or changes a priority it didn't set. One pass at a time: an
 	// admission that finds one running admits without waiting for it. A write that fails for one issue is warned once per
 	// issue and leaves it for the next pass; the others still go through.
 	let intaking = false, intakeFailing = false;
@@ -118,7 +120,8 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 					}
 					if (o.related) await kataDo(["edit", id, "--related", o.related], "roundhouse");
 					// A loop that ended between the comment and intake.done (a kill) finds its comment here: never post it twice.
-					if (o.notes.length && !(await showIssue(id)).comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
+					const fresh = await showIssue(id);
+					if (o.notes.length && !fresh.comments.some((c) => c.author === "roundhouse" && String(c.body).startsWith("roundhouse intake:"))) await kataDo(["comment", id, "-m", `roundhouse intake: ${o.notes.join("\n\n")}`], "roundhouse");
 					// asked: held, waiting on you, and admitted (ready) once you reply
 					if (o.ask) await moveStatus(kataDo, id, i, undefined, "blocked", { as: "roundhouse", before: "ready", attention: "needs-human", reason: o.reason, cause: "question" });
 					else if (issueStatus(i) === "triage") await moveStatus(kataDo, id, i, "triage", "ready", { as: "roundhouse" });
@@ -144,7 +147,7 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 		const candidates = results.map((r) => (isObject(r) ? r.issue : undefined)).filter((c): c is IntakeCandidate => isObject(c) && typeof c.short_id === "string" && c.short_id !== "" && c.short_id !== i.short_id && c.short_id !== "none").slice(0, 5);
 		const state: IntakeState = {
 			title: i.title, body: String(shown.issue.body ?? "").slice(0, 8000),
-			acceptance: shown.children.filter((c) => (c.labels ?? []).includes("acceptance")).map((c) => ({ title: c.title, body: String(c.body ?? "").slice(0, 1000) })),
+			acceptance: activeCriteria(criteriaView(shown)).map((c) => ({ title: c.title, body: c.body.slice(0, 1000) })),
 		};
 		return judgeIntake(gateway, judge, state, intakeQuestions({ needsPriority: i.priority == null, candidates }));
 	}
@@ -153,8 +156,11 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 
 // Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
 // What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: source issues, acceptance
-// children, the main-check repair issue, and work already in flight), "wait" (blocked: until the hold comes off), or "check".
+// children, the main-check repair issue, and work already in flight), "wait" (blocked: until the hold comes off; a
+// malformed record, never: left unmarked, so one whose markers are repaired into an issue still meets intake), or "check".
 export function intakeKind(issue: KataIssue, repairId: string | undefined): "exempt" | "wait" | "check" {
+	const kind = classify(issue).kind;
+	if (kind === "malformed") return "wait";
 	const under = statusUnderHold(issue);
 	if (!under || issue.short_id === repairId || issue.owner || ["building", "reviewing", "review", "rejected", "approved"].includes(under)) return "exempt";
 	return issueStatus(issue) === "blocked" ? "wait" : "check";

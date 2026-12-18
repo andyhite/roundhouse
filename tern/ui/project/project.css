@@ -898,14 +898,6 @@
 .rhq-boost-lead {
 	font-weight: 600;
 }
-.rhq-crit {
-	display: flex;
-	align-items: flex-start;
-	gap: 10px;
-}
-.rhq-crit > .rhp-sym {
-	margin-top: 2px;
-}
 .rhp-sym[data-tone="success"] {
 	color: var(--ok, var(--sf-c-success, currentColor));
 }
@@ -1036,6 +1028,10 @@
 }
 .rhq-attempt-head > .rhp-chev {
 	margin-top: 3px;
+}
+.rhq-attempt-head > .rhp-sym {
+	flex: none;
+	margin-top: 2px;
 }
 .rhq-attempt-l,
 .rhq-attempt-r {

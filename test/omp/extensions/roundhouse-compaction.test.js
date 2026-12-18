@@ -34,6 +34,17 @@ describe("compactionContext", () => {
 		expect(text).not.toContain("the first");
 		expect(text).toContain("none recorded");
 	});
+	test("it keeps the same requirements every reader takes: active criteria only, the retired named apart", () => {
+		const children = [...show.children, { short_id: "r9", title: "Old rule", status: "closed", closed_reason: "superseded", labels: ["acceptance"] }];
+		const issue = { ...show.issue, body: "own text\n\n## Acceptance\n- [ ] sneaked in\n" };
+		const { context, ids } = compactionContext("x1", "generator", { issue, children });
+		const text = context.join("\n");
+		expect(ids).toEqual(["a1", "a2"]);
+		expect(text).not.toContain("r9: Old rule");
+		expect(text).toContain("Retired, no longer required: r9 (superseded).");
+		// every criterion retired: the issue's own text is the contract again
+		expect(compactionContext("x1", "generator", { issue: show.issue, children: [children.at(-1)] }).context.join("\n")).toContain("(no active acceptance criteria: the issue's own text)\nx1: Do it\nown text");
+	});
 });
 
 describe("the session.compacting handler", () => {
@@ -60,13 +71,15 @@ describe("the session.compacting handler", () => {
 		expect(r.context.join("\n")).toContain("evaluator for kata issue x1");
 	});
 	test("a kata failure or bad output still returns the ids, not an error", async () => {
-		for (const exec of [async () => { throw new Error("gone"); }, async () => ({ code: 1, stdout: "" }), async () => ({ code: 0, stdout: "not json" })]) {
+		for (const exec of [async () => { throw new Error("gone"); }, async () => ({ code: 1, stdout: "" }), async () => ({ code: 0, stdout: "not json" }),
+			// children kata failed to read: a failed read, never "no criteria, so the issue's text"
+			async () => ({ code: 0, stdout: JSON.stringify({ ...show, children: { error: "partial" } }) })]) {
 			const calls = [ok, exec];
 			const compact = handler(managed, () => calls.shift()());
 			await compact({ cwd: "/w" });
 			const text = (await compact({ cwd: "/w" })).context.join("\n");
 			expect(text).toContain("kata was unavailable");
-			expect(text).toContain("its acceptance children (a1, a2)");
+			expect(text).toContain("its active criteria (a1, a2)");
 		}
 	});
 	test("subagents, unmanaged sessions and sessions without an issue add nothing", async () => {

@@ -1,4 +1,8 @@
 // Handoffs: what a session leaves (snapshot, work.handoff), and what the handoff tool checks and writes.
+import { activeCriteria, criteriaView } from "./criteria.ts";
+import { buildManifest, manifestWrites, verificationRequired } from "./verification.ts";
+import type { Manifest } from "./verification.ts";
+import { isCriterion } from "./kind.ts";
 import { isQuestion, questionProblems, questionWrites } from "./questions.ts";
 import { CAUSES, issueStatus, statusWrites } from "./status.ts";
 import type { KataComment, KataIssue, KataLabel } from "./status.ts";
@@ -12,7 +16,7 @@ import { isObject } from "../config/load.ts";
 export const validBranch = (b: unknown): b is string => typeof b === "string" && /^[A-Za-z0-9][\w./-]*$/.test(b) && b.toLowerCase() !== "main"
 	&& !/\.\.|\/\/|[/.]$|\.lock(\/|$)|(^|\/)\./.test(b);
 
-// What "progress" compares: the branch HEAD, the acceptance entries' states, the issue's state and labels.
+// Only acceptance children count toward review progress; ordinary children are independent deliverables.
 export interface Snapshot {
 	head: string | null; status: string; labels: string[]; work: unknown; before: unknown; children: Record<string, string>; branch: unknown;
 	meta: { handoff: unknown; evidence: unknown; attention: unknown; message: unknown };
@@ -27,7 +31,7 @@ export function snapshot(shown: ShownIssue, head?: string | null): Snapshot {
 		status: issue.status ?? "?",
 		labels: (shown.labels ?? []).map((l) => l.label).sort(),
 		work: issue.metadata?.["work.status"] ?? null, before: issue.metadata?.["work.status_before"] ?? null,
-		children: Object.fromEntries((shown.children ?? []).map((c) => [String(c.short_id ?? c.title), c.status ?? "?"])),
+		children: Object.fromEntries((shown.children ?? []).filter(isCriterion).map((c) => [String(c.short_id ?? c.title), c.status ?? "?"])),
 		branch: issue.metadata?.["work.branch"] ?? "",
 		meta: { handoff: issue.metadata?.["work.handoff"] ?? null, evidence: issue.metadata?.["work.evidence"] ?? null, attention: issue.metadata?.["work.attention"] ?? null, message: issue.metadata?.["work.attention_msg"] ?? null },
 		comment: last ? { author: last.author, at: last.created_at, body: String(last.body ?? "").slice(0, 1000) } : null,
@@ -153,8 +157,17 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	if (!commit) bad.push(`commit ${input.commit} is not a commit in this repository`);
 	else if (!head) bad.push(`work.branch ${snap.branch ? `(${snap.branch}) names no branch` : "is not set"}`);
 	else if (commit !== head) bad.push(`commit ${commit} is not the head of work.branch ${snap.branch} (${head})`);
-	const bare = (s: string) => s.replace(/^.*#/, "");
-	for (const a of acceptance) if (!Object.keys(snap.children).some((c) => bare(c) === bare(a))) bad.push(`acceptance ${a} is not a child of ${id}`);
+	const full = { issue: shown.issue ?? {}, children: shown.children ?? [], links: [], comments: [], labels: [] };
+	const view = criteriaView(full), covered = new Set<string>();
+	for (const a of acceptance) {
+		const ref = a.replace(/^.*#/, "");
+		const c = view.criteria.find((entry) => (entry.id ?? entry.title) === ref);
+		if (project && a.includes("#") && a !== `${project}#${ref}`) bad.push(`acceptance ${a} is not in ${project}`);
+		else if (!c) bad.push(full.children.some((child) => child.short_id === ref) ? `acceptance ${a} is not an acceptance criterion of ${id}` : `acceptance ${a} is not a child of ${id}`);
+		else if (c.state !== "active") bad.push(`acceptance ${a} is ${c.state}: only an active criterion can pass`);
+		else if (covered.has(ref)) bad.push(`acceptance lists ${a} more than once`);
+		else covered.add(ref);
+	}
 	for (const e of evidence) if (/^\.evidence\/[^\n]+$/.test(e) && !exists(e)) bad.push(`evidence ${e} does not exist`);
 	if (!evidence.some((e) => e.trim()) && (acceptance.length || (role === "evaluator" && verdict === "pass"))) bad.push("evidence is empty: a handoff that claims acceptance ids or a pass needs at least one evidence entry (what ran, or a path under .evidence/)");
 	if (!message?.trim()) bad.push("message is empty: say the handoff in one line");
@@ -164,18 +177,26 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	if (proposal?.error) bad.push(`proposal ${input.proposal}: ${proposal.error}`);
 	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
+	let manifest: Manifest | null = null;
 	if (role === "evaluator" && verdict === "pass") {
-		// the acceptance children, from the raw show (snapshot keeps only their status); none: the issue's own text is the contract
-		const required = (shown.children ?? []).filter((c) => (c.labels ?? []).some((l) => (typeof l === "string" ? l : l.label) === "acceptance")).map((c) => String(c.short_id ?? c.title));
-		const missing = required.filter((c) => !acceptance.some((a) => bare(a) === bare(c)));
-		if (missing.length) bad.push(`a passing evaluator must list every acceptance child; missing: ${missing.join(", ")}`);
+		const missing = activeCriteria(view).map((c) => c.id ?? c.title).filter((ref) => !covered.has(ref));
+		if (missing.length) bad.push(`a passing evaluator must list every active acceptance criterion; missing: ${missing.join(", ")}`);
+		// an issue with verification records passes only on a complete, current manifest of them (src/issues/verification.ts)
+		if (verificationRequired(full)) {
+			const run = shown.issue?.metadata?.["work.run"];
+			const built = commit ? buildManifest(full, { candidate: commit, attempt: typeof run === "string" ? run : "" }) : null;
+			if (built && "problems" in built) bad.push(`a pass needs a current verification finding with evidence for every requirement (roundhouse issue ${id} finding):\n  ${built.problems.join("\n  ")}`);
+			else if (built) manifest = built.manifest;
+		}
 	}
 	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
-	const writes: string[][] = [
+	// the manifest before the verdict: a write that fails part way leaves no approval for merge to act on
+	const writes: string[][] = manifest ? manifestWrites(id, shown.issue?.metadata ?? {}, manifest) : [];
+	writes.push(
 		["meta", "set", id, "work.handoff", JSON.stringify({ commit, acceptance, evidence, blocker }), "--json-value"],
 		["meta", "set", id, "work.attention", attention],
 		["meta", "set", id, "work.attention_msg", "--", message ?? ""], // `--`: kata reads a message starting with "-" as flags
-	];
+	);
 	if (cur === null) return { writes };
 	if (isQuestion(question)) writes.push(...questionWrites(role, id, question, shown, now, { before: target, returned: cause }));
 	else writes.push(...(cur === "blocked" ? statusWrites(id, shown, undefined, "blocked", { before: target, returned: cause }) : statusWrites(id, shown, cur, target, { by: role, cause })));

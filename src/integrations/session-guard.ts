@@ -1,5 +1,5 @@
 // The session guard (omp/extensions/roundhouse.ts): a session's issue and run, and the bash commands it refuses.
-
+import { RESERVED_LABELS } from "../issues/kind.ts";
 
 // A managed session's ROUNDHOUSE_SESSION is <issue>-<run uuid>.
 export const sessionIssue = (session: string | null | undefined) => session?.replace(/-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "") || null;
@@ -63,6 +63,23 @@ export function shellCommands(line: string): string[][] {
 	return cmds.map((w) => { let k = 0; while (k < w.length && (/^[A-Za-z_]\w*=/.test(w[k]) || wrappers.includes(w[k]))) k++; return w.slice(k); }).filter((w) => w.length);
 }
 
+// kata's global flags that take a value, so the word after one is no subcommand.
+const KATA_VALUED = ["--as", "--daemon", "--format", "--project", "--teammate", "--workspace"];
+// Why a typed kata command (its words after `kata`) must not run in a managed session, or null: kata protects no kind
+// marker (src/issues/kind.ts), so a session may not attach or detach a reserved label. Creating an acceptance child
+// stays allowed: planning writes those.
+function markerRefusal(args: string[]): string | null {
+	let k = 0;
+	while (k < args.length && args[k].startsWith("-")) k += KATA_VALUED.includes(args[k]) ? 2 : 1;
+	const [sub, verb, ...rest] = args.slice(k), positional = rest.filter((w) => !w.startsWith("-"));
+	const why = "kata doesn't protect what kind a record is, so the loop relies on its markers as they were created. It did not run.";
+	if (sub === "label" && (verb === "add" || verb === "rm")) {
+		const hit = positional.slice(1).find((l) => RESERVED_LABELS.includes(l));
+		if (hit) return `roundhouse: a session never adds or removes the reserved label \`${hit}\`: ${why} If a record's kind is wrong, say so in your handoff for a human to repair.`;
+	}
+	return null;
+}
+
 // Why a managed session's bash command must not run, or null. role is KATA_AUTHOR, check (and precheck) the
 // .roundhouse/config.json commands: each is refused only as typed (its own simple commands, in order, word for word, wherever
 // they appear), so the same command with test files appended still runs. The precheck only for a generator: it runs
@@ -70,6 +87,7 @@ export function shellCommands(line: string): string[][] {
 export function bashRefusal(command: string, { role, check, precheck, id }: { role?: string | null; check?: unknown; precheck?: unknown; id?: string | null }): string | null {
 	const cmds = shellCommands(command);
 	for (const words of cmds) {
+		if (/(^|\/)kata$/.test(words[0])) { const why = markerRefusal(words.slice(1)); if (why) return why; continue; }
 		// `bun bin/roundhouse …` runs roundhouse too: the interpreter is a wrapper here.
 		const [bin, sub, ...rest] = /(^|\/)(bun|node)$/.test(words[0]) ? words.slice(1) : words;
 		if (!bin || (bin !== "roundhouse" && !bin.endsWith("/roundhouse"))) continue;

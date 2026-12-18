@@ -70,6 +70,6 @@ describe("kata show shape", () => {
 		expect(() => normalizeShow({})).toThrow("no issue");
 	});
 	test("children present are kept", () => {
-		expect(snapshot(normalizeShow({ ...leaf, children: [{ short_id: "c1", status: "closed" }] }), "h").children).toEqual({ c1: "closed" });
+		expect(snapshot(normalizeShow({ ...leaf, children: [{ short_id: "c1", status: "closed", labels: ["acceptance"] }, { short_id: "other", status: "open" }] }), "h").children).toEqual({ c1: "closed" });
 	});
 });

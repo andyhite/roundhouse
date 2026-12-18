@@ -19,12 +19,18 @@ import { main } from "../../../../src/issues/issue.ts";
 import { identify } from "../../../support/identity.js";
 import { issueTree } from "../../../../src/tower/issues.ts";
 import { towerView } from "../../../../src/tower/tower-view.ts";
+import { criterionDigest } from "../../../../src/issues/criteria.ts";
 import { kite2, NOW } from "./project.fixtures.js";
 
 const T0 = Date.parse("2026-12-10T09:00:00Z"), MIN = 60_000;
 const at = (m) => new Date(T0 + m * MIN).toISOString();
 const ref = (id, status = "open") => ({ short_id: id, status });
-const crit = (id, title, closed) => ({ short_id: id, title, status: closed ? "closed" : "open", closed_reason: closed ? "done" : null, created_at: at(-60), labels: ["acceptance"] });
+// a finding as an evaluator records it (src/issues/findings.ts); one made against other text is stale
+const finding = (id, title, round, result, extra = {}) => ({ op: `f-${id}-${round}`, round, attempt: "e1", commit: "1".repeat(40), result, reason: "Checked on a cold launch",
+	subject: { kind: "criterion", uid: `u-${id}`, id, digest: criterionDigest(title, ""), revision: null, contentRevision: null }, requirementsDigest: "x",
+	evidence: [{ kind: "command", command: "bun test restore", exit: result === "passed" ? 0 : 1 }], at: "2026-12-10T08:30:00Z", ...extra });
+const crit = (id, title, closed, findings) => ({ short_id: id, uid: `u-${id}`, title, status: closed ? "closed" : "open", closed_reason: closed ? "done" : null, created_at: at(-60), labels: ["acceptance"],
+	metadata: findings ? { "roundhouse.findings": JSON.stringify({ version: 1, rounds: findings }) } : {} });
 const c1 = { uid: "01C1", handle: "c:aaaa01", author: "evaluator", created_at: at(40), body: "The last active window appears twice on a cold launch. The restore path and the default window path both run." };
 const c2 = { uid: "01C2", handle: "c:aaaa02", author: "generator", created_at: at(70), body: "I can isolate the two launch paths with a regression test.",
 	reply_to_uid: "01C1", reply_kind: "reply", reply: { uid: "01C1", handle: "c:aaaa01", kind: "reply", author: "evaluator", body: c1.body } };
@@ -34,7 +40,9 @@ const n601 = (comments) => ({
 		metadata: { "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human", "work.attention_msg": "Which window wins?", "work.status_reason": "question", "work.branch": "n601" },
 		parent: ref("win") },
 	labels: [{ label: "enhancement" }],
-	children: [crit("ac1", "Restore all windows after a forced quit.", true), crit("ac2", "Open the last active window exactly once.", false), crit("ac3", "Preserve the selected document.", true)],
+	children: [crit("ac1", "Restore all windows after a forced quit.", true),
+		crit("ac2", "Open the last active window exactly once.", false, [finding("ac2", "Open the last active window exactly once.", 1, "failed", { reason: "Two windows opened after a forced quit" })]),
+		crit("ac3", "Preserve the selected document.", true, [finding("ac3", "Preserve the selected document, as it was.", 1, "passed")])],
 	links: [{ type: "blocks", from: ref("n601"), to: ref("long") }],
 	comments,
 });

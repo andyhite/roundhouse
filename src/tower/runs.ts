@@ -32,6 +32,8 @@ const waitOf = (m: MergeEntry): string => (String(m.state).startsWith("not follo
 	: m.kind === "pending" ? (m.checking ? "checks" : "merging") : "request");
 const MAX_MODELS = 12;
 const labelled = (i: IssueRow, l: string) => i.labels.includes(l);
+// A criterion (src/issues/kind.ts, as a row's labels show it) is never a Run's work, nor makes its issue a parent.
+const step = (i: IssueRow) => labelled(i, "acceptance");
 const waitsOnYou = (i: IssueRow) => ["needs-human", "stuck"].includes(i.attention?.state ?? "");
 const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 // A model selector as a person reads it: null is the project's own (its model or route).
@@ -86,7 +88,7 @@ export function runsOf(s: Status | null, list: IssueRow[], live: boolean): Runs 
 	const runs = Array.isArray(s.runs) ? s.runs.filter((r) => r && typeof r.id === "string" && typeof r.issue === "string") : [];
 	const active = s.active ?? [], merging = Array.isArray(s.merging) ? s.merging : [];
 	const held = new Set(runs.flatMap((r) => [r.issue, ...(Array.isArray(r.members) ? r.members : [])]));
-	const under = (id: string) => list.filter((i) => i.path?.includes(id) && !labelled(i, "acceptance"));
+	const under = (id: string) => list.filter((i) => i.path?.includes(id) && !step(i));
 	const owner = !s.running ? "none" : typeof s.run === "number" && Number.isSafeInteger(s.run) && s.run >= 0 ? String(s.run) : null;
 	const out: Runs = { owner, active: [], history: {}, offers: {}, models: modelsOf(s.config?.effective) };
 	const sessions = new Set([...active, ...(s.pending ?? [])].map((x) => x.id)); // what a session holds now: an owned issue without one is interrupted
@@ -120,7 +122,7 @@ export function runsOf(s: Status | null, list: IssueRow[], live: boolean): Runs 
 	}
 	if (!live) return out;
 	for (const i of list) {
-		if (i.state !== "open" || i.context || labelled(i, "acceptance") || labelled(i, "source") || i.owner || held.has(i.id)) continue;
+		if (i.state !== "open" || i.context || step(i) || labelled(i, "source") || i.owner || held.has(i.id)) continue;
 		if (i.path?.some((p) => held.has(p))) continue; // inside a Run already: that Run's
 		const work = under(i.id), openWork = work.filter((x) => x.state === "open");
 		if (openWork.length) {

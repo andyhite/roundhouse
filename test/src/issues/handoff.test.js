@@ -22,8 +22,8 @@ describe("handoff", () => {
 		expect(h.unverified.rawHandoff).toBe("all tests pass");
 	});
 	test("acceptance changes and blocker come from the issue", () => {
-		const before = snapshot({ ...show(), children: [{ short_id: "e1", status: "open" }] }, "old");
-		const after = snapshot({ ...show({ issue: { metadata: { "work.status": "blocked", "work.attention_msg": "need a login" } } }), children: [{ short_id: "e1", status: "closed" }] }, sha);
+		const before = snapshot({ ...show(), children: [{ short_id: "e1", labels: ["acceptance"], status: "open" }] }, "old");
+		const after = snapshot({ ...show({ issue: { metadata: { "work.status": "blocked", "work.attention_msg": "need a login" } } }), children: [{ short_id: "e1", labels: ["acceptance"], status: "closed" }] }, sha);
 		const h = buildHandoff(before, after);
 		expect(h.acceptance.changed).toEqual([{ id: "e1", from: "open", to: "closed" }]);
 		expect(h.blocker).toBe("need a login");
@@ -57,6 +57,14 @@ describe("handoffPlan refusals", () => {
 		accepted(plan("evaluator", { acceptance: ["a1", "b2"] }));
 		accepted(plan("evaluator", { acceptance: ["a1"], verdict: "fail" }));
 		accepted(plan("evaluator", { acceptance: [], evidence: ["read the issue"] }, { ...env, shown: { ...shown, children: [] } }));
+	});
+	test("only active acceptance children count as coverage, not deliverables or retired criteria", () => {
+		const retired = { short_id: "r9", status: "closed", closed_reason: "superseded", labels: ["acceptance"] };
+		const e = { ...env, shown: { ...shown, children: [...shown.children, retired] } };
+		accepted(plan("evaluator", {}, e));
+		expect(plan("generator", { acceptance: ["n3"] }, e).error).toContain("not an acceptance criterion");
+		expect(plan("generator", { acceptance: ["r9"] }, e).error).toContain("retired");
+		expect(plan("evaluator", { acceptance: ["other#a1", "b2"] }, { ...e, project: "ours" }).error).toContain("not in ours");
 	});
 	test("a missing .evidence path with spaces is refused", () => {
 		const r = plan("generator", { evidence: [".evidence/x1/screen shot.png"] }, { ...env, exists: () => false });

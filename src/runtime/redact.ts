@@ -24,3 +24,6 @@ export function redact(text: unknown) {
 	for (const re of SECRETS) s = s.replace(re, MARK);
 	return s.replace(NAMED, (_, name, sep) => `${name}${sep}${MARK}`);
 }
+
+// Whether text holds a credential's own shape (not a NAME=value pair: a log or source names "token" far too often).
+export const holdsCredential = (text: string) => SECRETS.some((re) => text.search(re) >= 0);
