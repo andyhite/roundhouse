@@ -34,7 +34,10 @@ const projectPane = () => ctl("tree", "[data-plugin='roundhouse'][data-ui='proje
 // No button outside the dashboard's box at its sides (a page scrolls, so its height is its own): a head row too wide for
 // its block once pushed Add project off its right edge, where no click reaches it. And no part of a project row or a
 // session's line outside its own box: a title, breadcrumb or latest action that overran it would cover its neighbours.
-const overflow = (name, seen) => {
+// It measures once the dashboard is drawn: under load Tern can pause the entry on its Reload card between a page's wait and
+// this look, and until presses Reload as for any wait; a dashboard that never draws again is still named.
+const overflow = async (name, seen) => {
+	try { await until(`the dashboard drawn for ${name}`, () => nodes(".rhd").length > 0, 10_000, { why }); } catch {}
 	const b = nodes(".rhd")[0]?.rect;
 	if (!b) return seen.push(`${name}: no dashboard drawn`);
 	for (const n of nodes("button")) if (n.rect[0] < b[0] - 0.5 || n.rect[0] + n.rect[2] > b[0] + b[2] + 0.5) seen.push(`${name}: ${n.text} at ${n.rect} outside the dashboard ${b}`);
@@ -150,7 +153,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		settle();
 		await until(`the table at the ${width} width`, () => where() === "Dashboard" && nodes(".rhb-project").length === 3, 20_000, { why });
 		settle();
-		overflow(at("table"), seen);
+		await overflow(at("table"), seen);
 		const side = nodes(".rhb-side")[0]?.rect, loops = nodes(".rhb-loops")[0]?.rect;
 		if (side && loops && (side[0] > loops[0] + loops[2] - 1) !== wide) seen.push(`${width}: the global lists ${wide ? "not beside" : "beside"} the table`);
 		if (!nodes(".rhb-inbox").some((n) => n.text.includes("Name the command"))) seen.push(`${width}: no question in Needs you`);
@@ -159,7 +162,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		await clickUntil(() => press(nodes(".rhb-task").find((n) => n.text.includes("Alpha at work")), "the session"), `a session's details at the ${width} width`, () => nodes(".rhb-dialog .rhb-well").length === 1, 10_000, { why });
 		settle();
 		if (nodes(".rhb-dialog button").some((b) => /Pause|Stop|Restart|Manage/.test(b.text))) seen.push(`${width}: a loop control in a session's details`);
-		overflow(at("session"), seen);
+		await overflow(at("session"), seen);
 		shot(`dashboard-${width}-session`);
 		await escape("Escape closed the details");
 		// alpha's Manage menu (Tern's own, anchored below it), then its Stop… (↓ ↓ ↵): Drain or Stop now
@@ -168,7 +171,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		shot(`dashboard-${width}-manage`);
 		await clickUntil(fromMenu(".rhb-manage", "alpha's Manage", "Stop…"), `Stop's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhb-choice").length === 2, 10_000, { why });
 		settle();
-		overflow(at("stop"), seen);
+		await overflow(at("stop"), seen);
 		shot(`dashboard-${width}-drain`);
 		await escape("Escape closed Stop");
 		// All loops' menu
@@ -181,7 +184,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		await clickUntil(() => press(nodes(".rhb-quick")[0], "alpha-2's Start"), `Start's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhd-stepper").length === 1, 10_000, { why });
 		await until("its preview", () => !text(".rhb-dialog").includes("Working out"), 30_000, { why });
 		settle();
-		overflow(at("start"), seen);
+		await overflow(at("start"), seen);
 		shot(`dashboard-${width}-start`);
 		await escape("Escape closed Start");
 		// alpha-2's Project settings (its menu's Project settings…): the dialog with its name, checkout and regular slots
@@ -189,20 +192,20 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 			() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
 		settle();
 		if (!nodes(".rhb-dialog [aria-label='Display name']").length || !nodes(".rhb-dialog button").some((b) => (b.text ?? "").startsWith("More settings"))) seen.push(`${width}: Project settings lacks its name field or More settings`);
-		overflow(at("project settings"), seen);
+		await overflow(at("project settings"), seen);
 		shot(`dashboard-${width}-project-settings`);
 		await escape("Escape closed Project settings");
 		// Add project and Settings: the head's buttons
 		await clickUntil("[data-ui='dashboard'] .rhb-head-actions .rhd-button[data-variant='primary']", `Add project at the ${width} width`, () => nodes("[aria-label='Add project']").length > 0 && where().includes("Add project"), 10_000, { why });
 		await until("its choices in", () => nodes(".sf-select-v").length === 1 && !nodes(".sf-select-v")[0].text.startsWith("Looking"), 30_000, { why });
 		settle();
-		overflow(at("add project"), seen);
+		await overflow(at("add project"), seen);
 		shot(`dashboard-${width}-add`);
 		await clickUntil("[data-ui='dashboard'] .rhb-icon-button", `Settings at the ${width} width`, () => nodes(".rhf-row").length > 3 && nodes(".rhf-section").length > 0, 30_000, { why });
 		settle();
 		// Roundhouse settings: the user config's keys only, no project page and no project-only key
 		if (nodes("[aria-label='Settings for']").length || nodes(".rhf-row[aria-label='Check command']").length || nodes(".rhf-row[aria-label='Allowed servers']").length) seen.push(`${width}: Roundhouse settings shows a project's page or key`);
-		overflow(at("settings"), seen);
+		await overflow(at("settings"), seen);
 		shot(`dashboard-${width}-settings`);
 		await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
 	}
@@ -212,17 +215,17 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		for (const [width, size] of Object.entries(DASH_MID)) {
 			ctl("resize", ...size);
 			ctl("wait", "400");
-			overflow(`${width} dark table`, seen);
+			await overflow(`${width} dark table`, seen);
 			shot(`dashboard-${width}-dark`);
 			await clickUntil(fromMenu(".rhb-more", "alpha-2's menu", "Project settings…"), `Project settings dark at the ${width} width`,
 				() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
 			settle();
-			overflow(`${width} dark project settings`, seen);
+			await overflow(`${width} dark project settings`, seen);
 			shot(`dashboard-${width}-dark-project-settings`);
 			await escape("Escape closed Project settings");
 			await clickUntil("[data-ui='dashboard'] .rhb-icon-button", `Settings dark at the ${width} width`, () => nodes(".rhf-row").length > 3 && nodes(".rhf-section").length > 0, 30_000, { why });
 			settle();
-			overflow(`${width} dark settings`, seen);
+			await overflow(`${width} dark settings`, seen);
 			shot(`dashboard-${width}-dark-settings`);
 			await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
 		}
@@ -240,7 +243,7 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 	setProjects();
 	await until("no projects yet", () => text(".rhb-empty").includes("No projects yet"), 30_000, { why });
 	settle();
-	overflow("empty", seen);
+	await overflow("empty", seen);
 	shot("dashboard-empty");
 	await clickUntil("[data-ui='dashboard'] .rhb-empty .rhd-button", "Add project from the empty state", () => nodes("[aria-label='Add project']").length > 0, 10_000, { why });
 	settle();
@@ -381,20 +384,20 @@ test("the dashboard draws seven projects at the study's density, a failed start 
 	const latest = (name) => {
 		for (const n of nodes(".rhb-latest")) if (n.rect[2] < Math.min(n.text.length, 10) * 5.5) seen.push(`${name}: the latest action "${n.text}" squeezed to ${n.rect[2]} px`);
 	};
-	const each = (theme) => {
+	const each = async (theme) => {
 		for (const [width, size] of Object.entries(DASH_MID)) {
 			ctl("resize", ...size);
 			ctl("wait", "400");
 			const name = `${width}${theme}`;
 			if (nodes(".rhb-project").length !== 7) seen.push(`${name}: ${nodes(".rhb-project").length} projects`);
-			overflow(name, seen);
+			await overflow(name, seen);
 			latest(name);
 			shot(`desk-${name}`);
 		}
 	};
-	each("");
+	await each("");
 	look("dark");
-	each("-dark");
+	await each("-dark");
 	// the watcher down: tower fails (the outage it asks for too), so the kept answer is drawn stale
 	const towerJs = join(plugin, "src/tower/tower.ts"), original = readFileSync(towerJs, "utf8");
 	onEnd(() => writeFileSync(towerJs, original));
@@ -407,7 +410,7 @@ test("the dashboard draws seven projects at the study's density, a failed start 
 		for (const [width, size] of Object.entries(DASH)) {
 			ctl("resize", ...size);
 			ctl("wait", "400");
-			overflow(`offline ${width} ${theme}`, seen);
+			await overflow(`offline ${width} ${theme}`, seen);
 			shot(`desk-offline-${width}-${theme}`);
 		}
 	}
@@ -1612,7 +1615,7 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 	ctl("plugins", "run", "plugin.roundhouse.loops");
 	const marks = () => ["", "[data-busy]", "[data-extra]"].map((a) => nodes(`.rhb-marks > i${a}`).length).join("/"); // all/busy/blue
 	await until("3/3 and two blue", () => marks() === "5/3/2" && nodes(".rhb-task[data-origin='extra']").length === 2, 30_000, { why });
-	overflow("run-dashboard-mixed", seen);
+	await overflow("run-dashboard-mixed", seen);
 	shot("run-dashboard-mixed");
 	// a regular row keeps the theme's accent where it differs from the extras' blue (light-github), and takes its busy
 	// marks' green where the accent is near that blue (Tern's default light and dark themes): it never reads as an extra
@@ -1922,7 +1925,7 @@ test("the capacity boost draws the Queue's offer and its sheet, a batch's note, 
 			ctl("resize", ...size);
 			settle();
 			await until("the chip", () => nodes(".rhb-boost").length === 1, 30_000, { why });
-			overflow(name("chip"), seen);
+			await overflow(name("chip"), seen);
 			shot(name("chip"));
 			await clickUntil(() => press(nodes(".rhb-boost")[0], "+2 more?"), "the sheet", () => nodes(".rhx-sheet[aria-label='Add 2 slots to ballast?']").length === 1, 10_000, { why });
 			settle();
