@@ -13,7 +13,7 @@ These prerequisites are on `main`. Build on their interfaces:
 - **roundhouse#d549:** use its platform resolver, committed `.roundhouse/config.json`, ignored main-checkout identity and private state under `$XDG_STATE_HOME/roundhouse/projects/<uuid>/` or the platform equivalent. Preserve its checkout validation, migration, locks and recovery. No second identity scheme or state migration.
 - **OMP restructuring:** consume the unified `roundhouse.ts` entry, native tool wrappers and shared `roundhouse handoff` and verification logic. Do not repeat the extraction. The independent, optional global Kata extension ignores non-Kata and managed sessions. Roundhouse neither installs nor updates it, and never restores per-worktree links.
 
-The separate [agent-managed plans initiative](#agent-managed-implementation-plans) consumes these boundaries. Its features are not standalone release requirements.
+The separate [agent-managed plans initiative](#agent-managed-implementation-plans) lands before standalone work begins. Preserve its operations and CLI and native Tern behavior during the move; reuse its projections and fixtures for OpenTUI.
 
 ## Cutover baseline
 
@@ -123,7 +123,7 @@ One authoritative interaction channel per request. An answer targets a live ques
 
 ### Agent-managed implementation plans
 
-**Design dependency only.** Humans define what to deliver and how to verify it. Agents plan how to do the work. Roundhouse owns plan persistence, reconciliation, attribution, evidence and recovery through its existing workflow operations. Kata preserves the history. The plans initiative owns the implementation; it adds no execution host, harness framework, protocol, daemon or supervisor.
+**Prior work to preserve.** Humans define what to deliver and how to verify it. Agents plan how to do the work. Roundhouse owns plan persistence, reconciliation, attribution, evidence and recovery through its existing workflow operations. Kata preserves the history. The plans initiative owns the implementation; it adds no execution host, harness framework, protocol, daemon or supervisor.
 
 | Domain term | Meaning in shared views | Scheduling and completion |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ Use explicit domain kinds in shared reads, not raw child counts or the presence 
 
 On interruption or replacement, reconcile the last durable revision and outstanding assignments before exposing the plan or accepting a native todo update. Distinguish no plan from a failed read or an empty newly attached client. Never clear durable work on reconnect. On rejection, retain prior findings and verification history, resume or revise the generator plan, and start the next verification round against the new candidate. Do not carry a passing result across changed requirements or commits. Preserve completed, superseded and unfinished work with reasons; losing an agent is not a completion event.
 
-**Criteria migration is undecided.** If structured Markdown is adopted, parse only a defined Criteria section, not arbitrary checklists. Normalize legacy `acceptance` children and Markdown into one Issue-scoped view. Preserve stable identity across reorder and checkbox toggles; version substantive edits. Resolve duplicates and mixed representations explicitly rather than matching by list position or silently counting both. Keep historical handoff references resolvable. A generator's coverage claim, an evaluator's result on a specific revision and commit, and the checkbox state are separate facts. A Task may supply evidence for several Criteria without proving any of them.
+**Criteria remain Kata children.** The [agent-managed plans proposal](../agent-plans.md#criteria-author-once-read-from-kata) uses a Markdown `## Acceptance` checklist only at intake. Confirm the `acceptance` children before removing the imported section. Authors can also create detailed Criteria directly. Subsequent edits target the records, not a synchronized copy. Preserve historical handoff references. A generator's coverage claim, an evaluator's result on a specific revision and commit, and an author checkmark are separate facts. A Task may supply evidence for several Criteria without proving any of them.
 
 **Optional harness capabilities.** Advertise native todo integration, native plan restoration and delegation attribution independently for each session and mode. OMP's proposed `registerTodoBackend` binding belongs in the consolidated managed extension; subagent hooks report observations. Use `Dangerboi/kata-plugin` as a reference only, not a dependency or second writer. Check for competing registrations before enabling a backend. A harness without those hooks can still read the saved plan through Roundhouse. Restoring a plan does not require conversation resume. Missing attribution stays unknown; never infer an assignment from concurrent activity.
 
