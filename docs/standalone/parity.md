@@ -35,7 +35,8 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Issue browser: Tree, List, Board, Graph; search; View options | `roundhouse issue <id> --json`; `next --queue`; kata for lists | `roundhouse issues --json` (the Project pane's list model) | Four layouts; View options kept in client state |
 | Queue: Up next, In flight, Held back | `roundhouse next --queue`; `status --json` | None | Queue destination |
 | Capacity boost | `roundhouse --boost --batch\|--keep --expect … --plan …`; offer in `status --json` `boost` | None | Offer above the queue; confirm the exact plan |
-| Inspector: Issue, Comments, History | `issue <id> --json`; `history --json`; `status --json` | None | Inspector with three tabs |
+| Inspector: Issue, Comments, History | `issue <id> --json`; `history --json`; `status --json` | None | Preserve Markdown descriptions, long content and keyboard navigation |
+| Criteria and evidence | `issue <id> criteria --json`; `issue <id> findings --json`; evaluator-only `issue <id> finding` | Preserve existing commands, attempt checks, retry IDs and manifest validation | Show counts and expandable findings by round, commit, evaluator attempt and evidence, distinguishing stale results and earlier review history. No evaluator impersonation. |
 | Comment / reply | `issue <id> comment -m <text> [--reply c:<handle>]` | None | Comment field; drafts per issue |
 | Labels | `issue <id> label add\|rm`, `issue --labels` | None | Label chips |
 | Dependencies (Graph Link) | `issue <id> blocked-by add\|rm` | None | Link flow on the Graph |
@@ -98,13 +99,12 @@ The standalone client doesn't replicate these (Tern UI affordances):
 
 ## Implementation plan visibility
 
-Separate initiative, not a standalone acceptance requirement. These are candidate **read** operations, not shipped commands. Preserve `roundhouse plan <id>` for tracker planning and `roundhouse task run` for configured automation. Never route a Task to a command that starts work.
+The proposed plan and Task reads below are deferred, not standalone acceptance requirements. Criteria and findings **are** shipped (section 2). Preserve `roundhouse plan <id>` for tracker planning and `roundhouse task run` for configured automation. Never route a Task to a command that starts work.
 
 | Proposed CLI (prefix `roundhouse`) | Shared projection and Project interaction |
 | --- | --- |
 | `issue <id> plans --json` | Issue inspector: implementation and verification plans separately, with role, revision, current round, progress and outstanding work. Prior rounds remain inspectable. |
 | `issue <id> tasks --role generator --json` | List stable Task IDs, status, owner, active delegates, progress, findings, evidence and unfinished work. Support evaluator filtering too. Distinguish last known owner from live presence. |
-| `issue <id> criteria --json` | Show each requirement's source, revision, claimed coverage, verification results, evaluated commits and evidence history. Show unchecked, unverified and failed as different facts. |
 
 Serve persisted detail even without a connected harness or native todo support. Explicitly distinguish unavailable, stale, empty and unsupported live detail. The CLI, Tern and OpenTUI read the same projection. Keep edits agent-managed; any future operational UI action needs an equivalent authorized CLI path.
 

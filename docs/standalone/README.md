@@ -17,7 +17,11 @@ The separate [agent-managed plans initiative](#agent-managed-implementation-plan
 
 ## Cutover baseline
 
-S01 (`roundhouse#g665`) records `main` at `66541b04`. XDG landed in `80f5e498` through `a4d0d52d` (`roundhouse#d549`); the checkout config moved in `66541b04`. The OMP change on main is `1f8f7f22`, not the branch SHA. The Dashboard accent fixes are `9dda2865` and `3af9d523`. Before releasing S02–S06, reconcile any subsequent changes from `roundhouse#33ns` and final acceptance `roundhouse#k7jz` against this snapshot. Do not start a second supervisor.
+S01 (`roundhouse#g665`) reconciled `main` through `13aaae56`. XDG landed in `80f5e498` through `a4d0d52d` (`roundhouse#d549`); the checkout config moved in `66541b04`. The OMP change on main is `1f8f7f22`. The Dashboard accent fixes (`9dda2865`, `3af9d523`), installed redesign verification (`roundhouse#33ns`) and final acceptance (`roundhouse#k7jz`) are complete. Retain the isolated reload, timed-out decision and combined smoke coverage. Do not start a second supervisor.
+
+**Shipped since the design:** preserve [Criterion verification](../loop.md#acceptance-and-verification) (`3aca53c5`) and the Markdown inspector (`59148e17` through `13aaae56`). Criteria are still `acceptance` children; with none active the Issue body is the contract. Markdown checkboxes are not individual verification records. Preserve evaluator-only findings, evidence receipts, stale results and `work.verification` revalidation at publication. Existing handoff rules still apply without verification records.
+
+**Not part of this baseline:** the native todo backend (`roundhouse#et2c`), persistent Task workflows and delegate attribution. Do not depend on unpublished branches, create Tasks or enable a todo writer. S02–S05 recommend approaches; [human review](backlog.md#activation) precedes implementation beyond S06.
 
 ### Current commands and consumers
 
@@ -123,7 +127,7 @@ One authoritative interaction channel per request. An answer targets a live ques
 
 ### Agent-managed implementation plans
 
-**Design dependency only.** Humans define what to deliver and how to verify it. Agents plan how to do the work. Roundhouse owns plan persistence, reconciliation, attribution, evidence and recovery through its existing workflow operations. Kata preserves the history. The plans initiative owns the implementation; it adds no execution host, harness framework, protocol, daemon or supervisor.
+**Future plan features only.** Preserve the shipped Criteria and evidence behavior above. Humans define what to deliver and how to verify it. Agents plan how to do the work. Roundhouse owns plan persistence, reconciliation, attribution, evidence and recovery through its existing workflow operations. Kata preserves the history. The plans initiative owns the implementation; it adds no execution host, harness framework, protocol, daemon or supervisor.
 
 | Domain term | Meaning in shared views | Scheduling and completion |
 | --- | --- | --- |
