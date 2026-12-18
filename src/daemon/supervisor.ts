@@ -26,16 +26,15 @@ import { fileLock } from "../runtime/file-lock.ts";
 import { lockOwner, ownerAlive, type LockOwner } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { stateDir } from "../runtime/platform.ts";
-import { isUuid, projectsDir, recordAt, type Flock } from "../runtime/project-state.ts";
+import { isUuid, launchCheckout, projectsDir, type Flock } from "../runtime/project-state.ts";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { TOOL } from "../runtime/tool-root.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
 import { bookkeeping, supervision, type PluginProject } from "../projects/supervise.ts";
-import { readRegistry, unresolvedWork, validHost, type Host } from "../projects/registry.ts";
+import { LOOPS_FILE, readRegistry, unresolvedWork, validHost, type Host } from "../projects/registry.ts";
 import { MethodError, rpcError, type Hello, type RpcError } from "./protocol.ts";
 import type { Method } from "./server.ts";
 
-export const LOOPS_FILE = "loops.json";
 export const LOOPS_LOCK = "loops.lock";
 export const LAUNCH_GRACE = 30_000; // a loop takes its lock in its first seconds; one launched longer ago without a pid is gone
 const BACKSTOP = 10_000; // a round for every wanted loop, as the Tern plugin's: catches a loop this daemon didn't start ending
@@ -220,18 +219,27 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (a.launch) await start(id, saved);
 	}
 
+	// Every launch, the first and each retry, checks again that id is still a registered project and that its checkout
+	// still holds id's identity (not moved away, replaced by another project or retargeted through a link): else run
+	// stops, failed with why and the next step, and nothing is spawned. The loop is spawned in the path checked, with
+	// --checkout id, so a checkout replaced between this check and the loop's start is refused by the loop itself.
+	// A registry that can't be read throws: the intent stays and the backstop round tries again.
 	async function start(id: string, d: Desired): Promise<void> {
-		const o = obs(id), st = stateOf(id), rec = recordAt(st, id), at = now();
-		if (rec === null || "bad" in rec) {
-			await save(id, { run: false, stop: "failed", error: rec === null ? `no state for ${id}` : rec.bad }, true);
-			o.act = "failed";
+		const o = obs(id), st = stateOf(id), at = now();
+		const member = readRegistry(env, platform).projects.some((m) => m.id === id);
+		const where = member ? launchCheckout(id, env, platform) : { why: `${id} isn't a registered project any more`, next: "Add it again (projects.add) and start its loop, or leave it removed." };
+		if ("why" in where) {
+			const error = `${where.why}: nothing was launched. ${where.next}`;
+			await save(id, { run: false, stop: "failed", error }, true);
+			Object.assign(o, { act: "failed", error });
+			log(`${id}: ${error}`);
 			return;
 		}
 		await save(id, { launch: { at, pid: null }, since: at }); // intent first: a crash from here on is reconciled, not repeated
-		const argv = [...roundhouse, "run", "--session", d.session, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
+		const argv = [...roundhouse, "run", "--session", d.session, "--checkout", id, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
 		const stderrFile = join(st, "loop.stderr");
 		let child: Launched;
-		try { child = spawn(argv, { cwd: rec.checkout, env, stderr: stderrFile }); } catch (e) {
+		try { child = spawn(argv, { cwd: where.path, env, stderr: stderrFile }); } catch (e) {
 			o.exit = { status: 127, ms: 0, stderr: message(e), timedOut: false };
 			await save(id, { launch: null });
 			wake(id, 0);
@@ -279,10 +287,10 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			if (owner && !was?.run && was?.stop === "drain") throw refused(`loop ${pid} of ${id} is draining`, "Start it again once it has exited.");
 			if (was?.run) did = "already";
 			else {
-				const rec = recordAt(stateOf(id), id);
-				if (rec === null || "bad" in rec) throw refused(`${id} has no usable state: ${rec === null ? "no state dir" : rec.bad}`, "Run roundhouse doctor in its checkout.");
+				const where = launchCheckout(id, env, platform);
+				if ("why" in where) throw refused(`${id} can't be started: ${where.why}`, where.next);
 				did = owner ? "adopted" : "started";
-				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(rec.checkout), since: null, launch: was?.launch ?? null, restart: null, pending: null, stop: null, error: null, op: null, at: 0 };
+				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), since: null, launch: was?.launch ?? null, restart: null, pending: null, stop: null, error: null, op: null, at: 0 };
 				o.exit = null;
 				o.keep = {};
 			}

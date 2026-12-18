@@ -26,6 +26,7 @@ describe("args", () => {
 			refused([[[flag], `${flag} takes a model selector.\n`], [[flag, ""], `${flag} takes a model selector, not "".`], [[flag, " "], `${flag} takes a model selector, not " ".`], [[flag, "--slots"], `${flag} takes a model selector, not "--slots".`], [[flag, "-x"], `${flag} takes a model selector, not "-x".`]]);
 		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2, paused: false });
 		expect(parseArgs(["run", "--session", "T", "--pause"])).toMatchObject({ session: "T", paused: true, pause: false }); // starts paused: not the control
+		expect(parseArgs(["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"]).checkout).toBe("0b1c2d3e-4f50-4617-8899-aabbccddeeff");
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
 			[["run"], "run needs --session <name>."],
@@ -37,6 +38,8 @@ describe("args", () => {
 			[["run", "--session", "T", "--runs", "--pause"], "run --pause starts the loop's own scheduling paused"],
 			[["run", "--session", "T", "--issue", "a1", "--pause"], "run --pause starts the loop's own scheduling paused"],
 			[["--slots", "1", "run", "--session", "T"], "run comes first"],
+			[["run", "--session", "T", "--checkout", "nope"], '--checkout takes the checkout\'s uuid, not "nope".'],
+			[["--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with run"],
 		]);
 		// every refusal still ends with the usage
 		expect(parseArgs(["--nope"]).error).toEndWith(usage);

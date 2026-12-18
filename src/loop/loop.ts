@@ -272,7 +272,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const round = (name: string) => { if (env.ROUNDHOUSE_ROUNDS && !gone()) try { appendFileSync(env.ROUNDHOUSE_ROUNDS, `${name}\n`); } catch {} };
 	const startHash = toolHash(tool); // before anything awaits: the code this loop runs, for the tower's update notice
 	// requireState: no state dir means no feed, lock or start-error.json to write, so the refusal goes to stderr with the exit code.
-	const st = await requireState(exec, cwd, { env }).catch((e: unknown) => { stderr(messageOf(e)); return quit(1); });
+	// --checkout: the daemon's launch of one project; a checkout holding another identity is refused before anything is written.
+	const st = await requireState(exec, cwd, { env, expect: args.checkout ?? undefined }).catch((e: unknown) => { stderr(messageOf(e)); return quit(1); });
 	const { common, root } = st; // root: the main checkout, wherever in the repo this was started: every command runs there
 	const statusDir = st.dir;
 	const name = basename(root);

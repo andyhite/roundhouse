@@ -1,6 +1,6 @@
 // The command line's help text and the loop's arguments (roundhouse [run] [options]). Core, not the CLI workspace: the loop
 // and the dry run parse their arguments here too, and the dispatch (apps/cli/main.ts) imports it.
-
+import { isUuid } from "../runtime/project-state.ts";
 
 // The text of --help, in three groups. An entry is "  roundhouse <form>" and its description, both wrapped at HELP_WIDTH; wrapped
 // lines are indented one level deeper than the entry, so entries stay easy to find (test/src/cli/args.test.js reads them back that way).
@@ -59,7 +59,7 @@ const LESS_OFTEN = helpGroup("Less often:", [
 ]);
 
 const INTERNAL = helpGroup("Used by the plugin and sessions:", [
-	["run --session <name> [--slots N] [--pause] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to feed.jsonl in the project's state dir; --pause starts it paused (as --pause pauses a running loop, until --resume); --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
+	["run --session <name> [--slots N] [--pause] [--checkout <uuid>] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to feed.jsonl in the project's state dir; --pause starts it paused (as --pause pauses a running loop, until --resume); --checkout exits 1 before anything is written unless the checkout holds that identity (the daemon passes it, so a moved or replaced checkout never runs as another project); --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
 	["run --session <name> --issue <id> [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run one issue through generator, evaluator and publication, outside the loop's own scheduling and in none of its slots: handed to the running loop, or with none running, a loop that starts with its scheduling off and exits once the issue is closed; the model flags are this Run's alone (default: the project's)"],
 	["run --session <name> --epic <id> [--workers N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run the issues under parent <id> as --issue runs one, up to N sessions at once (default 1): the issues under it are read live each round (one added joins, one moved away is skipped), each is taken once it is ready (one blocked by an issue outside it waits; the outside issue is never taken), and an epic integration publishes the parent's branch once, after all of them; refused as a whole when any of them is in another Run"],
 	["run --session <name> --runs", "start the loop with its scheduling off for the saved Runs alone (after a stop, a detach or a crash left them without a loop); refused when no Run is saved or a loop runs"],
@@ -85,7 +85,7 @@ export const paneless = `Loops are started from the Roundhouse block in Tern (Ro
 // What the loop's flags parse to; a refusal is { error } alone, so every other field reads undefined there.
 export interface LoopArgs {
 	slots: number; slotsGiven: boolean; stop: boolean; now: boolean; pause: boolean; paused: boolean; resume: boolean; help: boolean; dryRun: boolean; json: boolean;
-	session: string | null; issue: string | null; epic: boolean; workers: number | null; runs: boolean; runId: string | null; confirm: boolean;
+	session: string | null; checkout: string | null; issue: string | null; epic: boolean; workers: number | null; runs: boolean; runId: string | null; confirm: boolean;
 	revision: number | null; owner: string | null; boost: "batch" | "keep" | null; expect: string[] | null; plan: string | null;
 	model?: string; generatorModel?: string; evaluatorModel?: string; judgeModel?: string;
 	error?: undefined;
@@ -95,7 +95,7 @@ const TOGGLES = { "--stop": "stop", "--now": "now", "--pause": "pause", "--resum
 const MODEL_FLAGS = { "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" } as const;
 
 export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
-	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, paused: false, resume: false, help: false, dryRun: false, json: false, session: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null, plan: null };
+	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, paused: false, resume: false, help: false, dryRun: false, json: false, session: null, checkout: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null, plan: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why: string): ArgsRefusal => ({ error: `${why}\n${usage}` });
 	const got = (v: string | undefined) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -110,6 +110,11 @@ export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
 			const v = argv[++i];
 			if (!v?.trim() || v.startsWith("-")) return refuse(`--session takes a session name${got(v)}.`);
 			out.session = v;
+		} else if (arg === "--checkout") {
+			if (!headless) return refuse("--checkout goes with run: roundhouse run --session <name> --checkout <uuid>.");
+			const v = argv[++i];
+			if (!isUuid(v)) return refuse(`--checkout takes the checkout's uuid${got(v)}.`);
+			out.checkout = v;
 		} else if (arg === "--dry-run") out.dryRun = true;
 		else if (arg === "--boost") boosted = true;
 		else if (arg === "--batch" || arg === "--keep") {

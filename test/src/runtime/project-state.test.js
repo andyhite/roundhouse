@@ -104,6 +104,21 @@ test("a moved checkout keeps its state; a copy is refused until it takes a fresh
 	await expect(w.init(moved, { fresh: true })).rejects.toThrow(/already has identity/);
 });
 
+test("requireState with an expected id refuses another project at the path before writing; the moved checkout itself is adopted", async () => {
+	const w = world(), a = w.repo("a");
+	const { state } = await w.init(a);
+	const moved = join(w.base, "moved");
+	renameSync(a, moved);
+	const b = w.repo("a"); // another project at the old path
+	const other = (await w.init(b, { fresh: true })).state; // its record names this path: a new clone takes --new
+	const records = () => [state.dir, other.dir].map((d) => readFileSync(join(d, "project.json"), "utf8"));
+	const before = records();
+	await expect(requireState(w.run, b, { env: w.env, expect: state.id })).rejects.toThrow(`${b} is project ${other.id}, not ${state.id}`);
+	expect(records()).toEqual(before);
+	expect((await requireState(w.run, moved, { env: w.env, expect: state.id })).dir).toBe(state.dir);
+	expect(JSON.parse(readFileSync(join(state.dir, "project.json"), "utf8")).checkout).toBe(moved);
+});
+
 test("a lost identity is reconnected only on request; missing, malformed, unsafe, tracked and unregistered are told apart", async () => {
 	const w = world(), a = w.repo("a");
 	const { state } = await w.init(a);

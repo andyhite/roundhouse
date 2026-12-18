@@ -124,10 +124,11 @@ test.skipIf(!posix)("two clients racing to start over the socket produce one loo
 test.skipIf(!posix)("a checkout that can't launch fails alone: the other starts and holds its lock", async () => {
 	const w = world(), a = w.project("alpha"), b = w.project("beta"), s = w.sup();
 	rmSync(a.dir, { recursive: true, force: true }); // its record names a checkout that's gone
-	await Promise.all([s.act("start", { id: a.id, client: "tern" }), s.act("start", { id: b.id, client: "tern" })]);
+	const [x, y] = await Promise.allSettled([s.act("start", { id: a.id, client: "tern" }), s.act("start", { id: b.id, client: "tern" })]);
+	expect(x.status === "rejected" && x.reason.error.data.kind).toBe("refused");
+	expect(y.status === "fulfilled" && y.value.did).toBe("started");
 	await Promise.all([s.reconcile(a.id), s.reconcile(b.id)]);
 	await until("beta's lock", () => holder(b) !== null);
-	await until("alpha failed", async () => { await s.reconcile(a.id); return (await s.list()).loops.find((l) => l.id === a.id).desired.stop === "failed"; });
 	expect(pidsOf(a)).toHaveLength(0);
 	expect(pidsOf(b)).toHaveLength(1);
 }, 20_000);

@@ -5,12 +5,13 @@
 // writes as a loop would; nothing starts a process. The same cases with real loops and locks are in
 // test/integration/supervisor.test.js.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { LAUNCH_GRACE, makeSupervisor } from "../../../src/daemon/supervisor.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { connect } from "../../../src/daemon/client.ts";
 import { identify } from "../../support/identity.js";
+import { removeProject } from "../../../src/projects/registry.ts";
 
 let cleanup = [];
 afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = []; });
@@ -82,7 +83,7 @@ describe("starting and adopting", () => {
 		const r = await s.act("start", { id: a.id, ...w.client() });
 		expect(r).toMatchObject({ id: a.id, did: "started", revision: 1, desired: { run: true, mode: "continuous", host: "tern", slots: 3, session: "alpha", paused: false } });
 		await s.reconcile(a.id);
-		expect(w.launches.map((l) => [argsOf(l), l.cwd])).toEqual([[["run", "--session", "alpha", "--slots", "3"], a.dir]]);
+		expect(w.launches.map((l) => [argsOf(l), l.cwd])).toEqual([[["run", "--session", "alpha", "--checkout", a.id, "--slots", "3"], a.dir]]);
 		// published before the spawn, the pid after
 		expect(w.loops()[a.id].launch).toEqual({ at: w.now(), pid: w.launches[0].pid });
 		expect((await s.list()).loops[0].observed).toMatchObject({ act: "starting", stale: false });
@@ -170,7 +171,7 @@ describe("pause and resume", () => {
 		w.exitLoop(a, first, 0, { stopped: true });
 		await s.reconcile(a.id);
 		await s.reconcile(a.id);
-		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--slots", "2", "--pause"]);
+		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--slots", "2", "--pause"]);
 		w.takeLock(a, w.launches[1].pid);
 		await s.reconcile(a.id);
 		expect((await s.act("resume", { id: a.id, ...w.client() })).did).toBe("resumed");
@@ -191,7 +192,7 @@ describe("pause and resume", () => {
 		expect(await kind(s.act("start", { id: a.id, mode: "runs", paused: true, ...w.client() }))).toBe("refused");
 		await s.act("start", { id: a.id, mode: "runs", ...w.client() });
 		await s.reconcile(a.id);
-		expect(argsOf(w.launches[0])).toEqual(["run", "--session", "alpha", "--runs"]);
+		expect(argsOf(w.launches[0])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--runs"]);
 		expect(await kind(s.act("pause", { id: a.id, ...w.client() }))).toBe("refused");
 		expect(await kind(s.act("start", { id: a.id, ...w.client() }))).toBe("refused"); // a continuous start of a Runs-only loop
 		w.takeLock(a, w.launches[0].pid);
@@ -314,6 +315,104 @@ describe("crashes and failures", () => {
 		await s.reconcile(c.id);
 		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir, b.dir]);
 		expect(w.loops()[c.id]).toMatchObject({ run: false, stop: "failed" });
+	});
+});
+
+describe("the checkout a launch runs in", () => {
+	// alpha launched, healthy for a minute, then crashed: its relaunch is due 1 s on
+	const crashed = async (w, s, a) => {
+		await s.act("start", { id: a.id, ...w.client() });
+		await s.reconcile(a.id);
+		w.takeLock(a, w.launches[0].pid);
+		await w.advance(s, 61_000, a.id);
+		w.exitLoop(a, w.launches[0].pid, 1);
+		await s.reconcile(a.id);
+		expect(w.loops()[a.id]).toMatchObject({ run: true });
+	};
+	const filesOf = (dir) => readdirSync(dir).sort();
+
+	test("another project placed at a moved checkout's old path is never launched as it, at the start or at a retry", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await crashed(w, s, a);
+		renameSync(a.dir, join(w.root, "alpha-moved"));
+		mkdirSync(a.dir);
+		const bSt = identify(a.dir, w.env), bId = JSON.parse(readFileSync(join(a.dir, ".roundhouse/state.json"), "utf8")).id;
+		await w.advance(s, 1000, a.id);
+		await w.advance(s, 120_000, a.id);
+		expect(w.launches).toHaveLength(1);
+		const d = w.loops()[a.id];
+		expect(d).toMatchObject({ run: false, stop: "failed", launch: null });
+		expect(d.error).toContain(`${a.dir} now holds project ${bId}, not ${a.id}`);
+		expect(d.error).toContain("projects.relocate");
+		expect(filesOf(bSt)).toEqual(["project.json"]); // nothing written in B's state
+		expect((await s.list()).loops[0].observed).toMatchObject({ act: "stopped" });
+		// a person's start now is refused, with the same step, and launches nothing
+		expect(await kind(s.act("start", { id: a.id, ...w.client() }))).toBe("refused");
+		expect(w.launches).toHaveLength(1);
+		expect(w.loops()[a.id].run).toBe(false);
+	});
+
+	test("a checkout that is gone fails its retry with the relocate step, launching nothing", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await crashed(w, s, a);
+		rmSync(a.dir, { recursive: true });
+		await w.advance(s, 1000, a.id);
+		expect(w.launches).toHaveLength(1);
+		expect(w.loops()[a.id]).toMatchObject({ run: false, stop: "failed" });
+		expect(w.loops()[a.id].error).toMatch(/doesn't exist: nothing was launched\. If .* moved, point the project at where it is now \(projects\.relocate\)/);
+	});
+
+	test("a recorded path that is a link launches in the checkout it points to, and a link retargeted to another project launches nothing", async () => {
+		const w = world(), a = w.project("alpha"), b = w.project("beta"), s = w.sup();
+		const link = join(w.root, "alpha-link");
+		symlinkSync(a.dir, link);
+		writeFileSync(join(a.st, "project.json"), JSON.stringify({ id: a.id, checkout: link }));
+		await crashed(w, s, a);
+		expect(w.launches[0].cwd).toBe(a.dir); // the checked path, not the link: retargeting it later can't move this launch
+		rmSync(link);
+		symlinkSync(b.dir, link);
+		await w.advance(s, 1000, a.id);
+		expect(w.launches).toHaveLength(1);
+		expect(w.loops()[a.id]).toMatchObject({ run: false, stop: "failed" });
+		expect(w.loops()[a.id].error).toContain(`${link} now holds project ${b.id}, not ${a.id}`);
+		expect(filesOf(b.st)).toEqual(["project.json"]);
+	});
+
+	test("removal is refused while a backoff's launch is still wanted; a member gone from the registry by its retry is never launched", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await crashed(w, s, a);
+		const deps = { env: w.env, run: async () => ({ code: 1, out: "", err: "" }), flock: w.deps.flock };
+		const refused = await removeProject(deps, { id: a.id }).then(() => null, (e) => e);
+		expect(refused).toMatchObject({ kind: "refused", next: "Drain its loop (loops.drain) and let it exit, then remove it." });
+		expect(refused.message).toContain("has a loop the daemon keeps running");
+		expect(JSON.parse(readFileSync(join(w.home, "registry.json"), "utf8")).projects.map((m) => m.id)).toEqual([a.id]);
+		// a registry rewritten without it anyway (by hand, or an older client) before the retry
+		writeFileSync(join(w.home, "registry.json"), JSON.stringify({ version: 1, revision: 9, projects: [], intents: {}, imports: [] }));
+		await w.advance(s, 1000, a.id);
+		expect(w.launches).toHaveLength(1);
+		expect(w.loops()[a.id]).toMatchObject({ run: false, stop: "failed" });
+		expect(w.loops()[a.id].error).toContain(`${a.id} isn't a registered project any more: nothing was launched. Add it again (projects.add)`);
+	});
+
+	test("a drained loop's project can be removed: no intent is left behind", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await crashed(w, s, a);
+		await s.act("drain", { id: a.id, ...w.client() });
+		await s.reconcile(a.id);
+		const deps = { env: w.env, run: async () => ({ code: 1, out: "", err: "" }), flock: w.deps.flock };
+		expect(await removeProject(deps, { id: a.id })).toEqual({ removed: a.id });
+	});
+
+	test("a checkout moved and pointed at its new path (as projects.relocate leaves its record) relaunches there", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await crashed(w, s, a);
+		const moved = join(w.root, "alpha-moved");
+		renameSync(a.dir, moved);
+		writeFileSync(join(a.st, "project.json"), JSON.stringify({ id: a.id, checkout: moved }));
+		await w.advance(s, 1000, a.id);
+		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir, moved]);
+		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--slots", "2"]);
+		expect(w.loops()[a.id]).toMatchObject({ run: true, error: null });
 	});
 });
 

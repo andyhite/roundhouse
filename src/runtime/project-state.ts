@@ -96,6 +96,23 @@ export function recordAt(dir: string, id: string): { checkout: string } | { bad:
 	return { checkout: parsed.checkout };
 }
 
+// Where id's loop may be launched now: the checkout its record names, links in that path followed, holding id's own
+// identity; else why not and the next step. Read only. The daemon spawns at path (not the recorded name), so a link
+// retargeted after this check can't move the launch; run --checkout <id> catches a path replaced in between.
+export function launchCheckout(id: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { path: string } | { why: string; next: string } {
+	const dir = join(projectsDir(env, platform), id), rec = recordAt(dir, id);
+	if (rec === null) return { why: `no state for ${id} in ${projectsDir(env, platform)}`, next: "Run roundhouse doctor in its checkout." };
+	if ("bad" in rec) return { why: rec.bad, next: `Move ${dir} aside and restore it from a backup.` };
+	const relocate = `If ${id}'s checkout moved, point the project at where it is now (projects.relocate), then start its loop again.`;
+	let path: string;
+	try { path = realpathSync(rec.checkout); } catch { return { why: `${rec.checkout} doesn't exist`, next: relocate }; }
+	const there = identityAt(path);
+	if (there === null) return { why: `${rec.checkout} holds no roundhouse identity`, next: relocate };
+	if ("bad" in there) return { why: there.bad, next: relocate };
+	if (there.id !== id) return { why: `${rec.checkout} now holds project ${there.id}, not ${id}`, next: relocate };
+	return { path };
+}
+
 // The ids whose records name root as their checkout (the histories a checkout that lost its identity could reconnect to).
 export function recordsNaming(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
 	let names: string[];
@@ -141,12 +158,14 @@ export async function projectState(checkout: Checkout, { env = process.env, plat
 }
 
 // The state of the checkout cwd is in, for a command that writes it: the state dir, or an Error naming why there is none
-// and the next step. A moved checkout's record is rewritten to name it.
-export async function requireState(run: RunCommand, cwd: string, { env = process.env, platform = process.platform }: StateOptions = {}): Promise<ProjectState> {
+// and the next step. A moved checkout's record is rewritten to name it. expect: the id the caller was asked to run (run
+// --checkout); another is refused before anything is written.
+export async function requireState(run: RunCommand, cwd: string, { env = process.env, platform = process.platform, expect }: StateOptions & { expect?: string } = {}): Promise<ProjectState> {
 	const checkout = await checkoutOf(run, cwd, env);
 	if (!checkout) throw new Error(`${cwd} isn't in a git repo`);
 	const s = await projectState(checkout, { env, platform, run });
 	if (!s.ok) throw Object.assign(new Error(`${s.why}. ${s.next}`), { state: s });
+	if (expect !== undefined && s.id !== expect) throw new Error(`${s.root} is project ${s.id}, not ${expect}: its checkout moved or was replaced. Nothing was started or changed. Point ${expect} at where its checkout is now (projects.relocate), then start its loop again.`);
 	if (s.moved) writeRecord(s.dir, s.id, s.root);
 	return s;
 }

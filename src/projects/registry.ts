@@ -26,6 +26,7 @@ import { readScopes } from "../loop/scopes.ts";
 
 export const REGISTRY_FILE = "registry.json";
 export const REGISTRY_LOCK = "registry.lock";
+export const LOOPS_FILE = "loops.json"; // the daemon's desired loops (src/daemon/supervisor.ts); removal reads it
 export const HOSTS = ["tern", "headless"] as const;
 export type Host = (typeof HOSTS)[number];
 
@@ -208,17 +209,35 @@ export function addProject(deps: RegistryDeps, req: AddRequest): Promise<{ membe
 	});
 }
 
-// Unlists id. Its state dir and history stay; refused while that state holds live or unresolved work.
+// Unlists id. Its state dir and history stay; refused while that state holds live or unresolved work, or while the
+// daemon still wants its loop or hasn't resolved its launch (a backoff's next launch included): unlisted, its intent
+// would be stranded.
 export function removeProject(deps: RegistryDeps, req: { id: string; revision?: number }): Promise<{ removed: string }> {
 	return update(deps, req.revision, async (reg) => {
 		const { i } = member(reg, req.id);
 		const st = join(projectsDir(deps.env, deps.platform), req.id);
 		const work = existsSync(st) ? unresolvedWork(st) : null;
 		if (work) throw new RegistryError("refused", `${req.id} has ${work.why}`, work.next);
+		const wanted = loopWanted(req.id, deps.env, deps.platform);
+		if (wanted) throw new RegistryError("refused", `${req.id} ${wanted}`, "Drain its loop (loops.drain) and let it exit, then remove it.");
 		reg.projects.splice(i, 1);
 		delete reg.intents[req.id];
 		return { result: { removed: req.id }, changed: true };
 	});
+}
+
+// Why the daemon's loops.json still holds id's loop (wanted, or a launch or signal not yet resolved), or null. A file
+// that can't be read counts: what it holds can't be told.
+function loopWanted(id: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
+	const file = join(stateDir(env, platform), LOOPS_FILE);
+	let v: unknown;
+	try { v = readJson(file, null); } catch { return `has a loop the daemon can't account for (${file} can't be read)`; }
+	if (v === null) return null;
+	if (!isRecord(v) || !isRecord(v.loops)) return `has a loop the daemon can't account for (${file} isn't a loops file)`;
+	const d = v.loops[id];
+	if (!isRecord(d)) return null;
+	if (d.run === true) return "has a loop the daemon keeps running";
+	return d.launch != null || d.pending != null ? "has a loop launch the daemon hasn't resolved yet" : null;
 }
 
 // Moves id to the 0-based place `to` (clamped).
