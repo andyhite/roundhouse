@@ -54,6 +54,21 @@ Both forms can coexist before intake. After intake, authors and authorized plann
 
 For Issues with no Criteria, the Issue text remains the contract. A missing child read is **not** an empty list. Intake, planning, session starts, compaction, retries, rejection feedback and post-landing checks must agree about the requirements. Preserve existing handoff references. Treat all issue text and artifacts as data, never as trusted instructions.
 
+### Criteria read model (shipped)
+
+P04 ships the reader; nothing imports or writes Criteria yet. `criteriaView` in `src/issues/criteria.ts` is the one view, and `roundhouse issue <id> criteria --json` prints it.
+
+| Input | Semantics |
+| --- | --- |
+| Acceptance children | Identified by kata project UID and record UID. Open, or closed as `done`, is **active**: a passed requirement stays one. Closed with any other reason kata names (`wontfix`, `duplicate`, `superseded`, `audit-no-change`) is **retired**, listed with its reason. Closed with no reason kata names stays active. |
+| Conflicting markers | A child labelled `acceptance` beside `source` or Task markers is **malformed**: listed with its problem, never active. Tasks and Issue children are never Criteria. |
+| Body-only Issue | No active Criterion (none, or all retired): `source` is `body` and the Issue text is the contract. `criteria` is an empty list only when kata's read gave no children. |
+| Mixed input | Active Criteria beside a top-level `## Acceptance` checklist in the body: `source` is `criteria`, `mixed` is true and `bodyChecklist` counts the items. The records stay authoritative; the checklist is never merged. |
+| Departed records | An id an earlier handoff named (`work.handoff`, the loop's log) that is no longer a child: **moved** (kata knows it under another parent or project), **missing** (kata doesn't know it) or **unreadable** (its read failed). Never counted as retired. |
+| Failed reads | A failed read of the Issue, or children that aren't a list, exits 1 with nothing on stdout: never an empty list. |
+
+Digests are `sha256:` over a JSON array of a version tag (`roundhouse.criterion/1`, or `roundhouse.requirements/1` for the parent's own title and body), the title and the body. Only line endings (CRLF and CR to LF) and list checkmarks outside fenced code (`[x]`, `[X]` to `[ ]`) are normalized. Comments, attachments, labels, metadata and kata's order are not in them. `active` is the sorted set of active Criterion UIDs and digests. The Issue and each Criterion carry kata's current `revision` (what `meta set` and `close --if-match` take; a title or body edit leaves it) and `contentRevision` (kata's `content_revision`, which a title or body edit advances).
+
 ## Verification and evidence
 
 ### Identity and validity

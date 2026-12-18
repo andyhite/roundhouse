@@ -33,6 +33,9 @@
 //     publication.save is cleared, each also on the revision the write before left. Any write to the issue since the read
 //     refuses the next one: before the decision, a stale save that changed nothing; after it, the decision stands whole and
 //     the error says to save again, which finishes it (publicationEdit then writes what the per-key choices still lack).
+//   issue <id> criteria --json   read-only: the issue's requirements as src/issues/criteria.ts's criteriaView types them (its
+//     source, digests, revisions, each acceptance child's state, the departed records its handoffs once named). A failed read
+//     of the issue or its children exits 1 with nothing on stdout: never an empty list.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
@@ -56,8 +59,10 @@ import { isObject, readConfig } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
 import { errCode } from "../runtime/files.ts";
 import { messageOf, statusOf } from "./failure.ts";
+import { criteriaView, departedOf, namedIds } from "./criteria.ts";
+import type { DepartedRead } from "./criteria.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue --labels";
+const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue --labels";
 // labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
 const LOCKED_LABELS: Record<string, string> = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
 const QUOTE = 200;
@@ -260,6 +265,23 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			}
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 		stdout(`Saved ${id}'s publication.`);
+		return 0;
+	}
+	if (id && !id.startsWith("-") && !id.includes("#") && verb === "criteria") {
+		if (rest.length !== 1 || rest[0] !== "--json") { stderr(usage); return 2; }
+		let raw: unknown;
+		try { raw = await kata("show", id); } catch (e) {
+			stderr(statusOf(e) === 4 ? `roundhouse issue: kata doesn't know ${id} in this project` : `roundhouse issue: ${line(e)}`);
+			return 1;
+		}
+		// kata omits children for a leaf (none); anything else that isn't a list is a read that failed, never an empty list
+		if (isObject(raw) && raw.children != null && !Array.isArray(raw.children)) { stderr(`roundhouse issue: kata show ${id} gave unreadable children: nothing shown.`); return 1; }
+		try {
+			const shown = normalizeShow(raw), records = await recordsOf(run, cwd, env, shown.issue.short_id ?? id);
+			const departed = await Promise.all(namedIds(shown, records?.logged ?? []).map(async (ref) => departedOf(ref,
+				await kata("show", ref).then((s): DepartedRead => ({ shown: normalizeShow(s) }), (e: unknown): DepartedRead => (statusOf(e) === 4 ? { missing: true } : { error: line(e) })))));
+			stdout(JSON.stringify(criteriaView(shown, departed)));
+		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 		return 0;
 	}
 	const ids = args.filter((a) => a !== "--json");
