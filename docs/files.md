@@ -48,6 +48,17 @@ A project keeps its settings in the repo and everything private in the user's st
 
 The whole `.roundhouse/` tree is a [guarded path](trust.md#guarded-paths) (a session's branch can't change it; changes are proposed and approved), except the ignored `state.json`.
 
+### Daemon files
+
+`roundhouse daemon` keeps its files in `$XDG_STATE_HOME/roundhouse/daemon/` (`%LOCALAPPDATA%\roundhouse\daemon` on Windows). The daemon creates the folder `0700`; a client refuses one that is another user's or open to others.
+
+| File | What it is |
+|---|---|
+| `daemon.lock` | Held by the running daemon for its whole life. Only the holder serves, and only the holder may remove a socket left behind by a daemon that died. |
+| `daemon.json` | `{ pid, instance, release, protocol, endpoint, token, started }`, `0600`, written by the holder before it listens and removed when it stops. The token is the connection secret: never print or share it. |
+| `daemon.sock` | The Unix socket, `0600`. On Windows the endpoint is a named pipe `\\.\pipe\roundhouse-<instance>`, named in `daemon.json`. |
+| `daemon.log`, `daemon.log.1` | What the daemon did, redacted (no tokens, request contents or answers). Kept under 1 MiB: the full log becomes `daemon.log.1`, replacing the previous one. |
+
 ## Identity and recovery
 
 Every command that writes state finds the state dir from the main checkout's `.roundhouse/state.json`; `roundhouse init` makes it, and read-only commands (`status`, `doctor`, `tower`, `--dry-run`, `state-dir`) never make, move or repair anything: with no usable state they report it.

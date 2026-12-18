@@ -52,6 +52,7 @@ const LESS_OFTEN = helpGroup("Less often:", [
 	["cleanup [--dry-run] [--remote] [--json]", "remove the worktrees and branches of closed issues that doctor lists as safe (--remote: the remote's branches in main too; --dry-run: only say what would go); exits 1 when an action failed; refuses in a loop's session"],
 	["evidence prune --older-than <N>d [--run] [--json]", "remove the evidence the loop kept as attachments from issues closed more than N days ago: unlink each file and move its Docbank document to the (recoverable) trash; without --run only list what would go (--json: as data); a file a person attached and open issues are never touched; exits 1 when a file failed; refuses in a loop's session"],
 	["costs [--since <N>d | <YYYY-MM-DD>] [--by day|role|tier|model|issue] [--json | --csv]", "read-only: what finished sessions cost per day (default), role, tier, model or issue over the last 7 days (default) or since a date, from the log; a cost omp never reported counts in its own column, never as $0"],
+	["daemon status [--json] | start | stop | restart | logs [--lines N]", "the per-user daemon: status (read-only, never starts it; exit 0 running, 3 stopped, 1 unresponsive or refused; an offline report when none answers), start (when none answers), stop, restart, logs (the last N lines, default 50, redacted)"],
 	["--version", "the version of this roundhouse (package.json's, as doctor reports it)"],
 	["help | --help | -h", "this text"],
 ]);
@@ -65,6 +66,7 @@ const INTERNAL = helpGroup("Used by the plugin and sessions:", [
 	["issue <id> --json | <id> criteria --json | <id> comment -m <text> | <id> label add|rm <label> | <id> findings --json | <id> finding … | --labels", "one issue of this repo's kata project as the block's issue sheet draws it (JSON, read-only): its facts, parent, children, blockers, body and comments oldest first; or its requirements (criteria: source, revisions, digests, active and departed records); or post your comment on it, attach or detach a label, read its verification findings or record one round's finding with its evidence, or list the project's labels"],
 	["project candidates|add|relocate|setup", "the block's Add project picker, adding a project (binding it to kata first), moving one to a new path and Set up (JSON)"],
 	["supervise --projects JSON", "what the Tern plugin does about each project it keeps running (JSON)"],
+	["daemon run", "the per-user daemon in the foreground: what daemon start spawns; exits 75 when another daemon already runs"],
 	["state-dir", "print the project's state dir (exit 1 with why and the next step when there is none); read-only"],
 	["verify [--fresh] [--main] [--pre] [--for <label>] [--timeout <seconds>]", "run the configured check once in a verification slot (no other command), or reuse a clean commit's recorded pass; --fresh forces a run; --main runs main's check; --pre runs HEAD's precheck instead, in a line of its own; 75 when waiting timed out"],
 	["merge <branch> --verified <full-sha>", "publish a verified branch to main"],

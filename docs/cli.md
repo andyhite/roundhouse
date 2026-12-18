@@ -53,6 +53,7 @@ The block covers day-to-day use. These commands are for scripts, other terminals
 | `roundhouse init [--check <cmd>] [--project <name>] [--worktrees <path>] [--reconnect <uuid> \| --new]` | Set up the current repo (what the block's Set up runs): kata, `.roundhouse/config.json` and the main checkout's identity. `--reconnect <uuid>` takes back the state of an identity that was lost; `--new` gives a copy its own. [Details](#roundhouse-init). |
 | `roundhouse upgrade` | Move a project from the older layout (`.roundhouse.json`, `.git/roundhouse`) to `.roundhouse/` and the user's state dir. Refuses while a loop, a verify, a merge or a session is active. [Details](#roundhouse-upgrade). |
 | `roundhouse state-dir` | Print the project's state dir (exit 0), or why there is none and the next step (stderr, exit 1). Read-only. [Details](#roundhouse-state-dir). |
+| `roundhouse daemon status [--json] \| start \| stop \| restart \| logs [--lines N]` | The per-user daemon that later standalone commands connect through: report it (read-only, never starts it), start it when none answers, stop it, restart it, or print its log's tail, redacted. [Details](#roundhouse-daemon). |
 | `roundhouse run --session <name> [--slots N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]` | Run a loop headless, for CI or another supervisor, with N slots (2 without `--slots`). Sessions open in Tern session `<name>`; events go to `$XDG_STATE_HOME/roundhouse/projects/<uuid>/feed.jsonl`. The model flags beat `.roundhouse/config.json`'s `model` (see [Models](configuration.md#models)): `--model` sets both roles, `--generator-model` and `--evaluator-model` one each, `--judge-model` the judge. The command-line parser accepts them with any other form too, where they do nothing: only `run` uses them. |
 | `roundhouse run --session <name> --issue <id> [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]` | Run one issue to the end (generator, evaluator, publication by its plan) as a Run, outside the loop's own scheduling and in none of its slots. [Details](#roundhouse-run---issue). |
 | `roundhouse run --session <name> --epic <id> [--workers N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]` | Run the issues under parent `<id>` the same way, up to N sessions at once (1 without `--workers`), following what is under it live. [Details](#roundhouse-run---epic). |
@@ -272,6 +273,19 @@ Run in the project's main checkout (or any checkout of it: it acts on the main o
 ### `roundhouse state-dir`
 
 Prints the project's state dir, `$XDG_STATE_HOME/roundhouse/projects/<uuid>/`, and exits 0: for scripts and prompts that read its files (`$(roundhouse state-dir)/log.jsonl`). When there is none (no identity yet, a copy, an old layout ...) it prints why and the next step on stderr and exits 1. It makes, moves and repairs nothing.
+
+### `roundhouse daemon`
+
+One daemon serves each user and state home. It listens on a Unix socket in its private folder (`$XDG_STATE_HOME/roundhouse/daemon/`, see [Daemon files](files.md#daemon-files)); on Windows, on a named pipe whose random name is recorded there. Nothing listens on TCP. Clients speak versioned JSON-RPC 2.0, one message per line and at most 1 MiB per message. Each connection opens with `hello`, which carries the token from `daemon.json`, the client's protocol range, release and role. The daemon closes a connection that sends the wrong token, sends anything before `hello`, sends a message over the limit or stays silent for 5 seconds. A client that wants to write must run the daemon's own release; a reader only needs a shared protocol version. A client refuses an endpoint that is not the user's own and private, and sends it nothing.
+
+| Form | Does |
+|---|---|
+| `daemon status [--json]` | Reports pid, release, instance, endpoint, start time and connected clients, as the daemon answers them. When none answers, prints an offline report labelled as such, read from its files: stopped (with any socket or `daemon.json` left behind by a daemon that died; the next start replaces them), unresponsive (a process holds `daemon.lock` but doesn't answer), or refused (the daemon answered but refused this client). Never starts, creates or repairs anything. Exit 0 running, 3 stopped, 1 otherwise. |
+| `daemon start` | Connects, starting the daemon when none answers (the same lazy start every client uses). Any number of starts at once end on one daemon: each spawned daemon asks for `daemon.lock` and all but the holder exit. Prints `daemon: started: …` or `daemon: already running: …`. |
+| `daemon stop` | Asks the daemon to stop and waits until it has released `daemon.lock`. `daemon: not running` (exit 0) when none runs; exit 1 when one holds the lock but doesn't answer. |
+| `daemon restart` | `stop`, then `start`: how a new release replaces an older daemon. |
+| `daemon logs [--lines N]` | The last N lines (default 50) of `daemon.log` and the log before it, redacted again as they are printed. Works with no daemon running. |
+| `daemon run` | The daemon in the foreground, which `start` spawns detached. Exits 75 when another daemon already holds the lock; a live daemon's socket and token are never touched. Stops on SIGTERM, SIGINT or SIGHUP, or when a client asks. |
 
 ### `roundhouse next`
 
