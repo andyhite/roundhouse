@@ -130,11 +130,15 @@ const failures = () => {
 // runs its groups side by side) and draws a card with a Reload button in its place: "UI event exceeded 50ms", or, when
 // its load overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before
 // each poll rather than time out on a card the next mount would replace. A fault that is really there trips it again and
-// the wait times out as before, naming each card it reloaded: serve logs an update's overrun, but not an event's.
+// the wait times out as before, naming each card it reloaded: serve logs an update's overrun, but not an event's. A
+// wait whose deadline passes within patient(RELOAD_GRACE_MS) of a Reload (the entry still mounting again on what it was
+// just handed: the sidebar's summary, say) gets one more such stretch, so it reads the remount rather than the gap before
+// it (roundhouse#y63v); only one, so an entry that keeps tripping still fails.
 // Reload is a click in the paused entry's pane, so it focuses that pane, as a person's press would (roundhouse#xp8w): a
 // test asserting where focus is reads revivals() around its wait, or waits with `revive: false` (pausedCard() then says
 // when Tern paused the entry).
 let revived = 0; // Reloads pressed so far
+let revivedAt = 0; // when the last one was pressed
 const paused = []; // what each Reload's card said, and when
 const pausedCard = () => ctl("tree", ".plugin-ui p").nodes.find((n) => /^UI \w+ exceeded \d+ ?ms$|^error converting Lua nil/.test(n.text));
 const revivals = () => revived;
@@ -143,12 +147,21 @@ const revive = () => {
 	if (hit) {
 		ctl("click", "button.btn.sm:not(.quiet)");
 		revived++;
+		revivedAt = Date.now();
 		paused.push(`${new Date().toISOString()} ${hit.text}`);
 	}
 };
+const RELOAD_GRACE_MS = 10_000;
 const until = async (what, ok, ms = 30_000, { revive: reload = true, ...o } = {}) => {
 	try {
-		return await fixtureUntil(what, () => { if (reload) revive(); return ok(); }, ms, { every: 50, ...o });
+		const poll = () => { if (reload) revive(); return ok(); };
+		const opts = { every: 50, ...o };
+		try {
+			return await fixtureUntil(what, poll, ms, opts);
+		} catch (e) {
+			if (!reload || !e.message.startsWith("timed out") || Date.now() - revivedAt > patient(RELOAD_GRACE_MS)) throw e;
+			return await fixtureUntil(what, poll, RELOAD_GRACE_MS, opts);
+		}
 	} catch (e) {
 		if (e.message.startsWith("timed out")) e.message += `${failures()}${paused.length ? `\nReloads pressed on a paused entry:\n${paused.slice(-5).join("\n")}` : ""}`;
 		throw e;
