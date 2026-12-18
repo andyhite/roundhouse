@@ -235,6 +235,8 @@ const within = (root, c) => { const out = []; has(root, (n) => { if (classed(n, 
 const SEL = "[data-plugin='roundhouse'][data-ui='dashboard']";
 const mount = () => ctl("tree", SEL).nodes[0] ?? null;
 const nodes = (sel) => ctl("tree", `${SEL} ${sel}`).nodes.filter((n) => n.rect[2] > 0 && n.rect[3] > 0);
+// The window's focused nodes (`tern ctl tree` marks one `focused`), anywhere in it: where a key press goes.
+const focused = () => { const out = []; has(ctl("tree").nodes, (n) => { if (n.focused) out.push(n); return false; }); return out; };
 
 // The test file's beforeAll: its Tern's daemon and serve, on a copy of the package.
 const start = async () => {
@@ -315,5 +317,5 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	board, classed, clickUntil, ctl, data, ends, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, setNav, setProjects, shot, start, stop, test, until, within,
+	board, classed, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, setNav, setProjects, shot, start, stop, test, until, within,
 };

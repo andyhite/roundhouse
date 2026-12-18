@@ -428,9 +428,11 @@ local function settle()
 	end
 end
 
+-- tabindex -1: a click on the dialog's own text keeps focus inside it, where its Escape key is claimed (Tern's keys
+-- apply only while focus is inside the node), as the Project block's sheets and Run dialog do.
 local function veil(root: any, title: string, onClose: (ui: PaneUI, key: string) -> ()): any
 	local v = kit.el(root, "veil", "div", { class = "rhb-veil" })
-	return kit.el(v, "dialog", "div", { class = "rhb-dialog", role = "dialog", ["aria-modal"] = "true", ["aria-label"] = title, keys = { escape = "close" }, on = {
+	return kit.el(v, "dialog", "div", { class = "rhb-dialog", role = "dialog", ["aria-modal"] = "true", ["aria-label"] = title, tabindex = "-1", keys = { escape = "close" }, on = {
 		shortcut = function(ui: PaneUI, ev: PaneEvent)
 			onClose(ui, ev.key)
 		end,

@@ -11,7 +11,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { board, clickUntil, ctl, data, ends, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 import { BOARD } from "../../src/config/load.ts";
 import { issueTree, issueView } from "../../src/tower/issues.ts";
 
@@ -144,7 +144,29 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		if (!nodes(`${opener}[aria-expanded='true']`).length) press(nodes(opener)[0], what);
 		throw new Missing(`no ${label} in ${what}`);
 	};
-	const escape = (what) => clickUntil(() => ctl("key", "Escape"), what, () => dialog().length === 0, 10_000, { why });
+	// What a dialog wait that times out names first: the page, the mount's health, the Reloads, where focus is (a key
+	// goes there, and a dialog's Escape is claimed only while focus is inside it) and the dialog still open.
+	const health = () => {
+		const card = pausedCard()?.text, d = dialog()[0], f = focused()[0];
+		const mounted = mount() ? (card ? `paused on "${card}"` : nodes(".rhd").length ? "drawn" : "empty") : "missing";
+		const focus = f ? `${f.tag}${f.class ? `.${f.class.split(/\s+/)[0]}` : ""} "${(f.text ?? "").slice(0, 40)}"${d ? (inside(f.rect, d.rect) ? " inside the dialog" : " outside the dialog") : ""}` : "nowhere";
+		return `; on ${where() || "no page"}, the mount ${mounted}, ${revivals()} Reloads so far, focus on ${focus}, ${d ? `the dialog "${text(".rhb-dialog-title")}" still open` : "no dialog"}`;
+	};
+	// Escape on an open dialog (first: a node in it clicked before the key), then proof it closed it: the dashboard drawn,
+	// with no dialog, and no Reload since the key. A Reload mounts the entry afresh, with no dialog, so no dialog then
+	// proves nothing (nor does a paused entry's card or a missing mount): open is pressed again (the act and the wait that
+	// opened it), then Escape.
+	const escape = (what, open, first) => {
+		let pressed = -1; // revivals() at the last Escape
+		return clickUntil(async () => {
+			if (!dialog().length) await open();
+			if (first) press(nodes(first)[0], first);
+			pressed = revivals();
+			ctl("key", "Escape");
+		}, what, () => pressed === revivals() && !pausedCard() && nodes(".rhd").length > 0 && dialog().length === 0, 10_000, { why: () => `${health()}${why()}` });
+	};
+	const projectSettings = (at) => () => clickUntil(fromMenu(".rhb-more", "alpha-2's menu", "Project settings…"), at,
+		() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
 	const row = (name) => nodes(".rhb-group").find((g) => g.text.includes(`${name}~`) || g.text.startsWith(name));
 	for (const [width, size] of Object.entries(DASH_MID)) {
 		const wide = width === "ordinary"; // under 1110 px the global lists go under the table
@@ -159,21 +181,24 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		if (!nodes(".rhb-inbox").some((n) => n.text.includes("Name the command"))) seen.push(`${width}: no question in Needs you`);
 		shot(`dashboard-${width}`);
 		// a session's details: no loop control in it
-		await clickUntil(() => press(nodes(".rhb-task").find((n) => n.text.includes("Alpha at work")), "the session"), `a session's details at the ${width} width`, () => nodes(".rhb-dialog .rhb-well").length === 1, 10_000, { why });
+		const details = () => clickUntil(() => press(nodes(".rhb-task").find((n) => n.text.includes("Alpha at work")), "the session"), `a session's details at the ${width} width`, () => nodes(".rhb-dialog .rhb-well").length === 1, 10_000, { why });
+		await details();
 		settle();
 		if (nodes(".rhb-dialog button").some((b) => /Pause|Stop|Restart|Manage/.test(b.text))) seen.push(`${width}: a loop control in a session's details`);
 		await overflow(at("session"), seen);
 		shot(`dashboard-${width}-session`);
-		await escape("Escape closed the details");
+		// a click on the details' own title takes focus off Close, as a person's click on its text does: Escape still closes them
+		await escape(at("Escape closed the details after a click on its title"), details, ".rhb-dialog-title");
 		// alpha's Manage menu (Tern's own, anchored below it), then its Stop… (↓ ↓ ↵): Drain or Stop now
 		await clickUntil(() => press(nodes(".rhb-manage")[0], "alpha's Manage"), `alpha's menu at the ${width} width`, () => nodes(".rhb-manage[aria-expanded='true']").length === 1, 10_000, { why });
 		settle();
 		shot(`dashboard-${width}-manage`);
-		await clickUntil(fromMenu(".rhb-manage", "alpha's Manage", "Stop…"), `Stop's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhb-choice").length === 2, 10_000, { why });
+		const stopDialog = () => clickUntil(fromMenu(".rhb-manage", "alpha's Manage", "Stop…"), `Stop's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhb-choice").length === 2, 10_000, { why });
+		await stopDialog();
 		settle();
 		await overflow(at("stop"), seen);
 		shot(`dashboard-${width}-drain`);
-		await escape("Escape closed Stop");
+		await escape(at("Escape closed Stop"), stopDialog);
 		// All loops' menu
 		await clickUntil("[data-ui='dashboard'] .rhb-menu-button", `All loops at the ${width} width`, () => nodes(".rhb-menu-button[aria-expanded='true']").length === 1, 10_000, { why });
 		settle();
@@ -181,20 +206,21 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 		ctl("key", "Escape");
 		await until("All loops closed", () => nodes(".rhb-menu-button[aria-expanded='true']").length === 0, 10_000, { why });
 		// alpha-2's Start: its slots and what it would launch
-		await clickUntil(() => press(nodes(".rhb-quick")[0], "alpha-2's Start"), `Start's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhd-stepper").length === 1, 10_000, { why });
+		const startDialog = () => clickUntil(() => press(nodes(".rhb-quick")[0], "alpha-2's Start"), `Start's dialog at the ${width} width`, () => nodes(".rhb-dialog .rhd-stepper").length === 1, 10_000, { why });
+		await startDialog();
 		await until("its preview", () => !text(".rhb-dialog").includes("Working out"), 30_000, { why });
 		settle();
 		await overflow(at("start"), seen);
 		shot(`dashboard-${width}-start`);
-		await escape("Escape closed Start");
+		await escape(at("Escape closed Start"), startDialog);
 		// alpha-2's Project settings (its menu's Project settings…): the dialog with its name, checkout and regular slots
-		await clickUntil(fromMenu(".rhb-more", "alpha-2's menu", "Project settings…"), `alpha-2's Project settings at the ${width} width`,
-			() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
+		const settings = projectSettings(`alpha-2's Project settings at the ${width} width`);
+		await settings();
 		settle();
 		if (!nodes(".rhb-dialog [aria-label='Display name']").length || !nodes(".rhb-dialog button").some((b) => (b.text ?? "").startsWith("More settings"))) seen.push(`${width}: Project settings lacks its name field or More settings`);
 		await overflow(at("project settings"), seen);
 		shot(`dashboard-${width}-project-settings`);
-		await escape("Escape closed Project settings");
+		await escape(at("Escape closed Project settings"), settings);
 		// Add project and Settings: the head's buttons
 		await clickUntil("[data-ui='dashboard'] .rhb-head-actions .rhd-button[data-variant='primary']", `Add project at the ${width} width`, () => nodes("[aria-label='Add project']").length > 0 && where().includes("Add project"), 10_000, { why });
 		await until("its choices in", () => nodes(".sf-select-v").length === 1 && !nodes(".sf-select-v")[0].text.startsWith("Looking"), 30_000, { why });
@@ -217,12 +243,12 @@ test("the block's pane mounts the native dashboard on a fresh open and draws eac
 			ctl("wait", "400");
 			await overflow(`${width} dark table`, seen);
 			shot(`dashboard-${width}-dark`);
-			await clickUntil(fromMenu(".rhb-more", "alpha-2's menu", "Project settings…"), `Project settings dark at the ${width} width`,
-				() => nodes(".rhb-dialog [aria-label='Checkout path']").length === 1, 10_000, { why });
+			const settings = projectSettings(`Project settings dark at the ${width} width`);
+			await settings();
 			settle();
 			await overflow(`${width} dark project settings`, seen);
 			shot(`dashboard-${width}-dark-project-settings`);
-			await escape("Escape closed Project settings");
+			await escape(`${width} dark: Escape closed Project settings`, settings);
 			await clickUntil("[data-ui='dashboard'] .rhb-icon-button", `Settings dark at the ${width} width`, () => nodes(".rhf-row").length > 3 && nodes(".rhf-section").length > 0, 30_000, { why });
 			settle();
 			await overflow(`${width} dark settings`, seen);
