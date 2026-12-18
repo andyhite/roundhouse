@@ -174,6 +174,8 @@ Compare [OMP RPC-UI and ACP](https://github.com/can1357/oh-my-pi) against the sa
 
 Select the simplest passing headless transport. If neither passes, identify the smallest missing mechanism and revise the decision before implementation. No permanent requirement for extension file channels; no removal of guards based on after-the-fact events.
 
+S02's measurements, responsibility table and recommendation: [OMP transport and hook ownership](transport.md).
+
 ## Interfaces and packaging
 
 [Interface parity](parity.md) defines the workflows. Use the [redesign references](../redesign/references/README.md) as the visual baseline, not a new sidebar layout. One OpenTUI package exposes two lazy CLI entry points. Dashboard → Project is in-process navigation; Back restores selection, folds, filters and scroll. Direct Project launch operates independently. Native Tern navigation focuses the correct block. Dojo stays Tern-only.
