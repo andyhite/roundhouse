@@ -144,6 +144,20 @@ Apply one shared classification operation to all readers, including `src/issues/
 
 Restrict acceptance snapshots and handoff validation to Criteria. Task progress must never count as acceptance progress. Preserve source mirrors, historical handoffs, nested groups and existing delivery policies. Test the first Task added to a live standalone Issue and to one inside an Epic: no new branch, changed target, admission, capacity or altered publication membership.
 
+### Record kinds (shipped)
+
+P02 ships the reader; no writer creates a Task yet. `classify` in `src/issues/kind.ts` is the one rule, and `issueStatus` builds on it, so only a deliverable has a pipeline status.
+
+| Kind | Markers, read together |
+| --- | --- |
+| Epic | An Issue with an Issue among its children (only known where the children are read). |
+| Issue | No kind marker. A source mirror is an Issue with the `source` label and stays unbuilt as before. |
+| Criterion | The `acceptance` label, unchanged. |
+| Task | The `task` label, `roundhouse.kind` `task`, `roundhouse.role` `generator` or `evaluator`, `roundhouse.version` `1`, and a parent, all set by one `kata create`. |
+| Malformed | Any other combination: a `task` label or `roundhouse.kind`/`role`/`version` key without the rest, `task` beside `acceptance` or `source`, `acceptance` beside `source`, an unknown role or version, or a Task with no parent. |
+
+A Criterion, a Task or a malformed record is never picked or claimed (automatic, `--only`, `--released`), refused as a Run or an epic Run, never reserved or built as an epic Run's member, never given a status by status migration, and never judged at intake. A Task or malformed record is not even marked `intake.done`, so one whose markers are repaired into an Issue still meets intake. `roundhouse next --queue` and `--dry-run` list each malformed record with what to repair; an open malformed child also keeps its parent from being built as the issue that rounds off its children. A managed session's bash guard refuses `kata label add` or `rm` of `task`, `acceptance` or `source`, `kata meta set` or `unset` of a `roundhouse.*` key, and `kata create` with `--label task` or `--meta roundhouse.*`.
+
 ### Shared operations and CLI
 
 Put policy, validation and persistence in ordinary TypeScript callable without OMP or a UI. Provide CLI access to every operation with the same ownership checks. Retain `roundhouse plan <id>` for tracker planning and `roundhouse task run` for configured automation. Proposed reads, matching the standalone work:

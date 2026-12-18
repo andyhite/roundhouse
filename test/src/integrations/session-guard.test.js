@@ -79,6 +79,18 @@ describe("session guard", () => {
 		expect(sessionIssue("c4rr-62349df6-4e6d-462d-99bf-bedd2fba686d")).toBe("c4rr");
 		expect(sessionIssue("")).toBeNull();
 	});
+	test("every role is refused a reserved kind marker write: a reserved label on or off, roundhouse.* metadata, a task created", () => {
+		const refused = [
+			["kata label add c4 task", "reserved label `task`"], ["kata label rm c4x acceptance", "reserved label `acceptance`"],
+			["kata --as generator label add c4 source", "reserved label `source`"], ["cd x && kata label rm --json c4 task | jq .", "reserved label `task`"],
+			["kata meta set c4 roundhouse.kind task", "roundhouse.* metadata"], ["kata meta unset c4 work.note roundhouse.role", "roundhouse.* metadata"],
+			["kata create 'Step one' --parent c4 --label task", "never creates a task record"], ["kata create x --parent=c4 --label=task", "never creates a task record"],
+			["kata create x --parent c4 --meta roundhouse.kind=task", "never creates a task record"],
+		];
+		for (const r of [gen, ev, { ...gen, role: undefined }]) for (const [c, words] of refused) expect([c, bashRefusal(c, r)]).toEqual([c, expect.stringContaining(words)]);
+		for (const c of ["kata label add c4 needs-design", "kata label rm c4 bug", "kata meta set c4 work.branch roundhouse.kind", "kata create 'Valid link signs in' --parent c4 --label acceptance",
+			"kata comment c4 -m 'kata label add c4 task'", "kata show c4 --json", "echo kata label rm c4 acceptance"]) expect([c, bashRefusal(c, gen)]).toEqual([c, null]);
+	});
 });
 
 // Direct tests of the core functions the loop's decisions rest on, each against its header's documented cases.

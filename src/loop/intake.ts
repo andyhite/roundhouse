@@ -4,6 +4,7 @@
 // gateway (judgeType systemone's, or null), judge (model.judge, the selector the gateway's judge model is asked as), statusDir, checks (checks.json: the repair issue skips intake), time, the commands
 // (kata, kataDo, must, showIssue), the feed (say, clock and its colours), and draining() and gone() as getters. It
 // returns intake().
+import { classify } from "../issues/kind.ts";
 import { issueStatus, issuesOf, migrateStatuses, moveStatus, statusUnderHold } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { pruneBudgets } from "./budget.ts";
@@ -153,8 +154,11 @@ export function makeIntake({ config, human, gateway, judge, statusDir, checks, t
 
 // Every open issue passes intake once before roundhouse next may pick it (its intake.done meta: done, asked or exempt).
 // What intake does with an open issue that has no intake.done: "exempt" (marked with no checks: source issues, acceptance
-// children, the main-check repair issue, and work already in flight), "wait" (blocked: until the hold comes off), or "check".
+// children, the main-check repair issue, and work already in flight), "wait" (blocked: until the hold comes off; a task
+// or a malformed record, never: left unmarked, so one whose markers are repaired into an issue still meets intake), or "check".
 export function intakeKind(issue: KataIssue, repairId: string | undefined): "exempt" | "wait" | "check" {
+	const kind = classify(issue).kind;
+	if (kind === "task" || kind === "malformed") return "wait";
 	const under = statusUnderHold(issue);
 	if (!under || issue.short_id === repairId || issue.owner || ["building", "reviewing", "review", "rejected", "approved"].includes(under)) return "exempt";
 	return issueStatus(issue) === "blocked" ? "wait" : "check";

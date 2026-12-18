@@ -1,6 +1,7 @@
 // Admission: which issues the loop claims next, what holds one back, and what parallel work would collide.
 import { isObject } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
+import { kindWhy } from "../issues/kind.ts";
 import { issueStatus, sourceWhy, waitsOnYou } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
 import { budgetReason, readBudgets } from "./budget.ts";
@@ -238,13 +239,14 @@ export interface SkipContext {
 }
 export function skipReason(issue: KataIssue, c: SkipContext): string {
 	const id = issue.short_id ?? "", has = (l: string) => (issue.labels ?? []).includes(l), s = issueStatus(issue), claim = s === "building" || s === "reviewing";
+	const kind = kindWhy(issue);
+	if (kind) return kind;
 	if (issue.owner) return `owned by ${issue.owner}${claim ? ` (${s})` : ""}`;
 	if (claim) return `${s} with no owner`;
 	if (s === "blocked") return "blocked: waiting on you";
 	if (waitsOnYou(issue) && !has("source")) return "waiting on you";
 	if (has("source")) return sourceWhy(c.children?.get(id));
 	if (s === "approved") return `approved: ${c.merging?.get(id) ?? "its pull request has no submitted record"}; the loop follows it each round, in no slot`;
-	if (has("acceptance")) return "acceptance criterion: its parent's evaluator checks it";
 	if (s === "triage") return "waiting for intake";
 	if (!c.ready.has(id)) {
 		const by = c.open.filter((o) => Array.isArray(o.blocks) && o.blocks.some((b: unknown) => isObject(b) && b.short_id === id)).map((o) => o.short_id);

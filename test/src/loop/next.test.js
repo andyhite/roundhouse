@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { main, nextRun, picks, queue as listing } from "../../../src/loop/next.ts";
 import { identify } from "../../support/identity.js";
 import { main as replyMain } from "../../../src/issues/reply.ts";
+import { all, children, malformed } from "../../support/kind-fixtures.js";
 
 // roundhouse next (src/loop/next.ts) in this process against an in-memory fake kata answered through run: no process
 // starts and no real time passes. Nothing touches the real tracker.
@@ -614,4 +615,31 @@ test("a claim made between a reply's writes keeps work.status_before rejected", 
   expect(f.owner.get("a")).toBe("generator");
   expect(f.meta.a["work.status"]).toBe("building");
   expect(f.meta.a["work.status_before"]).toBe("rejected");
+});
+
+// --- record kinds (src/issues/kind.ts): only deliverables are picked ---
+
+test("criteria, tasks and malformed records that look ready are never picked or claimed, by either role, --only, --released or not", async () => {
+  const f = fixture();
+  f.ready = all;
+  expect(picks(all).map((p) => p.id)).toEqual(["ep1", "is1"]);
+  for (const c of children) {
+    const dead = { ...c, owner: "generator", metadata: { ...c.metadata, "work.status": "building", "work.run": "t" } }; // a dead loop's claim recovery releases
+    expect([c.short_id, picks([dead], { released: [c.short_id] })]).toEqual([c.short_id, []]);
+    for (const role of ["generator", "evaluator"]) expect([c.short_id, (await f.next("--claim", "--only", c.short_id, "--role", role)).out]).toEqual([c.short_id, ""]);
+    expect((await f.next("--claim", "--only", c.short_id)).out).toBe("");
+  }
+  expect([f.owner.size, f.meta]).toEqual([0, {}]);
+  expect((await f.next("--claim")).out).toBe("generator ep1\n");
+});
+
+test("--queue lists each malformed record, owned or not, with what to repair; criteria and tasks aren't queue entries", async () => {
+  const f = fixture();
+  f.ready = all;
+  f.list = [...all.filter((r) => r.short_id !== "ml2"), { ...malformed.metaOnly[0], owner: "generator" }];
+  const q = await queue(f);
+  expect(q.ready.map((p) => p.id)).toEqual(["ep1", "is1"]);
+  const why = Object.fromEntries(q.notReady.map((n) => [n.id, n.why]));
+  expect(Object.keys(why).sort()).toEqual(["ml1", "ml2", "ml3", "ml4", "ml5", "ml6", "ml7", "ml8", "ml9", "sm1"]);
+  for (const [r, words] of Object.values(malformed)) expect([r.short_id, why[r.short_id].startsWith("malformed: "), why[r.short_id].includes(words)]).toEqual([r.short_id, true, true]);
 });
